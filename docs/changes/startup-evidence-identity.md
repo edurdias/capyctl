@@ -1,0 +1,13 @@
+# Status: Versioned startup-evidence identity — 2026-11-26 (branch `feat/startup-evidence-identity`)
+
+Issue #272 PR A implements a versioned startup-evidence key in the store (SPEC §§6.1, 8.1, 15.2, 17; T14/T39/T40). Model content, registered engine/build, available device facts, resolved context/KV/state layout and launch settings now separate measurements. Equivalent deployment revisions share only matching-identity maxima; host, memory domain and TP boundaries remain. Schema 64 retains legacy rows as version 0 without fabricating identity, and status keeps them visible. Legacy and incomplete identities never size a new launch. Cached measurements cannot authorize READY or bypass live Initialize completion; ADR 0011's no-mandatory-qualification rule is unchanged.
+
+ADR 0014 draft amendment A24 records the reuse contract and collection boundary. No separate drafter digest, observed installation digest/version, driver version, final engine-parser-resolved/launch-only adjustments, actual cache-fallback plan or cache-temperature observation reaches this store path. They are omitted rather than newly collected or inferred. Drafter deployments cannot produce reusable identity until their content is available. Rebuilds retaining the same registered label and driver changes not reflected in published inputs are not yet guaranteed misses. PR B's performance and quality records are out of scope.
+
+Coordinator Fake-engine reuse fixtures now explicitly record canonical checkpoint content before asserting measured reservation reuse, rather than relying on a model label with an incomplete identity.
+
+CPU identity tests initially failed because the new key did not exist; four coordinator reuse tests then exposed undigested fake fixtures, fixed by recording their content explicitly. Passing checks: `cargo fmt --all`; store library tests (390); the affected `multi_gpu_placement` integration suite (8); coordinator startup tests (16); and `cargo clippy -p capyctl-store -p capyctl-controller --all-targets -- -D warnings` (run separately with four build jobs and a worktree-local target directory). The topology tests now require a matching device set rather than relabeling measurements at another size or sharing them with unmeasured devices. CPU and Fake-engine tests are not qualification. No live checks ran; rebuild, driver and cold/warm-cache checks remain pending and require the missing observations.
+
+# Release note: Memory
+
+- **Startup measurements distinguish model content and resolved launch layout.** Matching deployment revisions can share measured peaks without sharing readiness. Older measurements remain visible as legacy history but are no longer reused for admission.

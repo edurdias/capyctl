@@ -1,9 +1,8 @@
-//! ADR 0035 §3 (schema v58): the startup peak and the parked residue a
-//! launch measured are kept per tensor-parallel size N and read only at that
-//! size. A record from before v58 is the N = 1 record. On N GPUs the per-GPU
-//! figure (the largest any GPU showed) applies to every GPU of a later start
-//! at N, whichever GPUs it was measured on. CPU only; nothing here qualifies
-//! an engine.
+//! ADR 0035 §3 (schema v58): parked residue is kept per TP size; its largest
+//! per-GPU figure applies across identical GPUs at that size. ADR 0014 draft
+//! A24: pre-identity startup peaks retain their original TP size as history
+//! only; reusable startup peaks additionally require a matching device/layout
+//! identity. CPU only; nothing here qualifies an engine.
 use super::*;
 use capyctl_config::effective::{resolve_effective, EffectiveDeployment, Residency};
 use rusqlite::Connection;
@@ -74,13 +73,10 @@ fn bytes(pairs: &[(&str, i64)]) -> BTreeMap<String, i64> {
         .collect()
 }
 
-// T46 T33 (ADR 0035 §3, schema v58): a startup peak recorded before v58 is
-// read by a start at N = 1 and never by a start at N = 2; a peak recorded at
-// N = 2 (measured on gpu1 alone) sizes both GPUs of every start at N = 2 and
-// never a start at N = 1. `auto`'s choice reads the device peak of each size
-// on its own.
+// T46 T33 T14 (ADR 0014 draft A24): pre-identity startup peaks remain
+// historical records at their original TP size, but never size a new launch.
 #[test]
-fn startup_peaks_are_read_only_at_their_own_size() {
+fn legacy_startup_peaks_remain_visible_at_their_own_size() {
     let (one, two) = revisions();
     let installation = startup::installation(&one);
     assert_eq!(installation, startup::installation(&two));
@@ -95,10 +91,9 @@ fn startup_peaks_are_read_only_at_their_own_size() {
     crate::migrations::apply(&conn).unwrap();
 
     let peaks = |e: &EffectiveDeployment| startup::frozen_startup(&conn, "d", 1, e).unwrap().1;
-    assert_eq!(
-        peaks(&one),
-        bytes(&[("gpu0", 20 * GIB)]),
-        "the pre-v58 peak is N = 1's"
+    assert!(
+        peaks(&one).is_empty(),
+        "legacy evidence has no content identity"
     );
     assert!(peaks(&two).is_empty(), "N = 1's peak never sizes N = 2");
 
@@ -108,20 +103,17 @@ fn startup_peaks_are_read_only_at_their_own_size() {
         rusqlite::params![installation, 18 * GIB],
     )
     .unwrap();
-    assert_eq!(
-        peaks(&two),
-        bytes(&[("gpu0", 18 * GIB), ("gpu1", 18 * GIB)]),
-        "the per-GPU peak at N = 2 applies to every GPU of the set"
+    assert!(
+        peaks(&two).is_empty(),
+        "legacy N = 2 evidence is not reclassified"
     );
-    assert_eq!(
-        peaks(&one),
-        bytes(&[("gpu0", 20 * GIB)]),
-        "N = 2's never sizes N = 1"
-    );
+    assert!(peaks(&one).is_empty());
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM startup_measurements WHERE evidence_version=0 AND evidence_key=''", [], |r| r.get(0)).unwrap();
+    assert_eq!(count, 2, "both historical records remain visible");
     let device_peak = |n| startup::measured_device_peak(&conn, "d", 1, &one, n).unwrap();
     assert_eq!(
         (device_peak(1), device_peak(2), device_peak(3)),
-        (Some(20 * GIB), Some(18 * GIB), None)
+        (None, None, None)
     );
 }
 

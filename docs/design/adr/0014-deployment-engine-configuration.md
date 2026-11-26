@@ -1755,3 +1755,67 @@ in `timeouts.rs`), a frozen revision
 window for frozen, host-resolved, declared and parking revisions
 (`a_restart_only_wake_gets_the_initialize_window` in the store's `lifecycle_windows.rs`).
 Not qualification: the live check is repeated `restart_only` wakes with LMCache on host A.
+
+## Draft amendment A24: versioned startup-evidence identity (#272, PR A)
+
+**Status: Draft, pending owner review.** This narrows A2's revision-scoped
+reuse without changing A12's exclusion of kernel-build samples. Governing:
+SPEC §§6.1, 8.1, 15.2 and 17; T14, T39 and T40; ADR 0011.
+
+Startup evidence has a version independent of deployment revisions. Version 1
+identifies the recorded canonical checkpoint content digest; registered engine,
+executable and build label; host hardware and environment fingerprints; selected
+device identities in rank order, products and published inventory digest where present; TP
+size; the resolved engine settings (context, KV dtype/budget, recurrent state
+and engine-specific launch settings included); effective environment, toolkit,
+residency, API, Ready allocations and domain layout; and the frozen cache-related
+settings already available to the store. It hashes canonical JSON objects and
+resolved numeric values, not deployment names, revision numbers, routes,
+provenance or startup estimates. Argument tails remain ordered: the store cannot
+infer the semantics of arbitrary engine options.
+
+Measurements retain their deployment, revision, step and time as provenance.
+Repeated measurements retain the maximum within one identity, host, TP size and
+domain. Reads take that maximum across equivalent deployment revisions, so
+equivalent declarations can share evidence. Different resolved layouts, devices,
+registered builds and checkpoint contents do not. Each automatic-TP candidate
+uses its own stored resolved layout; an unavailable candidate identity keeps its
+conservative estimate. No measured sample changes a declared memory budget.
+
+Schema 64 copies every pre-identity measurement with version 0 and no identity.
+These rows remain visible through startup status with their original values;
+they are never backfilled from today's configuration and never size a new start.
+Version 1 measurements without a usable identity remain visible too, but do not
+match another lookup. A missing or noncanonical recorded checkpoint digest
+provides no identity. A declared or approved-path drafter also provides no reusable
+identity yet: ADR 0008's draft-source amendment records no separate drafter content digest.
+
+### Collection boundary
+
+This PR does not create collection or a new protocol. The startup store path
+does not receive:
+
+- separately measured drafter content, local or materialized;
+- an observed installation-content digest or observed installation version for
+  the particular launch (the installation gate's observations are elsewhere);
+- a driver version;
+- final engine-parser-resolved settings or launch-time-only device totals,
+  recurrent-state adjustments, parser defaults and actual cache fallback plans
+  not persisted into the startup plan;
+- compiler-artifact, page-cache or cache-temperature observations.
+
+Those dimensions are omitted, not invented. Registered build labels, source
+pins and opaque environment fingerprints must not be described as observed
+content or driver versions. In particular, a rebuild under an unchanged label
+or a driver change not reflected in published inputs cannot yet be guaranteed
+to miss. Adding those observations requires a new identity version; historical
+version 1 rows must not acquire them retroactively. Performance/quality records
+and cache-condition comparisons belong to the separate PR B, not this change.
+
+SPEC §6.1 remains absolute: cached peaks size reservations only and never
+authorize READY. Recording still requires a completed live Initialize; readiness
+and allocation evidence remain mandatory. No mandatory recipe qualification is
+introduced (ADR 0011). CPU tests exercise identity misses, canonical equivalence,
+maxima, missing identities, legacy retention and live-completion gating. CPU and
+Fake-engine tests are not qualification; rebuild, driver and cold/warm-cache live
+checks remain unperformed and require the missing observations first.
