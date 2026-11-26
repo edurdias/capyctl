@@ -1,0 +1,136 @@
+//! One host-local SGLang assessment, consumed unchanged by fitting and rendering.
+
+use capyctl_domain::launch::SglangLaunchSettings;
+use serde::Serialize;
+use serde_json::Value;
+
+use super::{fit_context, ContextFit, ContextSource, FitInputs, SglangPool, DEFAULT_BLOCK_TOKENS};
+use crate::engine_policy::option_names;
+
+/// SPEC §§7.5, 17: calculated allocations, not observed engine use. Unknown
+/// layouts retain `None`; a known dense model has zero recurrent state/scratch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SglangBreakdown {
+    pub context: ContextFit,
+    pub kv_tokens: Option<u32>,
+    pub kv_bytes_per_token: Option<u64>,
+    /// Usable recurrent slots; the padding slot is included in recurrent bytes.
+    pub recurrent_slots: Option<u64>,
+    pub recurrent_bytes: Option<u64>,
+    /// All intermediate states, or ReplaySSM rings and convolution windows.
+    pub speculative_scratch_bytes: Option<u64>,
+    pub static_bytes: i64,
+}
+
+/// Immutable launch-time sizing. No checkpoint reads or pool calculations occur
+/// when its context, breakdown or render settings are consumed. This does not
+/// persist a launch, authorize admission, or attest to engine allocations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SglangSizing {
+    context: ContextFit,
+    resolved: Result<(SglangLaunchSettings, SglangBreakdown), String>,
+}
+
+impl SglangSizing {
+    pub fn context(&self) -> &ContextFit {
+        &self.context
+    }
+
+    pub fn settings(&self) -> Result<&SglangLaunchSettings, &str> {
+        self.resolved
+            .as_ref()
+            .map(|(settings, _)| settings)
+            .map_err(String::as_str)
+    }
+
+    pub fn breakdown(&self) -> Result<&SglangBreakdown, &str> {
+        self.resolved
+            .as_ref()
+            .map(|(_, breakdown)| breakdown)
+            .map_err(String::as_str)
+    }
+}
+
+pub(super) fn resolve(
+    settings: &SglangLaunchSettings,
+    profile_args: &[String],
+    config: Result<&Value, String>,
+    draft: Option<Result<&Value, &str>>,
+    pool: Result<SglangPool, String>,
+) -> SglangSizing {
+    // SPEC §8.2 / ADR 0014 §2: declared values precede fitted ones, and a
+    // host-fixed context is neither duplicated nor warned about by the fit.
+    let host_fixed = settings.common.context_length.is_none()
+        && option_names(profile_args).is_ok_and(|names| names.contains("--context-length"));
+    let mut context = if host_fixed {
+        ContextFit {
+            tokens: None,
+            source: ContextSource::HostFixed,
+            reason: Some("the installation's host-fixed args set `--context-length`".into()),
+            warning: None,
+            running_limit: None,
+            streams: None,
+        }
+    } else {
+        fit_context(
+            FitInputs {
+                declared: settings.common.context_length,
+                kv_cache_bytes: settings.memory.kv_cache_bytes,
+                kv_cache_dtype: settings.common.kv_cache_dtype.as_deref(),
+                dtype: settings.common.dtype.as_deref(),
+                block_tokens: None,
+                reserved_blocks: 0,
+                draft,
+                vllm: None,
+                sglang: true,
+            },
+            config,
+        )
+    };
+    if !host_fixed {
+        match &pool {
+            Ok(pool) => {
+                context.running_limit = pool.running_limit;
+                if let (ContextSource::Fitted, Some(tokens), Some(pool_tokens)) =
+                    (context.source, context.tokens, pool.max_total_tokens)
+                {
+                    let held = pool_tokens - pool_tokens % DEFAULT_BLOCK_TOKENS;
+                    if held < tokens && held > 0 {
+                        context.tokens = Some(held);
+                        context.reason = Some(match context.reason.take() {
+                            Some(reason) => {
+                                format!("{reason}; held to the KV pool the recurrent state leaves")
+                            }
+                            None => "held to the KV pool the recurrent state leaves".into(),
+                        });
+                    }
+                }
+            }
+            Err(refusal) => context.warning = Some(refusal.clone()),
+        }
+    }
+    let resolved = pool.map(|pool| {
+        let mut rendered = settings.clone();
+        rendered.common.context_length = context.tokens;
+        rendered.max_total_tokens = rendered.max_total_tokens.or(pool.max_total_tokens);
+        if let Some(running) = pool.max_running_requests {
+            rendered.common.max_concurrent_requests = Some(running);
+        }
+        rendered.max_mamba_cache_size = pool.max_mamba_cache_size;
+        rendered.static_allowance_bytes = pool.static_allowance;
+        if let Some(bytes) = pool.static_bytes {
+            rendered.memory.margin_bytes = rendered.memory.request_bytes - bytes;
+        }
+        let breakdown = SglangBreakdown {
+            context: context.clone(),
+            kv_tokens: rendered.max_total_tokens,
+            kv_bytes_per_token: pool.kv_bytes_per_token,
+            recurrent_slots: pool.recurrent_slots,
+            recurrent_bytes: pool.recurrent_bytes,
+            speculative_scratch_bytes: pool.speculative_scratch_bytes,
+            static_bytes: super::static_pool_bytes(&rendered.memory).1,
+        };
+        (rendered, breakdown)
+    });
+    SglangSizing { context, resolved }
+}

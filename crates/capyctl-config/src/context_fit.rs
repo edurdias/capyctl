@@ -39,13 +39,14 @@ use crate::tensorfold_native::TensorfoldLine;
 // ADR 0029 §9: llama.cpp's KV cache and request from the GGUF header.
 pub mod llamacpp;
 mod sglang_pool;
+mod sglang_sizing;
 mod vllm_hybrid;
 pub(crate) use sglang_pool::{derived_request_bytes, derived_state_reserve};
 pub use sglang_pool::{
-    sglang_pool, sglang_pool_for_effective, sglang_pool_for_launch, sglang_state_slot_bytes,
-    static_pool_bytes, SglangPool, DISCRETE_BASELINE_ALLOWANCE_BYTES, STATE_SLOTS_PER_REQUEST,
-    STATIC_OVERHEAD_BYTES,
+    sglang_pool, sglang_sizing_for_launch, sglang_state_slot_bytes, static_pool_bytes, SglangPool,
+    DISCRETE_BASELINE_ALLOWANCE_BYTES, STATE_SLOTS_PER_REQUEST, STATIC_OVERHEAD_BYTES,
 };
+pub use sglang_sizing::{SglangBreakdown, SglangSizing};
 pub use vllm_hybrid::VllmFit;
 
 /// The context used when the KV bytes per token cannot be computed reliably.
@@ -511,6 +512,11 @@ pub fn fit_for_launch(
     checkpoint_root: Option<&Path>,
     draft_root: Option<&Path>,
 ) -> ContextFit {
+    if let LaunchSettings::Sglang(settings) = settings {
+        return sglang_sizing_for_launch(settings, profile_args, checkpoint_root, draft_root)
+            .context()
+            .clone();
+    }
     let (common, memory, block, reserved_blocks) = match settings {
         LaunchSettings::Vllm(s) => (
             &s.common,
@@ -607,35 +613,6 @@ pub fn fit_for_launch(
         },
         config.as_ref().map_err(Clone::clone),
     );
-    // Amendment A14: a hybrid model's recurrent state that does not fit the
-    // memory request refuses the launch; status says so beforehand.
-    // The pool is sized as the launch sizes it (`sglang_pool_for_launch`),
-    // so status and a refused start name the same request.
-    if let LaunchSettings::Sglang(sglang) = settings {
-        match sglang_pool_for_launch(sglang, profile_args, checkpoint_root, draft_root) {
-            Ok(pool) => {
-                fit.running_limit = pool.running_limit;
-                // A derived request on a discrete device keeps the state in
-                // the KV cache: a fitted context is held to the KV pool left.
-                if let (ContextSource::Fitted, Some(tokens), Some(pool_tokens)) =
-                    (fit.source, fit.tokens, pool.max_total_tokens)
-                {
-                    let block = DEFAULT_BLOCK_TOKENS;
-                    let held = pool_tokens - pool_tokens % block;
-                    if held < tokens && held > 0 {
-                        fit.tokens = Some(held);
-                        fit.reason = Some(match fit.reason.take() {
-                            Some(reason) => {
-                                format!("{reason}; held to the KV pool the recurrent state leaves")
-                            }
-                            None => "held to the KV pool the recurrent state leaves".into(),
-                        });
-                    }
-                }
-            }
-            Err(refusal) => fit.warning = Some(refusal),
-        }
-    }
     fit.streams = launch_streams(settings, line, profile_args, config.as_ref().ok());
     fit
 }
