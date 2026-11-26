@@ -10,14 +10,14 @@
 //! - `MAX_JOBS`: FlashInfer's ninja JIT, torch `cpp_extension` and `tvm_ffi`
 //!   honour it. Each fused-MoE `nvcc`/`cicc` job held 7 to 9 GB on GB10, and
 //!   one job per core ran two hosts out of memory (found live). capyctl sets
-//!   `clamp(floor((MemAvailable at launch − unified Ready charge) / 8 GiB), 1,
-//!   CPU count)`. The unified Ready charge is what the deployment's Ready
+//!   `clamp(floor((host availability at launch − unified Ready charge) / 8 GiB), 1,
+//!   CPU count)`. Availability includes cgroup-v2 bounds. The unified Ready charge is what the deployment's Ready
 //!   phase charges on unified-memory domains ([`unified_ready_bytes`]): the
 //!   engines build their kernels once the model is resident (SGLang's and
 //!   vLLM's FlashInfer JIT after the weights load, TensorFold's extensions on
 //!   its first request), and on unified memory the model and the compilers
 //!   draw from the one pool. It is zero on a discrete GPU, whose model sits in
-//!   the GPU's own memory, so there `MemAvailable` alone decides, as before.
+//!   the GPU's own memory, so there host availability alone decides.
 //! - `FLASHINFER_NVCC_THREADS`: threads inside each FlashInfer `nvcc`; each one
 //!   multiplies a job's memory, so capyctl pins FlashInfer's own default of 1.
 //!
@@ -81,18 +81,12 @@ pub fn unified_ready_bytes(effective: &capyctl_config::effective::EffectiveDeplo
         })
 }
 
-/// `MemAvailable` from `/proc/meminfo`, in bytes, if readable.
+/// SPEC §7.2: host availability bounded by cgroup-v2 limits and ancestors,
+/// using the same observation as ordinary host admission.
 pub fn mem_available_bytes() -> Option<u64> {
-    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
-    parse_mem_available(&text)
-}
-
-fn parse_mem_available(meminfo: &str) -> Option<u64> {
-    meminfo.lines().find_map(|line| {
-        let rest = line.strip_prefix("MemAvailable:")?;
-        let kib: u64 = rest.trim().strip_suffix("kB")?.trim().parse().ok()?;
-        kib.checked_mul(1024)
-    })
+    crate::host_memory::read_host_memory()
+        .ok()
+        .and_then(|sample| u64::try_from(sample.memory.available_bytes).ok())
 }
 
 /// The CPUs this process may use.
@@ -136,16 +130,16 @@ pub fn toolchain_environment(
             cap.to_string(),
             match available_bytes {
                 Some(bytes) if committed_bytes > 0 => format!(
-                    "MemAvailable {} GiB less the {} GiB Ready charge on unified memory \
+                    "host available memory {} GiB less the {} GiB Ready charge on unified memory \
                      / 8 GiB per job, {cpus} CPUs",
                     bytes >> 30,
                     committed_bytes >> 30
                 ),
                 Some(bytes) => format!(
-                    "MemAvailable {} GiB / 8 GiB per job, {cpus} CPUs",
+                    "host available memory {} GiB / 8 GiB per job, {cpus} CPUs",
                     bytes >> 30
                 ),
-                None => "MemAvailable unreadable".to_owned(),
+                None => "host memory unreadable".to_owned(),
             },
         ),
     };
@@ -300,13 +294,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn mem_available_is_read_from_meminfo() {
-        let text = "MemTotal:       130663170 kB\nMemFree:  1 kB\nMemAvailable:   123850952 kB\n";
-        assert_eq!(parse_mem_available(text), Some(123_850_952 * 1024));
-        assert_eq!(parse_mem_available("MemTotal: 1 kB\n"), None);
-    }
-
     // T21: CUDA's bin joins PATH only when the profile names a CUDA home.
     #[test]
     fn the_cuda_bin_joins_path_only_when_named() {
@@ -342,7 +329,7 @@ mod tests {
             toolchain_environment(None, &BTreeMap::new(), Some(117 * GIB), 95 * GIB, 20);
         assert_eq!(env["MAX_JOBS"], "2");
         assert!(
-            line.contains("MemAvailable 117 GiB less the 95 GiB Ready charge"),
+            line.contains("host available memory 117 GiB less the 95 GiB Ready charge"),
             "{line}"
         );
         // ADR 0028 §2.1: a set MAX_JOBS wins, whatever the charge.

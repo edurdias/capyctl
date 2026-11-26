@@ -231,3 +231,55 @@ fn a_malformed_pinned_reading_is_invalid() {
         );
     }
 }
+
+// T21, T26 (SPEC §§7.2, 13.3): compilation consumes the ordinary host
+// observation, including ancestor bounds and reclaimable inactive file pages.
+#[test]
+fn build_jobs_use_the_same_cgroup_headroom() {
+    use crate::engine_env::toolchain_environment;
+
+    for (child_max, parent_max, current, cache, expected) in [
+        (32, 128, 16, 0, "2"),
+        (128, 32, 16, 0, "2"),
+        (32, 128, 24, 16, "3"),
+    ] {
+        let child = limited(&(child_max * GIB).to_string(), current * GIB, cache * GIB);
+        let parent = limited(&(parent_max * GIB).to_string(), current * GIB, cache * GIB);
+        let root = hierarchy(&[("/app/worker", &child), ("/app", &parent)]);
+        let sample =
+            bound_by_cgroup(meminfo(512, 400), Some("0::/app/worker\n"), root.path()).unwrap();
+        let available = Some(sample.memory.available_bytes as u64);
+        let (env, _) = toolchain_environment(None, &BTreeMap::new(), available, 0, 27);
+        assert_eq!(env["MAX_JOBS"], expected);
+        let (env, _) = toolchain_environment(None, &BTreeMap::new(), available, 0, 1);
+        assert_eq!(env["MAX_JOBS"], "1");
+        let overrides = BTreeMap::from([("MAX_JOBS".to_owned(), "9".to_owned())]);
+        let (env, _) = toolchain_environment(None, &overrides, available, 0, 1);
+        assert_eq!(env["MAX_JOBS"], "9");
+    }
+}
+
+// T21, T26: unreadable cgroups retain the observer's documented host fallback;
+// an unavailable host observation gives one job, unless explicitly overridden.
+#[test]
+fn build_jobs_preserve_unreadable_source_semantics() {
+    use crate::engine_env::toolchain_environment;
+
+    let root = hierarchy(&[]);
+    let sample = bound_by_cgroup(meminfo(128, 40), Some("0::/missing\n"), root.path()).unwrap();
+    assert_eq!(sample.source, MemorySource::CgroupV2Unreadable);
+    let (env, _) = toolchain_environment(
+        None,
+        &BTreeMap::new(),
+        Some(sample.memory.available_bytes as u64),
+        0,
+        27,
+    );
+    assert_eq!(env["MAX_JOBS"], "5");
+    assert!(parse_meminfo("unreadable", 0).is_err());
+    let (env, _) = toolchain_environment(None, &BTreeMap::new(), None, 0, 27);
+    assert_eq!(env["MAX_JOBS"], "1");
+    let overrides = BTreeMap::from([("MAX_JOBS".to_owned(), "9".to_owned())]);
+    let (env, _) = toolchain_environment(None, &overrides, None, 0, 1);
+    assert_eq!(env["MAX_JOBS"], "9");
+}
