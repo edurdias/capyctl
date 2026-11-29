@@ -130,7 +130,7 @@ never push to `main` directly. Never publish a GitHub release; the owner publish
   above (no new environments beyond the listed exceptions) still apply to the lab
   hosts.
 - Do not change engine environments, drivers, or reboot hosts. The engine virtual
-  environments in use, all owner-approved (list updated 2026-11-20):
+  environments in use or approved for creation (list updated 2026-11-29):
   - both hosts: SGLang 0.5.21, SGLang 0.5.22 (approved 2026-10-17, for decision
     models), vLLM 0.30.0, TensorFold 0.6.5 and TensorFold 0.6.6
     (on host B, each TensorFold venv is a byte-identical copy of host A's, made with
@@ -193,6 +193,16 @@ never push to `main` directly. Never publish a GitHub release; the owner publish
     extraction patch and its inference package added, for qualifying vLLM's
     extraction capability; its fingerprint and patch hash remain with the
     approved environment's qualification evidence;
+  - host B, approved 2026-11-29 for a same-GB10 extraction comparison:
+    ~/clairic-flash-comparison-venv, isolated Python 3.12, with Cloudflare's
+    Clairic-flash model and bundled runtime pinned together at revision
+    `36ad68b999560f56b57ef16a22180f8cb83c6d77`. Use that snapshot's exact
+    requirements, resolve remaining lower bounds once, and retain the
+    dependency lock and wheel hashes. Missing required ARM wheels stop the
+    comparison pending a revised owner-approved proposal; this approval does
+    not permit source builds, substituted pins, changes to other environments,
+    drivers, CUDA or system packages. Approval is not installation or native
+    recipe qualification;
   - the lab hosts, approved 2026-11-20, for Thinking Machines' Inkling 2 Mini: SGLang
     built from PR #51926 (commit 92e894ef, the first SGLang source with the model
     and SM121 kernels) in ~/sglang-inkling-pr51926-venv, with its Rust toolchain
