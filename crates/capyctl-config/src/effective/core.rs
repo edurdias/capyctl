@@ -23,6 +23,7 @@ pub(super) struct NormalizedProfile {
 pub(super) struct NormalizedRecipe {
     /// ADR 0030 §1: the API the revision serves, part of its identity.
     pub(super) api: DeploymentApi,
+    pub(super) speculation: Option<Speculation>,
     /// ADR 0033 §6, §9, §10 (contract decision 1): the declared LMCache
     /// settings, part of the revision's identity when not the default.
     pub(super) lmcache: LmcacheMode,
@@ -1022,6 +1023,8 @@ pub(super) fn recipe_fingerprint(
         // fingerprint keeps its identity.
         #[serde(skip_serializing_if = "DeploymentApi::is_chat")]
         api: DeploymentApi,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        speculation: Option<Speculation>,
         // ADR 0033 (contract decision 1): the declared LMCache settings,
         // absent at their defaults so every existing fingerprint keeps its
         // identity.
@@ -1077,6 +1080,7 @@ pub(super) fn recipe_fingerprint(
     }
     let material = Recipe {
         api: d.api,
+        speculation: d.speculation,
         lmcache: d.lmcache,
         lmcache_pool_bytes: d.lmcache_pool_bytes,
         retention: d.retention,

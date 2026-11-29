@@ -754,6 +754,7 @@ pub fn schema(kind: ConfigKind) -> &'static KindSchema {
                 // (`invalid_config`); `standard` (the default) or `zero`.
                 ("lmcache", SCALAR),
                 ("lmcache_pool", SCALAR),
+                ("speculation", SCALAR),
                 ("retention", SCALAR),
                 // ADR 0013 §2: `host` is shorthand for `placement.hosts: [host]`.
                 ("host", SCALAR),

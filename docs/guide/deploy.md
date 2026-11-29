@@ -100,6 +100,48 @@ Add a field to choose something yourself, for example:
 
 Every other field is in [Configuration files](configuration.md).
 
+## Choose a drafter explicitly
+
+[CapyCTL recipes](https://github.com/edurdias/capyctl-recipes) keep an advisory
+`drafters.yaml` beside each model's recipe. Download or check out that catalog
+yourself, then read its pinned sources, lineage and measured alternatives:
+
+```bash
+capyctl show drafters --file drafters.yaml
+capyctl validate drafters --file drafters.yaml
+capyctl compare drafters --file drafters.yaml
+```
+
+Comparisons are observations, not recommendations. Each names its target,
+drafter, engine build, device, context, concurrency, launch settings, cache
+conditions, uncertainty and source file. A missing no-drafter baseline is
+`unknown`; a drafter can be slower than plain generation. Quality evidence is
+separate: faster does not mean approved. To filter, copy one measurement's
+`scope` mapping into a local YAML file and pass `--scope scope.yaml`; only exact
+matches are shown, with no extrapolation to another workload or device.
+
+Select an entry yourself and generate an ordinary deployment:
+
+```bash
+capyctl generate deployment --catalog drafters.yaml --entry ENTRY --host policy.yaml
+```
+
+The command prints YAML only after the ordinary memory and security checks
+against the supplied policy succeed. Save its stdout to a deployment file
+and use `capyctl deploy model --file` as usual. With `--json`, the result
+contains `deployment` and the ordinary `validation` report, including anything
+offline validation cannot establish. Measured-only entries cannot be generated.
+These catalog commands never contact a server, create state, download weights,
+submit a deployment or start an engine.
+
+Every available target has an explicit no-drafter alternative. Its
+`speculation: off` is stronger than leaving out `model.draft`: it refuses
+built-in MTP or speculation enabled in fixed engine arguments, rather than
+silently overriding them. You can also state `speculation: off` in a deployment
+you write yourself. Existing deployments without this field keep their behavior.
+Catalog validation and generation are not engine or quality qualification.
+
+
 ## One model on several GPUs
 
 A model too large for one card can run on several identical cards of one

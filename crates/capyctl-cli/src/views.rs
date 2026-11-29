@@ -45,6 +45,14 @@ pub fn render(command: &Command, value: &Value, context: &Context) -> String {
             .row("Host ID", s(&value["host_id"]))
             .render(),
         Command::Validate { .. } => validate(value),
+        Command::ValidateDrafters { .. } => record("Drafter catalog valid", value),
+        Command::ShowDrafters { .. } => record("Drafter catalog (advisory only)", value),
+        Command::CompareDrafters { .. } => {
+            record("Measured comparisons (not recommendations)", value)
+        }
+        Command::GenerateDeployment { .. } => {
+            capyctl_config::yaml_emit::to_block_yaml(&value["deployment"])
+        }
         Command::EngineAdd { .. } | Command::EngineAddCustom { .. } => engine_add(value),
         Command::EngineRemove { .. } => engine_remove(value),
         Command::Drain { host, .. } => drain(host.as_deref(), value),
@@ -872,6 +880,21 @@ mod tests {
                 file: "f".into(),
                 hosts: vec![],
                 sets: vec![],
+            },
+            Command::ShowDrafters {
+                file: "catalog.yaml".into(),
+            },
+            Command::ValidateDrafters {
+                file: "catalog.yaml".into(),
+            },
+            Command::CompareDrafters {
+                file: "catalog.yaml".into(),
+                scope: None,
+            },
+            Command::GenerateDeployment {
+                catalog: "catalog.yaml".into(),
+                entry: "plain".into(),
+                hosts: vec!["policy.yaml".into()],
             },
             Command::ConfigShow {
                 role: None,

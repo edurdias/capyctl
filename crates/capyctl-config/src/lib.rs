@@ -10,6 +10,7 @@ pub mod custom;
 pub mod defaults;
 // ADR 0030 §1, §7: what a deployment serving decision models may resolve to.
 pub mod decisions;
+pub mod drafters;
 pub mod embeddings;
 pub mod extractions;
 // Owner decision 2026-09-25 (ADR 0014 amendment): the minimal deployment file

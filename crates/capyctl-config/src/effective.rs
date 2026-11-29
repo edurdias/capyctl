@@ -188,6 +188,9 @@ pub enum Sharing {
 pub struct EffectiveDeployment {
     pub schema_version: u32,
     pub name: String,
+    /// ADR 0008: explicit serial-baseline intent, absent for older revisions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speculation: Option<Speculation>,
     /// ADR 0030 §1: the API the deployment serves. Part of the revision and
     /// its identity; omitted while `chat`, so every revision frozen before the
     /// field existed serializes, and fingerprints, exactly as before.
@@ -1006,12 +1009,21 @@ fn is_default_stream_idle(value: &i64) -> bool {
     *value == DEFAULT_STREAM_IDLE_MS
 }
 
+/// Explicit no-speculation intent; absence retains the engine's ordinary policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Speculation {
+    Off,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DeploymentInput {
     schema_version: u32,
     kind: String,
     name: String,
+    #[serde(default)]
+    speculation: Option<Speculation>,
     /// ADR 0030 §1: optional; `chat` when omitted.
     #[serde(default)]
     api: DeploymentApi,
@@ -1683,7 +1695,7 @@ fn resolve_with(
     {
         return Err(invalid("routes", "must be nonempty and unique"));
     }
-    let raw_profile = h
+    let mut raw_profile = h
         .runtime_profiles
         .get(&d.runtime_profile)
         .ok_or_else(|| invalid("runtime_profile", "unknown runtime profile"))?
@@ -1837,6 +1849,37 @@ fn resolve_with(
         .chain(d.engine_config.extra_args())
         .cloned()
         .collect();
+    // ADR 0008 drafter amendment / SPEC §8.1: a baseline is a guarantee,
+    // never a last-option-wins override of an enabling argument.
+    if d.speculation.is_some() {
+        if d.model.draft.is_some() {
+            return Err(invalid(
+                "speculation",
+                "`speculation: off` conflicts with `model.draft`",
+            ));
+        }
+        crate::engine_policy::no_speculation_admitted(raw_profile.engine, &engine_args)
+            .map_err(|detail| invalid("speculation", detail))?;
+        // Both TensorFold lines can otherwise use checkpoint MTP automatically.
+        if raw_profile.engine == Engine::Tensorfold
+            && !crate::engine_policy::tensorfold_drafts(&engine_args)
+                .map_err(|error| invalid("speculation", error.to_string()))?
+                .drafts_off
+        {
+            raw_profile.args.push("--no-drafts".into());
+        }
+        if raw_profile.engine == Engine::Llamacpp
+            && !engine_args.iter().any(|arg| {
+                matches!(arg.as_str(), "--spec-type" | "--spec_type")
+                    || arg.starts_with("--spec-type=")
+                    || arg.starts_with("--spec_type=")
+            })
+        {
+            raw_profile
+                .args
+                .extend(["--spec-type".into(), "none".into()]);
+        }
+    }
     // ADR 0014 amendments A15 and A17: SGLang parks a speculative deployment
     // with its weights resident, never through the host-RAM tier.
     let sglang_speculative = raw_profile.engine == Engine::Sglang
@@ -2256,6 +2299,7 @@ fn resolve_with(
     };
     let recipe = core::NormalizedRecipe {
         api: d.api,
+        speculation: d.speculation,
         lmcache: d.lmcache,
         lmcache_pool_bytes,
         retention: d.retention,
@@ -2289,6 +2333,7 @@ fn resolve_with(
     Ok(EffectiveDeployment {
         schema_version: 1,
         name: d.name,
+        speculation: d.speculation,
         api: recipe.api,
         lmcache: recipe.lmcache,
         lmcache_pool_bytes: recipe.lmcache_pool_bytes,

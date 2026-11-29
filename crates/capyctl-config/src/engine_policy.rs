@@ -571,6 +571,49 @@ pub fn sglang_speculative(args: &[String]) -> bool {
     })
 }
 
+/// SPEC §8.1 / ADR 0008: reject enabling settings before rendering a serial
+/// baseline. Use the same parser and abbreviation rules as ordinary validation.
+pub fn no_speculation_admitted(engine: Engine, args: &[String]) -> Result<(), String> {
+    if matches!(engine, Engine::Custom | Engine::TensorrtLlm) {
+        return Err(
+            "capability_missing: explicit no-speculation is unsupported for this engine".into(),
+        );
+    }
+    for option in parse_options(args).map_err(|error| error.to_string())? {
+        let name = option.name.as_str();
+        let value = option.value.as_deref();
+        let enables = match engine {
+            Engine::Vllm => matches_name(name, "--speculative-config"),
+            Engine::Sglang => {
+                matches_name(name, "--speculative-algorithm")
+                    || matches_name(name, "--speculative-draft-model-path")
+                    || matches_name(name, "--enable-mtp")
+            }
+            Engine::Tensorfold => {
+                matches_name(name, "--drafter")
+                    || matches_name(name, "--mtp")
+                    || matches_name(name, "--enable-drafts")
+            }
+            Engine::Llamacpp => {
+                matches!(
+                    name,
+                    "--model-draft"
+                        | "--spec-draft-model"
+                        | "-md"
+                        | "--spec-default"
+                        | "--spec-draft-hf"
+                        | "--hf-repo-draft"
+                ) || (name == "--spec-type" && value != Some("none"))
+            }
+            Engine::Custom | Engine::TensorrtLlm => unreachable!(),
+        };
+        if enables {
+            return Err(format!("`speculation: off` conflicts with `{name}`"));
+        }
+    }
+    Ok(())
+}
+
 /// ADR 0008 amendment 2026-10-08: SGLang loads a declared drafter only with
 /// speculation on, which is the operator's `--speculative-algorithm`.
 pub const DRAFT_NEEDS_SGLANG_ALGORITHM: &str = "`model.draft` is loaded only with speculative \

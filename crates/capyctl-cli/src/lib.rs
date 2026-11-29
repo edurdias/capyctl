@@ -6,6 +6,8 @@ mod client_journal;
 pub mod deployment_file;
 pub mod detail;
 pub mod device_inventory;
+/// ADR 0042: local advisory catalogs and explicit deployment generation.
+pub mod drafters;
 pub mod drain;
 pub mod engine;
 // Design §9: the inference authentication opt-out and its warning.

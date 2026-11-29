@@ -126,6 +126,25 @@ pub fn expand(document: &mut Value) -> Result<(), ConfigError> {
     {
         return Ok(());
     }
+    // SPEC §15.3 / ADR 0042: validate declared intent even without a host.
+    // Omitting the field retains every existing deployment's behavior.
+    if let Some(speculation) = object.get("speculation") {
+        if speculation.as_str() != Some("off") {
+            return Err(invalid(
+                "speculation",
+                "only `speculation: off` is supported",
+            ));
+        }
+        if object
+            .get("model")
+            .is_some_and(|model| model.get("draft").is_some())
+        {
+            return Err(invalid(
+                "speculation",
+                "`speculation: off` conflicts with `model.draft`",
+            ));
+        }
+    }
     object.entry("schema_version").or_insert(json!(1));
     object.entry("kind").or_insert(json!("deployment"));
     // `engine` is the short name of `runtime_profile` (the name of the engine

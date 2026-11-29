@@ -488,3 +488,19 @@ fn launch_failure_maps_the_unlisted_family_message() {
         "{text}"
     );
 }
+
+// T03 T15 T16 T21: the native checkpoint's built-in MTP is explicitly disabled
+// in the actual launch, not just labelled as a serial catalog baseline.
+#[test]
+fn explicit_serial_baseline_disables_native_mtp() {
+    let (mut deployment, host) = fixture();
+    deployment["speculation"] = json!("off");
+    let effective = resolve_effective(&deployment, &host).unwrap();
+    let frozen = serde_json::to_string(&effective).unwrap();
+    let effective = capyctl_config::effective::decode_effective_snapshot(&frozen).unwrap();
+    let plan = plan_from_effective(&effective, 8101, "/var/log/engine.log".into(), None).unwrap();
+    let argv = render_command(&plan).unwrap().argv;
+    assert_eq!(argv.iter().filter(|arg| *arg == "--no-drafts").count(), 1);
+    assert!(!argv.iter().any(|arg| arg == "--drafter"));
+    both_releases_accept(&argv);
+}

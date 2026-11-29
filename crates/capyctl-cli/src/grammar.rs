@@ -147,6 +147,22 @@ pub enum Command {
         hosts: Vec<PathBuf>,
         sets: Vec<String>,
     },
+    /// SPEC §§1.2, 17: local advisory data, never automatic selection.
+    ShowDrafters {
+        file: PathBuf,
+    },
+    ValidateDrafters {
+        file: PathBuf,
+    },
+    CompareDrafters {
+        file: PathBuf,
+        scope: Option<PathBuf>,
+    },
+    GenerateDeployment {
+        catalog: PathBuf,
+        entry: String,
+        hosts: Vec<PathBuf>,
+    },
     /// Owner decision 2026-09-25: the effective configuration of a role, each
     /// value with its source.
     ConfigShow {
@@ -301,6 +317,10 @@ impl Command {
                 format!("delete deployment {deployment}{tail}")
             }
             Command::Validate { file, .. } => format!("validate config --file {}", file.display()),
+            Command::ShowDrafters { .. } => "show drafters".into(),
+            Command::ValidateDrafters { .. } => "validate drafters".into(),
+            Command::CompareDrafters { .. } => "compare drafters".into(),
+            Command::GenerateDeployment { .. } => "generate deployment".into(),
             Command::ConfigShow { .. } => "config show".into(),
             Command::Drain {
                 host: Some(host), ..
@@ -468,6 +488,21 @@ enum CliCommand {
     Validate {
         #[command(subcommand)]
         resource: ValidateArgs,
+    },
+    /// Read a local advisory catalog; never choose a drafter automatically.
+    Show {
+        #[command(subcommand)]
+        resource: ShowArgs,
+    },
+    /// Compare only measured drafter scopes, retaining unknown observations.
+    Compare {
+        #[command(subcommand)]
+        resource: CompareArgs,
+    },
+    /// Print an explicit deployment after ordinary offline host validation.
+    Generate {
+        #[command(subcommand)]
+        resource: GenerateArgs,
     },
     /// Show the settings a role would run with and where each came from.
     Config {
@@ -1109,6 +1144,11 @@ enum StatusArgs {
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 enum ValidateArgs {
+    /// Check pins, lineage, methods and measured baselines in a local catalog.
+    Drafters {
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+    },
     /// Check one server, host, standalone or deployment file.
     Config {
         /// The file to check.
@@ -1122,6 +1162,40 @@ enum ValidateArgs {
         /// would (repeatable), e.g. --set shutdown.drain_timeout=45s.
         #[arg(long = "set", value_name = "PATH=VALUE", value_parser = parse_set)]
         sets: Vec<String>,
+    },
+}
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+enum ShowArgs {
+    /// Show entries and their evidence from a local drafters.yaml.
+    Drafters {
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+enum CompareArgs {
+    /// Show baseline-relative observations, not recommendations.
+    Drafters {
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        /// Exact measured scope as YAML; unmatched scopes return no rows.
+        #[arg(long, value_name = "FILE")]
+        scope: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+enum GenerateArgs {
+    /// Select one entry explicitly; print YAML without submitting or downloading.
+    Deployment {
+        #[arg(long, value_name = "FILE")]
+        catalog: PathBuf,
+        #[arg(long, value_name = "ID")]
+        entry: String,
+        /// Host policy used by ordinary validation (repeat for a group).
+        #[arg(long = "host", value_name = "FILE", required = true)]
+        hosts: Vec<PathBuf>,
     },
 }
 
@@ -1279,9 +1353,28 @@ impl From<CliCommand> for Command {
                 DeleteArgs::Deployment { deployment, stop } => Command::Delete { deployment, stop },
             },
             CliCommand::Validate { resource } => match resource {
+                ValidateArgs::Drafters { file } => Command::ValidateDrafters { file },
                 ValidateArgs::Config { file, hosts, sets } => {
                     Command::Validate { file, hosts, sets }
                 }
+            },
+            CliCommand::Show {
+                resource: ShowArgs::Drafters { file },
+            } => Command::ShowDrafters { file },
+            CliCommand::Compare {
+                resource: CompareArgs::Drafters { file, scope },
+            } => Command::CompareDrafters { file, scope },
+            CliCommand::Generate {
+                resource:
+                    GenerateArgs::Deployment {
+                        catalog,
+                        entry,
+                        hosts,
+                    },
+            } => Command::GenerateDeployment {
+                catalog,
+                entry,
+                hosts,
             },
             CliCommand::Config {
                 action: ConfigArgs::Show { role, sets },

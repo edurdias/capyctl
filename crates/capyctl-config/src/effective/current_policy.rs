@@ -71,6 +71,9 @@ pub fn deployment_command_fingerprint(
         },
         "request_deadline_ms": request_deadline_ms, "engine_config": engine_config,
     });
+    if input.speculation.is_some() {
+        semantic["speculation"] = json!("off");
+    }
     // ADR 0013 §7: the instance count and placement are part of what the
     // command asks for. The default adds nothing, so a command written before
     // instances existed keeps its fingerprint across the upgrade.
