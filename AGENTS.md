@@ -204,7 +204,13 @@ never push to `main` directly. Never publish a GitHub release; the owner publish
     kernels 0.13.0, flash-linear-attention 0.6.0 and sgl-deep-gemm
     0.1.5.post3 (lock SHA-256 `6565a860…2c59`, kept in the
     environment with the wheel hashes). The snapshot's FlashInfer and CUTLASS
-    requirements are marked x86_64-only and are absent on aarch64.
+    requirements are marked x86_64-only and were absent on aarch64, so its
+    runtime could not load. Approved 2026-11-29 as an addition to this
+    environment only: the published aarch64 and universal binaries of the
+    same pinned versions, FlashInfer 0.6.17 (Python package, cubin and the
+    CUDA 13.0 JIT cache) and CUTLASS DSL 4.6.2, with their dependency
+    closure, each wheel hash-checked and the lock extended, the original 76
+    pins unchanged.
     Nothing was built from source, no pin was substituted and no other
     environment, driver, CUDA or system package changed. A comparison
     baseline only, never registered as an engine;
