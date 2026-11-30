@@ -219,12 +219,14 @@ never push to `main` directly. Never publish a GitHub release; the owner publish
     Authorized 2026-11-30, to this environment only and as a departure from
     the pinned snapshot: trying a newer DeepGEMM. The newest published
     aarch64 binary, `sgl-deep-gemm` 0.2.9 (wheel SHA-256 `ba65a3af…af46`),
-    was installed that day and removed again: it does not import with the
-    environment's torch 2.13.0 (it is built for torch 2.14.1). The previous
-    wheel was restored and all 98 distributions are byte-identical to before;
-    the active lock is again `b0f5d9b8…0f56`. No published DeepGEMM both
-    imports here and changes the failing kernel, so the runtime still does
-    not load and no other pin was changed.
+    was installed that day and removed again: import fails with an undefined
+    torch symbol under torch 2.13.0; the publisher's build pins torch 2.14.1.
+    The previous wheel was restored and all 98 distributions are byte-identical
+    to before; the active lock is again `b0f5d9b8…0f56`. Of 24 newer aarch64
+    wheels, 12 import and share the original SM120 BF16 header; 12 do not
+    import. Six importing prereleases lack verified selector source. No
+    replacement was evidenced to fix the failing path, and none was tested
+    on GPU. The restored runtime still does not load; no other pin changed.
     A comparison baseline only, never registered as an engine;
   - the lab hosts, approved 2026-11-20, for Thinking Machines' Inkling 2 Mini: SGLang
     built from PR #51926 (commit 92e894ef, the first SGLang source with the model
