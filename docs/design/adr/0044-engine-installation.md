@@ -1,7 +1,7 @@
 # ADR 0044 — Owner-confirmed user-local engine installation
 
-**Status:** Accepted (owner decisions 2026-11-30); S2 is declarative parsing and read-only preview only. Installation execution is not implemented.
-**Amends:** SPEC §§1.2, 4.2, 14, 15.1–15.3 and §20 (T54); ADR 0008 (receipt provenance), ADR 0018 (separate install/uninstall), ADR 0017 (future capability), ADR 0040 (install confirmation), ADR 0014 amendment A27 (persisted build/JIT settings).
+**Status:** Accepted (owner decisions 2026-11-30); S2 provides inert declarations and preview, and S3 provides the user-local worker. Install CLI/API effects remain separate delivery work.
+**Amends:** SPEC §§1.2, 4.2, 14, 15.1–15.3 and §20 (T54–T55); ADR 0008 (receipt provenance), ADR 0018 (separate install/uninstall), ADR 0017 (future capability), ADR 0040 (install confirmation), ADR 0014 amendment A27 (persisted build/JIT settings).
 **Related:** ADR 0031 remains unchanged. Binding design: [Engine installation and model bundles](../../specs/2026-11-30-engine-install-and-bundles.md) §§A, F–H.
 
 ## Context
@@ -27,6 +27,47 @@ Optional strict mode requires a hash-bound complete lock covering platform/inter
 Fetch and preview only read and verify data. They do not import packages, run version checks, invoke metadata hooks, execute subprocesses or fetch dependencies. Syntax and schema validation precede effects; no-config startup remains non-executing.
 
 Declarative builds still execute upstream code. Standard builds run as the host user with network and filesystem access; a venv is not a sandbox. Clear inherited package-manager configuration, credentials, preload variables and `PYTHONPATH`; render argv without a shell and scope host fetch secrets to approved origins rather than deliberately passing them to build code. Hashes identify bytes, not trustworthy publishers. Neither standard nor strict mode guarantees reproducibility: external toolchains, hardware, compiler nondeterminism and later JIT remain receipt uncertainties.
+
+#### Published installer translation and author responsibilities
+
+The published source installer exposes five gaps that must be translated into
+declarations, not preserved as shell execution:
+
+1. **Requirements extraction.** Authors translate required inputs into exact
+   `build.packages` entries, each with its selected declared index. CapyCTL does
+   not read or execute a requirements-extraction script. The pinned upstream
+   source declares remaining install-time dependencies; standard mode resolves
+   them and records the resulting observations, not a fabricated complete lock.
+2. **Recursive submodules.** `source.submodules` defaults to an empty list of
+   closed `{path, git, commit}` declarations. Each HTTPS repository uses a full
+   immutable commit and a unique safe source-root-relative path. Nested paths
+   are allowed only when explicitly listed and are checked out parent first.
+   Never discover repositories, URLs or recursion policy from `.gitmodules` or
+   repository configuration. Strict locks must cover exactly these declarations.
+3. **Binary-only dependency installation.** `install.only_binary` defaults to
+   `false`; `true` renders pip `--only-binary=:all:` for declared package installs.
+   It does not disable the explicitly selected source wheel build. The final
+   install selects only the worker-validated local wheel, never an index
+   substitute. Standard-mode runtime dependencies may resolve through the
+   explicitly previewed indexes; strict mode uses its complete staged lock.
+4. **Tool bootstrap.** Authors supply the exact compiler/build-tool prerequisites
+   and arrange their availability outside CapyCTL. Missing tools block with
+   instructions; no bootstrap shell, tool installer or system package manager runs.
+5. **Python selection.** The existing exact `python.version` includes the patch
+   level. An available interpreter must match it; choosing a nearby interpreter
+   or automatically installing/changing system Python is not a fallback.
+
+Git staging and checkout isolate system/global configuration, disable hooks,
+credential helpers, configured filters, fsmonitor and templates, restrict
+transports, and disable submodule recursion. Preview retains each remote origin
+and commit while build argv consumes its privately staged Git bundle. Git apply
+requires ordinary exact context and performs no fuzzy matching; the worker also
+rejects offset-only application rather than treating Git's offset acceptance as
+exact patch placement. Every pip install disables version checks and writes a
+distinct `reports/<counter>.json` below the private destination for version,
+origin and hash receipt observations. Each declared package uses only its
+selected index, with no ambient fallback. Unknown source-wheel runtime
+dependencies use only the declared, previewed indexes in standard mode.
 
 ### 3. Preview and confirmation (SPEC §14; amendment to ADR 0040)
 
@@ -58,8 +99,16 @@ Persist bounded build/JIT parallelism and cache locations as installation settin
 
 ## Delivery and evidence
 
-S2 delivers the closed declarative parser, standard/optional strict input contracts and read-only preview only, under SPEC §20 T54. It does not implement installation, uninstall, durable jobs, CLI/API effects, capability advertisement, registration handoff, bundles or registries. Execution and live qualification follow later delivery steps in the binding design.
+S2 delivers the closed declarative parser, standard/optional strict input contracts and read-only preview, under SPEC §20 T54. S3 adds the host-local worker, durable jobs, receipts, cancellation/reconciliation and receipt-only uninstall, under T55. It does not add install CLI/API effects, capability advertisement, registration handoff, bundles or registries.
 
 The S2 terminal entry is `capyctl engine install --file engine.yaml --preview`, with text output by default and `--format json` for the complete plan. Without `--preview`, it refuses as not implemented in this build before reading inputs. It neither creates role state nor advertises execution capability. Exact local interpreter facts are supplied as `CAPYCTL_INSTALL_PYTHON_VERSION` and `CAPYCTL_INSTALL_PYTHON_EXECUTABLE`; preview never discovers them by running Python. The terminal conservatively reports bounded parallelism and unavailable strict confinement rather than claiming delegation it has not established. The execution worker must independently measure and bind facts before future confirmation.
 
-T54 requires hostile-input rejection, honest missing-versus-mismatched hash handling, complete strict locks, warning/mode disclosure and no preview execution or input mutation. CPU and Fake-engine tests are not qualification. Real pinned-wheel/patched-source installation, cold JIT, enforced-limit and warned-fallback paths, cancellation/recovery, in-use uninstall and remote confirmation still require their later implementation and live evidence.
+The worker measures current host facts at confirmed execution, independently of the inert preview, and rejects a changed digest as `confirmation_stale`. Host-selected tool directories are explicit, digest-bound host facts, not an inherited `PATH` or recipe-controlled bootstrap. A private operation directory concretizes the preview's receipt destination before any environment is created; it is never relocated afterwards. Repeated operation IDs inspect the same job rather than retrying it.
+
+Source and submodule inputs are verified Git bundles. Native archives and optional locked interpreter/tool payloads use bounded uncompressed POSIX tar with regular files/directories only; links, special entries, unsafe paths and unsupported archive features refuse. Locked tools retain their declared executable path, or `bin/<tool>`, within the private tool payload. Strict execution mounts journals, staged inputs and locked tools read-only and exposes only its private build/output areas for writes; it is unavailable without the required namespace confinement and delegated resource controls. Standard builds remain unsandboxed user code.
+
+Git source links are checked from their pinned text without following host paths. Internal links, including links to generated files, remain usable; absolute targets, escaping link chains and cycles refuse before further submodule writes or building. Final Python distribution metadata is inspected alongside installer reports, so installed versions and bundled installer provenance are not inferred solely from requested pins.
+
+Receipt publication is atomic and follows successful inspection and a complete output manifest. Failure and cancellation keep redacted bounded diagnostics and observed input evidence; partial executable output is deleted only after owned-process exit. Cgroup identity and process identity survive reconnects. Uncertain ownership retains its charges and blocks uninstall. Uninstall requires a fresh receipt-file preview and authoritative profile, process and retained-deployment usage from its caller; management integration supplies that ledger in S4.
+
+T54 requires hostile-input rejection, honest missing-versus-mismatched hash handling, complete strict locks, warning/mode disclosure and no preview execution or input mutation. T55 exercises tiny offline wheel and patched-source installs, stale confirmation, clean environments, deadlines, cancellation, crash reconciliation, duplicate operations, in-use uninstall and no-follow cleanup. Tests needing unavailable cgroup delegation or strict confinement name their skip reason. CPU and Fake-engine tests are not qualification. Real pinned-wheel/patched-source installation, cold JIT, enforced-limit and warned-fallback paths, actual tool/interpreter payloads and remote confirmation still need live evidence.

@@ -1,0 +1,1699 @@
+//! SPEC §§4.2, 15.3 / ADR 0044: confirmed user-local builds, never registration.
+mod archive;
+mod inputs;
+mod limits;
+mod process;
+mod safe_fs;
+#[cfg(test)]
+mod tests;
+
+use capyctl_config::engine_install::{
+    self as spec, Backend, HostFacts, InstallPlan, Invocation, Limits, Mode, VerifiedSpec,
+};
+pub use inputs::{HttpInputs, InputProvider, LocalInputs};
+pub use safe_fs::Entry as ManifestEntry;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    io::Read,
+    os::{fd::AsRawFd, unix::fs::MetadataExt},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
+};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{0}")]
+    Refused(String),
+    #[error("installation I/O: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("installation document: {0}")]
+    Spec(#[from] spec::InstallError),
+    #[error("installation journal: {0}")]
+    Json(#[from] serde_json::Error),
+}
+impl Error {
+    fn refuse(message: impl Into<String>) -> Self {
+        Self::Refused(message.into())
+    }
+}
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+fn digest(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Planned,
+    Downloading,
+    Building,
+    Installed,
+    Failed,
+    Cancelled,
+    OutcomeUnknown,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InputObservation {
+    pub origin: String,
+    pub identity: String,
+    pub expected_sha256: Option<String>,
+    pub observed_sha256: String,
+    pub hash_coverage: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstalledPackage {
+    pub name: String,
+    pub version: String,
+    pub origin: Option<String>,
+    pub sha256: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Receipt {
+    pub schema_version: u32,
+    pub operation_id: String,
+    pub spec_digest: String,
+    pub plan_digest: String,
+    pub lock_digest: Option<String>,
+    pub mode: Mode,
+    pub limits: Limits,
+    pub warnings: Vec<String>,
+    pub inputs: Vec<InputObservation>,
+    pub installed_packages: Vec<InstalledPackage>,
+    pub toolchain: BTreeMap<String, String>,
+    pub manifest: Vec<ManifestEntry>,
+    pub build_log_sha256: String,
+    pub result: State,
+    pub settings: BTreeMap<String, String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Job {
+    pub schema_version: u32,
+    pub operation_id: String,
+    pub spec_digest: String,
+    pub plan_digest: String,
+    pub directory: PathBuf,
+    pub home: PathBuf,
+    pub state: State,
+    pub limits: Limits,
+    pub charged: bool,
+    pub disk_bytes: u64,
+    pub error: Option<String>,
+    pub process: Option<process::Identity>,
+    pub owner: process::Identity,
+    pub spawn_pending: bool,
+    #[serde(default)]
+    pub scope: Option<limits::ScopeIdentity>,
+}
+#[derive(Clone, Default)]
+pub struct Cancellation(Arc<AtomicBool>);
+impl Cancellation {
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+/// The caller supplies current host policy and separate deployment commitments.
+/// Neither a spec nor an installation grants registration or launch authority.
+#[derive(Clone)]
+pub struct Worker {
+    host: HostFacts,
+    inputs: Arc<dyn InputProvider>,
+    reserve: u64,
+    deployment_commitments: u64,
+}
+impl Worker {
+    pub fn new(
+        host: HostFacts,
+        inputs: Arc<dyn InputProvider>,
+        reserve: u64,
+        deployment_commitments: u64,
+    ) -> Self {
+        Self {
+            host,
+            inputs,
+            reserve,
+            deployment_commitments,
+        }
+    }
+    /// Remeasure facts without importing any engine or invoking metadata hooks.
+    /// Pure S2 preview still executes nothing; this execution-side measurement
+    /// is deliberately separate from it.
+    pub async fn host_facts(&self) -> Result<HostFacts> {
+        let mut host = self.host.clone();
+        host.platform = spec::Platform {
+            os: std::env::consts::OS.into(),
+            arch: std::env::consts::ARCH.into(),
+        };
+        let home = std::fs::symlink_metadata(&host.home)
+            .map_err(|_| Error::refuse("install_root_unavailable"))?;
+        if !home.is_dir() || home.uid() != unsafe { libc::geteuid() } {
+            return Err(Error::refuse("install_root_unavailable"));
+        }
+        host.cgroup_available = limits::delegated_parent().is_some();
+        host.strict_sandbox_available = inputs::sandbox_available().await;
+        if let Some(python) = &mut host.python {
+            let mut command = tokio::process::Command::new(&python.executable);
+            command
+                .args([
+                    "-I",
+                    "-S",
+                    "-B",
+                    "-c",
+                    "import sys; print('.'.join(map(str,sys.version_info[:3])))",
+                ])
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .stdin(std::process::Stdio::null())
+                .kill_on_drop(true);
+            let output = tokio::time::timeout(Duration::from_secs(5), command.output())
+                .await
+                .map_err(|_| Error::refuse("interpreter_measurement_timeout"))??;
+            if !output.status.success() || output.stdout.len() > 128 {
+                return Err(Error::refuse("interpreter_unavailable"));
+            }
+            python.version = String::from_utf8_lossy(&output.stdout).trim().into();
+        }
+        Ok(host)
+    }
+
+    /// Repeated requests inspect the same immutable operation; no implicit retry.
+    pub async fn install(
+        &self,
+        operation: &str,
+        verified: &VerifiedSpec,
+        confirmed: &str,
+        cancellation: Cancellation,
+    ) -> Result<Job> {
+        token(operation)?;
+        let host = self.host_facts().await?;
+        let plan = spec::preview(verified, &host)?;
+        if confirmed != plan.digest {
+            return Err(Error::refuse("confirmation_stale"));
+        }
+        let root = root(&host)?;
+        let _root_lock = Lock::acquire(&root, Path::new(".lock"), false)?
+            .ok_or_else(|| Error::refuse("install_root_busy"))?;
+        let relative = Path::new(operation);
+        let directory = host.install_root.join(relative);
+        if directory.exists() || std::fs::symlink_metadata(&directory).is_ok() {
+            let dir = safe_fs::Directory::open(&directory)?;
+            let job = read_job(&dir)?;
+            if job.operation_id != operation
+                || job.spec_digest != plan.spec_digest
+                || job.plan_digest != confirmed
+            {
+                return Err(Error::refuse("operation_conflict"));
+            }
+            return Ok(job);
+        }
+        let mut charges = self.deployment_commitments;
+        let mut disk_reservations = 0u64;
+        for entry in std::fs::read_dir(&host.install_root)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let dir = safe_fs::Directory::open(&entry.path())?;
+            let job =
+                read_job(&dir).map_err(|_| Error::refuse("installation_accounting_unknown"))?;
+            if job.charged {
+                charges = charges.saturating_add(job.limits.memory);
+                disk_reservations = disk_reservations
+                    .saturating_add(job.limits.disk.saturating_sub(dir.disk_bytes()?));
+            }
+        }
+        limits::headroom(self.reserve, charges, plan.limits.memory)?;
+        limits::disk_headroom(&host.install_root, disk_reservations, plan.limits.disk)?;
+        root.create_dir(relative)?;
+        let dir = safe_fs::Directory::open(&directory)?;
+        dir.write(Path::new(".lock"), b"")?;
+        let _lock = Lock::acquire(&dir, Path::new(".lock"), false)?
+            .ok_or_else(|| Error::refuse("operation_busy"))?;
+        let mut job = Job {
+            schema_version: 1,
+            operation_id: operation.into(),
+            spec_digest: plan.spec_digest.clone(),
+            plan_digest: confirmed.into(),
+            directory: directory.clone(),
+            home: host.home.clone(),
+            state: State::Planned,
+            limits: plan.limits.clone(),
+            charged: true,
+            disk_bytes: 0,
+            error: None,
+            process: None,
+            owner: process::Identity::read(std::process::id())?,
+            spawn_pending: false,
+            scope: None,
+        };
+        dir.write(Path::new("plan.json"), &serde_json::to_vec(&plan)?)?;
+        persist(&dir, &job)?;
+        drop(_root_lock);
+        let scope = if host.cgroup_available {
+            Some(limits::Scope::create(
+                &limits::delegated_parent().ok_or_else(|| Error::refuse("confirmation_stale"))?,
+                operation,
+                &plan.limits,
+            )?)
+        } else {
+            None
+        };
+        job.scope = scope
+            .as_ref()
+            .map(|scope| limits::ScopeIdentity::read(&scope.path))
+            .transpose()?;
+        persist(&dir, &job)?;
+        let mut runner = process::Runner {
+            job: &mut job,
+            dir: &dir,
+            cancel: cancellation.0,
+            deadline: Instant::now() + Duration::from_secs(plan.limits.timeout),
+            scope: scope.as_ref().map(|s| s.path.clone()),
+            log: Vec::new(),
+            last_output: Vec::new(),
+        };
+        let result = self
+            .execute(verified, &plan, &mut runner)
+            .await
+            .and_then(|mut receipt| {
+                receipt.result = State::Installed;
+                let bytes = serde_json::to_vec(&receipt)?;
+                if bytes.len() as u64 > MAX_RECEIPT {
+                    return Err(Error::refuse("receipt_limit"));
+                }
+                if dir.disk_bytes()?.saturating_add(bytes.len() as u64) > plan.limits.disk {
+                    return Err(Error::refuse("disk_limit"));
+                }
+                // A publication I/O failure may have happened after rename. Keep
+                // output and charges until reconciliation can inspect the marker.
+                dir.write(Path::new("receipt.complete.json"), &bytes)
+                    .map_err(|_| Error::refuse("outcome_unknown"))?;
+                Ok(())
+            });
+        match result {
+            Ok(()) => {
+                runner.job.state = State::Installed;
+                runner.job.charged = false;
+                runner.job.disk_bytes = dir.disk_bytes()?;
+            }
+            Err(error) => {
+                let reason = error.to_string();
+                let uncertain = reason == "outcome_unknown"
+                    || runner
+                        .job
+                        .scope
+                        .as_ref()
+                        .is_some_and(|scope| scope.populated(operation).unwrap_or(true))
+                    || runner.job.spawn_pending
+                    || runner
+                        .job
+                        .process
+                        .as_ref()
+                        .is_some_and(|p| process::group_present(p.pid).unwrap_or(true));
+                runner.job.state = if uncertain {
+                    State::OutcomeUnknown
+                } else if reason == "cancelled" {
+                    State::Cancelled
+                } else {
+                    State::Failed
+                };
+                runner.job.charged = uncertain;
+                runner.job.error = Some(reason);
+                let mut receipt = match dir.read(Path::new("receipt.incomplete.json"), 16 << 20) {
+                    Ok(bytes) => serde_json::from_slice(&bytes)?,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        empty_receipt(&plan, runner.job)
+                    }
+                    Err(error) => return Err(error.into()),
+                };
+                receipt.result = runner.job.state;
+                receipt.build_log_sha256 = digest(&runner.log);
+                if inspect_reports(&dir, &mut receipt).is_err() {
+                    receipt.warnings.push("Failure-time installer reports are incomplete; dependency hash coverage may be unknown.".into());
+                }
+                dir.write(
+                    Path::new("receipt.incomplete.json"),
+                    &serde_json::to_vec(&receipt)?,
+                )?;
+                if !uncertain {
+                    cleanup(&dir)?;
+                }
+            }
+        }
+        dir.write(Path::new("build.log"), &runner.log)?;
+        runner.job.disk_bytes = dir.disk_bytes()?;
+        persist(&dir, runner.job)?;
+        Ok(job)
+    }
+
+    async fn execute(
+        &self,
+        verified: &VerifiedSpec,
+        plan: &InstallPlan,
+        runner: &mut process::Runner<'_>,
+    ) -> Result<Receipt> {
+        for name in [
+            "downloads",
+            "patches",
+            "reports",
+            "home",
+            "tmp",
+            "cache",
+            "wheels",
+        ] {
+            runner.dir.create_dir(Path::new(name))?;
+        }
+        if plan.mode == Mode::Strict {
+            for name in ["source", "venv", "build", "prefix"] {
+                runner.dir.create_dir(Path::new(name))?;
+            }
+        }
+        let mut receipt = empty_receipt(plan, runner.job);
+        runner.dir.write(
+            Path::new("receipt.incomplete.json"),
+            &serde_json::to_vec(&receipt)?,
+        )?;
+        runner.job.state = State::Downloading;
+        persist(runner.dir, runner.job)?;
+        // Downloads are staged before any package metadata or upstream build executes.
+        for download in &plan.downloads {
+            let source = verified.document.source.as_ref().is_some_and(|s| {
+                (s.git == download.origin && s.commit == download.identity)
+                    || s.submodules
+                        .iter()
+                        .any(|m| m.git == download.origin && m.commit == download.identity)
+            });
+            // An unresolved index is data disclosed by the plan, not a wheel URL.
+            let download_path = rebase_path(
+                &download.destination,
+                &plan.destination,
+                &runner.job.directory,
+            )?;
+            let download_relative = download_path
+                .strip_prefix(&runner.job.directory)
+                .map_err(|_| Error::refuse("unsafe_download_destination"))?;
+            if let Some(parent) = download_relative.parent() {
+                runner.dir.create_dir(parent)?;
+            }
+            // The isolated installer resolves it and checks index-supplied hashes.
+            if !source && download.bytes.is_none() {
+                continue;
+            }
+            if source {
+                self.stage_source(download, plan, runner).await?;
+            } else {
+                let destination = rebase_path(
+                    &download.destination,
+                    &plan.destination,
+                    &runner.job.directory,
+                )?;
+                let remaining = remaining_disk(runner)?;
+                tokio::select! {
+                    result = self.inputs.artifact(&download.origin, &destination, remaining) => result?,
+                    _ = tokio::time::sleep_until(runner.deadline.into()) => return Err(Error::refuse("timeout")),
+                    _ = wait_cancel(runner) => return Err(Error::refuse("cancelled")),
+                }
+            }
+            let destination = rebase_path(
+                &download.destination,
+                &plan.destination,
+                &runner.job.directory,
+            )?;
+            let relative = destination
+                .strip_prefix(&runner.job.directory)
+                .map_err(|_| Error::refuse("unsafe_download_destination"))?;
+            let (hash, bytes) = hash_file(runner.dir.open_file(relative)?, plan.limits.disk)?;
+            receipt.inputs.push(InputObservation {
+                origin: download.origin.clone(),
+                identity: download.identity.clone(),
+                expected_sha256: download.expected_sha256.clone(),
+                observed_sha256: hash.clone(),
+                hash_coverage: if download
+                    .expected_sha256
+                    .as_ref()
+                    .is_some_and(|h| h != &hash)
+                {
+                    "expected hash mismatch"
+                } else if download.expected_sha256.is_some() {
+                    "expected hash verified"
+                } else {
+                    "no hash provided by the index; observed hash only"
+                }
+                .into(),
+            });
+            remaining_disk(runner)?;
+            runner.dir.write(
+                Path::new("receipt.incomplete.json"),
+                &serde_json::to_vec(&receipt)?,
+            )?;
+            if download.bytes.is_some_and(|n| n != bytes) {
+                return Err(Error::refuse("artifact_size_mismatch"));
+            }
+            if download
+                .expected_sha256
+                .as_ref()
+                .is_some_and(|h| h != &hash)
+            {
+                return Err(Error::refuse("artifact SHA-256 mismatch"));
+            }
+        }
+        for patch in &verified.patches {
+            spec::verify_artifact(&patch.bytes, Some(&patch.declaration.sha256))?;
+            let relative = Path::new("patches").join(&patch.declaration.path);
+            if let Some(parent) = relative.parent() {
+                runner.dir.create_dir(parent)?;
+            }
+            runner.dir.write(&relative, &patch.bytes)?;
+            receipt.inputs.push(InputObservation {
+                origin: patch.declaration.path.clone(),
+                identity: "patch".into(),
+                expected_sha256: Some(patch.declaration.sha256.clone()),
+                observed_sha256: digest(&patch.bytes),
+                hash_coverage: "expected hash verified".into(),
+            });
+        }
+        if plan.mode == Mode::Strict {
+            let lock = verified
+                .lock
+                .as_ref()
+                .ok_or_else(|| Error::refuse("strict_lock_missing"))?;
+            for artifact in lock.artifacts.iter().filter(|a| {
+                matches!(
+                    a.role,
+                    spec::ArtifactRole::Python | spec::ArtifactRole::BuildTool
+                )
+            }) {
+                let download = plan
+                    .downloads
+                    .iter()
+                    .find(|d| d.origin == artifact.url)
+                    .ok_or_else(|| Error::refuse("locked_interpreter_missing"))?;
+                let relative = download
+                    .destination
+                    .strip_prefix(&plan.destination)
+                    .map_err(|_| Error::refuse("unsafe_locked_path"))?;
+                let target = if artifact.role == spec::ArtifactRole::Python {
+                    PathBuf::from("interpreter")
+                } else {
+                    Path::new("tools").join(&artifact.id)
+                };
+                archive::extract(runner.dir, relative, &target, remaining_disk(runner)?)?;
+                if artifact.role == spec::ArtifactRole::BuildTool {
+                    let binary = if artifact.name == "rust" {
+                        "rustc"
+                    } else {
+                        &artifact.name
+                    };
+                    let executable = artifact
+                        .path
+                        .as_ref()
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|| Path::new("bin").join(binary));
+                    if executable.file_name().is_none_or(|name| name != binary)
+                        || runner
+                            .dir
+                            .open_file(&target.join(executable))?
+                            .metadata()?
+                            .mode()
+                            & 0o111
+                            == 0
+                    {
+                        return Err(Error::refuse("locked_tool_not_executable"));
+                    }
+                }
+            }
+        }
+        self.measure_tools(plan, runner, &mut receipt).await?;
+        runner.dir.write(
+            Path::new("receipt.incomplete.json"),
+            &serde_json::to_vec(&receipt)?,
+        )?;
+        runner.job.state = State::Building;
+        persist(runner.dir, runner.job)?;
+        if plan.spec.build.backend == Backend::NativeArchive {
+            let artifact = if let Some(lock) = &verified.lock {
+                let archive = lock
+                    .artifacts
+                    .iter()
+                    .find(|a| a.role == spec::ArtifactRole::Archive)
+                    .ok_or_else(|| Error::refuse("locked_archive_missing"))?;
+                plan.downloads
+                    .iter()
+                    .find(|d| d.origin == archive.url)
+                    .ok_or_else(|| Error::refuse("locked_archive_missing"))?
+                    .destination
+                    .strip_prefix(&plan.destination)
+                    .map_err(|_| Error::refuse("unsafe_locked_path"))?
+                    .to_owned()
+            } else {
+                PathBuf::from("downloads/archive")
+            };
+            archive::extract(
+                runner.dir,
+                &artifact,
+                Path::new("prefix"),
+                remaining_disk(runner)?,
+            )?;
+        }
+        let mut source_inspected = false;
+        for invocation in &plan.invocations {
+            let mut invocation =
+                rebase_invocation(invocation, &plan.destination, &runner.job.directory)?;
+            let is_source_command = invocation.argv.first().is_some_and(|p| p == "git");
+            let is_patch = invocation.argv.iter().any(|a| a == "apply");
+            let is_checkout = is_source_command && invocation.argv.iter().any(|a| a == "checkout");
+            if (!is_source_command || is_patch) && !source_inspected && plan.spec.source.is_some() {
+                inspect_source(runner.dir, &plan.spec)?;
+                source_inspected = true;
+            }
+            if invocation.argv.iter().any(|a| a == "apply") {
+                inspect_patch_context(runner.dir, verified, &invocation)?;
+            }
+            if let Some(index) = invocation
+                .argv
+                .iter()
+                .position(|a| a.starts_with("@built-wheel:"))
+            {
+                let wheel = validate_wheel(runner.dir, &plan.spec)?;
+                invocation.argv[index] = runner
+                    .job
+                    .directory
+                    .join(wheel)
+                    .to_string_lossy()
+                    .into_owned();
+            }
+            let invocation = if plan.mode == Mode::Strict {
+                inputs::confine(invocation, &runner.job.directory)?
+            } else {
+                invocation
+            };
+            runner
+                .run(&invocation.argv, &invocation.cwd, &invocation.env)
+                .await?;
+            remaining_disk(runner)?;
+            if is_checkout {
+                // A main-tree link must not redirect the next explicit
+                // submodule initialization outside the private source tree.
+                validate_source_links(&runner.dir.entries_under(
+                    Path::new("source"),
+                    true,
+                    false,
+                )?)?;
+                source_inspected = plan
+                    .spec
+                    .source
+                    .as_ref()
+                    .is_some_and(|s| s.tree_sha256.is_none());
+            }
+        }
+        inspect_reports(runner.dir, &mut receipt)?;
+        if plan.spec.build.backend == Backend::PythonWheel {
+            let python = runner
+                .job
+                .directory
+                .join("venv/bin/python")
+                .to_string_lossy()
+                .into_owned();
+            let argv = vec![
+                python,
+                "-I".into(),
+                "-B".into(),
+                "-m".into(),
+                "pip".into(),
+                "--isolated".into(),
+                "check".into(),
+            ];
+            let cwd = runner.job.directory.clone();
+            let inspection = Invocation {
+                argv,
+                cwd,
+                env: receipt.settings.clone(),
+            };
+            let inspection = if plan.mode == Mode::Strict {
+                inputs::confine(inspection, &runner.job.directory)?
+            } else {
+                inspection
+            };
+            runner
+                .run(&inspection.argv, &inspection.cwd, &inspection.env)
+                .await?;
+        }
+        let output = if plan.spec.build.backend == Backend::PythonWheel {
+            "venv"
+        } else {
+            "prefix"
+        };
+        receipt.manifest = runner.dir.entries_under(Path::new(output), false, true)?;
+        if !receipt.manifest.iter().any(|entry| entry.sha256.is_some()) {
+            return Err(Error::refuse("empty_output_manifest"));
+        }
+        if plan.spec.build.backend == Backend::PythonWheel {
+            inspect_distribution_metadata(runner.dir, &plan.spec, &mut receipt)?;
+        }
+        receipt.build_log_sha256 = digest(&runner.log);
+        Ok(receipt)
+    }
+
+    async fn stage_source(
+        &self,
+        download: &spec::Download,
+        plan: &InstallPlan,
+        runner: &mut process::Runner<'_>,
+    ) -> Result<()> {
+        let destination = rebase_path(
+            &download.destination,
+            &plan.destination,
+            &runner.job.directory,
+        )?;
+        let limit = remaining_disk(runner)?;
+        let mirrored = tokio::select! {
+            result = self.inputs.source_bundle(&download.origin, &download.identity, &destination, limit) => result?,
+            _ = tokio::time::sleep_until(runner.deadline.into()) => return Err(Error::refuse("timeout")),
+            _ = wait_cancel(runner) => return Err(Error::refuse("cancelled")),
+        };
+        if mirrored {
+            return Ok(());
+        }
+        let staging = runner.job.directory.join("fetch-source");
+        if staging.exists() {
+            runner.dir.remove(Path::new("fetch-source"))?;
+        }
+        let env = plan
+            .invocations
+            .first()
+            .map(|i| rebase_env(&i.env, &plan.destination, &runner.job.directory))
+            .unwrap_or_default();
+        let cwd = runner.job.directory.clone();
+        runner
+            .run(
+                &git_args([
+                    "init".into(),
+                    "--bare".into(),
+                    staging.to_string_lossy().into_owned(),
+                ]),
+                &cwd,
+                &env,
+            )
+            .await?;
+        runner
+            .run(
+                &git_args([
+                    "fetch".into(),
+                    "--no-tags".into(),
+                    "--no-recurse-submodules".into(),
+                    "--".into(),
+                    download.origin.clone(),
+                    download.identity.clone(),
+                ]),
+                &staging,
+                &env,
+            )
+            .await?;
+        runner
+            .run(
+                &git_args([
+                    "update-ref".into(),
+                    "refs/heads/selected".into(),
+                    download.identity.clone(),
+                ]),
+                &staging,
+                &env,
+            )
+            .await?;
+        runner
+            .run(
+                &git_args([
+                    "bundle".into(),
+                    "create".into(),
+                    destination.to_string_lossy().into_owned(),
+                    "refs/heads/selected".into(),
+                ]),
+                &staging,
+                &env,
+            )
+            .await?;
+        runner.dir.remove(Path::new("fetch-source"))?;
+        Ok(())
+    }
+    async fn measure_tools(
+        &self,
+        plan: &InstallPlan,
+        runner: &mut process::Runner<'_>,
+        receipt: &mut Receipt,
+    ) -> Result<()> {
+        receipt.toolchain.insert(
+            "platform".into(),
+            format!("{} {}", plan.host.platform.os, plan.host.platform.arch),
+        );
+        if let Some(python) = &plan.spec.python {
+            let executable = if plan.mode == Mode::Strict {
+                runner.job.directory.join("interpreter/bin/python")
+            } else {
+                plan.host
+                    .python
+                    .as_ref()
+                    .ok_or_else(|| Error::refuse("interpreter_unavailable"))?
+                    .executable
+                    .clone()
+            };
+            let invocation = Invocation {
+                argv: vec![
+                    executable.to_string_lossy().into_owned(),
+                    "-I".into(),
+                    "-S".into(),
+                    "-B".into(),
+                    "-c".into(),
+                    "import sys; print('.'.join(map(str,sys.version_info[:3])))".into(),
+                ],
+                cwd: runner.job.directory.clone(),
+                env: receipt.settings.clone(),
+            };
+            let invocation = if plan.mode == Mode::Strict {
+                inputs::confine(invocation, &runner.job.directory)?
+            } else {
+                invocation
+            };
+            runner
+                .run(&invocation.argv, &invocation.cwd, &invocation.env)
+                .await?;
+            let observed = String::from_utf8_lossy(&runner.last_output)
+                .trim()
+                .to_owned();
+            if observed != python.version {
+                return Err(Error::refuse("interpreter_version_mismatch"));
+            }
+            receipt.toolchain.insert("python".into(), observed);
+            runner.dir.write(
+                Path::new("receipt.incomplete.json"),
+                &serde_json::to_vec(receipt)?,
+            )?;
+        }
+        receipt.toolchain.insert(
+            "kernel".into(),
+            std::fs::read_to_string("/proc/sys/kernel/osrelease")?
+                .trim()
+                .into(),
+        );
+        for tool in plan
+            .spec
+            .build
+            .tools
+            .iter()
+            .chain(plan.spec.prerequisites.compiler.iter())
+        {
+            let name = serde_json::to_value(tool.name)?
+                .as_str()
+                .ok_or_else(|| Error::refuse("invalid_tool"))?
+                .to_owned();
+            let program = if name == "rust" { "rustc" } else { &name };
+            let cwd = runner.job.directory.clone();
+            let invocation = Invocation {
+                argv: vec![program.into(), "--version".into()],
+                cwd,
+                env: receipt.settings.clone(),
+            };
+            let invocation = if plan.mode == Mode::Strict {
+                inputs::confine(invocation, &runner.job.directory)?
+            } else {
+                invocation
+            };
+            runner
+                .run(&invocation.argv, &invocation.cwd, &invocation.env)
+                .await?;
+            let observed = String::from_utf8_lossy(&runner.last_output)
+                .trim()
+                .to_owned();
+            if !observed
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '+' || c == '-'))
+                .any(|word| word == tool.version)
+            {
+                return Err(Error::refuse(format!(
+                    "prerequisite_version_mismatch: {name}"
+                )));
+            }
+            receipt.toolchain.insert(name, observed);
+            runner.dir.write(
+                Path::new("receipt.incomplete.json"),
+                &serde_json::to_vec(receipt)?,
+            )?;
+        }
+        if let Some(version) = &plan.spec.prerequisites.cuda_toolkit {
+            let cwd = runner.job.directory.clone();
+            let invocation = Invocation {
+                argv: vec!["nvcc".into(), "--version".into()],
+                cwd,
+                env: receipt.settings.clone(),
+            };
+            let invocation = if plan.mode == Mode::Strict {
+                inputs::confine(invocation, &runner.job.directory)?
+            } else {
+                invocation
+            };
+            runner
+                .run(&invocation.argv, &invocation.cwd, &invocation.env)
+                .await?;
+            let observed = String::from_utf8_lossy(&runner.last_output)
+                .trim()
+                .to_owned();
+            if !observed.contains(&format!("release {version},")) {
+                return Err(Error::refuse("cuda_toolkit_prerequisite_mismatch"));
+            }
+            receipt.toolchain.insert("cuda_toolkit".into(), observed);
+            runner.dir.write(
+                Path::new("receipt.incomplete.json"),
+                &serde_json::to_vec(receipt)?,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn inspect(&self, operation: &str) -> Result<Job> {
+        token(operation)?;
+        let dir = safe_fs::Directory::open(&self.host.install_root.join(operation))?;
+        let mut job = read_job(&dir)?;
+        validate_job(&job_directory(&self.host, operation), operation, &job)?;
+        if job.state == State::Installed && read_complete(&dir, &job).is_err() {
+            job.state = State::OutcomeUnknown;
+            job.charged = true;
+        }
+        Ok(job)
+    }
+    /// A restart never replays a build. Missing ownership evidence retains charges.
+    pub fn reconcile(&self, operation: &str) -> Result<Job> {
+        token(operation)?;
+        let dir = safe_fs::Directory::open(&self.host.install_root.join(operation))?;
+        let Some(_lock) = Lock::acquire(&dir, Path::new(".lock"), true)? else {
+            return self.inspect(operation);
+        };
+        let mut job = read_job(&dir)?;
+        validate_job(&job_directory(&self.host, operation), operation, &job)?;
+        if process::terminal(job.state) {
+            return self.inspect(operation);
+        }
+        if dir.open_file(Path::new("receipt.complete.json")).is_ok() {
+            read_complete(&dir, &job)?;
+            job.state = State::Installed;
+            job.charged = false;
+            job.process = None;
+            persist(&dir, &job)?;
+            return Ok(job);
+        }
+        let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+        let absent = if job.owner.boot != boot.trim() {
+            true
+        } else if let Some(scope) = &job.scope {
+            // A vanished or replaced scope is not evidence of process exit.
+            !scope.populated(operation).unwrap_or(true)
+        } else if job.spawn_pending {
+            false
+        } else if let Some(identity) = &job.process {
+            !process::group_present(identity.pid)?
+        } else {
+            true
+        };
+        if absent {
+            job.state = State::Failed;
+            job.error = Some("worker_exit_reconciled".into());
+            job.charged = false;
+            job.process = None;
+            finish_interrupted_receipt(&dir, &job)?;
+            cleanup(&dir)?;
+        } else {
+            job.state = State::OutcomeUnknown;
+            job.charged = true;
+            job.error = Some("worker_ownership_unknown".into());
+            if dir.open_file(Path::new("plan.json")).is_ok() {
+                finish_interrupted_receipt(&dir, &job)?;
+            }
+        }
+        persist(&dir, &job)?;
+        Ok(job)
+    }
+    /// Durable cancellation is observed by the owner before it cleans output.
+    pub async fn cancel(&self, operation: &str) -> Result<Job> {
+        token(operation)?;
+        let directory = job_directory(&self.host, operation);
+        let dir = safe_fs::Directory::open(&directory)?;
+        let job = self.inspect(operation)?;
+        if process::terminal(job.state) {
+            return Ok(job);
+        }
+        dir.write(Path::new("cancel.request"), b"cancel")?;
+        loop {
+            if let Some(lock) = Lock::acquire(&dir, Path::new(".lock"), true)? {
+                let mut job = read_job(&dir)?;
+                if dir.open_file(Path::new("receipt.complete.json")).is_ok() {
+                    drop(lock);
+                    return self.reconcile(operation);
+                }
+                if let Some(scope) = &job.scope {
+                    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+                    if job.owner.boot == boot.trim() && scope.populated(operation).is_ok() {
+                        std::fs::write(scope.path.join("cgroup.kill"), "1")?;
+                        let deadline = Instant::now() + Duration::from_secs(2);
+                        while scope.populated(operation).unwrap_or(true) {
+                            if Instant::now() >= deadline {
+                                job.state = State::OutcomeUnknown;
+                                job.charged = true;
+                                job.error = Some("cancellation_exit_unverified".into());
+                                persist(&dir, &job)?;
+                                return Ok(job);
+                            }
+                            tokio::time::sleep(Duration::from_millis(25)).await;
+                        }
+                        job.state = State::Cancelled;
+                        job.charged = false;
+                        job.process = None;
+                        job.spawn_pending = false;
+                        job.error = Some("cancelled".into());
+                        finish_interrupted_receipt(&dir, &job)?;
+                        cleanup(&dir)?;
+                        persist(&dir, &job)?;
+                        return Ok(job);
+                    }
+                }
+                drop(lock);
+                return self.reconcile(operation);
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+    pub fn receipt(&self, operation: &str) -> Result<Receipt> {
+        token(operation)?;
+        let directory = job_directory(&self.host, operation);
+        let dir = safe_fs::Directory::open(&directory)?;
+        let job = read_job(&dir)?;
+        validate_job(&directory, operation, &job)?;
+        if job.state != State::Installed {
+            return Err(Error::refuse("installation_incomplete"));
+        }
+        read_complete(&dir, &job)
+    }
+    pub fn uninstall_preview(&self, operation: &str, usage: &Usage) -> Result<UninstallPlan> {
+        let job = self.inspect(operation)?;
+        refuse_in_use(&job, usage)?;
+        let dir = safe_fs::Directory::open(&job.directory)?;
+        let files = dir.entries()?;
+        let bytes = serde_json::to_vec(&(operation, &files))?;
+        Ok(UninstallPlan {
+            operation_id: operation.into(),
+            files,
+            digest: digest(&[b"capyctl.engine-uninstall.v1\0".as_slice(), &bytes].concat()),
+        })
+    }
+    pub fn uninstall(&self, operation: &str, confirmed: &str, usage: &Usage) -> Result<()> {
+        token(operation)?;
+        let root = root(&self.host)?;
+        let _root_lock = Lock::acquire(&root, Path::new(".lock"), false)?
+            .ok_or_else(|| Error::refuse("install_root_busy"))?;
+        let dir = safe_fs::Directory::open(&self.host.install_root.join(operation))?;
+        let _lock = Lock::acquire(&dir, Path::new(".lock"), true)?
+            .ok_or_else(|| Error::refuse("installation_in_use"))?;
+        let plan = self.uninstall_preview(operation, usage)?;
+        if plan.digest != confirmed {
+            return Err(Error::refuse("confirmation_stale"));
+        }
+        root.remove(Path::new(operation))?;
+        Ok(())
+    }
+}
+
+/// Authoritative host usage must include retired profiles and retained bindings.
+/// S4 wires this leaf worker to the management ledger; callers may not infer use
+/// from the installation's registration status alone (SPEC §4.2 / ADR 0018).
+#[derive(Default)]
+pub struct Usage {
+    pub registered_profiles: Vec<String>,
+    pub running_or_uncertain_processes: Vec<String>,
+    pub retained_deployment_bindings: Vec<String>,
+}
+#[derive(Debug, Serialize)]
+pub struct UninstallPlan {
+    pub operation_id: String,
+    pub files: Vec<ManifestEntry>,
+    pub digest: String,
+}
+fn refuse_in_use(job: &Job, usage: &Usage) -> Result<()> {
+    if !usage.registered_profiles.is_empty()
+        || !usage.running_or_uncertain_processes.is_empty()
+        || !usage.retained_deployment_bindings.is_empty()
+        || job.charged
+        || !process::terminal(job.state)
+        || job
+            .process
+            .as_ref()
+            .is_some_and(|p| process::group_present(p.pid).unwrap_or(true))
+    {
+        return Err(Error::refuse("installation_in_use"));
+    }
+    Ok(())
+}
+fn token(id: &str) -> Result<()> {
+    if id.is_empty()
+        || id.len() > 128
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    {
+        Err(Error::refuse("invalid_operation_id"))
+    } else {
+        Ok(())
+    }
+}
+fn root(host: &HostFacts) -> Result<safe_fs::Directory> {
+    if !host.install_root.starts_with(&host.home) || host.install_root == host.home {
+        return Err(Error::refuse("install_root_unavailable"));
+    }
+    let dir = if host.install_root.exists() {
+        safe_fs::Directory::open(&host.install_root)?
+    } else {
+        safe_fs::Directory::create_all(&host.install_root)?
+    };
+    if dir.open_file(Path::new(".lock")).is_err() {
+        match dir.create_new_file(Path::new(".lock")) {
+            Ok(file) => file.sync_all()?,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(dir)
+}
+struct Lock(File);
+impl Lock {
+    fn acquire(dir: &safe_fs::Directory, name: &Path, nonblocking: bool) -> Result<Option<Self>> {
+        let file = dir.open_file(name)?;
+        let result = unsafe {
+            libc::flock(
+                file.as_raw_fd(),
+                libc::LOCK_EX | if nonblocking { libc::LOCK_NB } else { 0 },
+            )
+        };
+        if result == 0 {
+            Ok(Some(Self(file)))
+        } else {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::WouldBlock {
+                Ok(None)
+            } else {
+                Err(error.into())
+            }
+        }
+    }
+}
+impl Drop for Lock {
+    fn drop(&mut self) {
+        unsafe {
+            libc::flock(self.0.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}
+fn persist(dir: &safe_fs::Directory, job: &Job) -> Result<()> {
+    dir.write(Path::new("job.json"), &serde_json::to_vec(job)?)?;
+    Ok(())
+}
+fn read_job(dir: &safe_fs::Directory) -> Result<Job> {
+    Ok(serde_json::from_slice(
+        &dir.read(Path::new("job.json"), 1 << 20)?,
+    )?)
+}
+fn cleanup(dir: &safe_fs::Directory) -> Result<()> {
+    for name in [
+        "venv",
+        "prefix",
+        "build",
+        "source",
+        "fetch-source",
+        "wheels",
+        "tmp",
+        "cache",
+        "home",
+        "downloads",
+        "interpreter",
+        "tools",
+        "patches",
+        "reports",
+    ] {
+        match dir.remove(Path::new(name)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+fn rebase_path(path: &Path, old: &Path, new: &Path) -> Result<PathBuf> {
+    Ok(new.join(
+        path.strip_prefix(old)
+            .map_err(|_| Error::refuse("plan_path_outside_receipt"))?,
+    ))
+}
+fn rebase_env(env: &BTreeMap<String, String>, old: &Path, new: &Path) -> BTreeMap<String, String> {
+    env.iter()
+        .map(|(k, v)| {
+            (
+                k.clone(),
+                v.replace(
+                    old.to_string_lossy().as_ref(),
+                    new.to_string_lossy().as_ref(),
+                ),
+            )
+        })
+        .collect()
+}
+fn rebase_invocation(i: &Invocation, old: &Path, new: &Path) -> Result<Invocation> {
+    Ok(Invocation {
+        argv: i
+            .argv
+            .iter()
+            .map(|a| {
+                a.replace(
+                    old.to_string_lossy().as_ref(),
+                    new.to_string_lossy().as_ref(),
+                )
+            })
+            .collect(),
+        cwd: rebase_path(&i.cwd, old, new)?,
+        env: rebase_env(&i.env, old, new),
+    })
+}
+fn remaining_disk(runner: &process::Runner<'_>) -> Result<u64> {
+    runner
+        .job
+        .limits
+        .disk
+        .checked_sub(runner.dir.disk_bytes()?)
+        .ok_or_else(|| Error::refuse("disk_limit"))
+}
+fn hash_file(mut file: File, limit: u64) -> Result<(String, u64)> {
+    let mut hash = Sha256::new();
+    let mut bytes = 0u64;
+    let mut buffer = [0; 65536];
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        bytes = bytes
+            .checked_add(n as u64)
+            .filter(|&n| n <= limit)
+            .ok_or_else(|| Error::refuse("disk_limit"))?;
+        hash.update(&buffer[..n]);
+    }
+    Ok((hex::encode(hash.finalize()), bytes))
+}
+fn inspect_source(dir: &safe_fs::Directory, document: &spec::EngineInstall) -> Result<()> {
+    let expected = document
+        .source
+        .as_ref()
+        .and_then(|s| s.tree_sha256.as_ref());
+    let files = dir.entries_under(Path::new("source"), true, expected.is_some())?;
+    validate_source_links(&files)?;
+    if let Some(expected) = expected {
+        if digest(&serde_json::to_vec(&files)?) != *expected {
+            return Err(Error::refuse("source_tree_hash_mismatch"));
+        }
+    }
+    Ok(())
+}
+
+// SPEC §15.3 / ADR 0044: resolve only pinned link text, never host paths.
+// Internal and generated-tree links are valid; escapes and cycles are not.
+fn validate_source_links(files: &[ManifestEntry]) -> Result<()> {
+    let links: BTreeMap<_, _> = files
+        .iter()
+        .filter_map(|entry| {
+            Some((
+                entry.path.strip_prefix("source/")?,
+                entry.symlink.as_deref()?,
+            ))
+        })
+        .collect();
+    for (path, target) in &links {
+        if target.starts_with('/') {
+            return Err(Error::refuse("source_symlink_escape"));
+        }
+        let mut resolved = Path::new(path).parent().unwrap_or(Path::new("")).to_owned();
+        let mut pending: std::collections::VecDeque<_> = target.split('/').collect();
+        let mut followed = 0usize;
+        while let Some(part) = pending.pop_front() {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    if !resolved.pop() {
+                        return Err(Error::refuse("source_symlink_escape"));
+                    }
+                }
+                name => {
+                    resolved.push(name);
+                    if let Some(target) = links.get(
+                        resolved
+                            .to_str()
+                            .ok_or_else(|| Error::refuse("source_path_encoding"))?,
+                    ) {
+                        followed += 1;
+                        if followed > 64 {
+                            return Err(Error::refuse("source_symlink_cycle"));
+                        }
+                        if target.starts_with('/') {
+                            return Err(Error::refuse("source_symlink_escape"));
+                        }
+                        resolved.pop();
+                        for part in target.rsplit('/') {
+                            pending.push_front(part);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+fn inspect_reports(dir: &safe_fs::Directory, receipt: &mut Receipt) -> Result<()> {
+    let mut reports = Vec::new();
+    for entry in dir.entries_under(Path::new("reports"), false, false)? {
+        if !entry.path.ends_with(".json") {
+            continue;
+        }
+        let counter = Path::new(&entry.path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.parse::<u64>().ok())
+            .ok_or_else(|| Error::refuse("invalid_installer_report_name"))?;
+        reports.push((counter, entry));
+    }
+    reports.sort_unstable_by_key(|(counter, _)| *counter);
+    for (_, entry) in reports {
+        let value: serde_json::Value =
+            serde_json::from_slice(&dir.read(Path::new(&entry.path), 16 << 20)?)?;
+        for installed in value["install"]
+            .as_array()
+            .ok_or_else(|| Error::refuse("invalid_installer_report"))?
+        {
+            let name = installed["metadata"]["name"]
+                .as_str()
+                .ok_or_else(|| Error::refuse("invalid_installer_report"))?
+                .to_owned();
+            let version = installed["metadata"]["version"]
+                .as_str()
+                .ok_or_else(|| Error::refuse("invalid_installer_report"))?
+                .to_owned();
+            let origin = installed["download_info"]["url"]
+                .as_str()
+                .map(str::to_owned);
+            let hash = installed["download_info"]["archive_info"]["hashes"]["sha256"]
+                .as_str()
+                .map(str::to_owned);
+            if let (Some(origin), Some(hash)) = (&origin, &hash) {
+                if !receipt.inputs.iter().any(|i| i.observed_sha256 == *hash) {
+                    receipt.inputs.push(InputObservation {
+                        origin:origin.clone(), identity:format!("{name}=={version}"),
+                        expected_sha256:None, observed_sha256:hash.clone(),
+                        hash_coverage:if origin.starts_with("file:") { "local artifact; observed hash" } else { "index hash coverage not independently reported; installer checks supplied index hashes; observed hash recorded" }.into(),
+                    });
+                }
+            }
+            receipt
+                .installed_packages
+                .retain(|p| !p.name.eq_ignore_ascii_case(&name));
+            receipt.installed_packages.push(InstalledPackage {
+                name,
+                version,
+                origin,
+                sha256: hash,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Git's apply rejects fuzzy context but permits offsets. Check the declared
+/// original hunk positions ourselves so even an offset application is refused.
+fn inspect_patch_context(
+    dir: &safe_fs::Directory,
+    verified: &VerifiedSpec,
+    invocation: &Invocation,
+) -> Result<()> {
+    let argument = invocation
+        .argv
+        .last()
+        .ok_or_else(|| Error::refuse("invalid_patch_invocation"))?;
+    let patch = verified
+        .patches
+        .iter()
+        .find(|p| argument.ends_with(&p.declaration.path))
+        .ok_or_else(|| Error::refuse("unverified_patch"))?;
+    verify_patch_context(dir, patch)
+}
+
+fn verify_patch_context(dir: &safe_fs::Directory, patch: &spec::VerifiedPatch) -> Result<()> {
+    let text = std::str::from_utf8(&patch.bytes).map_err(|_| Error::refuse("binary_patch"))?;
+    let mut original = String::new();
+    let mut offsets = Vec::new();
+    let mut position = 0usize;
+    let (mut old_remaining, mut new_remaining) = (0usize, 0usize);
+    for line in text.split_terminator('\n') {
+        if old_remaining != 0 || new_remaining != 0 {
+            match line.as_bytes().first() {
+                Some(b' ' | b'-') => {
+                    let start = offsets
+                        .get(position)
+                        .copied()
+                        .ok_or_else(|| Error::refuse("patch_context_mismatch"))?;
+                    let end = offsets
+                        .get(position + 1)
+                        .map(|&n| n - 1)
+                        .unwrap_or_else(|| original.len() - usize::from(original.ends_with('\n')));
+                    if original.get(start..end) != Some(&line[1..]) {
+                        return Err(Error::refuse("patch_context_mismatch"));
+                    }
+                    position += 1;
+                    old_remaining = old_remaining
+                        .checked_sub(1)
+                        .ok_or_else(|| Error::refuse("invalid_patch"))?;
+                    if line.starts_with(' ') {
+                        new_remaining = new_remaining
+                            .checked_sub(1)
+                            .ok_or_else(|| Error::refuse("invalid_patch"))?;
+                    }
+                }
+                Some(b'+') => {
+                    new_remaining = new_remaining
+                        .checked_sub(1)
+                        .ok_or_else(|| Error::refuse("invalid_patch"))?
+                }
+                Some(b'\\') => {}
+                _ => return Err(Error::refuse("invalid_patch")),
+            }
+        } else if let Some(path) = line.strip_prefix("--- ") {
+            let path = path
+                .split_whitespace()
+                .next()
+                .ok_or_else(|| Error::refuse("invalid_patch"))?;
+            offsets.clear();
+            if path == "/dev/null" {
+                original.clear();
+            } else {
+                let path = path
+                    .split('/')
+                    .skip(usize::from(patch.declaration.strip))
+                    .collect::<Vec<_>>()
+                    .join("/");
+                original = String::from_utf8(dir.read(&Path::new("source").join(path), 64 << 20)?)
+                    .map_err(|_| Error::refuse("binary_patch"))?;
+                if !original.is_empty() {
+                    offsets.push(0);
+                }
+                offsets.extend(
+                    original
+                        .match_indices('\n')
+                        .filter_map(|(index, _)| (index + 1 < original.len()).then_some(index + 1)),
+                );
+            }
+        } else if line.starts_with("@@ ") {
+            let mut fields = line.split_whitespace().skip(1);
+            let old = fields
+                .next()
+                .and_then(|s| s.strip_prefix('-'))
+                .ok_or_else(|| Error::refuse("invalid_patch"))?;
+            let new = fields
+                .next()
+                .and_then(|s| s.strip_prefix('+'))
+                .ok_or_else(|| Error::refuse("invalid_patch"))?;
+            let range = |value: &str| -> Result<(usize, usize)> {
+                let (start, count) = value.split_once(',').unwrap_or((value, "1"));
+                Ok((
+                    start.parse().map_err(|_| Error::refuse("invalid_patch"))?,
+                    count.parse().map_err(|_| Error::refuse("invalid_patch"))?,
+                ))
+            };
+            let (start, count) = range(old)?;
+            position = start.saturating_sub(1);
+            old_remaining = count;
+            new_remaining = range(new)?.1;
+        }
+    }
+    if old_remaining != 0 || new_remaining != 0 {
+        return Err(Error::refuse("invalid_patch"));
+    }
+    Ok(())
+}
+
+fn git_args<const N: usize>(args: [String; N]) -> Vec<String> {
+    let mut argv = spec::secure_git_argv();
+    argv.extend(args);
+    argv
+}
+
+fn job_directory(host: &HostFacts, operation: &str) -> PathBuf {
+    host.install_root.join(operation)
+}
+fn validate_job(directory: &Path, operation: &str, job: &Job) -> Result<()> {
+    if job.directory != directory || job.operation_id != operation {
+        return Err(Error::refuse("invalid_receipt_ownership"));
+    }
+    Ok(())
+}
+async fn wait_cancel(runner: &process::Runner<'_>) {
+    loop {
+        if runner.cancel.load(Ordering::Acquire)
+            || runner.dir.open_file(Path::new("cancel.request")).is_ok()
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+fn validate_wheel(dir: &safe_fs::Directory, document: &spec::EngineInstall) -> Result<PathBuf> {
+    let expected = match document.engine {
+        spec::Engine::Sglang => "sglang",
+        spec::Engine::Vllm => "vllm",
+        spec::Engine::Llamacpp => "llama_cpp_python",
+        spec::Engine::Tensorfold => "tensorfold",
+        spec::Engine::TensorrtLlm => "tensorrt_llm",
+    };
+    let wheels: Vec<_> = dir
+        .entries_under(Path::new("wheels"), false, false)?
+        .into_iter()
+        .filter(|e| e.path.ends_with(".whl"))
+        .collect();
+    if wheels.len() != 1
+        || wheels[0].symlink.is_some()
+        || !wheels[0]
+            .path
+            .strip_prefix("wheels/")
+            .is_some_and(|p| p.starts_with(&format!("{expected}-")) && !p.contains('/'))
+    {
+        return Err(Error::refuse("unexpected_built_wheel"));
+    }
+    Ok(PathBuf::from(&wheels[0].path))
+}
+
+const MAX_RECEIPT: u64 = 128 << 20;
+fn read_complete(dir: &safe_fs::Directory, job: &Job) -> Result<Receipt> {
+    let file = dir.open_file(Path::new("receipt.complete.json"))?;
+    if file.metadata()?.len() > MAX_RECEIPT {
+        return Err(Error::refuse("receipt_limit"));
+    }
+    let receipt: Receipt =
+        serde_json::from_reader(std::io::BufReader::new(file.take(MAX_RECEIPT + 1)))?;
+    if receipt.schema_version != 1
+        || receipt.operation_id != job.operation_id
+        || receipt.spec_digest != job.spec_digest
+        || receipt.plan_digest != job.plan_digest
+        || receipt.result != State::Installed
+        || receipt.manifest.is_empty()
+    {
+        return Err(Error::refuse("invalid_complete_receipt"));
+    }
+    Ok(receipt)
+}
+
+fn empty_receipt(plan: &InstallPlan, job: &Job) -> Receipt {
+    Receipt {
+        schema_version: 1,
+        operation_id: job.operation_id.clone(),
+        spec_digest: plan.spec_digest.clone(),
+        plan_digest: plan.digest.clone(),
+        lock_digest: plan.lock_digest.clone(),
+        mode: plan.mode,
+        limits: plan.limits.clone(),
+        warnings: plan.warnings.clone(),
+        inputs: Vec::new(),
+        installed_packages: Vec::new(),
+        toolchain: BTreeMap::new(),
+        manifest: Vec::new(),
+        build_log_sha256: digest(b""),
+        result: job.state,
+        settings: plan
+            .invocations
+            .first()
+            .map(|i| rebase_env(&i.env, &plan.destination, &job.directory))
+            .unwrap_or_default(),
+    }
+}
+fn finish_interrupted_receipt(dir: &safe_fs::Directory, job: &Job) -> Result<()> {
+    let mut receipt = match dir.read(Path::new("receipt.incomplete.json"), 16 << 20) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let mut plan: InstallPlan =
+                serde_json::from_slice(&dir.read(Path::new("plan.json"), 16 << 20)?)?;
+            let claimed = std::mem::take(&mut plan.digest);
+            let mut hash = Sha256::new();
+            hash.update(b"capyctl.engine-install.plan.v1\0");
+            hash.update(serde_json::to_vec(&plan)?);
+            if hex::encode(hash.finalize()) != job.plan_digest
+                || claimed != job.plan_digest
+                || plan.spec_digest != job.spec_digest
+            {
+                return Err(Error::refuse("stored_plan_mismatch"));
+            }
+            plan.digest = claimed;
+            empty_receipt(&plan, job)
+        }
+        Err(error) => return Err(error.into()),
+    };
+    receipt.result = job.state;
+    if inspect_reports(dir, &mut receipt).is_err() {
+        receipt.warnings.push("Interrupted installer reports are incomplete; dependency hash coverage may be unknown.".into());
+    }
+    let log = match dir.read(Path::new("build.log"), 65536) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error.into()),
+    };
+    receipt.build_log_sha256 = digest(&log);
+    dir.write(
+        Path::new("receipt.incomplete.json"),
+        &serde_json::to_vec(&receipt)?,
+    )?;
+    Ok(())
+}
+
+fn package_key(name: &str) -> String {
+    let mut key = String::with_capacity(name.len());
+    for character in name.chars() {
+        key.push(if matches!(character, '_' | '.') {
+            '-'
+        } else {
+            character.to_ascii_lowercase()
+        });
+    }
+    key
+}
+
+// ADR 0044 §4: installer reports establish origins/hashes, but the final
+// environment's metadata establishes installed versions, including bootstrap tools.
+fn inspect_distribution_metadata(
+    dir: &safe_fs::Directory,
+    document: &spec::EngineInstall,
+    receipt: &mut Receipt,
+) -> Result<()> {
+    use std::io::BufRead;
+    let version = &document
+        .python
+        .as_ref()
+        .ok_or_else(|| Error::refuse("interpreter_unavailable"))?
+        .version;
+    let major_minor = version
+        .rsplit_once('.')
+        .ok_or_else(|| Error::refuse("invalid_python_version"))?
+        .0;
+    let directory_prefix = format!("python{major_minor}");
+    let mut reported: BTreeMap<_, _> = std::mem::take(&mut receipt.installed_packages)
+        .into_iter()
+        .map(|package| (package_key(&package.name), package))
+        .collect();
+    let mut installed = BTreeMap::new();
+    for entry in &receipt.manifest {
+        let mut parts = entry.path.split('/');
+        if parts.next() != Some("venv")
+            || !parts.next().is_some_and(|p| p == "lib" || p == "lib64")
+            || !parts
+                .next()
+                .is_some_and(|p| p.starts_with(&directory_prefix))
+            || parts.next() != Some("site-packages")
+            || !parts.next().is_some_and(|p| p.ends_with(".dist-info"))
+            || parts.next() != Some("METADATA")
+            || parts.next().is_some()
+        {
+            continue;
+        }
+        let mut reader =
+            std::io::BufReader::new(dir.open_file(Path::new(&entry.path))?.take(1 << 20));
+        let (mut name, mut version) = (None, None);
+        let mut line = String::new();
+        while reader.read_line(&mut line)? != 0 {
+            if line.trim().is_empty() {
+                break;
+            }
+            if let Some((key, value)) = line.split_once(':') {
+                if key.eq_ignore_ascii_case("Name") {
+                    name = Some(value.trim().to_owned());
+                }
+                if key.eq_ignore_ascii_case("Version") {
+                    version = Some(value.trim().to_owned());
+                }
+            }
+            if name.is_some() && version.is_some() {
+                break;
+            }
+            line.clear();
+        }
+        let (name, version) = name
+            .zip(version)
+            .ok_or_else(|| Error::refuse("distribution_metadata_missing"))?;
+        let key = package_key(&name);
+        let prior = reported.remove(&key);
+        let (origin, sha256) = match prior {
+            Some(prior) if prior.version == version => (prior.origin, prior.sha256),
+            _ => (None, None),
+        };
+        if key == "pip" {
+            receipt.toolchain.insert("pip".into(), version.clone());
+        }
+        if installed
+            .insert(
+                key,
+                InstalledPackage {
+                    name,
+                    version,
+                    origin,
+                    sha256,
+                },
+            )
+            .is_some()
+        {
+            return Err(Error::refuse("duplicate_installed_distribution"));
+        }
+    }
+    let expected = document
+        .package
+        .as_ref()
+        .map(|p| p.name.as_str())
+        .unwrap_or(match document.engine {
+            spec::Engine::Sglang => "sglang",
+            spec::Engine::Vllm => "vllm",
+            spec::Engine::Llamacpp => "llama-cpp-python",
+            spec::Engine::Tensorfold => "tensorfold",
+            spec::Engine::TensorrtLlm => "tensorrt-llm",
+        });
+    let observed = installed
+        .get(&package_key(expected))
+        .ok_or_else(|| Error::refuse("installed_engine_missing"))?;
+    if document
+        .package
+        .as_ref()
+        .is_some_and(|package| package.version != observed.version)
+    {
+        return Err(Error::refuse("installed_version_mismatch"));
+    }
+    receipt.installed_packages = installed.into_values().collect();
+    Ok(())
+}

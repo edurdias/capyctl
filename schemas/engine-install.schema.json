@@ -79,6 +79,11 @@
             "strict"
           ],
           "default": "standard"
+        },
+        "only_binary": {
+          "type": "boolean",
+          "default": false,
+          "description": "Require binary artifacts for package installs; selected source builds still produce their own wheel."
         }
       },
       "required": []
@@ -287,12 +292,41 @@
               "type": "null"
             }
           ]
+        },
+        "submodules": {
+          "type": "array",
+          "maxItems": 128,
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/submodule"
+          }
         }
       },
       "required": [
         "git",
         "commit"
       ]
+    },
+    "submodule": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "pattern": "^(?!.*(?:^|/)(?:\\.|\\.\\.|\\.[gG][iI][tT])(?:/|$))(?!.*[\\\\:\\x00])[^/]+(?:/[^/]+)*$",
+          "maxLength": 4096
+        },
+        "git": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://[^/@?#]+(?:/[^?#]*)?$"
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        }
+      },
+      "required": ["path", "git", "commit"]
     },
     "patch": {
       "type": "object",

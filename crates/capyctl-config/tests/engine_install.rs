@@ -39,6 +39,7 @@ fn host() -> HostFacts {
         strict_sandbox_available: false,
         install_root: "/home/me/.local/share/capyctl/engine-installs".into(),
         home: "/home/me".into(),
+        tool_directories: Vec::new(),
     }
 }
 fn write_spec(root: &Path, value: &Value) -> PathBuf {
@@ -736,14 +737,24 @@ fn preview_has_no_network_process_or_filesystem_calls() {
     }
     let plan = install::preview(&parsed, &facts).unwrap();
     assert_eq!(plan.patches.len(), 1);
+    // The preview has passed the tripwire. Exit without test-thread allocator
+    // teardown, which may independently read a kernel overcommit setting.
+    unsafe {
+        libc::_exit(0);
+    }
 }
 
-#[test] // T54
+#[test] // T54, T55
 fn strict_source_lock_covers_tools_submodules_and_staged_interpreter() {
     let tmp = tempfile::tempdir().unwrap();
     let fixture_spec = install::load(&fixture()).unwrap();
     let mut spec = serde_json::to_value(&fixture_spec.document).unwrap();
     spec["patches"] = json!([]);
+    spec["source"]["submodules"] = json!([{
+        "path":"third_party/kernels",
+        "git":"https://example.invalid/kernels.git",
+        "commit":"e".repeat(40)
+    }]);
     spec["install"] = json!({"mode":"strict"});
     let mut lock = lock_for_package();
     lock["roots"] = json!(["source", "python"]);
@@ -824,6 +835,33 @@ fn strict_source_lock_covers_tools_submodules_and_staged_interpreter() {
         .unwrap_err()
         .to_string()
         .contains("build tool"));
+    for mutation in 0..3 {
+        let mut bad_spec = spec.clone();
+        match mutation {
+            0 => bad_spec["source"]["submodules"] = json!([]),
+            1 => bad_spec["source"]["submodules"][0]["commit"] = json!("f".repeat(40)),
+            _ => {
+                bad_spec["source"]["submodules"][0]["git"] =
+                    json!("https://example.invalid/other.git")
+            }
+        }
+        assert!(install::load(&write(&mut bad_spec, &lock)).is_err());
+    }
+    let mut duplicate = lock.clone();
+    let mut entry = duplicate["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "submodule")
+        .unwrap()
+        .clone();
+    entry["id"] = json!("duplicate-submodule");
+    duplicate["artifacts"].as_array_mut().unwrap().push(entry);
+    duplicate["roots"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("duplicate-submodule"));
+    assert!(install::load(&write(&mut spec, &duplicate)).is_err());
 }
 
 #[test] // T54
@@ -855,4 +893,271 @@ fn json_schemas_cover_the_closed_document_fields() {
         lock_schema["$defs"]["locked_artifact"]["additionalProperties"],
         false
     );
+    assert_eq!(
+        fields(&document["install"]),
+        fields(&schema["properties"]["install"]["properties"])
+    );
+    let source = install::parse(&source_spec().to_string())
+        .unwrap()
+        .source
+        .unwrap();
+    assert_eq!(
+        fields(&serde_json::to_value(source).unwrap()),
+        fields(&schema["$defs"]["source"]["properties"])
+    );
+    assert_eq!(schema["$defs"]["submodule"]["additionalProperties"], false);
+}
+
+fn source_spec() -> Value {
+    let mut spec = package();
+    spec.as_object_mut().unwrap().remove("package");
+    spec["source"] = json!({
+        "git":"https://example.invalid/source.git",
+        "commit":"a".repeat(40),
+        "submodules":[
+            {"path":"third_party/kernels/nested","git":"https://example.invalid/nested.git","commit":"c".repeat(40)},
+            {"path":"third_party/kernels","git":"https://example.invalid/kernels.git","commit":"b".repeat(40)}
+        ]
+    });
+    spec["build"]["packages"] = json!([{"name":"build","version":"1.3.0","index":"primary"}]);
+    spec
+}
+
+#[test] // T55 / ADR 0044: nested checkouts require explicit closed pins.
+fn explicit_submodules_require_closed_full_pins_and_safe_unique_paths() {
+    let base = source_spec();
+    install::parse(&base.to_string()).unwrap();
+    for (key, value) in [
+        ("commit", json!("main")),
+        ("commit", json!("abcdef")),
+        ("commit", json!("A".repeat(40))),
+        ("git", json!("file:///tmp/source")),
+        (
+            "git",
+            json!("https://name:secret@example.invalid/source.git"),
+        ),
+        ("path", json!("../escape")),
+        ("path", json!("/escape")),
+        ("path", json!("third_party//nested")),
+        ("path", json!("third_party/./nested")),
+        ("path", json!("third_party/../nested")),
+        ("path", json!("third_party\\nested")),
+        ("path", json!("third_party/.git/objects")),
+        ("path", json!("third_party/.GiT/objects")),
+        ("recursive", json!(true)),
+        ("command", json!(["sh"])),
+    ] {
+        let mut spec = base.clone();
+        spec["source"]["submodules"][0][key] = value;
+        assert!(install::parse(&spec.to_string()).is_err(), "{key}");
+    }
+    let mut spec = base.clone();
+    spec["source"]["submodules"][1]["path"] = spec["source"]["submodules"][0]["path"].clone();
+    assert!(install::parse(&spec.to_string()).is_err());
+    let mut spec = base.clone();
+    spec["source"]["submodules"] = json!(vec![base["source"]["submodules"][0].clone(); 129]);
+    assert!(install::parse(&spec.to_string()).is_err());
+    for field in ["requirements", "bootstrap", "script"] {
+        let mut spec = base.clone();
+        spec["install"][field] = json!("install.sh");
+        assert!(install::parse(&spec.to_string()).is_err());
+    }
+    let mut spec = base;
+    spec["install"] = json!({"only_binary":"true"});
+    assert!(install::parse(&spec.to_string()).is_err());
+}
+
+#[test] // T55: material submodule pins and binary policy bind consent.
+fn submodules_and_binary_policy_bind_plan_digest() {
+    let base = source_spec();
+    let original = digest(&base);
+    for (pointer, value) in [
+        ("/source/submodules/0/path", json!("third_party/other")),
+        (
+            "/source/submodules/0/git",
+            json!("https://example.invalid/other.git"),
+        ),
+        ("/source/submodules/0/commit", json!("d".repeat(40))),
+    ] {
+        let mut spec = base.clone();
+        *spec.pointer_mut(pointer).unwrap() = value;
+        assert_ne!(original, digest(&spec), "{pointer}");
+    }
+    let mut changed = base.clone();
+    changed["source"]["submodules"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    assert_ne!(original, digest(&changed));
+    let mut changed = base.clone();
+    changed["install"] = json!({"only_binary":true});
+    assert_ne!(original, digest(&changed));
+    changed["install"] = json!({"only_binary":false});
+    assert_eq!(original, digest(&changed));
+}
+
+#[test] // T55 / SPEC §15.3: Git never follows repository configuration.
+fn rendered_git_uses_isolated_config_explicit_bundles_and_parent_first_paths() {
+    let plan = install::preview(&verified(&source_spec()), &host()).unwrap();
+    assert_eq!(
+        plan.downloads[0].destination,
+        plan.destination.join("downloads/source.bundle")
+    );
+    for (index, submodule) in plan
+        .spec
+        .source
+        .as_ref()
+        .unwrap()
+        .submodules
+        .iter()
+        .enumerate()
+    {
+        let download = &plan.downloads[index + 1];
+        assert_eq!(download.origin, submodule.git);
+        assert_eq!(download.identity, submodule.commit);
+        assert_eq!(
+            download.destination,
+            plan.destination
+                .join(format!("downloads/submodule-{index}.bundle"))
+        );
+    }
+    let git = plan
+        .invocations
+        .iter()
+        .filter(|i| i.argv[0] == "git")
+        .collect::<Vec<_>>();
+    for call in &git {
+        for setting in [
+            "core.hooksPath=/dev/null",
+            "core.fsmonitor=false",
+            "core.attributesFile=/dev/null",
+            "core.autocrlf=false",
+            "credential.helper=",
+            "protocol.allow=never",
+            "submodule.recurse=false",
+            "fetch.recurseSubmodules=false",
+        ] {
+            assert!(call.argv.iter().any(|a| a == setting), "{setting}");
+        }
+        assert_eq!(call.env["GIT_CONFIG_GLOBAL"], "/dev/null");
+        assert_eq!(call.env["GIT_CONFIG_SYSTEM"], "/dev/null");
+        assert_eq!(call.env["GIT_CONFIG_NOSYSTEM"], "1");
+        assert_eq!(call.env["GIT_CONFIG_COUNT"], "0");
+        assert_eq!(call.env["GIT_ATTR_NOSYSTEM"], "1");
+        assert!(!call
+            .argv
+            .iter()
+            .any(|a| a == "submodule" || a.starts_with("https://")));
+        if call.argv.iter().any(|a| a == "init") {
+            assert!(call.argv.iter().any(|a| a == "--template="));
+        }
+        if call.argv.iter().any(|a| a == "fetch") {
+            assert!(call.argv.iter().any(|a| a == "--no-recurse-submodules"));
+        }
+    }
+    let parent = git
+        .iter()
+        .position(|i| {
+            i.cwd.ends_with("source/third_party/kernels") && i.argv.iter().any(|a| a == "checkout")
+        })
+        .unwrap();
+    let nested = git
+        .iter()
+        .position(|i| {
+            i.cwd.ends_with("source/third_party/kernels/nested")
+                && i.argv.iter().any(|a| a == "checkout")
+        })
+        .unwrap();
+    assert!(parent < nested);
+    let patched = install::preview(&install::load(&fixture()).unwrap(), &host()).unwrap();
+    let apply = patched
+        .invocations
+        .iter()
+        .find(|i| i.argv.iter().any(|a| a == "apply"))
+        .unwrap();
+    assert!(apply.argv.iter().any(|a| a == "--whitespace=error"));
+    assert!(!apply.argv.iter().any(|a| [
+        "--unidiff-zero",
+        "--recount",
+        "--ignore-whitespace",
+        "--ignore-space-change"
+    ]
+    .contains(&a.as_str())));
+}
+
+#[test] // T55 / ADR 0044: pip uses one selected index, reports every install.
+fn pip_install_reports_and_only_binary_never_replace_the_source_build() {
+    let mut spec = source_spec();
+    spec["install"] = json!({"only_binary":true});
+    spec["package_indexes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"other","url":"https://example.invalid/other"}));
+    spec["build"]["packages"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"wheel","version":"0.45.1","index":"other"}));
+    let plan = install::preview(&verified(&spec), &host()).unwrap();
+    let calls = plan
+        .invocations
+        .iter()
+        .filter(|i| i.argv.get(2).is_some_and(|a| a == "pip"))
+        .collect::<Vec<_>>();
+    assert_eq!(calls.len(), 3);
+    for (index, call) in calls.iter().enumerate() {
+        assert!(call.argv.iter().any(|a| a == "--disable-pip-version-check"));
+        let report = call.argv.iter().position(|a| a == "--report").unwrap();
+        assert_eq!(
+            Path::new(&call.argv[report + 1]),
+            plan.destination.join(format!("reports/{}.json", index + 1))
+        );
+        if index < 2 {
+            assert!(!call.argv.iter().any(|a| a == "--extra-index-url"));
+        }
+        if index < 2 {
+            assert!(call.argv.iter().any(|a| a == "--only-binary=:all:"));
+            let selected = call.argv.iter().position(|a| a == "--index-url").unwrap();
+            assert_eq!(
+                call.argv[selected + 1],
+                if index == 0 {
+                    "https://example.invalid/simple"
+                } else {
+                    "https://example.invalid/other"
+                }
+            );
+        } else {
+            assert!(!call
+                .argv
+                .iter()
+                .any(|a| a == "--no-index" || a == "--no-deps"));
+            assert!(call.argv.iter().any(|a| a == "--only-binary=:all:"));
+            assert!(call.argv.iter().any(|a| a == "--extra-index-url"));
+            assert!(call.argv.iter().any(|a| a == "@built-wheel:vllm"));
+        }
+    }
+    let build = plan
+        .invocations
+        .iter()
+        .find(|i| i.argv.get(2).is_some_and(|a| a == "build"))
+        .unwrap();
+    assert!(build.argv.iter().any(|a| a == "--wheel"));
+    assert!(!build
+        .argv
+        .iter()
+        .any(|a| a == "--only-binary=:all:" || a == "--report"));
+    let plain = install::preview(&verified(&package()), &host()).unwrap();
+    assert!(!plain.spec.install.only_binary);
+    assert!(!plain
+        .invocations
+        .iter()
+        .any(|i| i.argv.iter().any(|a| a == "--only-binary=:all:")));
+    let mut binary = package();
+    binary["install"] = json!({"only_binary":true});
+    let binary = install::preview(&verified(&binary), &host()).unwrap();
+    assert!(binary
+        .invocations
+        .iter()
+        .any(|i| i.argv.iter().any(|a| a == "--only-binary=:all:")));
+    let decoded: InstallPlan = serde_json::from_slice(&serde_json::to_vec(&plan).unwrap()).unwrap();
+    assert_eq!(decoded.digest, plan.digest);
 }

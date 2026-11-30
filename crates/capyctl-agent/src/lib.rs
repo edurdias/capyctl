@@ -32,6 +32,9 @@ pub mod host_tracing;
 // ADR 0008 (owner decision 2026-09-23): installation fingerprints and
 // launch-time capability probes, instead of pinned hashes.
 pub mod installation;
+// SPEC §4.2 / ADR 0044: owner-confirmed user-local installation, not registration.
+#[cfg(target_os = "linux")]
+pub mod engine_install;
 // ADR 0033 §1: LMCache in an engine environment, measured for `engine add`
 // and checked by shape at launch, executing nothing.
 pub mod lmcache_install;

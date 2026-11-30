@@ -44,6 +44,16 @@ pub struct Source {
     pub commit: String,
     pub subdirectory: Option<String>,
     pub tree_sha256: Option<String>,
+    #[serde(default)]
+    pub submodules: Vec<Submodule>,
+}
+/// ADR 0044: every nested checkout is explicit, never discovered from Git config.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Submodule {
+    pub path: String,
+    pub git: String,
+    pub commit: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -78,6 +88,8 @@ pub enum Mode {
 pub struct Install {
     #[serde(default)]
     pub mode: Mode,
+    #[serde(default)]
+    pub only_binary: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -406,6 +418,23 @@ fn validate(spec: &EngineInstall) -> Result<()> {
         if s.tree_sha256.as_ref().is_some_and(|h| !hex_pin(h, 64)) {
             return refuse("invalid source tree SHA-256");
         }
+        if s.submodules.len() > 128 {
+            return refuse("too many explicit submodules");
+        }
+        let mut paths = BTreeSet::new();
+        for submodule in &s.submodules {
+            relative_path(&submodule.path)?;
+            https(&submodule.git)?;
+            if !hex_pin(&submodule.commit, 40)
+                || !paths.insert(&submodule.path)
+                || submodule
+                    .path
+                    .split('/')
+                    .any(|p| p.eq_ignore_ascii_case(".git"))
+            {
+                return refuse("submodules require unique safe paths and full immutable commits");
+            }
+        }
     }
     let mut indexes = BTreeSet::new();
     for i in &spec.package_indexes {
@@ -507,6 +536,9 @@ fn validate(spec: &EngineInstall) -> Result<()> {
                 return refuse("native_archive requires an archive and no build or Python inputs");
             }
         }
+    }
+    if spec.install.only_binary && spec.build.backend != Backend::PythonWheel {
+        return refuse("only_binary is a Python package installation policy");
     }
     if let Some(a) = &spec.archive {
         validate_artifact(a)?;
@@ -959,6 +991,34 @@ fn validate_lock(spec: &EngineInstall, lock: &StrictLock) -> Result<()> {
         }) {
             return refuse("strict lock omits pinned source origin");
         }
+        for submodule in &s.submodules {
+            if !lock.artifacts.iter().any(|a| {
+                a.role == ArtifactRole::Submodule
+                    && a.version == submodule.commit
+                    && a.origin.as_ref() == Some(&submodule.git)
+                    && a.path.as_ref() == Some(&submodule.path)
+            }) {
+                return refuse("strict lock omits or changes a declared submodule");
+            }
+        }
+    }
+    let mut submodule_paths = BTreeSet::new();
+    for a in lock
+        .artifacts
+        .iter()
+        .filter(|a| a.role == ArtifactRole::Submodule)
+    {
+        if !submodule_paths.insert(a.path.as_deref().expect("validated path"))
+            || !spec.source.as_ref().is_some_and(|s| {
+                s.submodules.iter().any(|submodule| {
+                    a.path.as_ref() == Some(&submodule.path)
+                        && a.origin.as_ref() == Some(&submodule.git)
+                        && a.version == submodule.commit
+                })
+            })
+        {
+            return refuse("strict lock contains duplicate or undeclared submodules");
+        }
     }
     for p in spec.package.iter().chain(&spec.build.packages) {
         let role = if spec
@@ -1033,8 +1093,11 @@ pub struct HostFacts {
     pub strict_sandbox_available: bool,
     pub install_root: PathBuf,
     pub home: PathBuf,
+    /// Host-selected tool locations, never an inherited build environment.
+    #[serde(default)]
+    pub tool_directories: Vec<PathBuf>,
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Download {
     pub origin: String,
     pub identity: String,
@@ -1044,7 +1107,7 @@ pub struct Download {
     pub destination: PathBuf,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HashObservation {
     pub expected: Option<String>,
     pub observed: String,
@@ -1061,20 +1124,20 @@ pub fn verify_artifact(bytes: &[u8], expected: Option<&str>) -> Result<HashObser
         observed,
     })
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Invocation {
     pub argv: Vec<String>,
     pub cwd: PathBuf,
     pub env: BTreeMap<String, String>,
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlannedPatch {
     pub path: String,
     pub sha256: String,
     pub strip: u8,
     pub targets: Vec<String>,
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstallPlan {
     pub schema_version: u32,
     pub spec_digest: String,
@@ -1105,6 +1168,39 @@ fn normal_absolute(path: &Path) -> bool {
             .components()
             .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
 }
+/// ADR 0044 / SPEC §15.3: isolated Git, without repository-driven effects.
+/// The staging provider uses this prefix before its closed fetch/bundle argv.
+pub fn secure_git_argv() -> Vec<String> {
+    [
+        "git",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.attributesFile=/dev/null",
+        "-c",
+        "core.autocrlf=false",
+        "-c",
+        "credential.helper=",
+        "-c",
+        "http.followRedirects=false",
+        "-c",
+        "protocol.allow=never",
+        "-c",
+        "protocol.https.allow=always",
+        "-c",
+        "protocol.file.allow=always",
+        "-c",
+        "submodule.recurse=false",
+        "-c",
+        "fetch.recurseSubmodules=false",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
+}
+
 /// Pure planning: all observed host facts are explicit inputs, never probed.
 /// SPEC §4.2: installation is neither registration nor deployment authority.
 pub fn preview(verified: &VerifiedSpec, host: &HostFacts) -> Result<InstallPlan> {
@@ -1186,6 +1282,38 @@ pub fn preview(verified: &VerifiedSpec, host: &HostFacts) -> Result<InstallPlan>
     let source_dir = destination.join("source");
     let downloads_dir = destination.join("downloads");
     let mut env = BTreeMap::new();
+    let mut tool_directories = if host.tool_directories.is_empty() {
+        vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")]
+    } else {
+        host.tool_directories.clone()
+    };
+    if tool_directories.iter().any(|p| !normal_absolute(p)) {
+        return refuse("tool directories must be normal absolute host paths");
+    }
+    if let Some(lock) = &verified.lock {
+        let mut locked_directories: Vec<_> = lock
+            .artifacts
+            .iter()
+            .filter(|a| a.role == ArtifactRole::BuildTool)
+            .map(|a| {
+                destination.join("tools").join(&a.id).join(
+                    a.path
+                        .as_ref()
+                        .and_then(|p| Path::new(p).parent())
+                        .unwrap_or(Path::new("bin")),
+                )
+            })
+            .collect();
+        locked_directories.append(&mut tool_directories);
+        tool_directories = locked_directories;
+    }
+    env.insert(
+        "PATH".into(),
+        std::env::join_paths(&tool_directories)
+            .map_err(|_| InstallError("invalid tool directories".into()))?
+            .to_string_lossy()
+            .into_owned(),
+    );
     let jobs = limits.cpus.min(2);
     for key in [
         BuildEnv::MaxJobs,
@@ -1215,7 +1343,18 @@ pub fn preview(verified: &VerifiedSpec, host: &HostFacts) -> Result<InstallPlan>
     // The worker clears inherited env before applying this closed map. Cache
     // and JIT bounds persist into the receipt, not an executable shell profile.
     env.insert("PYTHONNOUSERSITE".into(), "1".into());
+    env.insert("PYTHONDONTWRITEBYTECODE".into(), "1".into());
     env.insert("PIP_CONFIG_FILE".into(), "/dev/null".into());
+    for (key, value) in [
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_CONFIG_SYSTEM", "/dev/null"),
+        ("GIT_CONFIG_GLOBAL", "/dev/null"),
+        ("GIT_CONFIG_COUNT", "0"),
+        ("GIT_ATTR_NOSYSTEM", "1"),
+        ("GIT_TERMINAL_PROMPT", "0"),
+    ] {
+        env.insert(key.into(), value.into());
+    }
     for (key, suffix) in [
         ("XDG_CACHE_HOME", "cache"),
         ("CARGO_HOME", "cache/cargo"),
@@ -1269,8 +1408,18 @@ pub fn preview(verified: &VerifiedSpec, host: &HostFacts) -> Result<InstallPlan>
                 s.commit.clone(),
                 None,
                 None,
-                "source",
+                "source.bundle",
             );
+            for (index, submodule) in s.submodules.iter().enumerate() {
+                add_download(
+                    &mut downloads,
+                    submodule.git.clone(),
+                    submodule.commit.clone(),
+                    None,
+                    None,
+                    &format!("submodule-{index}.bundle"),
+                );
+            }
         }
         if let Some(a) = &spec.archive {
             add_download(
@@ -1304,7 +1453,25 @@ pub fn preview(verified: &VerifiedSpec, host: &HostFacts) -> Result<InstallPlan>
         }
     }
     let mut invocations = Vec::new();
-    let mut push = |argv: Vec<String>, cwd: &Path| {
+    let mut report_counter = 0;
+    let mut push = |mut argv: Vec<String>, cwd: &Path| {
+        if argv.first().is_some_and(|a| a == "git") {
+            let mut secured = secure_git_argv();
+            secured.extend(argv.into_iter().skip(1));
+            argv = secured;
+        }
+        if argv.get(2).is_some_and(|a| a == "pip") && argv.get(4).is_some_and(|a| a == "install") {
+            report_counter += 1;
+            argv.extend([
+                "--disable-pip-version-check".into(),
+                "--report".into(),
+                destination
+                    .join("reports")
+                    .join(format!("{report_counter}.json"))
+                    .to_string_lossy()
+                    .into_owned(),
+            ]);
+        }
         invocations.push(Invocation {
             argv,
             cwd: cwd.to_owned(),
@@ -1318,9 +1485,8 @@ pub fn preview(verified: &VerifiedSpec, host: &HostFacts) -> Result<InstallPlan>
         push(
             vec![
                 "git".into(),
-                "-c".into(),
-                "core.hooksPath=/dev/null".into(),
                 "init".into(),
+                "--template=".into(),
                 path(&source_dir),
             ],
             &destination,
@@ -1336,24 +1502,16 @@ pub fn preview(verified: &VerifiedSpec, host: &HostFacts) -> Result<InstallPlan>
                 .expect("covered source");
             path(&downloads_dir.join(artifact_filename(a)))
         } else {
-            s.git.clone()
+            path(&downloads_dir.join("source.bundle"))
         };
         push(
             vec![
                 "git".into(),
                 "-c".into(),
-                "core.hooksPath=/dev/null".into(),
-                "-c".into(),
-                format!(
-                    "protocol.file.allow={}",
-                    if spec.install.mode == Mode::Strict {
-                        "always"
-                    } else {
-                        "never"
-                    }
-                ),
+                "protocol.file.allow=always".into(),
                 "fetch".into(),
                 "--no-tags".into(),
+                "--no-recurse-submodules".into(),
                 "--".into(),
                 origin,
                 s.commit.clone(),
@@ -1372,52 +1530,61 @@ pub fn preview(verified: &VerifiedSpec, host: &HostFacts) -> Result<InstallPlan>
             ],
             &source_dir,
         );
-        if let Some(lock) = &verified.lock {
-            for submodule in lock
-                .artifacts
-                .iter()
-                .filter(|a| a.role == ArtifactRole::Submodule)
-            {
-                let directory =
-                    source_dir.join(submodule.path.as_ref().expect("validated submodule path"));
-                push(
-                    vec![
-                        "git".into(),
-                        "-c".into(),
-                        "core.hooksPath=/dev/null".into(),
-                        "init".into(),
-                        path(&directory),
-                    ],
-                    &source_dir,
-                );
-                push(
-                    vec![
-                        "git".into(),
-                        "-c".into(),
-                        "core.hooksPath=/dev/null".into(),
-                        "-c".into(),
-                        "protocol.file.allow=always".into(),
-                        "fetch".into(),
-                        "--no-tags".into(),
-                        "--".into(),
-                        path(&downloads_dir.join(artifact_filename(submodule))),
-                        submodule.version.clone(),
-                    ],
-                    &directory,
-                );
-                push(
-                    vec![
-                        "git".into(),
-                        "-c".into(),
-                        "core.hooksPath=/dev/null".into(),
-                        "checkout".into(),
-                        "--detach".into(),
-                        submodule.version.clone(),
-                        "--".into(),
-                    ],
-                    &directory,
-                );
-            }
+        // Explicit nested paths are source-root relative; initialize parents first.
+        let mut submodules = s.submodules.iter().enumerate().collect::<Vec<_>>();
+        submodules.sort_by(|(_, a), (_, b)| {
+            a.path
+                .split('/')
+                .count()
+                .cmp(&b.path.split('/').count())
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        for (index, submodule) in submodules {
+            let directory = source_dir.join(&submodule.path);
+            push(
+                vec![
+                    "git".into(),
+                    "init".into(),
+                    "--template=".into(),
+                    path(&directory),
+                ],
+                &source_dir,
+            );
+            let bundle = if let Some(lock) = &verified.lock {
+                let artifact = lock
+                    .artifacts
+                    .iter()
+                    .find(|a| {
+                        a.role == ArtifactRole::Submodule
+                            && a.path.as_ref() == Some(&submodule.path)
+                    })
+                    .expect("covered submodule");
+                downloads_dir.join(artifact_filename(artifact))
+            } else {
+                downloads_dir.join(format!("submodule-{index}.bundle"))
+            };
+            push(
+                vec![
+                    "git".into(),
+                    "fetch".into(),
+                    "--no-tags".into(),
+                    "--no-recurse-submodules".into(),
+                    "--".into(),
+                    path(&bundle),
+                    submodule.commit.clone(),
+                ],
+                &directory,
+            );
+            push(
+                vec![
+                    "git".into(),
+                    "checkout".into(),
+                    "--detach".into(),
+                    submodule.commit.clone(),
+                    "--".into(),
+                ],
+                &directory,
+            );
         }
     }
     for p in &verified.patches {
@@ -1451,7 +1618,13 @@ pub fn preview(verified: &VerifiedSpec, host: &HostFacts) -> Result<InstallPlan>
             let venv = destination.join("venv");
             let local_python = venv.join("bin/python");
             push(
-                vec![path(&python), "-m".into(), "venv".into(), path(&venv)],
+                vec![
+                    path(&python),
+                    "-B".into(),
+                    "-m".into(),
+                    "venv".into(),
+                    path(&venv),
+                ],
                 &destination,
             );
             let mut pip = vec![
@@ -1468,19 +1641,9 @@ pub fn preview(verified: &VerifiedSpec, host: &HostFacts) -> Result<InstallPlan>
                     "--find-links".into(),
                     path(&downloads_dir),
                 ]);
-            } else {
-                // Every index is declared and visible; no ambient fallback.
-                for (n, index) in spec.package_indexes.iter().enumerate() {
-                    pip.extend([
-                        if n == 0 {
-                            "--index-url"
-                        } else {
-                            "--extra-index-url"
-                        }
-                        .into(),
-                        index.url.clone(),
-                    ]);
-                }
+            }
+            if spec.install.only_binary {
+                pip.push("--only-binary=:all:".into());
             }
             if let Some(lock) = &verified.lock {
                 let mut args = pip.clone();
@@ -1514,6 +1677,9 @@ pub fn preview(verified: &VerifiedSpec, host: &HostFacts) -> Result<InstallPlan>
                         "--index-url".into(),
                         index.url.clone(),
                     ];
+                    if spec.install.only_binary {
+                        args.push("--only-binary=:all:".into());
+                    }
                     args.push(
                         package
                             .artifact
@@ -1531,25 +1697,26 @@ pub fn preview(verified: &VerifiedSpec, host: &HostFacts) -> Result<InstallPlan>
                         .iter()
                         .find(|i| i.id == package.index)
                         .expect("validated index");
-                    push(
-                        vec![
-                            path(&local_python),
-                            "-m".into(),
-                            "pip".into(),
-                            "--isolated".into(),
-                            "install".into(),
-                            "--index-url".into(),
-                            index.url.clone(),
-                            package
-                                .artifact
-                                .as_ref()
-                                .map(|_| path(&downloads_dir.join(package_filename(package))))
-                                .unwrap_or_else(|| {
-                                    format!("{}=={}", package.name, package.version)
-                                }),
-                        ],
-                        &destination,
+                    let mut args = vec![
+                        path(&local_python),
+                        "-m".into(),
+                        "pip".into(),
+                        "--isolated".into(),
+                        "install".into(),
+                        "--index-url".into(),
+                        index.url.clone(),
+                    ];
+                    if spec.install.only_binary {
+                        args.push("--only-binary=:all:".into());
+                    }
+                    args.push(
+                        package
+                            .artifact
+                            .as_ref()
+                            .map(|_| path(&downloads_dir.join(package_filename(package))))
+                            .unwrap_or_else(|| format!("{}=={}", package.name, package.version)),
                     );
+                    push(args, &destination);
                 }
             } else {
                 let build_dir = spec
@@ -1578,12 +1745,36 @@ pub fn preview(verified: &VerifiedSpec, host: &HostFacts) -> Result<InstallPlan>
                     Engine::Tensorfold => "tensorfold",
                     Engine::TensorrtLlm => "tensorrt-llm",
                 };
-                let mut args = pip;
-                args.extend([
+                // The worker substitutes only the one validated wheel produced
+                // by this build, never a remote distribution with the same name.
+                let mut args = vec![
+                    path(&local_python),
+                    "-m".into(),
+                    "pip".into(),
+                    "--isolated".into(),
+                    "install".into(),
                     "--find-links".into(),
                     path(&destination.join("wheels")),
-                    engine_package.into(),
-                ]);
+                    format!("@built-wheel:{engine_package}"),
+                ];
+                if spec.install.mode == Mode::Strict {
+                    args.extend(["--no-index".into(), "--no-deps".into()]);
+                } else {
+                    for (n, index) in spec.package_indexes.iter().enumerate() {
+                        args.extend([
+                            if n == 0 {
+                                "--index-url"
+                            } else {
+                                "--extra-index-url"
+                            }
+                            .into(),
+                            index.url.clone(),
+                        ]);
+                    }
+                }
+                if spec.install.only_binary {
+                    args.push("--only-binary=:all:".into());
+                }
                 push(args, &destination);
             }
         }

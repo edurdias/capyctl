@@ -104,6 +104,7 @@ fn host_facts(env: &dyn Fn(&str) -> Option<String>) -> Result<HostFacts, Structu
         strict_sandbox_available: false,
         install_root,
         home,
+        tool_directories: Vec::new(),
     })
 }
 
