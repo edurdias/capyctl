@@ -1,4 +1,4 @@
-# Status: Pinned extraction comparison environment on host B — 2026-11-29 (branches `docs/clairic-comparison-env-20261129`, `docs/clairic-comparison-flashinfer`)
+# Status: Pinned extraction comparison environment on host B — 2026-11-29 (branches `docs/clairic-comparison-env-20261129`, `docs/clairic-comparison-flashinfer`, `docs/clairic-comparison-newer-pins`)
 
 The owner approved an isolated Python 3.12 environment on host B for comparing
 Clairic-flash with an extraction engine on the same GB10, with the model and
@@ -33,6 +33,22 @@ while loading: its pinned DeepGEMM compiles kernels at load with the system
 `nvcc`, one kernel compiled, and the SM120 BF16 kernel failed a static
 assertion. Nothing was patched or substituted, the files that attempt wrote
 outside the environment were removed, and no comparison has been measured.
+
+On 2026-11-30 the owner authorized trying a newer DeepGEMM in the same
+environment, as a stated departure from the pinned snapshot. The newest
+published aarch64 binary, `sgl-deep-gemm` 0.2.9 (wheel SHA-256
+`ba65a3aff2539650ed5fa5c8f7e0d325d3964c78f47eb5e1b399ec64489baf46`), was
+installed and then removed: its extension fails import with an undefined
+torch symbol under the environment's torch 2.13.0. The publisher's build
+workflow pins torch 2.14.1. The previous wheel was restored from the retained
+wheelhouse and all 98 installed distributions are byte-identical to their
+state before the attempt. Of the 24 newer published aarch64 wheels, the 12
+that import share the original SM120 BF16 header; the other 12 fail import.
+The host selector source for six importing prereleases could not be verified.
+No replacement was evidenced to fix the failing path; none was tested on GPU.
+The GPU was not used and the owner's service was never stopped. The
+environment is as it was after the FlashInfer addition, and the runtime still
+does not load on GB10.
 
 This records an environment, not a qualified native recipe: the environment
 is a comparison baseline and is never registered as an engine. CPU and
