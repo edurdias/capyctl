@@ -1,0 +1,5 @@
+# Status: Engine installation and bundle design — 2026-11-30 (branch `docs/engine-install-and-bundles`)
+
+Added design notes for explicit user-local engine installation before bundles and a multi-registry index, with URL imports, separate approval boundaries and shared management semantics for CLI, web, desktop and Omarchy clients. The proposal identifies the narrow SPEC §1.2 change for ADR 0044, reserves ADR 0045 for bundles and registries, and reuses the drafter evidence contract arriving with #282. It keeps #264 and #262 as prerequisites for the managed-model release commitment rather than treating packaging as engine support. Nine ordered delivery steps distinguish proposed 0.2.0 work from later work; eight owner decisions include recommended answers. No product behavior changed and no runtime tests were run. CPU and Fake-engine tests are not qualification. Actual engine installation, cold kernel-build bounds, managed-model behavior and frontend integration require the live checks listed in the design before their implementation can be qualified.
+
+# Release note: none
