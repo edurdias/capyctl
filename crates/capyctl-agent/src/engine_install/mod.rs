@@ -89,6 +89,8 @@ pub struct Receipt {
     pub toolchain: BTreeMap<String, String>,
     pub manifest: Vec<ManifestEntry>,
     pub build_log_sha256: String,
+    #[serde(default)]
+    pub build_log_truncated: bool,
     pub result: State,
     pub settings: BTreeMap<String, String>,
 }
@@ -174,7 +176,8 @@ impl Worker {
                 .kill_on_drop(true);
             let output = tokio::time::timeout(Duration::from_secs(5), command.output())
                 .await
-                .map_err(|_| Error::refuse("interpreter_measurement_timeout"))??;
+                .map_err(|_| Error::refuse("interpreter_measurement_timeout"))?
+                .map_err(|_| Error::refuse("interpreter_unavailable: provide the declared exact user-local Python interpreter"))?;
             if !output.status.success() || output.stdout.len() > 128 {
                 return Err(Error::refuse("interpreter_unavailable"));
             }
@@ -192,23 +195,31 @@ impl Worker {
         cancellation: Cancellation,
     ) -> Result<Job> {
         token(operation)?;
+        // ADR 0044 §4: reconnect inspects the recorded operation before measuring
+        // mutable host facts. A changed host must not hide an existing job.
+        let directory = self.host.install_root.join(operation);
+        if std::fs::symlink_metadata(&directory).is_ok() {
+            let job = self.inspect(operation)?;
+            if job.spec_digest != verified.spec_digest || job.plan_digest != confirmed {
+                return Err(Error::refuse("operation_conflict"));
+            }
+            return Ok(job);
+        }
         let host = self.host_facts().await?;
-        let plan = spec::preview(verified, &host)?;
+        let plan = spec::preview_for_operation(verified, &host, operation)?;
         if confirmed != plan.digest {
             return Err(Error::refuse("confirmation_stale"));
         }
+        spec::validate_tool_directories(&host, unsafe { libc::geteuid() }, plan.mode)
+            .map_err(|e| Error::refuse(e.to_string()))?;
         let root = root(&host)?;
         let _root_lock = Lock::acquire(&root, Path::new(".lock"), false)?
             .ok_or_else(|| Error::refuse("install_root_busy"))?;
         let relative = Path::new(operation);
-        let directory = host.install_root.join(relative);
-        if directory.exists() || std::fs::symlink_metadata(&directory).is_ok() {
-            let dir = safe_fs::Directory::open(&directory)?;
-            let job = read_job(&dir)?;
-            if job.operation_id != operation
-                || job.spec_digest != plan.spec_digest
-                || job.plan_digest != confirmed
-            {
+        // Repeat lookup under the admission lock; another request may have won.
+        if std::fs::symlink_metadata(&directory).is_ok() {
+            let job = self.inspect(operation)?;
+            if job.spec_digest != verified.spec_digest || job.plan_digest != confirmed {
                 return Err(Error::refuse("operation_conflict"));
             }
             return Ok(job);
@@ -220,9 +231,17 @@ impl Worker {
             if !entry.file_type()?.is_dir() {
                 continue;
             }
-            let dir = safe_fs::Directory::open(&entry.path())?;
-            let job =
-                read_job(&dir).map_err(|_| Error::refuse("installation_accounting_unknown"))?;
+            // ADR 0044 §4: incomplete/unowned directories are uncertain evidence,
+            // not globally blocking reservations. Never mutate or delete them.
+            let Ok(dir) = safe_fs::Directory::open(&entry.path()) else {
+                continue;
+            };
+            let Ok(job) = read_job(&dir) else {
+                continue;
+            };
+            if validate_job(&entry.path(), &entry.file_name().to_string_lossy(), &job).is_err() {
+                continue;
+            }
             if job.charged {
                 charges = charges.saturating_add(job.limits.memory);
                 disk_reservations = disk_reservations
@@ -316,7 +335,7 @@ impl Worker {
                         .job
                         .process
                         .as_ref()
-                        .is_some_and(|p| process::group_present(p.pid).unwrap_or(true));
+                        .is_some_and(tracked_process_present);
                 runner.job.state = if uncertain {
                     State::OutcomeUnknown
                 } else if reason == "cancelled" {
@@ -335,6 +354,7 @@ impl Worker {
                 };
                 receipt.result = runner.job.state;
                 receipt.build_log_sha256 = digest(&runner.log);
+                receipt.build_log_truncated = log_truncated(&runner.log);
                 if inspect_reports(&dir, &mut receipt).is_err() {
                     receipt.warnings.push("Failure-time installer reports are incomplete; dependency hash coverage may be unknown.".into());
                 }
@@ -404,6 +424,7 @@ impl Worker {
             }
             // The isolated installer resolves it and checks index-supplied hashes.
             if !source && download.bytes.is_none() {
+                validate_index_addresses(&download.origin, &plan.host, runner).await?;
                 continue;
             }
             if source {
@@ -429,7 +450,11 @@ impl Worker {
             let relative = destination
                 .strip_prefix(&runner.job.directory)
                 .map_err(|_| Error::refuse("unsafe_download_destination"))?;
-            let (hash, bytes) = hash_file(runner.dir.open_file(relative)?, plan.limits.disk)?;
+            let file = runner.dir.open_file(relative)?;
+            let limit = plan.limits.disk;
+            let (hash, bytes) = tokio::task::spawn_blocking(move || hash_file(file, limit))
+                .await
+                .map_err(|_| Error::refuse("artifact_hash_worker_failed"))??;
             receipt.inputs.push(InputObservation {
                 origin: download.origin.clone(),
                 identity: download.identity.clone(),
@@ -443,8 +468,10 @@ impl Worker {
                     "expected hash mismatch"
                 } else if download.expected_sha256.is_some() {
                     "expected hash verified"
+                } else if source {
+                    "Git commit pinned; bundle hash observed, provenance unknown"
                 } else {
-                    "no hash provided by the index; observed hash only"
+                    "no hash supplied; observed hash only"
                 }
                 .into(),
             });
@@ -530,6 +557,14 @@ impl Worker {
                 }
             }
         }
+        if plan.spec.source.is_some()
+            && plan.spec.build.backend == Backend::PythonWheel
+            && plan.mode == Mode::Standard
+        {
+            for index in &plan.spec.package_indexes {
+                validate_index_addresses(&index.url, &plan.host, runner).await?;
+            }
+        }
         self.measure_tools(plan, runner, &mut receipt).await?;
         runner.dir.write(
             Path::new("receipt.incomplete.json"),
@@ -563,6 +598,7 @@ impl Worker {
             )?;
         }
         let mut source_inspected = false;
+        let mut patch_index = 0;
         for invocation in &plan.invocations {
             let mut invocation =
                 rebase_invocation(invocation, &plan.destination, &runner.job.directory)?;
@@ -574,7 +610,8 @@ impl Worker {
                 source_inspected = true;
             }
             if invocation.argv.iter().any(|a| a == "apply") {
-                inspect_patch_context(runner.dir, verified, &invocation)?;
+                inspect_patch_context(runner.dir, verified, patch_index)?;
+                patch_index += 1;
             }
             if let Some(index) = invocation
                 .argv
@@ -594,9 +631,20 @@ impl Worker {
             } else {
                 invocation
             };
+            let inspecting_wheel = invocation
+                .argv
+                .iter()
+                .any(|argument| argument == spec::WHEEL_METADATA_INSPECTION);
             runner
                 .run(&invocation.argv, &invocation.cwd, &invocation.env)
-                .await?;
+                .await
+                .map_err(|error| {
+                    if inspecting_wheel {
+                        Error::refuse("artifact_wheel_identity_mismatch")
+                    } else {
+                        error
+                    }
+                })?;
             remaining_disk(runner)?;
             if is_checkout {
                 // A main-tree link must not redirect the next explicit
@@ -658,6 +706,7 @@ impl Worker {
             inspect_distribution_metadata(runner.dir, &plan.spec, &mut receipt)?;
         }
         receipt.build_log_sha256 = digest(&runner.log);
+        receipt.build_log_truncated = log_truncated(&runner.log);
         Ok(receipt)
     }
 
@@ -702,20 +751,50 @@ impl Worker {
                 &env,
             )
             .await?;
-        runner
-            .run(
-                &git_args([
-                    "fetch".into(),
-                    "--no-tags".into(),
-                    "--no-recurse-submodules".into(),
-                    "--".into(),
-                    download.origin.clone(),
-                    download.identity.clone(),
-                ]),
-                &staging,
-                &env,
-            )
-            .await?;
+        let parsed = reqwest::Url::parse(&download.origin)
+            .map_err(|_| Error::refuse("invalid_remote_origin"))?;
+        let hostname = parsed
+            .host_str()
+            .ok_or_else(|| Error::refuse("invalid_remote_origin"))?;
+        let port = parsed
+            .port_or_known_default()
+            .ok_or_else(|| Error::refuse("invalid_remote_origin"))?;
+        let addresses = tokio::select! {
+            result = tokio::net::lookup_host((hostname, port)) => result?,
+            _ = tokio::time::sleep_until(runner.deadline.into()) => return Err(Error::refuse("timeout")),
+            _ = wait_cancel(runner) => return Err(Error::refuse("cancelled")),
+        };
+        let addresses: Vec<_> = addresses.map(|address| address.ip()).collect();
+        if addresses.is_empty() {
+            return Err(Error::refuse("remote_origin_unresolved"));
+        }
+        for address in &addresses {
+            spec::validate_origin_address(&download.origin, *address, &plan.host)
+                .map_err(|error| Error::refuse(error.to_string()))?;
+        }
+        let address = addresses[0];
+        let address = if address.is_ipv6() {
+            format!("[{address}]")
+        } else {
+            address.to_string()
+        };
+        let mut fetch = git_args([
+            "fetch".into(),
+            "--no-tags".into(),
+            "--no-recurse-submodules".into(),
+            "--".into(),
+            download.origin.clone(),
+            download.identity.clone(),
+        ]);
+        // ADR 0044 §2: pin the address checked above; do not resolve again in Git.
+        fetch.splice(
+            1..1,
+            [
+                "-c".into(),
+                format!("http.curloptResolve={hostname}:{port}:{address}"),
+            ],
+        );
+        runner.run(&fetch, &staging, &env).await?;
         runner
             .run(
                 &git_args([
@@ -876,18 +955,57 @@ impl Worker {
 
     pub fn inspect(&self, operation: &str) -> Result<Job> {
         token(operation)?;
-        let dir = safe_fs::Directory::open(&self.host.install_root.join(operation))?;
-        let mut job = read_job(&dir)?;
-        validate_job(&job_directory(&self.host, operation), operation, &job)?;
+        let path = self.host.install_root.join(operation);
+        let dir = match safe_fs::Directory::open(&path) {
+            Ok(dir) => dir,
+            Err(error) => return self.uncertain_directory(operation, error.into()),
+        };
+        let mut job = match read_job(&dir) {
+            Ok(job) => job,
+            Err(error) => return self.uncertain_directory(operation, error),
+        };
+        if let Err(error) = validate_job(&job_directory(&self.host, operation), operation, &job) {
+            return self.uncertain_directory(operation, error);
+        }
         if job.state == State::Installed && read_complete(&dir, &job).is_err() {
             job.state = State::OutcomeUnknown;
             job.charged = true;
         }
         Ok(job)
     }
+    fn uncertain_directory(&self, operation: &str, error: Error) -> Result<Job> {
+        let directory = job_directory(&self.host, operation);
+        let metadata = std::fs::symlink_metadata(&directory)?;
+        if !metadata.is_dir() {
+            return Err(error);
+        }
+        // ADR 0044 §4: synthetic evidence is never persisted, adopted or cleaned.
+        // No memory reservation can be inferred without a valid journal.
+        Ok(Job {
+            schema_version: 1,
+            operation_id: operation.into(),
+            spec_digest: String::new(),
+            plan_digest: String::new(),
+            directory,
+            home: self.host.home.clone(),
+            state: State::OutcomeUnknown,
+            limits: self.host.policy.clone(),
+            charged: true,
+            disk_bytes: metadata.blocks().saturating_mul(512),
+            error: Some("installation_record_unknown".into()),
+            process: None,
+            owner: process::Identity::read(std::process::id())?,
+            spawn_pending: true,
+            scope: None,
+        })
+    }
     /// A restart never replays a build. Missing ownership evidence retains charges.
     pub fn reconcile(&self, operation: &str) -> Result<Job> {
         token(operation)?;
+        let inspected = self.inspect(operation)?;
+        if inspected.error.as_deref() == Some("installation_record_unknown") {
+            return Ok(inspected);
+        }
         let dir = safe_fs::Directory::open(&self.host.install_root.join(operation))?;
         let Some(_lock) = Lock::acquire(&dir, Path::new(".lock"), true)? else {
             return self.inspect(operation);
@@ -906,6 +1024,24 @@ impl Worker {
             return Ok(job);
         }
         let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+        // Only a recorded, still-matching leader authorizes signalling after a
+        // crash. A reused PID or leaderless group remains uncertain, never killed.
+        if job.owner.boot == boot.trim() && !job.owner.matches() {
+            if let Some(identity) = &job.process {
+                if identity.matches() {
+                    if let Some(scope) = &job.scope {
+                        if scope.populated(operation).is_ok() {
+                            std::fs::write(scope.path.join("cgroup.kill"), "1")?;
+                        }
+                    }
+                    process::kill_owned_group(identity)?;
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    while process::group_present(identity.pid)? && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
+                }
+            }
+        }
         let absent = if job.owner.boot != boot.trim() {
             true
         } else if let Some(scope) = &job.scope {
@@ -914,7 +1050,7 @@ impl Worker {
         } else if job.spawn_pending {
             false
         } else if let Some(identity) = &job.process {
-            !process::group_present(identity.pid)?
+            !tracked_process_present(identity)
         } else {
             true
         };
@@ -946,6 +1082,7 @@ impl Worker {
             return Ok(job);
         }
         dir.write(Path::new("cancel.request"), b"cancel")?;
+        let deadline = Instant::now() + Duration::from_secs(3);
         loop {
             if let Some(lock) = Lock::acquire(&dir, Path::new(".lock"), true)? {
                 let mut job = read_job(&dir)?;
@@ -955,7 +1092,10 @@ impl Worker {
                 }
                 if let Some(scope) = &job.scope {
                     let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
-                    if job.owner.boot == boot.trim() && scope.populated(operation).is_ok() {
+                    if job.owner.boot == boot.trim()
+                        && job.process.as_ref().is_some_and(process::Identity::matches)
+                        && scope.populated(operation).is_ok()
+                    {
                         std::fs::write(scope.path.join("cgroup.kill"), "1")?;
                         let deadline = Instant::now() + Duration::from_secs(2);
                         while scope.populated(operation).unwrap_or(true) {
@@ -981,6 +1121,11 @@ impl Worker {
                 }
                 drop(lock);
                 return self.reconcile(operation);
+            }
+            if Instant::now() >= deadline {
+                let mut observed = self.inspect(operation)?;
+                observed.error = Some("cancellation_pending_owner".into());
+                return Ok(observed);
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
@@ -1046,14 +1191,15 @@ fn refuse_in_use(job: &Job, usage: &Usage) -> Result<()> {
         || !usage.retained_deployment_bindings.is_empty()
         || job.charged
         || !process::terminal(job.state)
-        || job
-            .process
-            .as_ref()
-            .is_some_and(|p| process::group_present(p.pid).unwrap_or(true))
+        || job.process.as_ref().is_some_and(tracked_process_present)
     {
         return Err(Error::refuse("installation_in_use"));
     }
     Ok(())
+}
+
+fn tracked_process_present(identity: &process::Identity) -> bool {
+    identity.matches() || process::group_present(identity.pid).unwrap_or(true)
 }
 fn token(id: &str) -> Result<()> {
     if id.is_empty()
@@ -1119,9 +1265,11 @@ fn persist(dir: &safe_fs::Directory, job: &Job) -> Result<()> {
     Ok(())
 }
 fn read_job(dir: &safe_fs::Directory) -> Result<Job> {
-    Ok(serde_json::from_slice(
-        &dir.read(Path::new("job.json"), 1 << 20)?,
-    )?)
+    let job: Job = serde_json::from_slice(&dir.read(Path::new("job.json"), 1 << 20)?)?;
+    if job.schema_version != 1 {
+        return Err(Error::refuse("invalid_job_record"));
+    }
+    Ok(job)
 }
 fn cleanup(dir: &safe_fs::Directory) -> Result<()> {
     for name in [
@@ -1310,12 +1458,39 @@ fn inspect_reports(dir: &safe_fs::Directory, receipt: &mut Receipt) -> Result<()
             let hash = installed["download_info"]["archive_info"]["hashes"]["sha256"]
                 .as_str()
                 .map(str::to_owned);
-            if let (Some(origin), Some(hash)) = (&origin, &hash) {
-                if !receipt.inputs.iter().any(|i| i.observed_sha256 == *hash) {
+            if let Some(origin) = &origin {
+                let observed = hash.clone().unwrap_or_default();
+                if !receipt
+                    .inputs
+                    .iter()
+                    .any(|i| i.origin == *origin && i.observed_sha256 == observed)
+                {
+                    // ADR 0044 §4: pip's report hashes downloaded bytes too. Only
+                    // a link fragment is independently attributable to the index.
+                    let supplied = origin
+                        .split_once('#')
+                        .and_then(|(_, fragment)| {
+                            fragment
+                                .split('&')
+                                .find_map(|field| field.strip_prefix("sha256="))
+                        })
+                        .filter(|value| {
+                            value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+                        })
+                        .map(|value| value.to_ascii_lowercase());
+                    let coverage = if hash.is_none() {
+                        "provenance unknown; observed hash unavailable"
+                    } else if supplied.is_some() {
+                        "index-supplied hash and observed hash recorded"
+                    } else {
+                        "provenance unknown; installer report does not identify whether the index supplied a hash"
+                    };
                     receipt.inputs.push(InputObservation {
-                        origin:origin.clone(), identity:format!("{name}=={version}"),
-                        expected_sha256:None, observed_sha256:hash.clone(),
-                        hash_coverage:if origin.starts_with("file:") { "local artifact; observed hash" } else { "index hash coverage not independently reported; installer checks supplied index hashes; observed hash recorded" }.into(),
+                        origin: origin.clone(),
+                        identity: format!("{name}=={version}"),
+                        expected_sha256: supplied,
+                        observed_sha256: observed,
+                        hash_coverage: coverage.into(),
                     });
                 }
             }
@@ -1338,16 +1513,11 @@ fn inspect_reports(dir: &safe_fs::Directory, receipt: &mut Receipt) -> Result<()
 fn inspect_patch_context(
     dir: &safe_fs::Directory,
     verified: &VerifiedSpec,
-    invocation: &Invocation,
+    patch_index: usize,
 ) -> Result<()> {
-    let argument = invocation
-        .argv
-        .last()
-        .ok_or_else(|| Error::refuse("invalid_patch_invocation"))?;
     let patch = verified
         .patches
-        .iter()
-        .find(|p| argument.ends_with(&p.declaration.path))
+        .get(patch_index)
         .ok_or_else(|| Error::refuse("unverified_patch"))?;
     verify_patch_context(dir, patch)
 }
@@ -1460,6 +1630,37 @@ fn validate_job(directory: &Path, operation: &str, job: &Job) -> Result<()> {
     }
     Ok(())
 }
+// ADR 0044 §2: reject nonpublic destinations before handing declared indexes
+// to standard-mode pip. Upstream code is still unsandboxed, as previewed.
+async fn validate_index_addresses(
+    origin: &str,
+    host: &HostFacts,
+    runner: &process::Runner<'_>,
+) -> Result<()> {
+    let url = reqwest::Url::parse(origin).map_err(|_| Error::refuse("invalid_remote_origin"))?;
+    let hostname = url
+        .host_str()
+        .ok_or_else(|| Error::refuse("invalid_remote_origin"))?;
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(|| Error::refuse("invalid_remote_origin"))?;
+    let addresses = tokio::select! {
+        result = tokio::net::lookup_host((hostname, port)) => result?,
+        _ = tokio::time::sleep_until(runner.deadline.into()) => return Err(Error::refuse("timeout")),
+        _ = wait_cancel(runner) => return Err(Error::refuse("cancelled")),
+    };
+    let mut found = false;
+    for address in addresses {
+        found = true;
+        spec::validate_origin_address(origin, address.ip(), host)
+            .map_err(|error| Error::refuse(error.to_string()))?;
+    }
+    if !found {
+        return Err(Error::refuse("remote_origin_unresolved"));
+    }
+    Ok(())
+}
+
 async fn wait_cancel(runner: &process::Runner<'_>) {
     loop {
         if runner.cancel.load(Ordering::Acquire)
@@ -1530,6 +1731,7 @@ fn empty_receipt(plan: &InstallPlan, job: &Job) -> Receipt {
         toolchain: BTreeMap::new(),
         manifest: Vec::new(),
         build_log_sha256: digest(b""),
+        build_log_truncated: false,
         result: job.state,
         settings: plan
             .invocations
@@ -1569,11 +1771,17 @@ fn finish_interrupted_receipt(dir: &safe_fs::Directory, job: &Job) -> Result<()>
         Err(error) => return Err(error.into()),
     };
     receipt.build_log_sha256 = digest(&log);
+    receipt.build_log_truncated = log_truncated(&log);
     dir.write(
         Path::new("receipt.incomplete.json"),
         &serde_json::to_vec(&receipt)?,
     )?;
     Ok(())
+}
+
+fn log_truncated(log: &[u8]) -> bool {
+    log.windows(process::LOG_TRUNCATION_MARKER.len())
+        .any(|window| window == process::LOG_TRUNCATION_MARKER)
 }
 
 fn package_key(name: &str) -> String {
@@ -1693,6 +1901,19 @@ fn inspect_distribution_metadata(
         .is_some_and(|package| package.version != observed.version)
     {
         return Err(Error::refuse("installed_version_mismatch"));
+    }
+    // ADR 0044 §2: later dependency resolution may replace earlier pins.
+    // Verify every declared build input against the final installed metadata.
+    for package in &document.build.packages {
+        let installed = installed.get(&package_key(&package.name)).ok_or_else(|| {
+            Error::refuse(format!("declared_build_package_missing: {}", package.name))
+        })?;
+        if installed.version != package.version {
+            return Err(Error::refuse(format!(
+                "declared_build_package_version_mismatch: {}",
+                package.name
+            )));
+        }
     }
     receipt.installed_packages = installed.into_values().collect();
     Ok(())

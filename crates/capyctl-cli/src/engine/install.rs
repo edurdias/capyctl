@@ -20,7 +20,10 @@ pub(super) fn execute(
     }
     let spec = engine_install::load(file).map_err(install_error)?;
     let host = host_facts(env)?;
-    let plan = engine_install::preview(&spec, &host).map_err(install_error)?;
+    // ADR 0044 §3: a preview authorizes one immutable operation, never retries.
+    let operation = ulid::Ulid::new().to_string();
+    let plan =
+        engine_install::preview_for_operation(&spec, &host, &operation).map_err(install_error)?;
     serde_json::to_value(plan).map_err(|e| error("internal", e.to_string()))
 }
 
@@ -105,6 +108,7 @@ fn host_facts(env: &dyn Fn(&str) -> Option<String>) -> Result<HostFacts, Structu
         install_root,
         home,
         tool_directories: Vec::new(),
+        allowed_mirror_origins: Vec::new(),
     })
 }
 

@@ -11,6 +11,12 @@ impl Scope {
         let path = parent.join(format!("capyctl-install-{id}"));
         std::fs::create_dir(&path)?;
         let scope = Self { path };
+        // ADR 0044 §4: delegation is usable only if escaped descendants can
+        // also be killed. Opening without create never fabricates kernel support.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(scope.path.join("cgroup.kill"))
+            .map_err(|_| Error::refuse("cgroup_kill_unavailable"))?;
         for (file, value) in [
             ("memory.max", limits.memory.to_string()),
             ("memory.swap.max", limits.swap.to_string()),
@@ -179,12 +185,10 @@ impl ScopeIdentity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] // T55: explicitly report missing delegation rather than claiming a cap.
+    #[test] // T55: run explicitly on an account with delegated cgroup-v2 controls.
+    #[ignore = "requires writable delegated cgroup-v2 memory, swap, CPU, process controls and cgroup.kill"]
     fn delegated_scope_has_enforced_limits_when_available() {
-        let Some(parent) = delegated_parent() else {
-            eprintln!("SKIP T55 delegated_scope_has_enforced_limits_when_available: this account cannot create a cgroup-v2 scope with memory, swap, CPU and process controls");
-            return;
-        };
+        let parent = delegated_parent().expect("required cgroup-v2 delegation unavailable");
         let limits = Limits {
             memory: 64 << 20,
             swap: 0,
@@ -206,6 +210,24 @@ mod tests {
                 .trim(),
             "16"
         );
+    }
+
+    #[test] // T55: ordinary directories cannot impersonate cgroup.kill support.
+    fn scope_without_kill_support_is_refused() {
+        let parent = tempfile::tempdir().unwrap();
+        let limits = Limits {
+            memory: 64 << 20,
+            swap: 0,
+            cpus: 1,
+            timeout: 1,
+            disk: 1,
+            processes: 16,
+        };
+        let error = Scope::create(parent.path(), "missing-kill", &limits)
+            .err()
+            .expect("missing cgroup.kill was accepted");
+        assert!(error.to_string().contains("cgroup_kill_unavailable"));
+        assert!(!parent.path().join("capyctl-install-missing-kill").exists());
     }
 }
 

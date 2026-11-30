@@ -40,6 +40,7 @@ fn host() -> HostFacts {
         install_root: "/home/me/.local/share/capyctl/engine-installs".into(),
         home: "/home/me".into(),
         tool_directories: Vec::new(),
+        allowed_mirror_origins: Vec::new(),
     }
 }
 fn write_spec(root: &Path, value: &Value) -> PathBuf {
@@ -560,7 +561,7 @@ fn digest_binds_each_material_document_and_host_field() {
         assert_ne!(original, digest(&spec));
     }
     let parsed = verified(&base);
-    for mutation in 0..11 {
+    for mutation in 0..13 {
         let mut facts = host();
         match mutation {
             0 => facts.python.as_mut().unwrap().executable = "/home/me/other/python".into(),
@@ -573,7 +574,9 @@ fn digest_binds_each_material_document_and_host_field() {
             7 => facts.cgroup_available = true,
             8 => facts.strict_sandbox_available = true,
             9 => facts.install_root = "/home/me/other".into(),
-            _ => facts.home = "/home".into(),
+            10 => facts.home = "/home".into(),
+            11 => facts.tool_directories = vec!["/usr/local/bin".into(), "/usr/bin".into()],
+            _ => facts.allowed_mirror_origins = vec!["https://mirror.invalid".into()],
         }
         assert_ne!(
             original,
@@ -1034,6 +1037,8 @@ fn rendered_git_uses_isolated_config_explicit_bundles_and_parent_first_paths() {
             "core.autocrlf=false",
             "credential.helper=",
             "protocol.allow=never",
+            "transfer.fsckObjects=true",
+            "fetch.fsckObjects=true",
             "submodule.recurse=false",
             "fetch.recurseSubmodules=false",
         ] {
@@ -1053,6 +1058,9 @@ fn rendered_git_uses_isolated_config_explicit_bundles_and_parent_first_paths() {
         }
         if call.argv.iter().any(|a| a == "fetch") {
             assert!(call.argv.iter().any(|a| a == "--no-recurse-submodules"));
+            assert!(call.argv.iter().any(|a| a == "protocol.file.allow=always"));
+        } else {
+            assert!(!call.argv.iter().any(|a| a == "protocol.file.allow=always"));
         }
     }
     let parent = git
@@ -1160,4 +1168,299 @@ fn pip_install_reports_and_only_binary_never_replace_the_source_build() {
         .any(|i| i.argv.iter().any(|a| a == "--only-binary=:all:")));
     let decoded: InstallPlan = serde_json::from_slice(&serde_json::to_vec(&plan).unwrap()).unwrap();
     assert_eq!(decoded.digest, plan.digest);
+}
+
+#[test] // T54 / ADR 0044 §3: operation, final destination and environment bind consent.
+fn operation_confirmation_binds_final_paths_and_complete_environment() {
+    let parsed = verified(&package());
+    let facts = host();
+    let unbound = install::preview(&parsed, &facts).unwrap();
+    let first = install::preview_for_operation(&parsed, &facts, "install-one").unwrap();
+    let second = install::preview_for_operation(&parsed, &facts, "install-two").unwrap();
+    assert_eq!(unbound.operation, None);
+    assert_eq!(first.operation.as_deref(), Some("install-one"));
+    assert_eq!(first.destination, facts.install_root.join("install-one"));
+    assert_ne!(first.digest, unbound.digest);
+    assert_ne!(first.digest, second.digest);
+    assert_eq!(
+        first.digest,
+        install::preview_for_operation(&parsed, &facts, "install-one")
+            .unwrap()
+            .digest
+    );
+    for call in &first.invocations {
+        assert_eq!(
+            call.env["HOME"],
+            first.destination.join("home").to_str().unwrap()
+        );
+        assert_eq!(call.env["LANG"], "C.UTF-8");
+        assert!(!call.cwd.starts_with(&unbound.destination));
+        assert!(!call
+            .argv
+            .iter()
+            .any(|a| a.contains(unbound.destination.to_str().unwrap())));
+        assert!(!call
+            .env
+            .values()
+            .any(|v| v.contains(unbound.destination.to_str().unwrap())));
+    }
+    for operation in ["", ".", "..", "../escape", "a/b", "a:b", "a\nb"] {
+        assert!(install::preview_for_operation(&parsed, &facts, operation).is_err());
+    }
+    assert!(first.warnings.iter().any(|w| w.contains("setsid")));
+}
+
+#[test] // T54 / SPEC §15.3: PATH is host-selected, normalized and digest-bound.
+fn tool_directories_render_exact_path_and_reject_ambiguous_entries() {
+    let parsed = verified(&package());
+    let mut facts = host();
+    facts.tool_directories = vec!["/opt/toolchain/bin".into(), "/usr/bin".into()];
+    let plan = install::preview(&parsed, &facts).unwrap();
+    for call in &plan.invocations {
+        assert_eq!(call.env["PATH"], "/opt/toolchain/bin:/usr/bin");
+    }
+    for path in [
+        "relative",
+        "/opt/../bin",
+        "/opt/./bin",
+        "/opt//bin",
+        "/opt/bin:/bin",
+        "/opt/bin\n",
+    ] {
+        facts.tool_directories = vec![path.into()];
+        assert!(install::preview(&parsed, &facts).is_err(), "{path:?}");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let parsed = install::load(&strict_spec(tmp.path(), &lock_for_package())).unwrap();
+    facts.cgroup_available = true;
+    facts.strict_sandbox_available = true;
+    facts.tool_directories = vec!["/opt/toolchain/bin".into()];
+    assert!(install::preview(&parsed, &facts)
+        .unwrap_err()
+        .to_string()
+        .contains("unreachable"));
+    facts.tool_directories = vec!["/usr/bin".into()];
+    assert!(install::preview(&parsed, &facts).is_ok());
+}
+
+#[cfg(unix)]
+#[test] // T54 / ADR 0044 §2: measured tool paths must be protected existing directories.
+fn tool_directory_preflight_checks_type_owner_permissions_and_sandbox() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let tmp = tempfile::tempdir().unwrap();
+    let tools = tmp.path().join("tools");
+    std::fs::create_dir(&tools).unwrap();
+    std::fs::set_permissions(&tools, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let uid = std::fs::metadata(&tools).unwrap().uid();
+    let mut facts = host();
+    facts.tool_directories = vec![tools.clone()];
+    install::validate_tool_directories(&facts, uid, Mode::Standard).unwrap();
+    assert!(install::validate_tool_directories(&facts, uid, Mode::Strict).is_err());
+    if uid != 0 {
+        assert!(
+            install::validate_tool_directories(&facts, uid.wrapping_add(1), Mode::Standard)
+                .is_err()
+        );
+    }
+    for mode in [0o775, 0o777, 0o757] {
+        std::fs::set_permissions(&tools, std::fs::Permissions::from_mode(mode)).unwrap();
+        assert!(install::validate_tool_directories(&facts, uid, Mode::Standard).is_err());
+    }
+    std::fs::set_permissions(&tools, std::fs::Permissions::from_mode(0o755)).unwrap();
+    facts.tool_directories = vec![tmp.path().join("missing")];
+    assert!(install::validate_tool_directories(&facts, uid, Mode::Standard).is_err());
+    let file = tmp.path().join("file");
+    std::fs::write(&file, b"not a directory").unwrap();
+    facts.tool_directories = vec![file];
+    assert!(install::validate_tool_directories(&facts, uid, Mode::Standard).is_err());
+}
+
+#[test] // T54 / SPEC §15.3: transport rendering must agree with parsed URL policy.
+fn origins_reject_controls_and_backslashes_and_render_canonical_urls() {
+    for url in [
+        " https://example.invalid/simple",
+        "https://example.invalid/simple ",
+        "https://exa\tmple.invalid/simple",
+        "https://example.invalid/\nsimple",
+        "https://example.invalid\\other/simple",
+    ] {
+        let mut spec = package();
+        spec["package_indexes"][0]["url"] = json!(url);
+        assert!(install::parse(&spec.to_string()).is_err(), "{url:?}");
+    }
+    let mut spec = package();
+    spec["package_indexes"][0]["url"] = json!("https://EXAMPLE.invalid:443/simple");
+    let plan = install::preview(&verified(&spec), &host()).unwrap();
+    assert_eq!(plan.downloads[0].origin, "https://example.invalid/simple");
+    assert!(plan.invocations.iter().any(|call| call
+        .argv
+        .windows(2)
+        .any(|a| { a[0] == "--index-url" && a[1] == "https://example.invalid/simple" })));
+    let remote = install::secure_git_argv();
+    assert!(!remote.iter().any(|a| a == "protocol.file.allow=always"));
+    assert!(remote.iter().any(|a| a == "transfer.fsckObjects=true"));
+    assert!(remote.iter().any(|a| a == "fetch.fsckObjects=true"));
+}
+
+#[test] // T54 / ADR 0044 §2: private mirrors need explicit, digest-bound host policy.
+fn origins_and_resolved_addresses_default_to_public_only() {
+    let mut facts = host();
+    for url in [
+        "https://127.0.0.1/simple",
+        "https://127.1/simple",
+        "https://10.0.0.1/simple",
+        "https://172.16.0.1/simple",
+        "https://192.168.0.1/simple",
+        "https://169.254.169.254/simple",
+        "https://0.0.0.0/simple",
+        "https://localhost/simple",
+        "https://service.localhost./simple",
+        "https://[::1]/simple",
+        "https://[fc00::1]/simple",
+        "https://[fe80::1]/simple",
+        "https://[::ffff:127.0.0.1]/simple",
+    ] {
+        assert!(
+            install::remote_origin_allowed(url, &facts).is_err(),
+            "{url}"
+        );
+        let mut spec = package();
+        spec["package_indexes"][0]["url"] = json!(url);
+        assert!(install::preview(&verified(&spec), &facts).is_err(), "{url}");
+    }
+    for address in ["127.0.0.1", "10.0.0.1", "169.254.1.1", "::1", "fc00::1"] {
+        assert!(install::validate_origin_address(
+            "https://mirror.invalid/simple",
+            address.parse().unwrap(),
+            &facts
+        )
+        .is_err());
+    }
+    install::validate_origin_address(
+        "https://example.invalid/simple",
+        "8.8.8.8".parse().unwrap(),
+        &facts,
+    )
+    .unwrap();
+    facts.allowed_mirror_origins = vec!["https://mirror.invalid".into()];
+    install::validate_origin_address(
+        "https://mirror.invalid/simple",
+        "10.0.0.1".parse().unwrap(),
+        &facts,
+    )
+    .unwrap();
+    assert!(install::validate_origin_address(
+        "https://mirror.invalid:8443/simple",
+        "10.0.0.1".parse().unwrap(),
+        &facts
+    )
+    .is_err());
+    facts.allowed_mirror_origins = vec!["https://127.0.0.1".into()];
+    assert!(install::remote_origin_allowed("https://127.0.0.1/simple", &facts).is_ok());
+    facts.allowed_mirror_origins = vec!["https://mirror.invalid/path".into()];
+    assert!(install::remote_origin_allowed("https://example.invalid/simple", &facts).is_err());
+}
+
+#[test] // T54 / ADR 0044 §2: wheel identity is checked before any declared install.
+fn artifact_wheel_identity_inspection_is_rendered_before_pip() {
+    let mut spec = package();
+    spec["package"]["artifact"] = json!({
+        "url":"https://example.invalid/engine.whl", "bytes":100, "sha256":"a".repeat(64)
+    });
+    spec["build"]["packages"] = json!([{
+        "name":"build", "version":"1.2.3", "index":"primary", "artifact":{
+            "url":"https://example.invalid/build.whl", "bytes":100, "sha256":"b".repeat(64)
+        }
+    }]);
+    let plan = install::preview(&verified(&spec), &host()).unwrap();
+    let first_pip = plan
+        .invocations
+        .iter()
+        .position(|i| i.argv.iter().any(|a| a == "pip"))
+        .unwrap();
+    let inspections = plan
+        .invocations
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| {
+            i.argv
+                .iter()
+                .any(|a| a == install::WHEEL_METADATA_INSPECTION)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(inspections.len(), 2);
+    for ((position, call), (name, version, filename)) in inspections.iter().zip([
+        ("vllm", "0.30.0", "vllm/engine.whl"),
+        ("build", "1.2.3", "build/build.whl"),
+    ]) {
+        assert!(*position < first_pip);
+        assert_eq!(&call.argv[1..5], ["-I", "-S", "-B", "-c"]);
+        assert_eq!(
+            call.argv[6],
+            plan.destination
+                .join("downloads")
+                .join(filename)
+                .to_str()
+                .unwrap()
+        );
+        assert_eq!(call.argv[7], name);
+        assert_eq!(call.argv[8], version);
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let parsed = install::load(&strict_spec(tmp.path(), &lock_for_package())).unwrap();
+    let mut facts = host();
+    facts.cgroup_available = true;
+    facts.strict_sandbox_available = true;
+    let plan = install::preview(&parsed, &facts).unwrap();
+    let inspections = plan
+        .invocations
+        .iter()
+        .filter(|i| {
+            i.argv
+                .iter()
+                .any(|a| a == install::WHEEL_METADATA_INSPECTION)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(inspections.len(), 1);
+    assert_eq!(inspections[0].argv[7], "vllm");
+    assert_eq!(inspections[0].argv[8], "0.30.0");
+    assert!(inspections[0].argv[6].ends_with("/vllm-0.30.0-py3-none-any.whl"));
+}
+
+#[test] // T54 / SPEC §15.3: origin policy covers every declared and locked fetch.
+fn private_origins_are_checked_beyond_package_indexes() {
+    let facts = host();
+    let parsed = verified(&source_spec());
+    for submodule in [false, true] {
+        let mut changed = parsed.clone();
+        let source = changed.document.source.as_mut().unwrap();
+        if submodule {
+            source.submodules[0].git = "https://127.0.0.1/nested.git".into();
+        } else {
+            source.git = "https://127.0.0.1/source.git".into();
+        }
+        assert!(install::preview(&changed, &facts).is_err());
+    }
+    let mut spec = package();
+    spec["package"]["artifact"] = json!({
+        "url":"https://10.0.0.1/engine.whl", "bytes":100, "sha256":"a".repeat(64)
+    });
+    assert!(install::preview(&verified(&spec), &facts).is_err());
+    spec["package"].as_object_mut().unwrap().remove("artifact");
+    spec["build"]["packages"] = json!([{
+        "name":"build", "version":"1.2.3", "index":"primary", "artifact":{
+            "url":"https://10.0.0.1/build.whl", "bytes":100, "sha256":"b".repeat(64)
+        }
+    }]);
+    assert!(install::preview(&verified(&spec), &facts).is_err());
+    let tmp = tempfile::tempdir().unwrap();
+    let mut lock = lock_for_package();
+    lock["artifacts"][0]["url"] = json!("https://169.254.169.254/engine.whl");
+    let parsed = install::load(&strict_spec(tmp.path(), &lock)).unwrap();
+    let mut strict_facts = facts;
+    strict_facts.cgroup_available = true;
+    strict_facts.strict_sandbox_available = true;
+    assert!(install::preview(&parsed, &strict_facts).is_err());
+    strict_facts.allowed_mirror_origins = vec!["https://169.254.169.254".into()];
+    assert!(install::preview(&parsed, &strict_facts).is_ok());
 }

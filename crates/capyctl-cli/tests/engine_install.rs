@@ -143,6 +143,15 @@ async fn preview_is_read_only_and_text_discloses_every_plan_field() {
     .await
     .unwrap();
     assert!(!value["digest"].as_str().unwrap().is_empty());
+    let operation = value["operation"].as_str().unwrap();
+    assert!(value["destination"].as_str().unwrap().ends_with(operation));
+    for invocation in value["invocations"].as_array().unwrap() {
+        assert_eq!(invocation["env"]["LANG"], "C.UTF-8");
+        assert_eq!(
+            invocation["env"]["HOME"],
+            format!("{}/home", value["destination"].as_str().unwrap())
+        );
+    }
     let text = capyctl_cli::views::render(
         &command,
         &value,
@@ -244,7 +253,11 @@ fn binary_preview_outputs_json_and_text_without_role_state() {
     );
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains("read-only"));
-    assert!(text.contains(json["digest"].as_str().unwrap()));
+    assert!(text.contains("operation"));
+    assert!(text.contains("HOME"));
+    assert!(text.contains("LANG"));
+    // Separate previews allocate distinct operations and therefore distinct consent.
+    assert!(!text.contains(json["digest"].as_str().unwrap()));
     let output = fixture
         .binary()
         .args(["--format", "json"])

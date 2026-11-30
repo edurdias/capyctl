@@ -33,6 +33,10 @@ pub struct Entry {
 }
 
 impl Directory {
+    pub(super) fn try_clone(&self) -> io::Result<Self> {
+        self.0.try_clone().map(Self)
+    }
+
     /// Opens every ancestor separately with O_NOFOLLOW, then verifies the root.
     pub(super) fn open(path: &Path) -> io::Result<Self> {
         let (mut directory, names) = root_parent(path)?;
@@ -567,6 +571,13 @@ fn remove_at(parent: &File, name: &CStr, depth: usize, budget: &mut Budget) -> i
     }
 }
 
+// ADR 0044 §4: charge allocated blocks as well as apparent bytes, including
+// directory blocks; small files must not evade the disk ceiling.
+fn allocated_size(stat: &libc::stat) -> io::Result<u64> {
+    let blocks = u64::try_from(stat.st_blocks).map_err(|_| invalid("negative block count"))?;
+    Ok(size(stat)?.max(blocks.saturating_mul(512)))
+}
+
 fn usage(directory: &File, depth: usize, budget: &mut Budget) -> io::Result<u64> {
     let mut total = 0u64;
     visit(directory, |name| {
@@ -578,12 +589,14 @@ fn usage(directory: &File, depth: usize, budget: &mut Budget) -> io::Result<u64>
         };
         let bytes = match kind(&stat) {
             libc::S_IFDIR => match open_dir(directory, name) {
-                Ok(child) => usage(&child, depth + 1, budget)?,
+                Ok(child) => {
+                    allocated_size(&stat)?.saturating_add(usage(&child, depth + 1, budget)?)
+                }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
                 Err(error) => return Err(error),
             },
             libc::S_IFREG | libc::S_IFLNK => {
-                let bytes = size(&stat)?;
+                let bytes = allocated_size(&stat)?;
                 budget.bytes(bytes)?;
                 bytes
             }

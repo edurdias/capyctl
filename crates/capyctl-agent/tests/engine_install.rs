@@ -6,6 +6,7 @@ use capyctl_config::engine_install::{
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::{path::Path, process::Command, sync::Arc, time::Duration};
 
 fn command(program: &str, args: &[&str], cwd: &Path) -> String {
@@ -72,10 +73,36 @@ impl Fixture {
             install_root: home.path().join("installs"),
             home: home.path().into(),
             tool_directories: Vec::new(),
+            allowed_mirror_origins: Vec::new(),
         };
         host.tool_directories = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-            .filter(|p| p.is_absolute())
+            .filter_map(|path| path.canonicalize().ok())
+            .filter(|path| {
+                std::fs::metadata(path).is_ok_and(|metadata| {
+                    metadata.is_dir()
+                        && [0, unsafe { libc::geteuid() }].contains(&metadata.uid())
+                        && metadata.mode() & 0o022 == 0
+                })
+            })
             .collect();
+        // T55: prerequisites use an explicitly selected protected directory;
+        // never relax host policy for an ambient group-writable PATH.
+        let tool_bin = home.path().join("tool-bin");
+        std::fs::create_dir(&tool_bin).unwrap();
+        std::fs::set_permissions(&tool_bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+        for program in ["cmake", "ninja"] {
+            if let Some(executable) = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+                .map(|directory| directory.join(program))
+                .find(|path| path.is_file())
+            {
+                std::os::unix::fs::symlink(
+                    executable.canonicalize().unwrap(),
+                    tool_bin.join(program),
+                )
+                .unwrap();
+            }
+        }
+        host.tool_directories.insert(0, tool_bin);
         std::fs::create_dir(home.path().join("canary")).unwrap();
         std::fs::write(home.path().join("canary/untouched"), b"preserve me").unwrap();
         let value = json!({"schema_version":1,"kind":"engine_install","engine":"vllm","platform":host.platform,"python":{"version":version},"package":{"name":"vllm","version":"0.0.1","index":"primary"},"package_indexes":[{"id":"primary","url":"https://example.invalid/simple"}],"build":{"backend":"python_wheel","limits":{"memory":"256MiB","swap":"0GiB","cpus":2,"timeout":"20s","disk":"256MiB","processes":128}}});
@@ -227,7 +254,7 @@ async fn tiny_wheel_has_atomic_receipt_and_missing_hash_is_not_a_mismatch() {
     fixture.wheel(false);
     let verified = fixture.verified();
     let worker = fixture.worker();
-    let plan = measured_plan(&worker, &verified).await;
+    let plan = measured_plan(&worker, &verified, "wheel").await;
     let job = worker
         .install("wheel", &verified, &plan.digest, Cancellation::default())
         .await
@@ -249,10 +276,10 @@ async fn tiny_wheel_has_atomic_receipt_and_missing_hash_is_not_a_mismatch() {
         .any(|p| p.name == "pip" && p.origin.is_none()));
     assert_eq!(receipt.spec_digest, verified.spec_digest);
     assert_eq!(receipt.plan_digest, plan.digest);
-    assert!(receipt.inputs.iter().any(|i| i
-        .hash_coverage
-        .contains("no hash provided by the index")
-        && i.observed_sha256.len() == 64));
+    assert!(receipt
+        .inputs
+        .iter()
+        .any(|i| i.hash_coverage.contains("no hash supplied") && i.observed_sha256.len() == 64));
     assert!(receipt
         .installed_packages
         .iter()
@@ -280,6 +307,18 @@ async fn tiny_wheel_has_atomic_receipt_and_missing_hash_is_not_a_mismatch() {
         .await
         .unwrap();
     assert_eq!(duplicate.state, State::Installed);
+    let mut changed = fixture.host.clone();
+    changed.policy.cpus = 1;
+    changed.python = None;
+    let reconnect = Worker::new(changed, Arc::new(LocalInputs::default()), 0, 0);
+    assert_eq!(
+        reconnect
+            .install("wheel", &verified, &plan.digest, Cancellation::default())
+            .await
+            .unwrap()
+            .state,
+        State::Installed
+    );
     for usage in [
         Usage {
             registered_profiles: vec!["profile".into()],
@@ -321,7 +360,7 @@ async fn patched_source_builds_and_stale_confirmation_has_no_effects() {
         .to_string()
         .contains("confirmation_stale"));
     assert!(!fixture.host.install_root.exists());
-    let plan = measured_plan(&worker, &verified).await;
+    let plan = measured_plan(&worker, &verified, "source").await;
     let job = worker
         .install("source", &verified, &plan.digest, Cancellation::default())
         .await
@@ -351,7 +390,7 @@ async fn timeout_kills_owned_group_and_removes_partial_output() {
     fixture.value["build"]["limits"]["timeout"] = json!("1s");
     let verified = fixture.verified();
     let worker = fixture.worker();
-    let plan = measured_plan(&worker, &verified).await;
+    let plan = measured_plan(&worker, &verified, "timeout").await;
     let job = worker
         .install("timeout", &verified, &plan.digest, Cancellation::default())
         .await
@@ -370,7 +409,7 @@ async fn cancellation_and_reconnect_do_not_duplicate_builds() {
     fixture.source(true, false);
     let verified = fixture.verified();
     let worker = fixture.worker();
-    let plan = measured_plan(&worker, &verified).await;
+    let plan = measured_plan(&worker, &verified, "cancel").await;
     let cancellation = Cancellation::default();
     let run_worker = worker.clone();
     let run_verified = verified.clone();
@@ -445,7 +484,7 @@ async fn clean_environment_child() {
     fixture.source(false, true);
     let verified = fixture.verified();
     let worker = fixture.worker();
-    let plan = measured_plan(&worker, &verified).await;
+    let plan = measured_plan(&worker, &verified, "clean").await;
     let job = worker
         .install("clean", &verified, &plan.digest, Cancellation::default())
         .await
@@ -490,6 +529,16 @@ fn crash_then_reconcile_retains_uncertain_charges() {
     child.kill().unwrap();
     child.wait().unwrap();
     let job = worker.reconcile("crash").unwrap();
+    // ADR 0044 §4: a still-matching leader now permits verified crash cleanup.
+    // If the leader vanished first, the surviving group remains uncertain.
+    if job.state == State::Failed {
+        assert!(!job.charged);
+        assert_eq!(job.error.as_deref(), Some("worker_exit_reconciled"));
+        assert!(job.process.is_none());
+        assert!(!job.directory.join("source").exists());
+        fixture.canary();
+        return;
+    }
     assert_eq!(job.state, State::OutcomeUnknown);
     assert!(job.charged);
     assert!(job.directory.join("source").exists());
@@ -529,7 +578,7 @@ async fn crash_worker_child() {
         std::env::var_os("CAPYCTL_CRASH_BUNDLE").unwrap().into(),
     );
     let worker = Worker::new(host, Arc::new(inputs), 0, 0);
-    let plan = measured_plan(&worker, &verified).await;
+    let plan = measured_plan(&worker, &verified, "crash").await;
     worker
         .install("crash", &verified, &plan.digest, Cancellation::default())
         .await
@@ -542,7 +591,7 @@ async fn durable_cancellation_and_symlink_cleanup_preserve_outside_canary() {
     fixture.source(true, false);
     let verified = fixture.verified();
     let worker = fixture.worker();
-    let plan = measured_plan(&worker, &verified).await;
+    let plan = measured_plan(&worker, &verified, "durable").await;
     let running_worker = worker.clone();
     let digest = plan.digest.clone();
     let task = tokio::spawn(async move {
@@ -577,7 +626,7 @@ async fn changed_host_policy_requires_a_new_confirmation() {
     fixture.wheel(true);
     let verified = fixture.verified();
     let original = fixture.worker();
-    let plan = measured_plan(&original, &verified).await;
+    let plan = measured_plan(&original, &verified, "changed").await;
     let mut host = fixture.host.clone();
     host.policy.cpus = 1;
     let changed = Worker::new(host, Arc::new(LocalInputs::default()), 0, 0);
@@ -597,7 +646,7 @@ async fn a_mismatched_artifact_keeps_observed_failure_evidence() {
     fixture.value["package"]["artifact"]["sha256"] = json!("0".repeat(64));
     let verified = fixture.verified();
     let worker = fixture.worker();
-    let plan = measured_plan(&worker, &verified).await;
+    let plan = measured_plan(&worker, &verified, "mismatch").await;
     let job = worker
         .install("mismatch", &verified, &plan.digest, Cancellation::default())
         .await
@@ -625,7 +674,7 @@ async fn source_patch_offsets_are_refused_and_manual_bytes_are_untouched() {
     fixture.value["patches"][0]["sha256"] = json!(hex::encode(Sha256::digest(patch.as_bytes())));
     let verified = fixture.verified();
     let worker = fixture.worker();
-    let plan = measured_plan(&worker, &verified).await;
+    let plan = measured_plan(&worker, &verified, "offset").await;
     let job = worker
         .install("offset", &verified, &plan.digest, Cancellation::default())
         .await
@@ -648,7 +697,82 @@ async fn source_patch_offsets_are_refused_and_manual_bytes_are_untouched() {
 
 // Inventory belongs to fixture setup, never to the production preview path.
 // The S2 preview below is pure; install independently measures facts again.
-async fn measured_plan(worker: &Worker, verified: &VerifiedSpec) -> spec::InstallPlan {
+async fn measured_plan(
+    worker: &Worker,
+    verified: &VerifiedSpec,
+    operation: &str,
+) -> spec::InstallPlan {
     let facts = worker.host_facts().await.unwrap();
-    spec::preview(verified, &facts).unwrap()
+    spec::preview_for_operation(verified, &facts, operation).unwrap()
+}
+
+#[tokio::test] // T55
+async fn directories_without_job_records_do_not_block_admission_or_get_deleted() {
+    let mut fixture = Fixture::new();
+    fixture.wheel(true);
+    let verified = fixture.verified();
+    let worker = fixture.worker();
+    let stray = fixture.host.install_root.join("orphan");
+    std::fs::create_dir_all(&stray).unwrap();
+    std::fs::write(stray.join("keep"), b"unowned").unwrap();
+    let unknown = worker.reconcile("orphan").unwrap();
+    assert_eq!(unknown.state, State::OutcomeUnknown);
+    assert!(unknown.charged);
+    assert_eq!(
+        unknown.error.as_deref(),
+        Some("installation_record_unknown")
+    );
+    assert!(worker
+        .uninstall_preview("orphan", &Usage::default())
+        .is_err());
+    std::fs::set_permissions(
+        &fixture.host.install_root,
+        std::fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    let plan = measured_plan(&worker, &verified, "independent").await;
+    let installed = worker
+        .install(
+            "independent",
+            &verified,
+            &plan.digest,
+            Cancellation::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(installed.state, State::Installed, "{:?}", installed.error);
+    assert_eq!(std::fs::read(stray.join("keep")).unwrap(), b"unowned");
+    assert!(!stray.join("job.json").exists());
+}
+
+#[tokio::test] // T55
+async fn local_wheel_metadata_must_match_the_declared_name_and_version() {
+    for field in ["version", "name"] {
+        let mut fixture = Fixture::new();
+        fixture.wheel(true);
+        if field == "version" {
+            fixture.value["package"]["version"] = json!("0.0.2");
+        } else {
+            let wheel = fixture.home.path().join("vllm-0.0.1-py3-none-any.whl");
+            command("python3", &["-I", "-S", "-c",
+                "import zipfile,sys; p=sys.argv[1]; z=zipfile.ZipFile(p); files={n:z.read(n) for n in z.namelist()}; z.close(); files['vllm-0.0.1.dist-info/METADATA']=b'Name: sglang\\nVersion: 0.0.1\\n'; z=zipfile.ZipFile(p,'w'); [z.writestr(n,b) for n,b in files.items()]; z.close()",
+                wheel.to_str().unwrap()], fixture.home.path());
+            let bytes = std::fs::read(wheel).unwrap();
+            fixture.value["package"]["artifact"]["bytes"] = json!(bytes.len());
+            fixture.value["package"]["artifact"]["sha256"] =
+                json!(hex::encode(Sha256::digest(&bytes)));
+        }
+        let verified = fixture.verified();
+        let worker = fixture.worker();
+        let plan = measured_plan(&worker, &verified, "identity").await;
+        let job = worker
+            .install("identity", &verified, &plan.digest, Cancellation::default())
+            .await
+            .unwrap();
+        assert_eq!(job.state, State::Failed);
+        assert_eq!(
+            job.error.as_deref(),
+            Some("artifact_wheel_identity_mismatch")
+        );
+    }
 }

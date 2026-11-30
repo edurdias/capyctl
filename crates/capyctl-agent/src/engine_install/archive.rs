@@ -52,7 +52,16 @@ pub(super) fn extract(dir: &Directory, input: &Path, output: &Path, limit: u64) 
         } else {
             format!("{prefix}/{name}")
         };
-        let name = name.trim_end_matches('/');
+        let mut name = name.trim_end_matches('/');
+        while let Some(rest) = name.strip_prefix("./") {
+            name = rest;
+        }
+        if name == "." || name.is_empty() {
+            if header[156] == b'5' && octal(&header[124..136])? == 0 {
+                continue;
+            }
+            return Err(Error::refuse("unsafe_archive"));
+        }
         capyctl_config::engine_install::relative_path(name)?;
         if Path::new(name).components().count() > 64 {
             return Err(Error::refuse("archive_depth_limit"));
@@ -129,7 +138,11 @@ mod tests {
                 & 0o777,
             0o700
         );
-        for (number, name, kind) in [(0, "../escape", b'0'), (1, "link", b'2')] {
+        for (number, name, kind) in [
+            (0, "../escape", b'0'),
+            (1, "link", b'2'),
+            (2, "hardlink", b'1'),
+        ] {
             dir.write(Path::new("hostile.tar"), &tar(name, kind))
                 .unwrap();
             assert!(extract(
@@ -141,5 +154,12 @@ mod tests {
             .is_err());
         }
         assert!(!home.path().join("escape").exists());
+        dir.write(Path::new("dot.tar"), &tar("./bin/other", b'0'))
+            .unwrap();
+        extract(&dir, Path::new("dot.tar"), Path::new("dot-prefix"), 16).unwrap();
+        assert_eq!(
+            dir.read(Path::new("dot-prefix/bin/other"), 16).unwrap(),
+            b"ok\n"
+        );
     }
 }

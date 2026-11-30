@@ -9,11 +9,36 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::Read;
+use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
 
 const DOCUMENT_BYTES: u64 = 1024 * 1024;
 const INPUT_BYTES: u64 = 16 * 1024 * 1024;
 const TOTAL_BYTES: usize = 64 * 1024 * 1024;
+
+/// ADR 0044 §2: inspect wheel identity as bounded data, never import its code.
+pub const WHEEL_METADATA_INSPECTION: &str = r#"import email.parser, re, sys, zipfile
+try:
+    with zipfile.ZipFile(sys.argv[1]) as wheel:
+        entries = [entry for entry in wheel.infolist() if entry.filename.endswith(".dist-info/METADATA")]
+        if len(entries) != 1 or entries[0].file_size > 1024 * 1024:
+            raise ValueError("invalid metadata entry")
+        with wheel.open(entries[0]) as source:
+            data = source.read(1024 * 1024 + 1)
+        if len(data) > 1024 * 1024:
+            raise ValueError("oversized metadata")
+    metadata = email.parser.BytesParser().parsebytes(data)
+    names = metadata.get_all("Name", [])
+    versions = metadata.get_all("Version", [])
+    normalize = lambda name: re.sub(r"[-_.]+", "-", name).lower()
+    if len(names) != 1 or len(versions) != 1:
+        raise ValueError("ambiguous identity")
+    if normalize(names[0]) != normalize(sys.argv[2]) or versions[0] != sys.argv[3]:
+        raise ValueError("identity mismatch")
+except Exception:
+    print("artifact_wheel_identity_mismatch:" + sys.argv[2], file=sys.stderr)
+    sys.exit(1)
+"#;
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -347,6 +372,10 @@ fn package_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
 }
 fn https(url: &str) -> Result<()> {
+    // SPEC §15.3 / ADR 0044: Git and HTTP must not interpret different origins.
+    if url.trim() != url || url.chars().any(|c| c.is_control() || c == '\\') {
+        return refuse("HTTPS origins cannot contain padding, controls or backslashes");
+    }
     let parsed =
         reqwest::Url::parse(url).map_err(|_| InstallError("invalid HTTPS origin".into()))?;
     if parsed.scheme() != "https"
@@ -1096,6 +1125,9 @@ pub struct HostFacts {
     /// Host-selected tool locations, never an inherited build environment.
     #[serde(default)]
     pub tool_directories: Vec<PathBuf>,
+    /// Exact canonical HTTPS origins explicitly permitted to use non-public mirrors.
+    #[serde(default)]
+    pub allowed_mirror_origins: Vec<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Download {
@@ -1141,6 +1173,9 @@ pub struct PlannedPatch {
 pub struct InstallPlan {
     pub schema_version: u32,
     pub spec_digest: String,
+    /// ADR 0044 §3: only an operation-bound plan can authorize execution.
+    #[serde(default)]
+    pub operation: Option<String>,
     pub lock_digest: Option<String>,
     pub spec: EngineInstall,
     pub host: HostFacts,
@@ -1168,6 +1203,147 @@ fn normal_absolute(path: &Path) -> bool {
             .components()
             .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
 }
+
+fn sandbox_tool_path(path: &Path) -> bool {
+    ["/usr", "/bin", "/sbin", "/lib", "/lib64"]
+        .iter()
+        .any(|root| path.starts_with(root))
+}
+
+fn valid_tool_path(path: &Path) -> bool {
+    normal_absolute(path)
+        && path
+            .to_str()
+            .is_some_and(|s| !s.contains(':') && !s.chars().any(char::is_control))
+}
+
+/// ADR 0044 §§2, 4: execution preflight, deliberately separate from pure preview.
+/// The worker repeats this using its executing uid before resolving any tool.
+#[cfg(unix)]
+pub fn validate_tool_directories(host: &HostFacts, uid: u32, mode: Mode) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let directories = host.tool_directories.iter().map(PathBuf::as_path).chain(
+        [Path::new("/usr/bin"), Path::new("/bin")]
+            .into_iter()
+            .filter(|_| host.tool_directories.is_empty()),
+    );
+    for path in directories {
+        if !valid_tool_path(path) {
+            return refuse(
+                "tool directories must be normal absolute host paths without PATH separators",
+            );
+        }
+        let metadata = std::fs::metadata(path)
+            .map_err(|e| InstallError(format!("tool directory unavailable: {e}")))?;
+        if !metadata.is_dir()
+            || (metadata.uid() != 0 && metadata.uid() != uid)
+            || metadata.mode() & 0o022 != 0
+        {
+            return refuse("tool directories must be user/root-owned directories without group/world write access");
+        }
+        if mode == Mode::Strict
+            && (!sandbox_tool_path(path)
+                || !sandbox_tool_path(
+                    &std::fs::canonicalize(path)
+                        .map_err(|e| InstallError(format!("tool directory unavailable: {e}")))?,
+                ))
+        {
+            return refuse("strict tool directory is unreachable in the filesystem sandbox");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+pub fn validate_tool_directories(_: &HostFacts, _: u32, _: Mode) -> Result<()> {
+    refuse("safe tool-directory validation is unsupported on this platform")
+}
+
+fn public_origin_address(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(ip) => {
+            let [a, b, _, _] = ip.octets();
+            !ip.is_private()
+                && !ip.is_loopback()
+                && !ip.is_link_local()
+                && !ip.is_unspecified()
+                && !ip.is_broadcast()
+                && !ip.is_documentation()
+                && !ip.is_multicast()
+                && a != 0
+                && a < 240
+                && !(a == 100 && (64..=127).contains(&b))
+                && !(a == 198 && (18..=19).contains(&b))
+                && !(a == 192 && b == 0)
+        }
+        IpAddr::V6(ip) => {
+            if let Some(mapped) = ip.to_ipv4_mapped() {
+                return public_origin_address(IpAddr::V4(mapped));
+            }
+            let segments = ip.segments();
+            !ip.is_loopback()
+                && !ip.is_unspecified()
+                && !ip.is_multicast()
+                && segments[0] & 0xfe00 != 0xfc00
+                && segments[0] & 0xffc0 != 0xfe80
+                && !(segments[0] == 0x2001 && segments[1] == 0x0db8)
+        }
+    }
+}
+
+fn mirror_allowed(parsed: &reqwest::Url, mirrors: &[String]) -> bool {
+    let origin = parsed.origin().ascii_serialization();
+    mirrors.iter().any(|allowed| allowed == &origin)
+}
+
+/// SPEC §15.3 / ADR 0044 §2: canonical transport text and explicit mirror policy.
+/// This is lexical only; transports must also check every resolved peer address.
+pub fn remote_origin_allowed(url: &str, host: &HostFacts) -> Result<String> {
+    remote_origin_allowed_for_mirrors(url, &host.allowed_mirror_origins)
+}
+
+/// Transport equivalent of `remote_origin_allowed` without unrelated host facts.
+pub fn remote_origin_allowed_for_mirrors(url: &str, mirrors: &[String]) -> Result<String> {
+    https(url)?;
+    let parsed = reqwest::Url::parse(url).expect("validated HTTPS origin");
+    for allowed in mirrors {
+        https(allowed)?;
+        let mirror = reqwest::Url::parse(allowed).expect("validated mirror origin");
+        if mirror.origin().ascii_serialization() != *allowed {
+            return refuse("mirror policy must contain exact canonical HTTPS origins only");
+        }
+    }
+    let name = parsed.host_str().expect("validated HTTPS host");
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    let local_name = name == "localhost" || name.ends_with(".localhost");
+    let address = name.trim_matches(['[', ']']).parse::<IpAddr>().ok();
+    if !mirror_allowed(&parsed, mirrors)
+        && (local_name || address.is_some_and(|ip| !public_origin_address(ip)))
+    {
+        return refuse("non-public origin requires explicit host mirror policy");
+    }
+    Ok(parsed.to_string())
+}
+
+/// Check the actual DNS result before connecting, not merely the URL's text.
+/// Transports must pin checked addresses so DNS rebinding cannot bypass policy.
+pub fn validate_origin_address(url: &str, address: IpAddr, host: &HostFacts) -> Result<()> {
+    validate_origin_address_for_mirrors(url, address, &host.allowed_mirror_origins)
+}
+
+/// Apply the exact mirror policy to a resolved address before connecting.
+pub fn validate_origin_address_for_mirrors(
+    url: &str,
+    address: IpAddr,
+    mirrors: &[String],
+) -> Result<()> {
+    let canonical = remote_origin_allowed_for_mirrors(url, mirrors)?;
+    let parsed = reqwest::Url::parse(&canonical).expect("validated HTTPS origin");
+    if !public_origin_address(address) && !mirror_allowed(&parsed, mirrors) {
+        return refuse("non-public resolved address requires explicit host mirror policy");
+    }
+    Ok(())
+}
 /// ADR 0044 / SPEC §15.3: isolated Git, without repository-driven effects.
 /// The staging provider uses this prefix before its closed fetch/bundle argv.
 pub fn secure_git_argv() -> Vec<String> {
@@ -1190,7 +1366,9 @@ pub fn secure_git_argv() -> Vec<String> {
         "-c",
         "protocol.https.allow=always",
         "-c",
-        "protocol.file.allow=always",
+        "transfer.fsckObjects=true",
+        "-c",
+        "fetch.fsckObjects=true",
         "-c",
         "submodule.recurse=false",
         "-c",
@@ -1201,11 +1379,55 @@ pub fn secure_git_argv() -> Vec<String> {
     .collect()
 }
 
-/// Pure planning: all observed host facts are explicit inputs, never probed.
+/// Pure, unbound planning for read-only callers; not execution authorization.
 /// SPEC §4.2: installation is neither registration nor deployment authority.
 pub fn preview(verified: &VerifiedSpec, host: &HostFacts) -> Result<InstallPlan> {
+    preview_inner(verified, host, None)
+}
+
+/// ADR 0044 §3 / SPEC §14: bind consent to the exact operation and destination.
+pub fn preview_for_operation(
+    verified: &VerifiedSpec,
+    host: &HostFacts,
+    operation: &str,
+) -> Result<InstallPlan> {
+    if !identifier(operation) {
+        return refuse("operation must be a safe identifier of at most 128 characters");
+    }
+    preview_inner(verified, host, Some(operation))
+}
+
+fn preview_inner(
+    verified: &VerifiedSpec,
+    host: &HostFacts,
+    operation: Option<&str>,
+) -> Result<InstallPlan> {
     let spec = &verified.document;
     validate(spec)?;
+    for url in spec
+        .source
+        .iter()
+        .flat_map(|s| {
+            std::iter::once(s.git.as_str()).chain(s.submodules.iter().map(|m| m.git.as_str()))
+        })
+        .chain(spec.package_indexes.iter().map(|i| i.url.as_str()))
+        .chain(spec.archive.iter().map(|a| a.url.as_str()))
+        .chain(
+            spec.package
+                .iter()
+                .chain(&spec.build.packages)
+                .filter_map(|p| p.artifact.as_ref().map(|a| a.url.as_str())),
+        )
+        .chain(
+            verified
+                .lock
+                .iter()
+                .flat_map(|l| l.artifacts.iter())
+                .flat_map(|a| std::iter::once(a.url.as_str()).chain(a.origin.as_deref())),
+        )
+    {
+        remote_origin_allowed(url, host)?;
+    }
     if verified.patches.len() != spec.patches.len() {
         return refuse("verified patch set differs from document");
     }
@@ -1276,9 +1498,9 @@ pub fn preview(verified: &VerifiedSpec, host: &HostFacts) -> Result<InstallPlan>
         disk: requested.disk.min(policy.disk),
         processes: requested.processes.min(policy.processes),
     };
-    // Destination is input-addressed for the preview only. S3 reserves a private
-    // immutable receipt directory without moving an already-created venv.
-    let destination = host.install_root.join(&spec_digest);
+    // Unbound previews cannot authorize execution; bound plans use the final
+    // immutable destination before any venv is created (ADR 0044 §§3–4).
+    let destination = host.install_root.join(operation.unwrap_or(&spec_digest));
     let source_dir = destination.join("source");
     let downloads_dir = destination.join("downloads");
     let mut env = BTreeMap::new();
@@ -1287,8 +1509,13 @@ pub fn preview(verified: &VerifiedSpec, host: &HostFacts) -> Result<InstallPlan>
     } else {
         host.tool_directories.clone()
     };
-    if tool_directories.iter().any(|p| !normal_absolute(p)) {
-        return refuse("tool directories must be normal absolute host paths");
+    if tool_directories.iter().any(|p| !valid_tool_path(p)) {
+        return refuse(
+            "tool directories must be normal absolute host paths without PATH separators",
+        );
+    }
+    if spec.install.mode == Mode::Strict && tool_directories.iter().any(|p| !sandbox_tool_path(p)) {
+        return refuse("strict tool directory is unreachable in the filesystem sandbox");
     }
     if let Some(lock) = &verified.lock {
         let mut locked_directories: Vec<_> = lock
@@ -1345,6 +1572,11 @@ pub fn preview(verified: &VerifiedSpec, host: &HostFacts) -> Result<InstallPlan>
     env.insert("PYTHONNOUSERSITE".into(), "1".into());
     env.insert("PYTHONDONTWRITEBYTECODE".into(), "1".into());
     env.insert("PIP_CONFIG_FILE".into(), "/dev/null".into());
+    env.insert(
+        "HOME".into(),
+        destination.join("home").to_string_lossy().into_owned(),
+    );
+    env.insert("LANG".into(), "C.UTF-8".into());
     for (key, value) in [
         ("GIT_CONFIG_NOSYSTEM", "1"),
         ("GIT_CONFIG_SYSTEM", "/dev/null"),
@@ -1376,7 +1608,9 @@ pub fn preview(verified: &VerifiedSpec, host: &HostFacts) -> Result<InstallPlan>
                         expected_sha256: Option<String>,
                         name: &str| {
         downloads.push(Download {
-            origin,
+            origin: reqwest::Url::parse(&origin)
+                .expect("validated download origin")
+                .to_string(),
             identity,
             bytes,
             hash_status: if expected_sha256.is_some() {
@@ -1566,6 +1800,8 @@ pub fn preview(verified: &VerifiedSpec, host: &HostFacts) -> Result<InstallPlan>
             push(
                 vec![
                     "git".into(),
+                    "-c".into(),
+                    "protocol.file.allow=always".into(),
                     "fetch".into(),
                     "--no-tags".into(),
                     "--no-recurse-submodules".into(),
@@ -1627,6 +1863,43 @@ pub fn preview(verified: &VerifiedSpec, host: &HostFacts) -> Result<InstallPlan>
                 ],
                 &destination,
             );
+            // SPEC §15.3 / ADR 0044 §2: hashes alone do not establish the
+            // declared distribution identity, even for a local wheel artifact.
+            for package in spec.package.iter().chain(&spec.build.packages) {
+                let wheel = if let Some(lock) = &verified.lock {
+                    lock.artifacts
+                        .iter()
+                        .find(|a| {
+                            matches!(
+                                a.role,
+                                ArtifactRole::BuildDependency | ArtifactRole::RuntimeDependency
+                            ) && a.name == package.name
+                                && a.version == package.version
+                        })
+                        .map(|a| downloads_dir.join(artifact_filename(a)))
+                } else {
+                    package
+                        .artifact
+                        .as_ref()
+                        .map(|_| downloads_dir.join(package_filename(package)))
+                };
+                if let Some(wheel) = wheel.filter(|p| p.extension().is_some_and(|e| e == "whl")) {
+                    push(
+                        vec![
+                            path(&local_python),
+                            "-I".into(),
+                            "-S".into(),
+                            "-B".into(),
+                            "-c".into(),
+                            WHEEL_METADATA_INSPECTION.into(),
+                            path(&wheel),
+                            package.name.clone(),
+                            package.version.clone(),
+                        ],
+                        &destination,
+                    );
+                }
+            }
             let mut pip = vec![
                 path(&local_python),
                 "-m".into(),
@@ -1675,7 +1948,9 @@ pub fn preview(verified: &VerifiedSpec, host: &HostFacts) -> Result<InstallPlan>
                         "--isolated".into(),
                         "install".into(),
                         "--index-url".into(),
-                        index.url.clone(),
+                        reqwest::Url::parse(&index.url)
+                            .expect("validated index")
+                            .to_string(),
                     ];
                     if spec.install.only_binary {
                         args.push("--only-binary=:all:".into());
@@ -1704,7 +1979,9 @@ pub fn preview(verified: &VerifiedSpec, host: &HostFacts) -> Result<InstallPlan>
                         "--isolated".into(),
                         "install".into(),
                         "--index-url".into(),
-                        index.url.clone(),
+                        reqwest::Url::parse(&index.url)
+                            .expect("validated index")
+                            .to_string(),
                     ];
                     if spec.install.only_binary {
                         args.push("--only-binary=:all:".into());
@@ -1768,7 +2045,9 @@ pub fn preview(verified: &VerifiedSpec, host: &HostFacts) -> Result<InstallPlan>
                                 "--extra-index-url"
                             }
                             .into(),
-                            index.url.clone(),
+                            reqwest::Url::parse(&index.url)
+                                .expect("validated index")
+                                .to_string(),
                         ]);
                     }
                 }
@@ -1835,13 +2114,18 @@ pub fn preview(verified: &VerifiedSpec, host: &HostFacts) -> Result<InstallPlan>
     let mut warnings = vec!["Pins and hashes do not establish trust, reproducibility, qualification or readiness. Install, register-and-approve and deploy require separate confirmations.".into()];
     if !host.cgroup_available {
         warnings.push("Bounded parallelism only: no enforced memory ceiling; the build may exhaust host memory.".into());
+        warnings.push("Without cgroups, standard-mode processes can escape process-group tracking (for example via setsid); surviving escaped processes cannot be proven absent or safely reclaimed by the worker.".into());
     }
     if spec.install.mode == Mode::Standard {
         warnings.push("Standard mode runs upstream build code as the user with filesystem and network access; transitive/build-time downloads, sizes and hashes may be unknown until installation. Index-provided hashes must be checked; otherwise record an observed hash.".into());
+        if spec.source.is_some() && spec.package_indexes.len() > 1 {
+            warnings.push("Source-wheel runtime dependencies may resolve across all declared indexes through --extra-index-url; index order is not a package-source priority guarantee.".into());
+        }
     }
     let mut plan = InstallPlan {
         schema_version: 1,
         spec_digest,
+        operation: operation.map(str::to_owned),
         lock_digest: spec.lock.as_ref().map(|l| l.sha256.clone()),
         host: host.clone(),
         mode: spec.install.mode,

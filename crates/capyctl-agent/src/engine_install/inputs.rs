@@ -27,19 +27,66 @@ pub trait InputProvider: Send + Sync {
     }
 }
 pub struct HttpInputs {
-    client: reqwest::Client,
+    mirror_origins: Vec<String>,
 }
 impl HttpInputs {
     pub fn new() -> Result<Self> {
+        Self::with_mirror_origins(Vec::new())
+    }
+
+    /// Host-owned, explicitly confirmed exceptions for private HTTPS mirrors.
+    pub fn with_mirror_origins(mirror_origins: Vec<String>) -> Result<Self> {
+        for origin in &mirror_origins {
+            let url =
+                reqwest::Url::parse(origin).map_err(|_| Error::refuse("invalid_mirror_origin"))?;
+            if url.scheme() != "https"
+                || url.origin().ascii_serialization() != *origin
+                || !url.username().is_empty()
+                || url.password().is_some()
+            {
+                return Err(Error::refuse("invalid_mirror_origin"));
+            }
+        }
+        Ok(Self { mirror_origins })
+    }
+
+    async fn client(&self, origin: &str) -> Result<(reqwest::Client, String)> {
+        use capyctl_config::engine_install::{
+            remote_origin_allowed_for_mirrors, validate_origin_address_for_mirrors,
+        };
+        let origin = remote_origin_allowed_for_mirrors(origin, &self.mirror_origins)?;
+        let url =
+            reqwest::Url::parse(&origin).map_err(|_| Error::refuse("download_origin_refused"))?;
+        let host = url
+            .host_str()
+            .ok_or_else(|| Error::refuse("download_origin_refused"))?;
+        let hostname = host.trim_start_matches('[').trim_end_matches(']');
+        let addresses: Vec<_> = tokio::time::timeout(
+            Duration::from_secs(20),
+            tokio::net::lookup_host((hostname, url.port_or_known_default().unwrap_or(443))),
+        )
+        .await
+        .map_err(|_| Error::refuse("download_dns_failed"))?
+        .map_err(|_| Error::refuse("download_dns_failed"))?
+        .collect();
+        if addresses.is_empty() {
+            return Err(Error::refuse("download_dns_failed"));
+        }
+        for address in &addresses {
+            validate_origin_address_for_mirrors(&origin, address.ip(), &self.mirror_origins)?;
+        }
+        // ADR 0044 §2: pin exactly the checked DNS results; no rebinding lookup
+        // or redirect may move the request to an unconfirmed private endpoint.
         let client = reqwest::Client::builder()
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(20))
             .timeout(Duration::from_secs(3600))
+            .resolve_to_addrs(hostname, &addresses)
             .no_proxy()
             .build()
-            .map_err(|e| Error::refuse(format!("download_client: {e}")))?;
-        Ok(Self { client })
+            .map_err(|_| Error::refuse("download_client_failed"))?;
+        Ok((client, origin))
     }
 }
 fn output(path: &Path) -> Result<std::fs::File> {
@@ -53,14 +100,14 @@ fn output(path: &Path) -> Result<std::fs::File> {
 #[async_trait]
 impl InputProvider for HttpInputs {
     async fn artifact(&self, origin: &str, destination: &Path, limit: u64) -> Result<()> {
-        let mut response = self
-            .client
+        let (client, origin) = self.client(origin).await?;
+        let mut response = client
             .get(origin)
             .send()
             .await
-            .map_err(|_| Error::refuse("download_failed"))?
-            .error_for_status()
             .map_err(|_| Error::refuse("download_failed"))?;
+        // ADR 0044 §2: a refused fetch is not a downloaded hash mismatch.
+        require_success(response.status())?;
         if response.content_length().is_some_and(|n| n > limit) {
             return Err(Error::refuse("disk_limit"));
         }
@@ -79,6 +126,16 @@ impl InputProvider for HttpInputs {
         }
         file.sync_all()?;
         Ok(())
+    }
+}
+
+fn require_success(status: reqwest::StatusCode) -> Result<()> {
+    if status.is_success() {
+        Ok(())
+    } else if status.is_redirection() {
+        Err(Error::refuse("download_redirect_refused"))
+    } else {
+        Err(Error::refuse("download_failed"))
     }
 }
 /// Explicit offline mirrors are host inputs, not fields in portable recipes.
@@ -107,13 +164,15 @@ fn copy(source: &Path, destination: &Path, limit: u64) -> Result<()> {
 #[async_trait]
 impl InputProvider for LocalInputs {
     async fn artifact(&self, origin: &str, destination: &Path, limit: u64) -> Result<()> {
-        copy(
-            self.artifacts
-                .get(origin)
-                .ok_or_else(|| Error::refuse("offline_artifact_unavailable"))?,
-            destination,
-            limit,
-        )
+        let source = self
+            .artifacts
+            .get(origin)
+            .ok_or_else(|| Error::refuse("offline_artifact_unavailable"))?
+            .clone();
+        let destination = destination.to_owned();
+        tokio::task::spawn_blocking(move || copy(&source, &destination, limit))
+            .await
+            .map_err(|_| Error::refuse("offline_copy_failed"))?
     }
     async fn source_bundle(
         &self,
@@ -126,28 +185,33 @@ impl InputProvider for LocalInputs {
             .source_bundles
             .get(&(origin.into(), commit.into()))
             .ok_or_else(|| Error::refuse("offline_source_unavailable"))?;
-        copy(path, destination, limit)?;
+        let source = path.clone();
+        let destination = destination.to_owned();
+        tokio::task::spawn_blocking(move || copy(&source, &destination, limit))
+            .await
+            .map_err(|_| Error::refuse("offline_copy_failed"))??;
         Ok(true)
     }
 }
 
 pub async fn sandbox_available() -> bool {
-    let mut command = tokio::process::Command::new("/usr/bin/bwrap");
+    // ADR 0044 §2: probe the actual confinement, not a weaker namespace setup.
+    let Ok(root) = tempfile::tempdir() else {
+        return false;
+    };
+    let Ok(invocation) = confine(
+        Invocation {
+            argv: vec!["/usr/bin/true".into()],
+            cwd: root.path().into(),
+            env: BTreeMap::new(),
+        },
+        root.path(),
+    ) else {
+        return false;
+    };
+    let mut command = tokio::process::Command::new(&invocation.argv[0]);
     command
-        .args([
-            "--unshare-net",
-            "--ro-bind",
-            "/usr",
-            "/usr",
-            "--ro-bind",
-            "/lib",
-            "/lib",
-            "--ro-bind",
-            "/lib64",
-            "/lib64",
-            "--",
-            "/usr/bin/true",
-        ])
+        .args(&invocation.argv[1..])
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .stdin(std::process::Stdio::null())
@@ -204,4 +268,73 @@ pub fn confine(invocation: Invocation, root: &Path) -> Result<Invocation> {
     ]);
     argv.extend(invocation.argv);
     Ok(Invocation { argv, ..invocation })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test] // T55: redirects fail before artifact bytes or hash checks.
+    fn only_http_success_is_an_artifact() {
+        for code in 200..300 {
+            require_success(reqwest::StatusCode::from_u16(code).unwrap()).unwrap();
+        }
+        for code in [100, 300, 301, 302, 303, 304, 307, 308, 400, 404, 500] {
+            let error = require_success(reqwest::StatusCode::from_u16(code).unwrap())
+                .unwrap_err()
+                .to_string();
+            assert_eq!(
+                error,
+                if (300..400).contains(&code) {
+                    "download_redirect_refused"
+                } else {
+                    "download_failed"
+                }
+            );
+        }
+    }
+
+    #[test] // T55: missing optional library directories never disable strict mode.
+    fn confinement_binds_only_existing_library_directories() {
+        let invocation = confine(
+            Invocation {
+                argv: vec!["/usr/bin/true".into()],
+                cwd: "/".into(),
+                env: BTreeMap::new(),
+            },
+            Path::new("/"),
+        )
+        .unwrap();
+        for flag in [
+            "--unshare-net",
+            "--unshare-pid",
+            "--unshare-ipc",
+            "--unshare-uts",
+            "--die-with-parent",
+        ] {
+            assert!(invocation.argv.iter().any(|arg| arg == flag));
+        }
+        for path in ["/lib", "/lib64", "/bin", "/sbin"] {
+            assert_eq!(
+                invocation
+                    .argv
+                    .windows(3)
+                    .any(|args| { args[0] == "--ro-bind" && args[1] == path && args[2] == path }),
+                Path::new(path).exists()
+            );
+        }
+    }
+
+    #[tokio::test] // T55: deny private endpoints before any network I/O.
+    async fn default_transport_refuses_private_and_loopback_origins() {
+        let inputs = HttpInputs::new().unwrap();
+        for origin in [
+            "https://127.0.0.1/private",
+            "https://[::1]/private",
+            "https://169.254.169.254/private",
+            "https://10.0.0.1/private",
+        ] {
+            assert!(inputs.client(origin).await.is_err());
+        }
+    }
 }
