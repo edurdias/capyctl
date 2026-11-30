@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::net::IpAddr;
@@ -803,8 +803,16 @@ fn stripped(path: &str, strip: u8) -> Result<Option<String>> {
     relative_path(&target)?;
     Ok(Some(target))
 }
+// ADR 0044 / ADR 0045: bound offline verification work, including repeated
+// headers for the same file. With at most 128 patches, a document has at most
+// 131072 target entries; each patch scan is at most INPUT_BYTES.
+const PATCH_FILES: usize = 1024;
+const PATCH_TARGETS: usize = 1024;
 /// Walk every target of every diff; reject binary, rename and symlink patches.
 pub fn patch_targets(bytes: &[u8], strip: u8) -> Result<Vec<String>> {
+    if bytes.len() as u64 > INPUT_BYTES {
+        return refuse("patch exceeds byte limit");
+    }
     let text = std::str::from_utf8(bytes)
         .map_err(|_| InstallError("binary patches are unsupported".into()))?;
     if text.contains('\0')
@@ -815,6 +823,8 @@ pub fn patch_targets(bytes: &[u8], strip: u8) -> Result<Vec<String>> {
         return refuse("binary or symlink patches are unsupported");
     }
     let mut targets = Vec::new();
+    let mut seen_targets = HashSet::new();
+    let mut files = 0;
     let mut old: Option<Option<String>> = None;
     let mut pair: Option<(String, String)> = None;
     let mut hunks = 0;
@@ -858,6 +868,10 @@ pub fn patch_targets(bytes: &[u8], strip: u8) -> Result<Vec<String>> {
             }
             old = Some(stripped(path, strip)?);
         } else if let Some(path) = line.strip_prefix("+++ ") {
+            files += 1;
+            if files > PATCH_FILES {
+                return refuse("patch exceeds file limit");
+            }
             let previous = old
                 .take()
                 .ok_or_else(|| InstallError("missing old patch target".into()))?;
@@ -872,8 +886,11 @@ pub fn patch_targets(bytes: &[u8], strip: u8) -> Result<Vec<String>> {
                 return refuse("patch has no target");
             }
             for target in previous.into_iter().chain(next) {
-                if !targets.contains(&target) {
+                if seen_targets.insert(target.clone()) {
                     targets.push(target);
+                    if targets.len() > PATCH_TARGETS {
+                        return refuse("patch exceeds target limit");
+                    }
                 }
             }
         } else if let Some(header) = line.strip_prefix("@@ ") {
@@ -915,6 +932,44 @@ pub fn patch_targets(bytes: &[u8], strip: u8) -> Result<Vec<String>> {
         return refuse("incomplete unified patch");
     }
     Ok(targets)
+}
+
+#[cfg(test)]
+mod patch_security_regressions {
+    use super::*;
+
+    #[test]
+    fn t57_t58_patch_many_headers_refused_before_hunk_scan() {
+        // ADR 0044 / ADR 0045: reject header floods, even with no hunks.
+        for distinct in [false, true] {
+            let mut patch = String::new();
+            for n in 0..100_000 {
+                let name = if distinct { n } else { 0 };
+                patch.push_str(&format!("--- a/f{name}\n+++ b/f{name}\n"));
+            }
+            let error = patch_targets(patch.as_bytes(), 1).unwrap_err();
+            assert_eq!(error.0, "patch exceeds file limit");
+        }
+    }
+
+    #[test]
+    fn t57_t58_patch_target_and_byte_limits() {
+        // ADR 0044 / ADR 0045: both sides count toward the target budget.
+        let mut patch = String::new();
+        for n in 0..=PATCH_TARGETS / 2 {
+            patch.push_str(&format!("--- a/old{n}\n+++ b/new{n}\n"));
+        }
+        assert_eq!(
+            patch_targets(patch.as_bytes(), 1).unwrap_err().0,
+            "patch exceeds target limit"
+        );
+        assert_eq!(
+            patch_targets(&vec![b'\n'; INPUT_BYTES as usize + 1], 1)
+                .unwrap_err()
+                .0,
+            "patch exceeds byte limit"
+        );
+    }
 }
 
 fn validate_lock(spec: &EngineInstall, lock: &StrictLock) -> Result<()> {
