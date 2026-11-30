@@ -1149,8 +1149,34 @@ impl Worker {
         let job = self.inspect(operation)?;
         refuse_in_use(&job, usage)?;
         let dir = safe_fs::Directory::open(&job.directory)?;
-        let files = dir.entries()?;
-        let bytes = serde_json::to_vec(&(operation, &files))?;
+        // SPEC §15.3 / ADR 0044 §5: consent describes paths, sizes and
+        // symlink targets, not file contents. Never re-hash multi-GB engines.
+        let files = dir.metadata_entries()?;
+        let recorded = if job.state == State::Installed {
+            let receipt = read_complete(&dir, &job)?;
+            let actual: BTreeMap<_, _> = files.iter().map(|entry| (&entry.path, entry)).collect();
+            let mut seen = std::collections::BTreeSet::new();
+            for entry in &receipt.manifest {
+                let path = Path::new(&entry.path);
+                if !seen.insert(&entry.path)
+                    || !path
+                        .components()
+                        .all(|part| matches!(part, std::path::Component::Normal(_)))
+                    || !(path.starts_with("venv") || path.starts_with("prefix"))
+                    || !actual.get(&entry.path).is_some_and(|observed| {
+                        observed.bytes == entry.bytes && observed.symlink == entry.symlink
+                    })
+                {
+                    return Err(Error::refuse("invalid_complete_receipt"));
+                }
+            }
+            Some(receipt.manifest)
+        } else {
+            None
+        };
+        // Bind the recorded manifest as well as current size/path inventory.
+        // Same-size content drift is deliberately not rehashed for deletion.
+        let bytes = serde_json::to_vec(&(operation, &recorded, &files))?;
         Ok(UninstallPlan {
             operation_id: operation.into(),
             files,
@@ -1159,17 +1185,26 @@ impl Worker {
     }
     pub fn uninstall(&self, operation: &str, confirmed: &str, usage: &Usage) -> Result<()> {
         token(operation)?;
-        let root = root(&self.host)?;
-        let _root_lock = Lock::acquire(&root, Path::new(".lock"), false)?
+        let root = root(&self.host)
+            .map_err(|e| Error::refuse(format!("uninstall_preflight_failed: {e}")))?;
+        let _root_lock = Lock::acquire(&root, Path::new(".lock"), false)
+            .map_err(|e| Error::refuse(format!("uninstall_preflight_failed: {e}")))?
             .ok_or_else(|| Error::refuse("install_root_busy"))?;
-        let dir = safe_fs::Directory::open(&self.host.install_root.join(operation))?;
-        let _lock = Lock::acquire(&dir, Path::new(".lock"), true)?
+        let dir = safe_fs::Directory::open(&self.host.install_root.join(operation))
+            .map_err(|e| Error::refuse(format!("uninstall_preflight_failed: {e}")))?;
+        let _lock = Lock::acquire(&dir, Path::new(".lock"), true)
+            .map_err(|e| Error::refuse(format!("uninstall_preflight_failed: {e}")))?
             .ok_or_else(|| Error::refuse("installation_in_use"))?;
-        let plan = self.uninstall_preview(operation, usage)?;
+        let plan = self
+            .uninstall_preview(operation, usage)
+            .map_err(|error| match error {
+                Error::Refused(_) => error,
+                _ => Error::refuse(format!("uninstall_preflight_failed: {error}")),
+            })?;
         if plan.digest != confirmed {
             return Err(Error::refuse("confirmation_stale"));
         }
-        root.remove(Path::new(operation))?;
+        root.remove_bounded(Path::new(operation))?;
         Ok(())
     }
 }
@@ -1177,7 +1212,7 @@ impl Worker {
 /// Authoritative host usage must include retired profiles and retained bindings.
 /// S4 wires this leaf worker to the management ledger; callers may not infer use
 /// from the installation's registration status alone (SPEC §4.2 / ADR 0018).
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Usage {
     pub registered_profiles: Vec<String>,
     pub running_or_uncertain_processes: Vec<String>,

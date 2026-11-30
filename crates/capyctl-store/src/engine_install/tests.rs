@@ -150,7 +150,7 @@ fn t56_build_admission_counts_existing_deployment_and_install_owners() {
         .unwrap();
     assert!(matches!(
         store.reserve_engine_install("host-a", "extra", 1, 100),
-        Err(EngineInstallStoreError::Insufficient)
+        Err(EngineInstallStoreError::Conflict)
     ));
     assert!(store
         .resource_snapshot()
@@ -194,6 +194,13 @@ fn t56_fresh_observations_and_disk_commitments_are_required() {
         .unwrap();
     assert!(matches!(
         store.reserve_engine_install("host-a", "disk-full", 1, 101),
+        Err(EngineInstallStoreError::Conflict)
+    ));
+    store
+        .settle_engine_install("host-a", "disk", true, 900)
+        .unwrap();
+    assert!(matches!(
+        store.reserve_engine_install("host-a", "disk-full", 1, 101),
         Err(EngineInstallStoreError::Insufficient)
     ));
 }
@@ -202,8 +209,8 @@ fn t56_fresh_observations_and_disk_commitments_are_required() {
 #[test]
 fn t56_usage_reads_registered_profiles_and_retained_uncertain_bindings() {
     let store = setup();
-    let directory = Path::new("/home/u/installs/build-a");
-    let profile = serde_json::json!({"executable":"/home/u/installs/build-a/venv/bin/python3",
+    let directory = Path::new("/home/me/installs/build-a");
+    let profile = serde_json::json!({"executable":"/home/me/installs/build-a/venv/bin/python3",
         "install_receipt":{"operation_id":"build-a","directory":directory}});
     store
         .record_engine_install_profiles(
@@ -282,15 +289,15 @@ fn t56_usage_matches_manual_paths_not_similar_prefixes() {
 #[test]
 fn t56_uninstall_claim_fences_publication_and_frozen_revisions() {
     let store = setup();
-    let directory = Path::new("/home/u/installs/build-a");
+    let directory = Path::new("/home/me/installs/build-a");
     let document = serde_json::json!({"runtime_profiles":{"installed":{
-        "executable":"/home/u/installs/build-a/prefix/bin/llama-server"
+        "executable":"/home/me/installs/build-a/prefix/bin/llama-server"
     }}});
     store
         .record_engine_install_profiles("host-a", &document)
         .unwrap();
     let blocked = store
-        .claim_engine_uninstall("host-a", "build-a", directory)
+        .claim_engine_uninstall("host-a", "build-a", directory, "remove-digest")
         .unwrap();
     assert_eq!(blocked.registered_profiles, ["installed"]);
     let count: i64 = store
@@ -307,7 +314,7 @@ fn t56_uninstall_claim_fences_publication_and_frozen_revisions() {
         .unwrap();
     assert_eq!(
         store
-            .claim_engine_uninstall("host-a", "build-a", directory)
+            .claim_engine_uninstall("host-a", "build-a", directory, "remove-digest")
             .unwrap(),
         EngineInstallUsage::default()
     );
@@ -335,6 +342,64 @@ fn t56_uninstall_claim_fences_publication_and_frozen_revisions() {
     tx.commit().unwrap();
     store
         .finish_engine_uninstall("host-a", "build-a", true)
+        .unwrap();
+    assert!(store
+        .record_engine_install_profiles("host-a", &document)
+        .is_err());
+}
+
+// T56 / ADR 0044 §5: verified refusal restores publication and binding admission,
+// whereas confirmed removal cannot be reopened by a delayed refusal.
+#[test]
+fn t56_refused_uninstall_releases_only_pending_fences() {
+    let store = setup();
+    let directory = Path::new("/home/me/installs/build-a");
+    let document = serde_json::json!({
+        "runtime_profiles":{"installed":{"executable":"/home/me/installs/build-a/venv/bin/python3"}}
+    });
+    store
+        .claim_engine_uninstall("host-a", "build-a", directory, "remove-digest")
+        .unwrap();
+    assert!(store
+        .record_engine_install_profiles("host-a", &document)
+        .is_err());
+    store
+        .release_engine_uninstall("host-a", "build-a", "remove-digest")
+        .unwrap();
+    store
+        .claim_engine_uninstall("host-a", "build-a", directory, "fresh-digest")
+        .unwrap();
+    store
+        .release_engine_uninstall("host-a", "build-a", "remove-digest")
+        .unwrap();
+    assert_eq!(
+        store
+            .pending_engine_uninstall_digest("host-a", "build-a")
+            .unwrap()
+            .as_deref(),
+        Some("fresh-digest")
+    );
+    store
+        .release_engine_uninstall("host-a", "build-a", "fresh-digest")
+        .unwrap();
+    assert!(store
+        .pending_engine_uninstalls("host-a")
+        .unwrap()
+        .is_empty());
+    store
+        .record_engine_install_profiles("host-a", &document)
+        .unwrap();
+    store
+        .record_engine_install_profiles("host-a", &serde_json::json!({}))
+        .unwrap();
+    store
+        .claim_engine_uninstall("host-a", "build-a", directory, "remove-digest")
+        .unwrap();
+    store
+        .finish_engine_uninstall("host-a", "build-a", true)
+        .unwrap();
+    store
+        .release_engine_uninstall("host-a", "build-a", "remove-digest")
         .unwrap();
     assert!(store
         .record_engine_install_profiles("host-a", &document)
@@ -392,10 +457,22 @@ fn t56_pending_uninstall_survives_restart_and_keeps_removed_path_fenced() {
     let path = temp.path().join("store.db");
     let store = crate::Store::open(&path).unwrap();
     store
-        .claim_engine_uninstall("host-a", "build-a", Path::new("/installs/build-a"))
+        .claim_engine_uninstall(
+            "host-a",
+            "build-a",
+            Path::new("/installs/build-a"),
+            "remove-digest",
+        )
         .unwrap();
     drop(store);
     let store = crate::Store::open(&path).unwrap();
+    assert_eq!(
+        store
+            .pending_engine_uninstall_digest("host-a", "build-a")
+            .unwrap()
+            .as_deref(),
+        Some("remove-digest")
+    );
     assert_eq!(
         store.pending_engine_uninstalls("host-a").unwrap(),
         ["build-a"]

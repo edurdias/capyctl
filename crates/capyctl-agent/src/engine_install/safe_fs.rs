@@ -9,6 +9,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -35,6 +36,13 @@ pub struct Entry {
 impl Directory {
     pub(super) fn try_clone(&self) -> io::Result<Self> {
         self.0.try_clone().map(Self)
+    }
+
+    pub(super) fn open_directory(&self, relative: &Path) -> io::Result<Self> {
+        let (parent, name) = self.parent(relative)?;
+        let directory = open_dir(&parent, &name)?;
+        check_private(&directory)?;
+        Ok(Self(directory))
     }
 
     /// Opens every ancestor separately with O_NOFOLLOW, then verifies the root.
@@ -301,17 +309,47 @@ impl Directory {
         parent.sync_all()
     }
 
-    /// Complete, sorted output manifest. Bound failures return no partial list.
-    pub(super) fn entries(&self) -> io::Result<Vec<Entry>> {
+    pub(super) fn remove_bounded(&self, relative: &Path) -> io::Result<()> {
+        let (parent, name) = self.parent(relative)?;
+        remove_at(&parent, &name, 1, &mut Budget::bounded())?;
+        parent.sync_all()
+    }
+
+    /// Only unreferenced transfer scratch may expire. Immutable operation
+    /// inputs live elsewhere and are never visited here (ADR 0044 §4).
+    pub(super) fn prune_expired(&self, relative: &Path, age: Duration) -> io::Result<()> {
+        let (parent, name) = self.parent(relative)?;
+        let directory = open_dir(&parent, &name)?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let mut budget = Budget::bounded();
+        visit(&directory, |name| {
+            budget.entry(name.to_bytes().len(), 1)?;
+            let stat = stat_at(&directory, name)?;
+            if kind(&stat) == libc::S_IFREG
+                && stat.st_mtime >= 0
+                && now.saturating_sub(stat.st_mtime as u64) >= age.as_secs()
+            {
+                unlink(&directory, name, false)?;
+            }
+            Ok(())
+        })?;
+        directory.sync_all()
+    }
+
+    /// Uninstall consent is a bounded size/path inventory, never a content hash.
+    pub(super) fn metadata_entries(&self) -> io::Result<Vec<Entry>> {
         let mut entries = Vec::new();
         manifest(
             &self.0,
             "",
             0,
-            &mut Budget::default(),
+            &mut Budget::bounded(),
             &mut entries,
             false,
-            true,
+            false,
         )?;
         entries.sort_unstable_by(|left, right| left.path.cmp(&right.path));
         Ok(entries)
@@ -512,10 +550,25 @@ struct Budget {
     entries: usize,
     metadata: usize,
     bytes: u64,
+    deadline: Option<Instant>,
 }
 
 impl Budget {
+    fn bounded() -> Self {
+        Self {
+            deadline: Some(Instant::now() + Duration::from_secs(5)),
+            ..Self::default()
+        }
+    }
+
     fn entry(&mut self, name_bytes: usize, depth: usize) -> io::Result<()> {
+        if self
+            .deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+            || self.deadline.is_some() && self.entries >= 100_000
+        {
+            return Err(invalid("uninstall traversal exceeds time or entry limit"));
+        }
         self.entries += 1;
         self.metadata(name_bytes)?;
         if depth > MAX_DEPTH || self.entries > MAX_ENTRIES {
@@ -893,7 +946,9 @@ mod tests {
         directory.create_dir(Path::new("venv/bin")).unwrap();
         directory.write(Path::new("venv/payload"), b"abc").unwrap();
         symlink("/usr/bin/python3", path.join("venv/bin/python")).unwrap();
-        let entries = directory.entries().unwrap();
+        let entries = directory
+            .entries_under(Path::new("venv"), false, true)
+            .unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!(
             entries[0],
@@ -915,7 +970,12 @@ mod tests {
                 symlink: None,
             }
         );
-        assert_eq!(directory.entries().unwrap(), entries);
+        assert_eq!(
+            directory
+                .entries_under(Path::new("venv"), false, true)
+                .unwrap(),
+            entries
+        );
         assert!(serde_json::to_string(&entries)
             .unwrap()
             .contains("/usr/bin/python3"));
@@ -977,7 +1037,7 @@ mod tests {
         let fifo = CString::new(path.join("fifo").as_os_str().as_bytes()).unwrap();
         // SAFETY: fifo is terminated and belongs to this disposable fixture.
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-        assert!(directory.entries().is_err());
+        assert!(directory.metadata_entries().is_err());
         assert!(directory.read(Path::new("fifo"), 10).is_err());
         directory.remove(Path::new("fifo")).unwrap();
         let mut nested = path;
@@ -985,7 +1045,7 @@ mod tests {
             nested.push("d");
             fs::create_dir(&nested).unwrap();
         }
-        assert!(directory.entries().is_err());
+        assert!(directory.metadata_entries().is_err());
         assert!(directory.remove(Path::new("d")).is_err());
     }
 
@@ -1001,5 +1061,21 @@ mod tests {
         assert!(metadata.metadata(MAX_METADATA_BYTES + 1).is_err());
         let mut bytes = Budget::default();
         assert!(bytes.bytes(MAX_FILE_BYTES + 1).is_err());
+    }
+
+    #[test] // T56
+    fn uninstall_inventory_does_not_hash_and_deadline_is_explicit() {
+        let temporary = tempfile::tempdir().unwrap();
+        let directory = Directory::create(&temporary.path().join("receipt")).unwrap();
+        let sparse = directory.create_new_file(Path::new("large")).unwrap();
+        sparse.set_len(8 << 30).unwrap();
+        let entries = directory.metadata_entries().unwrap();
+        assert_eq!(entries[0].bytes, 8 << 30);
+        assert_eq!(entries[0].sha256, None);
+        let mut budget = Budget {
+            deadline: Some(Instant::now() - Duration::from_secs(1)),
+            ..Budget::default()
+        };
+        assert!(budget.entry(1, 1).is_err());
     }
 }

@@ -389,7 +389,11 @@ fn install_transport(
                 READ_DEADLINE,
             ).await.map_err(|reason| Failure {
                 code:reason.code().to_owned(),
-                message:"Inspect the same installation operation after reconnect; do not start another build".into(),
+                message: if reason.code().starts_with("host_capability_missing") {
+                    "This host does not support engine installation; upgrade the host agent".into()
+                } else {
+                    "Inspect the same installation operation after reconnect; do not start another build".into()
+                },
             })?;
             answered(&reply)?;
             serde_json::from_str(&reply.result_json).map_err(|_| internal())

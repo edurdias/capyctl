@@ -80,6 +80,10 @@ enum Request {
         digest: String,
         confirm_name: String,
     },
+    ReconcileUninstall {
+        operation_id: String,
+        digest: String,
+    },
 }
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -102,6 +106,13 @@ struct Tombstone {
     operation_id: String,
     directory: PathBuf,
     digest: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct UninstallConsent {
+    digest: String,
+    worker_digest: String,
+    denied: bool,
 }
 impl Tombstone {
     fn value(&self) -> Value {
@@ -243,10 +254,10 @@ fn admin_error(error: Error) -> HostAdminError {
         "upload_offset_mismatch" => "upload_offset_mismatch",
         "upload_limit" | "input_limit" => "input_limit",
         "invalid_operation_id" => "invalid_operation_id",
-        "memory_headroom" | "disk_headroom" | "install_root_busy" => "installation_busy",
-        _ if matches!(&error, Error::Io(e) if e.kind() == std::io::ErrorKind::NotFound) => {
-            "operation_not_found"
+        "insufficient_memory_headroom" | "insufficient_disk_headroom" | "install_root_busy" => {
+            "installation_busy"
         }
+        _ if matches!(&error, Error::Io(_) | Error::Json(_)) => "outcome_unknown",
         _ => "invalid_engine_install",
     };
     host_admin::error(code, message)
@@ -273,7 +284,7 @@ async fn dispatch(
     target: &Target,
     host_id: &str,
     request: Value,
-    mut usage: Option<Usage>,
+    usage: Option<Usage>,
 ) -> Result<Value, HostAdminError> {
     let request: Request = serde_json::from_value(request)
         .map_err(|e| host_admin::error("invalid_engine_install", e.to_string()))?;
@@ -289,15 +300,6 @@ async fn dispatch(
     }
     let env = |key: &str| std::env::var(key).ok();
     let host = host_facts(&env)?;
-    if let Request::UninstallPreview { operation_id } = &request {
-        let job = worker(host.clone())
-            .and_then(|worker| worker.inspect(operation_id))
-            .map_err(admin_error)?;
-        let local = host_admin::installed_usage(target, operation_id, &job.directory)?;
-        if let Some(usage) = &mut usage {
-            usage.registered_profiles.extend(local);
-        }
-    }
     let value = handle(target, host_id, host, request, usage.as_ref())
         .await
         .map_err(admin_error)?;
@@ -328,23 +330,74 @@ fn staging_lock(dir: &Directory) -> super::Result<Lock> {
         .ok_or_else(|| Error::refuse("input_staging_busy"))
 }
 fn staging_budget(dir: &Directory, added_bytes: u64, added_entries: usize) -> super::Result<()> {
-    // ADR 0044 §§2, 4: uploads and retained consent cannot become an unbounded
-    // second disk consumer. Never prune a confirmed snapshot implicitly.
-    let mut entries = 7usize;
-    for name in [
-        "uploads",
-        "blobs",
-        "previews",
-        "digests",
-        "tombstones",
-        "results",
-    ] {
-        entries = entries.saturating_add(dir.entries_under(Path::new(name), false, false)?.len());
-        if entries.saturating_add(added_entries) > MAX_STAGING_ENTRIES {
-            return Err(Error::refuse("input_staging_full"));
+    // ADR 0044 §4: transfer scratch expires, but operation consent, admission
+    // locks and tombstones never do: they are restart/accounting evidence.
+    for name in ["uploads", "blobs", "results"] {
+        dir.prune_expired(Path::new(name), Duration::from_secs(24 * 60 * 60))?;
+    }
+    // Authority metadata is retained outside the transient staging cap and is
+    // still included in input_disk_bytes and observed filesystem headroom.
+    // Expire no-job payloads only while holding their admission lock.
+    for entry in dir.entries_under(Path::new("previews"), false, false)? {
+        if !entry.path.ends_with("/preview.json") {
+            continue;
+        }
+        let path = Path::new(&entry.path);
+        let file = dir.open_file(path)?;
+        if file.metadata()?.modified()?.elapsed().unwrap_or_default()
+            < Duration::from_secs(24 * 60 * 60)
+        {
+            continue;
+        }
+        let snapshot = dir.open_directory(path.parent().unwrap())?;
+        let Some(_lock) = Lock::acquire(&snapshot, Path::new(".start.lock"), true)? else {
+            continue;
+        };
+        let preview: Preview =
+            serde_json::from_slice(&snapshot.read(Path::new("preview.json"), MAX_PLAN)?)?;
+        match std::fs::symlink_metadata(&preview.plan.destination) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                snapshot.write(Path::new("abandoned"), preview.operation_id.as_bytes())?;
+                match snapshot.remove(Path::new("inputs")) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            Err(e) => return Err(e.into()),
+            Ok(metadata) if metadata.is_dir() => {
+                let executor = worker(preview.plan.host.clone())?;
+                let job = executor.inspect(&preview.operation_id)?;
+                if super::process::terminal(job.state) && !job.charged {
+                    match snapshot.remove(Path::new("inputs")) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+            }
+            Ok(_) => {}
         }
     }
-    if dir.disk_bytes()?.saturating_add(added_bytes) > MAX_STAGING_BYTES {
+    let mut entries = 0usize;
+    let mut bytes = 0u64;
+    for name in ["uploads", "blobs", "results", "previews"] {
+        let files = dir.entries_under(Path::new(name), false, false)?;
+        for entry in files {
+            if name == "previews" && !entry.path.contains("/inputs/") {
+                continue;
+            }
+            entries = entries.saturating_add(1);
+            // Include conservative per-file allocation/metadata headroom.
+            let allocated = dir.open_file(Path::new(&entry.path))?.metadata()?.blocks() * 512;
+            bytes = bytes
+                .saturating_add(entry.bytes.max(allocated))
+                .saturating_add(4096);
+        }
+    }
+    if entries.saturating_add(added_entries) > MAX_STAGING_ENTRIES
+        || bytes.saturating_add(added_bytes) > MAX_STAGING_BYTES
+    {
         return Err(Error::refuse("input_staging_full"));
     }
     Ok(())
@@ -490,19 +543,16 @@ fn upload(
         return Err(Error::refuse("upload_offset_mismatch"));
     }
     file.seek(SeekFrom::Start(offset))?;
-    if offset < length {
-        let mut existing = vec![0; chunk.len()];
-        if offset + chunk.len() as u64 > length {
-            return Err(Error::refuse("upload_offset_mismatch"));
-        }
-        file.read_exact(&mut existing)?;
-        if existing != chunk {
-            return Err(Error::refuse("upload_offset_mismatch"));
-        }
-    } else {
-        file.write_all(&chunk)?;
-        file.sync_all()?;
+    // ADR 0044 §4: a torn final write may overlap the retried chunk. Verify
+    // every existing byte before appending only the missing suffix.
+    let overlap = (length - offset).min(chunk.len() as u64) as usize;
+    let mut existing = vec![0; overlap];
+    file.read_exact(&mut existing)?;
+    if existing != chunk[..overlap] {
+        return Err(Error::refuse("upload_offset_mismatch"));
     }
+    file.write_all(&chunk[overlap..])?;
+    file.sync_all()?;
     let length = file.metadata()?.len();
     if complete {
         let bytes = dir.read(&path, MAX_BLOB)?;
@@ -564,7 +614,13 @@ fn load_preview(
         &indexed
     };
     super::token(operation)?;
-    let snapshot = Directory::open(&snapshot_path(target, operation))?;
+    let snapshot = Directory::open(&snapshot_path(target, operation)).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            Error::refuse("operation_not_found")
+        } else {
+            Error::Io(error)
+        }
+    })?;
     let preview: Preview =
         serde_json::from_slice(&snapshot.read(Path::new("preview.json"), MAX_PLAN)?)?;
     if preview.operation_id != operation
@@ -757,6 +813,11 @@ async fn start(
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
+    match snapshot.read(Path::new("abandoned"), 128) {
+        Ok(_) => return Ok(abandoned_value(&preview)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
     // ADR 0044 §4: reconnect finds the original destination even if host facts
     // subsequently changed. It cannot create a second operation or implicit retry.
     let existing = worker(preview.plan.host.clone())?;
@@ -828,11 +889,15 @@ fn job_value(worker: &Worker, job: Job, preview: Option<&Preview>) -> super::Res
     // ADR 0044 §5: only a complete successful receipt permits handoff. These
     // instructions grant nothing and never call registration or approval code.
     if let Some(receipt) = receipt {
-        let path = if job.directory.join("venv").is_dir() {
-            job.directory.join("venv")
-        } else {
-            job.directory.join("prefix")
-        };
+        // ADR 0044 §5: strict mode pre-creates both directories; existence
+        // cannot identify which backend actually produced the installation.
+        let plan: InstallPlan = serde_json::from_slice(
+            &Directory::open(&job.directory)?.read(Path::new("plan.json"), MAX_PLAN)?,
+        )?;
+        let path = job.directory.join(match plan.spec.build.backend {
+            spec::Backend::PythonWheel => "venv",
+            spec::Backend::Cmake | spec::Backend::NativeArchive => "prefix",
+        });
         let quoted = format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
         let mut registration_name = if job.operation_id.len() <= 57 {
             format!("engine-{}", job.operation_id)
@@ -966,13 +1031,50 @@ async fn handle(
                 return with_staging(tombstone.value(), &dir);
             }
             let preview = load_preview(target, &dir, host_id, Some(&operation_id), None)?;
+            let snapshot = Directory::open(&snapshot_path(target, &operation_id))?;
+            let _admission = loop {
+                if let Some(lock) = Lock::acquire(&snapshot, Path::new(".start.lock"), true)? {
+                    break lock;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
             let worker = worker(preview.plan.host.clone())?;
+            // SPEC §15.3 / ADR 0044 §4: only a host-verified end releases a
+            // charge. Close admission durably before reporting never-started,
+            // including recovery from a controller crash before sending start.
+            match std::fs::symlink_metadata(&preview.plan.destination) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    if let Ok(bytes) = snapshot.read(Path::new("uninstall-intent"), 128) {
+                        let digest = String::from_utf8(bytes)
+                            .map_err(|_| Error::refuse("outcome_unknown"))?;
+                        sha(&digest).map_err(|_| Error::refuse("outcome_unknown"))?;
+                        let removed = Tombstone {
+                            host_id: host_id.into(),
+                            operation_id: operation_id.clone(),
+                            directory: preview.plan.destination.clone(),
+                            digest,
+                        };
+                        dir.write(
+                            &PathBuf::from(format!("tombstones/{operation_id}.json")),
+                            &serde_json::to_vec(&removed)?,
+                        )?;
+                        return with_staging(removed.value(), &dir);
+                    }
+                    snapshot.write(Path::new("abandoned"), operation_id.as_bytes())?;
+                    return with_staging(abandoned_value(&preview), &dir);
+                }
+                Err(e) => return Err(e.into()),
+                Ok(_) => {}
+            }
             let job = if cancel {
                 worker.cancel(&operation_id).await?
             } else {
                 worker.reconcile(&operation_id)?
             };
-            job_value(&worker, job, Some(&preview))
+            let mut value = job_value(&worker, job, Some(&preview))?;
+            value["uninstall_pending"] =
+                json!(snapshot.open_file(Path::new("uninstall-intent")).is_ok());
+            Ok(value)
         }
         Request::List {
             after_operation_id,
@@ -1033,11 +1135,53 @@ async fn handle(
             )
         }
         Request::Capacity => capacity(&host),
+        Request::ReconcileUninstall {
+            operation_id,
+            digest,
+        } => reconcile_uninstall(target, &dir, host_id, &operation_id, &digest).await,
         Request::UninstallPreview { operation_id } => {
-            let usage = usage.ok_or_else(|| Error::refuse("usage_unavailable"))?;
-            Ok(serde_json::to_value(
-                worker(host)?.uninstall_preview(&operation_id, usage)?,
-            )?)
+            let usage = usage
+                .ok_or_else(|| Error::refuse("usage_unavailable"))?
+                .clone();
+            let target = target.clone();
+            tokio::task::spawn_blocking(move || -> super::Result<Value> {
+                let snapshot = Directory::open(&snapshot_path(&target, &operation_id))?;
+                let _admission = Lock::acquire(&snapshot, Path::new(".start.lock"), true)?
+                    .ok_or_else(|| Error::refuse("installation_in_use"))?;
+                match snapshot.read(Path::new("uninstall-intent"), 128) {
+                    Ok(_) => return Err(Error::refuse("outcome_unknown")),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+                let executor = worker(host)?;
+                let job = executor.inspect(&operation_id)?;
+                let local = host_admin::installed_usage(&target, &operation_id, &job.directory)
+                    .map_err(|error| Error::refuse(format!("usage_unavailable: {error}")))?;
+                let mut usage = usage;
+                usage.registered_profiles.extend(local);
+                let mut plan = executor.uninstall_preview(&operation_id, &usage)?;
+                // ADR 0044 §5: fresh deletion consent is distinct from a
+                // previously revoked/queued request, even for identical bytes.
+                let digest = super::digest(&serde_json::to_vec(&(
+                    "capyctl.engine-uninstall.confirm.v1",
+                    &operation_id,
+                    &plan.digest,
+                    ulid::Ulid::new().to_string(),
+                ))?);
+                let consent = UninstallConsent {
+                    digest: digest.clone(),
+                    worker_digest: plan.digest,
+                    denied: false,
+                };
+                snapshot.write(
+                    Path::new("uninstall-preview.json"),
+                    &serde_json::to_vec(&consent)?,
+                )?;
+                plan.digest = digest;
+                Ok(serde_json::to_value(plan)?)
+            })
+            .await
+            .map_err(|_| Error::refuse("outcome_unknown"))?
         }
         Request::Uninstall {
             operation_id,
@@ -1047,64 +1191,174 @@ async fn handle(
             if operation_id != confirm_name {
                 return Err(Error::refuse("confirmation_required"));
             }
-            let usage = usage.ok_or_else(|| Error::refuse("usage_unavailable"))?;
-            // ADR 0044 §5 / ADR 0018: serialize the final local profile read
-            // and byte deletion with registration publication. No await occurs
-            // while this shared engines/custom-engines lock is held.
-            let _registration = capyctl_config::registration::lock_engines_for(
-                &target.engines,
-                host_admin::service_owner(target),
-            )
-            .map_err(|e| Error::refuse(format!("usage_unavailable: {}", e.detail)))?;
-            if let Some(tombstone) = tombstone(&dir, host_id, &operation_id)? {
-                if tombstone.digest != digest {
+            let usage = usage
+                .ok_or_else(|| Error::refuse("usage_unavailable"))?
+                .clone();
+            let target = target.clone();
+            let host_id = host_id.to_owned();
+            tokio::task::spawn_blocking(move || -> super::Result<Value> {
+                let dir = state(&target)?;
+                // ADR 0044 §5 / ADR 0018: serialize the final local profile read
+                // and byte deletion with registration publication. No await occurs
+                // while this shared engines/custom-engines lock is held.
+                let _registration = capyctl_config::registration::lock_engines_for(
+                    &target.engines,
+                    host_admin::service_owner(&target),
+                )
+                .map_err(|e| Error::refuse(format!("usage_unavailable: {}", e.detail)))?;
+                if let Some(tombstone) = tombstone(&dir, &host_id, &operation_id)? {
+                    if tombstone.digest != digest {
+                        return Err(Error::refuse("confirmation_stale"));
+                    }
+                    return with_staging(tombstone.value(), &dir);
+                }
+                let worker = worker(host)?;
+                let job = worker.inspect(&operation_id)?;
+                let local = host_admin::installed_usage(&target, &operation_id, &job.directory)
+                    .map_err(|e| Error::refuse(format!("usage_unavailable: {e}")))?;
+                if !local.is_empty() {
+                    return Err(Error::refuse("installation_in_use"));
+                }
+                let snapshot = Directory::open(&snapshot_path(&target, &operation_id))?;
+                let _admission = Lock::acquire(&snapshot, Path::new(".start.lock"), true)?
+                    .ok_or_else(|| Error::refuse("installation_in_use"))?;
+                match snapshot.read(Path::new("uninstall-intent"), 128) {
+                    Ok(_) => return Err(Error::refuse("outcome_unknown")),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+                let consent: UninstallConsent =
+                    match snapshot.read(Path::new("uninstall-preview.json"), MAX_PLAN) {
+                        Ok(bytes) => serde_json::from_slice(&bytes)?,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            return Err(Error::refuse("confirmation_stale"));
+                        }
+                        Err(error) => return Err(error.into()),
+                    };
+                if consent.digest != digest || consent.denied {
                     return Err(Error::refuse("confirmation_stale"));
                 }
-                return with_staging(tombstone.value(), &dir);
-            }
-            let worker = worker(host)?;
-            let job = worker.inspect(&operation_id)?;
-            let local = host_admin::installed_usage(target, &operation_id, &job.directory)
-                .map_err(|e| Error::refuse(format!("usage_unavailable: {e}")))?;
-            if !local.is_empty() {
-                return Err(Error::refuse("installation_in_use"));
-            }
-            let snapshot = match Directory::open(&snapshot_path(target, &operation_id)) {
-                Ok(snapshot) => Some(snapshot),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                Err(e) => return Err(e.into()),
-            };
-            let _admission = snapshot
-                .as_ref()
-                .map(|snapshot| {
-                    Lock::acquire(snapshot, Path::new(".start.lock"), true)?
-                        .ok_or_else(|| Error::refuse("installation_in_use"))
-                })
-                .transpose()?;
-            let _staging = staging_lock(&dir)?;
-            staging_budget(&dir, 16 * 1024, 3)?;
-            // Retain deletion intent before removing the job: even a crash
-            // cannot turn this operation's old consent into a second build.
-            if let Some(snapshot) = snapshot {
-                snapshot.write(Path::new("uninstall-intent"), operation_id.as_bytes())?;
-            }
-            worker.uninstall(&operation_id, &digest, usage)?;
-            // Publish only after verified deletion, outside the removed receipt
-            // directory, so a lost reply can settle the role's uninstall fence.
-            let tombstone = Tombstone {
-                host_id: host_id.into(),
-                operation_id,
-                directory: job.directory,
-                digest,
-            };
-            dir.write(
-                &PathBuf::from(format!("tombstones/{}.json", tombstone.operation_id)),
-                &serde_json::to_vec(&tombstone)?,
-            )?;
-            Ok(tombstone.value())
+                let _staging = staging_lock(&dir)?;
+                staging_budget(&dir, 16 * 1024, 3)?;
+                // Retain deletion intent before removing the job: even a crash
+                // cannot turn this operation's old consent into a second build.
+                snapshot.write(Path::new("uninstall-intent"), digest.as_bytes())?;
+                if let Err(error) = worker.uninstall(&operation_id, &consent.worker_digest, &usage)
+                {
+                    // Refused means no deletion began. I/O failure can follow a
+                    // partial removal and must retain the intent/fence (ADR 0044 §4).
+                    if matches!(&error, Error::Refused(_)) {
+                        snapshot.remove(Path::new("uninstall-intent"))?;
+                    }
+                    return Err(error);
+                }
+                // Publish only after verified deletion, outside the removed receipt
+                // directory, so a lost reply can settle the role's uninstall fence.
+                let tombstone = Tombstone {
+                    host_id,
+                    operation_id,
+                    directory: job.directory,
+                    digest,
+                };
+                dir.write(
+                    &PathBuf::from(format!("tombstones/{}.json", tombstone.operation_id)),
+                    &serde_json::to_vec(&tombstone)?,
+                )?;
+                Ok(tombstone.value())
+            })
+            .await
+            .map_err(|_| Error::refuse("outcome_unknown"))?
         }
     };
     with_staging(result?, &dir)
+}
+
+async fn reconcile_uninstall(
+    target: &Target,
+    dir: &Directory,
+    host_id: &str,
+    operation: &str,
+    digest: &str,
+) -> super::Result<Value> {
+    if digest.is_empty() || digest.len() > 128 {
+        return Err(Error::refuse("confirmation_stale"));
+    }
+    let preview = load_preview(target, dir, host_id, Some(operation), None)?;
+    let snapshot = Directory::open(&snapshot_path(target, operation))?;
+    let _admission = loop {
+        if let Some(lock) = Lock::acquire(&snapshot, Path::new(".start.lock"), true)? {
+            break lock;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    if let Some(removed) = tombstone(dir, host_id, operation)? {
+        return Ok(removed.value());
+    }
+    match snapshot.read(Path::new("uninstall-intent"), 128) {
+        Ok(bytes) => {
+            let intent = String::from_utf8(bytes).map_err(|_| Error::refuse("outcome_unknown"))?;
+            sha(&intent).map_err(|_| Error::refuse("outcome_unknown"))?;
+            match std::fs::symlink_metadata(&preview.plan.destination) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    let removed = Tombstone {
+                        host_id: host_id.into(),
+                        operation_id: operation.into(),
+                        directory: preview.plan.destination,
+                        digest: intent,
+                    };
+                    dir.write(
+                        &PathBuf::from(format!("tombstones/{operation}.json")),
+                        &serde_json::to_vec(&removed)?,
+                    )?;
+                    return Ok(removed.value());
+                }
+                Err(error) => return Err(error.into()),
+                Ok(_) => {
+                    return Ok(json!({
+                        "operation_id":operation,"host_id":host_id,"digest":digest,
+                        "state":"outcome_unknown","charged":true,"uninstall_pending":true,
+                    }))
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    // SPEC §15.3 / ADR 0044 §4: absence of intent alone is not end evidence:
+    // a delayed request may not have reached this lock yet. Revoke its exact
+    // nonce-bound consent before releasing the controller's durable fence.
+    match snapshot.read(Path::new("uninstall-preview.json"), MAX_PLAN) {
+        Ok(bytes) => {
+            let mut consent: UninstallConsent = serde_json::from_slice(&bytes)?;
+            if consent.digest == digest {
+                consent.denied = true;
+                snapshot.write(
+                    Path::new("uninstall-preview.json"),
+                    &serde_json::to_vec(&consent)?,
+                )?;
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(json!({
+        "operation_id":operation,"host_id":host_id,"digest":digest,
+        "state":"retained","charged":false,"uninstall_pending":false,
+    }))
+}
+
+fn abandoned_value(preview: &Preview) -> Value {
+    json!({
+        "operation_id": preview.operation_id,
+        "host_id": preview.host_id,
+        "digest": preview.digest,
+        "directory": preview.plan.destination,
+        "state": "cancelled",
+        "charged": false,
+        "disk_bytes": 0,
+        "uninstall_pending": false,
+        "error": "never_started",
+    })
 }
 
 #[cfg(test)]

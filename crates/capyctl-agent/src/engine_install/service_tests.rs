@@ -861,3 +861,547 @@ async fn installation_list_pages_ids_before_loading_receipt_summaries() {
     .is_err());
     assert!(!fixture.target.engines.exists());
 }
+
+#[tokio::test] // T56 / ADR 0044 §4
+async fn missing_status_and_cancel_durably_close_admission_across_reopen() {
+    for cancel in [false, true] {
+        let fixture = Fixture::new().await;
+        let request = if cancel {
+            Request::Cancel {
+                operation_id: fixture.operation().into(),
+            }
+        } else {
+            Request::Status {
+                operation_id: fixture.operation().into(),
+            }
+        };
+        let value = handle(
+            &fixture.target,
+            "host-a",
+            fixture.host.clone(),
+            request,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(value["state"], "cancelled");
+        assert_eq!(value["charged"], false);
+        assert_eq!(value["disk_bytes"], 0);
+        assert_eq!(value["error"], "never_started");
+        // Re-open all service state rather than retaining an in-memory worker.
+        let dir = state(&fixture.target).unwrap();
+        let late = start(
+            &fixture.target,
+            &dir,
+            "host-a",
+            fixture.worker(),
+            Some(fixture.operation()),
+            fixture.digest(),
+            "tensorfold",
+        )
+        .await
+        .unwrap();
+        assert_eq!(late["state"], "cancelled");
+        assert!(!fixture.host.install_root.exists());
+    }
+}
+
+#[tokio::test] // T56
+async fn wrong_name_does_not_burn_consent_and_backend_selects_prefix_with_both_outputs() {
+    let fixture = Fixture::new().await;
+    let dir = state(&fixture.target).unwrap();
+    assert!(start(
+        &fixture.target,
+        &dir,
+        "host-a",
+        fixture.worker(),
+        None,
+        fixture.digest(),
+        "typo"
+    )
+    .await
+    .is_err());
+    start(
+        &fixture.target,
+        &dir,
+        "host-a",
+        fixture.worker(),
+        None,
+        fixture.digest(),
+        "tensorfold",
+    )
+    .await
+    .unwrap();
+    assert_eq!(fixture.terminal().await["state"], "installed");
+    std::fs::create_dir(
+        fixture
+            .host
+            .install_root
+            .join(fixture.operation())
+            .join("venv"),
+    )
+    .unwrap();
+    let done = fixture.status().await;
+    let command = done["registration_command"].as_str().unwrap();
+    assert!(command.contains("/prefix' --name "), "{command}");
+    assert!(!command.contains("/venv'"));
+}
+
+#[test] // T56
+fn torn_upload_tail_resumes_only_matching_overlap() {
+    let home = tempfile::tempdir().unwrap();
+    let target = Target {
+        role_document: home.path().join("host.yaml"),
+        kind: host_admin::RoleKind::Host,
+        engines: home.path().join("engines.yaml"),
+        state_dir: home.path().join("state"),
+        socket: home.path().join("role.sock"),
+    };
+    let dir = state(&target).unwrap();
+    let bytes = b"complete tiny upload";
+    let hash = super::super::digest(bytes);
+    dir.write(&PathBuf::from(format!("uploads/{hash}")), &bytes[..3])
+        .unwrap();
+    assert!(upload(&dir, &hash, 0, &hex::encode(b"bad"), false).is_err());
+    let done = upload(&dir, &hash, 0, &hex::encode(bytes), true).unwrap();
+    assert_eq!(done["offset"], bytes.len());
+    assert_eq!(blob(&dir, &hash).unwrap(), bytes);
+}
+
+#[tokio::test] // T56
+async fn stale_uninstall_clears_intent_and_removed_reply_recovers_after_restart() {
+    let fixture = Fixture::new().await;
+    let dir = state(&fixture.target).unwrap();
+    start(
+        &fixture.target,
+        &dir,
+        "host-a",
+        fixture.worker(),
+        None,
+        fixture.digest(),
+        "tensorfold",
+    )
+    .await
+    .unwrap();
+    assert_eq!(fixture.terminal().await["state"], "installed");
+    let usage = Usage::default();
+    let error = handle(
+        &fixture.target,
+        "host-a",
+        fixture.host.clone(),
+        Request::Uninstall {
+            operation_id: fixture.operation().into(),
+            digest: "0".repeat(64),
+            confirm_name: fixture.operation().into(),
+        },
+        Some(&usage),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.to_string(), "confirmation_stale");
+    assert_eq!(fixture.status().await["uninstall_pending"], false);
+    let plan = handle(
+        &fixture.target,
+        "host-a",
+        fixture.host.clone(),
+        Request::UninstallPreview {
+            operation_id: fixture.operation().into(),
+        },
+        Some(&usage),
+    )
+    .await
+    .unwrap();
+    assert!(plan["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|entry| entry["sha256"].is_null()));
+    handle(
+        &fixture.target,
+        "host-a",
+        fixture.host.clone(),
+        Request::Uninstall {
+            operation_id: fixture.operation().into(),
+            digest: plan["digest"].as_str().unwrap().into(),
+            confirm_name: fixture.operation().into(),
+        },
+        Some(&usage),
+    )
+    .await
+    .unwrap();
+    // Model a crash after deletion but before the tombstone was published.
+    dir.remove(&PathBuf::from(format!(
+        "tombstones/{}.json",
+        fixture.operation()
+    )))
+    .unwrap();
+    let recovered = fixture.status().await;
+    assert_eq!(recovered["state"], "uninstalled");
+    assert_eq!(recovered["charged"], false);
+}
+
+#[test] // T56
+fn measured_headroom_refusals_are_busy() {
+    for reason in ["insufficient_memory_headroom", "insufficient_disk_headroom"] {
+        assert_eq!(admin_error(Error::refuse(reason)).code, "installation_busy");
+    }
+}
+
+#[tokio::test] // T56
+async fn abandoned_operation_remains_closed_after_host_process_restart() {
+    let fixture = Fixture::new().await;
+    assert_eq!(fixture.status().await["charged"], false);
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child
+        .args([
+            "--exact",
+            "engine_install::service::tests::abandoned_restart_child",
+        ])
+        .env("CAPYCTL_T56_RESTART_HOME", fixture._home.path())
+        .env(
+            "CAPYCTL_T56_RESTART_HOST",
+            serde_json::to_string(&fixture.host).unwrap(),
+        )
+        .env("CAPYCTL_T56_RESTART_OPERATION", fixture.operation())
+        .env("CAPYCTL_T56_RESTART_DIGEST", fixture.digest());
+    let output = tokio::task::spawn_blocking(move || child.output().unwrap())
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    assert!(!fixture.host.install_root.exists());
+}
+
+#[tokio::test] // T56: subprocess half of the actual host-restart regression.
+async fn abandoned_restart_child() {
+    let Some(home) = std::env::var_os("CAPYCTL_T56_RESTART_HOME") else {
+        return;
+    };
+    let home = PathBuf::from(home);
+    let target = Target {
+        role_document: home.join("host.yaml"),
+        kind: host_admin::RoleKind::Standalone,
+        engines: home.join("engines.yaml"),
+        state_dir: home.join("state"),
+        socket: home.join("role.sock"),
+    };
+    let host: HostFacts =
+        serde_json::from_str(&std::env::var("CAPYCTL_T56_RESTART_HOST").unwrap()).unwrap();
+    let operation = std::env::var("CAPYCTL_T56_RESTART_OPERATION").unwrap();
+    let digest = std::env::var("CAPYCTL_T56_RESTART_DIGEST").unwrap();
+    let value = handle(
+        &target,
+        "host-a",
+        host.clone(),
+        Request::Status {
+            operation_id: operation.clone(),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(value["state"], "cancelled");
+    let value = start(
+        &target,
+        &state(&target).unwrap(),
+        "host-a",
+        worker(host).unwrap(),
+        Some(&operation),
+        &digest,
+        "tensorfold",
+    )
+    .await
+    .unwrap();
+    assert_eq!(value["charged"], false);
+    assert_eq!(value["error"], "never_started");
+}
+
+fn expire(file: std::fs::File) {
+    file.set_times(std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
+        .unwrap();
+}
+
+#[tokio::test] // T56
+async fn staging_expiry_abandons_only_unstarted_payloads_and_does_not_cap_authority() {
+    let fixture = Fixture::new().await;
+    let dir = state(&fixture.target).unwrap();
+    let preview_path = PathBuf::from(format!("previews/{}/preview.json", fixture.operation()));
+    expire(dir.open_file_write(&preview_path).unwrap());
+    // Retained authority bytes are reported in real disk/headroom accounting,
+    // but cannot permanently exhaust the transient transfer quota.
+    let authority = dir
+        .create_new_file(Path::new("tombstones/authority-fixture"))
+        .unwrap();
+    authority.set_len(MAX_STAGING_BYTES).unwrap();
+    let saved = load_preview(
+        &fixture.target,
+        &dir,
+        "host-a",
+        Some(fixture.operation()),
+        None,
+    )
+    .unwrap();
+    let old_blob = PathBuf::from(format!("blobs/{}", saved.spec_digest));
+    expire(dir.open_file_write(&old_blob).unwrap());
+    staging_budget(&dir, 0, 0).unwrap();
+    assert!(dir.open_file(&old_blob).is_err());
+    assert!(!snapshot_path(&fixture.target, fixture.operation())
+        .join("inputs")
+        .exists());
+    let late = start(
+        &fixture.target,
+        &dir,
+        "host-a",
+        fixture.worker(),
+        None,
+        fixture.digest(),
+        "tensorfold",
+    )
+    .await
+    .unwrap();
+    assert_eq!(late["state"], "cancelled");
+    assert!(!fixture.host.install_root.exists());
+
+    let active = Fixture::new().await;
+    let dir = state(&active.target).unwrap();
+    let (worker, calls, _release) = gated(&active);
+    start(
+        &active.target,
+        &dir,
+        "host-a",
+        worker,
+        None,
+        active.digest(),
+        "tensorfold",
+    )
+    .await
+    .unwrap();
+    entered(&calls).await;
+    expire(
+        dir.open_file_write(&PathBuf::from(format!(
+            "previews/{}/preview.json",
+            active.operation()
+        )))
+        .unwrap(),
+    );
+    staging_budget(&dir, 0, 0).unwrap();
+    assert!(snapshot_path(&active.target, active.operation())
+        .join("inputs/engine.yaml")
+        .is_file());
+    handle(
+        &active.target,
+        "host-a",
+        active.host.clone(),
+        Request::Cancel {
+            operation_id: active.operation().into(),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test] // T56
+async fn uninstall_inventory_checks_recorded_size_without_rehashing_payload() {
+    let fixture = Fixture::new().await;
+    let dir = state(&fixture.target).unwrap();
+    let worker = fixture.worker();
+    start(
+        &fixture.target,
+        &dir,
+        "host-a",
+        worker.clone(),
+        None,
+        fixture.digest(),
+        "tensorfold",
+    )
+    .await
+    .unwrap();
+    assert_eq!(fixture.terminal().await["state"], "installed");
+    let before = worker
+        .uninstall_preview(fixture.operation(), &Usage::default())
+        .unwrap();
+    let executable = fixture
+        .host
+        .install_root
+        .join(fixture.operation())
+        .join("prefix/bin/fixture");
+    std::fs::write(&executable, b"new").unwrap();
+    let same_size = worker
+        .uninstall_preview(fixture.operation(), &Usage::default())
+        .unwrap();
+    assert_eq!(before.digest, same_size.digest);
+    std::fs::write(&executable, b"larger").unwrap();
+    assert_eq!(
+        worker
+            .uninstall_preview(fixture.operation(), &Usage::default())
+            .unwrap_err()
+            .to_string(),
+        "invalid_complete_receipt"
+    );
+}
+
+#[tokio::test] // T56 / ADR 0044 §4
+async fn uninstall_reconciliation_revokes_queued_consent_but_allows_fresh_preview() {
+    let fixture = Fixture::new().await;
+    let dir = state(&fixture.target).unwrap();
+    start(
+        &fixture.target,
+        &dir,
+        "host-a",
+        fixture.worker(),
+        None,
+        fixture.digest(),
+        "tensorfold",
+    )
+    .await
+    .unwrap();
+    assert_eq!(fixture.terminal().await["state"], "installed");
+    let usage = Usage::default();
+    let preview = || Request::UninstallPreview {
+        operation_id: fixture.operation().into(),
+    };
+    let first = handle(
+        &fixture.target,
+        "host-a",
+        fixture.host.clone(),
+        preview(),
+        Some(&usage),
+    )
+    .await
+    .unwrap();
+    let digest = first["digest"].as_str().unwrap();
+    let reconciled = handle(
+        &fixture.target,
+        "host-a",
+        fixture.host.clone(),
+        Request::ReconcileUninstall {
+            operation_id: fixture.operation().into(),
+            digest: digest.into(),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(reconciled["uninstall_pending"], false);
+    let late = handle(
+        &fixture.target,
+        "host-a",
+        fixture.host.clone(),
+        Request::Uninstall {
+            operation_id: fixture.operation().into(),
+            digest: digest.into(),
+            confirm_name: fixture.operation().into(),
+        },
+        Some(&usage),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(late.to_string(), "confirmation_stale");
+    assert!(fixture.host.install_root.join(fixture.operation()).is_dir());
+    let second = handle(
+        &fixture.target,
+        "host-a",
+        fixture.host.clone(),
+        preview(),
+        Some(&usage),
+    )
+    .await
+    .unwrap();
+    assert_ne!(first["digest"], second["digest"]);
+    // A delayed reconciliation of an old claim must not revoke newer consent.
+    handle(
+        &fixture.target,
+        "host-a",
+        fixture.host.clone(),
+        Request::ReconcileUninstall {
+            operation_id: fixture.operation().into(),
+            digest: digest.into(),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let done = handle(
+        &fixture.target,
+        "host-a",
+        fixture.host.clone(),
+        Request::Uninstall {
+            operation_id: fixture.operation().into(),
+            digest: second["digest"].as_str().unwrap().into(),
+            confirm_name: fixture.operation().into(),
+        },
+        Some(&usage),
+    )
+    .await
+    .unwrap();
+    assert_eq!(done["state"], "uninstalled");
+}
+
+#[tokio::test] // T56
+async fn uncertain_removal_retains_intent_and_does_not_allow_a_second_delete() {
+    let fixture = Fixture::new().await;
+    let dir = state(&fixture.target).unwrap();
+    start(
+        &fixture.target,
+        &dir,
+        "host-a",
+        fixture.worker(),
+        None,
+        fixture.digest(),
+        "tensorfold",
+    )
+    .await
+    .unwrap();
+    assert_eq!(fixture.terminal().await["state"], "installed");
+    let usage = Usage::default();
+    let plan = handle(
+        &fixture.target,
+        "host-a",
+        fixture.host.clone(),
+        Request::UninstallPreview {
+            operation_id: fixture.operation().into(),
+        },
+        Some(&usage),
+    )
+    .await
+    .unwrap();
+    let digest = plan["digest"].as_str().unwrap();
+    let snapshot = Directory::open(&snapshot_path(&fixture.target, fixture.operation())).unwrap();
+    snapshot
+        .write(Path::new("uninstall-intent"), digest.as_bytes())
+        .unwrap();
+    let value = handle(
+        &fixture.target,
+        "host-a",
+        fixture.host.clone(),
+        Request::ReconcileUninstall {
+            operation_id: fixture.operation().into(),
+            digest: digest.into(),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(value["uninstall_pending"], true);
+    let error = handle(
+        &fixture.target,
+        "host-a",
+        fixture.host.clone(),
+        Request::Uninstall {
+            operation_id: fixture.operation().into(),
+            digest: digest.into(),
+            confirm_name: fixture.operation().into(),
+        },
+        Some(&usage),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.to_string(), "outcome_unknown");
+    assert!(snapshot.open_file(Path::new("uninstall-intent")).is_ok());
+}

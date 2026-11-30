@@ -1535,6 +1535,7 @@ CREATE TABLE engine_install_uninstall_claims(
   host_id TEXT NOT NULL,
   operation_id TEXT NOT NULL,
   directory TEXT NOT NULL,
+  digest TEXT NOT NULL,
   removed INTEGER NOT NULL DEFAULT 0 CHECK(removed IN (0,1)),
   PRIMARY KEY(host_id,operation_id),
   UNIQUE(host_id,directory)

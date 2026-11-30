@@ -169,6 +169,15 @@ impl crate::Store {
             }
             return Ok(());
         }
+        // ADR 0044 §4: host builds serialize; never stack a fresh preview's
+        // reservation over a running or uncertain earlier operation.
+        let busy: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM engine_install_charges WHERE host_id=?1 AND verified_end=0)",
+            [host_id], |r| r.get(0),
+        )?;
+        if busy {
+            return Err(EngineInstallStoreError::Conflict);
+        }
         let policy = read_selected_policy(&tx, host_id)?
             .ok_or(EngineInstallStoreError::ObservationUnavailable)?;
         let mut ram = policy
@@ -345,17 +354,18 @@ impl crate::Store {
         host_id: &str,
         install_id: &str,
         directory: &Path,
+        digest: &str,
     ) -> Result<EngineInstallUsage> {
         identity(host_id, install_id)?;
-        if !normalized(directory) {
+        if !normalized(directory) || digest.is_empty() || digest.len() > 128 {
             return Err(EngineInstallStoreError::Invalid);
         }
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        let previous: Option<String> = tx.query_row("SELECT directory FROM engine_install_uninstall_claims WHERE host_id=?1 AND operation_id=?2",
-            params![host_id,install_id], |r| r.get(0)).optional()?;
+        let previous: Option<(String,String)> = tx.query_row("SELECT directory,digest FROM engine_install_uninstall_claims WHERE host_id=?1 AND operation_id=?2",
+            params![host_id,install_id], |r| Ok((r.get(0)?,r.get(1)?))).optional()?;
         if previous
-            .as_deref()
-            .is_some_and(|p| Path::new(p) != directory)
+            .as_ref()
+            .is_some_and(|(p, d)| Path::new(p) != directory || d != digest)
         {
             return Err(EngineInstallStoreError::Conflict);
         }
@@ -364,8 +374,8 @@ impl crate::Store {
             && usage.running_processes.is_empty()
             && usage.retained_bindings.is_empty()
         {
-            tx.execute("INSERT INTO engine_install_uninstall_claims(host_id,operation_id,directory) VALUES(?1,?2,?3) ON CONFLICT(host_id,operation_id) DO NOTHING",
-                params![host_id,install_id,directory.to_str().ok_or(EngineInstallStoreError::Invalid)?])?;
+            tx.execute("INSERT INTO engine_install_uninstall_claims(host_id,operation_id,directory,digest) VALUES(?1,?2,?3,?4) ON CONFLICT(host_id,operation_id) DO NOTHING",
+                params![host_id,install_id,directory.to_str().ok_or(EngineInstallStoreError::Invalid)?,digest])?;
         }
         tx.commit()?;
         Ok(usage)
@@ -384,6 +394,50 @@ impl crate::Store {
             self.conn.execute("UPDATE engine_install_uninstall_claims SET removed=1 WHERE host_id=?1 AND operation_id=?2", params![host_id,install_id])?;
         }
         Ok(())
+    }
+
+    /// ADR 0044 §5: only host revocation of this exact consent releases the
+    /// pending fence. Removed installations and newer claims stay fenced.
+    pub fn release_engine_uninstall(
+        &self,
+        host_id: &str,
+        install_id: &str,
+        digest: &str,
+    ) -> Result<()> {
+        identity(host_id, install_id)?;
+        self.conn.execute(
+            "DELETE FROM engine_install_uninstall_claims WHERE host_id=?1 AND operation_id=?2 AND digest=?3 AND removed=0",
+            params![host_id, install_id, digest],
+        )?;
+        Ok(())
+    }
+
+    pub fn pending_engine_uninstall_digest(
+        &self,
+        host_id: &str,
+        install_id: &str,
+    ) -> Result<Option<String>> {
+        identity(host_id, install_id)?;
+        Ok(self.conn.query_row(
+            "SELECT digest FROM engine_install_uninstall_claims WHERE host_id=?1 AND operation_id=?2 AND removed=0",
+            params![host_id,install_id], |r| r.get(0),
+        ).optional()?)
+    }
+
+    /// Distinguish an installation publication fence from invalid configuration.
+    pub fn engine_install_document_fenced(&self, host_id: &str, document: &Value) -> Result<bool> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred)?;
+        let fenced = !document_available(&tx, host_id, document)?;
+        tx.commit()?;
+        Ok(fenced)
+    }
+
+    pub fn engine_install_verified_end(&self, host_id: &str, operation_id: &str) -> Result<bool> {
+        identity(host_id, operation_id)?;
+        Ok(self.conn.query_row(
+            "SELECT verified_end FROM engine_install_charges WHERE host_id=?1 AND operation_id=?2",
+            params![host_id, operation_id], |r| r.get(0),
+        ).optional()?.unwrap_or(false))
     }
 
     pub fn pending_engine_uninstalls(&self, host_id: &str) -> Result<Vec<String>> {

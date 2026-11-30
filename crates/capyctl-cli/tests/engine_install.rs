@@ -366,7 +366,7 @@ impl ScriptedManagement {
                 (StatusCode::OK, Json(json!({
                     "operation_id": "retained-operation", "digest": "a".repeat(64),
                     "registration": {
-                        "command": "capyctl engine add /home/test/install/bin/python --name test",
+                        "command": "capyctl engine add /home/me/install/bin/python --name test",
                         "approvals": ["--approve-env BUILD_JOBS"]
                     }
                 })))

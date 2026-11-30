@@ -714,6 +714,47 @@ fn write_profile(
 ) -> Result<u64, HostAdminError> {
     let lock = lock_engines_for(&target.engines, service_owner(target))
         .map_err(|e| error("internal", format!("{}: {}", e.path, e.detail)))?;
+    // ADR 0044 §5 / SPEC §15.3: uninstall holds this same lock. Measurements
+    // made before it are not evidence that the selected output still exists.
+    if !spec.executable.is_file() {
+        return Err(error(
+            "invalid_install_receipt",
+            "selected executable disappeared",
+        ));
+    }
+    let current_receipt = install_receipt(&spec.executable)?;
+    if current_receipt.as_ref() != receipt {
+        return Err(error(
+            "invalid_install_receipt",
+            "installation receipt changed",
+        ));
+    }
+    if let Some(receipt) = receipt {
+        let staging = target.state_dir.join("engine-install-service");
+        let snapshot = staging.join("previews").join(&receipt.operation_id);
+        for marker in [
+            snapshot.join("uninstall-intent"),
+            staging
+                .join("tombstones")
+                .join(format!("{}.json", receipt.operation_id)),
+        ] {
+            match std::fs::symlink_metadata(marker) {
+                Ok(_) => {
+                    return Err(error(
+                        "invalid_install_receipt",
+                        "installation removal is pending",
+                    ))
+                }
+                Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    return Err(error(
+                        "invalid_install_receipt",
+                        "cannot verify removal state",
+                    ))
+                }
+            }
+        }
+    }
     let mut engines =
         EnginesFile::load(&target.engines).map_err(|e| error("invalid_config", e.detail))?;
     refuse_existing(target, name)?;
@@ -1163,11 +1204,52 @@ mod install_receipt_tests {
             installed_usage(&target, "install-a", &root).unwrap(),
             ["installed"]
         );
-        write_profile(&target, "manual", &spec, &BTreeMap::new(), None).unwrap();
+        let mut manual = spec.clone();
+        manual.executable = temp.path().join("manual-executable");
+        std::fs::write(&manual.executable, b"manual").unwrap();
+        write_profile(&target, "manual", &manual, &BTreeMap::new(), None).unwrap();
         let profiles = EnginesFile::load(&target.engines).unwrap().profiles;
         assert!(profiles["manual"].get("install_receipt").is_none());
         remove_offline(&target, &target.engines, "installed").unwrap();
         assert!(root.join("receipt.complete.json").is_file());
         assert!(root.join("prefix/bin/llama-server").is_file());
+
+        // T56: an uninstall intent wins even when the receipt remains intact.
+        let pending = target
+            .state_dir
+            .join("engine-install-service/previews/install-a");
+        std::fs::create_dir_all(&pending).unwrap();
+        std::fs::write(pending.join("uninstall-intent"), b"pending").unwrap();
+        assert_eq!(
+            write_profile(&target, "raced", &spec, &BTreeMap::new(), Some(&receipt))
+                .unwrap_err()
+                .code,
+            "invalid_install_receipt"
+        );
+        std::fs::remove_file(pending.join("uninstall-intent")).unwrap();
+        let tombstones = target.state_dir.join("engine-install-service/tombstones");
+        std::fs::create_dir_all(&tombstones).unwrap();
+        let tombstone = tombstones.join("install-a.json");
+        std::fs::write(&tombstone, b"removed").unwrap();
+        assert_eq!(
+            write_profile(
+                &target,
+                "tombstoned",
+                &spec,
+                &BTreeMap::new(),
+                Some(&receipt)
+            )
+            .unwrap_err()
+            .code,
+            "invalid_install_receipt"
+        );
+        std::fs::remove_file(tombstone).unwrap();
+        std::fs::remove_file(&spec.executable).unwrap();
+        assert_eq!(
+            write_profile(&target, "removed", &spec, &BTreeMap::new(), Some(&receipt))
+                .unwrap_err()
+                .code,
+            "invalid_install_receipt"
+        );
     }
 }
