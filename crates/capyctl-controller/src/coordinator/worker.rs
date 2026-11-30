@@ -2499,7 +2499,34 @@ const MAX_SAMPLED_PROCESSES: usize = 64;
 impl StartupPeak {
     fn new(work: &InitializeWork, baseline: &[MemoryObservation]) -> Self {
         use capyctl_config::effective::StartupMeasure;
-        let measure = capyctl_config::effective::startup_measure(work.effective());
+        let effective = work.effective();
+        let measure = capyctl_config::effective::startup_measure(effective).or_else(|| {
+            // SPEC §8.2 / T52: declared startup bytes are not replaceable, but
+            // fixed-share starts still observe their charge before Ready.
+            effective.engine_config.memory().share?;
+            let allocations = &effective.resources.cold.allocations;
+            if let [pool] = allocations.as_slice() {
+                return Some(StartupMeasure::Pool {
+                    domain: pool.domain.clone(),
+                });
+            }
+            let domain = |memory| {
+                allocations
+                    .iter()
+                    .find(|allocation| {
+                        effective
+                            .host
+                            .domains
+                            .get(&allocation.domain)
+                            .is_some_and(|policy| policy.memory == memory)
+                    })
+                    .map(|allocation| allocation.domain.clone())
+            };
+            Some(StartupMeasure::Domains {
+                device: domain(capyctl_config::effective::DomainMemory::Device)?,
+                host: domain(capyctl_config::effective::DomainMemory::Distinct)?,
+            })
+        });
         let timed = match &measure {
             Some(
                 StartupMeasure::Pool { domain } | StartupMeasure::Domains { device: domain, .. },
@@ -2899,8 +2926,8 @@ async fn drive(
     };
     // Owner decision 2026-09-23: sample the host's published availability
     // while the engine starts, to measure its startup peak; on a discrete GPU
-    // (ADR 0019 §3) with the memory each of its processes holds. Sampling
-    // never decides anything about this Initialize.
+    // (ADR 0019 §3) with the memory each of its processes holds. SPEC §8.2 /
+    // T52: fixed-share starts also refuse an observed peak above their charge.
     let mut peak = StartupPeak::new(work, &observed);
     let host = work.effective().host.name.clone();
     let interval = shared.options.startup_sample_interval;
@@ -3049,6 +3076,46 @@ async fn drive(
         }
         _ => 0,
     };
+    let fixed_share = work.effective().engine_config.memory().share.is_some();
+    if fixed_share {
+        // SPEC §8.2 / T52: do not promote an observed overrun to Ready or
+        // silently enlarge its reservation. The ordinary failed-launch path
+        // stops the exact owned engine and releases only on gone evidence.
+        if let Ok(Ok((observed, residents))) =
+            tokio::time::timeout(protocol_timeout, source.observe_with_residents(host)).await
+        {
+            peak.sample(&observed, &residents);
+        }
+    }
+    let peaks = peak.peaks(&builds, &identities, server_bytes);
+    if fixed_share {
+        let reservation = work.startup_reservation();
+        for (domain, measured) in &peaks {
+            let charged = reservation
+                .split
+                .as_ref()
+                .map_or(reservation.bytes, |split| {
+                    if work
+                        .effective()
+                        .host
+                        .domains
+                        .get(domain)
+                        .is_some_and(|policy| {
+                            policy.memory == capyctl_config::effective::DomainMemory::Device
+                        })
+                    {
+                        split.device_bytes
+                    } else {
+                        split.host_bytes
+                    }
+                });
+            if *measured > charged {
+                return Err(service(format!(
+                    "fixed_share_peak_exceeds_charge: measured {measured} bytes above the charged {charged}-byte ceiling on memory domain {domain}"
+                )));
+            }
+        }
+    }
     let evidence = CompletionEvidence {
         token: observation.token,
         identities: observation.identities,
@@ -3075,7 +3142,6 @@ async fn drive(
     // the host's memory (no other activation or cleanup on it) is recorded
     // for later starts of this revision there, per memory domain. A failure
     // to record it costs nothing but the measurement.
-    let peaks = peak.peaks(&builds, &identities, server_bytes);
     if !peaks.is_empty() && !contended.load(Ordering::Acquire) {
         let step = work.step_id().to_owned();
         let _ = shared

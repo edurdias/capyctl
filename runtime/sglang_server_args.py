@@ -47,6 +47,7 @@ class ServerArgsError(Exception):
         if code not in ("invalid_launch_inputs", "placement_mismatch",
                         "server_args_construction_failed", "effective_args_mismatch",
                         "invalid_extra_args", "memory_grant_unavailable",
+                        "fixed_share_total_exceeds_ceiling",
                         "sensitive_option_refused",
                         *("group_drift:" + name for name in GROUP_FIELDS),
                         *("tp_drift:" + name for name in (*TP_FIELDS, "devices"))):
@@ -520,8 +521,15 @@ def construct_server_args(spec, placement, guarded_constructor, available_bytes=
         raise ServerArgsError("effective_args_mismatch")
     available = (available_bytes_for(settings["memory"]) if available_bytes is None
                  else available_bytes)
-    fraction = static_fraction(
-        fraction_bytes(settings["memory"], available), available)
+    share = settings["memory"].get("share")
+    if share is not None:
+        # SPEC §8.2 / T52: no free-at-startup translation or rounding.
+        if available > share["total_bytes"]:
+            raise ServerArgsError("fixed_share_total_exceeds_ceiling")
+        fraction = share["units"] / 10000000000
+    else:
+        fraction = static_fraction(
+            fraction_bytes(settings["memory"], available), available)
     reserved = dict(_RESERVED_CONSTANT)
     if os.environ.get("CAPYCTL_DEBUG_ENGINE_LOGS") == "1":
         reserved.update(log_level="debug", log_level_http="debug")

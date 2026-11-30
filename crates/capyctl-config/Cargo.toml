@@ -21,4 +21,5 @@ libc = "0.2"
 reqwest = { workspace = true }
 
 [dev-dependencies]
+capyctl-scheduler = { path = "../capyctl-scheduler" }
 tokio = { workspace = true, features = ["macros", "rt"] }

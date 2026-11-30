@@ -519,6 +519,9 @@ fn public_memory(
             rendered["static_allowance_bytes"] = json!(allowance);
         }
     }
+    if let Some(share) = memory.share {
+        rendered["share"] = json!(share);
+    }
     rendered
 }
 

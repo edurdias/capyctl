@@ -305,20 +305,33 @@ def _validate_settings(settings):
     # ADR 0014, note on amendment A14: a discrete launch whose pools capyctl
     # fixed carries the allowance its fraction takes beyond the static pool.
     allowance = discrete and "static_allowance_bytes" in memory
-    _exact_object(memory, keys + ("device_total_bytes",)
-                  + (("static_allowance_bytes",) if allowance else ())
-                  if discrete else keys)
+    fixed_share = type(memory) is dict and "share" in memory
+    memory_keys = keys + (("device_total_bytes",) if discrete else ())
+    if allowance:
+        memory_keys += ("static_allowance_bytes",)
+    if fixed_share:
+        memory_keys += ("share",)
+    _exact_object(memory, memory_keys)
+    if fixed_share:
+        share = memory["share"]
+        _exact_object(share, ("units", "total_bytes"))
+        _integer(share["units"], 100000000, 9900000000)
+        _integer(share["total_bytes"], 1, 2**62 - 1)
     for name in ("request_bytes", "kv_cache_bytes", "static_bytes"):
         _integer(memory[name], 1, _I64)
     _integer(memory["margin_bytes"], 0, _I64)
     request, kv = memory["request_bytes"], memory["kv_cache_bytes"]
     if kv > request:
         _reject()
+    if fixed_share:
+        ceiling = (share["total_bytes"] * share["units"] + 9999999999) // 10000000000
+        if request < ceiling:
+            _reject()
     if discrete:
         _integer(memory["device_total_bytes"], 1, 2**62 - 1)
         # Design §3: a device request is weights x 1.10 plus the KV cache, so
         # the margin is a tenth of the weights share.
-        if memory["margin_bytes"] != (request - kv) // 11:
+        if not fixed_share and memory["margin_bytes"] != (request - kv) // 11:
             _reject()
         if allowance:
             _integer(memory["static_allowance_bytes"], 1, 1 << 34)

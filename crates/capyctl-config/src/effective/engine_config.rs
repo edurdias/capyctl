@@ -368,6 +368,22 @@ pub(super) struct RawEngineConfig {
 }
 
 impl RawEngineConfig {
+    /// SPEC §8.2 / T52: name unsupported fixed shares before family-specific
+    /// requirements can obscure the error.
+    pub(super) fn check_memory_share_engine(&self, engine: Engine) -> Result<(), ConfigError> {
+        if self
+            .memory
+            .as_ref()
+            .is_some_and(|memory| memory.share.is_some())
+            && !matches!(engine, Engine::Vllm | Engine::Sglang)
+        {
+            return Err(invalid(
+                "engine_config.memory.share",
+                "only vLLM and SGLang support a fixed memory share",
+            ));
+        }
+        Ok(())
+    }
     /// The engine environment as written (resolved against the profile later).
     pub(super) fn env(&self) -> &BTreeMap<String, String> {
         &self.env
@@ -385,9 +401,9 @@ impl RawEngineConfig {
 
     /// Whether the block states a memory request or a KV cache.
     pub(super) fn states_memory(&self) -> bool {
-        self.memory
-            .as_ref()
-            .is_some_and(|memory| memory.request.is_some() || memory.kv_cache.is_some())
+        self.memory.as_ref().is_some_and(|memory| {
+            memory.request.is_some() || memory.kv_cache.is_some() || memory.share.is_some()
+        })
     }
 
     /// Owner decision 2026-09-25: state the default KV cache, in bytes, for a
@@ -406,6 +422,8 @@ struct RawMemory {
     kv_cache: Option<String>,
     #[serde(default)]
     startup: Option<String>,
+    #[serde(default)]
+    share: Option<serde_json::Number>,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -776,6 +794,8 @@ pub(super) struct EngineInputs<'a> {
     /// the phases derive on, which a derived request's state must leave room
     /// in. `None` when the devices name no single domain.
     pub(super) domain_limit: Option<i64>,
+    /// SPEC §8.2 / A25: policy ceiling, not free memory at startup.
+    pub(super) domain_total: Option<i64>,
     /// ADR 0008 amendment 2026-10-08: the deployment declares its drafter's
     /// source (`model.draft`), which CapyCTL renders to the engine.
     pub(super) draft_declared: bool,
@@ -909,6 +929,7 @@ pub fn resolve_memory(inputs: MemoryInputs) -> Result<ResolvedMemory, ConfigErro
     }
     Ok((
         MemoryRequest {
+            share: None,
             request_bytes: request,
             kv_cache_bytes: kv_cache,
             margin_bytes: inputs.margin,
@@ -1896,12 +1917,75 @@ pub(super) fn normalize_engine_config(
         ));
     }
     let raw_memory = raw.memory.clone().unwrap_or_default();
-    let declared_request = raw_memory.request.as_deref().map(parse_bytes).transpose()?;
+    // SPEC §8.2 / T52: fixed shares and byte grants have no silent precedence.
+    let share = raw_memory.share.as_ref().map(|number| {
+        const PATH: &str = "engine_config.memory.share";
+        if !number.as_f64().is_some_and(|fraction| (0.01..=0.99).contains(&fraction)) {
+            return Err(invalid(PATH, "must be a number from 0.01 through 0.99"));
+        }
+        // Parse the canonical decimal, not a rounded floating multiplication:
+        // 0.8000000000000001 must not silently become 0.8.
+        let spelling = number.to_string();
+        let decimals = spelling.strip_prefix("0.").filter(|digits| digits.len() <= 10)
+            .ok_or_else(|| invalid(PATH, "supports at most ten decimal places"))?;
+        let units = decimals.parse::<u64>()
+            .map_err(|_| invalid(PATH, "supports at most ten decimal places"))?
+            * 10u64.pow(10 - decimals.len() as u32);
+        if raw_memory.request.is_some() || raw_memory.kv_cache.is_some()
+            || inputs.declared_ready_total.is_some()
+        {
+            return Err(invalid(PATH,
+                "cannot combine memory.share with memory.request, memory.kv_cache or resources; remove the byte grants"));
+        }
+        if raw.context_length.is_none() {
+            return Err(invalid(PATH,
+                "fixed shares require engine_config.context_length; native KV capacity is unknown until the engine sizes its pool"));
+        }
+        let total_bytes = inputs.domain_total.filter(|bytes| *bytes > 0).ok_or_else(||
+            invalid(PATH, "a fixed share requires one physical memory domain with a positive total"))?;
+        Ok(capyctl_domain::launch::MemoryShare { units, total_bytes })
+    }).transpose()?;
+    let declared_request = match share {
+        Some(share) => Some(
+            share
+                .pool_bytes()
+                .and_then(|pool| {
+                    pool.checked_add(if inputs.device.is_some() {
+                        0
+                    } else {
+                        host_margin(&inputs)
+                    })
+                })
+                .ok_or_else(|| {
+                    invalid("engine_config.memory.share", "memory arithmetic overflows")
+                })?,
+        ),
+        None => raw_memory.request.as_deref().map(parse_bytes).transpose()?,
+    };
     let kv_cache = raw_memory
         .kv_cache
         .as_deref()
         .map(parse_bytes)
         .transpose()?;
+    let kv_cache = match share {
+        Some(share) => {
+            let pool = share.pool_bytes().ok_or_else(|| {
+                invalid("engine_config.memory.share", "memory arithmetic overflows")
+            })?;
+            let remaining = pool
+                .checked_sub(inputs.facts.weights_bytes.unwrap_or(0))
+                .filter(|bytes| *bytes > 0)
+                .ok_or_else(|| {
+                    invalid(
+                        "engine_config.memory.share",
+                        "the checkpoint weights fill the fixed share's pool ceiling",
+                    )
+                })?;
+            // An upper bound only, never rendered as an explicit KV allocation.
+            Some(remaining)
+        }
+        None => kv_cache,
+    };
     let mut declared_startup = raw_memory.startup.as_deref().map(parse_bytes).transpose()?;
     // ADR 0029 §9: a llama.cpp deployment that states no memory request, KV
     // cache or resources has its KV cache derived from its GGUF header.
@@ -1994,6 +2078,11 @@ pub(super) fn normalize_engine_config(
         (None, Some(_)) => overhead_margin(engine),
         (None, None) => host_margin(&inputs),
     };
+    let margin = if share.is_some() && inputs.device.is_some() {
+        0
+    } else {
+        margin
+    };
     // ADR 0031 §4: a custom engine's reservation is its declared `resources`
     // and nothing is derived: CapyCTL does not know how the program holds the
     // checkpoint, so the weights bound nothing here (an engine that outgrows
@@ -2010,6 +2099,17 @@ pub(super) fn normalize_engine_config(
         margin,
     })?;
     memory.weights_bytes = inputs.facts.weights_bytes;
+    memory.share = share;
+    // SPEC §8.2 / A25: these bytes are ceilings, not declared grants.
+    // Snapshots must restate the share, never turn it into conflicting bytes.
+    let memory_provenance = if share.is_some() {
+        vec![
+            ("memory.request", SettingSource::Derived),
+            ("memory.kv_cache", SettingSource::Derived),
+        ]
+    } else {
+        memory_provenance
+    };
     if let Some(required) = fixed_kv.filter(|required| memory.kv_cache_bytes < *required) {
         let path = if raw_memory.kv_cache.is_some() {
             "engine_config.memory.kv_cache"
@@ -2127,6 +2227,20 @@ pub(super) fn normalize_engine_config(
         eager,
     )?;
     memory.startup_bytes = startup;
+    if share.is_some() {
+        let peak = startup
+            .unwrap_or(memory.request_bytes)
+            .max(memory.request_bytes)
+            .checked_add(ENGINE_DEVICE_OVERHEAD_PLACEHOLDER_BYTES)
+            .and_then(|bytes| {
+                bytes.checked_add(inputs.device.map_or(0, |device| device.communication))
+            })
+            .ok_or_else(|| invalid("engine_config.memory.share", "memory arithmetic overflows"))?;
+        if inputs.domain_limit.is_some_and(|limit| peak > limit) {
+            return Err(invalid("engine_config.memory.share",
+                format!("fixed share requires a startup charge of {peak} bytes, above the managed memory limit; lower memory.share or raise the managed limit")));
+        }
+    }
     if let Some(source) = startup_source {
         provenance.insert("memory.startup".into(), source);
         // Only the placeholder default is derived here; a device request's
@@ -2412,6 +2526,9 @@ fn declared_memory(memory: &RawMemory) -> Result<Value, ConfigError> {
     });
     if let Some(startup) = memory.startup.as_deref() {
         block["startup"] = serde_json::json!(parse_bytes(startup)?);
+    }
+    if let Some(share) = &memory.share {
+        block["share"] = serde_json::json!(share);
     }
     Ok(block)
 }

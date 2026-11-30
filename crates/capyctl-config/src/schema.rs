@@ -375,8 +375,12 @@ pub fn schema(kind: ConfigKind) -> &'static KindSchema {
     // ADR 0014 §2: a deployment's typed engine parameters. Common fields first,
     // then one block per engine family; which family block is legal is decided
     // against the selected installation at resolution.
-    const ENGINE_MEMORY: FieldSpec =
-        FieldSpec::Struct(&[("request", BYTES), ("kv_cache", BYTES), ("startup", BYTES)]);
+    const ENGINE_MEMORY: FieldSpec = FieldSpec::Struct(&[
+        ("request", BYTES),
+        ("kv_cache", BYTES),
+        ("startup", BYTES),
+        ("share", SCALAR),
+    ]);
     const ENGINE_CONFIG: FieldSpec = FieldSpec::Struct(&[
         ("dtype", SCALAR),
         ("quantization", SCALAR),

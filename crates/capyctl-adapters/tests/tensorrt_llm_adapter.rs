@@ -357,6 +357,7 @@ fn launch_settings() -> LaunchSettings {
             ..CommonEngineSettings::default()
         },
         memory: MemoryRequest {
+            share: None,
             request_bytes: 24 << 30,
             kv_cache_bytes: 4 << 30,
             margin_bytes: 0,

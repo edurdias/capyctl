@@ -330,6 +330,15 @@ fn restate_engine_fields(
             raw_memory.insert(name.into(), json!(quantity(&memory[key], "B")?));
         }
     }
+    if let Some(share) = memory.get("share") {
+        let units = share["units"].as_u64().ok_or_else(|| {
+            invalid(
+                "snapshot.engine_config.memory.share",
+                "share units required",
+            )
+        })?;
+        raw_memory.insert("share".into(), json!(units as f64 / 10_000_000_000f64));
+    }
     if !raw_memory.is_empty() {
         block.insert("memory".into(), Value::Object(raw_memory));
     }

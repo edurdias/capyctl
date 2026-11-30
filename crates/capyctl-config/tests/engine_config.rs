@@ -415,7 +415,7 @@ fn the_load_strategy_is_a_typed_vllm_field() {
 /// an omitted loader resolves to in the *effective* configuration (`eager`
 /// for a parking deployment on every memory shape, shown with its source),
 /// but not the command identity, which is unaffected here either way.
-// T09
+// T09 T52: absent memory.share also preserves this pre-field identity.
 #[test]
 fn an_omitted_load_strategy_keeps_existing_identities() {
     let (mut deployment, host) = fixture();
@@ -427,6 +427,7 @@ fn an_omitted_load_strategy_keeps_existing_identities() {
     );
     let effective = resolve_effective(&deployment, &host).unwrap();
     let snapshot = serde_json::to_value(&effective).unwrap();
+    assert!(snapshot["engine_config"]["memory"].get("share").is_none());
     let LaunchSettings::Vllm(settings) = &effective.engine_config else {
         panic!("vLLM settings");
     };

@@ -60,6 +60,7 @@ pub fn vllm_launch_settings() -> LaunchSettings {
         common: CommonEngineSettings::default(),
         device_request_floor_pct: None,
         memory: MemoryRequest {
+            share: None,
             request_bytes: 8 << 30,
             kv_cache_bytes: 4 << 30,
             margin_bytes: 8 << 30,
@@ -103,6 +104,7 @@ pub fn sglang_launch_settings() -> SglangLaunchSettings {
         // Request = weights (4 GiB here) + KV + margin (ADR 0014 §5), so the
         // static share SGLang sizes from the grant is 8 GiB.
         memory: MemoryRequest {
+            share: None,
             request_bytes: 16 << 30,
             kv_cache_bytes: 4 << 30,
             margin_bytes: 8 << 30,
@@ -151,6 +153,7 @@ pub fn tensorfold_launch_settings() -> LaunchSettings {
             ..CommonEngineSettings::default()
         },
         memory: MemoryRequest {
+            share: None,
             request_bytes: 30 << 30,
             kv_cache_bytes: 4 << 30,
             margin_bytes: 0,
@@ -181,6 +184,7 @@ pub fn llamacpp_launch_settings() -> LaunchSettings {
             ..CommonEngineSettings::default()
         },
         memory: MemoryRequest {
+            share: None,
             request_bytes: 12 << 30,
             kv_cache_bytes: 2 << 30,
             margin_bytes: 0,
@@ -213,6 +217,7 @@ pub fn custom_launch_settings() -> LaunchSettings {
             ..CommonEngineSettings::default()
         },
         memory: MemoryRequest {
+            share: None,
             request_bytes: 8 << 30,
             kv_cache_bytes: 0,
             margin_bytes: 0,

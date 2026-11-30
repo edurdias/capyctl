@@ -180,6 +180,7 @@ fn frozen_restoring(endpoint: String, executable: &str, weight_restore: &str) ->
                 ..CommonEngineSettings::default()
             },
             memory: MemoryRequest {
+                share: None,
                 request_bytes: 16 << 30,
                 kv_cache_bytes: 4_294_967_296,
                 margin_bytes: 8 << 30,

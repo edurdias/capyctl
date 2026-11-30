@@ -142,6 +142,7 @@ fn initialize() -> RuntimeCommand {
                 capyctl_domain::launch::CustomLaunchSettings {
                     common: Default::default(),
                     memory: capyctl_domain::launch::MemoryRequest {
+                        share: None,
                         request_bytes: 1 << 30,
                         kv_cache_bytes: 0,
                         margin_bytes: 0,

@@ -103,7 +103,7 @@ of every request). CapyCTL renders engine tracing from the host's
 | Max running requests | `--max-num-seqs` | typed | `engine_config.max_concurrent_requests` |
 | Batched tokens per step | `--max-num-batched-tokens` | typed | `engine_config.vllm.max_num_batched_tokens` |
 | Mamba / state cache | `--mamba-cache-dtype`, `--mamba-ssm-cache-dtype`, `--mamba-cache-mode`, `--mamba-block-size` | extra | vLLM has no state slot count; it takes the state from the KV cache budget (`memory.kv_cache`). |
-| GPU memory fraction | `--gpu-memory-utilization` | reserved | `engine_config.memory.request`. CapyCTL computes the fraction from it. |
+| GPU memory fraction | `--gpu-memory-utilization` | typed | `engine_config.memory.share` fixes it exactly; otherwise CapyCTL derives it from the byte grant. |
 | KV cache size | `--kv-cache-memory-bytes` | reserved | `engine_config.memory.kv_cache` |
 | Parallel sizes, executor | `--tensor-parallel-size`, `--pipeline-parallel-size`, `--data-parallel-size`, `--distributed-executor-backend` | reserved | `topology`. On one machine CapyCTL renders `--tensor-parallel-size N --distributed-executor-backend mp` ([One model on several GPUs](deploy.md#one-model-on-several-gpus)); across machines, the group's settings. |
 | CPU weight offload, swap | `--cpu-offload-gb`, `--swap-space` | reserved | Not supported: CapyCTL owns where the weights live and counts them in `memory.request`. |
@@ -142,7 +142,7 @@ of every request). CapyCTL renders engine tracing from the host's
 | Max running requests | `--max-running-requests` | typed | `engine_config.max_concurrent_requests` |
 | KV pool in tokens | `--max-total-tokens` | typed | `engine_config.sglang.max_total_tokens`. Without it CapyCTL computes it from `memory.kv_cache`. |
 | Mamba / state cache | `--max-mamba-cache-size`, `--mamba-full-memory-ratio`, `--mamba-ssm-dtype` | extra | On a gated-delta-net hybrid CapyCTL sets `--max-mamba-cache-size` itself from `max_concurrent_requests`. If you pass either of the first two, it leaves the state pool to you, and `memory.request` must hold it. A stated `memory.request` that cannot hold the state `--max-mamba-cache-size` fixes, with the weights, the KV cache, SGLang's own allocations and the margin, is refused before the start, naming the request that does. |
-| Static memory fraction | `--mem-fraction-static` | reserved | `engine_config.memory.request` and `memory.kv_cache`. See [Reaching a memory fraction](#reaching-an-sglang-memory-fraction). |
+| Static memory fraction | `--mem-fraction-static` | typed | `engine_config.memory.share` fixes it exactly; otherwise CapyCTL derives it from byte grants. See [Reproducing a fixed memory share](#reproducing-a-fixed-memory-share). |
 | Parallel sizes, GPU choice | `--tp-size`, `--pp-size`, `--dp-size`, `--ep-size`, `--enable-dp-attention`, `--base-gpu-id`, `--gpu-id-step` | reserved | `topology`. On one machine CapyCTL sets `tp_size` N with `base_gpu_id` 0 and `gpu_id_step` 1 ([One model on several GPUs](deploy.md#one-model-on-several-gpus)); data parallel, expert parallel and DP attention are not supported. |
 | CPU offload, weight backup | `--cpu-offload-gb`, `--enable-weights-cpu-backup` | reserved | `residency`: CapyCTL chooses how weights come back after parking. |
 | Memory saver | `--enable-memory-saver` | reserved | `residency` (parking) |
@@ -420,74 +420,74 @@ variable, nor `CUDA_VISIBLE_DEVICES`, `NVIDIA_VISIBLE_DEVICES`,
 `MODEL_EXPRESS_URL`, `TELEMETRY_DISABLED` or `DO_NOT_TRACK`, even when
 `security.approved_env` lists it (`engine_env_reserved:<name>`).
 
-## Reaching an SGLang memory fraction
+## Reproducing a fixed memory share
 
-SGLang sizes its memory from `--mem-fraction-static`, a share of the memory
-free when it starts. CapyCTL reserves that option and computes it from
-`engine_config.memory`. This section shows how to aim for a given fraction.
-It describes `main`. Two open changes (pull requests #74 and #75) revisit the
-8 GiB margin and the 2 GiB overhead used below; if they merge, use the
-constants they set.
-
-### The formula
-
-On a unified-memory machine (one pool for CPU and GPU, such as a 128 GB
-GB10), with `R` = `memory.request`, `K` = `memory.kv_cache`, `W` = the
-checkpoint's weights, `S` = the state pool of a hybrid model (0 otherwise),
-and `A` = `MemAvailable` from `/proc/meminfo` when the engine starts:
-
-1. The margin is 8 GiB (`SGLANG_OVERHEAD_MARGIN_BYTES`,
-   `crates/capyctl-config/src/effective/engine_config.rs`).
-2. The static pool is `R − 8 GiB`, but never less than `K` and never more
-   than `R` (`static_pool_bytes`,
-   `crates/capyctl-config/src/context_fit/sglang_pool.rs`).
-3. When CapyCTL sizes SGLang's pools (a full-attention model or a
-   gated-delta-net hybrid; others are left to SGLang), the pool grows to at
-   least `W + K + S + 2 GiB`, up to `R` (`grown_static` and
-   `STATIC_OVERHEAD_BYTES` in the same file).
-4. The fraction is the static pool divided by `A`, rounded down to four
-   decimal places, and must be between 0.0001 and 0.9999 (`static_fraction`
-   in `runtime/sglang_server_args.py`).
-
-So, when `R − 8 GiB` is at least `W + K + S + 2 GiB`:
-
-```text
-fraction = floor(10000 × (R − 8 GiB) / A) / 10000
-so, for a target fraction f:  R = f × A + 8 GiB
-```
-
-`A` is not the machine's total. It is what is free when the engine starts,
-so it is lower while other models are loaded. A fraction computed from `A`
-therefore gives the same bytes each time, not the same share of the machine.
-
-### Worked example
-
-A 128 GB machine with `A` = 120 GiB at launch, a model with 30 GiB of
-weights, no state pool:
-
-| Target fraction | Static pool `f × A` | `memory.request` | Largest `memory.kv_cache` (`R − 8 GiB − W − 2 GiB`) |
-|---|---|---|---|
-| 0.50 | 60 GiB | 68GiB | 28GiB |
-| 0.65 | 78 GiB | 86GiB | 46GiB |
-| 0.80 | 96 GiB | 104GiB | 64GiB |
+Use the typed setting, not the raw reserved flag:
 
 ```yaml
 engine_config:
+  context_length: 32768
   memory:
-    request: 86GiB   # 0.65 of 120 GiB, plus the 8 GiB margin
-    kv_cache: 46GiB
+    share: 0.80
 ```
 
-Things to know:
+vLLM receives `--gpu-memory-utilization 0.8000000000`; SGLang receives
+`mem_fraction_static=0.8`. These are numerically the declared share, regardless
+of startup free memory. Numbers from 0.01 through 0.99 with at most ten decimal
+places are accepted. Trailing zeroes do not change identity.
 
-- With a smaller `memory.kv_cache`, the fraction stays the same, but CapyCTL
-  also passes `--max-total-tokens` (`memory.kv_cache` divided by the KV bytes
-  per token). SGLang then keeps no more KV cache than that, and the rest of
-  the static pool stays unused. To use a larger KV cache, raise
-  `memory.kv_cache`; to set the token count yourself, use
-  `engine_config.sglang.max_total_tokens`.
-- The whole `memory.request` is reserved on the machine, so it must fit the
-  memory limit (`host.resource_policy.memory.system.managed_limit`).
-- On a discrete GPU the margin is `(R − K) / 11` instead of 8 GiB, `A` is the
-  card's total memory, and the fraction gets 1 GiB more when CapyCTL sizes
-  the pools (`DISCRETE_BASELINE_ALLOWANCE_BYTES`).
+The share cannot coexist with `memory.request`, `memory.kv_cache` or explicit
+`resources`. CapyCTL still owns both flags and refuses them in `extra_args`,
+including aliases and abbreviations. TensorFold, llama.cpp, TensorRT-LLM and
+custom engines refuse the typed field. With the field absent, byte grants and
+their existing fingerprints are unchanged.
+
+CapyCTL reserves `ceil(share × physical_total_ceiling)`, not a smaller amount
+computed from startup free memory. The ceiling is the memory domain's
+`managed_limit + free_reserve`; a missing observed device total or a larger
+total refuses launch. A discrete card also carries the existing device and
+communication allowances and a separate host-RAM charge. Unified memory also
+carries the existing unified margin and loader/graph startup placeholders.
+The resulting charge must fit the managed limit and current availability
+with the free reserve kept. Measurements replace derived startup placeholders
+afterwards as before, never a declared `memory.startup`.
+
+An explicit `context_length` is required. It is a requested window, not a
+guarantee from an unmeasured native pool. Fixed-share mode derives no KV token
+cap, state slot count or concurrency reduction; explicit typed pool limits
+remain explicit. Inspection names native capacity as unknown until startup.
+
+The two engines do not allocate identically. vLLM uses the share as a budget
+against device total and profiles the room left for KV; an explicit KV-byte
+option would bypass it, so CapyCTL does not render one here. SGLang keeps
+runtime slack outside the static pool, based on its pre-load available memory.
+On integrated devices that reading is system `available`, while discrete
+devices use CUDA free memory. The same fixed share can therefore yield
+different native pools at different startups. It does not promise the same
+KV pool as a byte grant.
+
+Source checked in SGLang v0.5.21
+[`KVCacheConfigurator._profile_available_bytes`](https://github.com/sgl-project/sglang/blob/v0.5.21/python/sglang/srt/mem_cache/kv_cache_configurator.py#L2169-L2222):
+pool memory is available after load minus available before load times
+`(1 − share)`, minus other reservations. The integrated-device helper reads
+`psutil.virtual_memory().available`. [INFERENCE] Static memory is about
+`share × available_before_load`, at most `share × physical_total` unless
+other memory is released between samples. A release during loading can let
+the engine take **more than the charge**. vLLM's budget against total is
+verified in
+[`request_memory` v0.33.0](https://github.com/vllm-project/vllm/blob/v0.33.0/vllm/v1/worker/utils.py#L710-L720).
+
+A sampled startup peak above the charged ceiling fails before Ready with
+`fixed_share_peak_exceeds_charge`; the owned engine is stopped through normal
+failed-launch settlement, never silently charged more. Sampling can miss short
+spikes; unified availability-drop evidence can be masked or confounded by
+unrelated activity. The existing gate serializes SGLang starts, but not another
+managed engine's stop or park; unmanaged releases are outside CapyCTL's control.
+Release/profiling coordination is tracked in
+[#283](https://github.com/edurdias/capyctl/issues/283).
+The live check must re-read SGLang 0.5.22 and the pinned patched installation's
+formula; applying v0.5.21's formula there is [INFERENCE] until checked.
+
+See [ADR 0014 A25](../design/adr/0014-deployment-engine-configuration.md#amendment-a25-a-fixed-engine-memory-share-264)
+for the inspected engine-source statements, accounting assumptions and live
+checks still required. CPU and Fake-engine tests are not qualification.

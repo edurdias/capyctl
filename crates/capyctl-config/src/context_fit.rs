@@ -574,6 +574,19 @@ pub fn fit_for_launch(
             }
         }
     }
+    // SPEC §8.2 / T52: the share's reservation is an upper bound, not a
+    // guaranteed KV grant. Only the declared context is passed; native startup
+    // remains responsible for proving that its actual pool can hold it.
+    if memory.share.is_some() {
+        return ContextFit {
+            tokens: common.context_length,
+            source: ContextSource::Declared,
+            reason: Some("fixed memory share: native KV capacity is unknown until startup".into()),
+            warning: None,
+            running_limit: None,
+            streams: None,
+        };
+    }
     let config = checkpoint_root
         .ok_or_else(|| "the deployment resolves to no checkpoint directory".to_owned())
         .and_then(read_model_config);

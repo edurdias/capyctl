@@ -101,6 +101,9 @@ pub fn park_policy(effective: &EffectiveDeployment) -> ParkPolicy {
 /// ADR 0019 §§3–4, #225 (owner decision 2026-11-09): both derived and
 /// declared requests render their own share without the historical 75% floor.
 fn utilization_units(effective: &EffectiveDeployment, settings: &VllmLaunchSettings) -> u64 {
+    if let Some(share) = settings.memory.share {
+        return share.units;
+    }
     match (
         effective.ready_device_allocation(),
         settings.memory.device_total_bytes,
@@ -242,7 +245,11 @@ pub fn plan_from_effective(
         // explicit KV bytes size the pool, and the gate must pass while a
         // previous deployment's memory is still being released.
         granted: GrantedBudget {
-            kv_cache_bytes: Some(settings.memory.kv_cache_bytes),
+            kv_cache_bytes: settings
+                .memory
+                .share
+                .is_none()
+                .then_some(settings.memory.kv_cache_bytes),
             gpu_utilization_units: Some(utilization_units(effective, settings)),
             swap_space_bytes: None,
         },
