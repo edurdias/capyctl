@@ -45,7 +45,7 @@ pub mod tracing_install;
 // version check.
 pub mod engines;
 pub mod load;
-pub mod memory;
+pub use capyctl_adapters::host_memory as memory;
 // ADR 0007: per-process resident memory, sampled beside availability.
 pub mod process_residency;
 // #226 (SPEC §7.2): a launch's checkpoint page cache, dropped on unified memory.

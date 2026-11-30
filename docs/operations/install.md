@@ -899,7 +899,8 @@ detected for it. The engine then gets `<cuda_home>/bin` on its PATH and
 directories.
 
 Each compile job can take several GB. CapyCTL sets `MAX_JOBS` to the free memory
-at launch divided by 8 GiB, at most the CPU count and at least 1, and
+at launch divided by 8 GiB, bounded by cgroup-v2 headroom when readable,
+at most the CPU count and at least 1, and
 `FLASHINFER_NVCC_THREADS=1`. The engines compile once the model is loaded, so on
 a unified-memory machine (a GB10) the memory the deployment is charged once
 Ready comes off the free memory first: with 117 GiB free and a 95 GiB Ready
@@ -1298,9 +1299,10 @@ the role document instead (see
 [configuration](configuration.md#standalone-memory-limits)).
 `meminfo:cgroup_v2_unreadable` means the role is in a v2 cgroup whose limits it
 could not read under `/sys/fs/cgroup`. The JIT compile-job count (`MAX_JOBS`)
-is still sized from the machine's `MemAvailable` (less the deployment's Ready
-charge on unified memory); in a tightly limited container, set `MAX_JOBS` in
-the engine env.
+uses this same host-memory reading, including cgroup-v2 ancestor bounds and
+reclaimable inactive page cache, less the deployment's Ready charge on unified
+memory. If the cgroup limits are unreadable, the shared reading falls back to
+the machine's memory; set `MAX_JOBS` explicitly in a tightly limited container.
 
 Measured live on the GB10 under Docker's private cgroup namespace (the role
 sees its cgroup as `/`): without `--memory` the role reported `meminfo`; with
