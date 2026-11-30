@@ -115,6 +115,8 @@ fn vllm_reserved_names_match_the_protected_entry() {
 fn sglang_reserved_names_match_the_argument_mapper() {
     let source = runtime_source("sglang_server_args.py");
     let mut python = dict_keys(&source, "_RESERVED_CONSTANT = {");
+    // ADR 0017 §2: names pinned only by engine layouts that declare them.
+    python.extend(dict_keys(&source, "_RESERVED_VERSIONED = {"));
     python.extend(quoted_block(&source, "_RESERVED_BOUND = (", ")"));
     // SPEC §8.2, T21: the dump destinations, on both sides too.
     python.extend(quoted_block(&source, "_RESERVED_DUMP = (", ")"));

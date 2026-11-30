@@ -82,7 +82,7 @@ class SyntheticArgs(SimpleNamespace):
         parser.add_argument("--trace-modules", default="request")
 
 
-SyntheticArgs.__struct_fields__ = (
+SyntheticArgs.__struct_fields__ = tuple(mapping._RESERVED_CONSTANT) + (
     "model_path", "host", "port", "tp_size", "mem_fraction_static", "enable_metrics",
     "enable_cache_report",
     "ssl_keyfile", "dtype", "context_length", "reasoning_parser",
@@ -105,6 +105,8 @@ synthetic_constructor.__struct_fields__ = SyntheticArgs.__struct_fields__
 
 
 def construct(spec, placement, constructor=synthetic_constructor):
+    if not hasattr(constructor, "__struct_fields__"):
+        constructor.__struct_fields__ = SyntheticArgs.__struct_fields__
     return mapping.construct_server_args(spec, placement, constructor, AVAILABLE)
 
 

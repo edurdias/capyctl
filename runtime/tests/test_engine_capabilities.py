@@ -36,9 +36,20 @@ def write(root, relative, text):
     path.write_text(textwrap.dedent(text))
 
 
-def sglang_tree(root, saver_hooks=True, marker="custom-build"):
-    """A synthetic installed `sglang` (and saver) tree with a custom build's bytes."""
-    fields = ", ".join(repr(name) for name in (*RESERVED, "dtype", "context_length"))
+def sglang_tree(root, saver_hooks=True, marker="custom-build", layout="old", missing=(),
+                drift=None):
+    """Stand-in installed layouts, with strict native constructor keywords."""
+    names = set(RESERVED) | {"dtype", "context_length", "trust_remote_code",
+                             "tokenizer_worker_num", "detokenizer_worker_num",
+                             "disable_prefill_cuda_graph", "disable_decode_cuda_graph",
+                             "cuda_graph_backend_prefill", "cuda_graph_backend_decode",
+                             "gated_launch_port"}
+    if layout == "new":
+        names.difference_update(("enable_dp_attention", "smg_grpc_mode",
+                                 "smg_http_sidecar_port"))
+        names.update(("attn_dp_size", "enable_http_worker_reuseport"))
+    names.difference_update(missing)
+    fields = ", ".join(repr(name) for name in sorted(names))
     for package in ("sglang", "sglang/srt", "sglang/srt/entrypoints", "sglang/srt/utils",
                     "sglang/srt/observability", "sglang/srt/managers"):
         write(root, package + "/__init__.py", "# %s\n" % marker)
@@ -46,13 +57,25 @@ def sglang_tree(root, saver_hooks=True, marker="custom-build"):
         # {marker}: a patched ServerArgs record, not SGLang 0.5.20's bytes.
         class ServerArgs:
             __struct_fields__ = ({fields},)
+            def __init__(self, **kwargs):
+                assert not set(kwargs).difference(self.__struct_fields__)
+                # Unsafe defaults make omission of a protection observable.
+                self.grpc_mode = True
+                self.grpc_port = 31000
+                self.sidecar = "fixture_sidecar"
+                self.sidecar_args = ["--listen"]
+                self.__dict__.update(kwargs)
             @staticmethod
             def add_cli_args(parser):
                 pass
             def resolve_once(self):
-                pass
+                self.cuda_graph_config = {{
+                    phase: {{"backend": "disabled"}}
+                    for phase in ("prefill", "decode")
+                }}
+                self.__dict__.update({drift or {}!r})
             def resolved_dict(self):
-                return {{}}
+                return vars(self).copy()
         """)
     routes = ["/generate", "/v1/models"]
     if saver_hooks:
@@ -174,6 +197,26 @@ class CapabilityProbeTests(unittest.TestCase):
         # Labels are fixed probe names, never paths or exception text.
         self.assertNotIn(str(self.tree), result.stdout)
 
+    # T21 T22 / ADR 0017 §2: probe the installed layout, not its version.
+    def test_core_accepts_released_and_new_server_args_layouts(self):
+        for layout in ("old", "new"):
+            with self.subTest(layout=layout):
+                sglang_tree(self.tree, layout=layout)
+                result = probe_cli("sglang", self.tree)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["capabilities"]["core"], [])
+
+    # T21 T22: a missing old name is safe only with its replacement present.
+    def test_core_refuses_layout_missing_both_names(self):
+        for names in (("enable_dp_attention", "attn_dp_size"),
+                      ("smg_grpc_mode", "grpc_mode"),
+                      ("smg_http_sidecar_port", "sidecar")):
+            with self.subTest(names=names):
+                sglang_tree(self.tree, layout="new", missing=names)
+                result = probe_cli("sglang", self.tree)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(json.loads(result.stdout)["capabilities"]["core"])
+
     def test_missing_engine_reports_every_capability_missing(self):
         self.tree.mkdir()
         result = probe_cli("sglang", self.tree)
@@ -240,6 +283,7 @@ class CapabilityProbeTests(unittest.TestCase):
 ENTRY_SCRIPT = r"""
 import io, importlib, json, os, sys
 repo, tests, tree, memory_saver = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == "1"
+mapped = sys.argv[5] == "1"
 sys.path[:0] = [repo, tests]
 sys.path.append(tree)
 from unittest import mock
@@ -260,16 +304,31 @@ def guarded_import():
             importlib.import_module("sglang.srt.entrypoints.http_server"))
 
 checked = mock.Mock()
+mapper = server_args.construct_server_args
+placement = server_args.ObservedPlacement(
+    binding_id=fixture.public["binding_id"], incarnation=fixture.public["incarnation"],
+    host_id=fixture.public["device"]["host_id"], hardware_fingerprint="hardware-v1",
+    device_id="gpu0", memory_domain="uma", physical_gpu_uuid="GPU-selected",
+    cuda_visible_uuids=("GPU-selected",), cuda_index=0)
+def construct(spec, ignored, constructor, **kwargs):
+    return mapper(spec, placement, constructor, available_bytes=128 << 30, **kwargs)
 error = io.StringIO()
 with mock.patch.object(composition, "enforce_closed_plugins"), \
         mock.patch.object(entry, "_guarded_engine_import", side_effect=guarded_import), \
         mock.patch.object(entry, "_trusted_package_root",
                           return_value=os.path.join(tree, "sglang", "srt")), \
-        mock.patch.object(server_args, "construct_server_args", return_value=checked):
+        mock.patch.object(server_args, "construct_server_args",
+                          side_effect=construct if mapped else None, return_value=checked):
     status = entry.main(fixture.argv(), fixture.payloads().__getitem__, error)
 launched = sys.modules.get("sglang.srt.entrypoints.http_server")
-print(json.dumps({"status": status, "stderr": error.getvalue(),
-                  "launched": len(launched.LAUNCHED) if launched else 0}))
+outcome = {"status": status, "stderr": error.getvalue(),
+           "launched": len(launched.LAUNCHED) if launched else 0}
+if mapped and launched.LAUNCHED:
+    native = launched.LAUNCHED[0].resolved_dict()
+    outcome["safe"] = {name: native[name] for name in (
+        "host", "grpc_mode", "grpc_port", "sidecar", "sidecar_args",
+        "attn_dp_size", "gated_launch_port", "enable_http_worker_reuseport") if name in native}
+print(json.dumps(outcome))
 """
 
 
@@ -281,10 +340,10 @@ class SglangEntryCapabilityTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.tree = Path(self.directory.name) / "venv" / "site-packages"
 
-    def launch(self, memory_saver):
+    def launch(self, memory_saver, mapped=False):
         result = subprocess.run(
             [sys.executable, "-I", "-S", "-c", ENTRY_SCRIPT, str(REPO), str(TESTS),
-             str(self.tree), "1" if memory_saver else "0"],
+             str(self.tree), "1" if memory_saver else "0", "1" if mapped else "0"],
             capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout.strip().splitlines()[-1])
@@ -297,6 +356,45 @@ class SglangEntryCapabilityTests(unittest.TestCase):
             with self.subTest(memory_saver=memory_saver):
                 outcome = self.launch(memory_saver)
                 self.assertEqual(outcome, {"status": 0, "stderr": "", "launched": 1})
+
+    # T21 T22 / SPEC §9.1, ADR 0012: real mapping follows each core probe.
+    def test_entry_accepts_each_layout_and_closes_new_control_surfaces(self):
+        for layout in ("old", "new"):
+            with self.subTest(layout=layout):
+                sglang_tree(self.tree, layout=layout)
+                outcome = self.launch(False, mapped=True)
+                self.assertEqual((outcome["status"], outcome["launched"]), (0, 1),
+                                 outcome["stderr"])
+                safe = {"host": "127.0.0.1", "grpc_mode": False, "grpc_port": None,
+                        "sidecar": None, "sidecar_args": None, "gated_launch_port": None}
+                if layout == "new":
+                    safe.update(attn_dp_size=1, enable_http_worker_reuseport=False)
+                self.assertEqual(outcome["safe"], safe)
+
+    # T21 T22: neither the entry nor admission accepts an absent protection.
+    def test_entry_refuses_layout_missing_both_names(self):
+        for names in (("enable_dp_attention", "attn_dp_size"),
+                      ("smg_grpc_mode", "grpc_mode"),
+                      ("smg_http_sidecar_port", "sidecar")):
+            with self.subTest(names=names):
+                sglang_tree(self.tree, layout="new", missing=names)
+                outcome = self.launch(False, mapped=True)
+                self.assertEqual((outcome["status"], outcome["launched"]), (1, 0))
+                self.assertTrue(outcome["stderr"].startswith(
+                    "sglang_startup_failed: capability_missing:core"), outcome["stderr"])
+
+    # T21 T22: a newer resolver may not re-enable any pinned control surface.
+    def test_entry_refuses_new_layout_control_surface_drift(self):
+        for name, value in (("grpc_mode", True), ("grpc_port", 31000),
+                            ("sidecar", "fixture_sidecar"), ("sidecar_args", ["--listen"]),
+                            ("attn_dp_size", 2), ("gated_launch_port", 31001),
+                            ("enable_http_worker_reuseport", True)):
+            with self.subTest(name=name):
+                sglang_tree(self.tree, layout="new", drift={name: value})
+                outcome = self.launch(False, mapped=True)
+                self.assertEqual(outcome, {
+                    "status": 1, "launched": 0,
+                    "stderr": "sglang_startup_failed: effective_args_mismatch\n"})
 
     # T21 T22 T37: a group-writable engine installation is accepted; there is
     # no permission rule on engine installation files (ADR 0008).

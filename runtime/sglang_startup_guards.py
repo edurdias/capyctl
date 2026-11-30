@@ -77,7 +77,7 @@ class StartupGuardError(Exception):
     def __init__(self, code):
         if code not in ("native_already_imported",
                         "external_plugin_selection", "external_plugins_present",
-                        "plugin_inventory_unavailable"):
+                        "plugin_inventory_unavailable", "server_selection_refused"):
             code = "startup_guard_failed"
         self.code = code
         super().__init__(code)
@@ -97,6 +97,21 @@ _PLUGIN_SETTING_PREFIX = "SMG_"
 # <site-packages>/nvidia_cutlass_dsl/dsl_packages and reaches it only through
 # a .pth code hook (`nvidia_cutlass_dsl_packages.pth`), which -IS never runs.
 CUTLASS_DSL_PACKAGES = ("nvidia_cutlass_dsl", "dsl_packages")
+# SPEC §9.1 / T21, ADR 0017 §2: the protected Python HTTP app is mandatory.
+# These values are forced before importing SGLang and inherited by its children.
+_SERVER_ENV = {
+    "SGLANG_RUST_SERVER": "0",
+    "SGLANG_HTTP_SERVER_APP_PATH": "sglang.srt.entrypoints.http_server:app",
+}
+
+
+def enforce_python_server():
+    """Refuse an alternative frontend or gRPC listener before native imports."""
+    if ("SGLANG_GRPC_PORT" in os.environ
+            or any(os.environ.get(name, safe) != safe for name, safe in _SERVER_ENV.items())):
+        raise StartupGuardError("server_selection_refused")
+    os.environ.update(_SERVER_ENV)
+
 
 
 def trusted_search_path(site_packages):
@@ -273,8 +288,8 @@ def install_log_scrubber():
 def preimport_guard():
     """One-call preimport safety for a freshly spawned interpreter.
 
-    Runs install_log_scrubber() then enforce_closed_plugins(), in that order,
-    with or without --debug-engine-logs. This runs at the top of a spawned
+    Runs install_log_scrubber(), enforce_python_server(), then
+    enforce_closed_plugins(), with or without --debug-engine-logs. Runs at the top of a spawned
     interpreter's main before native Process arguments are unpickled. Raises a
     closed StartupGuardError category; the caller exits without rendering
     native details. The selector rejection and installed entry-point inventory
@@ -284,4 +299,5 @@ def preimport_guard():
     prerequisites that no child can self-attest.
     """
     install_log_scrubber()
+    enforce_python_server()
     enforce_closed_plugins()

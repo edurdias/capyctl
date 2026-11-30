@@ -220,6 +220,8 @@ pub const SGLANG_RESERVED_FIELDS: &[&str] = &[
     "nccl_port",
     "use_ray",
     "enable_dp_attention",
+    // SPEC §9.1 / T21, ADR 0017 §2: the replacement also stays single-rank.
+    "attn_dp_size",
     "mem_fraction_static",
     "cpu_offload_gb",
     "enable_memory_saver",
@@ -231,6 +233,11 @@ pub const SGLANG_RESERVED_FIELDS: &[&str] = &[
     "sidecar",
     "sidecar_args",
     "smg_http_sidecar_port",
+    "gated_launch_port",
+    "enable_http_worker_reuseport",
+    // The newer weight-cache daemon has a separate rendezvous and control socket.
+    "weight_cache_mode",
+    "weight_cache_socket",
     "fastapi_root_path",
     "enable_http2",
     "enable_ssl_refresh",
@@ -273,6 +280,7 @@ const SGLANG_RESERVED_ALIASES: &[&str] = &[
     "--nccl-init-addr",
     "--decode-context-parallel-size",
     "--attention-context-parallel-size",
+    "--attention-data-parallel-size",
     "--moe-data-parallel-size",
     "--grpc-http-sidecar-port",
 ];

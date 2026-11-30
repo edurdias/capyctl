@@ -26,6 +26,7 @@ import os
 import sys
 
 from . import extra_args_policy
+from . import engine_capabilities
 from . import sglang_entry
 
 
@@ -133,6 +134,16 @@ _RESERVED_CONSTANT = {
     # arguments.
     "is_embedding": False,
 }
+# ADR 0017 §2: pin new fields when declared, without demanding them of an
+# older release that has no such surface. Never pass removed constructor names.
+_RESERVED_VERSIONED = {
+    "attn_dp_size": 1,
+    "gated_launch_port": None,
+    "enable_http_worker_reuseport": False,
+    # SPEC §9.1 / T21: the new weight-cache daemon has its own TCP rendezvous
+    # and IPC control socket; a protected launch never starts or connects to it.
+    "weight_cache_mode": "off", "weight_cache_socket": None,
+}
 _RESERVED_BOUND = ("host", "port", "api_key", "admin_api_key", "model_path",
                    "tokenizer_path", "served_model_name", "base_gpu_id",
                    "mem_fraction_static", "enable_memory_saver",
@@ -167,7 +178,8 @@ _TYPED_DESTINATIONS = frozenset({
     "cuda_graph_backend_decode", "language_model_only", "trust_remote_code",
     "max_total_tokens", "chunked_prefill_size", "tokenizer_worker_num",
 })
-_FORBIDDEN_EXTRA = frozenset({*_RESERVED_CONSTANT, *_RESERVED_BOUND, *_RESERVED_DUMP,
+_FORBIDDEN_EXTRA = frozenset({*_RESERVED_CONSTANT, *_RESERVED_VERSIONED,
+                              *_RESERVED_BOUND, *_RESERVED_DUMP,
                               *_RESERVED_TRACING, "config"})
 # ADR 0014 §4: capyctl safe defaults the deployment may override with extra args.
 _SAFE_DEFAULTS = {"detokenizer_worker_num": 1}
@@ -530,7 +542,17 @@ def construct_server_args(spec, placement, guarded_constructor, available_bytes=
     else:
         fraction = static_fraction(
             fraction_bytes(settings["memory"], available), available)
+    fields = engine_capabilities.record_fields(guarded_constructor)
+    if fields is None:
+        raise ServerArgsError("effective_args_mismatch")
     reserved = dict(_RESERVED_CONSTANT)
+    for name, replacements in engine_capabilities.SGLANG_FIELD_REPLACEMENTS.items():
+        if name not in fields:
+            if not all(replacement in fields for replacement in replacements):
+                raise ServerArgsError("effective_args_mismatch")
+            del reserved[name]
+    reserved.update((name, value) for name, value in _RESERVED_VERSIONED.items()
+                    if name in fields)
     if os.environ.get("CAPYCTL_DEBUG_ENGINE_LOGS") == "1":
         reserved.update(log_level="debug", log_level_http="debug")
     reserved.update(model_path=spec._checkpoint_root, tokenizer_path=spec._checkpoint_root,
@@ -593,6 +615,7 @@ def construct_server_args(spec, placement, guarded_constructor, available_bytes=
     checked = CheckedServerArgs(native, tuple(expected.items()),
                                 disabled_graph_phases(settings["cuda_graphs"]),
                                 GROUP_FIELDS if group is not None else (),
-                                TP_FIELDS if devices is not None else ())
+                                tuple(name for name in (*TP_FIELDS, "attn_dp_size")
+                                      if name in reserved) if devices is not None else ())
     checked.revalidate()
     return checked
