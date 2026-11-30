@@ -1,5 +1,503 @@
 # Current implementation and launch status
 
+## Pinned extraction comparison environment on host B — 2026-11-29 (branches `docs/clairic-comparison-env-20261129`, `docs/clairic-comparison-flashinfer`, `docs/clairic-comparison-newer-pins`)
+
+The owner approved an isolated Python 3.12 environment on host B for comparing
+Clairic-flash with an extraction engine on the same GB10, with the model and
+its bundled runtime pinned together at
+`36ad68b999560f56b57ef16a22180f8cb83c6d77`. It was made the same day as
+`~/clairic-flash-comparison-venv` (Python 3.12.3) and is now in the working
+agreement's environment list.
+
+The snapshot's requirements were resolved once to 76 aarch64 binary wheels,
+each downloaded and hash-checked before installing from that local set; `pip check`
+reports no broken requirements. The lock (SHA-256
+`6565a86063df9539634c896fca823a2ca96b7cf54f3f04bd36363944b79e2c59`) and the
+wheel hashes are kept inside the environment. The snapshot's x86_64-only
+requirements carry platform markers and do not apply on aarch64. The 94
+snapshot files were checked against the published sizes and hashes. No source
+build, substituted pin, other environment, driver, CUDA or system-package
+change was made.
+
+The runtime in that snapshot imports FlashInfer when it loads, so it could
+not load without those x86_64-only requirements. The owner then approved, the
+same day, adding the published aarch64 and universal binaries of the same
+pinned versions to this environment only: FlashInfer 0.6.17 (the Python
+package, the cubin package and the CUDA 13.0 JIT cache) and CUTLASS DSL 4.6.2
+with their dependency closure. That is 21 binary wheels, 2,978,035,479 bytes,
+each hash-checked and installed from the local set; `pip check` is clean and
+the original 76 distributions are unchanged. The extended lock (SHA-256
+`b0f5d9b863d54e31ac0375de904c16026f9e16ca7bdff6bde62870beb9fa0f56`) is kept
+beside the original.
+
+With the addition the runtime gets past the FlashInfer import and then fails
+while loading: its pinned DeepGEMM compiles kernels at load with the system
+`nvcc`, one kernel compiled, and the SM120 BF16 kernel failed a static
+assertion. Nothing was patched or substituted, the files that attempt wrote
+outside the environment were removed, and no comparison has been measured.
+
+On 2026-11-30 the owner authorized trying a newer DeepGEMM in the same
+environment, as a stated departure from the pinned snapshot. The newest
+published aarch64 binary, `sgl-deep-gemm` 0.2.9 (wheel SHA-256
+`ba65a3aff2539650ed5fa5c8f7e0d325d3964c78f47eb5e1b399ec64489baf46`), was
+installed and then removed: its extension fails import with an undefined
+torch symbol under the environment's torch 2.13.0. The publisher's build
+workflow pins torch 2.14.1. The previous wheel was restored from the retained
+wheelhouse and all 98 installed distributions are byte-identical to their
+state before the attempt. Of the 24 newer published aarch64 wheels, the 12
+that import share the original SM120 BF16 header; the other 12 fail import.
+The host selector source for six importing prereleases could not be verified.
+No replacement was evidenced to fix the failing path; none was tested on GPU.
+The GPU was not used and the owner's service was never stopped. The
+environment is as it was after the FlashInfer addition, and the runtime still
+does not load on GB10.
+
+This records an environment, not a qualified native recipe: the environment
+is a comparison baseline and is never registered as an engine. CPU and
+Fake-engine tests are not qualification. No runtime code or existing result
+changes.
+
+## Advisory drafter catalogs and explicit plain generation — 2026-11-26 (branch `feat/drafter-catalog`)
+
+Issue #273 A and B, owner decision of 2026-11-26, implemented under
+[ADR 0042](../design/adr/0042-drafter-catalog.md) and SPEC §§1.2, 8.1–8.2,
+10, 15.2–15.3, 17 (T51). CapyCTL owns the catalog schema and validates
+recipe-local `drafters.yaml` data, immutable pins, evidenced lineage, supported
+methods and explicit no-drafter alternatives. Local commands show and validate
+catalogs, compare exact measured scopes and generate an ordinary deployment only
+after ordinary host-policy validation. Measured-only alternatives retain their
+evidence but cannot be generated. No automatic selection, deployment submission,
+activation or download occurs.
+
+`speculation: off` is explicit durable intent, rejects declared drafts and
+host-fixed or deployment speculation, and leaves existing undeclared behavior and
+fingerprints unchanged. TensorFold's explicit-off path uses `--no-drafts`; the
+existing absent-intent `--drafter none` default remains unchanged. Comparisons
+preserve absent baselines as unknown and slower drafts as slower. Every
+observation retains its source, cache conditions, uncertainty and separate
+quality evidence; performance never implies quality approval.
+
+New regression coverage exercises catalog pins, methods, lineage, missing or
+mismatched baselines, exact-scope filtering, slower drafts and the quality boundary;
+ordinary host validation on generated YAML; conflicting fixed arguments; frozen
+revision identity; and offline commands without state creation. No pre-change red
+run was performed. CPU and Fake-engine tests are not qualification. The companion
+recipes change imports already merged GB10 comparisons; no new live measurements
+were run. Live qualification still requires plain generation versus every
+candidate at short and long contexts and several concurrency levels, reporting
+TTFT, decode throughput, peak memory and prefix-cache behavior with separate
+quality checks.
+
+Verification on resume: the affected config, CLI and adapter all-target suite
+ran 138 targets (1,876 passed, two fixture failures). Both failures were fixed:
+the TensorFold fixture now budgets KV within its declared phases, and generation
+tests an actual KV/request contradiction rather than expecting offline validation
+to perform scheduler admission. The two complete failing targets then passed
+(10 config tests and five CLI tests). The catalog unit suite passed all 12 tests,
+including custom measured-only evidence and unpaired native launch settings.
+`cargo fmt --all` and affected-crate all-target Clippy with warnings denied passed.
+The companion recipe validation passed all deployment documents, 71 benchmark
+tests, and seven catalogs containing 1482 source-checked numeric metrics.
+
+Resume corrections retain the Qwen3.6 native utilization/static-fraction launches
+as measured-only, correct the SGLang cookbook engine identity without inventing
+its installed build, and link 23 exact GPT-OSS-20B controls after separating draft
+block tuning from common scopes. Published target/drafter pins were checked
+against the companion repository's `origin/main` deployment documents. Native
+TensorFold disable semantics are cited to upstream source in ADR 0042.
+
+## Versioned startup-evidence identity — 2026-11-26 (branch `feat/startup-evidence-identity`)
+
+Issue #272 PR A implements a versioned startup-evidence key in the store (SPEC §§6.1, 8.1, 15.2, 17; T14/T39/T40). Model content, registered engine/build, available device facts, resolved context/KV/state layout and launch settings now separate measurements. Equivalent deployment revisions share only matching-identity maxima; host, memory domain and TP boundaries remain. Schema 64 retains legacy rows as version 0 without fabricating identity, and status keeps them visible. Legacy and incomplete identities never size a new launch. Cached measurements cannot authorize READY or bypass live Initialize completion; ADR 0011's no-mandatory-qualification rule is unchanged.
+
+ADR 0014 draft amendment A24 records the reuse contract and collection boundary. No separate drafter digest, observed installation digest/version, driver version, final engine-parser-resolved/launch-only adjustments, actual cache-fallback plan or cache-temperature observation reaches this store path. They are omitted rather than newly collected or inferred. Drafter deployments cannot produce reusable identity until their content is available. Rebuilds retaining the same registered label and driver changes not reflected in published inputs are not yet guaranteed misses. PR B's performance and quality records are out of scope.
+
+Coordinator Fake-engine reuse fixtures now explicitly record canonical checkpoint content before asserting measured reservation reuse, rather than relying on a model label with an incomplete identity.
+
+CPU identity tests initially failed because the new key did not exist; four coordinator reuse tests then exposed undigested fake fixtures, fixed by recording their content explicitly. Passing checks: `cargo fmt --all`; store library tests (390); the affected `multi_gpu_placement` integration suite (8); coordinator startup tests (16); and `cargo clippy -p capyctl-store -p capyctl-controller --all-targets -- -D warnings` (run separately with four build jobs and a worktree-local target directory). The topology tests now require a matching device set rather than relabeling measurements at another size or sharing them with unmeasured devices. CPU and Fake-engine tests are not qualification. No live checks ran; rebuild, driver and cold/warm-cache checks remain pending and require the missing observations.
+
+## Shared immutable SGLang sizing — 2026-11-26 (branch `feat/sglang-sizing-result`)
+
+Issue #271 PR A consolidates launch-time context fitting and pool sizing into one immutable `SglangSizing` assessment (SPEC §§7.5, 8.1–8.2, 17; ADR 0014). Its read-only breakdown exposes context, KV tokens and bytes per token, recurrent slots and bytes, speculative scratch bytes, and static bytes. Fitting and frozen launch rendering consume that assessment without rereading the target or draft configuration or recalculating pools. Explicit settings retain their precedence; unsupported layouts remain unknown. No new layout, sizing policy, reservation rule, persisted launch result or remote protocol is introduced.
+
+CPU coverage checks dense, hybrid, draft and ReplaySSM allocation accounting, explicit precedence, shared refusal reasons and immutability after checkpoint changes. Before refactoring, 235 existing adapter tests passed; all 29 frozen-render calls across the existing context-fit, draft, device-selection and multi-GPU fixtures were captured. After refactoring, their complete serialized settings were byte-identical, normalizing only randomized temporary fixture roots. The unchanged protected renderer therefore receives the same sizing flags. The final affected-crate run passed 447 tests across seven suites; affected-crate all-target clippy with warnings denied and formatting also passed. CPU and Fake-engine tests are not qualification. Live planned-versus-engine pool/context checks across versions, parallel sizes and speculative configurations remain separate; persistence, admission and status integration belong to PR B.
+
+## Cgroup-aware compile headroom — 2026-11-26 (branch `fix/compile-headroom-cgroup`)
+
+Issue #260: engine compile limits now consume the same host-memory observation as admission (SPEC §§7.2, 13.3), rather than independently parsing `MemAvailable`. The shared reader lives in adapters and remains the agent's memory API. Availability is the minimum of host availability and each cgroup-v2 ancestor's limit minus usage, crediting reclaimable inactive file pages. Existing unreadable-source behavior, unified Ready charges, CPU bounds and explicit compile-job overrides are preserved. Launch notices describe host available memory rather than claiming a raw `MemAvailable` reading.
+
+CPU fixtures cover tight child and ancestor limits, reclaimable cache, unreadable sources, CPU bounds and explicit overrides. Affected adapter and agent library tests pass (462 passed, 2 ignored); affected-crate all-target clippy passes with warnings denied, and formatting completed. CPU and Fake-engine tests are not native-engine qualification; a cold kernel-build check under a memory-limited cgroup remains needed. No live checks were performed.
+
+## Standalone limits follow reboot capacity changes — 2026-11-27 (branch `fix/resource-policy-capacity-drift`)
+
+Issue #275: standalone resolved percentage limits against the current memory at every start, but the store checked the previous revision against that memory before accepting the replacement. A reboot that reduced capacity by 233,472 bytes therefore refused an otherwise valid 90% managed / 10% reserve policy. In accordance with SPEC §16.5 and ADR 0025 §1, publication now validates the newly resolved limits, then applies the ordinary revision and ledger update. The update event records the observed capacity and the previous and replacement memory limits; an unchanged publication creates no revision or update event. Existing reservations remain charged.
+
+Explicit byte limits are not reduced to fit. Both standalone document validation and store validation name the domain, managed limit, free reserve, observed capacity and exact excess when refusing them. Capacity arithmetic also reports sums above the signed 64-bit range without overflow.
+
+The regression test uses the exact issue figures, reopens the persisted server store between starts, and covers reduced capacity, increased capacity, unchanged starts and the journaled limits. It failed before the fix with `Invalid` when publishing the smaller capacity. Additional tests cover explicit-byte refusal without ledger or policy mutation and overflowing sums. A store-to-management event-stream test verifies that operators receive the observed capacity and replacement limits as lossless integer strings; malformed evidence is refused, while historical events and valid long domain names still replay. CPU and Fake-engine tests are not native-engine qualification. A live standalone restart after a reboot that changes memory capacity has not been run.
+
+## Re-prove retained custom extraction engines — 2026-11-24 (branch `fix/custom-extraction-readoption`)
+
+SPEC §§4.3, 6.1 and 13.2, ADR 0031 §5 and ADR 0041 §4 require a retained custom extraction engine to pass a fresh extraction probe before dispatch reopens after a standalone role restart. The standalone readiness supervisor rebuilt its adapter without the frozen manifest's accepted input kinds. The probe therefore refused the empty input set before sending a request, leaving the engine owned and charged with dispatch closed. Re-proof now uses the manifest's effective inputs, as initial launch and host reconnection already do; no operator resume is required.
+
+The T33/T44/T50 regression uses a Fake engine on loopback to exercise standalone re-proof with text-only, image-only, PDF-only and omitted input declarations. It checks the launch key, health-before-extraction order and exact fixed request, and rejects a malformed extraction answer. CPU and Fake-engine tests are not qualification. A native role-restart qualification run is still required; no live run was made for this fix.
+
+Before the fix, the regression failed with the same readiness refusal as the retained engine: `the engine did not answer the fixed extraction probe: the engine does not implement this capability`. After the fix, all 10 local-readiness tests passed.
+
+## Extraction input declarations — 2026-11-23 (branch `feat/extraction-inputs`)
+
+The input-kind amendment to ADR 0041 adds optional extraction manifest `inputs`:
+a non-empty, distinct subset of `text`, `image`, `pdf`, stored in canonical order
+and refused on other APIs. Omission means all three kinds and preserves existing
+manifest digests. Explicit declarations are approved, digested and frozen with
+the custom profile. Discovery exposes effective `capyctl.inputs`; undeclared
+source kinds receive HTTP 400 `input_unsupported` before waiting or activation.
+Non-empty text counts as text except a PDF asset key; non-empty images count as
+image, and a PDF asset counts as PDF. Empty media needs no capability.
+
+Readiness uses a fixed source of a declared kind, preferring text. Configuration,
+unit, router, ingress and readiness tests cover the declaration and its defaults.
+The router regression first exposed a 500 for the new refusal; it now proves 400
+with no activation or dispatch. `scripts/ci-local.sh` and the final
+`scripts/ci-local.sh --deep` passed, including core and full workspace suites.
+The deep run used a dedicated target, four build jobs, no debug information and
+no incremental compilation after an earlier run exhausted local build storage.
+The site check passed, including guide voice validation. CPU and Fake-engine
+tests are not qualification. Live qualification of the actual engine installation
+and each advertised input kind is still required; readiness does not establish
+that qualification or quality.
+
+## Live checks on a rented L40S: #229, #232, #233, and 0.2.0's vLLM floor and SGLang graph phases — 2026-11-11 (branch `docs/live-checks-20261111`)
+
+Owner decision 2026-11-11: with the lab hosts busy with training, rent one
+small machine for one session. Shadeform, massedcompute, one NVIDIA L40S
+(46068 MiB, compute capability 8.9), 12 CPUs, 70 GiB RAM, Ubuntu 22.04, driver
+595.99.02 (CUDA 13.2). It ran under `scripts/live/shade_session.py` as a user
+service with a provider auto-delete at $8 or 6 hours; the supervisor confirmed
+deletion at 2026-11-11T20:15:15Z, provider-estimated cost $0.63. Fresh installs
+in the home directory, removed with the machine: vLLM 0.32.0 and vLLM 0.33.0
+(`--torch-backend=cu130`; 0.33.0 approved by the owner for this session),
+SGLang 0.5.22, and NVIDIA's CUDA 13.0 toolkit wheels as the profiles'
+`cuda_home` (FlashInfer's JIT needs `nvcc`; without it the first vLLM start
+failed `Could not find nvcc`). Binaries: the published 0.1.10 and 0.1.12
+x86_64 tarballs, and `integration/0.2.0-on-0.1.11` at `370db8dc` built there.
+Models: `Qwen/Qwen3-14B`, `Qwen/Qwen3-4B-Instruct-2507`,
+`Qwen/Qwen2.5-1.5B-Instruct`. Every role was a standalone with its own state;
+the managed GPU limit was 41.4 GiB. Each answer checked was `42` to "What is
+17+25?".
+
+0.2.0, vLLM derived request without the 75% floor (#225, PR #248), CUDA
+graphs on (captured, per the engine log):
+
+| Binary, vLLM | Deployments (derived requests) | Rendered `--gpu-memory-utilization` | Result |
+|---|---|---|---|
+| 0.2.0, 0.32.0 | `qwen3-14b` alone | 0.7615 | Ready, startup peak 33.7 GiB measured |
+| 0.2.0, 0.32.0 | 4B, then 1.5B beside it | 0.2721, 0.1592 | both Ready and answering, 21.7 GiB in use |
+| 0.2.0, 0.33.0 | 4B, then 1.5B beside it | 0.2721, 0.1592 | both Ready and answering, 20.5 GiB in use |
+| 0.1.12, 0.32.0 | 4B, then 1.5B beside it | 0.75 | 4B Ready charged 35.0 GiB; 1.5B refused `capacity_blocked` (6.4 GiB free of 41.4) |
+
+0.2.0, SGLang graph phases (#236, PR #248), SGLang 0.5.22, 4B: with
+`cuda_graphs: {prefill: false, decode: true}` the engine logged "Disable
+prefill CUDA graph because cuda_graph_config resolved prefill.backend='disabled'",
+captured decode graphs for batch sizes 1 to 32, and ran prefill batches with
+`cuda graph: False`; Ready with a measured startup of 13.5 GiB. Without the
+setting it captured prefill graphs (7.6 s, 0.80 GB) and decode graphs, ran
+prefill with `cuda graph: True`, and measured 14.4 GiB.
+
+#233 (0.1.11), vLLM 0.32.0, declared requests 14 GiB (4B) and 8 GiB (1.5B)
+side by side: 0.1.12 rendered 0.3112 and 0.1778, both Ready and answering.
+0.1.10 rendered 0.75 for the 4B, and the 1.5B failed to start: "Free memory
+on device cuda:0 (29.87/44.39 GiB) on startup is less than desired GPU memory
+utilization (0.75, 33.3 GiB)", the failure #225 described.
+
+#229 (0.1.11), vLLM 0.32.0, `Qwen2.5-1.5B`, six greedy prompts with
+`logprobs` and five `top_logprobs`, prefix caching off on both engines (with
+it on, a repeated prompt changed vLLM's own digits): every log probability,
+as spelled, in order, compared with vLLM serving the model directly. Through
+0.1.12 the router's stream matched vLLM's stream in 6 of 6 answers, and so
+did its collected (non-streamed) answer; through 0.1.10, 0 of 6 for both. A
+collected answer spells numbers as vLLM's stream does (`-0.0000295634672511369`,
+`-2.0265558760002023e-6`); vLLM's own non-streamed answer spells the same
+values `-2.95634672511369e-05`, because vLLM serializes the two differently.
+The values are equal.
+
+#232 (0.1.11), SGLang 0.5.22, `qwen3-14b` with a declared 39.5 GiB request:
+0.1.12 charged the first start 40.8 GiB (request plus the CUDA context),
+started it and measured a 40.0 GiB card peak, within the 41.4 GiB limit.
+#219's refusal did not reproduce here as a before case: 0.1.10 charged the same
+40.8 GiB and started it, from a local checkpoint and from a Hugging Face source
+not yet downloaded.
+
+Observed: on Ubuntu 22.04 (glibc 2.35) the published 0.1.10 and 0.1.12
+binaries print "weak version `GLIBC_2.39' not found" on every invocation and
+then run normally.
+
+CPU and Fake-engine tests are not qualification. Still owed: 0.2.0's
+embeddings rows (EM1 to EM9), #236 with the issue's own hybrid model on a
+16 GB card, #219 with the issue's own deployment, #230 with the official
+image, and #228 under ingress overload.
+
+## Inkling 2 Mini, INT4-builder and 16 GB engine environments approved — 2026-11-21 (branch `docs/approve-inkling-env`)
+
+Owner decision, 2026-11-20: the lab hosts may get a new engine environment for
+Thinking Machines' Inkling 2 Mini, SGLang built from PR #51926 (commit
+`92e894ef`, the first SGLang source with this model and SM121 kernels), in
+`~/sglang-inkling-pr51926-venv`, made by the capyctl-recipes Inkling
+comparison's `install.sh` with its Rust toolchain and caches inside the venv.
+The owner also approved a loader patch in that venv only, so attention
+projections can load as FP8 for a requantized checkpoint, and the use of vLLM's
+`vllm/vllm-openai:inkling-2-mini` Docker image pinned by digest
+(`sha256:c2dc759f…`, a 0.35 pre-release) to reproduce a published community
+recipe as written. No approved release of SGLang, vLLM or llama.cpp supports
+the model yet.
+
+Owner decisions, 2026-11-21: the lab hosts may get an isolated llm-compressor
+environment (`~/llmcompressor-venv`) as a checkpoint builder only, for INT4
+checkpoints in the compressed-tensors format (ModelOpt 0.47.0's INT4 export
+does not load in the approved SGLang or vLLM); and maintainers' local machines
+with a 16 GB GPU may get SGLang 0.5.22 in a home-directory venv
+(`~/sglang-0.5.22-venv`) for qualifying 16 GB recipes, with any other GPU
+workload on that machine stopped while testing.
+
+AGENTS.md's list of approved environments records all of them. Documentation
+only; no code or tests changed. CPU and Fake-engine tests are not
+qualification; each environment is qualified by the live runs that use it.
+
+## Neutral wording — 2026-11-16 (branch `docs/neutral-wording`)
+
+Owner decision 2026-11-16: published material never names the downstream platforms, services or customers that run CapyCTL, or their internal identifiers. AGENTS.md records the rule under Documentation rules. Two existing mentions were removed: a test fixture's state directory in `crates/capyctl-agent/src/process_residency.rs` (now `/home/owner/other-capyctl`; the T26/T29 test's behaviour is unchanged) and a sentence in the outside-GPU-holders change file.
+
+## GPU memory and host RAM shown apart — 2026-11-14 (branch `fix/memory-split`)
+
+SPEC §7.2, ADR 0019 (found live 2026-11-14): `capyctl list hosts` and the web Overview's status line added every memory domain together, so a 16 GB discrete card beside 61 GiB of host RAM read as 77.2 GiB, as if all of it could hold a model. `list hosts` now has a `GPU (FREE / TOTAL)` and a `RAM (FREE / TOTAL)` column, and the status line reads `… GPU free of … · … RAM free of …`. A host with no GPU domain, such as a GB10, has one unified pool, shown under GPU with `unified` in the RAM column, and the web host card now names it "Unified memory (GPU and CPU)".
+
+The same check fixed two web bugs. The server sends only the `device` and `system` domain kinds, but the web UI matched `host` and `unified`. As a result, on a discrete-GPU host the host-RAM bar drew each model's whole footprint instead of its host-RAM share, and on a unified host the card was labelled "Host RAM" and parked memory was not drawn. One rule (`presentation.ts` `memoryPool`) now decides the pool for the status line, the labels and the bar.
+
+Tests, each failing before and passing after: `hosts_show_gpu_memory_and_host_ram_separately` (CLI, T07); the web watch tests for the split status line and the unified pool; the Overview segment test, whose fixture now uses the server's `system` kind. CPU and Fake-engine tests are not qualification; the live check is `capyctl list hosts` and the Overview on a discrete-GPU host and on a GB10.
+
+## Outside GPU holders — 2026-11-13 (branch `feat/outside-gpu-processes`)
+
+Owner decision 2026-11-13, ADR 0035 §8 and SPEC §7.2: outside GPU holders are bounded, read-only diagnostics on each GPU domain, carried by the optional host-to-server `outside_gpu_processes` capability, never required for placement. The web UI lists name (or `process`), PID and GiB under Other use, identifies another CapyCTL by its state directory or `unknown`, and reports the summed count and bytes of omitted holders. Rows are limited to 16 per GPU, names to 64 characters and state directories to 512 bytes. Collection does not read environments, expose arguments other than the state directory, or signal outside processes.
+
+T16/T26/T29/T34 coverage includes fixture process trees, a CapyCTL ancestor two levels up, hidden processes, missing NVIDIA observations, nullable snapshot fields, optional version-skew behavior, bounded multi-GPU messages, and fit/start-refusal parity. The initial parity test exposed a missing digest prerequisite in its new fixture; recording that prerequisite made it pass. The touched Rust suites passed after rerunning four SQLite targets with `TMPDIR=/var/tmp/capyctl-webui` to avoid the initial tmpfs disk-I/O failures. Web lint, check, 233 tests, and build passed. A production-bundle layout fixture at 390px had no horizontal overflow and no page errors.
+
+Rustfmt and clippy for the touched crates (`--all-targets --locked`, warnings denied) also passed.
+
+The ignored, read-only live sampler test found PID 1094140 holding 13,553,893,376 bytes (12.6 GiB), identified another CapyCTL and its state directory, and also listed the demo's engine as another installation. Linux `comm` reports the scheduler's name as `sglang::schedul`; no engine arguments were used to expand it. CPU and Fake-engine tests are not qualification; this live check qualifies only the read-only observation, not a new engine recipe. No process was signalled for the live check and neither running installation was changed.
+
+## ADR 0040: a web UI built into the role, with browser sessions and off-box management — 2026-10-28 (branch `feat/web-ui`)
+
+ADR 0040 (owner decisions of 2026-10-27) adds a CapyCTL-branded web UI to the server and
+standalone roles, served under `/ui/` on the management listener and acting only through the
+management API. It amends ADR 0019 §10 and SPEC §16.5 (an opt-in off-box management
+listener: `remote: true`, `--management-remote`, `CAPYCTL_MANAGEMENT_REMOTE`, with
+`public_address` for sign-in links and the extra accepted origin), SPEC §13.3 and ADR 0031 §8
+(custom engines confirmed from the browser), ADR 0017 (host administration carried from the
+server to a host behind the `host_admin` capability) and ADR 0008 (deployment pinning and a
+fit check on the server). The owner decision of 2026-11-13 redid the screens on a design
+review (ADR 0040, plan U20): a status line, host memory segmented per model, model rows with
+their live readings and one primary action per state with the rest in a menu, a Why panel
+for a failed model, state colours apart from the brand orange, a phone tab bar, and engines
+as a table with dialogs. What changed: one composition point authorizes every management
+route for the admin token or a browser session; the admin token is accepted only from
+loopback or the connection's own local address and never with forwarding headers; sessions
+and one-time sign-in links live in the store by SHA-256 digest, with the `capyctl_session`
+cookie and the `X-CapyCTL-UI` and `Origin` request checks for plain HTTP; `capyctl open ui`
+prints a 10-minute sign-in link and a QR code; revoking a session ends its event streams,
+playground forwards and host-admin waits; rotating the admin token by restart ends every
+session and link; supported-action hints, a deployment check endpoint, host administration
+on standalone and server roles, and a playground route authorized by a session; the Svelte
+app in `web/`, embedded with `rust-embed`, built only by the release workflow, with
+`release.sh` refusing a missing or stale `web/dist/`. Tests land with each unit: the
+conformance tests ADR 0040 §Verification names, including the all-routes authorization
+test, the session store and rotation sweep, the cookie and request checks, and the web
+app's unit tests. CPU and Fake-engine tests are not qualification. The live
+check still needed: on the lab hosts, a server with a host against at least one native
+engine, signed in from a phone over a non-loopback address, before a release ships the UI.
+
+U8 mounts host-scoped engine detection, built-in registration and removal, custom-engine
+preview and confirmation, model-copy listing and explicit pruning, and effective host
+configuration. Standalone uses the shared agent operations and one in-process control
+handler under the same mutation lock as the CLI socket. Servers carry these operations
+over the chosen host's correlated control session, gated by `host_admin`; they never
+administer the server's own machine. Adds, confirmations and removal wait up to
+180 seconds, other operations up to 30 seconds. Offline hosts refuse promptly with
+`observation_stale`; lost sessions answer `outcome_unknown`, without automatic retry.
+Removal answers 202 after publication; concurrent engine reads show `retiring` until
+the host publishes its removal. Custom confirmation
+binds the host, name, manifest, settings, measured installation and change revision.
+On standalone, effective host configuration describes the synthesized running host
+document rather than a nonexistent host.yaml; on servers it describes the stored
+approved document, available without contacting the host. Server deployment checks pin
+and size through the chosen host using that host's model-source endpoint and token.
+
+The milestone review of 2026-11-13 (a security review and a code review of the whole
+branch) found no critical security issue and four blockers, fixed before merge. Failing
+before, passing after:
+- The Add and Edit screens read a nested `fit` the check never sends; the web tests now use the
+  handler's real response shape.
+- Edit loaded the frozen effective deployment. It now loads the accepted source document from
+  `GET /management/v1/deployments/{id}/source`.
+- The fit check ignored observed free memory; it now applies start's admission.
+- A packaged host could not write `engines.yaml` (ADR 0018 amendment A4, below).
+
+The security fixes:
+- Unknown sign-in links no longer take the store's write lock, and exchanges are bounded.
+- Session write-through is serialized and safe to cancel.
+- Revocation ends host-admin waits and blocked event reads without cancelling a dispatched
+  operation.
+- An engine found only under extra directories needs the preview and typed confirmation.
+- The admin token is refused beside any forwarding or proxy header.
+- Host control requests use one capability-checked session and refuse an oversized frame
+  without dropping the session.
+- Unknown non-management paths on the management listener answer 404.
+
+ADR 0018 amendment A4 (owner decision 2026-11-13) moves the engines files into the role's
+state directory (`capyctl_config::registration::engines_path`), which the role, the CLI and
+host administration all resolve. The first role or `capyctl engine` command of the release
+copies an existing file into the state directory once and never moves or changes the old
+one, which another role or an older release may still read. The packaged-layout test
+`packaged_layout_host_admin_add_remove_with_read_only_config_directory` fails before and
+passes after.
+
+The review fixes add regression cases for behavior that was failing before the fixes:
+Edit now reads the accepted source document and numeric revision rather than the frozen
+effective configuration; fit previews use start's observed-memory admission, include
+drafter weights, preserve Hugging Face file and credential selections, and retain offline
+hosts as unknown results. Revocation ends a deployment-check wait without cancelling work
+already sent to a host. Source-route authorization is exercised on both roles, and the
+route table now rejects a missing route rather than accepting equal 404 responses.
+Additional cases cover suspended lifecycle hints, temporary UI entry redirects,
+extensionless embedded assets, canonical browser origins and management overrides applied
+before document validation. These tests are CPU regression evidence, not native-engine
+qualification.
+
+## Restart replaced queued deployments — 2026-11-13 (branch `fix/start-after-replace`)
+
+ADR 0013 §7 (owner decision Q8), SPEC §§6.3 and 13.2: replacing a deployment whose Initialize stayed queued after a memory-admission refusal must retire that obsolete plan before starting the replacement. Instance reconciliation previously waited for every queued activation to finish, including one whose own admission had closed; another start joined the closed plan and reported `reconciliation_required`, misleadingly suggesting an unavailable resource policy.
+
+Only a queued ordinary Initialize with a planned step, no grant and no execution enters the existing verified unarmed-stop path. That path proves no effects and retains its binding, lease and claim until the owned worker has awaited the predecessor's exit and completes the stop. Armed or uncertain activations continue waiting for evidence. Starts during replacement cleanup report retained ownership rather than joining an obsolete plan. Stale lifecycle failures identify changed lifecycle state or coordinator session instead of a missing resource policy.
+
+T08/T10/T16/T30/T33 regressions cover the insufficient-device-memory refusal followed by replacement and successful Fake initialization, plus retention until unarmed-stop completion and the unchanged armed-launch guard. CPU and Fake-engine tests are not native-engine qualification; the original discrete-GPU standalone scenario still needs a live recheck after the fix is installed.
+
+The Fake management regression failed with the original `reconciliation_required` response on both `feat/web-ui` at `59e8fc49` and `origin/main` at `4b08b1a4`, then passed with this fix. Verification passed: store unit/device/instance-placement suites (396 tests), management unit/action/eviction suites (34 tests), CLI standalone lifecycle/start suites (32 tests), and all-target clippy for the store and management crates.
+
+## CapyCTL 0.2.0 integration and extraction capability — 2026-11-23 (branch `feat/extraction-models-0.2.0`)
+
+The owner chose one combined 0.2.0 release-candidate pull request, preserving
+published integration history and merging current `main`. It supersedes the
+separate integration proposals for embeddings, LMCache defaults, tracing,
+TensorRT-LLM and native TensorFold; their pull requests remain open for the
+owner to decide. No release is published by this work.
+
+## Extraction-capable engines (ADR 0041)
+
+A deployment declares `api: extractions`; its frozen custom-engine manifest
+requires a canonical non-empty `field_types` set from text, number, date, time,
+datetime, duration, list, estimate and forecast. An engine or patched engine
+serving `POST /v1/systemone` with `fields` can use this contract through custom
+registration. Current built-in engine adapters do not implement that capability
+and refuse extraction deployments. CapyCTL contains no model-specific runtime,
+training recipe or model-project setup guide.
+
+The deployment API selects the closed `questions` or `fields` contract.
+Malformed requests, the wrong shape and undeclared field types are refused
+before activation. Extraction launches run restart-only on one machine, without
+a topology or parsers, with LMCache off, requiring both `custom_engines` and
+`extractions` host capabilities. Discovery reports API and declared types.
+Request/response bytes, request IDs, metrics, admission, concurrency and
+uncertain-request accounting follow the existing inference path.
+
+Readiness requires a fixed extraction for every declared type, not health
+alone. The actual validated startup answer travels through the host's durable
+launch result and is persisted before successful Initialize and dispatch. A
+missing or malformed answer or failed reference write leaves dispatch closed.
+A retained engine can recover its exact approved profile after an unrelated
+profile publication and host restart, without adopting changed credentials or
+safety policy. Completed-command compaction and verified stop retire the saved
+policy; uncertainty does not.
+
+A request may contain one named base64 PDF asset, not mixed with images or
+other source text. CapyCTL does not render or decode the PDF. A successful PDF
+answer must supply real `state_text`; text spans index its Unicode code points,
+with optional one-based page metadata. Invalid evidence leaves the exchange
+uncertain. Decoding, document limits and unsupported-input rejection belong to
+the engine. No particular converter, OCR implementation or model is bundled.
+
+**Input-capability gap closed by #268:** custom extraction manifests now declare
+accepted input kinds with `inputs`, and discovery reports the effective set.
+The router rejects undeclared text, image or PDF inputs before activation.
+Readiness uses an accepted input kind; it does not qualify every declared kind.
+A visual-PDF evidence proposal and model-specific wrapper documentation are not included.
+
+Historical T50 runs established routed plumbing but did not pass the complete
+live gate. Startup-reference persistence and host reconnect fixes have CPU/Fake
+regression coverage and still need live re-qualification. Model quality is not
+a controller capability claim. CPU and Fake-engine tests are not qualification.
+
+## Other inherited 0.2.0 capabilities
+
+- **Embeddings (ADR 0036):** `api: embeddings` and `POST /v1/embeddings` on
+  vLLM, SGLang, llama.cpp and matching custom engines, with streaming validation,
+  typed readiness and wake references. Unsupported topology, parser, residency
+  and LMCache combinations remain refused. Live rows EM1–EM9 remain required;
+  no model certification is established by CPU checks.
+- **LMCache defaults (ADR 0034):** automatic context-sized pools, bounded by
+  host KV room, with shrink/off behavior, short-pool warnings and uncertified
+  `required` setups. Parking residencies use engine-driven transfer; hosts
+  declare `lmcache_engine_driven`. Qualification tables remain empty pending
+  LC12–LC18; `restart_only` retains its prior transfer mode until its rows pass.
+- **OpenTelemetry (ADR 0037):** role-local tracing, off by default, W3C context
+  propagation, bounded OTLP export, lifecycle/ingress/request spans and optional
+  supported-engine tracing on loopback. Headers and request/response content
+  are not exposed as trace attributes. OT1–OT11 remain live gates.
+- **TensorRT-LLM (ADR 0038):** environment registration with companion versions,
+  one-GPU restart-only chat launches, owned configuration, KV validation and
+  process/listener checks. Version lines 1.2, 1.3 pre-release and 1.4 release
+  candidate remain uncertified pending their TR live rows. Profiles containing
+  `companions` must be removed before downgrading to a pre-0.2.0 reader.
+- **TensorFold native (ADR 0039):** native release-root registration alongside
+  the Python line, capability/checksum checks, loopback launches, readiness,
+  metrics-based idle checks and zero-retention restrictions. TF1–TF14 remain
+  live gates; native versions/checkpoints are not certified by these tests.
+- **Inference fixes:** router admission honors declared deployment concurrency;
+  vLLM derived discrete-GPU requests no longer impose the historical 75% floor;
+  SGLang supports independent prefill/decode CUDA graph policy and refuses
+  editable installations through the capability-gated enrolled-host path.
+  Native-engine confirmation of the documented live cases remains pending.
+
+## Main integration and database safety
+
+Main's host-administration cutover, browser UI/authentication, outside-GPU
+process reporting and preview behavior are preserved. Custom field-type
+confirmation and native/TensorRT registration now use the shared host handlers.
+The tracing and outside-GPU protocol capabilities and their test coverage are
+both retained; old command digests keep their encoding when new fields are absent.
+
+Main's browser-auth schema v59 is unchanged. Embeddings, LMCache, tracing and
+extraction migrations become v60–63 in order, including versioned migration
+helpers. Earlier integration databases stamped v59–62 without main's auth tables
+are refused before migration with an explicit, nonrestartable error.
+**Lab-host warning:** preserve the old databases and stop roles only after
+verified owned-engine cleanup. Use a separate state directory unless a deliberate
+migration has been approved. Never reset version stamps or silently open an old
+integration database under the new numbering.
+
+Before downgrading below extraction support, remove extraction registrations:
+older readers refuse a custom manifest containing `field_types`. No lab host,
+model weights or protected evaluation partition is accessed by this integration.
+
+## Verification
+
+The focused store run, `cargo test -p capyctl-store --all-targets --locked --
+--test-threads=4`, passed 570 tests across 21 suites, including preservation of
+released v59 authentication and refusal of conflicting pre-release databases
+without writes. Initial integration checks exposed stale registration paths,
+router-auth composition and fixture signatures; the fixtures now use the
+merged APIs rather than reintroducing old compatibility paths. Required fast
+and deep `scripts/ci-local.sh` results are recorded in the review pull request.
+CPU and Fake-engine checks do not replace the live gates described above.
+
 ## CapyCTL launches vLLM 0.33.0 — 2026-11-10 (branch `fix/vllm-033-entry`)
 
 Issue #239. CapyCTL 0.1.11 registered vLLM 0.33.0 but every launch failed at
