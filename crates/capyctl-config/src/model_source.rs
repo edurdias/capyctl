@@ -39,6 +39,119 @@ pub const SOURCES_DIR: &str = "sources";
 /// The Hugging Face hub a source is fetched from unless the host names a mirror.
 pub const DEFAULT_HUGGINGFACE_ENDPOINT: &str = "https://huggingface.co";
 
+/// ADR 0008 / T34: source diagnostics carry only bounded, sanitized context.
+/// Empty preserves compatibility with hosts predating diagnostic transport.
+pub fn valid_failure_detail(detail: &str) -> bool {
+    if detail.is_empty() {
+        return true;
+    }
+    if detail.len() > 4096 || !detail.is_ascii() {
+        return false;
+    }
+    let Some((context, category)) = detail.split_once(": ") else {
+        return false;
+    };
+    let category = if let Some((category, os)) = category.split_once(" (os error ") {
+        let Some(number) = os.strip_suffix(')') else {
+            return false;
+        };
+        let digits = number.strip_prefix('-').unwrap_or(number);
+        if digits.is_empty() || digits.len() > 10 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        category
+    } else {
+        category
+    };
+    let known_category = matches!(
+        category,
+        "not_found"
+            | "permission_denied"
+            | "already_exists"
+            | "not_a_directory"
+            | "is_a_directory"
+            | "storage_full"
+            | "read_only_filesystem"
+            | "invalid_input"
+            | "invalid_data"
+            | "interrupted"
+            | "unexpected_eof"
+            | "write_zero"
+            | "would_block"
+            | "timed_out"
+            | "other"
+            | "timeout"
+            | "connect"
+            | "redirect"
+            | "body"
+            | "decode"
+            | "request"
+            | "network"
+            | "poisoned"
+            | "invalid_path"
+    ) || category.strip_prefix("http_").is_some_and(|code| {
+        code.len() == 3
+            && code.bytes().all(|b| b.is_ascii_digit())
+            && code
+                .parse::<u16>()
+                .is_ok_and(|code| (100..=599).contains(&code))
+    });
+    if !known_category {
+        return false;
+    }
+    let Some((verb, object)) = context.split_once(' ') else {
+        return false;
+    };
+    if !matches!(
+        verb,
+        "listing"
+            | "reserving"
+            | "creating"
+            | "opening"
+            | "reading"
+            | "writing"
+            | "syncing"
+            | "renaming"
+            | "removing"
+            | "verifying"
+            | "locking"
+            | "extracting"
+    ) {
+        return false;
+    }
+    if matches!(
+        object,
+        "repository listing" | "source jobs" | "source accounting" | "HTTP payload"
+    ) {
+        return true;
+    }
+    let Some(name) = ["repository file ", "store directory ", "store file "]
+        .into_iter()
+        .find_map(|prefix| object.strip_prefix(prefix))
+    else {
+        return false;
+    };
+    if name
+        .split('/')
+        .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return false;
+    }
+    let mut bytes = name.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            if !bytes.next().is_some_and(|b| b.is_ascii_hexdigit())
+                || !bytes.next().is_some_and(|b| b.is_ascii_hexdigit())
+            {
+                return false;
+            }
+        } else if !byte.is_ascii_alphanumeric() && !b"/._-@".contains(&byte) {
+            return false;
+        }
+    }
+    true
+}
+
 /// How an `http` source's payload is laid out.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

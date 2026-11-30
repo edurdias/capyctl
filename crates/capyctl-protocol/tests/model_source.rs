@@ -196,6 +196,7 @@ fn source_evidence_is_bound_to_its_plan() {
             reason: reason.into(),
             reservation_retained: retained,
             source_key: plan.source_key.clone(),
+            detail: String::new(),
         }
     };
     for ok in [
@@ -209,6 +210,43 @@ fn source_evidence_is_bound_to_its_plan() {
         validate_result(&command, &result(&command, ok.clone()))
             .unwrap_or_else(|_| panic!("{ok:?}"));
     }
+    for (detail, valid) in [
+        (
+            "creating store directory sources/.capyctl/partial: permission_denied (os error 13)",
+            true,
+        ),
+        (
+            "renaming repository file nested/model.bin: not_found (os error 2)",
+            true,
+        ),
+        ("reading HTTP payload: http_403", true),
+        (
+            "reading repository file https://example.test/model: not_found",
+            false,
+        ),
+        ("reading repository file /private/model: not_found", false),
+        (
+            "reading repository file nested/model?token=secret: not_found",
+            false,
+        ),
+        ("reading repository file ../model: not_found", false),
+        ("reading repository file model: arbitrary", false),
+        ("reading repository file model: not_found\nsecret", false),
+    ] {
+        let mut value = evidence("failed", 0, 0, "io_error", false);
+        value.detail = detail.into();
+        assert_eq!(
+            validate_result(&command, &result(&command, value)).is_ok(),
+            valid,
+            "{detail}"
+        );
+    }
+    let mut non_failure = evidence("verified", 1, 1, "", false);
+    non_failure.detail = "reading HTTP payload: network".into();
+    assert!(validate_result(&command, &result(&command, non_failure)).is_err());
+    let mut oversized = evidence("failed", 0, 0, "io_error", false);
+    oversized.detail = format!("reading repository file {}: not_found", "x".repeat(4096));
+    assert!(validate_result(&command, &result(&command, oversized)).is_err());
     let mut other_key = evidence("verified", 1, 1, "", false);
     other_key.source_key = "sources/http/x".into();
     for bad in [

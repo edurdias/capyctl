@@ -437,6 +437,84 @@ async fn huggingface_source_materializes_verified_into_the_store() {
     assert!(!narrow_dir.join("model.safetensors").exists());
 }
 
+// T14 (ADR 0008): empty git and LFS files still need a durable file before
+// verification and rename, including when the whole repository is empty.
+#[tokio::test]
+async fn empty_repository_files_are_created_verified_and_committed() {
+    let f = fixture().await;
+    f.hub.lock().unwrap().repos.insert(
+        "org/model".into(),
+        (
+            REV.into(),
+            vec![
+                ("__init__.py".into(), vec![], false),
+                ("nested/empty.bin".into(), vec![], true),
+            ],
+        ),
+    );
+    let store = f.source_store(1 << 30);
+    let source = hf(vec![], false);
+    assert_eq!(store.materialize(&source).await.unwrap(), 0);
+    let directory = store.directory(&source).unwrap();
+    for name in ["__init__.py", "nested/empty.bin"] {
+        assert_eq!(
+            std::fs::read(directory.join(name)).unwrap(),
+            Vec::<u8>::new()
+        );
+    }
+    assert_eq!(store.status(&source), SourceStatus::Verified { bytes: 0 });
+    assert!(f.state_files(".reservation").is_empty());
+    assert!(f.partial_empty());
+}
+
+// T14 / T21: diagnostics name the failed operation and role-relative object,
+// never the account's absolute store path or a raw error message.
+#[tokio::test]
+async fn filesystem_failure_explains_the_operation_without_private_paths() {
+    let f = fixture().await;
+    std::fs::write(f.store.join("sources"), b"not a directory").unwrap();
+    let store = f.source_store(1 << 30);
+    let logs: Arc<Mutex<Vec<String>>> = Arc::default();
+    let captured = logs.clone();
+    store.set_log(Arc::new(move |line| {
+        captured.lock().unwrap().push(line.into())
+    }));
+    let failure = store.materialize(&hf(vec![], false)).await.unwrap_err();
+    assert_eq!(failure.reason, reason::IO_ERROR);
+    let serialized = serde_json::to_value(&failure).unwrap();
+    assert_eq!(
+        serialized["detail"],
+        "creating store directory sources/.capyctl/partial: not_a_directory (os error 20)"
+    );
+    let log = logs.lock().unwrap().join("\n");
+    assert!(log.contains(serialized["detail"].as_str().unwrap()));
+    assert!(!log.contains(f.store.to_str().unwrap()));
+    assert!(!failure.reservation_retained);
+}
+
+// T14 (ADR 0008): a zero-length HTTP payload is pinned and committed too.
+#[tokio::test]
+async fn empty_http_payload_is_created_verified_and_committed() {
+    let f = fixture().await;
+    f.hub.lock().unwrap().payloads.insert(
+        "empty.bin".into(),
+        Payload {
+            bytes: vec![],
+            cut_after_once: None,
+            chunked: false,
+            delay: None,
+        },
+    );
+    let store = f.source_store(1 << 30);
+    let source = http("empty.bin", b"", Archive::None);
+    assert_eq!(store.materialize(&source).await.unwrap(), 0);
+    assert_eq!(
+        std::fs::read(store.directory(&source).unwrap().join("empty.bin")).unwrap(),
+        Vec::<u8>::new()
+    );
+    assert!(f.state_files(".reservation").is_empty());
+}
+
 // T14 (ADR 0008): an http payload with the wrong digest is refused, its
 // temporary files removed, and its reservation released on that evidence.
 #[tokio::test]

@@ -61,6 +61,11 @@ pub trait SourceHost: Send + Sync + 'static {
 /// shape to the plan.
 pub fn report_from(result: &pb::MemberExecutionResult) -> Result<SourceReport, Unavailable> {
     let evidence = result.source.as_ref().ok_or(Unavailable)?;
+    if !capyctl_config::model_source::valid_failure_detail(&evidence.detail)
+        || (evidence.state != "failed" && !evidence.detail.is_empty())
+    {
+        return Err(Unavailable);
+    }
     let state = match evidence.state.as_str() {
         "pending" => SourceState::Pending,
         "downloading" => SourceState::Downloading,
@@ -73,6 +78,7 @@ pub fn report_from(result: &pb::MemberExecutionResult) -> Result<SourceReport, U
         bytes_done: evidence.bytes_done,
         bytes_total: evidence.bytes_total,
         reason: (state == SourceState::Failed).then(|| evidence.reason.clone()),
+        detail: evidence.detail.clone(),
     })
 }
 
@@ -230,8 +236,8 @@ impl LocalSources {
 /// What a host's store says about a source, as the store records it.
 pub fn report_from_status(status: capyctl_agent::sources::SourceStatus) -> SourceReport {
     use capyctl_agent::sources::SourceStatus;
-    let (state, bytes_done, bytes_total, reason) = match status {
-        SourceStatus::Pending => (SourceState::Pending, 0, 0, None),
+    let (state, bytes_done, bytes_total, reason, detail) = match status {
+        SourceStatus::Pending => (SourceState::Pending, 0, 0, None, String::new()),
         SourceStatus::Downloading {
             bytes_done,
             bytes_total,
@@ -244,15 +250,25 @@ pub fn report_from_status(status: capyctl_agent::sources::SourceStatus) -> Sourc
             },
             bytes_total,
             None,
+            String::new(),
         ),
-        SourceStatus::Verified { bytes } => (SourceState::Verified, bytes, bytes, None),
-        SourceStatus::Failed(failure) => (SourceState::Failed, 0, 0, Some(failure.reason.into())),
+        SourceStatus::Verified { bytes } => {
+            (SourceState::Verified, bytes, bytes, None, String::new())
+        }
+        SourceStatus::Failed(failure) => (
+            SourceState::Failed,
+            0,
+            0,
+            Some(failure.reason.into()),
+            failure.detail,
+        ),
     };
     SourceReport {
         state,
         bytes_done,
         bytes_total,
         reason,
+        detail,
     }
 }
 
@@ -387,8 +403,13 @@ where
                     SourceState::Verified => break,
                     SourceState::Failed => {
                         return Err(RuntimeError::Refused(format!(
-                            "model_source:{}",
-                            report.reason.as_deref().unwrap_or("failed")
+                            "model_source:{}{}",
+                            report.reason.as_deref().unwrap_or("failed"),
+                            if report.detail.is_empty() {
+                                String::new()
+                            } else {
+                                format!(": {}", report.detail)
+                            }
                         )))
                     }
                     SourceState::Pending | SourceState::Downloading => {}

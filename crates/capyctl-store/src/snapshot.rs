@@ -1090,7 +1090,7 @@ impl Store {
             )?;
         }
         // ADR 0008: the current revision's source records.
-        let sources = budget.read(&tx, "SELECT s.deployment_id,s.host_id,s.source_key,s.state,s.bytes_done,s.bytes_total,s.reason,s.terminal FROM model_sources s JOIN deployments d ON d.id=s.deployment_id AND d.revision=s.revision ORDER BY s.deployment_id,s.host_id,s.source_key", |r| {
+        let sources = budget.read(&tx, "SELECT s.deployment_id,s.host_id,s.source_key,s.state,s.bytes_done,s.bytes_total,s.reason,s.terminal,s.detail FROM model_sources s JOIN deployments d ON d.id=s.deployment_id AND d.revision=s.revision ORDER BY s.deployment_id,s.host_id,s.source_key", |r| {
             use crate::model_sources::{ModelSourceRecord, SourceState};
             let state = match r.get::<_, String>(3)?.as_str() {
                 "pending" => SourceState::Pending,
@@ -1106,6 +1106,7 @@ impl Store {
                 host_id: r.get(1)?, source_key: r.get(2)?, state,
                 bytes_done: bytes(4)?, bytes_total: bytes(5)?, reason: r.get(6)?,
                 terminal: boolean(r, 7)?,
+                detail: r.get(8)?,
             }))
         })?;
         for (deployment, record) in sources {

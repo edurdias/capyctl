@@ -77,7 +77,46 @@ fn report(state: SourceState, done: u64, total: u64, reason: Option<&str>) -> So
         bytes_done: done,
         bytes_total: total,
         reason: reason.map(Into::into),
+        detail: String::new(),
     }
+}
+
+// T34 / ADR 0008: status preserves context independently of its closed reason.
+#[test]
+fn sanitized_source_failure_detail_roundtrips() {
+    let (store, session, config, host) = setup();
+    let receipt = deploy(&store, &session, "detail", &config, &host);
+    let mut failure = report(SourceState::Failed, 0, 0, Some("io_error"));
+    failure.detail =
+        "creating store directory sources/.capyctl/partial: permission_denied (os error 13)".into();
+    store
+        .record_model_source(
+            &session,
+            &receipt.deployment_id,
+            1,
+            "lab",
+            &key(),
+            &failure,
+            2,
+        )
+        .unwrap();
+    let records = store.model_sources(&receipt.deployment_id, 1).unwrap();
+    assert_eq!(records[0].reason.as_deref(), Some("io_error"));
+    assert_eq!(records[0].detail, failure.detail);
+    let status = serde_json::to_value(&store.snapshot().unwrap().deployments[0]).unwrap();
+    assert_eq!(status["model_sources"][0]["detail"], failure.detail);
+    failure.detail = "reading repository file /private/model: not_found".into();
+    assert!(store
+        .record_model_source(
+            &session,
+            &receipt.deployment_id,
+            1,
+            "lab",
+            &key(),
+            &failure,
+            3
+        )
+        .is_err());
 }
 
 // T14 (ADR 0008): a revision with a remote source starts pending; activation

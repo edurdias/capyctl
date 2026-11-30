@@ -1257,6 +1257,7 @@ impl NativeHostExecution {
             }
             _ => SourceStatus::Failed(crate::sources::SourceFailure {
                 reason: reason::DENIED,
+                detail: String::new(),
                 reservation_retained: false,
             }),
         };
@@ -1286,6 +1287,7 @@ impl NativeHostExecution {
             SourceStatus::Failed(failure) => {
                 evidence.state = "failed".into();
                 evidence.reason = failure.reason.into();
+                evidence.detail = failure.detail;
                 evidence.reservation_retained = failure.reservation_retained;
             }
         }

@@ -115,6 +115,8 @@ pub const MIGRATIONS: &[&str] = &[
     SCHEMA_V63,
     // SPEC §§8.1, 17; ADR 0014 draft A24: versioned startup-evidence identity.
     SCHEMA_V64,
+    // ADR 0008 / T34: sanitized source failure context, separate from reason.
+    "ALTER TABLE model_sources ADD COLUMN detail TEXT NOT NULL DEFAULT '';",
 ];
 
 /// The newest schema version this binary knows how to read and write.
@@ -1754,8 +1756,9 @@ mod tests {
                 "INSERT INTO model_sources VALUES('a',1,'lab','sources/http/d','pending',0,0,NULL,0,8);"
             )
             .is_err());
-        apply(&conn).unwrap();
-        apply(&conn).unwrap();
+        // This test owns the v47 row shape; later migrations add columns.
+        apply_through(&conn, 47).unwrap();
+        apply_through(&conn, 47).unwrap();
         let kept: (String, String, Option<String>, bool, i64) = conn
             .query_row(
                 "SELECT source_key,state,reason,terminal,updated_at_ms FROM model_sources WHERE deployment_id='a'",
@@ -1787,6 +1790,25 @@ mod tests {
                 "INSERT INTO model_sources VALUES('a',1,'lab','elsewhere/d','pending',0,0,NULL,0,9);"
             )
             .is_err());
+    }
+
+    // T14 T33 (ADR 0008): older source failures survive diagnostic transport
+    // migration with an empty detail, and applying it again is harmless.
+    #[test]
+    fn v65_preserves_source_failures_without_detail() {
+        let conn = Connection::open_in_memory().unwrap();
+        apply_through(&conn, 64).unwrap();
+        conn.execute_batch(
+            "INSERT INTO model_sources VALUES('a',1,'host','sources/http/w','failed',0,0,'io_error',0,7);",
+        ).unwrap();
+        apply(&conn).unwrap();
+        apply(&conn).unwrap();
+        let kept: (String, String, String, i64) = conn.query_row(
+            "SELECT state,reason,detail,updated_at_ms FROM model_sources WHERE deployment_id='a'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        ).unwrap();
+        assert_eq!(kept, ("failed".into(), "io_error".into(), String::new(), 7));
     }
 
     // T20, T43 (ADR 0030 §4): a v48 completion reference is carried to v49

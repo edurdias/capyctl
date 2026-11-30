@@ -79,6 +79,7 @@ pub struct ModelSourceRecord {
     /// `failed` only: a closed category (`hash_mismatch`, `too_large`, ...).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    pub detail: String,
     /// `failed` only: the same declaration will fail again; no retry.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub terminal: bool,
@@ -91,6 +92,7 @@ pub struct SourceReport {
     pub bytes_done: u64,
     pub bytes_total: u64,
     pub reason: Option<String>,
+    pub detail: String,
 }
 
 /// A current revision whose source a host must still materialize.
@@ -185,8 +187,17 @@ pub(crate) fn admit_start(
 /// with a remote source is measured only where its copy is verified.
 pub(crate) const DIGEST_READY_CLAUSE: &str = "NOT EXISTS(SELECT 1 FROM model_sources s WHERE s.deployment_id=c.deployment_id AND s.revision=c.revision AND s.host_id=c.host_id AND s.state<>'verified')";
 
-/// One stored row: host, key, state, done, total, reason, terminal.
-type StoredRow = (String, String, String, i64, i64, Option<String>, bool);
+/// One stored row: host, key, state, done, total, reason, terminal, detail.
+type StoredRow = (
+    String,
+    String,
+    String,
+    i64,
+    i64,
+    Option<String>,
+    bool,
+    String,
+);
 
 fn read_all(
     tx: &Transaction<'_>,
@@ -194,14 +205,14 @@ fn read_all(
     revision: i64,
 ) -> Result<Vec<ModelSourceRecord>> {
     let rows: Vec<StoredRow> = tx
-        .prepare("SELECT host_id,source_key,state,bytes_done,bytes_total,reason,terminal FROM model_sources WHERE deployment_id=?1 AND revision=?2 ORDER BY host_id,source_key")?
+        .prepare("SELECT host_id,source_key,state,bytes_done,bytes_total,reason,terminal,detail FROM model_sources WHERE deployment_id=?1 AND revision=?2 ORDER BY host_id,source_key")?
         .query_map(params![deployment, revision], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
     rows.into_iter()
         .map(
-            |(host_id, source_key, state, done, total, reason, terminal)| {
+            |(host_id, source_key, state, done, total, reason, terminal, detail)| {
                 Ok(ModelSourceRecord {
                     host_id,
                     source_key,
@@ -211,6 +222,7 @@ fn read_all(
                     bytes_total: u64::try_from(total)
                         .map_err(|_| ModelSourceError::CorruptStoredData)?,
                     reason,
+                    detail,
                     terminal,
                 })
             },
@@ -297,6 +309,8 @@ impl crate::Store {
             || !source_key.starts_with("sources/")
             || now_ms < 0
             || !valid_reason
+            || !capyctl_config::model_source::valid_failure_detail(&report.detail)
+            || (report.state != SourceState::Failed && !report.detail.is_empty())
             || report.bytes_done > report.bytes_total && report.bytes_total > 0
         {
             return Err(ModelSourceError::Invalid);
@@ -341,9 +355,9 @@ impl crate::Store {
             }
         }
         tx.execute(
-            "INSERT INTO model_sources(deployment_id,revision,host_id,source_key,state,bytes_done,bytes_total,reason,terminal,updated_at_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
-             ON CONFLICT(deployment_id,revision,host_id,source_key) DO UPDATE SET state=excluded.state,bytes_done=excluded.bytes_done,bytes_total=excluded.bytes_total,reason=excluded.reason,terminal=excluded.terminal,updated_at_ms=excluded.updated_at_ms",
-            params![deployment, revision, host_id, source_key, report.state.as_str(), done, total, report.reason, terminal, now_ms],
+            "INSERT INTO model_sources(deployment_id,revision,host_id,source_key,state,bytes_done,bytes_total,reason,terminal,updated_at_ms,detail) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+             ON CONFLICT(deployment_id,revision,host_id,source_key) DO UPDATE SET state=excluded.state,bytes_done=excluded.bytes_done,bytes_total=excluded.bytes_total,reason=excluded.reason,terminal=excluded.terminal,updated_at_ms=excluded.updated_at_ms,detail=excluded.detail",
+            params![deployment, revision, host_id, source_key, report.state.as_str(), done, total, report.reason, terminal, now_ms, report.detail],
         )?;
         tx.commit()?;
         Ok(())

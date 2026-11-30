@@ -18,7 +18,7 @@ const BLOCK: usize = 512;
 pub enum TarError {
     /// The archive holds something capyctl will not write into a model store.
     Unsafe,
-    Io(#[allow(dead_code)] io::Error),
+    Io(io::Error),
 }
 
 impl From<io::Error> for TarError {
