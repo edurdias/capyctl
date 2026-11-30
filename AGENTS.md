@@ -216,6 +216,12 @@ never push to `main` directly. Never publish a GitHub release; the owner publish
     or system package changed. The runtime still does not load on GB10: at
     load its pinned DeepGEMM compiles kernels with the system `nvcc`, and
     its SM120 BF16 kernel fails a static assertion. That was not patched.
+    Authorized 2026-11-30, to this environment only and as a departure from
+    the pinned snapshot: one replacement, `sgl-deep-gemm` 0.1.5.post3 to
+    0.2.9, the newest published aarch64 binary (wheel SHA-256
+    `ba65a3af…af46`), hash-checked, with the previous wheel and both
+    earlier locks kept so the change can be reverted. A result obtained
+    with it is not a result of the snapshot as originally pinned.
     A comparison baseline only, never registered as an engine;
   - the lab hosts, approved 2026-11-20, for Thinking Machines' Inkling 2 Mini: SGLang
     built from PR #51926 (commit 92e894ef, the first SGLang source with the model
