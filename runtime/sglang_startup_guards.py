@@ -63,6 +63,7 @@ distribution name is the installed metadata's claim, attested only as far as
 the registered fingerprint attests the installation.
 """
 
+from collections.abc import Mapping
 import importlib.metadata
 import logging
 import os
@@ -259,25 +260,44 @@ class _ScrubbingStream:
         return getattr(self._inner, name)
 
 
+def _scrub_log_value(value):
+    """Keep numeric formatting and argument containers intact."""
+    if isinstance(value, str):
+        return scrub(value)
+    if isinstance(value, tuple):
+        return tuple(_scrub_log_value(item) for item in value)
+    if isinstance(value, Mapping):
+        return {key: _scrub_log_value(item) for key, item in value.items()}
+    return value
+
+
 def install_log_scrubber():
     """SPEC §13.3 / T21: engine logs never carry a credential.
 
-    The engine formats its arguments (keys included) into log messages, so every
-    log record's message is scrubbed as it is created, and Python-level writes
-    to stdout and stderr are scrubbed too. Native writes to the descriptors are
-    redacted by capyctl's log writer on the other end of the pipe; under
+    Log messages and string arguments are scrubbed without flattening the
+    arguments: access formatters unpack them, and %-formatters need their types.
+    The final formatted output (including exceptions and object arguments) and
+    Python-level writes to stdout and stderr are scrubbed too. Native writes to
+    the descriptors are redacted by capyctl's log writer on the other end of the pipe; under
     --debug-engine-logs they are not, and the log file is private (0600).
     """
     factory = logging.getLogRecordFactory()
 
     def scrubbed(*args, **kwargs):
         record = factory(*args, **kwargs)
-        try:
-            message = scrub(record.getMessage())
-        except Exception:
-            message = "<unformattable log message>"
-        record.msg, record.args = message, None
+        record.msg = scrub(str(record.msg))
+        record.args = _scrub_log_value(record.args)
         return record
+
+    # SPEC §13.3 / T37: scrub after interpolation too, so object arguments,
+    # credentials assembled across arguments, and exception text stay protected.
+    # Keep formatMessage's record shape intact for engine access formatters.
+    format_record = logging.Formatter.format
+
+    def scrubbed_format(self, record):
+        return scrub(format_record(self, record))
+
+    logging.Formatter.format = scrubbed_format
 
     logging.setLogRecordFactory(scrubbed)
     sys.stdout = _ScrubbingStream(sys.stdout)
