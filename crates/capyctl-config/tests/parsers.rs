@@ -244,6 +244,51 @@ fn the_deployment_can_name_or_turn_off_each_parser() {
     assert!(vllm_auto_tool_choice(&parsers, &[], &[]));
 }
 
+// T53: explicit SGLang parser names need neither a known family nor a
+// readable template. The pinned engine registers both tool names but only
+// `inkling` for reasoning.
+#[test]
+fn explicit_inkling_parsers_do_not_depend_on_template_guessing() {
+    for tool in ["inkling", "inkling2"] {
+        let effective = resolve("sglang", |d| {
+            d["engine_config"]["sglang"] =
+                json!({"tool_call_parser": tool, "reasoning_parser": "inkling"});
+        });
+        for root in [
+            checkpoint(json!({"model_type": "inkling2_loop"}), None),
+            tempfile::tempdir().unwrap(),
+        ] {
+            let parsers = launch(&effective, root.path());
+            assert_eq!(parsers.tool_call.name.as_deref(), Some(tool));
+            assert_eq!(parsers.reasoning.name.as_deref(), Some("inkling"));
+            assert_eq!(parsers.tool_call.source, ParserSource::Declared);
+            assert_eq!(parsers.reasoning.source, ParserSource::Declared);
+        }
+        let remote = parsers_on_remote_host(&effective).unwrap();
+        assert_eq!(remote.tool_call.name.as_deref(), Some(tool));
+        assert_eq!(remote.reasoning.name.as_deref(), Some("inkling"));
+    }
+}
+
+// T53: Inkling uses typed blocks, not <tool_call>/<think>. Until auto
+// understands that format it must not select a generic Qwen parser.
+#[test]
+fn inkling_auto_does_not_guess_generic_parsers() {
+    for template in [
+        "<|message_model|><|content_thinking|><|end_message|>\
+         <|message_model|>lookup<|content_invoke_tool_json|>{\"name\":\"lookup\",\"args\":{}}",
+        QWEN3_TEMPLATE,
+        QWEN3_5_TEMPLATE,
+    ] {
+        let root = checkpoint(json!({"model_type": "inkling2_loop"}), Some(template));
+        let parsers = launch(&resolve("sglang", |_| {}), root.path());
+        assert_eq!(parsers.tool_call.name, None);
+        assert_eq!(parsers.reasoning.name, None);
+        assert_eq!(parsers.tool_call.source, ParserSource::UnknownFamily);
+        assert_eq!(parsers.reasoning.source, ParserSource::UnknownFamily);
+    }
+}
+
 // T14: the same option in `extra_args` (as recipes pass it today) or in the
 // installation's host-fixed args wins over the family default, and capyctl
 // renders nothing for it.
@@ -356,4 +401,75 @@ fn the_declared_choice_round_trips_through_the_snapshot() {
     let plain = serde_json::to_value(resolve("vllm", |_| {})).unwrap();
     assert!(plain["engine_config"].get("tool_call_parser").is_none());
     assert!(plain["engine_config"].get("reasoning_parser").is_none());
+}
+
+// T53: an unmeasured looped checkpoint restarts by default and refuses both
+// explicitly requested parking tiers where the checkpoint is readable.
+#[test]
+fn inkling_loop_residency_is_restart_only() {
+    use capyctl_config::effective::{
+        resolve_effective_with_checkpoint, CheckpointFacts, Residency,
+    };
+    for config in [
+        json!({"model_type": "inkling2_loop"}),
+        json!({"model_type": "inkling2_loop_text"}),
+        json!({"architectures": ["Inkling2LoopForConditionalGeneration"]}),
+    ] {
+        let root = checkpoint(config, None);
+        let (mut deployment, mut host) = on("sglang");
+        deployment.as_object_mut().unwrap().remove("resources");
+        deployment.as_object_mut().unwrap().remove("residency");
+        deployment["model"]["path"] = root.path().to_str().unwrap().into();
+        deployment["engine_config"]["memory"] = json!({"request": "12GiB", "kv_cache": "4GiB"});
+        host["model_store"]["path"] = root.path().to_str().unwrap().into();
+        let resolve = |deployment: &Value| {
+            resolve_effective_with_checkpoint(
+                deployment,
+                &host,
+                CheckpointFacts {
+                    weights_bytes: Some(4 << 30),
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(
+            resolve(&deployment).unwrap().residency,
+            Residency::RestartOnly
+        );
+        deployment["residency"] = "restart_only".into();
+        assert_eq!(
+            resolve(&deployment).unwrap().residency,
+            Residency::RestartOnly
+        );
+        for tier in ["deep", "host_backed"] {
+            deployment["residency"] = tier.into();
+            let error = resolve(&deployment).unwrap_err();
+            assert_eq!(error.path, "residency");
+            assert!(error.to_string().contains("restart_only"), "{error}");
+            assert!(error.to_string().contains("measured"), "{error}");
+        }
+    }
+}
+
+// T53: a server cannot inspect a remote checkpoint. The host-local lifecycle
+// hook refuses parking once it can read it, including resident-weight launches.
+#[test]
+fn inkling_loop_parking_is_refused_when_the_host_first_reads_the_config() {
+    use capyctl_domain::launch::LaunchSettings;
+    let root = tempfile::tempdir().unwrap();
+    let mut effective = resolve("sglang", |_| {});
+    effective.model.resolved_path = Some(root.path().to_str().unwrap().into());
+    assert_eq!(effective.deep_wake_refusal(), None);
+    std::fs::write(
+        root.path().join("config.json"),
+        json!({"model_type": "inkling2_loop"}).to_string(),
+    )
+    .unwrap();
+    for resident in [false, true] {
+        if let LaunchSettings::Sglang(settings) = &mut effective.engine_config {
+            settings.weight_restore = if resident { "resident" } else { "disk" }.into();
+        }
+        let reason = effective.deep_wake_refusal().expect("unmeasured parking");
+        assert!(reason.contains("restart_only"), "{reason}");
+    }
 }

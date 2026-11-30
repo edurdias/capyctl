@@ -57,6 +57,8 @@ use serde_json::Value;
 use super::{dtype_bytes, positive, read_model_config, KvShape};
 use crate::engine_policy::{matches_name, parse_options, Engine};
 
+mod inkling;
+pub use inkling::{InklingAllocation, InklingDraftFacts, InklingLoopFacts, InklingPool};
 /// State slots SGLang 0.5.20 and 0.5.21 keep per running request on a
 /// hybrid model with the radix cache, overlap scheduling and the extra
 /// state buffer on (their defaults): 3 plus 2 ping-pong slots. Every other
@@ -126,6 +128,9 @@ pub struct SglangPool {
     pub recurrent_slots: Option<u64>,
     pub recurrent_bytes: Option<u64>,
     pub speculative_scratch_bytes: Option<u64>,
+    /// ADR 0014 A26: visit-cache geometry and physical allocations, kept
+    /// separate from dense/hybrid per-token approximations.
+    pub looped: Option<InklingPool>,
 }
 
 /// ADR 0014 §5: SGLang's static pool and the margin left outside it. A
@@ -447,6 +452,17 @@ pub fn sglang_pool(
         .chain(&settings.extra_args)
         .cloned()
         .collect();
+    // ADR 0014 A25–A26: even public pool sizing must validate looped shares.
+    if settings.memory.share.is_some() {
+        return match config {
+            Ok(config) if inkling::is_looped(config) => {
+                inkling::engine_sized_pool(settings, &args, config, draft)
+            }
+            _ => Ok(left_to_sglang(
+                "fixed memory share: native KV/state capacity is unknown until startup",
+            )),
+        };
+    }
     let fixed_state = config
         .as_ref()
         .ok()
@@ -624,6 +640,9 @@ fn sized_pool(
         .chain(&settings.extra_args)
         .cloned()
         .collect();
+    if inkling::is_looped(config) {
+        return inkling::sized_pool(settings, &args, config, draft);
+    }
     let shape = match KvShape::from_config(config) {
         Ok(shape) => shape,
         Err(reason) => return Ok(left_to_sglang(reason)),
@@ -959,6 +978,11 @@ fn derived_request(settings: &SglangLaunchSettings, weights: u64) -> bool {
 /// size a derived request for the state.
 pub fn sglang_state_slot_bytes(checkpoint_root: &Path, args: &[String]) -> Option<i64> {
     let config = read_model_config(checkpoint_root).ok()?;
+    if inkling::is_looped(&config) {
+        return InklingLoopFacts::from_config(&config)
+            .ok()
+            .and_then(|layout| i64::try_from(layout.convolution_slot_bytes).ok());
+    }
     let hybrid = gated_delta_hybrid(&config, args)?;
     i64::try_from(hybrid.state_bytes)
         .ok()
@@ -1037,11 +1061,6 @@ pub fn sglang_sizing_for_launch(
     checkpoint_root: Option<&Path>,
     draft_root: Option<&Path>,
 ) -> super::SglangSizing {
-    // SPEC §8.2 / T52: leave every native pool at its declared/engine value.
-    // The share ceiling is not a KV byte grant for dense, hybrid or ReplaySSM.
-    if settings.memory.share.is_some() {
-        return super::sglang_sizing::fixed_share(settings);
-    }
     let config = checkpoint_root
         .ok_or_else(|| "the deployment resolves to no checkpoint directory".to_owned())
         .and_then(read_model_config);
@@ -1056,6 +1075,18 @@ pub fn sglang_sizing_for_launch(
         })
     });
     let draft = draft_path.as_deref().map(read_model_config);
+    // ADR 0014 A25–A26: inspect looped layouts before the native share shortcut.
+    if settings.memory.share.is_some() {
+        let pool = sglang_pool(
+            settings,
+            profile_args,
+            config.as_ref().map_err(Clone::clone),
+            draft
+                .as_ref()
+                .map(|config| config.as_ref().map_err(String::as_str)),
+        );
+        return super::sglang_sizing::fixed_share_pool(settings, pool);
+    }
     // A revision that declares its request and KV cache is not re-resolved
     // with the measured weights (found live 2026-10-03), so the launch sizes
     // them here, where it reads the checkpoint: the weight files of the

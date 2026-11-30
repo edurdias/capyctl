@@ -801,6 +801,28 @@ pub fn deep_wake_broken(engine: Engine, config: &serde_json::Value) -> bool {
         })
 }
 
+// SPEC §§6.2, 9.1 / ADR 0014 A26: looped-model parking is unmeasured.
+// Match checkpoint identity, never a filename or a served alias.
+fn inkling_loop_config(config: &serde_json::Value) -> bool {
+    match config.get("model_type").and_then(serde_json::Value::as_str) {
+        Some(kind) => matches!(kind, "inkling2_loop" | "inkling2_loop_text"),
+        None => config
+            .get("architectures")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|names| {
+                names.iter().any(|name| {
+                    matches!(
+                        name.as_str(),
+                        Some("Inkling2LoopForConditionalGeneration" | "Inkling2LoopForCausalLM")
+                    )
+                })
+            }),
+    }
+}
+
+const INKLING_LOOP_RESIDENCY: &str = "capability_missing:deep_park: Inkling2 loop checkpoints \
+    require residency: restart_only until park and wake have been measured";
+
 impl EffectiveDeployment {
     /// The directory this deployment's checkpoint must be inside: the host's
     /// model store for a local source, its sources store for a remote one
@@ -844,12 +866,24 @@ impl EffectiveDeployment {
     /// does not see the checkpoint (a server whose host holds it) cannot read
     /// its family; the host that launches it refuses it.
     pub fn deep_wake_refusal(&self) -> Option<&'static str> {
+        if !self.residency.parks() {
+            return None;
+        }
+        let config = self
+            .model
+            .resolved_path
+            .as_deref()
+            .and_then(|root| crate::context_fit::read_model_config(Path::new(root)).ok());
+        // A26: resident weights do not qualify the looped state for parking.
+        if config.as_ref().is_some_and(inkling_loop_config) {
+            return Some(INKLING_LOOP_RESIDENCY);
+        }
         let resident = matches!(
             &self.engine_config,
             capyctl_domain::launch::LaunchSettings::Sglang(settings)
                 if settings.weight_restore == "resident"
         );
-        if !self.residency.parks() || resident {
+        if resident {
             return None;
         }
         let modelopt = self.profile.engine == Engine::Sglang
@@ -860,15 +894,10 @@ impl EffectiveDeployment {
                 .as_deref()
                 .map(str::to_ascii_lowercase)
                 .is_some_and(|method| method.starts_with("modelopt") || method == "nvfp4");
-        let broken_family = || {
-            let Some(root) = self.model.resolved_path.as_deref() else {
-                return false;
-            };
-            crate::context_fit::read_model_config(Path::new(root))
-                .ok()
-                .is_some_and(|config| deep_wake_broken(self.profile.engine, &config))
-        };
-        (modelopt || broken_family()).then_some("capability_missing:deep_park")
+        let broken_family = config
+            .as_ref()
+            .is_some_and(|config| deep_wake_broken(self.profile.engine, config));
+        (modelopt || broken_family).then_some("capability_missing:deep_park")
     }
 
     /// Discrete GPU design §7 (review decision): the namespace a launch's
@@ -2013,6 +2042,28 @@ fn resolve_with(
         multi_gpu::communication_allowance(ranks),
         limits,
     );
+    let model = core::normalize_model(
+        d.model,
+        Some(&host.model_store),
+        Some(host.model_sources.root(&host.model_store)),
+    )?;
+    let inkling_loop = model
+        .resolved_path
+        .as_deref()
+        .and_then(|root| crate::context_fit::read_model_config(Path::new(root)).ok())
+        .as_ref()
+        .is_some_and(inkling_loop_config);
+    // SPEC §§6.2, 9.1 / ADR 0014 A26: no parking tier is qualified yet.
+    if inkling_loop
+        && d.residency
+            .is_some_and(|tier| tier != Residency::RestartOnly)
+    {
+        return Err(ConfigError::new(
+            ConfigErrorCode::UnsupportedCombination,
+            "residency",
+            INKLING_LOOP_RESIDENCY,
+        ));
+    }
     // ADR 0036 §7.2: an embeddings deployment parks only where its engine's
     // support data says embeddings parking passed; a stated `deep` elsewhere
     // is refused.
@@ -2024,6 +2075,9 @@ fn resolve_with(
         )?;
     }
     let residency = d.residency.unwrap_or_else(|| {
+        if inkling_loop {
+            return Residency::RestartOnly;
+        }
         // ADR 0030 §7: a decisions deployment restarts instead of parking.
         if d.api == DeploymentApi::Decisions {
             return Residency::RestartOnly;
@@ -2111,11 +2165,6 @@ fn resolve_with(
         None => resolve_engine_env(&profile.env, &approved_env, d.engine_config.env()),
     }
     .map_err(|e| invalid("engine_config.env", e.code()))?;
-    let model = core::normalize_model(
-        d.model,
-        Some(&host.model_store),
-        Some(host.model_sources.root(&host.model_store)),
-    )?;
     // ADR 0031 §8: the checkpoint directory `{model_dir}` renders comes from
     // the deployment's model, so it may not read as an option either.
     if profile.custom.is_some()

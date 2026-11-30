@@ -248,6 +248,32 @@ installation's fingerprint: a profile that changes line is drift. The native
 line needs no CUDA toolkit, so `cuda_home` does not apply to it
 ([TensorFold](../guide/engines.md#tensorfold)).
 
+**Inkling 2 Mini on a pinned SGLang build.** Interpreter selection does not
+qualify the build. Noneditable PR installations can register as uncertified
+SGLang, including version `0.0.0.dev1+g92e894ef9`; editable installs still
+refuse. Apply loader patches to installed package files before registering,
+not just retained source.
+The pinned PR changes mandatory `ServerArgs` fields: the current protected
+wrapper's core check/mapping is incompatible. Registration with parking
+disabled can succeed, but protected startup remains blocked until that
+runtime API is supported; do not bypass the core check.
+
+Use `residency: restart_only`, an explicit context such as
+`engine_config.context_length: 262144`,
+`engine_config.sglang.reasoning_parser: inkling`, and
+`engine_config.sglang.tool_call_parser: inkling2`. Auto parser selection
+stays unknown. Readiness/wake disable reasoning with
+`chat_template_kwargs.reasoning_effort: "none"`. Parking tiers refuse.
+
+Byte-grant accounting requires BF16 KV, page size 128 and SWA/full ratio 0.1;
+the optional bundled DSpark draft uses eight verification tokens. It
+distinguishes 24 weight layers from 48 cache visits, eight global and forty
+local caches, convolution state and the draft's caches. Unknown shapes or
+precision refuse. With a fixed share, actual native pool capacity stays
+unknown until reported; a declared context is not a fit guarantee. See
+[ADR 0014 A26](../design/adr/0014-deployment-engine-configuration.md#amendment-a26-inkling2-looped-visit-caches-262)
+for formulas, measured sizes, registration and live gates.
+
 Engine tuning such as vLLM's loader under deep parking
 (`engine_config.vllm.safetensors_load_strategy`: `eager` or `lazy`) is a deployment
 setting, written in the deployment file like every other `engine_config` field.

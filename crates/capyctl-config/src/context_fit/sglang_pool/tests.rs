@@ -1237,3 +1237,291 @@ fn sizing_distinguishes_dense_unknown_and_refused_allocations() {
         refused.context().warning.as_deref().unwrap()
     );
 }
+
+fn inkling_config() -> Value {
+    // T53: complete config, whitespace-only compaction, from checkpoint
+    // f3a7d6f69777e2713adaffbda1460581b1dabf60; A26 records provenance.
+    serde_json::from_str(include_str!("inkling_config.json")).unwrap()
+}
+
+fn inkling_settings() -> SglangLaunchSettings {
+    let mut found = settings(100 * GIB, 64 * GIB, Some(20 * GIB));
+    found.common.max_concurrent_requests = Some(48);
+    found.extra_args = [
+        "--page-size",
+        "128",
+        "--speculative-algorithm",
+        "DSPARK",
+        "--speculative-num-draft-tokens",
+        "8",
+    ]
+    .map(String::from)
+    .to_vec();
+    found
+}
+
+// T53: weight layers are not cache visits; config supplies the context alias.
+#[test]
+fn inkling_facts_distinguish_physical_layers_visits_and_bundled_draft() {
+    let facts = InklingLoopFacts::from_config(&inkling_config()).unwrap();
+    assert_eq!(facts.physical_layers, 24);
+    assert_eq!(facts.visits, 48);
+    assert_eq!((facts.global_visits, facts.local_visits), (8, 40));
+    assert_eq!(facts.context_limit, 1_048_576);
+    assert_eq!(facts.sliding_window, 1024);
+    assert_eq!(facts.global_bytes_per_token, 32_768);
+    assert_eq!(facts.local_bytes_per_token, 163_840);
+    assert_eq!(facts.convolution_slot_bytes, 2_506_752);
+    let draft = facts.bundled_draft.unwrap();
+    assert_eq!(
+        (
+            draft.layers,
+            draft.global_layers,
+            draft.local_layers,
+            draft.block_size
+        ),
+        (3, 1, 2, 8)
+    );
+    assert!(KvShape::from_config(&inkling_config())
+        .unwrap_err()
+        .contains("visit-cache"));
+    let mut config = inkling_config();
+    config["text_config"]["max_position_embeddings"] = json!(262_144);
+    assert_eq!(
+        InklingLoopFacts::from_config(&config)
+            .unwrap()
+            .context_limit,
+        262_144
+    );
+    config["text_config"]["max_position_embeddings"] = json!(0);
+    assert!(InklingLoopFacts::from_config(&config).is_err());
+}
+
+// T53: independent rounded engine-log values, not expectations derived from
+// the implementation. The retained native launch had NO context override.
+#[test]
+fn inkling_physical_allocations_match_the_retained_native_pool_log() {
+    let measured: Value = serde_json::from_str(include_str!("inkling_measured.json")).unwrap();
+    let layout = InklingLoopFacts::from_config(&inkling_config()).unwrap();
+    let n = |key: &str| measured[key].as_u64().unwrap();
+    let bytes = layout
+        .allocation(
+            n("full_tokens") as u32,
+            n("local_tokens") as u32,
+            n("page_size") as u32,
+            n("state_slots"),
+            n("running_requests") as u32,
+            n("draft_tokens"),
+        )
+        .unwrap();
+    let gib = |bytes: u64| format!("{:.2}", bytes as f64 / (1u64 << 30) as f64);
+    for (key, bytes) in [
+        ("target_global_key_gib", bytes.target_global_bytes / 2),
+        ("target_global_value_gib", bytes.target_global_bytes / 2),
+        ("target_local_key_gib", bytes.target_local_bytes / 2),
+        ("target_local_value_gib", bytes.target_local_bytes / 2),
+        ("draft_global_key_gib", bytes.draft_global_bytes / 2),
+        ("draft_global_value_gib", bytes.draft_global_bytes / 2),
+        ("draft_local_key_gib", bytes.draft_local_bytes / 2),
+        ("draft_local_value_gib", bytes.draft_local_bytes / 2),
+        ("convolution_gib", bytes.convolution_bytes),
+        (
+            "speculative_convolution_gib",
+            bytes.speculative_convolution_bytes,
+        ),
+    ] {
+        assert_eq!(gib(bytes), measured[key].as_str().unwrap(), "{key}");
+    }
+    assert_eq!(bytes.target_global_bytes, 38_730_203_136);
+    assert_eq!(bytes.target_local_bytes, 19_377_684_480);
+    assert_eq!(bytes.draft_global_bytes, 4_841_275_392);
+    assert_eq!(bytes.draft_local_bytes, 968_884_224);
+    assert_eq!(bytes.convolution_bytes, 2_659_663_872);
+    assert_eq!(bytes.speculative_convolution_bytes, 982_646_784);
+}
+
+// T53: fitting and frozen rendering use one allocation assessment, including
+// the bundled draft, page padding and the separate convolution pool.
+#[test]
+fn inkling_sizing_fits_visit_caches_not_physical_layers() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("config.json"),
+        include_str!("inkling_config.json"),
+    )
+    .unwrap();
+    let settings = inkling_settings();
+    let sized = sglang_sizing_for_launch(&settings, &[], Some(root.path()), None);
+    let physical = sized.breakdown().unwrap();
+    assert_eq!(physical.kv_tokens, Some(1_117_952));
+    assert_eq!(physical.kv_bytes_per_token, Some(61_440));
+    assert_eq!(physical.context.source, super::super::ContextSource::Fitted);
+    assert_eq!(physical.context.tokens, Some(1_048_576));
+    assert_eq!(physical.recurrent_slots, Some(240));
+    assert_eq!(physical.recurrent_bytes, Some(604_127_232));
+    assert_eq!(physical.speculative_scratch_bytes, Some(982_646_784));
+    let looped = physical.looped.as_ref().unwrap();
+    assert_eq!(looped.allocation.as_ref().unwrap().local_tokens, 111_744);
+    let rendered = sized.settings().unwrap();
+    assert_eq!(rendered.max_total_tokens, physical.kv_tokens);
+    assert_eq!(rendered.max_mamba_cache_size, Some(240));
+    assert_eq!(rendered.common.context_length, Some(1_048_576));
+    assert_eq!(
+        sglang_state_slot_bytes(root.path(), &settings.extra_args),
+        Some(2_506_752)
+    );
+    let mut declared = settings;
+    declared.common.context_length = Some(262_144);
+    let declared = sglang_sizing_for_launch(&declared, &[], Some(root.path()), None);
+    assert_eq!(declared.context().tokens, Some(262_144));
+    assert_eq!(
+        declared.context().source,
+        super::super::ContextSource::Declared
+    );
+    assert!(declared.context().warning.is_none());
+}
+
+// T53: no draft allocation is charged when speculation is off, while the
+// convolution pool still remains allocated.
+#[test]
+fn inkling_plain_layout_has_no_draft_cache_or_speculative_scratch() {
+    let mut settings = inkling_settings();
+    settings.extra_args = ["--page-size", "128"].map(String::from).to_vec();
+    let found = pool(&settings, &inkling_config()).unwrap();
+    assert_eq!(found.max_total_tokens, Some(1_397_504));
+    assert_eq!(found.kv_bytes_per_token, Some(49_152));
+    assert_eq!(found.speculative_scratch_bytes, Some(0));
+    let allocation = found.looped.unwrap().allocation.unwrap();
+    assert_eq!(allocation.draft_global_bytes, 0);
+    assert_eq!(allocation.draft_local_bytes, 0);
+    assert_eq!(allocation.convolution_bytes, 604_127_232);
+}
+
+// T53: unknown loop shapes/precision and unpriced state never masquerade as
+// a dense layout or fall back to unbounded engine sizing.
+#[test]
+fn inkling_unaccounted_shapes_precision_and_state_are_refused() {
+    let config = inkling_config();
+    let settings = inkling_settings();
+    for (key, value) in [
+        ("is_varloop", json!(true)),
+        ("core_end", json!(25)),
+        ("num_passes", json!(1)),
+    ] {
+        let mut changed = config.clone();
+        changed["text_config"]["loop_config"][key] = value;
+        assert!(pool(&settings, &changed).is_err(), "{key}");
+    }
+    let mut changed = config.clone();
+    changed["text_config"]["local_layer_ids"] = json!([0, 0]);
+    assert!(pool(&settings, &changed).is_err());
+    let mut changed = settings.clone();
+    changed.common.kv_cache_dtype = Some("fp8_e4m3".into());
+    assert!(pool(&changed, &config).unwrap_err().contains("BF16"));
+    let mut changed = settings.clone();
+    changed.memory.request_bytes = 84 * GIB;
+    assert!(pool(&changed, &config)
+        .unwrap_err()
+        .contains("convolution state"));
+    let mut changed = settings.clone();
+    changed.memory.kv_cache_bytes = 64 << 20;
+    assert!(pool(&changed, &config)
+        .unwrap_err()
+        .contains("sliding-window"));
+    let mut changed = settings.clone();
+    changed
+        .extra_args
+        .extend(["--inkling2-loop-share-cache".into()]);
+    assert!(pool(&changed, &config)
+        .unwrap_err()
+        .contains("cannot account"));
+    let mut changed = config;
+    changed["mtp_config"]["torch_dtype"] = json!("float16");
+    assert!(pool(&settings, &changed).unwrap_err().contains("precision"));
+}
+
+// T53 / ADR 0014 A25–A26: a share retains requirements, never inferred capacity.
+#[test]
+fn inkling_fixed_share_keeps_context_and_unknown_native_allocations() {
+    use capyctl_domain::launch::MemoryShare;
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("config.json"),
+        include_str!("inkling_config.json"),
+    )
+    .unwrap();
+    let mut settings = inkling_settings();
+    settings.common.context_length = Some(262_144);
+    settings.memory.share = Some(MemoryShare {
+        units: 8_000_000_000,
+        total_bytes: 128 * GIB,
+    });
+    for cap in [None, Some(300_000)] {
+        settings.max_total_tokens = cap;
+        let sized = sglang_sizing_for_launch(&settings, &[], Some(root.path()), None);
+        let breakdown = sized.breakdown().unwrap();
+        assert_eq!(breakdown.context.tokens, Some(262_144));
+        assert_eq!(
+            breakdown.context.source,
+            super::super::ContextSource::Declared
+        );
+        assert_eq!(breakdown.kv_tokens, None);
+        assert_eq!(breakdown.kv_bytes_per_token, None);
+        assert_eq!(breakdown.recurrent_slots, None);
+        assert_eq!(breakdown.recurrent_bytes, None);
+        assert_eq!(breakdown.speculative_scratch_bytes, None);
+        let looped = breakdown.looped.as_ref().unwrap();
+        assert_eq!(looped.layout.visits, 48);
+        assert!(looped.allocation.is_none());
+        assert_eq!(sized.settings().unwrap(), &settings);
+        let generic = super::super::sglang_sizing::fixed_share(&settings);
+        assert_eq!(
+            breakdown.static_bytes,
+            generic.breakdown().unwrap().static_bytes
+        );
+        let original = looped.clone();
+        settings.memory.share.as_mut().unwrap().total_bytes = 160 * GIB;
+        let larger = sglang_sizing_for_launch(&settings, &[], Some(root.path()), None);
+        assert_eq!(larger.breakdown().unwrap().looped.as_ref(), Some(&original));
+        assert_eq!(larger.settings().unwrap().max_total_tokens, cap);
+    }
+}
+
+// T53: the lower public shortcut and launch path both refuse unknown loop layouts.
+#[test]
+fn inkling_fixed_share_still_validates_shapes_precision_and_overrides() {
+    use capyctl_domain::launch::MemoryShare;
+    let mut settings = inkling_settings();
+    settings.common.context_length = Some(262_144);
+    settings.memory.share = Some(MemoryShare {
+        units: 8_000_000_000,
+        total_bytes: 128 * GIB,
+    });
+    let root = tempfile::tempdir().unwrap();
+    let config = inkling_config();
+    let mut bad_shape = config.clone();
+    bad_shape["text_config"]["loop_config"]["is_varloop"] = json!(true);
+    let mut bad_precision = settings.clone();
+    bad_precision.common.kv_cache_dtype = Some("fp8_e4m3".into());
+    let mut bad_args = settings.clone();
+    bad_args
+        .extra_args
+        .push("--inkling2-loop-share-cache".into());
+    for (settings, config) in [
+        (&settings, &bad_shape),
+        (&bad_precision, &config),
+        (&bad_args, &config),
+    ] {
+        assert!(pool(settings, config).is_err());
+        std::fs::write(
+            root.path().join("config.json"),
+            serde_json::to_vec(config).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            sglang_sizing_for_launch(settings, &[], Some(root.path()), None)
+                .settings()
+                .is_err()
+        );
+    }
+}

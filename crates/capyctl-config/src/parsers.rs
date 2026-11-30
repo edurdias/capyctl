@@ -27,6 +27,11 @@
 //! name or `none` it is refused at resolution. TensorFold handles tool calls
 //! itself and has no setting.
 //!
+//! Inkling's typed content blocks are not Qwen markup. On SGLang PR #51926
+//! (92e894ef), operators can explicitly choose tool parser `inkling2` (or
+//! `inkling`) and reasoning parser `inkling`; `auto` does not guess these
+//! from a generic template. SPEC §10: parsing remains the engine's job.
+//!
 //! Like the fitted context (`context_fit`), the choice is made where the
 //! checkpoint is read, at launch render; it is not part of the effective
 //! configuration.

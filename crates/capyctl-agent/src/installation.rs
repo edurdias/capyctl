@@ -1880,6 +1880,103 @@ mod tests {
         );
     }
 
+    // T53 — SPEC §8.1: the noneditable PR install copies code into
+    // site-packages; patching only its retained source is not installed drift.
+    #[test]
+    fn an_inkling_build_measures_installed_code_not_its_source_checkout() {
+        let dir = venv(Engine::Sglang, "0.0.0.dev1+g92e894ef9");
+        let executable = dir.path().join("bin/python3");
+        let site = dir.path().join("lib/python3.12/site-packages");
+        std::fs::write(
+            site.join("sglang-0.0.0.dev1+g92e894ef9.dist-info/direct_url.json"),
+            r#"{"url":"file:///home/me/source/python","dir_info":{}}"#,
+        )
+        .unwrap();
+        let source = dir
+            .path()
+            .join(".cache/src/sglang/python/sglang/inkling2.py");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&source, "# original loader\n").unwrap();
+        let installed = site.join("sglang/inkling2.py");
+        std::fs::copy(&source, &installed).unwrap();
+        assert_eq!(unsupported_installation(Engine::Sglang, &executable), None);
+        let measurer = InstallationMeasurer::new();
+        let mut status = capyctl_protocol::pb::RuntimeProfileStatus {
+            name: "inkling".into(),
+            ..Default::default()
+        };
+        register_profile(
+            &measurer,
+            &serde_json::json!({"engine": "sglang", "executable": executable}),
+            &mut status,
+        );
+        assert_eq!(status.installation_version, "0.0.0.dev1+g92e894ef9");
+        assert_eq!(status.installation_state, "measured");
+        let digest = status.installation_digest.clone();
+        let registry =
+            InstallationRegistry::from_inventory(&capyctl_protocol::pb::ReportInventory {
+                profiles: vec![status],
+                ..Default::default()
+            });
+        std::fs::write(&source, "# FP8 attention loader patch\n").unwrap();
+        assert_eq!(
+            registry.verify(
+                "inkling",
+                Engine::Sglang,
+                &executable,
+                InstallationDrift::Refuse
+            ),
+            Ok(digest)
+        );
+        // Applying that same patch to the installed package changes the
+        // fingerprint even though METADATA still reports the same version.
+        std::fs::copy(&source, &installed).unwrap();
+        assert_eq!(
+            registry.verify(
+                "inkling",
+                Engine::Sglang,
+                &executable,
+                InstallationDrift::Refuse
+            ),
+            Err("installation_drift")
+        );
+        assert_eq!(
+            measurer
+                .measure(Engine::Sglang, &executable)
+                .unwrap()
+                .version,
+            "0.0.0.dev1+g92e894ef9"
+        );
+    }
+
+    // T53 — SPEC §9.2: a development version never bypasses the editable
+    // refusal; the protected entry does not execute source-discovery hooks.
+    #[test]
+    fn an_editable_inkling_development_build_remains_refused() {
+        let dir = venv(Engine::Sglang, "0.0.0.dev1+g92e894ef9");
+        let executable = dir.path().join("bin/python3");
+        let site = dir.path().join("lib/python3.12/site-packages");
+        let checkout = dir.path().join(".cache/src/sglang/python/sglang");
+        std::fs::create_dir_all(checkout.parent().unwrap()).unwrap();
+        std::fs::rename(site.join("sglang"), &checkout).unwrap();
+        std::fs::write(
+            site.join("sglang-0.0.0.dev1+g92e894ef9.dist-info/direct_url.json"),
+            r#"{"url":"file:///home/me/source/python","dir_info":{"editable":true}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            InstallationMeasurer::new().measure(Engine::Sglang, &executable),
+            Err(FingerprintError::NotFound)
+        );
+        let registry = InstallationRegistry::from_inventory(&Default::default());
+        for policy in [InstallationDrift::Warn, InstallationDrift::Refuse] {
+            assert_eq!(
+                registry.verify("inkling", Engine::Sglang, &executable, policy),
+                Err(EDITABLE_REFUSAL)
+            );
+        }
+    }
+
     // T21 T22: any change to the package's files is a different digest.
     #[test]
     fn a_changed_file_changes_the_digest() {

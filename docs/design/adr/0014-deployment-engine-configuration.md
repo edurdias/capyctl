@@ -1929,3 +1929,163 @@ They must prove the exact resolved share, requested context and actual native
 pool, startup/Ready footprint and free-reserve behavior on both memory shapes,
 observed-overrun failure and owned termination, and later in-bound measured
 peak reuse. Native recipe evidence alone does not qualify a managed launch.
+## Amendment A26: Inkling2 looped visit caches (#262)
+
+### Decision and limits
+
+Governing: SPEC §§6.1–6.2, 7.2, 7.5, 8.1–8.2 and 17; T53.
+Inkling2 loop checkpoints get a separate SGLang layout. Physical layers
+price weights; visits price caches. The context limit is
+`max_position_embeddings`, or `text_config.model_max_length` when absent.
+This alias is not a generic rename for other families.
+
+The accounted path is one rank, BF16 model/KV/convolution storage, page size 128,
+separate full/SWA pools, SWA/full token ratio 0.1, and no draft or the
+checkpoint's bundled DSpark draft. Verification uses the checkpoint's
+block size (eight for Mini, gamma seven). Different precision, variable
+loops, shared-cache/pass overrides, unified-pool storage and unaccounted
+state/layout overrides refuse. They never become a dense-layer estimate.
+FP8 attention weights do not imply FP8 KV.
+
+Byte-grant launches fit KV plus page padding and reserve convolution
+slots beside weights and KV. MTP weights already belong to the checkpoint
+weight total (`mtp.safetensors` included), without a second charge.
+Six convolution tensors exist at every visit, including both global/local
+K,V pairs. Temporal SSM state is empty.
+
+With a fixed share (A25), SGLang profiles and sizes its own pools.
+CapyCTL retains layout facts but reports actual KV token capacity,
+convolution slots and allocated bytes as unknown until observed.
+The required declared context remains a requirement, not proven capacity.
+A physical-domain share ceiling is not a KV byte grant. The candidate's
+262144 context and the native measurement without a context override
+(1048576 model limit) are different configurations.
+
+Inkling2 loop deployments use `restart_only` until lifecycle is measured.
+Explicit `deep` or `host_backed` refuses, including resident-weight parking.
+The launching host repeats the family gate after deferred inspection.
+
+Use explicit reasoning parser `inkling` and tools `inkling2`. Explicit
+precedence is unchanged; `auto` stays unknown rather than guessing Qwen
+markup. The pinned chat template defaults effort to 0.9, ignores
+`enable_thinking`, and maps `reasoning_effort: "none"` to zero.
+Readiness/wake put that value in `chat_template_kwargs`, selected by
+checkpoint identity, not served alias. Other families keep their probe.
+
+### Formula evidence
+
+Engine sources below pin `92e894ef904bfdb5c0cf2f2a541cbd4eec023573`.
+The [checkpoint config][a26-config] pins
+`f3a7d6f69777e2713adaffbda1460581b1dabf60`. [Generation config][a26-generation]
+supplies sampling defaults only. [Quantization config][a26-quant] mixes NVFP4, MXFP8, FP8 and
+unquantized weights; its MTP group is BF16. It changes no measured BF16
+KV/convolution formula.
+
+Let L be physical layers, [a,b) loop core, P passes, H KV heads, D head
+width, U hidden width, K convolution kernel, F full tokens, S local tokens,
+p page size, M usable state slots, R running requests and B draft tokens.
+Bytes below describe tensors, not allocator/process totals.
+
+| Component | Formula and Mini value | Evidence |
+|---|---|---|
+| Visits | V=L+(b−a)(P−1)=24+12×2=48 | [Loop/cache mapping][a26-loop], lines 122–134, 174–203 |
+| Local/global visits | local=20+10×2=40; global=V−local=8 | Same mapping and checkpoint `local_layer_ids` |
+| Context | 1048576 from `model_max_length` | [Constructor][a26-loop], lines 75–77 |
+| Global target KV | (F+p)×2×8×128×2×8=(F+p)×32768 | [Pool geometry][a26-pools], lines 858–871; [padding page][a26-memory], lines 2686–2758 |
+| Local target KV | (S+p)×2×8×128×2×40=(S+p)×163840 | Same geometry; S=floor(F×0.1/p)×p, solver lines 1029–1069 |
+| Bundled draft | one global and two local layers: (F+p)×4096 and (S+p)×8192 | [MTP conversion][a26-loop], lines 309–355; independently confirmed by retained log |
+| Conservative KV charge | 32768+0.1×163840+3×4096=61440 bytes per full token; reserve padding pages first | [Solver][a26-pools], lines 143–162, 956–973, 1078–1087 charges all draft layers at full capacity, although physical local allocation is smaller |
+| Convolution slot | V×(K−1)×[2HD+2H_local D_local+2U]×2=2506752 bytes | [Six BF16 tensors][a26-conv], lines 218–255; every visit has state, loop mapping lines 191–203 |
+| Main convolution | (M+1)×2506752; five usable slots per planned running request | [Slot policy][a26-state], lines 3374–3411; [physical tensors][a26-memory], lines 742–748 |
+| Speculative convolution | (R+1)×B×2506752; no deduplication | [Inkling disables dedup][a26-conv], lines 408–421; [dense intermediate windows][a26-memory], lines 983–1007 |
+| Local admission | S strictly greater than window+p | [SWA validation][a26-pools], lines 280–297 |
+
+The padding reservation is a conservative CapyCTL bound on physical tensors;
+the engine's token charge does not subtract it itself. Generic startup
+overhead remains an estimate, not a measured Inkling peak. [INFERENCE]
+It does not prove enough first-start room; conservative startup admission
+and a managed live measurement still apply.
+
+### Planned bytes and measured native pools
+
+The fixture retains [log Git blob][a26-log]
+`5a2ec477993974593a5ab500cbcd336338826fc6` values:
+F=1181824, S=118144, p=128, M=1060, R=48, B=8.
+This evaluates formulas at observed capacities; it does not predict
+profiled free memory from a static fraction.
+
+| Pool | Planned bytes | Planned GiB | Measured GiB |
+|---|---:|---:|---:|
+| Target global K / V, each | 19365101568 | 18.04 | 18.04 / 18.04 |
+| Target local K / V, each | 9688842240 | 9.02 | 9.02 / 9.02 |
+| Draft global K / V, each | 2420637696 | 2.25 | 2.25 / 2.25 |
+| Draft local K / V, each | 484442112 | 0.45 | 0.45 / 0.45 |
+| Main convolution | 2659663872 | 2.48 | 2.48 |
+| Speculative convolution | 982646784 | 0.92 | 0.92 |
+
+A separate deterministic 64 GiB KV byte grant plans 1117952 full tokens,
+111744 local tokens, and caps undeclared context at 1048576. For 48
+running requests it plans 240 usable convolution slots (604127232 bytes
+with padding) and 982646784 scratch bytes. This is not equivalent to the
+native 0.80-share measurement.
+
+### PR installation registration
+
+The retained installer uses `pip install --no-build-isolation --no-deps`
+on its source directory, without `-e`. Both install reports record
+`sglang 0.0.0.dev1+g92e894ef9` with noneditable `dir_info: {}`.
+Existing metadata detection accepts it as uncertified built-in SGLang;
+`engine add --custom` is not needed. Editable installs remain refused.
+CPU characterization covers both cases.
+
+The three-file loader patch must reach installed `site-packages` as well
+as retained source, as the recipe directs. Patching source alone changes
+neither running code nor its fingerprint. Register after patching:
+
+```sh
+capyctl --config /home/me/host.yaml engine add \
+  /home/me/sglang-inkling-pr51926-venv/bin/python3 \
+  --name sglang-inkling --deep-park disabled --drift refuse
+```
+
+Readable distribution metadata and installed package files, including
+all three patches, are required. `direct_url.json` records provenance;
+it is not a substitute fingerprint. No proven detection bug justified
+weakening existing checks.
+
+Registration itself computes core capabilities but consumes only the
+parking result; `--deep-park disabled` does not enforce core compatibility.
+Static inspection found a concrete protected-launch API blocker in this
+pin: its `ServerArgs` no longer declares `enable_dp_attention`,
+`smg_grpc_mode` or `smg_http_sidecar_port`, which CapyCTL's core check and
+constructor mapping still require. The PR replaces the first with
+`attn_dp_size`; its serving namespace has newer gRPC/sidecar fields.
+See [removed arguments][a26-removed] and [serving fields][a26-serving].
+The protected core check must stay closed. Supporting that API requires
+a runtime mapping migration, not a version-detection exception. Successful
+registration does not currently establish a launchable protected PR build.
+
+### Live gate
+
+CPU and Fake-engine tests are not qualification. A managed protected
+launch on GB10 must prove wrapper/import and protected-API compatibility,
+exact resolved arguments/environment, BF16 target/draft KV and convolution
+allocations, requested context admission (262144 separately from the
+native 1048576 limit), exact-OK readiness with effort disabled, explicit
+parser behavior, and repeated stop/reinitialize/wake with correct process
+cleanup and reservations. Measure startup peak and retained footprint
+under the registered patched build. No whole-model parking, engine
+qualification or native-command equivalence is claimed.
+
+[a26-config]: https://huggingface.co/capyctl/Inkling-2-Mini-NVFP4-FP8/raw/f3a7d6f69777e2713adaffbda1460581b1dabf60/config.json
+[a26-loop]: https://github.com/sgl-project/sglang/blob/92e894ef904bfdb5c0cf2f2a541cbd4eec023573/python/sglang/srt/configs/inkling2.py
+[a26-pools]: https://github.com/sgl-project/sglang/blob/92e894ef904bfdb5c0cf2f2a541cbd4eec023573/python/sglang/srt/model_executor/pool_configurator.py
+[a26-conv]: https://github.com/sgl-project/sglang/blob/92e894ef904bfdb5c0cf2f2a541cbd4eec023573/python/sglang/srt/configs/inkling.py
+[a26-state]: https://github.com/sgl-project/sglang/blob/92e894ef904bfdb5c0cf2f2a541cbd4eec023573/python/sglang/srt/mem_cache/kv_cache_configurator.py
+[a26-memory]: https://github.com/sgl-project/sglang/blob/92e894ef904bfdb5c0cf2f2a541cbd4eec023573/python/sglang/srt/mem_cache/memory_pool.py
+[a26-removed]: https://github.com/sgl-project/sglang/blob/92e894ef904bfdb5c0cf2f2a541cbd4eec023573/python/sglang/srt/server_args.py#L218-L260
+[a26-serving]: https://github.com/sgl-project/sglang/blob/92e894ef904bfdb5c0cf2f2a541cbd4eec023573/python/sglang/srt/arg_groups/fields/serving.py
+
+[a26-generation]: https://huggingface.co/capyctl/Inkling-2-Mini-NVFP4-FP8/raw/f3a7d6f69777e2713adaffbda1460581b1dabf60/generation_config.json
+[a26-quant]: https://huggingface.co/capyctl/Inkling-2-Mini-NVFP4-FP8/raw/f3a7d6f69777e2713adaffbda1460581b1dabf60/hf_quant_config.json
+[a26-log]: https://api.github.com/repos/edurdias/capyctl-recipes/git/blobs/5a2ec477993974593a5ab500cbcd336338826fc6
