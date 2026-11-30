@@ -1336,13 +1336,89 @@ fn public_origin_address(address: IpAddr) -> bool {
                 return public_origin_address(IpAddr::V4(mapped));
             }
             let segments = ip.segments();
+            // ADR 0044 §2: transition mechanisms must not disguise private IPv4.
+            let embedded = if segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0]
+                || segments[..6] == [0, 0, 0, 0, 0, 0]
+            {
+                Some((segments[6], segments[7]))
+            } else if segments[0] == 0x2002 {
+                Some((segments[1], segments[2]))
+            } else {
+                None
+            };
+            if let Some((high, low)) = embedded {
+                let [a, b] = high.to_be_bytes();
+                let [c, d] = low.to_be_bytes();
+                return public_origin_address(IpAddr::V4(std::net::Ipv4Addr::new(a, b, c, d)));
+            }
             !ip.is_loopback()
                 && !ip.is_unspecified()
                 && !ip.is_multicast()
                 && segments[0] & 0xfe00 != 0xfc00
                 && segments[0] & 0xffc0 != 0xfe80
+                && segments[0] & 0xffc0 != 0xfec0
+                && segments[..4] != [0x100, 0, 0, 0]
+                && segments[..2] != [0x2001, 0]
                 && !(segments[0] == 0x2001 && segments[1] == 0x0db8)
         }
+    }
+}
+
+#[cfg(test)]
+mod address_security_regressions {
+    use super::*;
+
+    #[test]
+    fn t57_t58_transition_addresses_apply_ipv4_policy() {
+        // ADR 0044 §2: public-origin checks include embedded IPv4 peers.
+        for ipv4 in [
+            "0.0.0.0",
+            "10.0.0.1",
+            "127.0.0.1",
+            "169.254.169.254",
+            "172.16.0.1",
+            "192.168.1.1",
+            "100.64.0.1",
+            "198.18.0.1",
+            "192.0.2.1",
+            "224.0.0.1",
+            "255.255.255.255",
+            "8.8.8.8",
+        ] {
+            let ip: std::net::Ipv4Addr = ipv4.parse().unwrap();
+            let expected = public_origin_address(IpAddr::V4(ip));
+            let [a, b, c, d] = ip.octets();
+            let high = u16::from_be_bytes([a, b]);
+            let low = u16::from_be_bytes([c, d]);
+            for address in [
+                format!("64:ff9b::{high:x}:{low:x}"),
+                format!("2002:{high:x}:{low:x}::"),
+                format!("::{high:x}:{low:x}"),
+                format!("::ffff:{high:x}:{low:x}"),
+            ] {
+                assert_eq!(
+                    public_origin_address(address.parse().unwrap()),
+                    expected,
+                    "{address}"
+                );
+            }
+        }
+        for address in [
+            "fec0::1",
+            "feff:ffff::1",
+            "100::1",
+            "100:0:0:0:ffff::1",
+            "2001::1",
+            "2001:0:ffff::1",
+        ] {
+            assert!(
+                !public_origin_address(address.parse().unwrap()),
+                "{address}"
+            );
+        }
+        assert!(public_origin_address(
+            "2606:4700:4700::1111".parse().unwrap()
+        ));
     }
 }
 
