@@ -20,6 +20,8 @@ pub struct SglangBreakdown {
     /// All intermediate states, or ReplaySSM rings and convolution windows.
     pub speculative_scratch_bytes: Option<u64>,
     pub static_bytes: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub looped: Option<super::InklingPool>,
 }
 
 /// Immutable launch-time sizing. No checkpoint reads or pool calculations occur
@@ -122,6 +124,40 @@ pub(super) fn resolve(
         )
     };
     if !host_fixed {
+        // SPEC §§7.5, 17 / ADR 0014 A26: the looped layout fits full and
+        // window caches together, including the bundled draft and padding.
+        // Generic physical-layer fitting must not overwrite that assessment.
+        if let Ok(pool) = &pool {
+            if let Some(looped) = &pool.looped {
+                let capacity = pool.max_total_tokens.or(settings.max_total_tokens);
+                context = ContextFit {
+                    tokens: settings.common.context_length.or_else(|| {
+                        capacity
+                            .map(|tokens| u64::from(tokens).min(looped.layout.context_limit) as u32)
+                    }),
+                    source: if settings.common.context_length.is_some() {
+                        ContextSource::Declared
+                    } else {
+                        ContextSource::Fitted
+                    },
+                    reason: pool.reason.clone(),
+                    warning: settings.common.context_length.and_then(|declared| {
+                        if u64::from(declared) > looped.layout.context_limit {
+                            Some(
+                                "declared context exceeds Inkling's checkpoint context limit"
+                                    .into(),
+                            )
+                        } else if capacity.is_some_and(|capacity| declared > capacity) {
+                            Some("declared context exceeds Inkling's full KV pool".into())
+                        } else {
+                            None
+                        }
+                    }),
+                    running_limit: pool.running_limit,
+                    streams: None,
+                };
+            }
+        }
         match &pool {
             Ok(pool) => {
                 context.running_limit = pool.running_limit;
@@ -163,6 +199,7 @@ pub(super) fn resolve(
             recurrent_bytes: pool.recurrent_bytes,
             speculative_scratch_bytes: pool.speculative_scratch_bytes,
             static_bytes: super::static_pool_bytes(&rendered.memory).1,
+            looped: pool.looped,
         };
         (rendered, breakdown)
     });

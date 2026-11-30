@@ -1,0 +1,22 @@
+{
+  "engine_commit": "92e894ef904bfdb5c0cf2f2a541cbd4eec023573",
+  "checkpoint_revision": "f3a7d6f69777e2713adaffbda1460581b1dabf60",
+  "retained_log_git_blob": "5a2ec477993974593a5ab500cbcd336338826fc6",
+  "context_limit": 1048576,
+  "full_tokens": 1181824,
+  "local_tokens": 118144,
+  "page_size": 128,
+  "state_slots": 1060,
+  "running_requests": 48,
+  "draft_tokens": 8,
+  "target_global_key_gib": "18.04",
+  "target_global_value_gib": "18.04",
+  "target_local_key_gib": "9.02",
+  "target_local_value_gib": "9.02",
+  "draft_global_key_gib": "2.25",
+  "draft_global_value_gib": "2.25",
+  "draft_local_key_gib": "0.45",
+  "draft_local_value_gib": "0.45",
+  "convolution_gib": "2.48",
+  "speculative_convolution_gib": "0.92"
+}

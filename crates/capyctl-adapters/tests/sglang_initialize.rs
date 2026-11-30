@@ -646,12 +646,66 @@ async fn initialize_spawns_protected_waits_probes_and_reports_the_group() {
     assert_eq!(probe.body["model"], MODEL);
     assert_eq!(probe.body["max_tokens"], 8);
     assert_eq!(probe.body["temperature"], 0);
+    assert!(probe.body.get("chat_template_kwargs").is_none());
     assert_eq!(probe.body["messages"][0]["content"], "Say ready.");
     assert!(tool.present_calls.load(Ordering::SeqCst) >= 1);
     assert!(_stub.polls.load(Ordering::SeqCst) >= 1);
     // ADR 0014 amendment A12: no compiler ran, so no build is reported.
     assert!(observation.kernel_builds.is_empty());
     std::fs::remove_file(&log).ok();
+}
+
+// T53: readiness uses the same host-local checkpoint identity as wake, not
+// the served alias, and the Inkling template must not spend its eight tokens
+// at the default reasoning effort of 0.9.
+#[tokio::test]
+async fn inkling_readiness_probe_disables_reasoning_effort() {
+    for (config, expected) in [
+        (
+            json!({"model_type": "inkling2_loop"}),
+            Some(json!({"reasoning_effort": "none"})),
+        ),
+        (
+            json!({"architectures": ["Inkling2LoopForConditionalGeneration"]}),
+            Some(json!({"reasoning_effort": "none"})),
+        ),
+        (json!({"model_type": "qwen3"}), None),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("config.json"), config.to_string()).unwrap();
+        let log = root.path().join("engine.log");
+        std::fs::write(&log, "").unwrap();
+        let (stub, port) = serve_stub(MODEL, 0, INFERENCE, 0).await;
+        let base = frozen_launch(port);
+        let launch = NativeLaunch::from_frozen_store(
+            base.metadata().clone(),
+            root.path().to_str().unwrap().into(),
+            base.executable().into(),
+            base.inference_credential_ref().into(),
+            base.admin_credential_ref().into(),
+            base.settings().clone(),
+        );
+        let tool = Arc::new(ScriptedTool::alive(api_identity(), vec![worker0()]));
+        let adapter = equipped(launch, tool, &log);
+        let observation = adapter
+            .execute_persisted(&initialize_command(30_000))
+            .await
+            .unwrap();
+        assert!(observation.facts.contains(&Milestone::ModelUsable));
+        let requests = stub.requests.lock().unwrap();
+        let probes: Vec<_> = requests
+            .iter()
+            .filter(|request| request.path == "/v1/chat/completions")
+            .collect();
+        assert_eq!(probes.len(), 1);
+        assert_eq!(probes[0].authorization, format!("Bearer {INFERENCE}"));
+        assert_eq!(probes[0].body["model"], MODEL);
+        assert_eq!(probes[0].body["max_tokens"], 8);
+        assert_eq!(
+            probes[0].body.get("chat_template_kwargs"),
+            expected.as_ref()
+        );
+    }
 }
 
 /// ADR 0014 amendment A12: a compiler in the engine's group while it starts is

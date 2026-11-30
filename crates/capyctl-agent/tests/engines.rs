@@ -53,6 +53,73 @@ fn a_named_path_resolves_to_its_environment() {
     assert!(resolved.custom());
 }
 
+// T53 — SPEC §4.2, §8.1: a noneditable PR build is identified by its
+// installed metadata, not refused for an unqualified development version.
+#[test]
+fn inkling_pr_metadata_is_checked_without_importing_the_engine() {
+    const VERSION: &str = "0.0.0.dev1+g92e894ef9";
+    let dir = tempfile::tempdir().unwrap();
+    let env = dir.path().join("venv");
+    // A real interpreter checks importlib.metadata; no engine or dependency
+    // is installed, and the package below deliberately cannot be imported.
+    let created = std::process::Command::new("python3")
+        .args(["-I", "-B", "-m", "venv", "--without-pip"])
+        .arg(&env)
+        .output()
+        .unwrap();
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let site = std::fs::read_dir(env.join("lib"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("site-packages"))
+        .find(|path| path.is_dir())
+        .unwrap();
+    let package = site.join("sglang");
+    std::fs::create_dir(&package).unwrap();
+    std::fs::write(
+        package.join("__init__.py"),
+        "raise RuntimeError('version checks must not import the engine')\n",
+    )
+    .unwrap();
+    let dist = site.join(format!("sglang-{VERSION}.dist-info"));
+    std::fs::create_dir(&dist).unwrap();
+    std::fs::write(
+        dist.join("METADATA"),
+        format!("Metadata-Version: 2.4\nName: sglang\nVersion: {VERSION}\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        dist.join("direct_url.json"),
+        r#"{"url":"file:///home/me/source/python","dir_info":{}}"#,
+    )
+    .unwrap();
+    let mut roots = empty_roots(dir.path());
+    roots.extra.push(env.clone());
+    let found = detect(&roots, &ScanBounds::default());
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].engine, Engine::Sglang);
+    assert_eq!(found[0].version, VERSION);
+    assert!(found[0].custom);
+    for named in [&env, &env.join("bin/python3")] {
+        let resolved = resolve(named).unwrap();
+        assert_eq!(resolved.version, VERSION);
+        assert!(resolved.custom());
+        assert_eq!(
+            capyctl_agent::installation::unsupported_installation(
+                resolved.engine,
+                &resolved.executable
+            ),
+            None
+        );
+    }
+    let reported = check_version(&resolve(&env).unwrap(), Duration::from_secs(5)).unwrap();
+    assert_eq!(reported.version, VERSION);
+    assert_eq!(reported.build_fingerprint, VERSION);
+}
+
 // T37 (Review Focus 2): a venv's python3 is a symlink to the system
 // interpreter; resolution stays in the venv.
 #[test]

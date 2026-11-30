@@ -87,6 +87,14 @@ fn frozen_with(
     endpoint: String,
     settings: capyctl_domain::launch::SglangLaunchSettings,
 ) -> NativeLaunch {
+    frozen_at(endpoint, settings, "/private/checkpoint")
+}
+
+fn frozen_at(
+    endpoint: String,
+    settings: capyctl_domain::launch::SglangLaunchSettings,
+    checkpoint: &str,
+) -> NativeLaunch {
     NativeLaunch::from_frozen_store(
         NativeLaunchMetadata {
             binding_id: BINDING.into(),
@@ -108,7 +116,7 @@ fn frozen_with(
                 cuda_pci_index: None,
             },
         },
-        "/private/checkpoint".into(),
+        checkpoint.into(),
         "/opt/sglang/python".into(),
         "inference-ref".into(),
         "admin-ref".into(),
@@ -227,6 +235,13 @@ impl Fixture {
         settings: capyctl_domain::launch::SglangLaunchSettings,
         api: capyctl_config::effective::DeploymentApi,
     ) -> Self {
+        Self::build_at(settings, api, "/private/checkpoint").await
+    }
+    async fn build_at(
+        settings: capyctl_domain::launch::SglangLaunchSettings,
+        api: capyctl_config::effective::DeploymentApi,
+        checkpoint: &str,
+    ) -> Self {
         let observer = Arc::new(Observer(
             Mutex::new(SglangRuntimeObservation {
                 token: command(RuntimeAction::Park, "park").context.token,
@@ -271,7 +286,7 @@ impl Fixture {
             axum::serve(listener, app).await.unwrap();
         });
         let adapter = Arc::new(
-            SglangAdapter::from_frozen(&frozen_with(endpoint, settings), Some(observer))
+            SglangAdapter::from_frozen(&frozen_at(endpoint, settings, checkpoint), Some(observer))
                 .unwrap()
                 .with_credentials("inference-secret".into(), "admin-secret".into())
                 .with_api(api),
@@ -415,6 +430,62 @@ async fn restore_is_separate_from_reload_flush_and_accounted_probe() {
     assert!(requests[..3]
         .iter()
         .all(|r| r.authorization == "Bearer admin-secret"));
+}
+
+// T53: a served alias need not contain Inkling. The checkpoint determines the
+// bounded wake request; marker validation and accounting remain unchanged.
+#[tokio::test]
+async fn inkling_wake_probe_disables_reasoning_effort_by_checkpoint_identity() {
+    for (config, expected) in [
+        (
+            json!({"model_type": "inkling2_loop"}),
+            json!({"reasoning_effort": "none"}),
+        ),
+        (
+            json!({"model_type": "inkling2_loop_text"}),
+            json!({"reasoning_effort": "none"}),
+        ),
+        (
+            json!({"architectures": ["Inkling2LoopForConditionalGeneration"]}),
+            json!({"reasoning_effort": "none"}),
+        ),
+        (
+            json!({"model_type": "qwen3"}),
+            json!({"enable_thinking": false}),
+        ),
+        (
+            json!({"model_type": "qwen3", "architectures": ["Inkling2LoopForConditionalGeneration"]}),
+            json!({"enable_thinking": false}),
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("config.json"), config.to_string()).unwrap();
+        let f = Fixture::build_at(
+            capyctl_testkit::sglang_launch_settings(),
+            capyctl_config::effective::DeploymentApi::Chat,
+            root.path().to_str().unwrap(),
+        )
+        .await;
+        f.reply(
+            StatusCode::OK,
+            &json!({"model":MODEL,"choices":[{"index":0,
+                "message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]})
+            .to_string(),
+        );
+        let observation = f
+            .adapter
+            .execute_persisted(&f.next(RuntimeAction::Probe, "probe"))
+            .await
+            .unwrap();
+        assert_eq!(observation.facts, vec![Milestone::ModelUsable]);
+        let requests = f.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].path, "/v1/chat/completions");
+        assert_eq!(requests[0].authorization, "Bearer inference-secret");
+        assert_eq!(requests[0].body["model"], MODEL);
+        assert_eq!(requests[0].body["max_tokens"], 8);
+        assert_eq!(requests[0].body["chat_template_kwargs"], expected);
+    }
 }
 
 /// ADR 0036 §5, §7.2: an embeddings launch woken on SGLang is proven usable

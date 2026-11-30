@@ -57,6 +57,8 @@ use serde_json::Value;
 use super::{dtype_bytes, positive, read_model_config, KvShape};
 use crate::engine_policy::{matches_name, parse_options, Engine};
 
+mod inkling;
+pub use inkling::{InklingAllocation, InklingDraftFacts, InklingLoopFacts, InklingPool};
 /// State slots SGLang 0.5.20 and 0.5.21 keep per running request on a
 /// hybrid model with the radix cache, overlap scheduling and the extra
 /// state buffer on (their defaults): 3 plus 2 ping-pong slots. Every other
@@ -126,6 +128,9 @@ pub struct SglangPool {
     pub recurrent_slots: Option<u64>,
     pub recurrent_bytes: Option<u64>,
     pub speculative_scratch_bytes: Option<u64>,
+    /// ADR 0014 A26: visit-cache geometry and physical allocations, kept
+    /// separate from dense/hybrid per-token approximations.
+    pub looped: Option<InklingPool>,
 }
 
 /// ADR 0014 §5: SGLang's static pool and the margin left outside it. A
@@ -624,6 +629,9 @@ fn sized_pool(
         .chain(&settings.extra_args)
         .cloned()
         .collect();
+    if inkling::is_looped(config) {
+        return inkling::sized_pool(settings, &args, config, draft);
+    }
     let shape = match KvShape::from_config(config) {
         Ok(shape) => shape,
         Err(reason) => return Ok(left_to_sglang(reason)),
@@ -959,6 +967,11 @@ fn derived_request(settings: &SglangLaunchSettings, weights: u64) -> bool {
 /// size a derived request for the state.
 pub fn sglang_state_slot_bytes(checkpoint_root: &Path, args: &[String]) -> Option<i64> {
     let config = read_model_config(checkpoint_root).ok()?;
+    if inkling::is_looped(&config) {
+        return InklingLoopFacts::from_config(&config)
+            .ok()
+            .and_then(|layout| i64::try_from(layout.convolution_slot_bytes).ok());
+    }
     let hybrid = gated_delta_hybrid(&config, args)?;
     i64::try_from(hybrid.state_bytes)
         .ok()

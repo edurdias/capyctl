@@ -59,6 +59,8 @@ pub(super) struct ControlHttp {
     /// ADR 0014 amendment A17: the launch's park keeps the weights resident,
     /// so release and resume name the KV cache region alone.
     resident_weights: bool,
+    /// Checkpoint identity, never the operator-selected served alias.
+    inkling: bool,
 }
 
 pub(super) fn uncertain() -> RuntimeError {
@@ -171,6 +173,30 @@ impl ControlHttp {
             .no_proxy()
             .build()
             .map_err(|_| RuntimeError::Unsupported)?;
+        // SPEC §6.1: the pinned Inkling template reads reasoning_effort, not
+        // enable_thinking. Read identity on the host that owns the checkpoint.
+        let inkling =
+            capyctl_config::context_fit::read_model_config(std::path::Path::new(&checkpoint))
+                .ok()
+                .is_some_and(
+                    |config| match config.get("model_type").and_then(Value::as_str) {
+                        Some(kind) => matches!(kind, "inkling2_loop" | "inkling2_loop_text"),
+                        None => config
+                            .get("architectures")
+                            .and_then(Value::as_array)
+                            .is_some_and(|names| {
+                                names.iter().any(|name| {
+                                    matches!(
+                                        name.as_str(),
+                                        Some(
+                                            "Inkling2LoopForConditionalGeneration"
+                                                | "Inkling2LoopForCausalLM"
+                                        )
+                                    )
+                                })
+                            }),
+                    },
+                );
         Ok(Self {
             client,
             base,
@@ -179,6 +205,7 @@ impl ControlHttp {
             inference: header(inference)?,
             admin: header(admin)?,
             resident_weights: false,
+            inkling,
         })
     }
 
@@ -186,6 +213,10 @@ impl ControlHttp {
     pub(super) fn with_resident_weights(mut self, resident: bool) -> Self {
         self.resident_weights = resident;
         self
+    }
+
+    pub(super) fn is_inkling(&self) -> bool {
+        self.inkling
     }
 
     /// ADR 0028 §9 (decided 2026-10-06): the completion probe in SGLang's
@@ -361,11 +392,11 @@ impl ControlHttp {
             // punctuation (Qwen2.5-1.5B otherwise answers "OK."). Found live
             // 2026-10-02 (SGLang 0.5.20 and 0.5.21): Qwen3-4B spent all 8
             // tokens thinking, so every deep wake was left uncertain.
-            // `enable_thinking: false` asks the chat template to skip the
-            // trace; a template without the switch ignores it.
+            // The pinned Inkling template maps reasoning_effort "none" to 0;
+            // enable_thinking is ignored. Other families keep their switch.
             RuntimeAction::Probe => (
                 "/v1/chat/completions",
-                json!({"model":self.model,"messages":[{"role":"user","content":"Reply with exactly the two letters OK and nothing else. Do not add punctuation."}],"temperature":0,"max_tokens":8,"stream":false,"chat_template_kwargs":{"enable_thinking":false}}),
+                json!({"model":self.model,"messages":[{"role":"user","content":"Reply with exactly the two letters OK and nothing else. Do not add punctuation."}],"temperature":0,"max_tokens":8,"stream":false,"chat_template_kwargs": if self.inkling { json!({"reasoning_effort":"none"}) } else { json!({"enable_thinking":false}) }}),
             ),
             _ => return Err(RuntimeError::Unsupported),
         };

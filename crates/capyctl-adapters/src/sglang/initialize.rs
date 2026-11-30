@@ -526,12 +526,17 @@ async fn launch(
             )))
         })?;
     } else {
-        let body = json!({
+        let mut body = json!({
             "model": adapter.served_name(),
             "messages": [{"role": "user", "content": "Say ready."}],
             "max_tokens": 8,
             "temperature": 0,
         });
+        // SPEC §6.1: Inkling's template defaults to effort 0.9 and ignores
+        // enable_thinking. Disable it for the bounded readiness probe too.
+        if adapter.http.as_ref().is_some_and(|http| http.is_inkling()) {
+            body["chat_template_kwargs"] = json!({"reasoning_effort": "none"});
+        }
         let answer = crate::forward::startup_probe(adapter, &body.into(), probe_budget)
             .await
             .ok_or_else(|| {

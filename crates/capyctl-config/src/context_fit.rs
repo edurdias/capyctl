@@ -43,7 +43,8 @@ mod sglang_sizing;
 mod vllm_hybrid;
 pub(crate) use sglang_pool::{derived_request_bytes, derived_state_reserve};
 pub use sglang_pool::{
-    sglang_pool, sglang_sizing_for_launch, sglang_state_slot_bytes, static_pool_bytes, SglangPool,
+    sglang_pool, sglang_sizing_for_launch, sglang_state_slot_bytes, static_pool_bytes,
+    InklingAllocation, InklingDraftFacts, InklingLoopFacts, InklingPool, SglangPool,
     DISCRETE_BASELINE_ALLOWANCE_BYTES, STATE_SLOTS_PER_REQUEST, STATIC_OVERHEAD_BYTES,
 };
 pub use sglang_sizing::{SglangBreakdown, SglangSizing};
@@ -171,6 +172,14 @@ impl KvShape {
             Some(text) if text.is_object() && config.get("num_hidden_layers").is_none() => text,
             _ => config,
         };
+        // SPEC §7.2 / ADR 0014 A26: physical layers cannot price visit caches.
+        // Only the SGLang looped-layout arm can account for these models.
+        if config
+            .get("loop_config")
+            .is_some_and(|value| !value.is_null())
+        {
+            return Err("looped model requires engine-specific visit-cache accounting".into());
+        }
         if config.get("kv_lora_rank").is_some_and(|v| !v.is_null()) {
             return Err(
                 "multi-head latent attention: the engine's KV layout is not \
