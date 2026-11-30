@@ -1477,7 +1477,7 @@ CREATE INDEX startup_evidence_identity ON startup_measurements(evidence_version,
 "#;
 
 /// ADR 0044 §4: installer memory shares the real ledger; disk outlives workers.
-pub const SCHEMA_V65: &str = r#"
+pub const SCHEMA_V66: &str = r#"
 CREATE TABLE IF NOT EXISTS engine_install_charges(
   host_id TEXT NOT NULL,
   operation_id TEXT NOT NULL,

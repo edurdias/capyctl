@@ -12,7 +12,7 @@ use crate::schema::{
     SCHEMA_V39, SCHEMA_V4, SCHEMA_V40, SCHEMA_V41, SCHEMA_V42, SCHEMA_V43, SCHEMA_V44, SCHEMA_V45,
     SCHEMA_V46, SCHEMA_V47, SCHEMA_V48, SCHEMA_V49, SCHEMA_V5, SCHEMA_V50, SCHEMA_V51, SCHEMA_V52,
     SCHEMA_V53, SCHEMA_V54, SCHEMA_V55, SCHEMA_V56, SCHEMA_V57, SCHEMA_V58, SCHEMA_V59, SCHEMA_V6,
-    SCHEMA_V60, SCHEMA_V61, SCHEMA_V62, SCHEMA_V63, SCHEMA_V64, SCHEMA_V65, SCHEMA_V7, SCHEMA_V8,
+    SCHEMA_V60, SCHEMA_V61, SCHEMA_V62, SCHEMA_V63, SCHEMA_V64, SCHEMA_V66, SCHEMA_V7, SCHEMA_V8,
     SCHEMA_V9,
 };
 
@@ -125,7 +125,7 @@ pub const MIGRATIONS: &[&str] = &[
        config_json TEXT NOT NULL, fingerprint TEXT NOT NULL
      );",
     // ADR 0044 §§4–5: installer owners, live observations and retained bytes.
-    SCHEMA_V65,
+    SCHEMA_V66,
 ];
 
 /// The newest schema version this binary knows how to read and write.
@@ -381,13 +381,22 @@ mod tests {
         }
     }
 
-    // T33 T56 / ADR 0044 §4: main and 0.2.0-rc.1 end at V64. Installation
-    // advances their store without changing earlier schema or retained owners.
+    // T33 T58 / ADR 0044 §4: released V66 advances to installation V67
+    // without changing the released schema or retained owners.
     #[test]
-    fn v64_installer_upgrade_preserves_released_schema_and_owners() {
+    fn v65_installer_upgrade_preserves_released_schema_and_owners() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
         apply_through(&conn, 64).unwrap();
+        apply_through(&conn, 65).unwrap();
+        let source_detail: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name='model_sources'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(source_detail.contains("detail TEXT NOT NULL DEFAULT ''"));
         conn.execute_batch(
             "INSERT INTO deployments(id,name,kind,desired_state,admission_enabled,suspended,current_generation,schema_version,revision)
                VALUES('retained','retained','model','stopped',0,0,7,1,3);
@@ -445,7 +454,7 @@ mod tests {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .unwrap();
-        assert_eq!((version, stamps, epoch), (65, 65, 19));
+        assert_eq!((version, stamps, epoch), (66, 66, 19));
         let violations: bool = conn
             .prepare("PRAGMA foreign_key_check")
             .unwrap()
