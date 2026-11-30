@@ -2253,7 +2253,8 @@ fn validate_source(
     plan: &MaterializeSourcePlan,
     evidence: &pb::ModelSourceEvidence,
 ) -> Result<(), GroupIdentityError> {
-    let quiet = evidence.reason.is_empty() && !evidence.reservation_retained;
+    let quiet =
+        evidence.reason.is_empty() && evidence.detail.is_empty() && !evidence.reservation_retained;
     let ok = evidence.source_key == plan.source_key
         && match evidence.state.as_str() {
             "pending" => quiet && evidence.bytes_done == 0 && evidence.bytes_total == 0,
@@ -2267,6 +2268,7 @@ fn validate_source(
                 evidence.bytes_done == 0
                     && evidence.bytes_total == 0
                     && capyctl_config::model_source::reason::ALL.contains(&evidence.reason.as_str())
+                    && capyctl_config::model_source::valid_failure_detail(&evidence.detail)
             }
             _ => false,
         };

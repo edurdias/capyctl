@@ -589,6 +589,23 @@ fn status(value: &Value, names: &HostNames) -> String {
     // or a checkpoint the host cannot measure says why here, not only in
     // the JSON.
     let mut notes = Vec::new();
+    // ADR 0008 / T34: failed downloads retain their safe host-side context.
+    for source in d["model_sources"].as_array().into_iter().flatten() {
+        if source["state"] == "failed" {
+            let reason = source["reason"].as_str().unwrap_or("failed");
+            let detail = source["detail"].as_str().unwrap_or("");
+            notes.push(format!(
+                "Source      {}: {}{}",
+                clean(source["host_id"].as_str().unwrap_or("unknown")),
+                clean(reason),
+                if detail.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", clean(detail))
+                }
+            ));
+        }
+    }
     let op = &d["latest_operation"];
     if op["state"] == "pending" {
         if let Some(reason) = op["reason"].as_str().and_then(|r| r.lines().next()) {
@@ -1276,6 +1293,18 @@ mod tests {
             {"host_id": "01HOSTA", "name": "gpu-a"},
             {"host_id": "01HOSTB", "name": ""},
         ]}))
+    }
+
+    // T34 / ADR 0008: the operator sees the safe source failure context.
+    #[test]
+    fn status_shows_source_failure_detail() {
+        let detail =
+            "creating store directory sources/.capyctl/partial: permission_denied (os error 13)";
+        let value = json!({"name": "model", "model_sources": [{
+            "host_id": "host", "state": "failed", "reason": "io_error", "detail": detail
+        }]});
+        let out = render(View::Status, &value, &HostNames::new());
+        assert!(out.contains(&format!("io_error: {detail}")), "{out}");
     }
 
     // T46 (ADR 0035 §§1a, 5): each instance on several GPUs or under

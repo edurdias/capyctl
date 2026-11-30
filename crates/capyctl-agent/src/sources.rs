@@ -88,6 +88,8 @@ pub use capyctl_config::model_source::reason;
 pub struct SourceFailure {
     pub reason: &'static str,
     pub reservation_retained: bool,
+    /// SPEC §13.3: operation, relative object and closed error category only.
+    pub detail: String,
 }
 
 impl SourceFailure {
@@ -95,7 +97,13 @@ impl SourceFailure {
         Self {
             reason,
             reservation_retained: false,
+            detail: String::new(),
         }
+    }
+
+    fn contextual(mut self, operation: &str, object: &str, category: &str) -> Self {
+        self.detail = format!("{operation} {object}: {category}");
+        self
     }
 }
 
@@ -219,8 +227,76 @@ pub const HF_TOKEN_VARIABLES: &[&str] = &["CAPYCTL_HF_TOKEN", "HF_TOKEN"];
 /// Where progress and failure lines go.
 pub type LogSink = Arc<dyn Fn(&str) + Send + Sync>;
 
-fn io_failure(_: io::Error) -> SourceFailure {
-    SourceFailure::new(reason::IO_ERROR)
+/// Never format an OS or HTTP error's Display: it can contain a private path
+/// or a signed URL. Only closed categories and an optional numeric errno leave
+/// this boundary (SPEC §13.3, ADR 0008).
+fn io_failure(operation: &str, object: &str, error: io::Error) -> SourceFailure {
+    let category = match error.kind() {
+        io::ErrorKind::NotFound => "not_found",
+        io::ErrorKind::PermissionDenied => "permission_denied",
+        io::ErrorKind::AlreadyExists => "already_exists",
+        io::ErrorKind::NotADirectory => "not_a_directory",
+        io::ErrorKind::IsADirectory => "is_a_directory",
+        io::ErrorKind::StorageFull => "storage_full",
+        io::ErrorKind::ReadOnlyFilesystem => "read_only_filesystem",
+        io::ErrorKind::InvalidInput => "invalid_input",
+        io::ErrorKind::InvalidData => "invalid_data",
+        io::ErrorKind::Interrupted => "interrupted",
+        io::ErrorKind::UnexpectedEof => "unexpected_eof",
+        io::ErrorKind::WriteZero => "write_zero",
+        io::ErrorKind::WouldBlock => "would_block",
+        io::ErrorKind::TimedOut => "timed_out",
+        _ => "other",
+    };
+    let mut failure = SourceFailure::new(reason::IO_ERROR).contextual(operation, object, category);
+    if let Some(errno) = error.raw_os_error() {
+        use std::fmt::Write as _;
+        let _ = write!(failure.detail, " (os error {errno})");
+    }
+    failure
+}
+
+fn network_failure(operation: &str, object: &str, error: reqwest::Error) -> SourceFailure {
+    let category = if error.is_timeout() {
+        "timeout"
+    } else if error.is_connect() {
+        "connect"
+    } else if error.is_redirect() {
+        "redirect"
+    } else if error.is_body() {
+        "body"
+    } else if error.is_decode() {
+        "decode"
+    } else if error.is_request() {
+        "request"
+    } else {
+        "network"
+    };
+    SourceFailure::new(reason::NETWORK).contextual(operation, object, category)
+}
+
+fn relative_object(kind: &str, path: &str) -> String {
+    use std::fmt::Write as _;
+    let mut object = format!("{kind} ");
+    let plain = path.split(['?', '#']).next().unwrap_or_default();
+    for byte in plain.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'-' | b'@') {
+            object.push(char::from(byte));
+        } else {
+            let _ = write!(object, "%{byte:02X}");
+        }
+    }
+    if plain.len() != path.len() {
+        object.push_str("%3Fredacted");
+    }
+    object
+}
+
+fn payload_object(repository_path: Option<&str>) -> String {
+    repository_path.map_or_else(
+        || "HTTP payload".into(),
+        |path| relative_object("repository file", path),
+    )
 }
 
 /// SPEC §13.3: a secret file's contents, trimmed. A credential is private
@@ -382,6 +458,21 @@ impl SourceStore {
         self.state_dir().join("partial").join(id)
     }
 
+    fn store_failure(
+        &self,
+        operation: &str,
+        kind: &str,
+        path: &Path,
+        error: io::Error,
+    ) -> SourceFailure {
+        let relative = path
+            .strip_prefix(&self.store)
+            .ok()
+            .and_then(Path::to_str)
+            .unwrap_or("sources");
+        io_failure(operation, &relative_object(kind, relative), error)
+    }
+
     /// The directory a source materializes into.
     pub fn directory(&self, source: &ModelSource) -> Option<PathBuf> {
         source.store_key().map(|key| self.store.join(key))
@@ -427,7 +518,11 @@ impl SourceStore {
             return SourceStatus::Verified { bytes };
         }
         let Ok(mut jobs) = self.jobs.lock() else {
-            return SourceStatus::Failed(SourceFailure::new(reason::IO_ERROR));
+            return SourceStatus::Failed(SourceFailure::new(reason::IO_ERROR).contextual(
+                "locking",
+                "source jobs",
+                "poisoned",
+            ));
         };
         if let Some(job) = jobs.get(&key) {
             return SourceStatus::Downloading {
@@ -452,8 +547,13 @@ impl SourceStore {
             let outcome = this.run(&key, &source, &job).await;
             if let Err(failure) = &outcome {
                 this.log(&format!(
-                    "model source {key}: materialization failed: {} (reservation {})",
+                    "model source {key}: materialization failed: {}{} (reservation {})",
                     failure.reason,
+                    if failure.detail.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {}", failure.detail)
+                    },
                     if failure.reservation_retained {
                         "retained"
                     } else {
@@ -526,26 +626,51 @@ impl SourceStore {
             .then_some(marker.bytes)
     }
 
-    fn write_json<T: Serialize>(&self, path: &Path, value: &T) -> io::Result<()> {
-        let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
+    fn write_json<T: Serialize>(&self, path: &Path, value: &T) -> Result<(), SourceFailure> {
+        let bytes = serde_json::to_vec(value).map_err(|error| {
+            self.store_failure("writing", "store file", path, io::Error::other(error))
+        })?;
         let temporary = path.with_extension("tmp");
+        let fail =
+            |operation, error| self.store_failure(operation, "store file", &temporary, error);
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
-            .open(&temporary)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        fs::rename(&temporary, path)?;
-        fs::File::open(self.state_dir())?.sync_all()
+            .open(&temporary)
+            .map_err(|error| fail("creating", error))?;
+        file.write_all(&bytes)
+            .map_err(|error| fail("writing", error))?;
+        file.sync_all().map_err(|error| fail("syncing", error))?;
+        fs::rename(&temporary, path)
+            .map_err(|error| self.store_failure("renaming", "store file", path, error))?;
+        fs::File::open(self.state_dir())
+            .and_then(|dir| dir.sync_all())
+            .map_err(|error| {
+                self.store_failure("syncing", "store directory", &self.state_dir(), error)
+            })
     }
 
     async fn run(&self, key: &str, source: &ModelSource, job: &Job) -> Result<u64, SourceFailure> {
         let id = Self::id(key);
-        fs::create_dir_all(self.state_dir().join("partial")).map_err(io_failure)?;
+        fs::create_dir_all(self.state_dir().join("partial")).map_err(|error| {
+            self.store_failure(
+                "creating",
+                "store directory",
+                &self.state_dir().join("partial"),
+                error,
+            )
+        })?;
         // One download per source, across processes too (prune takes it).
         let lock = lock_exclusive(&self.state_dir().join(format!("{id}.lock")))
-            .map_err(io_failure)?
+            .map_err(|error| {
+                self.store_failure(
+                    "locking",
+                    "store file",
+                    &self.state_dir().join(format!("{id}.lock")),
+                    error,
+                )
+            })?
             .ok_or(SourceFailure::new(reason::BUSY))?;
         let target = self.store.join(key);
         // A commit interrupted between the rename and the marker update: the
@@ -559,10 +684,16 @@ impl SourceStore {
                             state: "verified".into(),
                             ..marker.clone()
                         },
-                    )
-                    .map_err(io_failure)?;
+                    )?;
                 }
-                self.release(&id).map_err(io_failure)?;
+                self.release(&id).map_err(|error| {
+                    self.store_failure(
+                        "removing",
+                        "store file",
+                        &self.state_dir().join(format!("{id}.reservation")),
+                        error,
+                    )
+                })?;
                 drop(lock);
                 return Ok(marker.bytes);
             }
@@ -606,11 +737,14 @@ impl SourceStore {
 
     /// SPEC §7.3: charge `bytes` for source `id` before anything is written.
     fn reserve(&self, id: &str, key: &str, bytes: u64) -> Result<(), SourceFailure> {
-        let _guard = self
-            .accounting
-            .lock()
-            .map_err(|_| SourceFailure::new(reason::IO_ERROR))?;
-        let (charged, outstanding) = self.charges(Some(id)).map_err(io_failure)?;
+        let _guard = self.accounting.lock().map_err(|_| {
+            SourceFailure::new(reason::IO_ERROR).contextual(
+                "locking",
+                "source accounting",
+                "poisoned",
+            )
+        })?;
+        let (charged, outstanding) = self.charges(Some(id))?;
         if let Some(limit) = self.policy.max_bytes {
             let limit = u64::try_from(limit).unwrap_or(0);
             if charged.saturating_add(bytes) > limit {
@@ -633,21 +767,29 @@ impl SourceStore {
                 bytes,
             },
         )
-        .map_err(io_failure)
     }
 
     /// The store bytes charged to sources (verified copies and reservations,
     /// excluding `except`), and the part of the reservations not yet on disk.
-    fn charges(&self, except: Option<&str>) -> io::Result<(u64, u64)> {
+    fn charges(&self, except: Option<&str>) -> Result<(u64, u64), SourceFailure> {
         let mut charged = 0_u64;
         let mut outstanding = 0_u64;
         let entries = match fs::read_dir(self.state_dir()) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((0, 0)),
-            Err(error) => return Err(error),
+            Err(error) => {
+                return Err(self.store_failure(
+                    "reserving",
+                    "store directory",
+                    &self.state_dir(),
+                    error,
+                ))
+            }
         };
         for entry in entries {
-            let entry = entry?;
+            let entry = entry.map_err(|error| {
+                self.store_failure("reserving", "store directory", &self.state_dir(), error)
+            })?;
             let name = entry.file_name().to_string_lossy().into_owned();
             if let Some(id) = name.strip_suffix(".verified") {
                 if Some(id) == except {
@@ -662,7 +804,17 @@ impl SourceStore {
                     continue;
                 }
                 let reservation: Reservation =
-                    serde_json::from_slice(&fs::read(entry.path())?).map_err(io::Error::other)?;
+                    serde_json::from_slice(&fs::read(entry.path()).map_err(|error| {
+                        self.store_failure("reading", "store file", &entry.path(), error)
+                    })?)
+                    .map_err(|error| {
+                        self.store_failure(
+                            "reading",
+                            "store file",
+                            &entry.path(),
+                            io::Error::new(io::ErrorKind::InvalidData, error),
+                        )
+                    })?;
                 // A reservation whose copy was already committed is charged by
                 // its marker instead.
                 if self.read_marker(id).is_some_and(|m| m.state == "verified") {
@@ -792,7 +944,8 @@ impl SourceStore {
         let token = self.token(source)?;
         let partial = self.partial_dir(id);
         let tree = partial.join("tree");
-        fs::create_dir_all(&tree).map_err(io_failure)?;
+        fs::create_dir_all(&tree)
+            .map_err(|error| self.store_failure("creating", "store directory", &tree, error))?;
         let (bytes, files, fetched) = match source {
             ModelSource::HuggingFace {
                 repo,
@@ -867,12 +1020,19 @@ impl SourceStore {
             .get(listing_url, token, 0)
             .send()
             .await
-            .map_err(|_| SourceFailure::new(reason::NETWORK))?;
-        check_status(response.status())?;
+            .map_err(|error| network_failure("listing", "repository listing", error))?;
+        check_status(response.status()).map_err(|failure| {
+            failure.contextual(
+                "listing",
+                "repository listing",
+                &format!("http_{}", response.status().as_u16()),
+            )
+        })?;
         let mut body = Vec::new();
         let mut stream = response.bytes_stream();
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|_| SourceFailure::new(reason::NETWORK))?;
+            let chunk =
+                chunk.map_err(|error| network_failure("listing", "repository listing", error))?;
             body.extend_from_slice(&chunk);
             if body.len() > MAX_LISTING_BYTES {
                 return Err(SourceFailure::new(reason::INVALID_LISTING));
@@ -952,11 +1112,13 @@ impl SourceStore {
             return Ok(());
         }
         if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent).map_err(io_failure)?;
+            fs::create_dir_all(parent).map_err(|error| {
+                io_failure("creating", &payload_object(Some(&file.path)), error)
+            })?;
         }
         let part = part_path(&destination);
         let mut hasher = Hasher::new(&file.expected, file.size);
-        let offset = self.resume(&part, &mut hasher, file.size)?;
+        let offset = self.resume(&part, &mut hasher, file.size, Some(&file.path))?;
         job.done.fetch_add(offset, Ordering::Relaxed);
         self.stream_into(
             None,
@@ -967,31 +1129,56 @@ impl SourceStore {
             file.size,
             &mut hasher,
             job,
+            Some(&file.path),
         )
         .await?;
         if !hasher.matches(&file.expected) {
             return Err(SourceFailure::new(reason::HASH_MISMATCH));
         }
-        fs::rename(&part, &destination).map_err(io_failure)?;
+        fs::rename(&part, &destination)
+            .map_err(|error| io_failure("renaming", &payload_object(Some(&file.path)), error))?;
         note_verified(tree, &file.path, &destination, hasher.sha256_hex());
         Ok(())
     }
 
     /// Feed an existing partial file into `hasher`; its length is the offset
     /// to resume from. A partial file longer than the whole is discarded.
-    fn resume(&self, part: &Path, hasher: &mut Hasher, size: u64) -> Result<u64, SourceFailure> {
-        let Ok(mut existing) = fs::File::open(part) else {
-            return Ok(0);
+    fn resume(
+        &self,
+        part: &Path,
+        hasher: &mut Hasher,
+        size: u64,
+        repository_path: Option<&str>,
+    ) -> Result<u64, SourceFailure> {
+        let mut existing = match fs::File::open(part) {
+            Ok(existing) => existing,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => {
+                return Err(io_failure(
+                    "opening",
+                    &payload_object(repository_path),
+                    error,
+                ))
+            }
         };
-        let length = existing.metadata().map_err(io_failure)?.len();
+        let length = existing
+            .metadata()
+            .map_err(|error| io_failure("verifying", &payload_object(repository_path), error))?
+            .len();
         if length > size {
             drop(existing);
-            fs::remove_file(part).map_err(io_failure)?;
+            fs::remove_file(part)
+                .map_err(|error| io_failure("removing", &payload_object(repository_path), error))?;
+            return Ok(0);
+        }
+        if length == 0 {
             return Ok(0);
         }
         let mut buffer = vec![0_u8; 1 << 20];
         loop {
-            let read = existing.read(&mut buffer).map_err(io_failure)?;
+            let read = existing.read(&mut buffer).map_err(|error| {
+                io_failure("verifying", &payload_object(repository_path), error)
+            })?;
             if read == 0 {
                 break;
             }
@@ -1013,19 +1200,40 @@ impl SourceStore {
         size: u64,
         hasher: &mut Hasher,
         job: &Job,
+        repository_path: Option<&str>,
     ) -> Result<(), SourceFailure> {
         if offset == size {
+            // ADR 0008: even an empty file must exist and be durable before
+            // verification and rename. A fully resumed file already exists.
+            if size == 0 {
+                fs::OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(true)
+                    .open(part)
+                    .map_err(|error| {
+                        io_failure("creating", &payload_object(repository_path), error)
+                    })?
+                    .sync_all()
+                    .map_err(|error| {
+                        io_failure("syncing", &payload_object(repository_path), error)
+                    })?;
+            }
             return Ok(());
         }
         let response = match opened {
             Some(response) => response,
-            None => self
-                .get(url, token, offset)
-                .send()
-                .await
-                .map_err(|_| SourceFailure::new(reason::NETWORK))?,
+            None => self.get(url, token, offset).send().await.map_err(|error| {
+                network_failure("reading", &payload_object(repository_path), error)
+            })?,
         };
-        check_status(response.status())?;
+        check_status(response.status()).map_err(|failure| {
+            failure.contextual(
+                "reading",
+                &payload_object(repository_path),
+                &format!("http_{}", response.status().as_u16()),
+            )
+        })?;
         if offset > 0 && response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
             // The origin ignored the range: start over.
             job.done.fetch_sub(offset, Ordering::Relaxed);
@@ -1038,24 +1246,34 @@ impl SourceStore {
             .truncate(offset == 0)
             .append(offset > 0)
             .open(part)
-            .map_err(io_failure)?;
+            .map_err(|error| io_failure("creating", &payload_object(repository_path), error))?;
         let mut stream = response.bytes_stream();
         let mut written = offset;
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|_| SourceFailure::new(reason::NETWORK))?;
+            let chunk = chunk.map_err(|error| {
+                network_failure("reading", &payload_object(repository_path), error)
+            })?;
             written = written.saturating_add(chunk.len() as u64);
             if written > size {
                 return Err(SourceFailure::new(reason::SIZE_MISMATCH));
             }
-            output.write_all(&chunk).map_err(io_failure)?;
+            output
+                .write_all(&chunk)
+                .map_err(|error| io_failure("writing", &payload_object(repository_path), error))?;
             hasher.update(&chunk);
             job.done.fetch_add(chunk.len() as u64, Ordering::Relaxed);
         }
-        output.sync_all().map_err(io_failure)?;
+        output
+            .sync_all()
+            .map_err(|error| io_failure("syncing", &payload_object(repository_path), error))?;
         if written != size {
             // A short body is a dropped connection until proven otherwise;
             // the partial file resumes on the next attempt.
-            return Err(SourceFailure::new(reason::NETWORK));
+            return Err(SourceFailure::new(reason::NETWORK).contextual(
+                "reading",
+                &payload_object(repository_path),
+                "unexpected_eof",
+            ));
         }
         Ok(())
     }
@@ -1091,8 +1309,14 @@ impl SourceStore {
                 .get(origin.clone(), None, existing)
                 .send()
                 .await
-                .map_err(|_| SourceFailure::new(reason::NETWORK))?;
-            check_status(response.status())?;
+                .map_err(|error| network_failure("reading", "HTTP payload", error))?;
+            check_status(response.status()).map_err(|failure| {
+                failure.contextual(
+                    "reading",
+                    "HTTP payload",
+                    &format!("http_{}", response.status().as_u16()),
+                )
+            })?;
             let total = match response.status() {
                 reqwest::StatusCode::PARTIAL_CONTENT => response
                     .headers()
@@ -1113,38 +1337,55 @@ impl SourceStore {
             // SPEC §7.3: reserved before any body byte is written.
             self.reserve(id, key, reserved)?;
             let mut hasher = Hasher::new(&expected, total);
-            let offset = self.resume(&part, &mut hasher, total)?;
+            let offset = self.resume(&part, &mut hasher, total, None)?;
             job.done.store(offset, Ordering::Relaxed);
             // The same response continues: the body is read only now, after
             // the reservation (it was requested from `existing`, which
             // `resume` just hashed).
             let opened = (offset == existing).then_some(response);
-            self.stream_into(opened, origin, None, &part, offset, total, &mut hasher, job)
-                .await?;
+            self.stream_into(
+                opened,
+                origin,
+                None,
+                &part,
+                offset,
+                total,
+                &mut hasher,
+                job,
+                None,
+            )
+            .await?;
             if !hasher.matches(&expected) {
                 return Err(SourceFailure::new(reason::HASH_MISMATCH));
             }
-            fs::rename(&part, &payload).map_err(io_failure)?;
+            fs::rename(&part, &payload)
+                .map_err(|error| io_failure("renaming", "HTTP payload", error))?;
             verified_now = Some(hasher.sha256_hex());
         }
         match archive {
             Archive::None => {
-                let bytes = fs::metadata(&payload).map_err(io_failure)?.len();
+                let bytes = fs::metadata(&payload)
+                    .map_err(|error| io_failure("verifying", "HTTP payload", error))?
+                    .len();
                 let placed = tree.join(&name);
-                fs::rename(&payload, &placed).map_err(io_failure)?;
+                fs::rename(&payload, &placed)
+                    .map_err(|error| io_failure("renaming", "HTTP payload", error))?;
                 if let Some(sha256) = verified_now {
                     note_verified(&tree, &name, &placed, sha256);
                 }
                 Ok((bytes, 1, Some(vec![name])))
             }
             Archive::Tar => {
-                let limit = fs::metadata(&payload).map_err(io_failure)?.len();
+                let limit = fs::metadata(&payload)
+                    .map_err(|error| io_failure("verifying", "HTTP payload", error))?
+                    .len();
                 let _ = fs::remove_dir_all(&tree);
                 let bytes = tar::extract(&payload, &tree, limit).map_err(|error| match error {
                     tar::TarError::Unsafe => SourceFailure::new(reason::UNSAFE_ARCHIVE),
-                    tar::TarError::Io(_) => SourceFailure::new(reason::IO_ERROR),
+                    tar::TarError::Io(error) => io_failure("extracting", "HTTP payload", error),
                 })?;
-                fs::remove_file(&payload).map_err(io_failure)?;
+                fs::remove_file(&payload)
+                    .map_err(|error| io_failure("removing", "HTTP payload", error))?;
                 // The archive was verified, not each file it held: the copy
                 // is measured.
                 Ok((bytes, count_files(&tree), None))
@@ -1167,15 +1408,22 @@ impl SourceStore {
         fetched: Option<&[String]>,
     ) -> Result<(), SourceFailure> {
         let target = self.store.join(key);
-        let parent = target
-            .parent()
-            .ok_or(SourceFailure::new(reason::IO_ERROR))?;
-        fs::create_dir_all(parent).map_err(io_failure)?;
+        let parent = target.parent().ok_or_else(|| {
+            SourceFailure::new(reason::IO_ERROR).contextual(
+                "creating",
+                "store directory sources",
+                "invalid_path",
+            )
+        })?;
+        fs::create_dir_all(parent)
+            .map_err(|error| self.store_failure("creating", "store directory", parent, error))?;
         let manifest_path = self.state_dir().join(format!("{id}.manifest"));
         match fs::remove_file(&manifest_path) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(io_failure(error)),
+            Err(error) => {
+                return Err(self.store_failure("removing", "store file", &manifest_path, error))
+            }
         }
         if let Some(files) = fetched.and_then(|paths| noted_files(tree, paths)) {
             let manifest = FetchedManifest {
@@ -1194,23 +1442,30 @@ impl SourceStore {
             bytes,
             files,
         };
-        self.write_json(&marker_path, &marker).map_err(io_failure)?;
-        fs::rename(tree, &target).map_err(io_failure)?;
+        self.write_json(&marker_path, &marker)?;
+        fs::rename(tree, &target)
+            .map_err(|error| self.store_failure("renaming", "store directory", &target, error))?;
         fs::File::open(parent)
             .and_then(|dir| dir.sync_all())
-            .map_err(io_failure)?;
+            .map_err(|error| self.store_failure("syncing", "store directory", parent, error))?;
         self.write_json(
             &marker_path,
             &Marker {
                 state: "verified".into(),
                 ..marker
             },
-        )
-        .map_err(io_failure)?;
+        )?;
         let partial = self.partial_dir(id);
         let _ = fs::remove_dir_all(&partial);
         // The copy is now charged by its marker; the reservation is released.
-        self.release(id).map_err(io_failure)
+        self.release(id).map_err(|error| {
+            self.store_failure(
+                "removing",
+                "store file",
+                &self.state_dir().join(format!("{id}.reservation")),
+                error,
+            )
+        })
     }
 }
 
@@ -1635,6 +1890,36 @@ mod tests {
         assert_eq!(file_name("https://h/p/model.gguf?x=1"), "model.gguf");
         assert_eq!(file_name("https://h/p/"), "download");
         assert_eq!(file_name("https://h/p/.hidden"), "download");
+    }
+
+    // T14 / T21: only safe relative names and closed OS categories surface.
+    #[test]
+    fn failure_details_discard_raw_errors_and_query_credentials() {
+        let object = relative_object(
+            "repository file",
+            "nested/model.bin?credential=private#fragment",
+        );
+        assert_eq!(object, "repository file nested/model.bin%3Fredacted");
+        let failure = io_failure("writing", &object, io::Error::other("/home/me/private"));
+        assert_eq!(
+            failure.detail,
+            "writing repository file nested/model.bin%3Fredacted: other"
+        );
+        let missing = io_failure(
+            "renaming",
+            "repository file __init__.py",
+            io::Error::from_raw_os_error(libc::ENOENT),
+        );
+        assert_eq!(
+            missing.detail,
+            "renaming repository file __init__.py: not_found (os error 2)"
+        );
+        assert!(capyctl_config::model_source::valid_failure_detail(
+            &missing.detail
+        ));
+        assert!(capyctl_config::model_source::valid_failure_detail(
+            &failure.detail
+        ));
     }
 
     #[test]

@@ -978,6 +978,7 @@ message ModelSourceEvidence {
   string reason = 4;                // failed only: a closed category
   bool reservation_retained = 5;    // failed only: store bytes still charged
   string source_key = 6;            // the store directory, relative to the store
+  string detail = 7;                // failed only: bounded sanitized operation/object/category
 }
 message CheckpointDigestEvidence {
   string state = 1;          // computed | mismatch | refused | sized

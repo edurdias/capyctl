@@ -128,6 +128,7 @@ fn report(state: SourceState, done: u64, total: u64, reason: Option<&str>) -> So
         bytes_done: done,
         bytes_total: total,
         reason: reason.map(Into::into),
+        detail: String::new(),
     }
 }
 
@@ -218,6 +219,31 @@ fn reports_come_from_source_evidence_only() {
     );
     result.source.as_mut().unwrap().state = "bogus".into();
     assert_eq!(report_from(&result), Err(Unavailable));
+}
+
+// T34 / ADR 0008: local and remote transports retain identical context.
+#[test]
+fn failure_context_survives_both_transports() {
+    let detail = "renaming repository file nested/model.bin: not_found (os error 2)";
+    let local = report_from_status(capyctl_agent::sources::SourceStatus::Failed(
+        capyctl_agent::sources::SourceFailure {
+            reason: "io_error",
+            detail: detail.into(),
+            reservation_retained: false,
+        },
+    ));
+    let remote = report_from(&pb::MemberExecutionResult {
+        source: Some(pb::ModelSourceEvidence {
+            state: "failed".into(),
+            reason: "io_error".into(),
+            detail: detail.into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(local, remote);
+    assert_eq!(local.detail, detail);
 }
 
 /// An owned store under `models` with one accepted deployment whose weights
@@ -403,7 +429,7 @@ async fn a_launch_waits_for_the_drafter_beside_the_weights() {
         ("verified", Ok(())),
         (
             "failed",
-            Err(RuntimeError::Refused("model_source:hash_mismatch".into())),
+            Err(RuntimeError::Refused("model_source:hash_mismatch: verifying repository file nested/model.bin: invalid_data".into())),
         ),
     ] {
         let asked = Mutex::new(Vec::new());
@@ -423,6 +449,11 @@ async fn a_launch_waits_for_the_drafter_beside_the_weights() {
                         state: state.into(),
                         reason: if state == "failed" {
                             "hash_mismatch".into()
+                        } else {
+                            String::new()
+                        },
+                        detail: if state == "failed" {
+                            "verifying repository file nested/model.bin: invalid_data".into()
                         } else {
                             String::new()
                         },
