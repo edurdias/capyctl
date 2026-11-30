@@ -317,6 +317,71 @@ class StartupGuardsTests(unittest.TestCase):
                 self.assertIn(b"ordinary line", child.stdout)
                 self.assertIn(b"and plain", child.stdout)
 
+    # T21 / T37, SPEC §13.3: redaction must not destroy formatter arguments.
+    def test_scrubbed_records_keep_standard_formatter_shapes(self):
+        child = self.child("""
+            from collections import UserDict
+            import io, logging, sys
+            from runtime.sglang_startup_guards import install_log_scrubber
+            install_log_scrubber()
+            key = "ab" * 32
+            logger = logging.getLogger("formatter-shapes")
+            plain = logging.Formatter("%(message)s")
+            def record(message, args=(), exc_info=None):
+                return logger.makeRecord(
+                    logger.name, logging.INFO, "fixture.py", 1,
+                    message, args, exc_info)
+
+            message = record("key='" + key + "'")
+            assert message.args == ()
+            assert plain.format(message) == "key='<redacted>'"
+            positional = record("key=%s status=%d", (key, 200))
+            assert positional.args == ("<redacted>", 200)
+            assert plain.format(positional) == "key=<redacted> status=200"
+            mapped = record("key=%(key)s status=%(status)d",
+                            ({"key": key, "status": 200},))
+            assert mapped.args == {"key": "<redacted>", "status": 200}
+            assert plain.format(mapped) == "key=<redacted> status=200"
+            mapped = record("key=%(key)s", (UserDict({"key": key}),))
+            assert plain.format(mapped) == "key=<redacted>"
+            # Interpolation itself can create a credential-shaped run.
+            assembled = record("%s%s", ("ab" * 16, "ab" * 16))
+            assert plain.format(assembled) == "<redacted>"
+            class Secret:
+                def __str__(self):
+                    return key
+            assert plain.format(record("key='%s'", (Secret(),))) == "key='<redacted>'"
+
+            class AccessFormatter(logging.Formatter):
+                def formatMessage(self, record):
+                    client, method, path, version, status = record.args
+                    assert isinstance(status, int)
+                    return f'{client} - "{method} {path} HTTP/{version}" {status}'
+
+            access = record('%s - "%s %s HTTP/%s" %d',
+                            ("client", "GET", "/metrics", "1.1", 200))
+            assert AccessFormatter().format(access) == 'client - "GET /metrics HTTP/1.1" 200'
+            access = record('%s - "%s %s HTTP/%s" %d',
+                            ("client", "POST", "/v1/" + key, "1.1", 201))
+            assert AccessFormatter().format(access) == 'client - "POST /v1/<redacted> HTTP/1.1" 201'
+
+            # An independent stream bypasses the stdout/stderr wrappers, so
+            # formatted exception redaction cannot rely on those wrappers.
+            output = io.StringIO()
+            handler = logging.StreamHandler(output)
+            handler.setFormatter(plain)
+            try:
+                raise RuntimeError("credential='" + key + "'")
+            except RuntimeError:
+                handler.handle(record("failed", exc_info=sys.exc_info()))
+            assert key not in output.getvalue()
+            assert "RuntimeError: credential='<redacted>'" in output.getvalue()
+            print("formatter shapes passed")
+        """)
+        self.assertEqual(child.returncode, 0, child.stderr)
+        self.assertEqual(child.stdout, b"formatter shapes passed\n")
+        self.assertEqual(child.stderr, b"")
+
     # T37 (found live 2026-10-14): SGLang's `server_args` line keeps its model
     # paths. A `.` in a path (`.cache`, `capyctl-0.1.3`) used to end the path,
     # and the long run after it was blanked as a credential; a key, a
