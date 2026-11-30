@@ -1814,3 +1814,130 @@ async fn a_unified_peak_above_the_managed_limit_is_refused_naming_the_setting() 
     assert!(footprint(&owner, &id).is_none());
     w.shutdown().await.unwrap();
 }
+
+// T52: an over-ceiling fixed-share peak is never promoted to Ready or saved as
+// a larger grant. The real failed-launch path stops the Fake and proves it gone.
+#[tokio::test]
+async fn fixed_memory_share_peak_overrun_stops_owned_engine_before_ready() {
+    for declared_startup in [None, Some("24GiB")] {
+        let (dir, owner, _, observations) = setup().await;
+        let fence = {
+            let o = owner.lock().unwrap();
+            let source: serde_json::Value = serde_json::from_str(include_str!(
+                "../../../capyctl-config/tests/fixtures/effective-vllm-golden.json"
+            ))
+            .unwrap();
+            let mut host = source["input"]["host"].clone();
+            host["runtime_profiles"]["local"]["build_fingerprint"] =
+                serde_json::json!("qualification-fake-v1");
+            host["runtime_profiles"]["local"]["args"] = serde_json::json!([]);
+            let mut deployment = source["input"]["deployment"].clone();
+            deployment.as_object_mut().unwrap().remove("resources");
+            deployment["name"] = serde_json::json!("fixed-share");
+            deployment["routes"] = serde_json::json!(["fixed-share"]);
+            deployment["engine_config"] = serde_json::json!({
+                "context_length": 4096, "memory": {"share": 0.2}
+            });
+            if let Some(startup) = declared_startup {
+                deployment["engine_config"]["memory"]["startup"] = serde_json::json!(startup);
+            }
+            let receipt = o
+                .store()
+                .create_stopped_managed_configuration(
+                    o.session(),
+                    "owner",
+                    "fixed-share",
+                    &serde_json::json!({"config": deployment}).to_string(),
+                    &host,
+                    1700,
+                )
+                .unwrap();
+            DeploymentFence {
+                deployment_id: receipt.deployment_id,
+                revision: receipt.revision,
+                generation: receipt.generation,
+            }
+        };
+        let baseline = observations[0].available_bytes;
+        let available = Arc::new(AtomicI64::new(baseline));
+        let scripted = Arc::new(ScriptedAvailability {
+            domains: observations,
+            available: available.clone(),
+            sampled: AtomicI64::new(1000),
+        });
+        let gate = Gate::new(false);
+        let launch = gate.clone();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let saw_stop = stopped.clone();
+        let w = OwnedCoordinator::spawn(
+            owner.clone(),
+            scripted.clone(),
+            Arc::new(|| Ok(1900)),
+            CoordinatorOptions {
+                startup_sample_interval: Some(Duration::from_millis(10)),
+                ..Default::default()
+            },
+            Arc::new(move |_| {
+                let base = test_driver(launch.clone());
+                let engine = launch.clone();
+                let stopped = saw_stop.clone();
+                Ok(Arc::new(Driver {
+                    engine: base.engine.clone(),
+                    cleanup: base.cleanup.clone(),
+                    tools: None,
+                    settle: Some(Arc::new(move |context| {
+                        let engine = engine.clone();
+                        let stopped = stopped.clone();
+                        Box::pin(async move {
+                            let evidence = engine
+                                .engine
+                                .lifecycle_cleanup(
+                                    &context.binding_id,
+                                    &context.incarnation,
+                                    &context.identities,
+                                    true,
+                                    1900,
+                                )
+                                .map_err(|error| CoordinatorError::Service(error.to_string()))?;
+                            stopped.store(true, Ordering::SeqCst);
+                            Ok(evidence)
+                        })
+                    })),
+                    lmcache: None,
+                    engine_tracing: None,
+                }))
+            }),
+        )
+        .unwrap();
+        let start = w.start(&fence, 60_000).unwrap();
+        gate.entered().await;
+        available.store(baseline - 30 * GIB, Ordering::SeqCst);
+        until_sampled(&scripted, 3).await;
+        gate.release.add_permits(1);
+        assert_eq!(
+            start.wait(Duration::from_secs(10)).await.unwrap(),
+            InitializeStatus::Closed
+        );
+        assert!(stopped.load(Ordering::SeqCst));
+        assert!(footprint(&owner, &fence.deployment_id).is_none());
+        let sql = rusqlite::Connection::open(dir.path().join("srv.sqlite3")).unwrap();
+        let count: i64 = sql
+            .query_row(
+                "SELECT COUNT(*) FROM startup_measurements WHERE deployment_id=?1",
+                [&fence.deployment_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+        let events = owner.lock().unwrap().store().snapshot().unwrap();
+        let status = events
+            .deployments
+            .iter()
+            .find(|d| d.id == fence.deployment_id)
+            .unwrap();
+        assert!(serde_json::to_string(status)
+            .unwrap()
+            .contains("fixed_share_peak_exceeds_charge"));
+        w.shutdown().await.unwrap();
+    }
+}

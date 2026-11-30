@@ -902,3 +902,37 @@ fn sglang_replayssm_renders_the_shared_sizing_result() {
     );
     assert_eq!(physical.static_bytes, 71 * GIB);
 }
+
+// T52: the declared numeric share reaches both frozen renderers without a KV
+// grant or derived state/token cap changing the native recipe.
+#[test]
+fn fixed_memory_share_is_rendered_exactly_without_derived_pool_caps() {
+    for engine in ["vllm", "sglang"] {
+        for shape in [dense(), frognano_4b()] {
+            let (_store, effective) = resolved(engine, Some(&shape), |deployment, host| {
+                deployment.as_object_mut().unwrap().remove("resources");
+                deployment["engine_config"] = json!({
+                    "context_length": 4096, "memory": {"share": 0.8123456789}
+                });
+                host["runtime_profiles"]["local"]["args"] = json!([]);
+                host["resource_policy"]["domains"]["unified"]["managed_limit"] = json!("160GiB");
+                host["resource_policy"]["domains"]["unified"]["free_reserve"] = json!("16GiB");
+            });
+            if engine == "vllm" {
+                let argv = vllm_argv(&effective);
+                assert!(argv
+                    .windows(2)
+                    .any(|w| w == ["--gpu-memory-utilization", "0.8123456789"]));
+                assert!(!argv.iter().any(|arg| arg == "--kv-cache-memory-bytes"));
+                assert_eq!(max_model_len(&argv), Some("4096"));
+            } else {
+                let public = sglang_public(&effective);
+                assert_eq!(public["memory"]["share"]["units"], json!(8_123_456_789u64));
+                assert!(public["max_total_tokens"].is_null());
+                assert!(public.get("max_mamba_cache_size").is_none());
+                assert!(public["max_running_requests"].is_null());
+                assert_eq!(public["context_length"], json!(4096));
+            }
+        }
+    }
+}

@@ -414,6 +414,32 @@ A deployment's `engine_config` carries typed common parameters per engine family
 
 *Amended by [ADR 0037](design/adr/0037-opentelemetry-trace-context.md) §7 (owner decision 2026-10-27, question 7), amending ADR 0014 §8:* the engines' tracing options are owned by CapyCTL in every spelling, whatever the host approves, and are no longer approval options: vLLM `--otlp-traces-endpoint` and `--collect-detailed-traces`; SGLang `--enable-trace`, `--otlp-traces-endpoint`, `--otlp-service-name` and `--trace-modules`. `OTEL_*`, `SGLANG_TRACE_*`, `SGLANG_OTLP_*`, `TRACEPARENT` and `TRACESTATE` (compared upper-cased) are reserved in every engine's environment (`engine_env_reserved:<name>`). With the host's `observability.tracing.engines: on` CapyCTL renders vLLM 0.31.0 or newer with `--otlp-traces-endpoint <endpoint>`, `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf`, `OTEL_SERVICE_NAME=vllm` and `OTEL_RESOURCE_ATTRIBUTES` naming the deployment and instance, and SGLang 0.5.22 or newer with `--enable-trace --otlp-traces-endpoint <endpoint> --otlp-service-name sglang`, `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf` and `SGLANG_TRACE_LEVEL=1`; `--collect-detailed-traces` is never rendered and `SGLANG_TRACE_ASYNC` stays off. Every other launch runs without engine tracing, with the closed reason `host_off`, `engine_unsupported`, `group`, `retention_zero` or `not_installed` (the launch-time check by shape of the OpenTelemetry packages, executing nothing), decided once per launch and shown per instance by status.
 
+*Amended by ADR 0014 A25 (§20, T52):* a vLLM or SGLang deployment may declare
+`engine_config.memory.share`, a number from 0.01 through 0.99 with at most ten
+decimal places. CapyCTL MUST render that numeric share unchanged as
+`--gpu-memory-utilization` or `mem_fraction_static`; both raw options remain
+reserved. The field MUST NOT coexist with `memory.request`, `memory.kv_cache`
+or explicit `resources`. Other engines MUST refuse it by name.
+`context_length` is required: it is the requested context, not a claim that an
+unmeasured native KV/state pool fits it. CapyCTL MUST NOT derive token or state
+pool caps from the fixed share's reservation ceiling.
+
+Admission MUST charge `ceil(share × physical_total_ceiling)`, never a smaller
+amount derived from startup free memory, plus the existing non-pool overhead
+and startup allowances. The policy ceiling is `managed_limit + free_reserve`;
+launch MUST refuse a missing device-total observation or an observed total
+above it. Discrete memory retains separate host-RAM accounting; unified memory
+retains its unified margin. The complete charge MUST fit both the managed
+limit and current availability with the existing free-reserve rule.
+Before Ready, a measured startup peak above its charged ceiling MUST fail
+`fixed_share_peak_exceeds_charge` and stop the owned engine through normal
+failed-launch settlement, never silently increase the charge. The sampler's
+attribution and missed-spike limits, SGLang's concurrent-release assumption,
+and the release-gate follow-up are explicit in A25.
+Measured peaks within the charge continue to replace derived placeholders,
+never declared startup bytes. Omitting `share` MUST preserve existing
+configuration and command fingerprints.
+
 ### 8.3 Adapter operations
 
 | Operation | Contract |
@@ -1285,6 +1311,7 @@ Every requirement below needs an automated test where feasible; real-engine and 
 | T49 | TensorRT-LLM | Detection executes nothing and `engine add` never imports `tensorrt_llm` (the version check's command line is asserted); version and companion parsing; the fingerprint over `tensorrt_llm/` and `triton_kernels/`; every reserved option, alias and `=` spelling refused, and every reserved `llm_api_options` key, nested ones included; the rendered command and configuration file for a minimal deployment byte for byte for each qualified version line (1.4's `--enable_sleep_mode` refused); an unlisted version registered as `custom`, shown uncertified and launched, never refused for its version; `kv_cache_config.max_tokens` from the grant for Qwen3-4B's geometry and the geometry refusals (`kv_geometry_unsupported`); the served-name link and `served_name_unsupported`; readiness failing on each step, a `/metrics` read with no entry, a built pool below one window (`kv_cache_short`) or above `max_tokens`; an empty `/metrics` read reported unknown, never idle; a cancelling lease never settled while the engine runs and settled by the verified stop, and the restart when held requests fill the limit; a descendant outside the group (`engine_process_escaped`) and a listener off loopback (`engine_listener_exposed`) each failing the launch; `DO_NOT_TRACK` and TensorRT-LLM's usage opt-outs under `engine_telemetry: off` only, the offline switches under both; deep residency, decisions, `topology` and `lmcache: required` refused. |
 | T50 | Extraction models | `api: extractions` resolves only on a custom engine with a matching manifest and round-trips through the frozen revision; a revision without it keeps its fingerprint; `field_types` is validated, normalized and digested; native engines, a `topology`, a parking residency and a parser are refused; an old host never receives an extractions deployment; `POST /v1/systemone` validates the `fields` contract, refuses an undeclared type and the other API's shape before activation, and is routed, admitted, leased and settled like a decision; readiness passes only on a well-formed fixed extraction of the declared types; the canary passes within tolerance and fails on a changed value, a move of more than one step or a probability moved by more than 0.05 (ADR 0041). |
 | T51 | Advisory drafter catalogs | Immutable pin and evidenced lineage validation; unsupported methods refused for deployment generation while measured-only evidence remains readable; explicit off renders llama.cpp `--spec-type none` and TensorFold `--no-drafts`, and conflicts with built-in or host-fixed speculation, including TensorFold `--drafter none` because it does not disable checkpoint MTP; generated deployments use ordinary memory and security validation; existing deployments and fingerprints unchanged; comparisons match exact target, drafter, engine build, device, context, concurrency and launch settings; show and compare print absent metrics and missing baselines as unknown, never zero or omitted; a slower drafter remains slower, and output never implies quality approval or recommends outside measured scope (ADR 0042). |
+| T52 | Fixed engine memory share | vLLM and SGLang render the declared share exactly, with no explicit KV byte grant or derived KV/state cap; raw share flags remain refused with a pointer to the typed field; discrete and unified fixtures refuse an excessive managed charge and insufficient current availability; byte grants and explicit resources conflict; unsupported engines and an omitted context are refused clearly; an absent field preserves the pre-field fingerprint and encoding, and changing a share changes declared and effective fingerprints; snapshots round-trip; runtime refuses missing or larger observed totals; native capacity is reported unknown until startup while the explicit context is retained; a Fake engine's observed peak above the charged ceiling fails before Ready, stops through owned settlement and records no enlarged measurement. CPU and Fake-engine tests are not qualification. |
 
 Multi-node live rows MN1–MN9 (ADR 0028) supplement T16, T20, T22, T30–T32 on two hosts.
 

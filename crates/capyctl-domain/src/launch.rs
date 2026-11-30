@@ -175,10 +175,34 @@ pub struct CommonEngineSettings {
     pub trust_remote_code: bool,
 }
 
+/// SPEC §8.2 / ADR 0014 A25: a fixed engine share and the physical-total
+/// ceiling used for admission. Ten decimal places match the vLLM renderer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct MemoryShare {
+    pub units: u64,
+    pub total_bytes: i64,
+}
+
+impl MemoryShare {
+    pub const SCALE: u64 = 10_000_000_000;
+
+    /// Rounded upward: admission never rounds the engine's share down.
+    pub fn pool_bytes(self) -> Option<i64> {
+        let bytes = i128::from(self.total_bytes)
+            .checked_mul(i128::from(self.units))?
+            .checked_add(i128::from(Self::SCALE) - 1)?
+            / i128::from(Self::SCALE);
+        i64::try_from(bytes).ok()
+    }
+}
+
 /// ADR 0014 §5 (owner decision P2): the per-instance memory request.
 /// Reservations always use `request_bytes`, never a sampled value (SPEC §7.3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MemoryRequest {
+    /// SPEC §8.2 / T52: absent preserves every earlier snapshot and fingerprint.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub share: Option<MemoryShare>,
     /// The per-instance reservation, declared or derived.
     pub request_bytes: i64,
     /// The KV cache the engine is asked to size, declared or derived.

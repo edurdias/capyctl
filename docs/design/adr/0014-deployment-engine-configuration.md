@@ -1819,3 +1819,113 @@ introduced (ADR 0011). CPU tests exercise identity misses, canonical equivalence
 maxima, missing identities, legacy retention and live-completion gating. CPU and
 Fake-engine tests are not qualification; rebuild, driver and cold/warm-cache live
 checks remain unperformed and require the missing observations first.
+
+## Amendment A25: a fixed engine memory share (#264)
+
+SPEC §8.2 and T52 govern this opt-in mode. A deployment may state:
+
+```yaml
+engine_config:
+  context_length: 32768
+  memory:
+    share: 0.80
+```
+
+The numeric share is passed unchanged to vLLM's `--gpu-memory-utilization`
+or SGLang's `mem_fraction_static`. It is not a byte grant translated using
+startup availability. Values are numbers from 0.01 through 0.99, with at
+most ten decimal places; trailing zeroes have no semantic meaning. The raw
+options remain reserved in every accepted spelling, including `extra_args`.
+Other engine families refuse `memory.share` by name.
+
+The share is mutually exclusive with `memory.request`, `memory.kv_cache`
+and explicit `resources`. There is no silent precedence. `memory.startup`
+remains available as a declared startup peak, never below the steady request.
+Without it the existing startup placeholder and measured-peak replacement
+apply. Omitting the field leaves every earlier encoding and fingerprint
+unchanged; changing it changes declared and resolved identity.
+
+### Accounting and inspected source
+
+Let `f` be the share and `T` the memory domain's physical-total ceiling,
+recorded as host policy's `managed_limit + free_reserve`. Reserve
+`ceil(f × T)`, not `f × free_at_startup`. Launch refuses missing observed
+device totals or a total above `T`; lower startup free memory never lowers
+the reservation.
+
+- **Discrete card:** charge the bound plus the existing device allowance
+  (1.25 GiB) and communication allowance, with the existing separate host-RAM
+  reservation. The startup placeholder follows the card's existing rule.
+- **Unified memory:** CPU and GPU share the physical pool. Add the existing
+  unified margin (`max(8 GiB, weights × 0.15 + 4 GiB)`); retain the existing
+  loader and graph startup placeholders and device allowance. This reserves
+  against a higher future availability rather than today's free-memory pool.
+
+The complete startup charge is refused above the managed limit on either
+shape. Normal admission also checks current availability and the free reserve.
+These allowances remain conservative placeholders, not an allocator-enforced
+whole-process cap.
+
+Source verified for this decision:
+
+- [vLLM v0.33.0 `request_memory`, lines 710–720](https://github.com/vllm-project/vllm/blob/v0.33.0/vllm/v1/worker/utils.py#L710-L720)
+  computes `ceil(init_snapshot.total_memory × gpu_memory_utilization)`.
+  Its worker profiles non-KV memory and gives KV the remainder of that
+  budget. Explicit `kv_cache_memory_bytes` bypasses share-based sizing, so
+  fixed-share mode renders no explicit KV-byte option.
+- [SGLang v0.5.21 `_profile_available_bytes`](https://github.com/sgl-project/sglang/blob/v0.5.21/python/sglang/srt/mem_cache/kv_cache_configurator.py#L2169-L2222)
+  computes pool memory as available after load minus available before load
+  times `(1 − mem_fraction_static)`, minus other reservations. Its
+  [`get_available_gpu_memory`](https://github.com/sgl-project/sglang/blob/v0.5.21/python/sglang/srt/utils/common.py#L398-L427)
+  reads CUDA free memory on a discrete device and `psutil.virtual_memory().available`
+  on an integrated device.
+
+[INFERENCE] SGLang's static memory is therefore about `f × available_before_load`,
+at most `f × T` unless other memory is released between the two profiling
+samples. A release during loading can let the engine take **more than the
+charge**. The fixed share promises the numeric engine setting, not a constant
+KV pool or a hard allocator cap. Applying the inspected formulas to a different
+version or patched installation is also [INFERENCE] until its source is read.
+
+### Overrun guard and concurrency limit
+
+Before Ready, a measured startup peak above the charged ceiling fails
+`fixed_share_peak_exceeds_charge`. Normal failed-launch settlement stops
+the exact owned engine and releases only after gone evidence. It never
+silently re-charges upward or saves the overrun as a larger reusable grant.
+The existing adapter observation has no engine-reported static-pool byte
+count: this check uses the startup sampler and a fresh final sample.
+On discrete memory this is process-attributed GPU and resident host memory;
+on unified memory it is the drop in available memory from the arm baseline.
+Sampling can miss a short spike, and unrelated activity can mask or confound
+the unified-memory drop. This is after-the-fact protection, not prevention.
+
+The existing `startup.rs::sglang_startup_contended` gate serializes Initialize
+operations on the same machine while SGLang is involved; cold reservations
+remain held until Ready. It does **not** stop another managed engine from
+parking or stopping during loading: those releasing transitions have separate
+scheduler slots. Unmanaged processes are outside CapyCTL's control either
+way. This change does not widen the gate. Release/profiling coordination is
+tracked in [#283](https://github.com/edurdias/capyctl/issues/283).
+
+### Context and qualification
+
+Fixed-share mode requires an explicit `context_length`. Inspection reports
+that requested value with native KV/state capacity unknown until startup;
+it never invents fitted capacity from an upper-bound reservation. Dense,
+hybrid and ReplaySSM models retain native allocation: CapyCTL adds no derived
+`max_total_tokens`, state slots or running-request reduction. Explicit typed
+pool settings remain explicit limits, not inferred guarantees.
+
+CPU tests cover exact rendering, reserved raw options, incompatible byte
+grants, family/context refusals, both memory shapes' managed and available
+fit refusals, snapshots and fingerprints, observed-total checks and owned
+termination of an over-ceiling Fake start, including declared startup bytes.
+CPU and Fake-engine tests are not qualification.
+
+Live checks must re-read the allocation formula in SGLang 0.5.22 and the
+pinned patched installation, rather than assuming v0.5.21's source applies.
+They must prove the exact resolved share, requested context and actual native
+pool, startup/Ready footprint and free-reserve behavior on both memory shapes,
+observed-overrun failure and owned termination, and later in-bound measured
+peak reuse. Native recipe evidence alone does not qualify a managed launch.

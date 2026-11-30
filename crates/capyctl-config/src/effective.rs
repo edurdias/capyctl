@@ -944,6 +944,16 @@ impl EffectiveDeployment {
         mut self,
         totals: impl Fn(u32) -> Option<i64>,
     ) -> Result<Self, DeviceTotalUnknown> {
+        // SPEC §8.2 / T52: the admission ceiling must cover every selected
+        // device's observed total, including an integrated GPU's memory view.
+        if let Some(share) = self.engine_config.memory().share {
+            for claim in &self.selected_devices {
+                gpu_index(&claim.id)
+                    .and_then(&totals)
+                    .filter(|total| *total > 0 && *total <= share.total_bytes)
+                    .ok_or(DeviceTotalUnknown)?;
+            }
+        }
         let ranks = self.ready_device_allocations();
         let indices: Vec<Option<u32>> = if ranks.len() > 1 {
             ranks.into_iter().map(|(index, _)| index).collect()
@@ -973,7 +983,7 @@ impl EffectiveDeployment {
 /// Discrete GPU design §6: a launch on a device domain whose card total was not
 /// observed. The launch is refused rather than sized against host memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("the total memory of the GPU this launch runs on was not observed")]
+#[error("the GPU memory total was not observed or exceeds the fixed-share admission ceiling")]
 pub struct DeviceTotalUnknown;
 
 /// The driver index a `gpuN` device id names; `None` for any other id.
@@ -1700,6 +1710,8 @@ fn resolve_with(
         .get(&d.runtime_profile)
         .ok_or_else(|| invalid("runtime_profile", "unknown runtime profile"))?
         .clone();
+    d.engine_config
+        .check_memory_share_engine(raw_profile.engine)?;
     // ADR 0039 §4, beside `lmcache_declaration` above: the deployment's
     // `retention: zero` refuses the native line's compaction and disk options.
     native_retention_refusal(&raw_profile, d.engine_config.extra_args(), d.retention)?;
@@ -2174,6 +2186,8 @@ fn resolve_with(
                 None => device_sizing,
             },
             domain_limit: core::single_domain(&devices, &host).map(|domain| domain.managed_limit),
+            domain_total: core::single_domain(&devices, &host)
+                .and_then(|domain| domain.managed_limit.checked_add(domain.free_reserve)),
             draft_declared: model.draft.is_some(),
         },
     )?;

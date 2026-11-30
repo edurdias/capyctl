@@ -402,6 +402,7 @@ name = "capyctl-config"
 version = "0.2.0-rc.1"
 dependencies = [
  "capyctl-domain",
+ "capyctl-scheduler",
  "hex",
  "libc",
  "regex",

@@ -287,6 +287,33 @@ An enrolled host must advertise `cuda_graph_phases` for the object form;
 older hosts are refused before the command is sent. Scalar booleans need
 no new host capability.
 
+### Fixed engine memory share
+
+For vLLM and SGLang, `engine_config.memory.share: 0.80` reproduces a
+recipe's numeric `--gpu-memory-utilization` or `--mem-fraction-static`
+without translating it using startup free memory. The field accepts numbers
+from 0.01 through 0.99 with at most ten decimal places; it is absent by default.
+The raw flags remain refused in `extra_args`.
+
+`memory.request`, `memory.kv_cache` and explicit `resources` cannot be combined
+with `share`. Other engine families refuse the field. An explicit
+`engine_config.context_length` is required: CapyCTL reports it as requested,
+with actual native KV/state capacity unknown until startup. It derives no
+pool caps from this reservation ceiling. A declared `memory.startup` is allowed
+and keeps its usual meaning.
+
+The fixed share is charged against the domain's physical-total ceiling
+(`managed_limit + free_reserve`), rounded upward, never startup free memory.
+Discrete cards add the existing device/communication allowances and separate
+host-RAM reservation; unified memory adds the existing unified margin and
+loader/graph startup placeholders. A complete charge above the managed limit
+or current available memory is refused. Launch refuses a missing observed
+device total or one above the ceiling. Derived startup placeholders can still
+be replaced by measured startup peaks. See
+[ADR 0014 A25](../design/adr/0014-deployment-engine-configuration.md#amendment-a25-a-fixed-engine-memory-share-264)
+for engine-source semantics and the qualification boundary.
+
+
 On a discrete GPU, a deployment's `engine_config.memory.request` is the card
 memory the engine may use (the weights, the KV cache and a margin of the
 weights x 0.10), and the card is charged it plus 1.25 GiB for the engine's CUDA

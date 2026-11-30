@@ -1037,6 +1037,11 @@ pub fn sglang_sizing_for_launch(
     checkpoint_root: Option<&Path>,
     draft_root: Option<&Path>,
 ) -> super::SglangSizing {
+    // SPEC §8.2 / T52: leave every native pool at its declared/engine value.
+    // The share ceiling is not a KV byte grant for dense, hybrid or ReplaySSM.
+    if settings.memory.share.is_some() {
+        return super::sglang_sizing::fixed_share(settings);
+    }
     let config = checkpoint_root
         .ok_or_else(|| "the deployment resolves to no checkpoint directory".to_owned())
         .and_then(read_model_config);

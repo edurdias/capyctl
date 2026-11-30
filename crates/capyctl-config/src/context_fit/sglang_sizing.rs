@@ -51,6 +51,40 @@ impl SglangSizing {
     }
 }
 
+/// SPEC §8.2 / T52: fixed-share allocation is engine-sized, not fitted from
+/// the upper-bound reservation. A declared context is a requirement, not a
+/// claim about the capacity the engine will discover at startup.
+pub(super) fn fixed_share(settings: &SglangLaunchSettings) -> SglangSizing {
+    let context = ContextFit {
+        tokens: settings.common.context_length,
+        source: ContextSource::Declared,
+        reason: Some(
+            "fixed memory share: native KV/state capacity is unknown until startup".into(),
+        ),
+        warning: None,
+        running_limit: None,
+        streams: None,
+    };
+    let breakdown = SglangBreakdown {
+        context: context.clone(),
+        kv_tokens: settings.max_total_tokens,
+        kv_bytes_per_token: None,
+        recurrent_slots: None,
+        recurrent_bytes: None,
+        speculative_scratch_bytes: None,
+        static_bytes: settings
+            .memory
+            .share
+            .expect("fixed-share sizing")
+            .pool_bytes()
+            .expect("validated memory share ceiling"),
+    };
+    SglangSizing {
+        context,
+        resolved: Ok((settings.clone(), breakdown)),
+    }
+}
+
 pub(super) fn resolve(
     settings: &SglangLaunchSettings,
     profile_args: &[String],

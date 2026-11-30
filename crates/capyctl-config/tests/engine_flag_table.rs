@@ -200,18 +200,18 @@ fn the_engine_option_tables_match_the_policy() {
 
 /// The check catches a wrong class, a wrong typed field and a missing typed
 /// option, so the tables cannot drift from the policy unnoticed.
-// T14
+// T14 T52
 #[test]
 fn a_wrong_row_fails_the_check() {
     let wrong_class = PAGE.replacen(
-        "| `--mem-fraction-static` | reserved |",
+        "| `--mem-fraction-static` | typed |",
         "| `--mem-fraction-static` | extra |",
         1,
     );
     assert_ne!(wrong_class, PAGE);
     assert!(mismatches(&wrong_class)
         .iter()
-        .any(|m| m.contains("`--mem-fraction-static` is reserved")));
+        .any(|m| m.contains("`--mem-fraction-static` is typed")));
 
     let wrong_field = PAGE.replacen(
         "| `--max-num-seqs` | typed | `engine_config.max_concurrent_requests` |",

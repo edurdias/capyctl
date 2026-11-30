@@ -121,6 +121,32 @@ class MappingTests(LaunchFixture, unittest.TestCase):
         self.public["settings"].update(settings)
         return self.build()
 
+    # T52: fixed share is identical at different startup availability.
+    def test_fixed_memory_share_is_exact_and_keeps_flag_reserved(self):
+        memory = self.public["settings"]["memory"]
+        ceiling = (AVAILABLE * 8123456789 + 9999999999) // 10000000000
+        memory.update(request_bytes=ceiling, static_bytes=ceiling, margin_bytes=0,
+                      share={"units": 8123456789, "total_bytes": AVAILABLE})
+        spec = self.build()
+        for available in (AVAILABLE, AVAILABLE * 9 // 10):
+            result = mapping.construct_server_args(
+                spec, self.placement(), synthetic_constructor, available)
+            self.assertEqual(result._native.mem_fraction_static, 0.8123456789)
+        self.public["settings"]["extra_args"] = ["--mem-fraction-static", "0.5"]
+        with self.assertRaises(mapping.ServerArgsError):
+            mapping.construct_server_args(
+                self.build(), self.placement(), synthetic_constructor, AVAILABLE)
+
+    # T52: an observed baseline above the charged physical-total ceiling fails.
+    def test_fixed_memory_share_refuses_larger_memory_domain(self):
+        memory = self.public["settings"]["memory"]
+        ceiling = (AVAILABLE * 8 + 9) // 10
+        memory.update(request_bytes=ceiling, static_bytes=ceiling, margin_bytes=0,
+                      share={"units": 8000000000, "total_bytes": AVAILABLE})
+        with self.assertRaisesRegex(mapping.ServerArgsError, "fixed_share_total_exceeds_ceiling"):
+            mapping.construct_server_args(
+                self.build(), self.placement(), synthetic_constructor, AVAILABLE + 1)
+
     def build_without(self, key):
         self.public["settings"].pop(key, None)
         return self.build()

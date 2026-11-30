@@ -1473,6 +1473,15 @@ pub fn validate_extra_args(
             return Err(ProfileArgError::ConfigFile(name));
         }
         if reserved_option(context.engine, &name, context.sleep_mode) {
+            // SPEC §8.2 / T52: the flag remains owned; name its typed setting.
+            if matches_name(&name, "--gpu-memory-utilization")
+                || matches_name(&name, "--mem-fraction-static")
+            {
+                return Err(ProfileArgError::ReservedField {
+                    option: name,
+                    field: "memory.share".into(),
+                });
+            }
             return Err(ProfileArgError::Reserved(name));
         }
         if let Some((native, field)) = typed_option(context.engine, &name) {

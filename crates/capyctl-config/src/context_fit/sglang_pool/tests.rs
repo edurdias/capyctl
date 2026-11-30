@@ -51,6 +51,7 @@ fn settings(request: i64, kv: i64, weights: Option<i64>) -> SglangLaunchSettings
     SglangLaunchSettings {
         common: CommonEngineSettings::default(),
         memory: MemoryRequest {
+            share: None,
             request_bytes: request,
             kv_cache_bytes: kv,
             margin_bytes: 8 * GIB,

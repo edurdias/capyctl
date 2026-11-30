@@ -180,6 +180,7 @@ fn frozen_with(endpoint: String, weight_restore: &str) -> NativeLaunch {
                 ..CommonEngineSettings::default()
             },
             memory: MemoryRequest {
+                share: None,
                 request_bytes: 16 << 30,
                 kv_cache_bytes: 4_294_967_296,
                 margin_bytes: 8 << 30,
