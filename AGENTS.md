@@ -4,11 +4,14 @@ Rust controller for managing inference-engine deployments on hardware that canno
 keep all model weights resident. The primary audience is home users and prosumers
 running models on GPU machines they own.
 
-Current phase: 0.1.8 on `main` (multi-node groups qualified on two hosts: vLLM
-and SGLang with deep parking, TensorFold TP2; decision models, `api: decisions`
-on llama.cpp and SGLang, ready on a fixed decision and served at `/v1/systemone`;
-custom engines, ADR 0031: any engine run from a manifest added with
-`capyctl engine add --custom`, loopback-only, confirmed and pinned, restart only on one machine). Releases are
+Current phase: 0.2.0 release candidate 1, prepared from `main`; its new features
+and fixes still need their live qualification gates. Earlier multi-node
+qualification covered vLLM and SGLang with deep parking and TensorFold TP2;
+earlier decision-model qualification covered `api: decisions` on llama.cpp and
+SGLang, ready on a fixed decision and served at `/v1/systemone`.
+Custom engines (ADR 0031) run from a manifest added with
+`capyctl engine add --custom`, loopback-only, confirmed and pinned, restart only
+on one machine. Releases are
 published as GitHub releases; release candidates as
 pre-releases.
 
@@ -19,7 +22,7 @@ This file is the working agreement for every contributor, human or coding agent.
 Read these in order when orienting. Lower entries never override higher ones.
 
 1. `docs/SPEC.md` — authoritative product requirements, MUST/MUST NOT, delivery
-   gates (§18) and the T01–T43 acceptance matrix (§20).
+   gates (§18) and the T01–T51 acceptance matrix (§20).
 2. `docs/design/adr/` — architecture decision records. ADR 0012 onward records
    owner decisions made after the F2 design (deep parking default-on, instances and
    placement, engine configuration, per-instance lifecycle, revoked-host recovery,

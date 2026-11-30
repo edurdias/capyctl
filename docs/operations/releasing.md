@@ -76,6 +76,13 @@ Only the owner publishes a release. Contributors and automation stop at a draft.
    scripts/release-notes-body.sh <version> <release commit> >release-body.md
    ```
 
+   For the 0.2.0 candidates, keep one growing notes file:
+   `docs/operations/release-notes-0.2.0.md`. Assemble with `0.2.0` and pass
+   `0.2.0` to `release-notes-body.sh`, even when the tag and installer version
+   are `v0.2.0-rc.1`. Mark the candidate as a GitHub pre-release; it is not
+   selected by the installer's latest-release lookup. The final 0.2.0 release
+   extends the same notes rather than starting a second file.
+
    It prints `docs/operations/release-notes-<version>.md` with every relative
    link made `https://github.com/edurdias/capyctl/blob/<commit>/docs/...`,
    anchors kept, and fails, printing nothing, if a link's file or heading
