@@ -86,9 +86,9 @@ fn admit_memory_with_physical(
     physical_total: Option<i64>,
 ) -> Result<(), LaunchVerdict> {
     let refused = LaunchVerdict::Refused;
-    // SPEC §§7.2, 8.2 / ADR 0014 A25: keep admission's frozen physical
-    // total. A tighter cgroup does not change the host-wide basis the native
-    // engine sees, so refuse rather than launching an under-reserved share.
+    // T52 — SPEC §§7.2, 8.2 / ADR 0014 A25: preserve the frozen
+    // physical basis; neither reboot drift nor a tighter cgroup can rebase
+    // an immutable launch's charges.
     if let Some(share) = unified_share(effective) {
         if host.memory.capacity_bytes <= 0
             || host.memory.available_bytes < 0
@@ -96,14 +96,20 @@ fn admit_memory_with_physical(
         {
             return Err(LaunchVerdict::Uncertain);
         }
-        if share.total_bytes != host.memory.capacity_bytes
-            || physical_total.is_some_and(|total| total != share.total_bytes)
-        {
-            return Err(refused("fixed_share_total_exceeds_ceiling"));
-        }
+        let physical_total = physical_total.or_else(|| {
+            (!matches!(host.source, crate::memory::MemorySource::CgroupV2 { .. }))
+                .then_some(host.memory.capacity_bytes)
+        });
         let age = capyctl_protocol::now_unix_ms().checked_sub(host.memory.sampled_at_ms);
         if age.is_none_or(|age| age < 0 || age > effective.host.observation_ttl_ms) {
             return Err(LaunchVerdict::Uncertain);
+        }
+        let physical_total = physical_total.ok_or(LaunchVerdict::Uncertain)?;
+        if physical_total > host.memory.capacity_bytes {
+            return Err(refused("fixed_share_total_exceeds_ceiling"));
+        }
+        if share.total_bytes != physical_total {
+            return Err(refused("fixed_share_memory_total_changed"));
         }
     }
     let allocations = &effective.resources.cold.allocations;
@@ -414,18 +420,7 @@ impl NativeHostExecution {
         let host = self
             .read_host_memory()
             .map_err(|_| LaunchVerdict::Uncertain)?;
-        let physical_total = if unified_share(effective).is_some()
-            && matches!(host.source, crate::memory::MemorySource::CgroupV2 { .. })
-        {
-            Some(
-                crate::memory::read_physical_host_memory()
-                    .map_err(|_| LaunchVerdict::Uncertain)?
-                    .memory
-                    .capacity_bytes,
-            )
-        } else {
-            None
-        };
+        let physical_total = Some(host.physical_capacity_bytes);
         let gpu = if charges_device(effective) {
             self.gpu_for(command, reading)
         } else {
@@ -453,6 +448,20 @@ impl NativeHostExecution {
                 .map_err(|_| SessionError)?
                 .ok_or(SessionError)?
                 .to_owned(),
+        };
+        // T52 / ADR 0017: an older server cannot decode this additive category.
+        // Preserve terminal refusal and the session, with the actionable reason
+        // in this host's log rather than misreporting a tighter cgroup.
+        let reason = if reason == "fixed_share_memory_total_changed"
+            && !self.server_takes_refusal(&reason)
+        {
+            capyctl_domain::role_log::notice(
+                capyctl_domain::role_log::Level::Warning,
+                "fixed_share_memory_total_changed: memory total changed since deployment; deploy it again and upgrade the server to report this reason; server_capability_missing:fixed_share_memory_total_changed"
+            );
+            "unauthorized".to_owned()
+        } else {
+            reason
         };
         let now = capyctl_protocol::now_unix_ms();
         let mut result = match &command.action {
@@ -741,11 +750,12 @@ mod tests {
             total_bytes: 121 * GIB,
         });
         let mut host = ram(100 * GIB, 100 * GIB);
+        host.memory.sampled_at_ms = capyctl_protocol::now_unix_ms();
         host.source = crate::memory::MemorySource::CgroupV2 {
             cgroup: "/limited".into(),
         };
         assert_eq!(
-            admit_memory_with(&effective, &host, None),
+            admit_memory_with_physical(&effective, &host, None, Some(121 * GIB)),
             Err(LaunchVerdict::Refused("fixed_share_total_exceeds_ceiling"))
         );
     }
@@ -777,6 +787,21 @@ mod tests {
             admit_memory_with_physical(&effective, &host, None, Some(121 * GIB)),
             Ok(())
         );
+        assert_eq!(
+            admit_memory_with_physical(&effective, &host, None, None),
+            Err(LaunchVerdict::Uncertain)
+        );
+        for total in [0, -1] {
+            assert_eq!(
+                admit_memory_with_physical(&effective, &host, None, Some(total)),
+                Err(LaunchVerdict::Uncertain)
+            );
+        }
+        host.memory.sampled_at_ms = 0;
+        assert_eq!(
+            admit_memory_with_physical(&effective, &host, None, Some(128 * GIB)),
+            Err(LaunchVerdict::Uncertain)
+        );
         for (capacity, sampled_at_ms) in [
             (0, capyctl_protocol::now_unix_ms()),
             (-1, capyctl_protocol::now_unix_ms()),
@@ -789,6 +814,71 @@ mod tests {
                 admit_memory_with_physical(&effective, &host, None, Some(121 * GIB)),
                 Err(LaunchVerdict::Uncertain)
             );
+        }
+    }
+
+    // T52 — SPEC §§7.2, 8.2 / ADR 0014 A25: a frozen plan from an older
+    // server cannot launch after either direction of physical-total drift.
+    #[test]
+    fn fixed_share_reboot_total_drift_refuses_both_startup_shapes() {
+        let all: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../capyctl-config/tests/fixtures/f2-deployment.json"
+        ))
+        .unwrap();
+        for engine in ["vllm", "sglang"] {
+            for declared in [false, true] {
+                for (frozen, current) in [
+                    (130_663_170_048, 130_662_936_576),
+                    (130_662_936_576, 130_663_170_048),
+                ] {
+                    let mut deployment = all["deployment"].clone();
+                    let mut host_config = all["host"].clone();
+                    deployment.as_object_mut().unwrap().remove("resources");
+                    deployment["engine_config"] = serde_json::json!({
+                        "context_length": 4096, "memory": {"share": 0.50}
+                    });
+                    host_config["resource_policy"]["domains"] = serde_json::json!({
+                        "unified": {
+                            "memory": "unified",
+                            "managed_limit": "96GiB",
+                            "free_reserve": "12GiB"
+                        }
+                    });
+                    if declared {
+                        deployment["engine_config"]["memory"]["startup"] = "16GiB".into();
+                    }
+                    host_config["runtime_profiles"]["local"]["engine"] = engine.into();
+                    host_config["runtime_profiles"]["local"]["args"] = serde_json::json!([]);
+                    host_config["runtime_profiles"]["local"]["security"]["admin_credential_ref"] =
+                        "secret://admin".into();
+                    let effective = capyctl_config::effective::resolve_effective_with_checkpoint(
+                        &deployment,
+                        &host_config,
+                        capyctl_config::effective::CheckpointFacts {
+                            weights_bytes: Some(4 * GIB),
+                            unified_total_bytes: Some(frozen),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                    assert_eq!(unified_share(&effective).unwrap().total_bytes, frozen);
+                    let mut unchanged = ram(frozen, frozen);
+                    unchanged.memory.sampled_at_ms = capyctl_protocol::now_unix_ms();
+                    assert_eq!(admit_memory_with(&effective, &unchanged, None), Ok(()));
+                    let mut host = ram(current, current);
+                    host.memory.sampled_at_ms = capyctl_protocol::now_unix_ms();
+                    assert_eq!(
+                        admit_memory_with(&effective, &host, None),
+                        Err(LaunchVerdict::Refused("fixed_share_memory_total_changed")),
+                        "{engine}, declared={declared}, frozen={frozen}, current={current}"
+                    );
+                    host.memory.sampled_at_ms = 0;
+                    assert_eq!(
+                        admit_memory_with(&effective, &host, None),
+                        Err(LaunchVerdict::Uncertain)
+                    );
+                }
+            }
         }
     }
 

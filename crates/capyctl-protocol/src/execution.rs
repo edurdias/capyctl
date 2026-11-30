@@ -1789,6 +1789,9 @@ pub const POLICY_REFUSALS: &[&str] = &[
     // ADR 0014 A25 / T52: unified engine profiling sees a larger physical
     // pool than the cgroup-aware capacity its fixed share charged.
     "fixed_share_total_exceeds_ceiling",
+    // SPEC §§7.2, 8.2 / ADR 0014 A25 / T52: the current physical pool
+    // differs from the immutable unified share's frozen basis.
+    "fixed_share_memory_total_changed",
     "residency_tier",
     "runtime_integrity",
     "unauthorized",

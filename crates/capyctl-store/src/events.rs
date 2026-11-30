@@ -71,6 +71,13 @@ pub(crate) struct PolicyMemoryChange {
     pub free_reserve_bytes: i64,
 }
 
+/// SPEC §8.2 / ADR 0014 A25: a new revision records its changed denominator.
+#[derive(Serialize)]
+pub(crate) struct MemoryShareTotalChange {
+    pub previous_total_bytes: i64,
+    pub total_bytes: i64,
+}
+
 #[derive(Serialize)]
 #[serde(tag = "version")]
 pub(crate) enum EventMetadata {
@@ -108,6 +115,8 @@ pub(crate) enum EventMetadata {
         revision: i64,
         generation: i64,
         session_epoch: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        memory_share_total_change: Option<MemoryShareTotalChange>,
     },
     /// SPEC §6.3 (W6): the deployment's routes and instances were removed
     /// after verified cleanup; its row remains as a tombstone.

@@ -49,6 +49,7 @@ class ServerArgsError(Exception):
                         "server_args_construction_failed", "effective_args_mismatch",
                         "invalid_extra_args", "memory_grant_unavailable",
                         "fixed_share_total_exceeds_ceiling",
+                        "fixed_share_memory_total_changed",
                         "sensitive_option_refused",
                         *("group_drift:" + name for name in GROUP_FIELDS),
                         *("tp_drift:" + name for name in (*TP_FIELDS, "devices"))):
@@ -556,13 +557,15 @@ def construct_server_args(spec, placement, guarded_constructor, available_bytes=
     memory = settings["memory"]
     share = memory.get("share")
     if share is not None:
-        # SPEC §8.2 / T52, ADR 0014 A25: compare physical capacity, not
-        # startup availability. This also refuses a tighter cgroup ceiling
-        # that SGLang's host-wide integrated-device profiler cannot honour.
-        total = (memory["device_total_bytes"] if "device_total_bytes" in memory
-                 else total_memory_bytes())
-        if total > share["total_bytes"]:
-            raise ServerArgsError("fixed_share_total_exceeds_ceiling")
+        # SPEC §8.2 / T52, ADR 0014 A25: a unified denominator must match
+        # this launch exactly. Only host admission can prove a tighter cgroup;
+        # a different physical total is not evidence of one. Discrete shares
+        # retain their conservative policy ceiling, checked against the card.
+        if "device_total_bytes" in memory:
+            if memory["device_total_bytes"] > share["total_bytes"]:
+                raise ServerArgsError("fixed_share_total_exceeds_ceiling")
+        elif total_memory_bytes() != share["total_bytes"]:
+            raise ServerArgsError("fixed_share_memory_total_changed")
         fraction = share["units"] / 10000000000
     else:
         available = (available_bytes_for(memory) if available_bytes is None

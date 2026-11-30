@@ -30,10 +30,15 @@ const MAX_FILE: u64 = 65_536;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostMemorySample {
     pub memory: MemoryObservation,
+    /// Host-wide total from the same read, before applying cgroup limits.
+    pub physical_capacity_bytes: i64,
     pub swap_used_bytes: i64,
     /// What bounded `memory`.
     pub source: MemorySource,
 }
+
+/// Injectable observation of both physical RAM and the process's memory ceiling.
+pub type MemoryReader = std::sync::Arc<dyn Fn() -> Result<HostMemorySample, String> + Send + Sync>;
 
 /// SPEC §7.2: which source bounded a host memory reading.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,6 +128,7 @@ pub fn parse_meminfo(input: &str, sampled_at_ms: i64) -> Result<HostMemorySample
         return Err(MemoryReadError::Invalid);
     }
     Ok(HostMemorySample {
+        physical_capacity_bytes: total,
         memory: MemoryObservation {
             domain: "system".into(),
             capacity_bytes: total,

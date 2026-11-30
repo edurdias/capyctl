@@ -1314,6 +1314,54 @@ async fn every_store_event_kind_projects_through_the_events_stream() {
     }
 }
 
+// T52 T37 / ADR 0014 A25: denominator changes retain exact bytes through
+// the closed event stream; historical accepted events omit this field.
+#[tokio::test]
+async fn fixed_share_total_changes_project_exact_bytes_and_reject_corruption() {
+    for change in [
+        serde_json::json!({"previous_total_bytes": 130_663_170_048i64,
+                          "total_bytes": 130_662_936_576i64}),
+        serde_json::json!({"previous_total_bytes": 0, "total_bytes": 1}),
+        serde_json::json!({"previous_total_bytes": 1, "total_bytes": 1}),
+        serde_json::json!({"previous_total_bytes": 1, "total_bytes": 2, "extra": 3}),
+        serde_json::Value::Null,
+    ] {
+        let valid = change["previous_total_bytes"] == 130_663_170_048i64;
+        let (mut payload, deployment, operation) = store_shaped("managed_configuration_accepted");
+        payload["memory_share_total_change"] = change;
+        let source = fake(move |_, _| {
+            let mut e = event(1);
+            e.kind = "managed_configuration_accepted".into();
+            e.payload_json = payload.to_string();
+            e.deployment_id = deployment.clone();
+            e.operation_id = operation.clone();
+            Ok(page(vec![e], 1))
+        });
+        let response = fake_app(source, options())
+            .oneshot(
+                request("/management/v1/events")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        if valid {
+            assert_eq!(response.status(), 200);
+            let frame = next(&mut response.into_body().into_data_stream()).await;
+            assert!(
+                frame.contains("\"previous_total_bytes\":\"130663170048\""),
+                "{frame}"
+            );
+            assert!(
+                frame.contains("\"total_bytes\":\"130662936576\""),
+                "{frame}"
+            );
+        } else {
+            assert_eq!(response.status(), 500);
+        }
+    }
+}
+
 // T45 T37 (ADR 0033 §§3, 8, 9, 14): `lmcache_off` and `lmcache_server_exited`
 // recorded by the store reach `/management/v1/events` with their closed
 // fields, associated with the deployment; a launch's repeated `lmcache_off`

@@ -198,6 +198,9 @@ pub const CUDA_GRAPH_PHASES: &str = "cuda_graph_phases";
 /// ADR 0017 / #235: the server accepts the editable-SGLang policy refusal.
 /// A host sends it only after SessionReady advertises this capability.
 pub const INSTALLATION_UNSUPPORTED: &str = "installation_unsupported";
+/// SPEC §8.2 / ADR 0014 A25: the server accepts the changed-total refusal.
+/// Older servers must receive a baseline refusal, never an unknown wire code.
+pub const FIXED_SHARE_MEMORY_TOTAL_CHANGED: &str = "fixed_share_memory_total_changed";
 /// ADR 0040 §10 (amending this table): the host runs host administration
 /// operations: the server's HostAdminRequest and the host's HostAdminReply.
 /// The server sends a HostAdminRequest only to a host that declared it; any
@@ -222,12 +225,18 @@ pub fn server_capabilities() -> Vec<String> {
         LIVE_PROFILE_UPDATE.to_owned(),
         LMCACHE.to_owned(),
         INSTALLATION_UNSUPPORTED.to_owned(),
+        FIXED_SHARE_MEMORY_TOTAL_CHANGED.to_owned(),
     ]
 }
 
 /// ADR 0017 / #235: unknown refusal codes must not end an older server's
 /// control session. Every pre-existing refusal still passes unchanged.
 pub fn server_takes_refusal(server: &[String], reason: &str) -> bool {
+    if reason == FIXED_SHARE_MEMORY_TOTAL_CHANGED {
+        return server
+            .iter()
+            .any(|name| name == FIXED_SHARE_MEMORY_TOTAL_CHANGED);
+    }
     !reason.starts_with("installation_unsupported:")
         || server.iter().any(|name| name == INSTALLATION_UNSUPPORTED)
 }
@@ -279,6 +288,7 @@ pub const CATALOGUE: &[(&str, Direction)] = &[
     (VLLM_DEVICE_REQUEST_NO_FLOOR, Direction::ServerToHost),
     (CUDA_GRAPH_PHASES, Direction::ServerToHost),
     (INSTALLATION_UNSUPPORTED, Direction::HostToServer),
+    (FIXED_SHARE_MEMORY_TOTAL_CHANGED, Direction::HostToServer),
     (HOST_ADMIN, Direction::ServerToHost),
     (OUTSIDE_GPU_PROCESSES, Direction::HostToServer),
 ];

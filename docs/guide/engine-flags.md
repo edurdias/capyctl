@@ -475,17 +475,24 @@ discrete memory retains device/communication allowances and separate host RAM.
 Measurements replace only derived cold placeholders, as before.
 
 In either mode, the full charge must fit the managed limit and current
-availability with the free reserve kept. A missing total or an engine-visible
-total above the ceiling refuses launch.
+availability with the free reserve kept. Missing or stale capacity refuses launch.
+At standalone role startup, a changed unified total rematerializes the stored
+document as a new revision and repeats admission; an unchanged total leaves its
+revision and fingerprint alone. You do not need to edit or deploy again after a
+reboot. The accepted-configuration event records both totals.
+
+For a deployment accepted earlier by a separate server, changed observed capacity
+in either direction refuses before admission with `fixed_share_memory_total_changed`
+and both totals. Deploy it again to resolve against the current machine. The
+charge is never silently resized or launched stale.
 
 The inspected engines use host-wide memory readings on integrated devices,
-not a tighter cgroup pool. CapyCTL therefore refuses unified fixed-share
-launches under a tighter cgroup with `fixed_share_total_exceeds_ceiling`;
-it cannot safely shrink their allocation basis while preserving the requested
-numeric share. Even when current available memory is below the cgroup limit,
-a later release can increase the engine's room. Outside that mismatch, lower
-availability alone is not a total-memory error; normal admission still checks
-that the full charge and reserve fit.
+not a tighter cgroup pool. Where the launching role proves the current physical
+total exceeds its current cgroup ceiling, launch refuses
+`fixed_share_total_exceeds_ceiling`; a changed frozen total alone does not prove
+that cause. CapyCTL cannot shrink the engine's allocation basis while preserving
+the requested numeric share. Lower availability alone is not a total-memory
+error; normal admission still checks that the full charge and reserve fit.
 
 An explicit `context_length` is required. It is a requested window, not a
 guarantee from an unmeasured native pool. Fixed-share mode derives no KV token

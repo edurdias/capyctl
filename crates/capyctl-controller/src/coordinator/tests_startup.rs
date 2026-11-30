@@ -2086,10 +2086,10 @@ async fn declared_fixed_share_charge_survives_measured_peak_and_restart() {
     w.shutdown().await.unwrap();
 }
 
-// T52: the pre-factory guard refuses missing/stale evidence and a newly
-// tighter cgroup without renormalizing the already frozen share.
+// T52: a changed observed capacity is not evidence of a tighter cgroup;
+// either direction refuses the immutable deployment with redeploy guidance.
 #[test]
-fn fixed_share_unified_prelaunch_requires_fresh_capacity_and_refuses_tighter_ceiling() {
+fn fixed_share_unified_prelaunch_requires_fresh_capacity_and_refuses_changed_total() {
     for engine in ["vllm", "sglang"] {
         let source: serde_json::Value = serde_json::from_str(include_str!(
             "../../../capyctl-config/tests/fixtures/f2-deployment.json"
@@ -2127,11 +2127,15 @@ fn fixed_share_unified_prelaunch_requires_fresh_capacity_and_refuses_tighter_cei
             2000
         )
         .is_ok());
-        let mut smaller = observation.clone();
-        smaller.capacity_bytes -= GIB;
-        smaller.available_bytes -= GIB;
-        let error = check_fixed_share_observation(&effective, &[smaller], 100, 2000).unwrap_err();
-        assert_eq!(step_code(&error), "fixed_share_total_exceeds_ceiling");
+        for total in [121 * GIB - 233_472, 121 * GIB + 233_472] {
+            let mut changed = observation.clone();
+            changed.capacity_bytes = total;
+            changed.available_bytes = total;
+            let error =
+                check_fixed_share_observation(&effective, &[changed], 100, 2000).unwrap_err();
+            assert_eq!(step_code(&error), "fixed_share_memory_total_changed");
+            assert!(error.to_string().contains("deploy it again"));
+        }
         let mut invalid = observation.clone();
         invalid.capacity_bytes = 0;
         for (evidence, now) in [

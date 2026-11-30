@@ -2472,8 +2472,8 @@ fn fresh(observations: &[MemoryObservation], now: i64, ttl: i64) -> bool {
             .all(|o| o.sampled_at_ms >= 0 && o.sampled_at_ms <= now && now - o.sampled_at_ms <= ttl)
 }
 
-/// SPEC §8.2 / T52: a retained share keeps its frozen denominator; a
-/// newly tighter domain ceiling is refusal, never silent renormalization.
+/// SPEC §8.2 / ADR 0014 A25 / T52: a retained remote revision cannot change
+/// its denominator. Domain observations cannot identify why capacity changed.
 fn check_fixed_share_observation(
     effective: &capyctl_config::effective::EffectiveDeployment,
     observed: &[MemoryObservation],
@@ -2511,9 +2511,9 @@ fn check_fixed_share_observation(
         "fixed_share_capacity_unobserved: a fresh unified memory domain observation is required"
     )
         })?;
-    if share.total_bytes > observation.capacity_bytes {
+    if share.total_bytes != observation.capacity_bytes {
         return Err(service(format!(
-            "fixed_share_total_exceeds_ceiling: frozen unified total {} bytes exceeds the current {}-byte capacity",
+            "fixed_share_memory_total_changed: observed memory capacity changed from {} to {} bytes since the deployment was made; deploy it again",
             share.total_bytes, observation.capacity_bytes,
         )));
     }
@@ -2808,6 +2808,11 @@ pub(super) fn step_code(error: &CoordinatorError) -> &'static str {
         CoordinatorError::Paused(_) => "paused",
         CoordinatorError::Busy => "busy",
         CoordinatorError::CallerTimeout => "caller_timeout",
+        CoordinatorError::Service(reason)
+            if reason.starts_with("fixed_share_memory_total_changed:") =>
+        {
+            "fixed_share_memory_total_changed"
+        }
         CoordinatorError::Service(reason)
             if reason.starts_with("fixed_share_total_exceeds_ceiling:") =>
         {

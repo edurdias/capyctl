@@ -864,5 +864,170 @@ fn discrete_json(
     })
 }
 
+/// T52 — SPEC §§7.2, 8.2; ADR 0014 A25. Re-accept a persisted source
+/// against a changed unified physical pool. The stopped-only configuration
+/// transaction owns revision identity and accounting; no frozen plan is edited.
+pub(crate) async fn rebase_fixed_shares(
+    commands: &capyctl_controller::coordinator::CoordinatorCommands,
+    configuration: &dyn capyctl_management::configuration::ConfigurationSource,
+    host: &capyctl_config::effective::HostPolicy,
+    stop_bound: std::time::Duration,
+    memory: &crate::host_observation::MemoryReader,
+) -> Result<Vec<String>, crate::roles::StartError> {
+    use capyctl_management::configuration::{ConfigurationCommand, ConfigurationFailure};
+    use std::time::Instant;
+
+    let failed = |message: String| crate::roles::StartError::Deploy(message);
+    if !host.domains.contains_key("unified") {
+        return Ok(Vec::new());
+    }
+    let candidates = {
+        let owner = commands
+            .owner_for_read()
+            .map_err(|error| failed(error.to_string()))?;
+        let store = owner.store();
+        let deployments = store
+            .snapshot()
+            .map_err(|error| failed(error.to_string()))?
+            .deployments;
+        let mut candidates = Vec::new();
+        for deployment in deployments {
+            let Some(effective) = store
+                .effective_configuration(&deployment.id)
+                .map_err(|error| failed(error.to_string()))?
+            else {
+                continue;
+            };
+            let Some(total) = effective
+                .effective
+                .pointer("/engine_config/memory/share/total_bytes")
+                .and_then(Value::as_i64)
+            else {
+                continue;
+            };
+            if !effective
+                .hosts
+                .iter()
+                .any(|entry| entry.host_id == host.name)
+            {
+                continue;
+            }
+            if let Some((id, revision, mut config)) = store
+                .deployment_source(&deployment.id)
+                .map_err(|error| failed(error.to_string()))?
+            {
+                let spec = store
+                    .revision_instances(&id, revision)
+                    .map_err(|error| failed(error.to_string()))?
+                    .ok_or_else(|| {
+                        failed(format!(
+                            "fixed-share instance specification missing for {}",
+                            deployment.name
+                        ))
+                    })?;
+                config["instances"] = json!(spec.instances);
+                config["placement"] = serde_json::to_value(spec.placement)
+                    .map_err(|error| failed(error.to_string()))?;
+                // Source syntax uses absence, not JSON null, for optional
+                // placement constraints.
+                if let Some(placement) = config["placement"].as_object_mut() {
+                    placement.retain(|_, value| !value.is_null());
+                }
+                candidates.push((id, deployment.name, revision, config, total));
+            }
+        }
+        candidates
+    };
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    // The cgroup ceiling is deliberately not the rebase trigger. The ordinary
+    // observed acceptance below still refuses a share that cannot fit it.
+    let physical_total = memory()
+        .map_err(|error| {
+            failed(format!(
+                "fixed-share physical capacity unavailable: {error}"
+            ))
+        })?
+        .physical_capacity_bytes;
+    let mut notices = Vec::new();
+    for (id, name, revision, config, previous_total) in candidates {
+        if previous_total == physical_total {
+            continue;
+        }
+        let key = format!("fixed-share-rebase-{id}-{revision}-{physical_total}");
+        let config_json = config.to_string();
+        let deadline = Instant::now() + stop_bound;
+        let mut stop_requested = false;
+        loop {
+            let command = ConfigurationCommand::Replace {
+                deployment_id: id.clone(),
+                expected_revision: revision,
+                config_json: config_json.clone(),
+            };
+            let observations = configuration
+                .observe(&key, &command)
+                .await
+                .map_err(|error| failed(format!("fixed-share rebase for {name}: {error:?}")))?;
+            let now = commands
+                .now_ms()
+                .map_err(|error| failed(error.to_string()))?;
+            let mut matching = observations
+                .get(&host.name)
+                .into_iter()
+                .flatten()
+                .filter(|sample| sample.domain == "unified");
+            let sample = matching.next().filter(|sample| {
+                sample.capacity_bytes > 0
+                    && sample.available_bytes >= 0
+                    && sample.available_bytes <= sample.capacity_bytes
+                    && sample.sampled_at_ms >= 0
+                    && sample.sampled_at_ms <= now
+                    && now.saturating_sub(sample.sampled_at_ms) <= host.observation_ttl_ms
+                    && matching.next().is_none()
+            }).ok_or_else(|| failed(format!(
+                "fixed_share_capacity_unobserved: a fresh unified memory observation is required to re-size {name}"
+            )))?;
+            if sample.capacity_bytes < physical_total {
+                return Err(failed(format!(
+                    "fixed_share_total_exceeds_ceiling: {name} sees physical total {physical_total} bytes above the current ceiling {} bytes; raise the ceiling before redeploying",
+                    sample.capacity_bytes
+                )));
+            }
+            if sample.capacity_bytes != physical_total {
+                return Err(failed(format!(
+                    "fixed_share_capacity_unobserved: physical and admission totals disagree for {name}; retry after capacity is stable"
+                )));
+            }
+            match configuration.accept_observed(&key, command, observations) {
+                Ok(_) => {
+                    notices.push(format!(
+                        "re-sized {name} from physical total {previous_total} to {physical_total} bytes as a new deployment revision"
+                    ));
+                    break;
+                }
+                Err(ConfigurationFailure::RuntimeRetained | ConfigurationFailure::ReconciliationRequired)
+                    if Instant::now() < deadline =>
+                {
+                    // A reboot can leave retained ownership until the ordinary
+                    // coordinator adoption/Stop path proves every process gone.
+                    if !stop_requested {
+                        let now = commands.now_ms().map_err(|error| failed(error.to_string()))?;
+                        stop_requested = commands.stop(
+                            "standalone", &id, revision, &format!("{key}-stop"),
+                            now.saturating_add(i64::try_from(stop_bound.as_millis()).unwrap_or(i64::MAX)),
+                        ).is_ok();
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+                Err(error) => return Err(failed(format!(
+                    "fixed-share rebase for {name} from {previous_total} to {physical_total} bytes was refused ({error:?}); stop the deployment and redeploy its configuration"
+                ))),
+            }
+        }
+    }
+    Ok(notices)
+}
+
 #[cfg(test)]
 mod tests;

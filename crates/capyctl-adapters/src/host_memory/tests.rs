@@ -87,6 +87,7 @@ fn an_unlimited_cgroup_reads_meminfo() {
     let root = hierarchy(&[("/", &[]), ("/app", &limited("max", 3 * GIB, 0))]);
     let sample = bound_by_cgroup(meminfo(128, 100), Some("0::/app\n"), root.path()).unwrap();
     assert_eq!(figures(&sample), (128 * GIB, 100 * GIB));
+    assert_eq!(sample.physical_capacity_bytes, 128 * GIB);
     assert_eq!(sample.source, MemorySource::Meminfo);
     assert_eq!(sample.source.token(), "meminfo");
 }
@@ -98,6 +99,7 @@ fn a_numeric_limit_bounds_capacity_and_availability() {
     let root = hierarchy(&[("/app", &limited(&(32 * GIB).to_string(), 20 * GIB, 4 * GIB))]);
     let sample = bound_by_cgroup(meminfo(128, 100), Some("0::/app\n"), root.path()).unwrap();
     assert_eq!(figures(&sample), (32 * GIB, 16 * GIB));
+    assert_eq!(sample.physical_capacity_bytes, 128 * GIB);
     assert_eq!(
         sample.source,
         MemorySource::CgroupV2 {
