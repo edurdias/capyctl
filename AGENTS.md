@@ -204,10 +204,19 @@ never push to `main` directly. Never publish a GitHub release; the owner publish
     kernels 0.13.0, flash-linear-attention 0.6.0 and sgl-deep-gemm
     0.1.5.post3 (lock SHA-256 `6565a860…2c59`, kept in the
     environment with the wheel hashes). The snapshot's FlashInfer and CUTLASS
-    requirements are marked x86_64-only and are absent on aarch64.
-    Nothing was built from source, no pin was substituted and no other
-    environment, driver, CUDA or system package changed. A comparison
-    baseline only, never registered as an engine;
+    requirements are marked x86_64-only and were absent on aarch64, so its
+    runtime could not load. Approved and added 2026-11-29, to this
+    environment only: the published aarch64 and universal binaries of the
+    same pinned versions, FlashInfer 0.6.17 (Python package, cubin and the
+    CUDA 13.0 JIT cache) and CUTLASS DSL 4.6.2, with their dependency
+    closure: 21 binary wheels, 2,978,035,479 bytes, each hash-checked
+    (extended lock SHA-256 `b0f5d9b8…0f56`, kept beside the original). The
+    original 76 distributions are unchanged. Nothing was installed from
+    source, no pin was substituted and no other environment, driver, CUDA
+    or system package changed. The runtime still does not load on GB10: at
+    load its pinned DeepGEMM compiles kernels with the system `nvcc`, and
+    its SM120 BF16 kernel fails a static assertion. That was not patched.
+    A comparison baseline only, never registered as an engine;
   - the lab hosts, approved 2026-11-20, for Thinking Machines' Inkling 2 Mini: SGLang
     built from PR #51926 (commit 92e894ef, the first SGLang source with the model
     and SM121 kernels) in ~/sglang-inkling-pr51926-venv, with its Rust toolchain
