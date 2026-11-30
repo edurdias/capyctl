@@ -442,20 +442,41 @@ including aliases and abbreviations. TensorFold, llama.cpp, TensorRT-LLM and
 custom engines refuse the typed field. With the field absent, byte grants and
 their existing fingerprints are unchanged.
 
-CapyCTL reserves `ceil(share × physical_total_ceiling)`, not a smaller amount
-computed from startup free memory. On unified memory, the ceiling is the
-domain's published physical capacity: system total bounded by an effective
-cgroup-v2 memory limit, **not** `managed_limit + free_reserve`. A smaller
-unified managed limit does not reduce the share's basis. Discrete cards retain
-the existing policy ceiling (`managed_limit + free_reserve`), checked against
-the observed total of each selected card; conservative overcharging remains
-possible. A missing total or an engine-visible total above the ceiling refuses
-launch. A discrete card also carries the existing device and communication
-allowances and a separate host-RAM charge. Unified memory also carries the
-existing unified margin and loader/graph startup placeholders. The resulting
-charge must fit the managed limit and current availability with the free
-reserve kept. Measurements replace derived startup placeholders afterwards
-as before, never a declared `memory.startup`.
+For a measured recipe, declare its measured peak alongside the share:
+
+```yaml
+engine_config:
+  context_length: 32768
+  memory:
+    share: 0.78
+    startup: 94572367872B
+```
+
+**Declare a measured peak; CapyCTL holds you to it.** Both cold and Ready charge
+that peak plus the fixed 1.25 GiB device allowance and any communication
+allowance. No derived request, unified margin or loader placeholder is added,
+even when the declaration is below the old steady estimate. On unified memory
+the peak covers the engine's shared-pool use. On a discrete card it covers the
+card only; host RAM retains its separate overhead and weights-copy accounting.
+CapyCTL refuses a peak below the checkpoint's weights
+(`fixed_share_startup_below_weights`) or above the domain/card capacity
+(`fixed_share_startup_exceeds_capacity`). A stored measurement never replaces
+the declared charge on later starts.
+
+Without `startup`, accounting is unchanged: CapyCTL reserves
+`ceil(share × physical_total_ceiling)`, not startup free memory, plus the
+existing allowances. On unified memory, the ceiling is the domain's published
+physical capacity: system total bounded by an effective cgroup-v2 memory limit,
+**not** `managed_limit + free_reserve`. A smaller unified managed limit does not
+reduce this basis. Discrete cards retain the policy ceiling
+(`managed_limit + free_reserve`), checked against each observed card total.
+Unified memory retains its unified margin and loader/graph placeholders;
+discrete memory retains device/communication allowances and separate host RAM.
+Measurements replace only derived cold placeholders, as before.
+
+In either mode, the full charge must fit the managed limit and current
+availability with the free reserve kept. A missing total or an engine-visible
+total above the ceiling refuses launch.
 
 The inspected engines use host-wide memory readings on integrated devices,
 not a tighter cgroup pool. CapyCTL therefore refuses unified fixed-share

@@ -1839,11 +1839,12 @@ options remain reserved in every accepted spelling, including `extra_args`.
 Other engine families refuse `memory.share` by name.
 
 The share is mutually exclusive with `memory.request`, `memory.kv_cache`
-and explicit `resources`. There is no silent precedence. `memory.startup`
-remains available as a declared startup peak, never below the steady request.
-Without it the existing startup placeholder and measured-peak replacement
-apply. Omitting the field leaves every earlier encoding and fingerprint
-unchanged; changing it changes declared and resolved identity.
+and explicit `resources`. There is no silent precedence. Owner decision
+2026-11-30: with a fixed share, a declared `memory.startup` is the owner's
+measured statement of what the engine takes, not a lower bound on an estimate.
+Declare a measured peak; CapyCTL holds you to it. Omitting `share` and `startup`
+leaves earlier encodings and fingerprints unchanged. Changing either declared
+number changes declared and resolved identity.
 
 ### Accounting and inspected source
 
@@ -1854,9 +1855,10 @@ total bounded by an effective cgroup-v2 memory limit, not host policy's
 does not shrink `T`. Discrete memory retains its existing policy ceiling
 (`managed_limit + free_reserve`), validated against the observed total of
 each selected card; this may conservatively reserve more than the engine's
-share of a card's actual total. Reserve `ceil(f × T)`, never
-`f × free_at_startup`. Managed limit, free reserve and current availability
-remain separate admission constraints.
+share of a card's actual total. Without a declared peak, reserve
+`ceil(f × T)`, never `f × free_at_startup`, plus the allowances below.
+Managed limit, free reserve and current availability remain separate
+admission constraints.
 Launch refuses missing physical totals or an engine-visible total above `T`
 with `fixed_share_total_exceeds_ceiling`; lower startup free memory never
 lowers the reservation or becomes a physical-total mismatch.
@@ -1867,18 +1869,42 @@ pool without changing the declared numeric share, a unified fixed-share launch
 under a tighter cgroup is refused by the same named error. Low host availability
 at the instant of launch is not evidence that a later host-wide pool fits.
 
+With **no declared peak**, behavior is unchanged:
+
 - **Discrete card:** charge the bound plus the existing device allowance
   (1.25 GiB) and communication allowance, with the existing separate host-RAM
   reservation. The startup placeholder follows the card's existing rule.
-- **Unified memory:** CPU and GPU share the physical pool. Add the existing
-  unified margin (`max(8 GiB, weights × 0.15 + 4 GiB)`); retain the existing
-  loader and graph startup placeholders and device allowance. This reserves
-  against a higher future availability rather than today's free-memory pool.
+- **Unified memory:** add the existing unified margin
+  (`max(8 GiB, weights × 0.15 + 4 GiB)`); retain the existing loader and graph
+  startup placeholders and device allowance.
+
+With **both `share` and `startup` declared**, charge the declared peak plus
+the fixed device allowance (and communication allowance where applicable)
+in **both cold and Ready**, also parking and wake. Add no derived request,
+unified margin, loader or graph placeholder. A peak below the old steady
+estimate is allowed. On unified memory this is the engine's whole shared-pool
+statement. On discrete memory it is the card's part only: host RAM keeps its
+existing separate overhead and residency-dependent weights-copy accounting,
+because those pages do not live on the card. Both vLLM and SGLang follow this
+same accounting rule; their native numeric share is unchanged.
+
+A declared peak must be positive, at least the checkpoint's measured weights
+(`fixed_share_startup_below_weights` otherwise), and no greater than the memory
+domain's capacity (`fixed_share_startup_exceeds_capacity` otherwise). On a
+discrete card the policy ceiling is checked at resolution and the observed
+card capacity at launch; a larger policy ceiling cannot make an impossible
+peak true.
 
 The complete startup charge is refused above the managed limit on either
 shape. Normal admission also checks current availability and the free reserve.
-These allowances remain conservative placeholders, not an allocator-enforced
-whole-process cap.
+These are admission charges, not allocator-enforced whole-process caps.
+
+For example, on a 121 GiB unified domain, share 0.78, weights 75,010,188,240
+bytes and a declared peak of 94,572,367,872 bytes charge 95,914,545,152 bytes,
+which fits a 101 GiB managed limit. Share 0.80 with weights 19,518,796,488
+bytes and a declared peak of 109,369,610,240 bytes charge 110,711,787,520
+bytes: above 101 GiB but below 107 GiB. These fixtures establish accounting,
+not a native launch result.
 
 Source verified for this decision:
 
@@ -1932,6 +1958,14 @@ on unified memory it is the drop in available memory from the arm baseline.
 Sampling can miss a short spike, and unrelated activity can mask or confound
 the unified-memory drop. This is after-the-fact protection, not prevention.
 
+After a successful uncontended start, the existing store records the measured
+peak as evidence. While `startup` remains declared, every later start still
+charges that declaration plus its allowances, in cold and Ready; the stored
+measurement neither lowers nor raises it. A measured peak above that charge
+is the failure described above, never a larger reusable grant. Without a
+declaration the existing measured-peak replacement of the conservative cold
+placeholder remains unchanged.
+
 The existing `startup.rs::sglang_startup_contended` gate serializes Initialize
 operations on the same machine while SGLang is involved; cold reservations
 remain held until Ready. It does **not** stop another managed engine from
@@ -1951,18 +1985,22 @@ pool settings remain explicit limits, not inferred guarantees.
 
 CPU tests cover exact rendering, reserved raw options, incompatible byte
 grants, family/context refusals, both memory shapes' managed and available
-fit refusals, snapshots and fingerprints, physical-total checks independent
-of lower availability, tighter-cgroup refusal and owned termination of an
-over-ceiling Fake start, including declared startup bytes. Protected runtime
+fit refusals, snapshots and fingerprints, both published declared-peak shapes,
+named peak sanity refusals, unchanged undeclared charges, declared-charge
+retention on later starts, physical-total checks independent of lower
+availability, tighter-cgroup refusal and owned termination of an over-ceiling
+Fake start, including a declaration below the old estimate. Protected runtime
 tests also refuse missing or malformed unified total memory and retain
 observed card totals on discrete GPUs.
 CPU and Fake-engine tests are not qualification.
 
 Live checks must prove the exact resolved share, requested context and actual
-native pool, startup/Ready footprint and free-reserve behavior on both memory
-shapes, observed-overrun failure and owned termination, and later in-bound
-measured peak reuse. For vLLM on unified memory, record the accelerator total
-used by `request_memory` and compare it with the admitted domain capacity.
+native pool, declared startup/Ready charge and free-reserve behavior on both
+memory shapes, observed-overrun failure and owned termination, and retention
+of the declared charge after an in-bound peak is stored and the engine starts
+again. Undeclared starts must retain conservative sizing and measured cold-peak
+reuse. For vLLM on unified memory, record the accelerator total used by
+`request_memory` and compare it with the admitted domain capacity.
 Native recipe evidence alone does not qualify a managed launch; the source
 inspection above does not replace these checks.
 

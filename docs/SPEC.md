@@ -440,20 +440,30 @@ or explicit `resources`. Other engines MUST refuse it by name.
 unmeasured native KV/state pool fits it. CapyCTL MUST NOT derive token or state
 pool caps from the fixed share's reservation ceiling.
 
-Admission MUST charge `ceil(share × physical_total_ceiling)`, never a smaller
-amount derived from startup free memory, plus the existing non-pool overhead
-and startup allowances. On unified memory the ceiling MUST be the domain's
-fresh observed capacity, the same cgroup-aware observation admission uses,
-not a policy budget; missing or stale capacity MUST refuse. An integrated GPU
-need not report a separate memory total. Discrete memory retains the policy
-ceiling `managed_limit + free_reserve`; launch MUST observe every selected
-card's total and refuse a missing total or one above that ceiling.
+Without a declared `memory.startup`, admission MUST charge
+`ceil(share × physical_total_ceiling)`, never a smaller amount derived from
+startup free memory, plus the existing non-pool overhead and startup allowances.
+With both fields declared, cold and Ready MUST charge the declared peak plus
+the fixed device allowance and applicable communication allowance, with no
+derived request, unified margin or loader placeholder. A peak below the old
+steady estimate MUST NOT be refused. The peak MUST be positive, at least the
+checkpoint's measured weights (`fixed_share_startup_below_weights` otherwise),
+and no greater than domain capacity (`fixed_share_startup_exceeds_capacity`
+otherwise). On unified memory the physical ceiling MUST be the domain's fresh
+observed capacity, the same cgroup-aware observation admission uses, not a
+policy budget; missing or stale capacity MUST refuse. An integrated GPU need
+not report a separate memory total. Discrete memory retains the policy ceiling
+`managed_limit + free_reserve`; launch MUST observe every selected card's total
+and refuse a missing total or one above that ceiling, and a declared peak above
+the observed card capacity.
 Unified fixed-share launch MUST refuse `fixed_share_total_exceeds_ceiling`
 when the engine-visible physical total exceeds the admitted ceiling, including
 a tighter cgroup whose limit the engine's profiler does not honour.
 Lower startup availability alone MUST NOT be treated as a total mismatch.
-Discrete memory retains separate host-RAM accounting; unified memory retains
-its unified margin. The complete charge MUST fit both the managed limit and
+Discrete memory retains separate host-RAM accounting: the declared peak is the
+card's part, not the host-RAM charge. Unified memory retains its unified margin
+only without a declared peak. A stored measured peak MUST NOT replace a declared
+charge on later starts. The complete charge MUST fit both the managed limit and
 current availability with the existing free-reserve rule.
 Before Ready, a measured startup peak above its charged ceiling MUST fail
 `fixed_share_peak_exceeds_charge` and stop the owned engine through normal
@@ -1335,7 +1345,7 @@ Every requirement below needs an automated test where feasible; real-engine and 
 | T49 | TensorRT-LLM | Detection executes nothing and `engine add` never imports `tensorrt_llm` (the version check's command line is asserted); version and companion parsing; the fingerprint over `tensorrt_llm/` and `triton_kernels/`; every reserved option, alias and `=` spelling refused, and every reserved `llm_api_options` key, nested ones included; the rendered command and configuration file for a minimal deployment byte for byte for each qualified version line (1.4's `--enable_sleep_mode` refused); an unlisted version registered as `custom`, shown uncertified and launched, never refused for its version; `kv_cache_config.max_tokens` from the grant for Qwen3-4B's geometry and the geometry refusals (`kv_geometry_unsupported`); the served-name link and `served_name_unsupported`; readiness failing on each step, a `/metrics` read with no entry, a built pool below one window (`kv_cache_short`) or above `max_tokens`; an empty `/metrics` read reported unknown, never idle; a cancelling lease never settled while the engine runs and settled by the verified stop, and the restart when held requests fill the limit; a descendant outside the group (`engine_process_escaped`) and a listener off loopback (`engine_listener_exposed`) each failing the launch; `DO_NOT_TRACK` and TensorRT-LLM's usage opt-outs under `engine_telemetry: off` only, the offline switches under both; deep residency, decisions, `topology` and `lmcache: required` refused. |
 | T50 | Extraction models | `api: extractions` resolves only on a custom engine with a matching manifest and round-trips through the frozen revision; a revision without it keeps its fingerprint; `field_types` is validated, normalized and digested; native engines, a `topology`, a parking residency and a parser are refused; an old host never receives an extractions deployment; `POST /v1/systemone` validates the `fields` contract, refuses an undeclared type and the other API's shape before activation, and is routed, admitted, leased and settled like a decision; readiness passes only on a well-formed fixed extraction of the declared types; the canary passes within tolerance and fails on a changed value, a move of more than one step or a probability moved by more than 0.05 (ADR 0041). |
 | T51 | Advisory drafter catalogs | Immutable pin and evidenced lineage validation; unsupported methods refused for deployment generation while measured-only evidence remains readable; explicit off renders llama.cpp `--spec-type none` and TensorFold `--no-drafts`, and conflicts with built-in or host-fixed speculation, including TensorFold `--drafter none` because it does not disable checkpoint MTP; generated deployments use ordinary memory and security validation; existing deployments and fingerprints unchanged; comparisons match exact target, drafter, engine build, device, context, concurrency and launch settings; show and compare print absent metrics and missing baselines as unknown, never zero or omitted; a slower drafter remains slower, and output never implies quality approval or recommends outside measured scope (ADR 0042). |
-| T52 | Fixed engine memory share | vLLM and SGLang render the declared share exactly, with no explicit KV byte grant or derived KV/state cap; raw share flags remain refused with a pointer to the typed field; discrete and unified fixtures refuse an excessive managed charge and insufficient current availability; byte grants and explicit resources conflict; unsupported engines and an omitted context are refused clearly; an absent field preserves the pre-field fingerprint and encoding, and changing a share changes declared and effective fingerprints; snapshots round-trip; runtime refuses missing or larger observed totals; native capacity is reported unknown until startup while the explicit context is retained; a Fake engine's observed peak above the charged ceiling fails before Ready, stops through owned settlement and records no enlarged measurement. CPU and Fake-engine tests are not qualification. |
+| T52 | Fixed engine memory share | vLLM and SGLang render the declared share exactly, with no explicit KV byte grant or derived KV/state cap; raw share flags remain refused with a pointer to the typed field; a declared startup peak is the cold and Ready charge plus device/communication allowances, never replaced by stored measurements, with separate host RAM on discrete cards; both published unified fixtures fit or refuse their managed limits; below-weights and above-capacity declarations have named refusals; absent startup preserves conservative charges; discrete and unified fixtures refuse an excessive managed charge and insufficient current availability; byte grants and explicit resources conflict; unsupported engines and an omitted context are refused clearly; absent fields preserve pre-field fingerprints and encoding, and changing a share or declared peak changes declared and effective fingerprints; snapshots round-trip; runtime refuses missing or larger observed totals; native capacity is reported unknown until startup while the explicit context is retained; a Fake engine's observed peak above a declared charge fails before Ready, stops through owned settlement and records no enlarged measurement. CPU and Fake-engine tests are not qualification. |
 | T53 | Inkling2 loop models | Real pinned config distinguishes 24 physical layers from 48 visits, eight global and forty local caches, a 1024-token window, BF16 convolution state and a bundled three-layer draft; retained allocation-log values agree with the formulas; SGLang fitting/rendering share the looped assessment, unknown shapes/precision refuse and fixed-share pools stay visibly engine-sized; explicit `inkling` reasoning and `inkling2` tools need no template detection; readiness/wake use checkpoint identity and `reasoning_effort: "none"`; parking defaults to `restart_only` or refuses, including deferred inspection; noneditable PR metadata registers uncertified and editable installs remain refused. Managed protected startup, actual pool/context admission, exact-OK readiness and repeated restart-only lifecycle on GB10 remain live gates. CPU and Fake-engine tests are not qualification (ADR 0014 A26). |
 
 Multi-node live rows MN1–MN9 (ADR 0028) supplement T16, T20, T22, T30–T32 on two hosts.

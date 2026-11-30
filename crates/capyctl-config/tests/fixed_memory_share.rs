@@ -58,6 +58,18 @@ fn fixed_memory_share_charges_ceiling_and_keeps_native_capacity_unknown() {
                 memory.request_bytes,
                 share.pool_bytes().unwrap() + if discrete { 0 } else { 8 * GIB }
             );
+            // T52: the undeclared conservative charges remain unchanged.
+            // At these weights, the unified request plus graph allowance is
+            // larger than either loader placeholder; a card keeps its request.
+            let overhead = 5 << 28;
+            assert_eq!(
+                effective.resources.ready.allocations[0].bytes,
+                memory.request_bytes + overhead,
+            );
+            assert_eq!(
+                effective.resources.cold.allocations[0].bytes,
+                memory.request_bytes + overhead + if discrete { 0 } else { 5 << 28 },
+            );
             assert!(startup_measure(&effective).is_some());
             let fit = capyctl_config::context_fit::fit_for_effective(&effective);
             assert_eq!(fit.tokens, Some(4096));
@@ -325,5 +337,180 @@ fn fixed_memory_share_preserves_ten_decimal_places() {
             decode_effective_snapshot(&serde_json::to_string(&effective).unwrap()).unwrap(),
             effective
         );
+    }
+}
+
+// T52 / ADR 0014 A25: a declared measured peak replaces the conservative
+// estimate in both cold and Ready, for both native engines.
+#[test]
+fn declared_fixed_share_peaks_charge_the_published_unified_shapes() {
+    use capyctl_config::effective::{
+        startup_budget, StartupProvenance, ENGINE_DEVICE_OVERHEAD_PLACEHOLDER_BYTES,
+    };
+    for engine in ["vllm", "sglang"] {
+        for (share, peak, weights, limit, admitted) in [
+            (0.78, 94_572_367_872_i64, 75_010_188_240_i64, 101, true),
+            (0.80, 109_369_610_240, 19_518_796_488, 101, false),
+            (0.80, 109_369_610_240, 19_518_796_488, 107, true),
+        ] {
+            let (mut deployment, mut host) = fixture(engine, false);
+            deployment["engine_config"]["memory"] =
+                json!({"share": share, "startup": format!("{peak}B")});
+            host["resource_policy"]["domains"]["unified"]["managed_limit"] =
+                json!(format!("{limit}GiB"));
+            let resolved = resolve_effective_with_checkpoint(
+                &deployment,
+                &host,
+                CheckpointFacts {
+                    weights_bytes: Some(weights),
+                    unified_total_bytes: Some(121 * GIB),
+                    ..Default::default()
+                },
+            );
+            if !admitted {
+                let error = resolved.unwrap_err();
+                assert!(
+                    error.to_string().contains("managed memory limit"),
+                    "{error}"
+                );
+                continue;
+            }
+            let effective = resolved.unwrap();
+            let charge = peak + ENGINE_DEVICE_OVERHEAD_PLACEHOLDER_BYTES;
+            assert_eq!(effective.resources.cold.allocations[0].bytes, charge);
+            assert_eq!(effective.resources.ready.allocations[0].bytes, charge);
+            assert_eq!(effective.engine_config.memory().request_bytes, peak);
+            assert_eq!(effective.engine_config.memory().margin_bytes, 0);
+            assert_eq!(
+                startup_budget(&effective).provenance,
+                StartupProvenance::Declared
+            );
+            assert!(startup_measure(&effective).is_none());
+            assert_eq!(
+                decode_effective_snapshot(&serde_json::to_string(&effective).unwrap()).unwrap(),
+                effective,
+            );
+        }
+    }
+}
+
+// T52: the declaration is the card's peak on discrete memory. Host RAM keeps
+// its separate reservation; a smaller peak does not remove the weights copy.
+#[test]
+fn declared_fixed_share_peak_replaces_only_the_discrete_card_estimate() {
+    use capyctl_config::effective::ENGINE_DEVICE_OVERHEAD_PLACEHOLDER_BYTES;
+    for engine in ["vllm", "sglang"] {
+        let (mut deployment, host) = fixture(engine, true);
+        let conservative = resolve_effective_with_checkpoint(&deployment, &host, facts()).unwrap();
+        deployment["engine_config"]["memory"]["startup"] = json!("16GiB");
+        let effective = resolve_effective_with_checkpoint(&deployment, &host, facts()).unwrap();
+        for (declared, original) in [
+            (&effective.resources.cold, &conservative.resources.cold),
+            (&effective.resources.ready, &conservative.resources.ready),
+        ] {
+            assert_eq!(
+                declared.allocations[0].bytes,
+                16 * GIB + ENGINE_DEVICE_OVERHEAD_PLACEHOLDER_BYTES,
+            );
+            assert_eq!(declared.allocations[1], original.allocations[1]);
+        }
+        let error = effective
+            .clone()
+            .with_device_total(|_| Some(15 * GIB))
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("fixed_share_startup_exceeds_capacity"),
+            "{error}"
+        );
+        assert_eq!(
+            decode_effective_snapshot(&serde_json::to_string(&effective).unwrap()).unwrap(),
+            effective,
+        );
+    }
+}
+
+// T52: a measured statement must hold the checkpoint and fit its memory domain.
+#[test]
+fn declared_fixed_share_peak_sanity_refusals_are_named() {
+    for engine in ["vllm", "sglang"] {
+        for discrete in [false, true] {
+            let (mut deployment, host) = fixture(engine, discrete);
+            for (peak, reason) in [
+                (3 * GIB, "fixed_share_startup_below_weights"),
+                (
+                    if discrete { 33 * GIB } else { 145 * GIB },
+                    "fixed_share_startup_exceeds_capacity",
+                ),
+            ] {
+                deployment["engine_config"]["memory"]["startup"] = json!(format!("{peak}B"));
+                let error =
+                    resolve_effective_with_checkpoint(&deployment, &host, facts()).unwrap_err();
+                assert_eq!(error.path, "engine_config.memory.startup");
+                assert!(error.to_string().contains(reason), "{error}");
+            }
+            // Equality with the measured weights is sane; it promises no KV room.
+            deployment["engine_config"]["memory"]["startup"] = json!("4GiB");
+            let effective = resolve_effective_with_checkpoint(&deployment, &host, facts()).unwrap();
+            assert_eq!(effective.engine_config.memory().request_bytes, 4 * GIB);
+        }
+    }
+}
+
+// T52: changing a declared peak changes both identities, and removing it
+// restores the conservative configuration rather than retaining the charge.
+#[test]
+fn declared_fixed_share_peak_changes_fingerprints() {
+    for engine in ["vllm", "sglang"] {
+        let (mut deployment, host) = fixture(engine, false);
+        let conservative = resolve_effective_with_checkpoint(&deployment, &host, facts()).unwrap();
+        let original = deployment_command_fingerprint(&deployment, 300_000).unwrap();
+        deployment["engine_config"]["memory"]["startup"] = json!("80GiB");
+        let first = resolve_effective_with_checkpoint(&deployment, &host, facts()).unwrap();
+        let first_command = deployment_command_fingerprint(&deployment, 300_000).unwrap();
+        assert_ne!(original, first_command);
+        assert_ne!(conservative.recipe_fingerprint, first.recipe_fingerprint);
+        deployment["engine_config"]["memory"]["startup"] = json!("81GiB");
+        assert_ne!(
+            first_command,
+            deployment_command_fingerprint(&deployment, 300_000).unwrap(),
+        );
+        assert_ne!(
+            first.recipe_fingerprint,
+            resolve_effective_with_checkpoint(&deployment, &host, facts())
+                .unwrap()
+                .recipe_fingerprint,
+        );
+        deployment["engine_config"]["memory"]
+            .as_object_mut()
+            .unwrap()
+            .remove("startup");
+        assert_eq!(
+            resolve_effective_with_checkpoint(&deployment, &host, facts()).unwrap(),
+            conservative,
+        );
+        assert_eq!(
+            deployment_command_fingerprint(&deployment, 300_000).unwrap(),
+            original
+        );
+    }
+}
+
+// T52: transported measured startup bytes cannot replace a declared charge.
+#[test]
+fn planned_startup_does_not_replace_a_declared_fixed_share_peak() {
+    use capyctl_config::effective::apply_planned_startup;
+    for engine in ["vllm", "sglang"] {
+        for discrete in [false, true] {
+            let (mut deployment, host) = fixture(engine, discrete);
+            deployment["engine_config"]["memory"]["startup"] = json!("16GiB");
+            let effective = resolve_effective_with_checkpoint(&deployment, &host, facts()).unwrap();
+            for measured in [12 * GIB, 24 * GIB] {
+                let mut planned = effective.clone();
+                apply_planned_startup(&mut planned, Some(measured), Some(20 * GIB));
+                assert_eq!(planned.resources, effective.resources);
+            }
+        }
     }
 }

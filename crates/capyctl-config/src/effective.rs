@@ -984,10 +984,25 @@ impl EffectiveDeployment {
                     .and_then(|device| self.host.domains.get(&device.domain))
                     .is_none_or(|domain| domain.memory != DomainMemory::Unified)
             }) {
-                gpu_index(&claim.id)
+                let total = gpu_index(&claim.id)
                     .and_then(&totals)
                     .filter(|total| *total > 0 && *total <= share.total_bytes)
-                    .ok_or(DeviceTotalUnknown)?;
+                    .ok_or(DeviceTotalUnknown::Unknown)?;
+                // ADR 0014 A25 / T52: a card's actual capacity can be below
+                // its policy ceiling. Check the declared peak against both.
+                let memory = self.engine_config.memory();
+                if let Some(peak) = memory.startup_bytes.filter(|peak| {
+                    !self
+                        .engine_config
+                        .provenance()
+                        .contains_key("memory.startup")
+                        && *peak > total
+                }) {
+                    return Err(DeviceTotalUnknown::FixedShareStartupExceedsCapacity {
+                        peak,
+                        capacity: total,
+                    });
+                }
             }
         }
         let ranks = self.ready_device_allocations();
@@ -1005,12 +1020,12 @@ impl EffectiveDeployment {
                 index
                     .and_then(&totals)
                     .filter(|total| *total > 0)
-                    .ok_or(DeviceTotalUnknown)
+                    .ok_or(DeviceTotalUnknown::Unknown)
             })
             .collect::<Result<Vec<i64>, _>>()?
             .into_iter()
             .min()
-            .ok_or(DeviceTotalUnknown)?;
+            .ok_or(DeviceTotalUnknown::Unknown)?;
         self.engine_config.memory_mut().device_total_bytes = Some(total);
         Ok(self)
     }
@@ -1019,8 +1034,12 @@ impl EffectiveDeployment {
 /// Discrete GPU design §6: a launch on a device domain whose card total was not
 /// observed. The launch is refused rather than sized against host memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("the GPU memory total was not observed or exceeds the fixed-share admission ceiling")]
-pub struct DeviceTotalUnknown;
+pub enum DeviceTotalUnknown {
+    #[error("the GPU memory total was not observed or exceeds the fixed-share admission ceiling")]
+    Unknown,
+    #[error("fixed_share_startup_exceeds_capacity: the declared {peak}-byte peak exceeds the card's {capacity}-byte capacity")]
+    FixedShareStartupExceedsCapacity { peak: i64, capacity: i64 },
+}
 
 /// The driver index a `gpuN` device id names; `None` for any other id.
 fn gpu_index(device_id: &str) -> Option<u32> {

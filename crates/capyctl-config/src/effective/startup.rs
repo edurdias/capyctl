@@ -159,6 +159,13 @@ pub fn apply_planned_startup(
     startup_bytes: Option<i64>,
     startup_host_bytes: Option<i64>,
 ) {
+    // ADR 0014 A25 / T52: the declared fixed-share peak remains the charge.
+    // Measurements are evidence, not permission to enlarge or shrink it.
+    if effective.engine_config.memory().share.is_some()
+        && startup_budget(effective).provenance == StartupProvenance::Declared
+    {
+        return;
+    }
     if let (Some(startup), [cold], [ready]) = (
         startup_bytes,
         effective.resources.cold.allocations.as_mut_slice(),

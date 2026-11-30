@@ -932,36 +932,44 @@ pub fn resolve_memory(inputs: MemoryInputs) -> Result<ResolvedMemory, ConfigErro
         }
     }
     Ok((
-        MemoryRequest {
-            share: None,
-            request_bytes: request,
-            kv_cache_bytes: kv_cache,
-            margin_bytes: inputs.margin,
-            weights_bytes: inputs.weights,
-            startup_bytes: None,
-            device_total_bytes: None,
-            overhead_bytes: None,
-            startup_graphs_bytes: None,
-            startup_eager_cap_bytes: None,
-            state_slot_bytes: None,
-            state_bytes: None,
-            member: None,
-            disk_tables: None,
-            gguf: None,
-        },
+        memory_request(request, kv_cache, inputs.margin, inputs.weights),
         derived,
     ))
+}
+
+fn memory_request(
+    request_bytes: i64,
+    kv_cache_bytes: i64,
+    margin_bytes: i64,
+    weights_bytes: Option<i64>,
+) -> MemoryRequest {
+    MemoryRequest {
+        share: None,
+        request_bytes,
+        kv_cache_bytes,
+        margin_bytes,
+        weights_bytes,
+        startup_bytes: None,
+        device_total_bytes: None,
+        overhead_bytes: None,
+        startup_graphs_bytes: None,
+        startup_eager_cap_bytes: None,
+        state_slot_bytes: None,
+        state_bytes: None,
+        member: None,
+        disk_tables: None,
+        gguf: None,
+    }
 }
 
 /// Owner decision 2026-09-23 (startup memory budget): the startup peak and,
 /// when capyctl chose it, its provenance.
 ///
 /// A declared `memory.startup` is the Initialize peak and cannot be below the
-/// steady request. A deployment that declares its `resources:` phases states
-/// its cold phase there instead, so it declares no startup and none is derived.
-/// Otherwise the placeholder default applies until a first run on a host
-/// measures the peak (the store keeps that measurement per revision, host and
-/// installation and prefers it over this default).
+/// steady request, except that a fixed share uses the declared peak as both
+/// requests (ADR 0014 A25). A deployment declaring `resources:` states its
+/// cold phase there instead. Otherwise the placeholder applies until a first
+/// run measures the peak; a measurement never replaces a declared peak.
 pub fn resolve_startup(
     declared: Option<i64>,
     memory: &MemoryRequest,
@@ -983,7 +991,7 @@ pub fn resolve_startup(
         if peak <= 0 {
             return Err(invalid(PATH, "must be positive"));
         }
-        if peak < memory.request_bytes {
+        if memory.share.is_none() && peak < memory.request_bytes {
             return Err(invalid(
                 PATH,
                 "the startup peak cannot be below the steady memory request",
@@ -1949,8 +1957,36 @@ pub(super) fn normalize_engine_config(
             invalid(PATH, "a fixed share requires one physical memory domain with a positive total"))?;
         Ok(capyctl_domain::launch::MemoryShare { units, total_bytes })
     }).transpose()?;
-    let declared_request = match share {
-        Some(share) => Some(
+    let mut declared_startup = raw_memory.startup.as_deref().map(parse_bytes).transpose()?;
+    // ADR 0014 A25 / T52, owner decision 2026-11-30: a measured declaration
+    // is the charge on the share's domain, not a lower bound on an estimate.
+    // On a card this excludes host RAM, which keeps its separate accounting.
+    let declared_share_peak = share.and(declared_startup);
+    if let (Some(share), Some(peak)) = (share, declared_share_peak) {
+        const PATH: &str = "engine_config.memory.startup";
+        if peak <= 0 {
+            return Err(invalid(PATH, "must be positive"));
+        }
+        if inputs
+            .facts
+            .weights_bytes
+            .is_some_and(|weights| peak < weights)
+        {
+            return Err(invalid(
+                PATH,
+                "fixed_share_startup_below_weights: the declared peak is below the checkpoint's weights",
+            ));
+        }
+        if peak > share.total_bytes {
+            return Err(invalid(
+                PATH,
+                "fixed_share_startup_exceeds_capacity: the declared peak exceeds the memory domain's capacity",
+            ));
+        }
+    }
+    let declared_request = match (share, declared_share_peak) {
+        (Some(_), Some(peak)) => Some(peak),
+        (Some(share), None) => Some(
             share
                 .pool_bytes()
                 .and_then(|pool| {
@@ -1964,7 +2000,7 @@ pub(super) fn normalize_engine_config(
                     invalid("engine_config.memory.share", "memory arithmetic overflows")
                 })?,
         ),
-        None => raw_memory.request.as_deref().map(parse_bytes).transpose()?,
+        (None, _) => raw_memory.request.as_deref().map(parse_bytes).transpose()?,
     };
     let kv_cache = raw_memory
         .kv_cache
@@ -1976,9 +2012,16 @@ pub(super) fn normalize_engine_config(
             let pool = share.pool_bytes().ok_or_else(|| {
                 invalid("engine_config.memory.share", "memory arithmetic overflows")
             })?;
-            let remaining = pool
+            let remaining = declared_share_peak
+                .map_or(pool, |peak| pool.min(peak))
                 .checked_sub(inputs.facts.weights_bytes.unwrap_or(0))
-                .filter(|bytes| *bytes > 0)
+                .filter(|bytes| {
+                    if declared_share_peak.is_some() {
+                        *bytes >= 0
+                    } else {
+                        *bytes > 0
+                    }
+                })
                 .ok_or_else(|| {
                     invalid(
                         "engine_config.memory.share",
@@ -1990,7 +2033,6 @@ pub(super) fn normalize_engine_config(
         }
         None => kv_cache,
     };
-    let mut declared_startup = raw_memory.startup.as_deref().map(parse_bytes).transpose()?;
     // ADR 0029 §9: a llama.cpp deployment that states no memory request, KV
     // cache or resources has its KV cache derived from its GGUF header.
     let kv_derived = engine == Engine::Llamacpp
@@ -2082,7 +2124,7 @@ pub(super) fn normalize_engine_config(
         (None, Some(_)) => overhead_margin(engine),
         (None, None) => host_margin(&inputs),
     };
-    let margin = if share.is_some() && inputs.device.is_some() {
+    let margin = if share.is_some() && (inputs.device.is_some() || declared_share_peak.is_some()) {
         0
     } else {
         margin
@@ -2095,13 +2137,28 @@ pub(super) fn normalize_engine_config(
         Engine::Custom => None,
         _ => inputs.facts.weights_bytes,
     };
-    let (mut memory, memory_provenance) = resolve_memory(MemoryInputs {
-        request: device_request.or(declared_request),
-        kv_cache,
-        declared_ready_total: inputs.declared_ready_total,
-        weights: bounding_weights,
-        margin,
-    })?;
+    let (mut memory, memory_provenance) = if let Some(peak) = declared_share_peak {
+        // The native pool is engine-sized: zero remaining KV room is a sane
+        // declaration, not a fitted capacity. Do not add a margin or loader
+        // placeholder to the owner's measured statement.
+        (
+            memory_request(
+                peak,
+                kv_cache.expect("fixed share KV bound"),
+                0,
+                bounding_weights,
+            ),
+            Vec::new(),
+        )
+    } else {
+        resolve_memory(MemoryInputs {
+            request: device_request.or(declared_request),
+            kv_cache,
+            declared_ready_total: inputs.declared_ready_total,
+            weights: bounding_weights,
+            margin,
+        })?
+    };
     memory.weights_bytes = inputs.facts.weights_bytes;
     memory.share = share;
     // SPEC §8.2 / A25: these bytes are ceilings, not declared grants.
