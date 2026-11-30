@@ -10,7 +10,7 @@ type: docs
 An owner can discover a model recipe, inspect everything it requires, install its engine if necessary, and create an ordinary managed deployment without copying commands from a README.
 Engine installation comes first; a bundle must not be a script runner disguised as a deployment.
 These are proposed contracts ahead of implementation plans, not new capabilities or amendments already in force.
-The owner has settled the release boundary, lighter installation default and separate confirmations; the registry model remains undecided.
+The owner has settled the release boundary, lighter installation default, separate confirmations and registries as local or Git directory trees.
 
 Existing deployments and manual `engine add` remain usable without a registry or bundle.
 A bundle contains the information needed to obtain and run a model, not necessarily its large weights or a compiler toolchain.
@@ -228,9 +228,12 @@ Model/engine/bundle licences and required notices remain separate; a licence dec
 `content.json` is a sorted list of `{path, bytes, sha256}` for every payload file, including engine spec, optional lock, patches, deployments, evidence, notices and documentation.
 It excludes itself and `bundle.yaml`; the generated bundle lock hashes both explicitly and hashes every listed payload.
 Unlisted bundle files cannot become inputs to install/deploy; standard-mode dependencies and build downloads remain external inputs disclosed by the plan and recorded in the receipt.
-The resolver writes an immutable `bundle.lock.json` envelope containing `source.repository`, `source.commit`, `source.path`, publisher claim, manifest digest, bundle digest, engine spec and optional strict lock, and normalized model/drafter pins.
-The immutable source commit lives in this envelope, not as a self-referential commit inside its own Git tree.
-Bundle identity is repository + full commit + path + content digest; `publisher/id` is a display/search name, never proof of ownership.
+The resolver writes an immutable `bundle.lock.json` envelope containing source kind/provenance, publisher claim, manifest digest, bundle digest, engine spec and optional strict lock, and normalized model/drafter pins.
+Git provenance records `source.repository`, full `source.commit` and `source.path`; the commit lives in the envelope, not as a self-referential commit inside its own Git tree.
+Local provenance records `source.kind: local` and the bundle's content digest; an optional manifest `source.repository` is attribution, not a requirement or authority to fetch.
+For a local Git work tree, record observed HEAD and dirty state as information only; neither supplies an immutable identity for the files read.
+Git bundle identity is repository + full commit + path + content digest; local bundle identity is the content digest at import time.
+`publisher/id` is a display/search name, never proof of ownership.
 Existing installations satisfy a requirement only with a matching engine-spec receipt and measured output identity, or an explicit manual binding with its measured fingerprint and clearly marked provenance unknown.
 Never match only by profile name or version string.
 
@@ -252,52 +255,67 @@ Evidence never grants approvals, raises resource limits or supplies trusted admi
 
 ## C. Registry
 
-**Not yet decided.** Here, a registry means a place CapyCTL consults to discover bundles and their requirements before the owner chooses one.
-It is not an engine installer, an approval authority or evidence that a recipe works.
-The owner will choose the registry model after comparing these alternatives; commands below are proposed, not implemented.
+A registry is a directory tree of bundles that CapyCTL reads directly.
+It is either a local directory explicitly named by the owner or a remote Git repository; it is not an installer, an approval authority or proof that a recipe works.
+No generated index file or hosted discovery service is needed.
 
-| Alternative | What the owner would type | Cost to run | What it can and cannot guarantee |
-|---|---|---|---|
-| Git repository of bundles, read directly | `capyctl registry add <git-url> --kind git --name community` | Maintain the repository and bundle manifests; no extra publication job or running service | A resolved commit and verified content identify fetched bundles; discovery requires reading the repository, and repository ownership does not establish code safety or qualification |
-| Generated index file published from that repository | `capyctl registry add <index-url> --kind index --name community` | Repository, CI index-generation job and static file hosting; no always-running service | A pinned index/hash enables compact discovery and validation reports; clients still verify bundle content, and an unsigned index cannot authenticate publisher claims |
-| Hosted discovery service | `capyctl registry add <service-url> --kind service --name community` | Operate, secure and update an available service and its storage | Can offer search and freshness information; availability and responses depend on its operator, and clients still need immutable bundle pins and cannot infer safety from service approval |
+```text
+capyctl registry add <path-or-git-url> [--ref REF] --name NAME
+capyctl registry refresh NAME
+capyctl registry list
+capyctl registry remove NAME
+capyctl bundle list [--registry NAME]
+capyctl bundle show NAME/ID
+```
 
-### Candidate: generated index
+A `bundle.yaml` marks a bundle directory; discover by reading directory/tree entries, never by running repository code.
+Bound traversal to depth 8 and 1024 bundle directories per registry, plus host-configured entry/byte/time caps; report an exceeded limit rather than silently presenting a complete-looking partial registry.
+Do not descend into `.git`, follow symlinks or open special files; each discovered bundle must satisfy the import parser, manifest and payload bounds in §D.
+Duplicate bundle IDs within one registry are errors with both paths; registries are namespaced by their owner-selected names.
+Show collisions across registries with registry/source provenance, never merge them or select a last writer.
+`bundle show NAME/ID` shows requirements, unsigned status, managed/outside marker and provenance without importing, installing or executing it.
 
-The following retains the initial index proposal for discussion, not as a settled requirement.
-Recipes CI could generate a closed `kind: bundle_index`, `schema_version: 1` index after strict bundle, optional engine-lock, content-manifest and deployment validation.
-Each entry contains `id`, publisher claim, description, licence, hardware summary, managed/outside marker, repository, full commit, path, bundle SHA-256 and content-manifest SHA-256.
-The index identifies the recipes commit and has a canonical payload hash excluding its own hash field.
-A refresh resolves the index repository to an immutable commit and stores that commit plus the verified payload hash; pinned HTTPS index artifacts use an owner-supplied expected SHA-256 instead.
-Checksums fetched beside unsigned data provide integrity identity, not publisher authentication.
-`capyctl registry add URL --name NAME`, `registry refresh NAME`, `registry list` and `registry remove NAME` manage several owner-selected indexes.
-Cache the last verified snapshot; offline browsing labels its age and never resolves an update implicitly.
-Namespace IDs by registry; collisions are displayed with provenance, never last-writer-wins.
-A registry removal does not remove installed bundles or deployments; refresh cannot mutate their pinned lock.
-Unsigned registries require an explicit initial trust acknowledgement, with no special privileged registry.
-Signing, key rotation, revocation and rollback/freshness policy come later as one contract; do not describe a later signature as proof that engine code is safe.
-ADR **0045** will record the chosen bundle/registry trust and identity contract after the owner settles this choice.
+Adding a Git registry resolves its requested ref, or advertised default, to a full immutable commit and stores that pin.
+Discovery reads only that commit; `registry refresh NAME` explicitly resolves a new commit and moves the registry pin, showing the old/new commits and changed bundles.
+A local registry has no commit pin: its listing records bundle content digests from the last bounded scan, and refresh explicitly rescans it.
+If its directory is a Git work tree, show HEAD and dirty state as observed information only, never as a substitute for content hashing.
+Local import rereads and snapshots the selected bundle under §D even if the last listing digest matched.
+Refresh never changes an imported bundle snapshot, its lock, installed engines or accepted deployments.
+Removing a registry removes its discovery registration only, not imported bundles or deployment intent.
+Retain the last verified discovery snapshot for offline browsing, label its age/staleness and never implicitly refresh during import.
+
+The owner explicitly adds every registry; all are unsigned and displayed as such, with no privileged default source or trusted-local bypass.
+A content digest detects changes to bytes, not publisher authenticity, safety or qualification.
+ADR **0045** records this local/Git directory-tree contract and the bundle identity/trust boundary.
+
+A CI-generated index and registry signing may be considered later to speed discovery or authenticate publishers.
+Neither is a planned delivery step here; signing would need its own trust-bootstrap, key-rotation, revocation and freshness policy.
 
 ---
 
-## D. URL import and explicit effects
+## D. Bundle import and explicit effects
 
-Proposed command: `capyctl bundle add <git-url>[@ref][#path]`.
-Provide `--ref` and `--path` equivalents to avoid ambiguity with URL user-info and literal `@`; reject ambiguous shorthand rather than guess.
-V1 accepts HTTPS Git URLs and explicitly configured SSH transports without changing host keys or consulting repository-supplied configuration.
-Reject local paths, `file:`, `ext:`, remote helpers, embedded passwords and option-like repository arguments.
-Default ref is the repository's advertised default, resolved once to a full commit before reading the selected path.
+`capyctl bundle add` accepts a configured registry selector `NAME/ID`, a Git URL `<git-url>[@ref][#path]`, or an explicitly named local directory path.
+Use `./NAME/ID` or an absolute directory path for local paths that could be confused with a registry selector; reject ambiguity rather than guess.
+Provide `--ref` and `--path` equivalents for Git refs/subdirectories to avoid ambiguity with URL user-info and literal `@`.
+Git transport accepts HTTPS and explicitly configured SSH without changing host keys or consulting repository-supplied configuration.
+Reject `file:` Git transports, `ext:`, remote helpers, embedded credentials and option-like Git URL arguments; local directories use the separate path input, not Git remote helpers.
+For a direct Git URL, resolve the requested ref or advertised default once to a full commit; for `NAME/ID`, use the configured Git registry's current pinned commit without refreshing it.
+A local registry or `bundle add <path>` is allowed only when the owner explicitly names that root.
+Read local sources under the invoking user's own permissions, never by elevating privileges or asking a remote host/service to interpret the client's filesystem path.
+The CLI stages verified local bytes for management; browser/API clients provide bytes or an already configured local-source handle, not arbitrary paths for a more privileged service to open.
+Never accept a local source root taken from inside a bundle or remote registry; a published provenance path cannot cause a local read.
 No bundle at the selected directory means an actionable error, not a scan-and-execute fallback.
 
-1. **Resolve/fetch as data.** Bounded object/tree reads with no working-tree checkout, hooks, filters, LFS execution or automatic submodules; apply source-origin policy and verify redirected destinations.
-2. **Parse.** Bound manifest to 256 KiB, each deployment to the existing 1 MiB limit, metadata payload to 16 MiB/1024 files, nesting depth and object-fetch bytes/time to host caps; reject duplicate/unknown fields, YAML tags and aliases that expand without bounds.
-3. **Lock/plan.** Verify the content set, lock pins and local policy; persist only an imported data record and immutable lock, never deployment intent.
+1. **Read/fetch as data.** Git uses bounded object/tree reads with no checkout, hooks, filters, LFS execution or automatic submodules and retains source-origin/redirect policy. Local input uses bounded, no-follow traversal beneath the explicitly selected root, with no special files or execution.
+2. **Parse and snapshot.** Bound manifest to 256 KiB, each deployment to the existing 1 MiB limit, metadata payload to 16 MiB/1024 files and depth 8, with host entry/fetch-byte/time caps; reject duplicate/unknown fields, unsafe YAML tags and unbounded aliases. Copy the verified payload into an owner-protected immutable import snapshot; hash the bytes actually copied and reject any manifest mismatch or detected concurrent source change.
+3. **Lock/plan.** Verify content, pins and local policy; persist only the data snapshot and immutable bundle lock, never deployment intent. Bind the plan digest to that actual snapshot's complete content digest, not the source path, Git HEAD or an earlier listing digest.
 4. **Present.** Return plan ID/digest, selected host/variant, download/reuse bytes (unknown explicitly), disk/build peaks, engine installed/missing/mismatch, exact execution preview, approvals requested, licence/access requirements and fit verdict.
 5. **Install.** Explicit `engine install --bundle BUNDLE_ID --host HOST --confirm DIGEST`; refresh stale host/resource facts first.
 6. **Approve/register.** Explicit `engine add PATH --name NAME` with individually selected existing `--approve-option`, `--approve-path`, `--approve-env` and remote-code approval; preview reflects the actual post-build fingerprint.
 7. **Deploy.** Separately confirm `capyctl bundle deploy BUNDLE_ID --variant VARIANT --host HOST --engine NAME --confirm DIGEST` to submit ordinary intent; only `--activate [--wait]` starts it.
 
-New `bundle plan BUNDLE_ID --host HOST` refreshes the read-only plan without re-resolving its commit.
+New `bundle plan BUNDLE_ID --host HOST` refreshes the read-only plan against its retained import snapshot, without rereading a mutable local directory or re-resolving a Git commit.
 Fit reuses ADR 0040 §9's `fits`, `needs_room`, `does_not_fit`, `unknown` with estimated/measured provenance (`docs/design/adr/0040-web-ui.md:167-179`).
 A missing engine means launch fit may be unknown, not that installation or startup is safe.
 Admission rechecks current capacity and policy; a preview is not a reservation or readiness promise.
@@ -306,9 +324,10 @@ Installation and registration have different digests; knowing an install digest 
 Install, register-and-approve, and deploy are three separately confirmed steps; no frontend may combine their consent into one click.
 In standard mode, an install digest binds the declared inputs, indexes, limits and disclosed resolution/network risks, not the unknown transitive artifacts that will later appear in its receipt.
 A changed input returns `confirmation_stale` and a fresh preview, not a new action under old consent.
+Install/deploy consume the retained content-bound snapshot and reverify its digest; edits to a local source require explicit re-import and a fresh plan, never substitution under an old confirmation.
 
-All paths use bounded normalized relative components; reject absolute paths, `..`, NUL, backslashes/drive forms, symlinks, hardlinks, devices, duplicate normalized names and case-colliding names.
-Read and create beneath owned directory descriptors without following symlinks; validate patch destinations too.
+Within bundle/registry roots, use bounded normalized relative components; reject absolute payload paths, `..`, NUL, backslashes/drive forms, symlinks, hardlinks, devices, duplicate normalized names and case-colliding names.
+The explicitly owner-supplied local root itself may be an absolute directory path; open it and read/create children through owned directory descriptors without following symlinks, including patch destinations.
 Archives are hash-verified before bounded extraction; declared compressed and expanded sizes are independently enforced.
 No archive entry may overwrite private state or another installation.
 Model-store downloads still use their existing verification, origin/secret handling and disk accounting; bundle importing does not replace that policy.
@@ -345,9 +364,11 @@ Closing either wrapper does not stop engines or the foreground/service-managed r
 
 | Step / hostile attempt | What stops it; remaining risk |
 |---|---|
-| Registry impersonates a publisher or silently rolls back | Registry namespace, pinned snapshots, visible provenance, explicit new plan and no deployed mutation; unsigned initial trust is still an owner decision |
+| Registry impersonates a publisher or silently rolls back | Explicit owner-added unsigned registries, namespaced provenance and pinned Git commits; refresh is explicit and cannot mutate imported snapshots; a publisher claim remains unauthenticated |
 | Git URL runs a helper, reads credentials or probes private services | Restricted transports, isolated Git config, no hooks/checkout, bounded fetch, origin/address checks and scoped host secret references |
 | Huge trees, YAML bombs, path traversal or malicious patches | Byte/file/depth/time caps, closed parser, complete manifests, no-follow descriptor-relative paths, bounded extraction and exact source patching |
+| Local registry is a symlink farm or contains device files | Explicit owner-selected directory, no-follow bounded traversal, rejection of symlinks/special files and the invoking user's permissions; remote content cannot nominate a local source root |
+| Local directory changes between listing, plan and install | Import snapshots and hashes the bytes actually read, rejects manifest/concurrent-change mismatches and binds consent to that content; install uses the retained verified snapshot, while rereading changed source requires re-import/reconfirmation |
 | Version/tag moves or a dependency is substituted | Exact declared versions, full source commits, hashed patches and index-provided artifact hash checks prevent mismatches against those declarations; standard mode does not stop an index substituting bytes within a pinned version or transitive resolution changing; optional strict locks prevent undeclared input substitution |
 | Build backend exfiltrates secrets, writes outside its root or exhausts memory | Confirmation, a clean inherited environment and cgroup limits where available reduce exposure; standard build code has the host user's filesystem and network access, and parallelism-only fallback does not prevent memory exhaustion; strict mode adds offline sandboxing and enforced limits |
 | Bundle grants remote code, widens paths or overrides launch ownership | Requests are inert; existing `engine add` approval and custom-command confirmation plus ordinary host policy and adapter checks remain mandatory |
@@ -377,32 +398,31 @@ The test paths below are proposed files unless the table identifies an existing 
 | S2 | ADR 0044, SPEC amendments, engine spec, standard/optional strict modes and preview; `crates/capyctl-config/src/engine_install.rs`, `crates/capyctl-config/tests/engine_install.rs` | Reject mutable refs, inexact declared versions, unsafe patches and unsupported backend; distinguish missing index hashes from mismatches, require complete hashes only for strict locks; preview executes nothing | No GPU needed for parser; **following release, not 0.2.0** |
 | S3 | User-local installer, receipts, limits and uninstall; `crates/capyctl-agent/src/engine_install/`, `crates/capyctl-agent/tests/engine_install.rs` | Tiny standard fixture can resolve/install over network; assert receipt versions/hash coverage, cgroup cap or explicit parallelism warning, cancellation/crash cleanup and in-use removal refusal; strict fixture rejects network and outside writes | Real pinned wheel and patched source install, cold JIT, both memory-limit and warned fallback paths; **following release, not 0.2.0** |
 | S4 | CLI/API install jobs and existing add-path handoff; `crates/capyctl-cli`, `crates/capyctl-management`, protocol capability; `crates/capyctl-management/tests/engine_install.rs` | Preview/confirm stale rejection, mode/warning disclosure, missing capability, disconnect queries same job, separate post-build registration approval and unchanged manual add semantics | Standalone plus remote-agent job reconnect, publication and upgrade/rollback; **following release, not 0.2.0** |
-| S5 | ADR 0045, bundle schema/lock and safe URL importer; `crates/capyctl-config/src/bundle.rs`, `crates/capyctl-agent/src/bundles.rs`, `crates/capyctl-agent/tests/bundles.rs` | Hostile tree/archive/URL fixtures rejected; branch resolves once; no fetch-time execution; offline locked replan; outside-only deploy refused | Real recipe import, three confirmed install/register/deploy steps and source-policy enforcement; **following release, after engine installation** |
-| S6 | Owner-selected registry model; candidate recipes CI index and multi-registry management; recipe `bundle.yaml`/manifests and `crates/capyctl-management/tests/registries.rs` | After the model decision: verify pinned content, tamper/collision handling, cached offline browsing, #282 evidence binding and refresh changing no deployment; candidate index also has deterministic hashes | Validate downloadable recipe artifacts and licence/gated-source UX; **following release; registry model undecided** |
+| S5 | ADR 0045, bundle schema/lock and safe local/Git importer; `crates/capyctl-config/src/bundle.rs`, `crates/capyctl-agent/src/bundles.rs`, `crates/capyctl-agent/tests/bundles.rs` | Hostile trees/archives/URLs and symlink/special-file local sources rejected; invoking-user permission failures do not elevate; local edits cannot substitute under a snapshot-bound plan; Git resolves once; no read/fetch-time execution; outside-only deploy refused | Real local and Git recipe import, three confirmed install/register/deploy steps and source-policy enforcement; **following release, after engine installation** |
+| S6 | Registries: local and Git, listing and refresh; `crates/capyctl-management/tests/registries.rs`, recipe `bundle.yaml`/manifests | Bounded marker discovery, local digest versus informational HEAD/dirty state, Git commit pin and explicit refresh, namespace/collision provenance, unsigned display, #282 evidence binding; local/Git refresh changes no imported snapshot or deployment | Exercise local and remote registry browsing, refresh and selected bundle import; **following release, alongside importer** |
 | S7 | Shared bundle/registry/install web pages and status snapshot; `web/src`, `crates/capyctl-management/tests/status_snapshot.rs`, `web/tests/bundles.spec.ts` | API/CLI parity, authentication, stale snapshot, redaction, three confirmation boundaries, fallback warnings and hostile text rendered inert | Browser-to-agent install, cold managed launch, role/UI restart leaves engine owned; **following release** |
 | S8 | Omarchy launcher/widget and thin desktop packaging; proposed `packaging/omarchy/`, `packaging/desktop/`, their fixture tests | Snapshot version compatibility/staleness, no secret launch args, restricted navigation, wrapper close never sends stop | Actual Omarchy session and desktop install/update/uninstall on supported architectures; **following release** |
-| S9 | Registry signing and freshness/key policy, ADR 0045 amendment, registry signature fixtures | Wrong/revoked keys, replay/expiry, key rotation and unsigned-policy behavior are explicit | Initial trust/bootstrap and rotation exercise; **after the unsigned registry, not 0.2.0** |
 
 S2 requires ADR 0044 to record the owner's narrow scope approval and lighter default; S3 depends on S2; S4 depends on S3.
-S5 follows S4 and #282; S6 requires the owner's registry-model decision and follows S5; S7 follows S4–S6; S8 follows S7; S9 follows S6.
+S5 follows S4 and #282; S6 builds on S5's reader/snapshot contract; S7 follows S4–S6; S8 follows S7.
 The owner limits 0.2.0 to S1: #264, #262 and their ordinary managed recipes.
-S2–S8 move to the following release in this order; S9 remains a later signing step, not an installation prerequisite.
+S2–S8 move to the following release in this order; generated indexes and signing are not delivery prerequisites or ordered steps.
 Do not advertise engine installation, URL installation, a registry or new desktop/Omarchy frontends as 0.2.0 features.
 Affected-crate CPU tests, affected-crate clippy and formatting accompany implementation; no design-only change claims runtime verification.
 
 ---
 
-## H. Eight owner choices
+## H. Owner decisions and remaining open choice
 
-Owner decisions from 2026-11-30 supersede the earlier release and installer recommendations; the registry model is still open.
+The owner has settled these product boundaries:
 
-| # | Decision | Owner answer or remaining recommendation and reason |
-|---|---|---|
-| 1 | Permit engine installation despite current §1.2? | **Yes, the narrow ADR 0044 exception above.** Explicit user-local engine builds are necessary; drivers, system packages, CUDA changes and implicit installation stay excluded. |
-| 2 | What enters 0.2.0? | **Owner decided: S1 only, the two fixes #264/#262 and managed recipes.** Engine installation S2–S4 and subsequent bundle/frontend work move to the following release; this keeps 0.2.0 focused on ordinary managed model support. |
-| 3 | Execute existing recipe installers? | **No; translate them into closed engine specs with optional strict locks.** Nothing runs at fetch time and recipe scripts are never executed; upstream build code still needs explicit consent. |
-| 4 | What if confinement or full dependency hashes are unavailable? | **Owner decided: use the lighter standard mode.** Exact declared versions/full commits, hashed patches, index-provided hash checks and observed receipts remain; allow network and warn before parallelism-only builds without cgroups. Authors may opt into fully locked, offline sandboxed strict mode. |
-| 5 | What is the registry? | **Undecided: compare direct Git, a generated static index and a hosted service in §C before choosing.** The static index remains a candidate, not an approved requirement; publisher claims and checksums alone do not establish trust. |
-| 6 | Should bundles install, approve and start in one click? | **No; separate previewed install, actual-output registration/approval and deployment/activation.** Build outputs and requested host permissions are different consent boundaries. |
-| 7 | How should native-only recipes appear? | **Keep `outside_capyctl` entries, evidence and incompatibility reasons, but no native launch button.** This preserves useful measurements without inventing managed capability or bypassing #262/#264. |
-| 8 | How much logic belongs in desktop and Omarchy? | **Thin UI/launcher wrappers and one versioned redacted status snapshot.** Shared management semantics prevent four competing lifecycle owners; choose wrapper tooling in its packaging plan. |
+- **0.2.0 contains only S1:** #264, #262 and the ordinary managed recipes; engine installation and subsequent work move to the following release.
+- **Installation defaults to the lighter standard mode:** exact declared versions/full commits, hashed patches, available index hash checks, observed receipts and network access; use cgroups where available and otherwise disclose bounded parallelism without a memory ceiling. Fully locked, offline sandboxed strict mode is optional.
+- **Three separately confirmed steps:** install, register-and-approve, then deploy; recipe scripts never run at fetch or install.
+- **A registry is a local or Git directory tree of bundles:** the owner explicitly adds each, all are unsigned and shown as such, and no generated index or hosted discovery service is part of this design.
+
+Only this packaging choice remains open; it does not block the installation or bundle contracts:
+
+| Choice | Recommended answer and reason |
+|---|---|
+| Desktop wrapper tooling and release format | Choose a thin system-webview wrapper in the following release's packaging plan, subject to supported-platform checks. Reusing `/ui/` avoids a second frontend and reduces bundled runtime weight; management semantics and confirmation boundaries remain fixed whichever wrapper is selected. |
