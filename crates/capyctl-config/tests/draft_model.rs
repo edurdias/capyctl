@@ -477,9 +477,17 @@ fn serial_baseline_rejects_enabling_argument_aliases() {
     for (engine, args) in [
         (Engine::Vllm, vec!["--speculative_conf={}"]),
         (Engine::Sglang, vec!["--speculative_algo=MTP"]),
+        (Engine::Sglang, vec!["--speculative-draft-model-path=draft"]),
+        (Engine::Sglang, vec!["--enable-mtp"]),
         (Engine::Tensorfold, vec!["--draft=auto"]),
+        (Engine::Tensorfold, vec!["--mtp"]),
+        (Engine::Tensorfold, vec!["--enable-drafts"]),
         (Engine::Llamacpp, vec!["--spec-type=ngram-mod"]),
         (Engine::Llamacpp, vec!["--spec-draft-model=draft.gguf"]),
+        (Engine::Llamacpp, vec!["--model-draft", "draft.gguf"]),
+        (Engine::Llamacpp, vec!["--spec-draft-hf", "org/draft"]),
+        (Engine::Llamacpp, vec!["--hf-repo-draft", "org/draft"]),
+        (Engine::Llamacpp, vec!["--spec-default"]),
     ] {
         assert!(no_speculation_admitted(
             engine,
@@ -503,13 +511,26 @@ fn serial_baseline_checks_values_and_host_fixed_settings() {
             .unwrap()
             .remove("extra_args");
         deployment["speculation"] = json!("off");
+        host["runtime_profiles"]["local"]["args"] = json!([]);
+        resolve_effective(&deployment, &host)
+            .unwrap_or_else(|error| panic!("{engine} serial baseline: {error}"));
         host["runtime_profiles"]["local"]["args"] = enabling;
         let error = resolve_effective(&deployment, &host).unwrap_err();
         assert_eq!(error.path, "speculation");
         host["runtime_profiles"]["local"]["args"] = json!([]);
         for value in [json!("on"), json!("auto"), json!(false), json!(0)] {
-            deployment["speculation"] = value;
-            assert!(resolve_effective(&deployment, &host).is_err());
+            deployment["speculation"] = value.clone();
+            let error = resolve_effective(&deployment, &host).unwrap_err();
+            assert_eq!(error.path, "speculation", "{engine}: {value}: {error}");
+            assert_eq!(
+                error.code,
+                ConfigErrorCode::UnsupportedCombination,
+                "{engine}: {value}: {error}"
+            );
+            assert_eq!(
+                error.detail, "only `speculation: off` is supported",
+                "{engine}: {value}: {error}"
+            );
         }
     }
 }

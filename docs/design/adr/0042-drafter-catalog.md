@@ -1,7 +1,7 @@
 # ADR 0042 — Advisory drafter catalogs and measured comparisons
 
 **Status:** Accepted (owner decision, 2026-11-26; issue #273 A and B).
-**Amends:** SPEC §§8.2, 14, 15.1–15.3, 17, 20 (T51); ADR 0008's declared-drafter amendment; ADR 0014's parameter ownership.
+**Amends:** SPEC §§14, 15.1, 17, 20 (T51); ADR 0008's declared-drafter amendment; ADR 0014's parameter ownership; ADR 0029 §8's operator-owned speculation.
 **Related:** ADR 0011 (recipe validation is not qualification), ADR 0023 §5 (TensorFold drafting), ADR 0029 §8 (llama.cpp speculation).
 
 ## Context
@@ -24,7 +24,7 @@ A measured but nondeployable choice remains `availability: measured_only`, with 
 
 An ordinary deployment may declare `speculation: off`. Only `off` is accepted; omission preserves existing deployments and their fingerprints. The declared intent survives resolution and frozen revisions. Resolution refuses a declared draft, built-in MTP configuration, or host-fixed or deployment arguments that enable speculation. It does not remove arguments or silently override host policy. Unsupported engines refuse the guarantee.
 
-TensorFold's existing default remains unchanged: absent an explicit choice, the adapter renders `--drafter none`. Explicit off instead uses `--no-drafts`. The source explains why these are different: some CUDA families refuse `none`, whereas `--no-drafts` is the explicit disable path (`crates/capyctl-adapters/src/tensorfold/args.rs`, lines 337–347). An already disabling option is not duplicated; a conflicting drafter is refused. The supported native option table also includes `--no-drafts`.
+Explicit off renders `--spec-type none` for llama.cpp and `--no-drafts` for TensorFold, without duplicating an already disabling option. Otherwise `--spec-type` remains operator-owned (ADR 0029 §8). A fixed TensorFold `--drafter none` conflicts with off: it avoids an external drafter but does not disable checkpoint MTP, and is not silently replaced. Omission preserves the existing defaults: the Python line renders `--drafter none` only when neither `--drafter` nor `--no-drafts` is supplied (ADR 0023 §5); the native line renders no draft option and leaves checkpoint MTP enabled unless explicitly disabled, and refuses `--drafter` (ADR 0039 §§4, 6). The supported native option table includes `--no-drafts`.
 
 Upstream native evidence at TensorFold commit `84e0d56`: [`zig/src/server/cli.zig:79`](https://github.com/ashhart/TensorFold/blob/84e0d56/zig/src/server/cli.zig#L79) admits `--no-drafts` as a native boolean switch; [`zig/src/server/serve.zig:169–172`](https://github.com/ashhart/TensorFold/blob/84e0d56/zig/src/server/serve.zig#L169-L172) sets `use_drafts = !args.no_drafts`. This disables checkpoint MTP rather than merely avoiding an external drafter.
 
@@ -46,6 +46,8 @@ Unpaired `measured_only` observations may retain a native command's full launch 
 Every observation names its entry, immutable source file, workload and quality evidence separately. Its scope records engine build, device, context, concurrency, common launch settings, cache conditions and uncertainty. The target and draft pins and draft-specific launch tuning come from the referenced entry. Metrics include decode and aggregate throughput, TTFT and peak memory; absent observations remain unknown, not zero.
 
 A drafter observation names its no-drafter baseline explicitly. The baseline must be a plain-generation entry for the same target and exact measured scope. A missing baseline yields `unknown`, not an inferred comparison. Comparisons can report a drafter slower than plain generation. Scope filtering is exact, not nearest-context matching, interpolation, cross-build substitution or a device-family recommendation. Without a filter the command lists observations, not one globally preferred entry. Cache and uncertainty descriptions remain visible.
+
+Pairing also compares the entries' `engine_config` settings and non-speculative `extra_args`. Speculation arguments are excluded because they are the intended launch difference; `accept_extra_args` is excluded because it grants approval rather than changing the engine launch. Different remaining settings yield `unknown` with a reason, never faster or slower.
 
 Performance output never confers quality approval. Quality failures and unmeasured quality remain separate evidence even when throughput improves. The initial GB10 data is imported from merged comparison files with immutable source links, not from the motivational figures in the issue.
 

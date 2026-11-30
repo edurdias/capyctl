@@ -186,9 +186,15 @@ model:
 no-speculation intent, including built-in MTP: a `model.draft` or enabling
 engine argument in either the deployment or the runtime profile is a conflict,
 not silently overridden. Only `off` is accepted. Omission preserves existing
-behavior and revision identity. TensorFold renders `--no-drafts` for this
-explicit choice; its existing default `--drafter none` remains unchanged when
-the field is absent. Unsupported engine paths refuse the guarantee.
+behavior and revision identity. llama.cpp renders `--spec-type none` for this
+explicit choice; all other `--spec-type` choices remain operator-owned
+(ADR 0029 §8). TensorFold renders `--no-drafts`. A fixed TensorFold
+`--drafter none` conflicts with off because it does not disable checkpoint MTP.
+When the field is absent, the Python line still renders `--drafter none` only
+when neither `--drafter` nor `--no-drafts` is supplied (ADR 0023 §5); the native
+line renders no draft option and leaves checkpoint MTP enabled unless explicitly
+disabled, and refuses `--drafter` (ADR 0039 §§4, 6).
+Unsupported engine paths refuse the guarantee.
 
 An advisory `drafters.yaml` in the recipes repository can record compatible
 choices and scoped measurements. The local `show drafters`, `validate drafters`,

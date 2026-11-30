@@ -129,6 +129,121 @@ fn offline_reads_show_validate_and_compare_without_state() {
     assert_eq!(missing.status.code(), Some(2));
 }
 
+// T51: default text retains each row, missing baseline and unmeasured metrics.
+#[test]
+fn text_catalog_views_preserve_measurements_and_unknowns() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("drafters.yaml");
+    let mut data = catalog();
+    data["measurements"] = json!([{
+        "id":"serial-observation", "entry":"plain",
+        "scope":{"engine_build":"0.32.0 test fixture", "device":"one test GPU",
+            "context":"short prompts", "concurrency":1, "workload":"chat",
+            "launch_settings":{}, "cache":"cold", "uncertainty":"not reported"},
+        "metrics":{"decode_tps":42.0}, "source":"https://example.invalid/results",
+        "quality":"not assessed"
+    }]);
+    std::fs::write(&file, data.to_string()).unwrap();
+    for action in ["show", "compare"] {
+        let output = run(
+            dir.path(),
+            &[action, "drafters", "--file", file.to_str().unwrap()],
+        );
+        let text = success(&output);
+        for expected in [
+            "serial-observation",
+            "plain",
+            "Baseline",
+            "Aggregate tokens/s",
+            "Time to first token (s)",
+            "Peak memory (GiB)",
+            "unknown",
+            "42",
+            "not assessed",
+            "https://example.invalid/results",
+        ] {
+            assert!(
+                text.contains(expected),
+                "{action}: missing {expected}: {text}"
+            );
+        }
+        for label in [
+            "Baseline",
+            "Aggregate tokens/s",
+            "Time to first token (s)",
+            "Peak memory (GiB)",
+        ] {
+            assert!(
+                text.lines()
+                    .any(|line| line.trim_start().starts_with(label) && line.contains("unknown")),
+                "{action}: {label} must be unknown: {text}"
+            );
+        }
+        if action == "compare" {
+            for expected in [
+                TARGET,
+                "Drafter",
+                "Engine build",
+                "Scope",
+                "Outcome",
+                "unknown",
+            ] {
+                assert!(text.contains(expected), "missing {expected}: {text}");
+            }
+        }
+    }
+}
+
+// T51: a declared drafter never bypasses the host's method-option approval.
+#[test]
+fn drafted_generation_requires_host_speculative_config_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("drafters.yaml");
+    let host_file = dir.path().join("policy.yaml");
+    let mut data = catalog();
+    let mut drafted = data["entries"][0].clone();
+    drafted["id"] = json!("drafted");
+    drafted["method"] = json!("dflash");
+    let pin = json!({"hf":format!("example/drafter@{}", "b".repeat(40))});
+    drafted["drafter"] = pin.clone();
+    drafted["lineage"]["relationship"] = json!("trained_for");
+    drafted["deployment"]
+        .as_object_mut()
+        .unwrap()
+        .remove("speculation");
+    drafted["deployment"]["model"]["draft"] = pin;
+    drafted["deployment"]["engine_config"]["accept_extra_args"] = json!(true);
+    drafted["deployment"]["engine_config"]["extra_args"] = json!([
+        "--speculative-config",
+        "{\"method\":\"dflash\",\"num_speculative_tokens\":4}"
+    ]);
+    data["entries"].as_array_mut().unwrap().push(drafted);
+    let mut policy = host(dir.path());
+    policy["runtime_profiles"]["local"]["security"]["approved_options"] = json!([]);
+    std::fs::write(&file, data.to_string()).unwrap();
+    std::fs::write(&host_file, policy.to_string()).unwrap();
+    let output = run(
+        dir.path(),
+        &[
+            "generate",
+            "deployment",
+            "--catalog",
+            file.to_str().unwrap(),
+            "--entry",
+            "drafted",
+            "--host",
+            host_file.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("--speculative-config") && error.contains("approv"),
+        "{error}"
+    );
+}
+
 // T03 T14 T23: generation reuses ordinary memory/security resolution and
 // prints a deployable document, never bypassing host policy or submitting it.
 #[test]
@@ -186,11 +301,18 @@ fn generation_is_plain_yaml_and_refuses_ordinary_host_conflicts() {
     policy["runtime_profiles"]["local"]["args"] = json!([]);
     let mut oversized = catalog();
     oversized["entries"][0]["deployment"]["engine_config"]["memory"]["request"] = json!("1GiB");
+    oversized["entries"][0]["deployment"]["resources"]["gpu"] = json!("1GiB");
     std::fs::write(&file, oversized.to_string()).unwrap();
     std::fs::write(&host_file, policy.to_string()).unwrap();
     let too_large = run(dir.path(), &args);
     assert!(!too_large.status.success());
     assert!(too_large.stdout.is_empty());
+    let error = String::from_utf8_lossy(&too_large.stderr);
+    assert!(
+        error.contains("engine_config.memory.kv_cache")
+            && error.contains("KV cache exceeds the memory request"),
+        "{error}"
+    );
 }
 
 // T03 T51: an offline deployment check must not defer a known contradiction

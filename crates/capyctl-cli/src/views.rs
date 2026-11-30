@@ -46,10 +46,8 @@ pub fn render(command: &Command, value: &Value, context: &Context) -> String {
             .render(),
         Command::Validate { .. } => validate(value),
         Command::ValidateDrafters { .. } => record("Drafter catalog valid", value),
-        Command::ShowDrafters { .. } => record("Drafter catalog (advisory only)", value),
-        Command::CompareDrafters { .. } => {
-            record("Measured comparisons (not recommendations)", value)
-        }
+        Command::ShowDrafters { .. } => show_drafters(value),
+        Command::CompareDrafters { .. } => compare_drafters(value),
         Command::GenerateDeployment { .. } => {
             capyctl_config::yaml_emit::to_block_yaml(&value["deployment"])
         }
@@ -82,6 +80,91 @@ pub fn render(command: &Command, value: &Value, context: &Context) -> String {
         ),
         Command::EngineFlags { .. } => engine_flags(value),
     }
+}
+
+// SPEC §17 / T51: missing measurements and baselines are unknown, never
+// silently omitted or replaced by zero in the default text view.
+fn measurement_detail(value: &Value) -> Detail {
+    let unknown = |value: &Value| {
+        if value.is_null() {
+            "unknown".to_owned()
+        } else {
+            s(value)
+        }
+    };
+    let mut detail = Detail::new(format!("Measurement {}", s(&value["id"])))
+        .row("Entry", s(&value["entry"]))
+        .row("Scope", unknown(&value["scope"]))
+        .row("Baseline", unknown(&value["baseline"]));
+    for (key, label) in [
+        ("decode_tps", "Decode tokens/s"),
+        ("aggregate_tps", "Aggregate tokens/s"),
+        ("ttft_s", "Time to first token (s)"),
+        ("peak_memory_gib", "Peak memory (GiB)"),
+    ] {
+        detail = detail.row(label, unknown(&value["metrics"][key]));
+    }
+    detail
+        .row("Quality evidence", unknown(&value["quality"]))
+        .row("Source", unknown(&value["source"]))
+}
+
+fn show_drafters(value: &Value) -> String {
+    let mut text = record(
+        "Drafter catalog (advisory only)",
+        &serde_json::json!({
+            "schema_version": value["schema_version"],
+            "kind": value["kind"],
+            "entries": value["entries"],
+        }),
+    );
+    for measurement in value["measurements"].as_array().into_iter().flatten() {
+        text.push('\n');
+        text.push_str(&measurement_detail(measurement).render());
+    }
+    text
+}
+
+fn compare_drafters(value: &Value) -> String {
+    let mut text = "Measured comparisons (not recommendations)\n".to_owned();
+    for row in value.as_array().into_iter().flatten() {
+        let mut detail = measurement_detail(row)
+            .row("Target", s(&row["target"]))
+            .row(
+                "Drafter",
+                row["drafter"].as_object().map_or_else(
+                    || "none (builtin or serial)".to_owned(),
+                    |_| s(&row["drafter"]),
+                ),
+            )
+            .row("Engine", s(&row["engine"]))
+            .row("Engine build", s(&row["engine_build"]))
+            .row("Method", s(&row["method"]))
+            .row("Outcome", s(&row["outcome"]))
+            .row("Reason", s(&row["reason"]))
+            .row("Launch settings", s(&row["entry_launch_settings"]))
+            .row("Lineage evidence", s(&row["lineage_evidence"]))
+            .row(
+                "Baseline lineage evidence",
+                s(&row["baseline_lineage_evidence"]),
+            )
+            .row(
+                "Baseline quality evidence",
+                row["baseline_quality"].as_str().unwrap_or("unknown"),
+            )
+            .row(
+                "Baseline source",
+                row["baseline_source"].as_str().unwrap_or("unknown"),
+            )
+            .row("Availability", s(&row["availability"]))
+            .row("Unavailable reason", s(&row["unavailable_reason"]));
+        if let Some(disclaimer) = row["quality_disclaimer"].as_str() {
+            detail = detail.note(disclaimer);
+        }
+        text.push('\n');
+        text.push_str(&detail.render());
+    }
+    text
 }
 
 /// Commands without a purpose-built sentence: the name and every field.

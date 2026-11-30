@@ -283,7 +283,13 @@ impl Catalog {
                     let entry = self.entries.iter().find(|entry| entry.id == m.entry);
                     let baseline_entry = baseline
                         .and_then(|b| self.entries.iter().find(|entry| entry.id == b.entry));
-                    let pair = baseline.and_then(|b| {
+                    // SPEC §17 / T51: speculation is the only launch difference
+                    // allowed to support a performance comparison. Argument
+                    // acceptance is approval, not a launch setting.
+                    let reason = entry
+                        .zip(baseline_entry)
+                        .and_then(|(entry, base)| launch_difference(entry, base));
+                    let pair = baseline.filter(|_| reason.is_none()).and_then(|b| {
                         m.metrics
                             .decode_tps
                             .zip(b.metrics.decode_tps)
@@ -303,7 +309,7 @@ impl Catalog {
                     };
                     json!({"id": m.id, "entry": m.entry, "baseline": m.baseline,
                 "scope": m.scope, "metrics": m.metrics, "metric": pair.map(|p| p.0),
-                "outcome": outcome, "source": m.source,
+                "outcome": outcome, "reason": reason, "source": m.source,
                 "target": entry.map(|e| &e.target),
                 "drafter": entry.and_then(|e| e.drafter.as_ref()),
                 "engine": entry.map(|e| &e.engine),
@@ -322,6 +328,50 @@ impl Catalog {
                 .collect(),
         )
     }
+}
+
+/// SPEC §17: compare all non-speculative launch settings; acceptance is policy,
+/// not an engine setting. Keep borrowed config values rather than cloning them.
+fn launch_difference(entry: &Entry, base: &Entry) -> Option<&'static str> {
+    fn config(entry: &Entry) -> impl Iterator<Item = (&String, &Value)> {
+        entry
+            .deployment
+            .as_ref()
+            .and_then(|deployment| deployment.get("engine_config"))
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| !matches!(key.as_str(), "extra_args" | "accept_extra_args"))
+    }
+    fn options(entry: &Entry) -> Vec<crate::engine_policy::ParsedOption> {
+        let args: Vec<String> = entry
+            .deployment
+            .as_ref()
+            .and_then(|deployment| deployment.pointer("/engine_config/extra_args"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        crate::engine_policy::parse_options(&args).expect("validated catalog arguments")
+    }
+    if !config(entry).eq(config(base)) {
+        return Some("baseline engine_config differs");
+    }
+    let args = options(entry);
+    let base_args = options(base);
+    let common = |option: &&crate::engine_policy::ParsedOption| {
+        !speculation_word(&option.name) && option.name != "--enable-linear-replayssm-spec"
+    };
+    if !args
+        .iter()
+        .filter(common)
+        .eq(base_args.iter().filter(common))
+    {
+        return Some("baseline non-speculative extra_args differ");
+    }
+    None
 }
 
 fn speculation_word(value: &str) -> bool {
@@ -850,6 +900,90 @@ mod tests {
         let mut value = fixture();
         value["measurements"][1]["baseline"] = json!("missing");
         assert!(load(value).is_err());
+    }
+
+    // T51: different argument approvals do not change an otherwise equal launch.
+    #[test]
+    fn comparisons_ignore_argument_acceptance() {
+        let mut value = fixture();
+        value["entries"][0]["deployment"]["engine_config"] = json!({"accept_extra_args":false});
+        value["entries"][1]["deployment"]["engine_config"]["accept_extra_args"] = json!(true);
+        let comparisons = load(value).unwrap().comparisons(None);
+        assert_eq!(comparisons[1]["outcome"], "slower");
+        assert!(comparisons[1]["reason"].is_null());
+    }
+
+    // T51: only speculation may differ between paired launch recipes.
+    #[test]
+    fn comparisons_require_equal_non_speculative_launch_settings() {
+        let mut value = fixture();
+        for entry in value["entries"].as_array_mut().unwrap() {
+            entry["deployment"]["engine_config"]["memory"] = json!({"kv_cache":"4GiB"});
+            entry["deployment"]["engine_config"]["accept_extra_args"] = json!(true);
+        }
+        value["entries"][0]["deployment"]["engine_config"]["extra_args"] =
+            json!(["--max-num-seqs", "4"]);
+        value["entries"][1]["deployment"]["engine_config"]["extra_args"]
+            .as_array_mut()
+            .unwrap()
+            .extend([json!("--max-num-seqs"), json!("4")]);
+        assert_eq!(
+            load(value.clone()).unwrap().comparisons(None)[1]["outcome"],
+            "slower"
+        );
+        let mut config_mismatch = value.clone();
+        config_mismatch["entries"][1]["deployment"]["engine_config"]["memory"]["kv_cache"] =
+            json!("8GiB");
+        let comparisons = load(config_mismatch).unwrap().comparisons(None);
+        assert_eq!(comparisons[1]["outcome"], "unknown");
+        assert_eq!(comparisons[1]["reason"], "baseline engine_config differs");
+        value["entries"][0]["deployment"]["engine_config"]["extra_args"] =
+            json!(["--max-num-seqs", "8"]);
+        let comparisons = load(value).unwrap().comparisons(None);
+        assert_eq!(comparisons[1]["outcome"], "unknown");
+        assert_eq!(
+            comparisons[1]["reason"],
+            "baseline non-speculative extra_args differ"
+        );
+    }
+
+    // T51: method, target and engine mismatches each invalidate pairing.
+    #[test]
+    fn rejects_each_baseline_identity_mismatch() {
+        for change in ["method", "target", "engine"] {
+            let mut value = fixture();
+            let base = &mut value["entries"][0];
+            base["availability"] = json!("measured_only");
+            base["unavailable_reason"] = json!("measurement only");
+            base.as_object_mut().unwrap().remove("deployment");
+            let draft = &mut value["entries"][1];
+            draft["availability"] = json!("measured_only");
+            draft["unavailable_reason"] = json!("measurement only");
+            draft.as_object_mut().unwrap().remove("deployment");
+            match change {
+                "method" => {
+                    value["entries"][0]["method"] = json!("mtp");
+                    value["entries"][0]["lineage"]["relationship"] = json!("builtin");
+                }
+                "target" => {
+                    let target = json!({"hf":format!("example/other@{}", "c".repeat(40))});
+                    value["entries"][0]["target"] = target.clone();
+                    value["entries"][0]["lineage"]["base"] = target;
+                }
+                "engine" => value["entries"][0]["engine"] = json!("sglang"),
+                _ => unreachable!(),
+            }
+            let error = load(value).unwrap_err();
+            assert_eq!(error.path, "measurements.baseline", "{change}: {error}");
+            assert!(error
+                .to_string()
+                .contains("same target, engine and exact scope"));
+        }
+        let mut value = fixture();
+        value["measurements"][1]["scope"]["engine_build"] = json!("different build");
+        let error = load(value).unwrap_err();
+        assert_eq!(error.path, "measurements.scope");
+        assert!(error.to_string().contains("build must match the entry"));
     }
 
     // T16: unavailable evidence remains visible but cannot generate deployments.

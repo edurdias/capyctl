@@ -349,6 +349,20 @@ fn the_plan_comes_from_the_resolved_deployment() {
     render_command(&plan).unwrap();
 }
 
+// T51 (SPEC §8.1): the Python line disables automatic MTP in the launched argv.
+#[test]
+fn a_serial_baseline_renders_no_drafts_on_the_python_line() {
+    let (mut deployment, host) = fixture();
+    deployment["speculation"] = json!("off");
+    let effective = resolve_effective(&deployment, &host).unwrap();
+    let plan = plan_from_effective(&effective, 8101, "/var/log/i.log".into(), None).unwrap();
+    let argv = render_command(&plan).unwrap().argv;
+    assert_eq!(argv[0], "/opt/tf/bin/tensorfold");
+    assert_eq!(argv[1], "serve");
+    assert_eq!(argv.iter().filter(|arg| *arg == "--no-drafts").count(), 1);
+    assert!(!argv.iter().any(|arg| arg == "--drafter"));
+}
+
 // T41 T37: an approved `--drafter` path is checked again at launch, through
 // symlinks, as `runtime/extra_args_policy.py` does for vLLM and SGLang.
 #[test]

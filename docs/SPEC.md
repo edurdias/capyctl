@@ -727,6 +727,12 @@ capyctl delete deployment dep_example --stop
 capyctl validate config --file host.yaml
 capyctl inspect config --role host --effective
 
+# Inspect advisory drafter evidence and generate validated intent locally (ADR 0042).
+capyctl show drafters --file drafters.yaml
+capyctl validate drafters --file drafters.yaml
+capyctl compare drafters --file drafters.yaml [--scope scope.yaml]
+capyctl generate deployment --catalog drafters.yaml --entry ENTRY --host policy.yaml
+
 # Reclaim materialized model sources no deployment references (ADR 0008).
 capyctl prune sources --host-config host.yaml --apply
 
@@ -791,6 +797,19 @@ Custom engine profiles (`engine: custom`) live in a second engines file, `custom
 > **Amended by [ADR 0033](design/adr/0033-lmcache.md)** (owner decision 2026-10-21) **and [ADR 0034](design/adr/0034-lmcache-by-default.md) §4** (owner decisions 2026-10-27).
 
 A deployment gains `lmcache` (`auto`, the default, `off` or `required`), `lmcache_pool` (`auto`, the default, sized from the model and its context as §7.4 says, or a whole number of GiB, at least 1 GiB, used as given and refused beside `lmcache: off`; anything else is `invalid_config`) and `retention` (`standard`, the default, or `zero`). Each is part of the frozen revision only when stated, so a revision that omits them keeps the fingerprint it had. A host document (standalone: `host`) gains `lmcache` (`auto` or `off`) and `retention` (`standard` or `zero`); `retention: zero` beside a stated `engine_logs: files` refuses the role's start. A profile `engine add` registers carries `lmcache: {version, digest}` when its environment holds LMCache.
+
+> **Amended by [ADR 0042](design/adr/0042-drafter-catalog.md)** (owner decision 2026-11-26).
+
+Alongside `lmcache`, `lmcache_pool` and `retention`, a deployment gains optional
+`speculation`, accepting only `off`. It is frozen only when stated; omission
+preserves existing behavior and fingerprints. Off refuses declared draft weights
+and conflicting host-fixed or deployment speculation rather than overriding them.
+It renders llama.cpp `--spec-type none` or TensorFold `--no-drafts`; other
+llama.cpp speculation choices remain operator-owned (ADR 0029 §8).
+TensorFold `--drafter none` conflicts with off because it does not disable
+checkpoint MTP. Omission retains the Python line's conditional `--drafter none`
+default (ADR 0023 §5) and the native line's absence of a rendered draft option
+(ADR 0039 §§4, 6). Unsupported engine paths refuse the guarantee.
 
 > **Amended by [ADR 0035](design/adr/0035-multi-gpu-one-host.md)** (owner decisions 2026-10-25).
 
@@ -1164,9 +1183,11 @@ it never selects automatically, activates a model or downloads a source.
 `speculation: off` is durable no-speculation intent and conflicts with enabling
 host-fixed or deployment configuration rather than overriding it. Measurements
 identify exact pins, engine build, device, context, concurrency, launch settings,
-workload, cache conditions, uncertainty and source. A missing no-drafter baseline
-is unknown; comparisons never recommend outside measured scope, and performance
-never implies quality approval. Existing deployments without this field are unchanged.
+workload, cache conditions, uncertainty and source. `show drafters` and
+`compare drafters` must print absent metrics and missing no-drafter baselines as
+`unknown`, never zero or omitted. Comparisons never recommend outside measured
+scope, and performance never implies quality approval. Existing deployments
+without this field are unchanged.
 
 *Amended by [ADR 0037](design/adr/0037-opentelemetry-trace-context.md) §§8, 13, 14:* the measurements above may also be exported as OpenTelemetry traces, opt-in per role. Spans go to a bounded in-memory queue (2048 spans) drained every 5 seconds in batches of at most 512; a full queue drops and counts spans, a failed export is retried a bounded number of times and dropped, and neither delays, fails or changes a request, readiness check or lifecycle step. A role log notice reports drops and export failures at most once a minute; a stopping role flushes for at most 2 seconds. Status shows per role `tracing: off` or `tracing: on → <endpoint>` with spans dropped and the last export error, and per instance `engine tracing: on` or `off (<reason>)`. No tracing cost is promised; it is measured by live row OT8.
 
@@ -1263,7 +1284,7 @@ Every requirement below needs an automated test where feasible; real-engine and 
 | T48 | Trace context | With no endpoint, no trace header is parsed, no exporter or task exists, no connection is opened and nothing is sent to an ingress or engine (requests with and without `traceparent` produce identical outbound requests); the parser accepts and rejects the W3C vectors (valid `00`; uppercase hex, all-zero trace or parent ID, version `ff`, short higher version, two `traceparent` headers: ignored, a new trace, `tracestate` dropped; a higher version with extra fields accepted; `tracestate` joined across headers, dropped over 512 bytes or 32 members or without a valid `traceparent`) and never refuses a request for them; a request failing authentication creates no span; spans, names, kinds and parentage match ADR 0037 §3 for a streamed and a collected chat request, a decision, a queue wait, a failover, a refusal at each stage, a cut (hang-up, deadline, idle) with its later `capyctl.settle`, and an activation (own trace, linked from each joined request's `activation_wait`, recorded at ratio 0); every exported attribute key is in ADR 0037 §5's allow-list; requests whose prompt, messages, tool arguments, `cache_salt`, `model` string, `X-Request-Id`, API key and engine error body each carry a sentinel export no byte of any sentinel; `caller_context` `parent`, `link`, `ignore`; sampling by ratio and by the caller's flag, with unsampled context still propagated with the flag clear; the `traceparent` sent to the ingress has the forward span as parent and reaches only a host declaring `trace_context`; the ingress ignores the headers on an unauthenticated request, rebuilds them for the engine only on a launch with engine tracing, and passes the context on when the host has no endpoint; the command envelope carries the context and the journaled payload and digest are unchanged; engine rendering is exactly ADR 0037 §7's for vLLM and SGLang and absent for every other engine, a group, `engines: off`, `retention: zero` and a missing package (with each reason); the owned options are refused in every spelling and the reserved names with `engine_env_reserved:<name>`; a non-loopback endpoint with `engines: on`, a bad ratio and the other invalid settings refuse the start; `OTEL_*` in the role's environment changes nothing; a full queue drops and counts spans, and an unreachable collector delays no request; `headers_file` values never appear in logs, `config show` or status (ADR 0037). |
 | T49 | TensorRT-LLM | Detection executes nothing and `engine add` never imports `tensorrt_llm` (the version check's command line is asserted); version and companion parsing; the fingerprint over `tensorrt_llm/` and `triton_kernels/`; every reserved option, alias and `=` spelling refused, and every reserved `llm_api_options` key, nested ones included; the rendered command and configuration file for a minimal deployment byte for byte for each qualified version line (1.4's `--enable_sleep_mode` refused); an unlisted version registered as `custom`, shown uncertified and launched, never refused for its version; `kv_cache_config.max_tokens` from the grant for Qwen3-4B's geometry and the geometry refusals (`kv_geometry_unsupported`); the served-name link and `served_name_unsupported`; readiness failing on each step, a `/metrics` read with no entry, a built pool below one window (`kv_cache_short`) or above `max_tokens`; an empty `/metrics` read reported unknown, never idle; a cancelling lease never settled while the engine runs and settled by the verified stop, and the restart when held requests fill the limit; a descendant outside the group (`engine_process_escaped`) and a listener off loopback (`engine_listener_exposed`) each failing the launch; `DO_NOT_TRACK` and TensorRT-LLM's usage opt-outs under `engine_telemetry: off` only, the offline switches under both; deep residency, decisions, `topology` and `lmcache: required` refused. |
 | T50 | Extraction models | `api: extractions` resolves only on a custom engine with a matching manifest and round-trips through the frozen revision; a revision without it keeps its fingerprint; `field_types` is validated, normalized and digested; native engines, a `topology`, a parking residency and a parser are refused; an old host never receives an extractions deployment; `POST /v1/systemone` validates the `fields` contract, refuses an undeclared type and the other API's shape before activation, and is routed, admitted, leased and settled like a decision; readiness passes only on a well-formed fixed extraction of the declared types; the canary passes within tolerance and fails on a changed value, a move of more than one step or a probability moved by more than 0.05 (ADR 0041). |
-| T51 | Advisory drafter catalogs | Immutable pin and evidenced lineage validation; unsupported methods refused for deployment generation while measured-only evidence remains readable; explicit no-drafter alternatives conflict with built-in or host-fixed speculation; generated deployments use ordinary memory and security validation; existing deployments and fingerprints unchanged; comparisons match exact target, drafter, engine build, device, context, concurrency and launch settings, preserve a missing baseline as unknown and a slower drafter as slower, and never imply quality approval or recommend outside measured scope (ADR 0042). |
+| T51 | Advisory drafter catalogs | Immutable pin and evidenced lineage validation; unsupported methods refused for deployment generation while measured-only evidence remains readable; explicit off renders llama.cpp `--spec-type none` and TensorFold `--no-drafts`, and conflicts with built-in or host-fixed speculation, including TensorFold `--drafter none` because it does not disable checkpoint MTP; generated deployments use ordinary memory and security validation; existing deployments and fingerprints unchanged; comparisons match exact target, drafter, engine build, device, context, concurrency and launch settings; show and compare print absent metrics and missing baselines as unknown, never zero or omitted; a slower drafter remains slower, and output never implies quality approval or recommends outside measured scope (ADR 0042). |
 
 Multi-node live rows MN1–MN9 (ADR 0028) supplement T16, T20, T22, T30–T32 on two hosts.
 
@@ -1287,7 +1308,7 @@ Added standalone/remote role boundaries, per-host agents and head-only ingress, 
 
 ### Later amendments
 
-- 2026-11-26, [ADR 0042](design/adr/0042-drafter-catalog.md) (owner decision, issue #273 A and B): recipe-local advisory drafter catalogs with immutable pins, evidenced lineage and explicit no-speculation alternatives; local read-only display, validation, comparisons and ordinary deployment generation; measured scopes and explicit no-drafter baselines, unknown observations and separate quality evidence (§§8.2, 14, 15.1–15.3, 17, 20, T51).
+- 2026-11-26, [ADR 0042](design/adr/0042-drafter-catalog.md) (owner decision, issue #273 A and B): recipe-local advisory drafter catalogs with immutable pins, evidenced lineage and explicit no-speculation alternatives; local read-only display, validation, comparisons and ordinary deployment generation; measured scopes and explicit no-drafter baselines, unknown observations and separate quality evidence (§§14, 15.1, 17, 20, T51).
 
 - 2026-11-04, [ADR 0041](design/adr/0041-extraction-models.md) (implementation landing; generic API decisions of 2026-11-04 and combined release-scope decision of 2026-11-23): extraction support ships in the combined 0.2.0 integration release-candidate pull request, preserving main's browser-auth schema v59 and adding embeddings, LMCache defaults, tracing and extraction at v60–63; a fourth `api` value `extractions`, currently custom engines only with manifest `field_types` and the host capability `extractions` (§15.1, §16); a second closed `POST /v1/systemone` shape selected by deployment API, pre-activation shape and type refusals, discovery and decision-equivalent routing, leases, settlement and metrics (§10); fixed extraction readiness of declared types and its typed wake check (§6.1); conformance row T50 (§20).
 
