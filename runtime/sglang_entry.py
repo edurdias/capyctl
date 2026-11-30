@@ -312,11 +312,14 @@ def _validate_settings(settings):
     # fixed carries the allowance its fraction takes beyond the static pool.
     allowance = discrete and "static_allowance_bytes" in memory
     fixed_share = type(memory) is dict and "share" in memory
+    declared_peak = type(memory) is dict and "declared_peak_bytes" in memory
     memory_keys = keys + (("device_total_bytes",) if discrete else ())
     if allowance:
         memory_keys += ("static_allowance_bytes",)
     if fixed_share:
         memory_keys += ("share",)
+    if declared_peak:
+        memory_keys += ("declared_peak_bytes",)
     _exact_object(memory, memory_keys)
     if fixed_share:
         share = memory["share"]
@@ -329,12 +332,24 @@ def _validate_settings(settings):
     request, kv = memory["request_bytes"], memory["kv_cache_bytes"]
     if kv > request:
         _reject()
-    if fixed_share:
+    if declared_peak:
+        # SPEC §8.2 / ADR 0014 A25 / T52: an explicit measured declaration,
+        # not a comparison of the numbers, replaces the conservative charge.
+        # The controller's measured-peak guard holds it to that charge before
+        # Ready; the numeric engine share remains exactly the declared share.
+        if not fixed_share:
+            _reject()
+        _integer(memory["declared_peak_bytes"], 1, share["total_bytes"])
+        if request != memory["declared_peak_bytes"] or memory["margin_bytes"] != 0:
+            _reject()
+    elif fixed_share:
         ceiling = (share["total_bytes"] * share["units"] + 9999999999) // 10000000000
         if request < ceiling:
             _reject()
     if discrete:
         _integer(memory["device_total_bytes"], 1, 2**62 - 1)
+        if declared_peak and request > memory["device_total_bytes"]:
+            _reject()
         # Design §3: a device request is weights x 1.10 plus the KV cache, so
         # the margin is a tenth of the weights share.
         if not fixed_share and memory["margin_bytes"] != (request - kv) // 11:

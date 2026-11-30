@@ -1895,6 +1895,21 @@ discrete card the policy ceiling is checked at resolution and the observed
 card capacity at launch; a larger policy ceiling cannot make an impossible
 peak true.
 
+The frozen configuration distinguishes a declaration from a placeholder with
+`memory.startup_bytes` and the absence of a derived `memory.startup` provenance
+entry. The launch protocol carries the deployment configuration, so each host
+resolves that same declaration; a measured startup grant is not its provenance.
+SGLang's protected descriptor carries `memory.declared_peak_bytes` only for a
+fixed share with that declared provenance. It must equal `request_bytes`, have
+zero margin and fit the admitted total and, on a card, its observed capacity.
+Without the field the request must still cover `ceil(f × T)`. Earlier
+descriptors, snapshots, peer messages and digests for deployments without a
+declared peak retain their encoding.
+
+In the declared-peak case, the measured-peak guard before Ready below protects
+against an overrun, not the descriptor's conservative share-ceiling invariant.
+Neither the declaration nor that guard is an allocator-enforced cap.
+
 The complete startup charge is refused above the managed limit on either
 shape. Normal admission also checks current availability and the free reserve.
 These are admission charges, not allocator-enforced whole-process caps.

@@ -230,6 +230,28 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(args.model_tag, "/models/qwen")
         self.assertEqual(args.kv_cache_memory_bytes, 4294967296)
 
+    # T52 / ADR 0014 A25: the protected parser pins the numeric share, not a
+    # byte charge or a request >= total * share invariant. Fixed-share mode
+    # leaves KV bytes to vLLM's native profiler.
+    def test_fixed_share_is_exact_without_an_explicit_kv_byte_grant(self):
+        reserved = RESERVED[:-2]
+        reserved[reserved.index("--gpu-memory-utilization") + 1] = "0.8123456789"
+        for parser_factory in (fake_parser, fake_parser_0310, fake_parser_0320):
+            with self.subTest(parser=parser_factory.__name__):
+                args = entry.resolve(
+                    reserved + [entry.MARKER, "--max-model-len", "32768"],
+                    parser_factory())
+                self.assertEqual(args.gpu_memory_utilization, 0.8123456789)
+                self.assertIsNone(args.kv_cache_memory_bytes)
+                for extra in (["--gpu-memory-utilization", "0.5"],
+                              ["--gpu-memory-utilization=0.5"],
+                              ["--gpu-memory-u", "0.5"],
+                              ["--kv-cache-memory-bytes", "1"]):
+                    with self.subTest(extra=extra), self.assertRaisesRegex(
+                            entry.LaunchError, "effective_args_mismatch"):
+                        entry.resolve(reserved + [entry.MARKER, entry.EXTRA_MARKER, *extra],
+                                      parser_factory())
+
     # T14 T21: reserved fields refused however spelled or supplied.
     def test_reserved_fields_are_refused_however_spelled(self):
         for user in (["--port", "1"], ["--port=1"], ["--po", "1"],

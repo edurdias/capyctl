@@ -530,6 +530,56 @@ class LaunchTests(LaunchFixture, unittest.TestCase):
         public["settings"]["memory"]["static_allowance_bytes"] = 1 << 30
         self.rejects(self.argv(public), self.payloads(public))
 
+    # T52 / ADR 0014 A25: the captured 89 GiB declared peak is below the
+    # share's 101,917,090,530-byte ceiling. Only an explicit declaration can
+    # relax that bound; legacy descriptors never infer one from the numbers.
+    def test_declared_fixed_share_peak_below_pool_ceiling(self):
+        captured = json.loads((Path(__file__).parent / "fixtures" /
+                               "fixed_share_captured_descriptor.json").read_text())
+        memory = captured["settings"]["memory"]
+        with self.assertRaisesRegex(entry.LaunchError, "^invalid_descriptor$"):
+            entry._validate_settings(captured["settings"])
+        self.assertEqual(memory["request_bytes"] + (5 << 28), 96_905_199_616)
+        share = memory["share"]
+        self.assertEqual((share["total_bytes"] * share["units"] + 9_999_999_999)
+                         // 10_000_000_000, 101_917_090_530)
+        # Captured placement and endpoint are redacted, not copied into tests.
+        for name in ("device", "endpoint"):
+            captured[name] = self.public[name]
+        memory["declared_peak_bytes"] = 95_563_022_336
+        self.build(self.argv(captured), self.payloads(captured))
+
+    # T52: an explicit peak is a consistent statement of this fixed-share
+    # request, not a bypass for a byte grant or a larger physical capacity.
+    def test_declared_fixed_share_peak_refuses_inconsistent_claims(self):
+        public = copy.deepcopy(self.public)
+        memory = dict(request_bytes=8 << 30, kv_cache_bytes=4 << 30,
+                      margin_bytes=0, static_bytes=8 << 30,
+                      share=dict(units=7_800_000_000, total_bytes=16 << 30),
+                      declared_peak_bytes=8 << 30)
+        public["settings"]["memory"] = memory
+        self.build(self.argv(public), self.payloads(public))
+        mutations = [
+            ("declared_peak_bytes", value)
+            for value in (None, True, "8589934592", 0, -1, 7 << 30, 17 << 30, 2 ** 63)
+        ] + [("margin_bytes", 1), ("request_bytes", 9 << 30),
+             ("kv_cache_bytes", (8 << 30) + 1), ("static_bytes", (8 << 30) - 1),
+             ("device_total_bytes", 7 << 30),
+             ("share", dict(units=7_800_000_000, total_bytes=7 << 30))]
+        mutations.extend(("share", dict(units=units, total_bytes=16 << 30))
+                         for units in (True, 99_999_999, 9_900_000_001, "7800000000"))
+        mutations.extend(("share", dict(units=7_800_000_000, total_bytes=total))
+                         for total in (True, 0, 2 ** 62, "17179869184"))
+        for key, value in mutations:
+            with self.subTest(key=key, value=value):
+                changed = copy.deepcopy(public)
+                changed["settings"]["memory"][key] = value
+                with self.assertRaisesRegex(entry.LaunchError, "^invalid_descriptor$"):
+                    self.build(self.argv(changed), self.payloads(changed))
+        del memory["share"]
+        with self.assertRaisesRegex(entry.LaunchError, "^invalid_descriptor$"):
+            self.build(self.argv(public), self.payloads(public))
+
     def test_memory_request_is_closed_and_static_share_is_request_minus_margin(self):
         for key, value in (("request_bytes", 0), ("request_bytes", True),
                            ("kv_cache_bytes", 0), ("margin_bytes", -1),
