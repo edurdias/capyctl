@@ -142,23 +142,64 @@ class MappingTests(LaunchFixture, unittest.TestCase):
                       share={"units": 8123456789, "total_bytes": AVAILABLE})
         spec = self.build()
         for available in (AVAILABLE, AVAILABLE * 9 // 10):
-            result = mapping.construct_server_args(
-                spec, self.placement(), synthetic_constructor, available)
+            with mock.patch("builtins.open", mock.mock_open(
+                    read_data=("MemTotal: %d kB\n" % (AVAILABLE // 1024)).encode())):
+                result = mapping.construct_server_args(
+                    spec, self.placement(), synthetic_constructor, available)
             self.assertEqual(result._native.mem_fraction_static, 0.8123456789)
         self.public["settings"]["extra_args"] = ["--mem-fraction-static", "0.5"]
         with self.assertRaises(mapping.ServerArgsError):
             mapping.construct_server_args(
                 self.build(), self.placement(), synthetic_constructor, AVAILABLE)
 
-    # T52: an observed baseline above the charged physical-total ceiling fails.
+    # T52 / ADR 0014 A25: low available memory does not bound a host-wide
+    # engine pool to a tighter cgroup ceiling. Refuse before construction.
     def test_fixed_memory_share_refuses_larger_memory_domain(self):
         memory = self.public["settings"]["memory"]
         ceiling = (AVAILABLE * 8 + 9) // 10
         memory.update(request_bytes=ceiling, static_bytes=ceiling, margin_bytes=0,
                       share={"units": 8000000000, "total_bytes": AVAILABLE})
-        with self.assertRaisesRegex(mapping.ServerArgsError, "fixed_share_total_exceeds_ceiling"):
+        with mock.patch("builtins.open", mock.mock_open(
+                read_data=("MemTotal: %d kB\n" % (AVAILABLE // 1024 + 1)).encode())):
+            with self.assertRaisesRegex(
+                    mapping.ServerArgsError, "fixed_share_total_exceeds_ceiling"):
+                mapping.construct_server_args(
+                    self.build(), self.placement(), synthetic_constructor,
+                    AVAILABLE // 2)
+
+    # T52: fixed share needs physical total, never a fallback to MemAvailable.
+    def test_fixed_memory_share_refuses_missing_or_invalid_host_total(self):
+        memory = self.public["settings"]["memory"]
+        ceiling = (AVAILABLE * 8 + 9) // 10
+        memory.update(request_bytes=ceiling, static_bytes=ceiling, margin_bytes=0,
+                      share={"units": 8000000000, "total_bytes": AVAILABLE})
+        spec = self.build()
+        for contents in (b"MemAvailable: 100 kB\n", b"MemTotal: 0 kB\n",
+                         b"MemTotal: -1 kB\n", b"MemTotal: 100 MB\n",
+                         b"MemTotal: invalid kB\n"):
+            with self.subTest(contents=contents), mock.patch(
+                    "builtins.open", mock.mock_open(read_data=contents)):
+                with self.assertRaisesRegex(
+                        mapping.ServerArgsError, "memory_grant_unavailable"):
+                    mapping.construct_server_args(
+                        spec, self.placement(), synthetic_constructor, AVAILABLE // 2)
+
+    # T52 / ADR 0019: discrete shares retain their observed card-total basis.
+    def test_fixed_memory_share_discrete_uses_card_total_not_host_memory(self):
+        memory = self.public["settings"]["memory"]
+        ceiling = (AVAILABLE * 8 + 9) // 10
+        memory.update(request_bytes=ceiling, static_bytes=ceiling, margin_bytes=0,
+                      device_total_bytes=AVAILABLE,
+                      share={"units": 8000000000, "total_bytes": AVAILABLE})
+        with mock.patch("builtins.open", side_effect=AssertionError("host memory read")):
+            result = mapping.construct_server_args(
+                self.build(), self.placement(), synthetic_constructor, AVAILABLE // 2)
+        self.assertEqual(result._native.mem_fraction_static, 0.8)
+        memory["device_total_bytes"] = AVAILABLE + 1
+        with self.assertRaisesRegex(
+                mapping.ServerArgsError, "fixed_share_total_exceeds_ceiling"):
             mapping.construct_server_args(
-                self.build(), self.placement(), synthetic_constructor, AVAILABLE + 1)
+                self.build(), self.placement(), synthetic_constructor, AVAILABLE // 2)
 
     def build_without(self, key):
         self.public["settings"].pop(key, None)

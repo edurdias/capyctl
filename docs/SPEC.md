@@ -442,11 +442,19 @@ pool caps from the fixed share's reservation ceiling.
 
 Admission MUST charge `ceil(share × physical_total_ceiling)`, never a smaller
 amount derived from startup free memory, plus the existing non-pool overhead
-and startup allowances. The policy ceiling is `managed_limit + free_reserve`;
-launch MUST refuse a missing device-total observation or an observed total
-above it. Discrete memory retains separate host-RAM accounting; unified memory
-retains its unified margin. The complete charge MUST fit both the managed
-limit and current availability with the existing free-reserve rule.
+and startup allowances. On unified memory the ceiling MUST be the domain's
+fresh observed capacity, the same cgroup-aware observation admission uses,
+not a policy budget; missing or stale capacity MUST refuse. An integrated GPU
+need not report a separate memory total. Discrete memory retains the policy
+ceiling `managed_limit + free_reserve`; launch MUST observe every selected
+card's total and refuse a missing total or one above that ceiling.
+Unified fixed-share launch MUST refuse `fixed_share_total_exceeds_ceiling`
+when the engine-visible physical total exceeds the admitted ceiling, including
+a tighter cgroup whose limit the engine's profiler does not honour.
+Lower startup availability alone MUST NOT be treated as a total mismatch.
+Discrete memory retains separate host-RAM accounting; unified memory retains
+its unified margin. The complete charge MUST fit both the managed limit and
+current availability with the existing free-reserve rule.
 Before Ready, a measured startup peak above its charged ceiling MUST fail
 `fixed_share_peak_exceeds_charge` and stop the owned engine through normal
 failed-launch settlement, never silently increase the charge. The sampler's

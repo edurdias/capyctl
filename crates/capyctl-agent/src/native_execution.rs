@@ -178,6 +178,8 @@ pub struct NativeHostExecution {
     /// #226 (SPEC §7.2): how a launch on unified memory gives back its
     /// checkpoint's page cache before its engine starts.
     page_cache: Arc<dyn crate::page_cache::PageCacheAdvice>,
+    #[cfg(test)]
+    host_memory_override: Option<crate::memory::HostMemorySample>,
 }
 
 /// A GPU sample taken for one command before the journal was locked, and when.
@@ -347,9 +349,21 @@ impl NativeHostExecution {
             server_capabilities: Arc::default(),
             tracing: None,
             page_cache: Arc::new(crate::page_cache::Fadvise),
+            #[cfg(test)]
+            host_memory_override: None,
         });
         this.prime_gpu();
         this
+    }
+
+    fn read_host_memory(
+        &self,
+    ) -> Result<crate::memory::HostMemorySample, crate::memory::MemoryReadError> {
+        #[cfg(test)]
+        if let Some(sample) = &self.host_memory_override {
+            return Ok(sample.clone());
+        }
+        crate::memory::read_host_memory()
     }
 
     /// Start the first device sample on a host that declares a device
@@ -825,6 +839,9 @@ impl NativeHostExecution {
             // ADR 0019 §§3–4 / #225: absent on an old server's plan, so an
             // accepted or retained revision keeps its historical derivation.
             legacy_vllm_device_floor: !plan.vllm_device_request_no_floor,
+            // SPEC §7.2 / ADR 0014 A25: keep the exact observed capacity
+            // the server admitted, including retained claims after restart.
+            unified_total_bytes: plan.unified_total_bytes,
             ..Default::default()
         };
         let mut effective =
@@ -3437,7 +3454,7 @@ impl SessionExecution for NativeHostExecution {
         let [host] = host[..] else {
             return None;
         };
-        let reading = crate::memory::read_host_memory().ok()?;
+        let reading = self.read_host_memory().ok()?;
         let memory = reading.memory;
         // ADR 0007: availability first, then the processes still alive, so a
         // process that grew in between is under-credited, never over-credited.
@@ -3996,6 +4013,7 @@ mod tests {
                 checkpoint_tables: None,
                 checkpoint_gguf: None,
                 vllm_device_request_no_floor: false,
+                unified_total_bytes: None,
                 startup_bytes: None,
                 startup_host_bytes: None,
                 lmcache: None,
@@ -4148,6 +4166,7 @@ mod tests {
             checkpoint_tables: None,
             checkpoint_gguf: None,
             vllm_device_request_no_floor: false,
+            unified_total_bytes: None,
             startup_bytes: None,
             startup_host_bytes: None,
             lmcache: None,
@@ -4158,6 +4177,146 @@ mod tests {
             action: MemberAction::LaunchSingle(plan.clone()),
         };
         (command, plan)
+    }
+
+    // T52 — SPEC §§7.2, 8.2; ADR 0014 A25: an integrated GPU without a
+    // per-device counter uses the observed unified pool, not policy limits.
+    fn fixed_share_unified_launch(engine: &str) {
+        let root = directory();
+        let identity_dir = directory();
+        let (mut executor, mut deployment, policy) =
+            checkpoint_fixture_with(root.path(), identity_dir.path(), |document| {
+                document["resource_policy"]["domains"]["unified"] = serde_json::json!({
+                    "memory": "unified", "managed_limit": "100GiB",
+                    "free_reserve": "10GiB", "parked_limit": "30GiB"
+                });
+                document["runtime_profiles"]["local"]["engine"] = engine.into();
+                document["runtime_profiles"]["local"]["args"] = serde_json::json!([]);
+                document["runtime_profiles"]["local"]["security"]["admin_credential_ref"] =
+                    "secret://admin".into();
+                document["runtime_profiles"]["local"]["security"]["deep_park"] = "disabled".into();
+            });
+        deployment.as_object_mut().unwrap().remove("resources");
+        deployment["residency"] = "restart_only".into();
+        deployment["engine_config"] = serde_json::json!({
+            "context_length": 4096, "memory": {"share": 0.5}
+        });
+        let sample = crate::memory::parse_meminfo(
+            "MemTotal: 126877696 kB\nMemAvailable: 126877696 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n",
+            capyctl_protocol::now_unix_ms(),
+        )
+        .unwrap();
+        Arc::make_mut(&mut executor).host_memory_override = Some(sample);
+        let (mut command, mut plan) = launch_with(&deployment, &policy, "sha256:model");
+        plan.unified_total_bytes = Some(121 << 30);
+        command.action = MemberAction::LaunchSingle(plan.clone());
+        let observed = 121 << 30;
+        let effective = executor.resolve(&command).unwrap();
+        let share = effective.engine_config.memory().share.unwrap();
+        assert_eq!(
+            share.total_bytes, observed,
+            "policy budget is not physical capacity"
+        );
+        assert_eq!(share.pool_bytes(), Some(observed / 2));
+        let effective = effective
+            .with_device_total(|_| None)
+            .expect("integrated GPU has no separate device counter");
+        match engine {
+            "sglang" => {
+                let frozen = executor
+                    .sglang_frozen(&effective, &plan, "model", None)
+                    .unwrap();
+                assert_eq!(frozen.settings().memory.share, Some(share));
+            }
+            "vllm" => {
+                let rendered = capyctl_adapters::vllm::render_command(
+                    &executor.vllm_plan(&effective, &plan, None).unwrap(),
+                )
+                .unwrap();
+                assert!(rendered.argv.windows(2).any(|pair| {
+                    pair[0] == "--gpu-memory-utilization" && pair[1] == "0.5000000000"
+                }));
+            }
+            _ => unreachable!(),
+        }
+        // A retained claim keeps its charge if the host's capacity changes.
+        Arc::make_mut(&mut executor)
+            .host_memory_override
+            .as_mut()
+            .unwrap()
+            .memory
+            .capacity_bytes = 64 << 30;
+        let retained = executor.resolve_retained(&command).unwrap();
+        assert_eq!(retained.engine_config.memory().share, Some(share));
+        plan.unified_total_bytes = None;
+        command.action = MemberAction::LaunchSingle(plan.clone());
+        assert!(
+            executor.resolve(&command).is_err(),
+            "missing observed total refuses launch"
+        );
+        for total in [0, -1] {
+            plan.unified_total_bytes = Some(total);
+            command.action = MemberAction::LaunchSingle(plan.clone());
+            assert!(
+                executor.resolve(&command).is_err(),
+                "invalid observed total refuses launch"
+            );
+        }
+    }
+
+    // T52 — ADR 0014 A25 / ADR 0019: unified capacity never substitutes
+    // for a discrete card's independently observed total.
+    #[test]
+    fn fixed_share_discrete_launch_still_requires_the_matching_card_total() {
+        for engine in ["vllm", "sglang"] {
+            let root = directory();
+            let identity_dir = directory();
+            let (executor, mut deployment, policy) =
+                checkpoint_fixture_with(root.path(), identity_dir.path(), |document| {
+                    document["resource_policy"]["domains"] = serde_json::json!({
+                        "system": {"memory": "distinct", "managed_limit": "100GiB",
+                                   "free_reserve": "10GiB"},
+                        "gpu0": {"memory": "device", "device": "gpu0",
+                                 "managed_limit": "14GiB", "free_reserve": "2GiB"}
+                    });
+                    document["resource_policy"]["devices"]["gpu0"]["domain"] = "gpu0".into();
+                    document["runtime_profiles"]["local"]["engine"] = engine.into();
+                    document["runtime_profiles"]["local"]["args"] = serde_json::json!([]);
+                    document["runtime_profiles"]["local"]["security"]["deep_park"] =
+                        "disabled".into();
+                    document["runtime_profiles"]["local"]["security"]["admin_credential_ref"] =
+                        "secret://admin".into();
+                });
+            deployment.as_object_mut().unwrap().remove("resources");
+            deployment["residency"] = "restart_only".into();
+            deployment["engine_config"] = serde_json::json!({
+                "context_length": 4096, "memory": {"share": 0.5}
+            });
+            let (command, _) = launch_with(&deployment, &policy, "sha256:model");
+            let effective = executor.resolve(&command).unwrap();
+            assert_eq!(
+                effective.engine_config.memory().share.unwrap().total_bytes,
+                16 << 30
+            );
+            assert!(effective.clone().with_device_total(|_| None).is_err());
+            assert!(effective
+                .clone()
+                .with_device_total(|_| Some(17 << 30))
+                .is_err());
+            assert!(effective.with_device_total(|_| Some(16 << 30)).is_ok());
+        }
+    }
+
+    // T52
+    #[test]
+    fn fixed_share_unified_sglang_uses_observed_total_without_device_counter() {
+        fixed_share_unified_launch("sglang");
+    }
+
+    // T52
+    #[test]
+    fn fixed_share_unified_vllm_uses_observed_total_without_device_counter() {
+        fixed_share_unified_launch("vllm");
     }
 
     // T09 T14 T26 T34 — SPEC §§7.3, 13.2; ADR 0014 §7; ADR 0019

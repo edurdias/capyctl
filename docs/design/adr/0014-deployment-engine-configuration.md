@@ -1847,11 +1847,25 @@ unchanged; changing it changes declared and resolved identity.
 
 ### Accounting and inspected source
 
-Let `f` be the share and `T` the memory domain's physical-total ceiling,
-recorded as host policy's `managed_limit + free_reserve`. Reserve
-`ceil(f × T)`, not `f × free_at_startup`. Launch refuses missing observed
-device totals or a total above `T`; lower startup free memory never lowers
-the reservation.
+Let `f` be the share and `T` its physical-total ceiling. On unified memory,
+`T` is the domain's published `MemoryDomain.capacity_bytes`: system physical
+total bounded by an effective cgroup-v2 memory limit, not host policy's
+`managed_limit + free_reserve`. A deliberately smaller unified managed limit
+does not shrink `T`. Discrete memory retains its existing policy ceiling
+(`managed_limit + free_reserve`), validated against the observed total of
+each selected card; this may conservatively reserve more than the engine's
+share of a card's actual total. Reserve `ceil(f × T)`, never
+`f × free_at_startup`. Managed limit, free reserve and current availability
+remain separate admission constraints.
+Launch refuses missing physical totals or an engine-visible total above `T`
+with `fixed_share_total_exceeds_ceiling`; lower startup free memory never
+lowers the reservation or becomes a physical-total mismatch.
+
+The integrated-device profilers below read host-wide memory, not the tighter
+cgroup pool CapyCTL publishes. Until the engine can be bounded to that smaller
+pool without changing the declared numeric share, a unified fixed-share launch
+under a tighter cgroup is refused by the same named error. Low host availability
+at the instant of launch is not evidence that a later host-wide pool fits.
 
 - **Discrete card:** charge the bound plus the existing device allowance
   (1.25 GiB) and communication allowance, with the existing separate host-RAM
@@ -1868,24 +1882,42 @@ whole-process cap.
 
 Source verified for this decision:
 
-- [vLLM v0.33.0 `request_memory`, lines 710–720](https://github.com/vllm-project/vllm/blob/v0.33.0/vllm/v1/worker/utils.py#L710-L720)
-  computes `ceil(init_snapshot.total_memory × gpu_memory_utilization)`.
-  Its worker profiles non-KV memory and gives KV the remainder of that
-  budget. Explicit `kv_cache_memory_bytes` bypasses share-based sizing, so
-  fixed-share mode renders no explicit KV-byte option.
-- [SGLang v0.5.21 `_profile_available_bytes`](https://github.com/sgl-project/sglang/blob/v0.5.21/python/sglang/srt/mem_cache/kv_cache_configurator.py#L2169-L2222)
-  computes pool memory as available after load minus available before load
-  times `(1 − mem_fraction_static)`, minus other reservations. Its
-  [`get_available_gpu_memory`](https://github.com/sgl-project/sglang/blob/v0.5.21/python/sglang/srt/utils/common.py#L398-L427)
-  reads CUDA free memory on a discrete device and `psutil.virtual_memory().available`
-  on an integrated device.
+- vLLM [v0.32.0 `request_memory`](https://github.com/vllm-project/vllm/blob/v0.32.0/vllm/v1/worker/utils.py#L710-L766)
+  and [v0.33.0 `request_memory`](https://github.com/vllm-project/vllm/blob/v0.33.0/vllm/v1/worker/utils.py#L710-L766)
+  compute `ceil(init_snapshot.total_memory × gpu_memory_utilization)`, then
+  refuse insufficient free memory. In both versions, `MemorySnapshot.measure`
+  takes total from `torch.accelerator.get_memory_info`; integrated devices
+  replace only free memory with `psutil.virtual_memory().available`
+  ([0.32](https://github.com/vllm-project/vllm/blob/v0.32.0/vllm/utils/mem_utils.py#L124-L144),
+  [0.33](https://github.com/vllm-project/vllm/blob/v0.33.0/vllm/utils/mem_utils.py#L124-L144)).
+  The worker profiles non-KV memory and gives KV the remainder of that budget.
+  Explicit `kv_cache_memory_bytes` bypasses share-based sizing, so fixed-share
+  mode renders no explicit KV-byte option.
+- SGLang [v0.5.22 `KVCacheConfigurator._profile_available_bytes`](https://github.com/sgl-project/sglang/blob/v0.5.22/python/sglang/srt/mem_cache/kv_cache_configurator.py#L2662-L2732)
+  and the pinned
+  [`92e894ef904bfdb5c0cf2f2a541cbd4eec023573` implementation](https://github.com/sgl-project/sglang/blob/92e894ef904bfdb5c0cf2f2a541cbd4eec023573/python/sglang/srt/mem_cache/kv_cache_configurator.py#L3286-L3357)
+  both compute pool room as available after load minus available before load
+  times `(1 − mem_fraction_static)`, minus other reservations. Hybrid
+  post-capture paths can raise the slack floor; the pinned implementation
+  additionally subtracts draft-ring bytes. The integrated-device helpers
+  read host-wide `psutil.virtual_memory().available`; discrete devices read
+  CUDA free memory
+  ([release helper](https://github.com/sgl-project/sglang/blob/v0.5.22/python/sglang/srt/utils/common.py#L402-L431),
+  [pinned helper](https://github.com/sgl-project/sglang/blob/92e894ef904bfdb5c0cf2f2a541cbd4eec023573/python/sglang/srt/utils/device.py#L406-L435)).
 
-[INFERENCE] SGLang's static memory is therefore about `f × available_before_load`,
-at most `f × T` unless other memory is released between the two profiling
-samples. A release during loading can let the engine take **more than the
-charge**. The fixed share promises the numeric engine setting, not a constant
-KV pool or a hard allocator cap. Applying the inspected formulas to a different
-version or patched installation is also [INFERENCE] until its source is read.
+[INFERENCE] Without competing releases, SGLang's static allocation is about
+`f × available_before_load`, bounded conservatively using `f × T`.
+A release during loading can let the engine take **more than the charge**.
+The fixed share promises the numeric engine setting, not a constant KV pool
+or a hard allocator cap. Reading these sources establishes the formula,
+not native qualification of either build or a checkpoint.
+
+[INFERENCE] On a unified device, the accelerator total is expected to describe
+the shared physical pool, but these sources do not establish that it equals
+Linux `MemTotal` on a particular machine. Managed qualification must record
+vLLM's actual accelerator total and prove it does not exceed the admitted
+unified capacity; a missing integrated-device counter is not proof of that
+relationship. CPU fixtures cannot establish it.
 
 ### Overrun guard and concurrency limit
 
@@ -1919,16 +1951,21 @@ pool settings remain explicit limits, not inferred guarantees.
 
 CPU tests cover exact rendering, reserved raw options, incompatible byte
 grants, family/context refusals, both memory shapes' managed and available
-fit refusals, snapshots and fingerprints, observed-total checks and owned
-termination of an over-ceiling Fake start, including declared startup bytes.
+fit refusals, snapshots and fingerprints, physical-total checks independent
+of lower availability, tighter-cgroup refusal and owned termination of an
+over-ceiling Fake start, including declared startup bytes. Protected runtime
+tests also refuse missing or malformed unified total memory and retain
+observed card totals on discrete GPUs.
 CPU and Fake-engine tests are not qualification.
 
-Live checks must re-read the allocation formula in SGLang 0.5.22 and the
-pinned patched installation, rather than assuming v0.5.21's source applies.
-They must prove the exact resolved share, requested context and actual native
-pool, startup/Ready footprint and free-reserve behavior on both memory shapes,
-observed-overrun failure and owned termination, and later in-bound measured
-peak reuse. Native recipe evidence alone does not qualify a managed launch.
+Live checks must prove the exact resolved share, requested context and actual
+native pool, startup/Ready footprint and free-reserve behavior on both memory
+shapes, observed-overrun failure and owned termination, and later in-bound
+measured peak reuse. For vLLM on unified memory, record the accelerator total
+used by `request_memory` and compare it with the admitted domain capacity.
+Native recipe evidence alone does not qualify a managed launch; the source
+inspection above does not replace these checks.
+
 ## Amendment A26: Inkling2 looped visit caches (#262)
 
 ### Decision and limits

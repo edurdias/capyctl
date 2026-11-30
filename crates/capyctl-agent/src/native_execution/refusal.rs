@@ -61,7 +61,51 @@ pub fn admit_memory_with(
     host: &crate::memory::HostMemorySample,
     gpu: Option<&crate::gpu_memory::GpuSample>,
 ) -> Result<(), LaunchVerdict> {
+    admit_memory_with_physical(effective, host, gpu, None)
+}
+
+fn unified_share(
+    effective: &capyctl_config::effective::EffectiveDeployment,
+) -> Option<capyctl_domain::launch::MemoryShare> {
+    effective.engine_config.memory().share.filter(|_| {
+        effective.selected_devices.iter().any(|device| {
+            effective
+                .host
+                .devices
+                .get(&device.id)
+                .and_then(|device| effective.host.domains.get(&device.domain))
+                .is_some_and(|domain| domain.memory == DomainMemory::Unified)
+        })
+    })
+}
+
+fn admit_memory_with_physical(
+    effective: &capyctl_config::effective::EffectiveDeployment,
+    host: &crate::memory::HostMemorySample,
+    gpu: Option<&crate::gpu_memory::GpuSample>,
+    physical_total: Option<i64>,
+) -> Result<(), LaunchVerdict> {
     let refused = LaunchVerdict::Refused;
+    // SPEC §§7.2, 8.2 / ADR 0014 A25: keep admission's frozen physical
+    // total. A tighter cgroup does not change the host-wide basis the native
+    // engine sees, so refuse rather than launching an under-reserved share.
+    if let Some(share) = unified_share(effective) {
+        if host.memory.capacity_bytes <= 0
+            || host.memory.available_bytes < 0
+            || physical_total.is_some_and(|total| total <= 0)
+        {
+            return Err(LaunchVerdict::Uncertain);
+        }
+        if share.total_bytes != host.memory.capacity_bytes
+            || physical_total.is_some_and(|total| total != share.total_bytes)
+        {
+            return Err(refused("fixed_share_total_exceeds_ceiling"));
+        }
+        let age = capyctl_protocol::now_unix_ms().checked_sub(host.memory.sampled_at_ms);
+        if age.is_none_or(|age| age < 0 || age > effective.host.observation_ttl_ms) {
+            return Err(LaunchVerdict::Uncertain);
+        }
+    }
     let allocations = &effective.resources.cold.allocations;
     if allocations.is_empty() {
         return Err(refused("unauthorized"));
@@ -367,13 +411,27 @@ impl NativeHostExecution {
         command: &MemberCommand,
         reading: GpuReading,
     ) -> Result<(), LaunchVerdict> {
-        let host = crate::memory::read_host_memory().map_err(|_| LaunchVerdict::Uncertain)?;
+        let host = self
+            .read_host_memory()
+            .map_err(|_| LaunchVerdict::Uncertain)?;
+        let physical_total = if unified_share(effective).is_some()
+            && matches!(host.source, crate::memory::MemorySource::CgroupV2 { .. })
+        {
+            Some(
+                crate::memory::read_physical_host_memory()
+                    .map_err(|_| LaunchVerdict::Uncertain)?
+                    .memory
+                    .capacity_bytes,
+            )
+        } else {
+            None
+        };
         let gpu = if charges_device(effective) {
             self.gpu_for(command, reading)
         } else {
             None
         };
-        admit_memory_with(effective, &host, gpu.as_ref())
+        admit_memory_with_physical(effective, &host, gpu.as_ref(), physical_total)
     }
 
     /// SPEC §13: the terminal answer to a command the journal refused on local
@@ -671,6 +729,67 @@ mod tests {
             1,
         )
         .unwrap()
+    }
+
+    // T52 — SPEC §§7.2, 8.2; ADR 0014 A25: a changed cgroup ceiling
+    // cannot silently resize a frozen unified share before launching.
+    #[test]
+    fn fixed_share_unified_refuses_a_tighter_cgroup_with_named_reason() {
+        let mut effective = unified_effective(32 * GIB);
+        effective.engine_config.memory_mut().share = Some(capyctl_domain::launch::MemoryShare {
+            units: 5_000_000_000,
+            total_bytes: 121 * GIB,
+        });
+        let mut host = ram(100 * GIB, 100 * GIB);
+        host.source = crate::memory::MemorySource::CgroupV2 {
+            cgroup: "/limited".into(),
+        };
+        assert_eq!(
+            admit_memory_with(&effective, &host, None),
+            Err(LaunchVerdict::Refused("fixed_share_total_exceeds_ceiling"))
+        );
+    }
+    // T52 — SPEC §7.2 / ADR 0014 A25: even an unchanged frozen cgroup
+    // total cannot safely size an engine observing host-wide memory.
+    #[test]
+    fn fixed_share_unified_refuses_host_wide_capacity_above_cgroup_total() {
+        let mut effective = unified_effective(32 * GIB);
+        effective.engine_config.memory_mut().share = Some(capyctl_domain::launch::MemoryShare {
+            units: 5_000_000_000,
+            total_bytes: 121 * GIB,
+        });
+        let mut host = ram(121 * GIB, 121 * GIB);
+        host.memory.sampled_at_ms = capyctl_protocol::now_unix_ms();
+        host.source = crate::memory::MemorySource::CgroupV2 {
+            cgroup: "/limited".into(),
+        };
+        assert_eq!(
+            admit_memory_with_physical(&effective, &host, None, Some(128 * GIB)),
+            Err(LaunchVerdict::Refused("fixed_share_total_exceeds_ceiling"))
+        );
+        assert_eq!(
+            admit_memory_with_physical(&effective, &host, None, Some(121 * GIB)),
+            Ok(())
+        );
+        // A cgroup that bounds availability alone does not change the basis.
+        host.memory.available_bytes = 80 * GIB;
+        assert_eq!(
+            admit_memory_with_physical(&effective, &host, None, Some(121 * GIB)),
+            Ok(())
+        );
+        for (capacity, sampled_at_ms) in [
+            (0, capyctl_protocol::now_unix_ms()),
+            (-1, capyctl_protocol::now_unix_ms()),
+            (121 * GIB, 0),
+            (121 * GIB, capyctl_protocol::now_unix_ms() + 60_000),
+        ] {
+            host.memory.capacity_bytes = capacity;
+            host.memory.sampled_at_ms = sampled_at_ms;
+            assert_eq!(
+                admit_memory_with_physical(&effective, &host, None, Some(121 * GIB)),
+                Err(LaunchVerdict::Uncertain)
+            );
+        }
     }
 
     fn gpu(total_mib: i64, used_mib: i64) -> GpuSample {

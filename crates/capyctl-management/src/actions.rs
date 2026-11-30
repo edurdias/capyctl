@@ -904,6 +904,22 @@ impl ConfigurationSource for OwnedActionSource {
     ) -> Result<ManagedConfigurationReceipt, ConfigurationFailure> {
         self.configuration.accept(key, command)
     }
+    fn observe(
+        &self,
+        key: &str,
+        command: &ConfigurationCommand,
+    ) -> crate::configuration::ConfigurationObservationFuture {
+        self.configuration.observe(key, command)
+    }
+    fn accept_observed(
+        &self,
+        key: &str,
+        command: ConfigurationCommand,
+        observations: crate::configuration::ConfigurationObservations,
+    ) -> Result<ManagedConfigurationReceipt, ConfigurationFailure> {
+        self.configuration
+            .accept_observed(key, command, observations)
+    }
     fn checkpoint_digest_state(&self, deployment_id: &str, revision: i64) -> Option<String> {
         self.configuration
             .checkpoint_digest_state(deployment_id, revision)

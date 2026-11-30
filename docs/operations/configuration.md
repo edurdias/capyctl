@@ -328,14 +328,23 @@ with actual native KV/state capacity unknown until startup. It derives no
 pool caps from this reservation ceiling. A declared `memory.startup` is allowed
 and keeps its usual meaning.
 
-The fixed share is charged against the domain's physical-total ceiling
-(`managed_limit + free_reserve`), rounded upward, never startup free memory.
-Discrete cards add the existing device/communication allowances and separate
-host-RAM reservation; unified memory adds the existing unified margin and
-loader/graph startup placeholders. A complete charge above the managed limit
-or current available memory is refused. Launch refuses a missing observed
-device total or one above the ceiling. Derived startup placeholders can still
-be replaced by measured startup peaks. See
+On unified memory, the fixed share is charged against the domain's published
+physical capacity, rounded upward, never startup free memory or
+`managed_limit + free_reserve`. Capacity is system physical total bounded by
+an effective cgroup-v2 memory limit; a smaller managed limit does not reduce
+this basis. Discrete cards retain their existing policy ceiling
+(`managed_limit + free_reserve`), validated against the observed total of each
+selected card; conservative overcharging remains possible. They add the
+existing device/communication allowances and separate host-RAM reservation;
+unified memory adds the existing unified margin and loader/graph startup
+placeholders.
+A complete charge above the managed limit or current available memory is
+refused with the free reserve kept. Launch refuses a missing physical total
+or an engine-visible total above the ceiling. Because integrated-device engine
+profilers read host-wide memory, a tighter cgroup refuses a unified fixed-share
+launch with `fixed_share_total_exceeds_ceiling`, even if current availability
+is below that limit. Derived startup placeholders can still be replaced by
+measured startup peaks. See
 [ADR 0014 A25](../design/adr/0014-deployment-engine-configuration.md#amendment-a25-a-fixed-engine-memory-share-264)
 for engine-source semantics and the qualification boundary.
 

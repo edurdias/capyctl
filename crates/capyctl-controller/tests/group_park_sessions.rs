@@ -620,6 +620,7 @@ impl World {
                         coordinator_session_id: ulid::Ulid::new().to_string(),
                         checkpoint_digest: host.digest(),
                         checkpoint_weights_bytes: None,
+                        unified_total_bytes: None,
                         checkpoint_state_slot_bytes: None,
                         checkpoint_layout: None,
                         checkpoint_tables: None,

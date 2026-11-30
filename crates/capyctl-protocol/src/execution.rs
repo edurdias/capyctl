@@ -33,6 +33,9 @@ pub struct SingleLaunchPlan {
     /// ADR 0014 §5: the weights bytes the server resolved this revision with,
     /// so both sides resolve the same memory request.
     pub checkpoint_weights_bytes: Option<i64>,
+    /// ADR 0014 A25 / T52: the observed unified capacity frozen into the
+    /// fixed-share charge. Retained claims must not shrink after a restart.
+    pub unified_total_bytes: Option<i64>,
     /// Owner decision 2026-09-23: the startup peak the server reserves for
     /// this launch from arm until Ready. The host charges it for the launch's
     /// starting phase instead of its own placeholder, never below the steady
@@ -302,6 +305,7 @@ impl SingleLaunchPlan {
             || plan.issued_at_unix_ms < 0
             || !recorded_checkpoint_ok(&plan.checkpoint_digest, plan.checkpoint_weights_bytes)
             || plan.startup_bytes.is_some_and(|bytes| bytes <= 0)
+            || plan.unified_total_bytes.is_some_and(|bytes| bytes <= 0)
             // ADR 0019 §3: the host RAM charge only beside the card's.
             || plan
                 .startup_host_bytes
@@ -353,6 +357,7 @@ impl SingleLaunchPlan {
             coordinator_session_id: plan.coordinator_session_id,
             checkpoint_digest: plan.checkpoint_digest,
             checkpoint_weights_bytes: plan.checkpoint_weights_bytes,
+            unified_total_bytes: plan.unified_total_bytes,
             startup_bytes: plan.startup_bytes,
             startup_host_bytes: plan.startup_host_bytes,
             checkpoint_state_slot_bytes: plan.checkpoint_state_slot_bytes,
@@ -387,6 +392,7 @@ impl SingleLaunchPlan {
             coordinator_session_id: self.coordinator_session_id.clone(),
             checkpoint_digest: self.checkpoint_digest.clone(),
             checkpoint_weights_bytes: self.checkpoint_weights_bytes,
+            unified_total_bytes: self.unified_total_bytes,
             startup_bytes: self.startup_bytes,
             startup_host_bytes: self.startup_host_bytes,
             checkpoint_state_slot_bytes: self.checkpoint_state_slot_bytes,
@@ -1780,6 +1786,9 @@ pub const POLICY_REFUSALS: &[&str] = &[
     "checkpoint_unverified",
     "insufficient_memory",
     "insufficient_device_memory",
+    // ADR 0014 A25 / T52: unified engine profiling sees a larger physical
+    // pool than the cgroup-aware capacity its fixed share charged.
+    "fixed_share_total_exceeds_ceiling",
     "residency_tier",
     "runtime_integrity",
     "unauthorized",

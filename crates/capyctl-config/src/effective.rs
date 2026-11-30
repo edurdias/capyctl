@@ -973,10 +973,17 @@ impl EffectiveDeployment {
         mut self,
         totals: impl Fn(u32) -> Option<i64>,
     ) -> Result<Self, DeviceTotalUnknown> {
-        // SPEC §8.2 / T52: the admission ceiling must cover every selected
-        // device's observed total, including an integrated GPU's memory view.
+        // SPEC §8.2 / T52, ADR 0014 A25: unified shares carry the observed
+        // domain total in the frozen share. Only discrete cards require an
+        // independent per-card memory counter.
         if let Some(share) = self.engine_config.memory().share {
-            for claim in &self.selected_devices {
+            for claim in self.selected_devices.iter().filter(|claim| {
+                self.host
+                    .devices
+                    .get(&claim.id)
+                    .and_then(|device| self.host.domains.get(&device.domain))
+                    .is_none_or(|domain| domain.memory != DomainMemory::Unified)
+            }) {
                 gpu_index(&claim.id)
                     .and_then(&totals)
                     .filter(|total| *total > 0 && *total <= share.total_bytes)
@@ -2235,8 +2242,15 @@ fn resolve_with(
                 None => device_sizing,
             },
             domain_limit: core::single_domain(&devices, &host).map(|domain| domain.managed_limit),
-            domain_total: core::single_domain(&devices, &host)
-                .and_then(|domain| domain.managed_limit.checked_add(domain.free_reserve)),
+            domain_total: core::single_domain(&devices, &host).and_then(|domain| {
+                // ADR 0014 A25 / T52: a policy budget is not physical capacity.
+                // Unified shares use the fresh observation admission uses.
+                if domain.memory == DomainMemory::Unified {
+                    facts.unified_total_bytes
+                } else {
+                    domain.managed_limit.checked_add(domain.free_reserve)
+                }
+            }),
             draft_declared: model.draft.is_some(),
         },
     )?;

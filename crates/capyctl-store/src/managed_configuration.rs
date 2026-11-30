@@ -91,6 +91,9 @@ pub struct HostTarget {
     pub host_name: String,
     pub trusted_host: Value,
     pub scoped: bool,
+    /// T52: the host's physical domain evidence used before fixed-share
+    /// normalization. Domain names are already in this target's ledger namespace.
+    pub observations: Vec<capyctl_domain::resources::MemoryObservation>,
 }
 
 /// An allowed host that refused the deployment, with its closed diagnostic.
@@ -197,6 +200,9 @@ impl crate::Store {
     /// Service-only trusted host configuration must contain the current persisted
     /// resource controls, not stale startup values. This never imports policy,
     /// validates qualification authority, reserves a runtime, or enables dispatch.
+    /// T52: unified fixed shares require [`HostTarget::observations`] through
+    /// [`Self::create_managed_configuration_on_hosts`]; this evidence-free
+    /// convenience refuses them rather than inferring physical capacity.
     #[allow(clippy::too_many_arguments)]
     pub fn create_stopped_managed_configuration(
         &self,
@@ -279,6 +285,8 @@ impl crate::Store {
 
     /// Revision-aware replacement after all owned effects have been cleaned up.
     /// Historical revisions/receipts remain immutable; this is never a hot update.
+    /// Unified fixed shares use [`Self::replace_managed_configuration_on_hosts`]
+    /// with fresh [`HostTarget::observations`], never a policy-derived total.
     #[allow(clippy::too_many_arguments)]
     pub fn replace_stopped_managed_configuration(
         &self,
@@ -408,8 +416,15 @@ impl crate::Store {
         let mut resolved: Vec<Resolved> = Vec::new();
         let mut single_error = None;
         for host in &ordered {
-            let attempt =
-                resolve_on_host(&tx, host, &config, &instance_spec, &resolve_for_acceptance);
+            let attempt = resolve_on_host(
+                &tx,
+                host,
+                &config,
+                &instance_spec,
+                &host.observations,
+                now_ms,
+                &resolve_for_acceptance,
+            );
             match attempt {
                 Ok(host_resolution) => resolved.push(host_resolution),
                 Err(ManagedConfigurationError::Sql(error)) => {
@@ -613,8 +628,10 @@ impl crate::Store {
 fn resolve_for_acceptance(
     config: &Value,
     trusted_host: &Value,
+    facts: capyctl_config::effective::CheckpointFacts,
 ) -> Result<(capyctl_config::effective::EffectiveDeployment, bool)> {
-    match resolve_effective(config, trusted_host) {
+    match capyctl_config::effective::resolve_effective_with_checkpoint(config, trusted_host, facts)
+    {
         Ok(effective) => Ok((effective, false)),
         Err(error)
             if error.code == capyctl_config::ConfigErrorCode::NotMaterializable
@@ -623,7 +640,10 @@ fn resolve_for_acceptance(
             capyctl_config::effective::resolve_effective_with_checkpoint(
                 config,
                 trusted_host,
-                capyctl_config::effective::CheckpointFacts::provisional(),
+                capyctl_config::effective::CheckpointFacts {
+                    unified_total_bytes: facts.unified_total_bytes,
+                    ..capyctl_config::effective::CheckpointFacts::provisional()
+                },
             )
             .map(|effective| (effective, true))
             .map_err(ManagedConfigurationError::Rejected)
@@ -636,7 +656,66 @@ fn resolve_for_acceptance(
 /// revision is frozen with ([`resolve_for_acceptance`]), or (ADR 0040 §9)
 /// with the weights a deployment check sized.
 type HostResolver<'a> =
-    &'a dyn Fn(&Value, &Value) -> Result<(capyctl_config::effective::EffectiveDeployment, bool)>;
+    &'a dyn Fn(
+        &Value,
+        &Value,
+        capyctl_config::effective::CheckpointFacts,
+    ) -> Result<(capyctl_config::effective::EffectiveDeployment, bool)>;
+
+/// SPEC §8.2 / T52: budgets do not establish physical capacity. Take the
+/// selected unified domain's total from exactly one valid, fresh observation.
+fn observed_facts(
+    source: &Value,
+    policy: &crate::resource_policy::ResourcePolicySnapshot,
+    observations: &[capyctl_domain::resources::MemoryObservation],
+    now_ms: i64,
+) -> Result<capyctl_config::effective::CheckpointFacts> {
+    let mut facts = capyctl_config::effective::CheckpointFacts::default();
+    if source.pointer("/engine_config/memory/share").is_none() {
+        return Ok(facts);
+    }
+    let domain = source["devices"]
+        .as_array()
+        .and_then(|devices| devices.first())
+        .and_then(|device| device["id"].as_str())
+        .and_then(|device| policy.context.device_domains.get(device))
+        .and_then(|domain| policy.controls.domains.get_key_value(domain))
+        .or_else(|| {
+            (policy.controls.domains.len() == 1)
+                .then(|| policy.controls.domains.first_key_value())
+                .flatten()
+        });
+    let Some((id, _)) = domain
+        .filter(|(_, domain)| domain.memory == capyctl_config::effective::DomainMemory::Unified)
+    else {
+        return Ok(facts);
+    };
+    let mut matching = observations
+        .iter()
+        .filter(|observation| observation.domain == *id);
+    let observation = matching
+        .next()
+        .filter(|observation| {
+            observation.capacity_bytes > 0
+                && observation.available_bytes >= 0
+                && observation.available_bytes <= observation.capacity_bytes
+                && observation.sampled_at_ms >= 0
+                && observation.sampled_at_ms <= now_ms
+                && now_ms
+                    .checked_sub(observation.sampled_at_ms)
+                    .is_some_and(|age| age <= policy.controls.observation_ttl_ms)
+                && matching.next().is_none()
+        })
+        .ok_or_else(|| {
+            ManagedConfigurationError::Rejected(capyctl_config::ConfigError::new(
+        capyctl_config::ConfigErrorCode::NotMaterializable,
+        "engine_config.memory.share",
+        "fixed_share_capacity_unobserved: a fresh unified memory domain observation is required",
+    ))
+        })?;
+    facts.unified_total_bytes = Some(observation.capacity_bytes);
+    Ok(facts)
+}
 
 /// ADR 0013 §3: `config` resolved on one allowed `host` as the acceptance
 /// freezes it, with `resolve`, and checked against the host's current
@@ -647,9 +726,14 @@ fn resolve_on_host(
     host: &HostTarget,
     config: &Value,
     instance_spec: &capyctl_config::instances::InstanceSpec,
+    observations: &[capyctl_domain::resources::MemoryObservation],
+    now_ms: i64,
     resolve: HostResolver<'_>,
 ) -> Result<Resolved> {
     let group = instance_spec.group.as_ref();
+    let policy = read_selected_policy(tx, &host.host_id)
+        .map_err(|_| ManagedConfigurationError::PolicyConflict)?
+        .ok_or(ManagedConfigurationError::PolicyConflict)?;
     let mut command = scoped_source(host, config)?;
     // ADR 0019: `devices: [{id: gpu1}]` takes this host's sharing.
     capyctl_config::deployment_defaults::fill_device_sharing(&mut command, &host.trusted_host);
@@ -687,7 +771,8 @@ fn resolve_on_host(
     let auto = instance_spec.local == Some(capyctl_config::topology::LocalTopology::Auto);
     let own = || -> Result<(Value, capyctl_config::effective::EffectiveDeployment, bool)> {
         let source = recipe(&command)?;
-        let (mut effective, provisional) = resolve(&source, &host.trusted_host)?;
+        let facts = observed_facts(&source, &policy, observations, now_ms)?;
+        let (mut effective, provisional) = resolve(&source, &host.trusted_host, facts)?;
         effective.routes.sort();
         Ok((source, effective, provisional))
     };
@@ -702,7 +787,8 @@ fn resolve_on_host(
         let mut resolved_on = Vec::new();
         for (device, choice) in &choices {
             let attempt = recipe(choice).and_then(|source| {
-                resolve(&source, &host.trusted_host).map(|resolution| (source, resolution))
+                let facts = observed_facts(&source, &policy, observations, now_ms)?;
+                resolve(&source, &host.trusted_host, facts).map(|resolution| (source, resolution))
             });
             match attempt {
                 Ok((source, (mut on_device, device_provisional))) => {
@@ -739,13 +825,11 @@ fn resolve_on_host(
         own()?
     } else {
         let source = recipe(choices.first().map_or(&command, |(_, first)| first))?;
-        let (mut effective, provisional) = resolve(&source, &host.trusted_host)?;
+        let facts = observed_facts(&source, &policy, observations, now_ms)?;
+        let (mut effective, provisional) = resolve(&source, &host.trusted_host, facts)?;
         effective.routes.sort();
         (source, effective, provisional)
     };
-    let policy = read_selected_policy(tx, &effective.host.name)
-        .map_err(|_| ManagedConfigurationError::PolicyConflict)?
-        .ok_or(ManagedConfigurationError::PolicyConflict)?;
     if policy.context != ResourceContext::from_host(&effective.host)
         || policy.controls != ResourceControls::from_host(&effective.host)
     {
@@ -817,24 +901,35 @@ impl crate::Store {
             }
             Some(shape) => group_members(shape, targets)?,
         };
-        let resolve = |source: &Value, host: &Value| match weights_bytes {
-            Some(weights) => capyctl_config::effective::resolve_effective_with_checkpoint(
-                source,
-                host,
-                capyctl_config::effective::CheckpointFacts {
-                    weights_bytes: Some(weights),
-                    ..Default::default()
-                },
-            )
-            .map(|effective| (effective, false))
-            .map_err(ManagedConfigurationError::Rejected),
-            None => resolve_for_acceptance(source, host),
-        };
+        let resolve =
+            |source: &Value, host: &Value, facts: capyctl_config::effective::CheckpointFacts| {
+                match weights_bytes {
+                    Some(weights) => capyctl_config::effective::resolve_effective_with_checkpoint(
+                        source,
+                        host,
+                        capyctl_config::effective::CheckpointFacts {
+                            weights_bytes: Some(weights),
+                            ..facts
+                        },
+                    )
+                    .map(|effective| (effective, false))
+                    .map_err(ManagedConfigurationError::Rejected),
+                    None => resolve_for_acceptance(source, host, facts),
+                }
+            };
         // Deferred and never committed: a read-only view, rolled back on drop.
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred)?;
         let mut checks = Vec::with_capacity(ordered.len());
         for host in ordered {
-            let fit = match resolve_on_host(&tx, host, config, &instance_spec, &resolve) {
+            let fit = match resolve_on_host(
+                &tx,
+                host,
+                config,
+                &instance_spec,
+                observations,
+                now_ms,
+                &resolve,
+            ) {
                 Ok(resolved) if resolved.provisional || weights_bytes.is_none() => {
                     HostFit::Unknown("weights_unknown")
                 }
@@ -863,6 +958,11 @@ impl crate::Store {
                     return Err(ManagedConfigurationError::Sql(error))
                 }
                 Err(ManagedConfigurationError::PolicyConflict) => {
+                    HostFit::Unknown("no_observations")
+                }
+                Err(ManagedConfigurationError::Rejected(error))
+                    if error.detail.starts_with("fixed_share_capacity_unobserved:") =>
+                {
                     HostFit::Unknown("no_observations")
                 }
                 // SPEC §7.2: the deploy's own refusal of a model the device
@@ -1280,6 +1380,7 @@ fn embedded_target(trusted_host: &Value) -> Result<HostTarget> {
         host_name: host_id.into(),
         trusted_host: trusted_host.clone(),
         scoped: false,
+        observations: Vec::new(),
     })
 }
 

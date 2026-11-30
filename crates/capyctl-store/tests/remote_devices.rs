@@ -138,6 +138,7 @@ fn remote_on(mut config: Value, host: Value, domains: Vec<&'static str>) -> Remo
         )
         .unwrap(),
         scoped: true,
+        observations: Vec::new(),
     };
     config.as_object_mut().unwrap().remove("host");
     config["residency"] = json!("restart_only");

@@ -294,7 +294,20 @@ impl Fixture {
     ) -> MemberCommand {
         let local =
             capyctl_config::remote_resources::local_host_document(&self.config.document).unwrap();
-        let effective = capyctl_config::effective::resolve_effective(deployment, &local).unwrap();
+        let effective = capyctl_config::effective::resolve_effective_with_checkpoint(
+            deployment,
+            &local,
+            capyctl_config::effective::CheckpointFacts {
+                unified_total_bytes: Some(
+                    capyctl_agent::memory::read_host_memory()
+                        .unwrap()
+                        .memory
+                        .capacity_bytes,
+                ),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let location = capyctl_config::effective::checkpoint_location(deployment, &local).unwrap();
         let checkpoint_digest = capyctl_agent::checkpoint::CheckpointVerifier::in_memory()
             .measure(&location.model_store, &location.checkpoint)
@@ -328,6 +341,11 @@ impl Fixture {
                 checkpoint_tables: None,
                 checkpoint_gguf: None,
                 vllm_device_request_no_floor: false,
+                unified_total_bytes: effective
+                    .engine_config
+                    .memory()
+                    .share
+                    .map(|share| share.total_bytes),
                 startup_bytes: None,
                 startup_host_bytes: None,
                 lmcache: None,
@@ -1031,4 +1049,70 @@ fn a_session_first_inventory_waits_for_the_device_sample() {
         .unwrap();
     assert_eq!(gpu.capacity_bytes, 16376 << 20, "{gpu:?}");
     assert_eq!(gpu.available_bytes, 14840 << 20);
+}
+
+/// T52 — SPEC §§7.2, 8.2; ADR 0014 A25: server-frozen fixed shares reach
+/// both host adapters on a 121GiB integrated pool without a device counter.
+/// The subprocess pins the established test-only memory source without
+/// mutating this test binary's process-global environment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fixed_share_unified_server_host_launches_both_fake_engines() {
+    const PINNED: &str = "129922760704:129922760704";
+    let variable = capyctl_agent::memory::TEST_PINNED_HOST_MEMORY_ENV;
+    if std::env::var(variable).ok().as_deref() != Some(PINNED) {
+        let output = tokio::task::spawn_blocking(move || {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "fixed_share_unified_server_host_launches_both_fake_engines",
+                    "--nocapture",
+                ])
+                .env(variable, PINNED)
+                .output()
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let mut fixture = Fixture::new("110GiB");
+    let mut document = fixture.config.document.clone();
+    for profile in ["local", "sglang"] {
+        document["runtime_profiles"][profile]["args"] = json!([]);
+    }
+    fixture.config = HostConfig::parse(&document.to_string()).unwrap();
+    let host = host(&fixture);
+    let _reap = Reap(host.journal.clone());
+    let (address, server) = serve(host.ingress.clone()).await;
+    for (engine, source, slot, gate) in [
+        ("vllm", &fixture.vllm, 0, GATE_V),
+        ("sglang", &fixture.sglang, 1, GATE_S),
+    ] {
+        let mut deployment = source.clone();
+        deployment.as_object_mut().unwrap().remove("resources");
+        deployment["engine_config"] = json!({"context_length": 4096, "memory": {"share": 0.25}});
+        let launch = fixture.launch(engine, &format!("fixed-{engine}"), &deployment, slot);
+        assert_eq!(
+            launch.action.launch_plan().unwrap().unified_total_bytes,
+            Some(121 << 30)
+        );
+        ready(&host, &launch, gate).await;
+        let model = deployment["routes"][0].as_str().unwrap();
+        let (status, body) = chat(address, gate, model).await;
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains(&format!("fake-{engine}-answer")), "{body}");
+        let stopped = host
+            .executor
+            .execute(host.session, stop(&launch, &format!("stop-{engine}")))
+            .await
+            .unwrap();
+        assert!(!stopped.claim_retained, "{stopped:?}");
+    }
+    server.abort();
 }

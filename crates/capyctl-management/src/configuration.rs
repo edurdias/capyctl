@@ -19,6 +19,7 @@ use serde::Deserialize;
 use serde_json::{value::RawValue, Value};
 use std::{
     error::Error,
+    future::Future,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -382,6 +383,13 @@ pub enum ConfigurationCommand {
         config_json: String,
     },
 }
+
+pub type ConfigurationObservations =
+    std::collections::BTreeMap<String, Vec<capyctl_domain::resources::MemoryObservation>>;
+pub type ConfigurationObservationFuture = std::pin::Pin<
+    Box<dyn Future<Output = Result<ConfigurationObservations, ConfigurationFailure>> + Send>,
+>;
+
 pub trait ConfigurationSource: Send + Sync + 'static {
     /// Persist before returning a receipt. Request cancellation must not cancel
     /// a started call; callers retain the original idempotency key for retries.
@@ -390,6 +398,25 @@ pub trait ConfigurationSource: Send + Sync + 'static {
         key: &str,
         command: ConfigurationCommand,
     ) -> Result<ManagedConfigurationReceipt, ConfigurationFailure>;
+
+    /// T52: collect host evidence without holding the store lock or starting
+    /// a transaction. Sources without observations fail closed for fixed shares.
+    fn observe(
+        &self,
+        _key: &str,
+        _command: &ConfigurationCommand,
+    ) -> ConfigurationObservationFuture {
+        Box::pin(async { Ok(ConfigurationObservations::new()) })
+    }
+
+    fn accept_observed(
+        &self,
+        key: &str,
+        command: ConfigurationCommand,
+        _observations: ConfigurationObservations,
+    ) -> Result<ManagedConfigurationReceipt, ConfigurationFailure> {
+        self.accept(key, command)
+    }
 
     /// ADR 0014 §7 (WE3): the accepted revision's checkpoint digest state
     /// (`pending` is the `checkpoint_digest_pending` condition), if known.
@@ -423,6 +450,7 @@ pub struct SharedConfigurationSource {
     state: Arc<Mutex<OwnedCoordinatorState>>,
     host: HostSource,
     principal: String,
+    observations: Option<capyctl_controller::coordinator::CoordinatorCommands>,
 }
 enum HostSource {
     /// ADR 0018 §5: shared with the standalone control handler, which replaces
@@ -475,6 +503,7 @@ impl SharedConfigurationSource {
         Ok(Self {
             state,
             host: HostSource::Embedded { document: host, id },
+            observations: None,
             principal: principal.into(),
         })
     }
@@ -489,7 +518,16 @@ impl SharedConfigurationSource {
             state,
             host: HostSource::Registry,
             principal: principal.into(),
+            observations: None,
         })
+    }
+
+    pub fn with_observations(
+        mut self,
+        observations: capyctl_controller::coordinator::CoordinatorCommands,
+    ) -> Self {
+        self.observations = Some(observations);
+        self
     }
 }
 impl SnapshotSource for SharedConfigurationSource {
@@ -582,6 +620,63 @@ impl ConfigurationSource for SharedConfigurationSource {
         key: &str,
         command: ConfigurationCommand,
     ) -> Result<ManagedConfigurationReceipt, ConfigurationFailure> {
+        self.accept_observed(key, command, ConfigurationObservations::new())
+    }
+
+    fn observe(&self, key: &str, command: &ConfigurationCommand) -> ConfigurationObservationFuture {
+        let prepare = || -> Result<Vec<String>, ConfigurationFailure> {
+            let (ConfigurationCommand::Create { config_json }
+            | ConfigurationCommand::Replace { config_json, .. }) = command;
+            let config: Value = serde_json::from_str(config_json)
+                .map_err(|_| ConfigurationFailure::InvalidConfig)?;
+            if config.pointer("/engine_config/memory/share").is_none() {
+                return Ok(Vec::new());
+            }
+            let state = self
+                .state
+                .lock()
+                .map_err(|_| ConfigurationFailure::Internal)?;
+            let target = match command {
+                ConfigurationCommand::Create { .. } => None,
+                ConfigurationCommand::Replace { deployment_id, .. } => Some(deployment_id.as_str()),
+            };
+            if state
+                .store()
+                .has_configuration_receipt(&self.principal, key, target)
+                .map_err(|_| ConfigurationFailure::Internal)?
+            {
+                return Ok(Vec::new());
+            }
+            let (targets, _) = self.targets(state.store(), config_json, true)?;
+            Ok(targets
+                .into_iter()
+                .map(|target| target.host_id)
+                .collect::<Vec<_>>())
+        };
+        let hosts = prepare();
+        let commands = self.observations.clone();
+        Box::pin(async move {
+            let hosts = hosts?;
+            let mut observations = ConfigurationObservations::new();
+            if let Some(commands) = commands {
+                for host in hosts {
+                    let evidence = commands
+                        .observe_for_configuration(host.clone())
+                        .await
+                        .unwrap_or_default();
+                    observations.insert(host, evidence);
+                }
+            }
+            Ok(observations)
+        })
+    }
+
+    fn accept_observed(
+        &self,
+        key: &str,
+        command: ConfigurationCommand,
+        mut observations: ConfigurationObservations,
+    ) -> Result<ManagedConfigurationReceipt, ConfigurationFailure> {
         let state = self
             .state
             .lock()
@@ -611,7 +706,10 @@ impl ConfigurationSource for SharedConfigurationSource {
             .map_err(|_| ConfigurationFailure::Internal)?;
         let (ConfigurationCommand::Create { config_json }
         | ConfigurationCommand::Replace { config_json, .. }) = &command;
-        let (targets, refusals) = self.targets(store, config_json, !retry)?;
+        let (mut targets, refusals) = self.targets(store, config_json, !retry)?;
+        for target in &mut targets {
+            target.observations = observations.remove(&target.host_id).unwrap_or_default();
+        }
         match command {
             ConfigurationCommand::Create { config_json } => store
                 .create_managed_configuration_on_hosts(
@@ -684,6 +782,7 @@ impl SharedConfigurationSource {
                             .map_err(|_| ConfigurationFailure::Internal)?
                             .clone(),
                         scoped: false,
+                        observations: Vec::new(),
                     }],
                     Vec::new(),
                 )),
@@ -737,6 +836,7 @@ impl SharedConfigurationSource {
                         host_name: id.clone(),
                         trusted_host: host,
                         scoped: false,
+                        observations: Vec::new(),
                     }],
                     Vec::new(),
                 ))
@@ -1038,6 +1138,7 @@ fn registry_targets(
             host_name,
             trusted_host: host,
             scoped: true,
+            observations: Vec::new(),
         });
     }
     if group.is_some() {
@@ -1433,7 +1534,13 @@ async fn accept_inner(
         }
     };
     let source = state.configuration.clone().ok_or(Unsupported)?;
-    let receipt = accept_blocking(permit, move || source.accept(&key, command)).await?;
+    let observations = tokio::time::timeout(ACCEPT_TIMEOUT, source.observe(&key, &command))
+        .await
+        .map_err(|_| DeadlineExceeded)??;
+    let receipt = accept_blocking(permit, move || {
+        source.accept_observed(&key, command, observations)
+    })
+    .await?;
     if receipt.version != 1
         || receipt.revision < 1
         || receipt.generation < 1

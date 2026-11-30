@@ -32,6 +32,7 @@ fn fixture(engine: &str, discrete: bool) -> (Value, Value) {
 fn facts() -> CheckpointFacts {
     CheckpointFacts {
         weights_bytes: Some(4 * GIB),
+        unified_total_bytes: Some(144 * GIB),
         ..Default::default()
     }
 }
@@ -63,14 +64,69 @@ fn fixed_memory_share_charges_ceiling_and_keeps_native_capacity_unknown() {
             assert!(fit.reason.unwrap().contains("unknown until startup"));
             let encoded = serde_json::to_string(&effective).unwrap();
             assert_eq!(decode_effective_snapshot(&encoded).unwrap(), effective);
-            assert!(effective
-                .clone()
-                .with_device_total(|_| Some(share.total_bytes + 1))
-                .is_err());
+            if discrete {
+                assert!(effective
+                    .clone()
+                    .with_device_total(|_| Some(share.total_bytes + 1))
+                    .is_err());
+            }
             assert!(effective
                 .with_device_total(|_| Some(share.total_bytes))
                 .is_ok());
         }
+    }
+}
+
+// T52: integrated GPUs have no separate memory counter. The unified
+// capacity is the domain's observation, not a fabricated per-card total.
+#[test]
+fn fixed_memory_share_unified_needs_no_device_memory_counter() {
+    for engine in ["vllm", "sglang"] {
+        let (deployment, host) = fixture(engine, false);
+        let effective = resolve_effective_with_checkpoint(
+            &deployment,
+            &host,
+            CheckpointFacts {
+                unified_total_bytes: Some(121 * GIB),
+                ..facts()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            effective.engine_config.memory().share.unwrap().total_bytes,
+            121 * GIB
+        );
+        assert_eq!(
+            decode_effective_snapshot(&serde_json::to_string(&effective).unwrap()).unwrap(),
+            effective,
+        );
+        let result = effective.with_device_total(|_| None);
+        assert!(result.is_ok(), "{engine}: {}", result.unwrap_err());
+    }
+}
+
+// T52: a configured memory budget cannot stand in for observed capacity.
+#[test]
+fn fixed_memory_share_unified_requires_observed_capacity() {
+    for engine in ["vllm", "sglang"] {
+        let (deployment, host) = fixture(engine, false);
+        for capacity in [None, Some(0), Some(-1)] {
+            let error = resolve_effective_with_checkpoint(
+                &deployment,
+                &host,
+                CheckpointFacts {
+                    unified_total_bytes: capacity,
+                    ..facts()
+                },
+            )
+            .unwrap_err();
+            assert_eq!(error.path, "engine_config.memory.share");
+            assert!(error.to_string().contains("positive total"), "{error}");
+        }
+        // A discrete card never substitutes host RAM for its own total.
+        let (deployment, host) = fixture(engine, true);
+        let effective = resolve_effective_with_checkpoint(&deployment, &host, facts()).unwrap();
+        assert!(effective.with_device_total(|_| None).is_err());
     }
 }
 

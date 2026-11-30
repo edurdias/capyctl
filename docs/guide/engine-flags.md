@@ -443,14 +443,28 @@ custom engines refuse the typed field. With the field absent, byte grants and
 their existing fingerprints are unchanged.
 
 CapyCTL reserves `ceil(share × physical_total_ceiling)`, not a smaller amount
-computed from startup free memory. The ceiling is the memory domain's
-`managed_limit + free_reserve`; a missing observed device total or a larger
-total refuses launch. A discrete card also carries the existing device and
-communication allowances and a separate host-RAM charge. Unified memory also
-carries the existing unified margin and loader/graph startup placeholders.
-The resulting charge must fit the managed limit and current availability
-with the free reserve kept. Measurements replace derived startup placeholders
-afterwards as before, never a declared `memory.startup`.
+computed from startup free memory. On unified memory, the ceiling is the
+domain's published physical capacity: system total bounded by an effective
+cgroup-v2 memory limit, **not** `managed_limit + free_reserve`. A smaller
+unified managed limit does not reduce the share's basis. Discrete cards retain
+the existing policy ceiling (`managed_limit + free_reserve`), checked against
+the observed total of each selected card; conservative overcharging remains
+possible. A missing total or an engine-visible total above the ceiling refuses
+launch. A discrete card also carries the existing device and communication
+allowances and a separate host-RAM charge. Unified memory also carries the
+existing unified margin and loader/graph startup placeholders. The resulting
+charge must fit the managed limit and current availability with the free
+reserve kept. Measurements replace derived startup placeholders afterwards
+as before, never a declared `memory.startup`.
+
+The inspected engines use host-wide memory readings on integrated devices,
+not a tighter cgroup pool. CapyCTL therefore refuses unified fixed-share
+launches under a tighter cgroup with `fixed_share_total_exceeds_ceiling`;
+it cannot safely shrink their allocation basis while preserving the requested
+numeric share. Even when current available memory is below the cgroup limit,
+a later release can increase the engine's room. Outside that mismatch, lower
+availability alone is not a total-memory error; normal admission still checks
+that the full charge and reserve fit.
 
 An explicit `context_length` is required. It is a requested window, not a
 guarantee from an unmeasured native pool. Fixed-share mode derives no KV token
@@ -466,16 +480,23 @@ devices use CUDA free memory. The same fixed share can therefore yield
 different native pools at different startups. It does not promise the same
 KV pool as a byte grant.
 
-Source checked in SGLang v0.5.21
-[`KVCacheConfigurator._profile_available_bytes`](https://github.com/sgl-project/sglang/blob/v0.5.21/python/sglang/srt/mem_cache/kv_cache_configurator.py#L2169-L2222):
+Source checked in SGLang
+[v0.5.22](https://github.com/sgl-project/sglang/blob/v0.5.22/python/sglang/srt/mem_cache/kv_cache_configurator.py#L2662-L2732)
+and the pinned
+[`92e894ef` build](https://github.com/sgl-project/sglang/blob/92e894ef904bfdb5c0cf2f2a541cbd4eec023573/python/sglang/srt/mem_cache/kv_cache_configurator.py#L3286-L3357):
 pool memory is available after load minus available before load times
-`(1 − share)`, minus other reservations. The integrated-device helper reads
-`psutil.virtual_memory().available`. [INFERENCE] Static memory is about
+`(1 − share)`, minus other reservations. [INFERENCE] Static memory is about
 `share × available_before_load`, at most `share × physical_total` unless
 other memory is released between samples. A release during loading can let
 the engine take **more than the charge**. vLLM's budget against total is
-verified in
-[`request_memory` v0.33.0](https://github.com/vllm-project/vllm/blob/v0.33.0/vllm/v1/worker/utils.py#L710-L720).
+verified in `request_memory`
+[v0.32.0](https://github.com/vllm-project/vllm/blob/v0.32.0/vllm/v1/worker/utils.py#L710-L766)
+and [v0.33.0](https://github.com/vllm-project/vllm/blob/v0.33.0/vllm/v1/worker/utils.py#L710-L766).
+
+[INFERENCE] The accelerator total is expected to represent the shared physical
+pool on unified hardware; source inspection does not prove its equality with
+Linux system total on a particular device. A live managed vLLM check must record
+that total and establish that it does not exceed the admitted unified ceiling.
 
 A sampled startup peak above the charged ceiling fails before Ready with
 `fixed_share_peak_exceeds_charge`; the owned engine is stopped through normal
@@ -485,8 +506,8 @@ unrelated activity. The existing gate serializes SGLang starts, but not another
 managed engine's stop or park; unmanaged releases are outside CapyCTL's control.
 Release/profiling coordination is tracked in
 [#283](https://github.com/edurdias/capyctl/issues/283).
-The live check must re-read SGLang 0.5.22 and the pinned patched installation's
-formula; applying v0.5.21's formula there is [INFERENCE] until checked.
+The source inspection establishes these formulas, not native qualification
+of either build or a checkpoint.
 
 See [ADR 0014 A25](../design/adr/0014-deployment-engine-configuration.md#amendment-a25-a-fixed-engine-memory-share-264)
 for the inspected engine-source statements, accounting assumptions and live

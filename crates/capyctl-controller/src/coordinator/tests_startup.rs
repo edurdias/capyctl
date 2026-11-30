@@ -1820,7 +1820,11 @@ async fn a_unified_peak_above_the_managed_limit_is_refused_naming_the_setting() 
 #[tokio::test]
 async fn fixed_memory_share_peak_overrun_stops_owned_engine_before_ready() {
     for declared_startup in [None, Some("24GiB")] {
-        let (dir, owner, _, observations) = setup().await;
+        let (dir, owner, _, mut observations) = setup().await;
+        for observation in &mut observations {
+            observation.capacity_bytes = 64 * GIB;
+            observation.available_bytes = 64 * GIB;
+        }
         let fence = {
             let o = owner.lock().unwrap();
             let source: serde_json::Value = serde_json::from_str(include_str!(
@@ -1843,12 +1847,19 @@ async fn fixed_memory_share_peak_overrun_stops_owned_engine_before_ready() {
             }
             let receipt = o
                 .store()
-                .create_stopped_managed_configuration(
+                .create_managed_configuration_on_hosts(
                     o.session(),
                     "owner",
                     "fixed-share",
                     &serde_json::json!({"config": deployment}).to_string(),
-                    &host,
+                    &[capyctl_store::managed_configuration::HostTarget {
+                        host_id: "lab".into(),
+                        host_name: "lab".into(),
+                        trusted_host: host,
+                        scoped: false,
+                        observations: observations.clone(),
+                    }],
+                    &[],
                     1700,
                 )
                 .unwrap();
@@ -1939,5 +1950,71 @@ async fn fixed_memory_share_peak_overrun_stops_owned_engine_before_ready() {
             .unwrap()
             .contains("fixed_share_peak_exceeds_charge"));
         w.shutdown().await.unwrap();
+    }
+}
+
+// T52: the pre-factory guard refuses missing/stale evidence and a newly
+// tighter cgroup without renormalizing the already frozen share.
+#[test]
+fn fixed_share_unified_prelaunch_requires_fresh_capacity_and_refuses_tighter_ceiling() {
+    for engine in ["vllm", "sglang"] {
+        let source: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../capyctl-config/tests/fixtures/f2-deployment.json"
+        ))
+        .unwrap();
+        let (mut deployment, mut host) = (source["deployment"].clone(), source["host"].clone());
+        deployment.as_object_mut().unwrap().remove("resources");
+        deployment["engine_config"] = serde_json::json!({
+            "context_length": 4096, "memory": {"share": 0.1}
+        });
+        host["runtime_profiles"]["local"]["engine"] = engine.into();
+        host["runtime_profiles"]["local"]["args"] = serde_json::json!([]);
+        host["runtime_profiles"]["local"]["security"]["admin_credential_ref"] =
+            "secret://admin".into();
+        let effective = capyctl_config::effective::resolve_effective_with_checkpoint(
+            &deployment,
+            &host,
+            capyctl_config::effective::CheckpointFacts {
+                unified_total_bytes: Some(121 * GIB),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let observation = MemoryObservation {
+            domain: "unified".into(),
+            capacity_bytes: 121 * GIB,
+            available_bytes: 121 * GIB,
+            sampled_at_ms: 100,
+            outside_processes: None,
+        };
+        assert!(check_fixed_share_observation(
+            &effective,
+            std::slice::from_ref(&observation),
+            100,
+            2000
+        )
+        .is_ok());
+        let mut smaller = observation.clone();
+        smaller.capacity_bytes -= GIB;
+        smaller.available_bytes -= GIB;
+        let error = check_fixed_share_observation(&effective, &[smaller], 100, 2000).unwrap_err();
+        assert_eq!(step_code(&error), "fixed_share_total_exceeds_ceiling");
+        let mut invalid = observation.clone();
+        invalid.capacity_bytes = 0;
+        for (evidence, now) in [
+            (Vec::new(), 100),
+            (vec![observation.clone()], 2101),
+            (vec![observation.clone()], 99),
+            (vec![invalid], 100),
+            (vec![observation.clone(), observation.clone()], 100),
+        ] {
+            let error =
+                check_fixed_share_observation(&effective, &evidence, now, 2000).unwrap_err();
+            assert_eq!(step_code(&error), "fixed_share_capacity_unobserved");
+        }
+        assert_eq!(
+            effective.engine_config.memory().share.unwrap().total_bytes,
+            121 * GIB
+        );
     }
 }

@@ -484,6 +484,11 @@ pub(super) fn declared_engine_config(
         provenance.contains_key("resources"),
         CheckpointFacts {
             weights_bytes,
+            // ADR 0014 A25 / T52: retain the exact admitted physical ceiling.
+            unified_total_bytes: memory
+                .get("share")
+                .and_then(|share| share.get("total_bytes"))
+                .and_then(Value::as_i64),
             state_slot_bytes,
             layout,
             member_of,

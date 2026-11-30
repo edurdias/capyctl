@@ -433,6 +433,12 @@ impl CoordinatorCommands {
         self.shared.observations.observe_with_residents(host)
     }
 
+    /// T52: the same fresh memory source a start admits against, without
+    /// collecting process residency that fixed-share normalization does not use.
+    pub fn observe_for_configuration(&self, host: String) -> ObservationFuture {
+        self.shared.observations.observe(host)
+    }
+
     /// Accept a deployment durably and return what was accepted.
     ///
     /// Acceptance is idempotent on the caller's key: a response lost after the
@@ -2466,6 +2472,54 @@ fn fresh(observations: &[MemoryObservation], now: i64, ttl: i64) -> bool {
             .all(|o| o.sampled_at_ms >= 0 && o.sampled_at_ms <= now && now - o.sampled_at_ms <= ttl)
 }
 
+/// SPEC §8.2 / T52: a retained share keeps its frozen denominator; a
+/// newly tighter domain ceiling is refusal, never silent renormalization.
+fn check_fixed_share_observation(
+    effective: &capyctl_config::effective::EffectiveDeployment,
+    observed: &[MemoryObservation],
+    now: i64,
+    ttl: i64,
+) -> Result<(), CoordinatorError> {
+    let Some(share) = effective
+        .engine_config
+        .memory()
+        .share
+        .filter(|_| effective.ready_device_allocation().is_none())
+    else {
+        return Ok(());
+    };
+    let domain = effective
+        .resources
+        .ready
+        .allocations
+        .first()
+        .map(|allocation| allocation.domain.as_str());
+    let mut matching = observed
+        .iter()
+        .filter(|observation| Some(observation.domain.as_str()) == domain);
+    let observation = matching
+        .next()
+        .filter(|observation| {
+            observation.capacity_bytes > 0
+                && observation.available_bytes >= 0
+                && observation.available_bytes <= observation.capacity_bytes
+                && fresh(std::slice::from_ref(*observation), now, ttl)
+                && matching.next().is_none()
+        })
+        .ok_or_else(|| {
+            service(
+        "fixed_share_capacity_unobserved: a fresh unified memory domain observation is required"
+    )
+        })?;
+    if share.total_bytes > observation.capacity_bytes {
+        return Err(service(format!(
+            "fixed_share_total_exceeds_ceiling: frozen unified total {} bytes exceeds the current {}-byte capacity",
+            share.total_bytes, observation.capacity_bytes,
+        )));
+    }
+    Ok(())
+}
+
 /// Owner decision 2026-09-23: the startup peak of one Initialize, by memory
 /// domain. On one pool it is the largest drop in its host's published
 /// availability of that pool below what was available when it armed. ADR 0019
@@ -2754,6 +2808,16 @@ pub(super) fn step_code(error: &CoordinatorError) -> &'static str {
         CoordinatorError::Paused(_) => "paused",
         CoordinatorError::Busy => "busy",
         CoordinatorError::CallerTimeout => "caller_timeout",
+        CoordinatorError::Service(reason)
+            if reason.starts_with("fixed_share_total_exceeds_ceiling:") =>
+        {
+            "fixed_share_total_exceeds_ceiling"
+        }
+        CoordinatorError::Service(reason)
+            if reason.starts_with("fixed_share_capacity_unobserved:") =>
+        {
+            "fixed_share_capacity_unobserved"
+        }
         CoordinatorError::Service(_) => "service_failed",
         CoordinatorError::Invalid => "invalid",
         CoordinatorError::Deferred(_) => "deferred",
@@ -2797,6 +2861,12 @@ async fn drive(
             "device_unobserved: device memory domain {domain} has no observation"
         )));
     }
+    check_fixed_share_observation(
+        work.effective(),
+        &observed,
+        (shared.clock)()?,
+        work.policy().controls.observation_ttl_ms,
+    )?;
     remaining(shared, work.deadline_ms())?;
     let driver = factory(work)?;
     let controls = &work.policy().controls;

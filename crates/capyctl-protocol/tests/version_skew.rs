@@ -194,6 +194,7 @@ fn launch(digest: bool, startup: bool) -> MemberAction {
         startup_host_bytes: None,
         lmcache: None,
         devices: Vec::new(),
+        unified_total_bytes: None,
         vllm_device_request_no_floor: false,
     })
 }
@@ -1246,6 +1247,18 @@ fn installation_unsupported_reaches_only_a_server_that_takes_it() {
             "{reason}"
         );
     }
+}
+
+// T52: an unbounded unified fixed share is refused before engine launch and
+// retains its actionable category across the host/server boundary.
+#[test]
+fn fixed_share_capacity_refusal_is_a_policy_refusal() {
+    let reason = "fixed_share_total_exceeds_ceiling";
+    assert!(capyctl_protocol::execution::is_policy_refusal(reason));
+    assert!(capabilities::server_takes_refusal(
+        &capabilities::server_capabilities(),
+        reason,
+    ));
 }
 // T16 T26 T34 (ADR 0035 §8 / SPEC §7.2): diagnostics never gate placement
 // or commands, and old servers skip their additive fields.

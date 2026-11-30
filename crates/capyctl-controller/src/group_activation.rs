@@ -1132,6 +1132,10 @@ fn launch_commands(
                 // member's share was resolved with: the whole checkpoint the
                 // host verifies, and the layout its share is taken with.
                 checkpoint_weights_bytes: memory.checkpoint_weights_bytes(),
+                unified_total_bytes: memory
+                    .share
+                    .filter(|_| effective.ready_device_allocation().is_none())
+                    .map(|share| share.total_bytes),
                 checkpoint_state_slot_bytes: memory.state_slot_bytes,
                 checkpoint_layout: memory.member.and_then(|member| member.layout),
                 // ADR 0014 amendment A20: and the tables an engine that keeps

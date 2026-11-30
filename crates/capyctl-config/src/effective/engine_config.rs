@@ -242,6 +242,10 @@ const DTYPES: &[&str] = &["auto", "bfloat16", "float16", "float32"];
 pub struct CheckpointFacts {
     /// Sum of the checkpoint's weight-file sizes.
     pub weights_bytes: Option<i64>,
+    /// ADR 0014 A25 / T52: the unified domain's observed capacity, supplied
+    /// from admission's fresh memory observation, never from policy budgets.
+    /// Required only for fixed-share unified deployments.
+    pub unified_total_bytes: Option<i64>,
     /// ADR 0014 amendment A16: one request slot of a hybrid model's recurrent
     /// state on SGLang, measured by the host from `config.json`
     /// (`context_fit::sglang_state_slot_bytes`). `None` for any other model

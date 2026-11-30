@@ -126,6 +126,7 @@ fn target(store: &Store, id: &str, name: &str, host: &Value) -> HostTarget {
         )
         .unwrap(),
         scoped: true,
+        observations: Vec::new(),
     }
 }
 

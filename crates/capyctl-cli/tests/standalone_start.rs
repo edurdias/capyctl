@@ -1159,3 +1159,183 @@ async fn a_changed_hostname_on_existing_state_is_refused_with_both_names_and_the
     }
     let _ = app.shutdown().await;
 }
+
+/// T52 — SPEC §§7.2, 8.2; ADR 0014 A25. Standalone is a server plus one
+/// host: a fixed share is sized from the observed 121GiB pool, not its 70%
+/// default managed-plus-reserve budget. Fake engines are CPU evidence only.
+#[tokio::test]
+async fn fixed_share_unified_standalone_preserves_observed_capacity_for_both_engines() {
+    use capyctl_config::engine_policy::Engine;
+    use capyctl_controller::EngineProvider;
+    use std::sync::Arc;
+
+    const PINNED: &str = "129922760704:129922760704";
+    let variable = capyctl_agent::memory::TEST_PINNED_HOST_MEMORY_ENV;
+    if std::env::var(variable).ok().as_deref() != Some(PINNED) {
+        let output = tokio::task::spawn_blocking(move || {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "fixed_share_unified_standalone_preserves_observed_capacity_for_both_engines",
+                    "--nocapture",
+                ])
+                .env(variable, PINNED)
+                .output()
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    struct Provider(Engine, (u16, u16));
+    impl EngineProvider for Provider {
+        fn installation(
+            &self,
+        ) -> Result<capyctl_controller::EngineInstallation, capyctl_controller::ProviderError>
+        {
+            let mut installation = capyctl_testkit::fake_installation();
+            installation.engine = self.0;
+            installation.engine_ports = self.1;
+            Ok(installation)
+        }
+
+        fn bindings(
+            &self,
+            clock: capyctl_controller::coordinator::ServiceClock,
+            log_dir: std::path::PathBuf,
+            runtime_dir: std::path::PathBuf,
+        ) -> Arc<dyn capyctl_controller::coordinator::EngineBindings> {
+            self.bindings_for_devices(clock, log_dir, runtime_dir, Default::default())
+        }
+
+        fn bindings_for_devices(
+            &self,
+            clock: capyctl_controller::coordinator::ServiceClock,
+            log_dir: std::path::PathBuf,
+            runtime_dir: std::path::PathBuf,
+            totals: std::collections::BTreeMap<u32, i64>,
+        ) -> Arc<dyn capyctl_controller::coordinator::EngineBindings> {
+            assert!(
+                totals.is_empty(),
+                "an integrated GPU has no device memory counter"
+            );
+            Arc::new(Bindings {
+                profile: capyctl_controller::ProfileBindings::new(
+                    log_dir.clone(),
+                    runtime_dir.clone(),
+                )
+                .with_device_totals(totals),
+                fake: capyctl_testkit::fake_bindings(clock, log_dir, runtime_dir),
+            })
+        }
+
+        fn tools_factory(&self) -> capyctl_controller::coordinator::ToolsFactory {
+            capyctl_testkit::fake_tools_factory()
+        }
+    }
+
+    struct Bindings {
+        profile: capyctl_controller::ProfileBindings,
+        fake: Arc<dyn capyctl_controller::coordinator::EngineBindings>,
+    }
+    impl capyctl_controller::coordinator::EngineBindings for Bindings {
+        fn spec(
+            &self,
+            work: &capyctl_store::ordinary_lifecycle::worker::InitializeWork,
+        ) -> Result<
+            capyctl_adapters::resolve::AdapterSpec,
+            capyctl_controller::coordinator::CoordinatorError,
+        > {
+            // T52: build the production spec with the role's actual counters,
+            // not the synthetic cards the default Fake binding supplies.
+            self.profile.spec(work)
+        }
+
+        fn adapter(
+            &self,
+            engine: Engine,
+            spec: capyctl_adapters::resolve::AdapterSpec,
+            tools: Arc<dyn capyctl_adapters::traits::OwnedProcessLaunch>,
+        ) -> Result<
+            Arc<dyn capyctl_adapters::traits::EngineAdapter>,
+            capyctl_controller::coordinator::CoordinatorError,
+        > {
+            self.fake.adapter(engine, spec, tools)
+        }
+    }
+
+    for engine in [Engine::Sglang, Engine::Vllm] {
+        let dir = safe_state_dir();
+        let app = capyctl_cli::roles::start_standalone_with_gpu(
+            dir.path(),
+            Arc::new(Provider(engine, support::engine_ports())),
+            capyctl_cli::host_observation::fixed_memory(121 << 30, 121 << 30),
+            Arc::new(|| {
+                Some(capyctl_agent::gpu_memory::GpuSample {
+                    devices: vec![capyctl_agent::gpu_memory::GpuDevice {
+                        index: 0,
+                        uuid: "GPU-00000000-2222-3333-4444-555555555555".into(),
+                        pci_bus_id: "0000000F:01:00.0".into(),
+                        name: "GB10".into(),
+                        memory: None,
+                    }],
+                    sampled_at_ms: capyctl_protocol::now_unix_ms(),
+                })
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(app.gpu_shape, capyctl_agent::gpu_memory::HostShape::Unified);
+        let deployment = serde_json::json!({
+            "name": "fixed", "engine": "local", "model": "/models/fixed",
+            "residency": "restart_only",
+            "engine_config": {"context_length": 4096, "memory": {"share": 0.4}}
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = app.management_router();
+        let server =
+            tokio::spawn(async move { support::serve_management(listener, router).await.unwrap() });
+        let credentials = std::fs::read_to_string(dir.path().join("identity/credentials")).unwrap();
+        let admin = credentials
+            .lines()
+            .find_map(|line| line.strip_prefix("admin_token: "))
+            .unwrap();
+        let response = reqwest::Client::new()
+            .post(format!("http://{address}/management/v1/deployments"))
+            .bearer_auth(admin)
+            .header("idempotency-key", ulid::Ulid::new().to_string())
+            .json(&serde_json::json!({"config": deployment, "activate": false}))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let receipt: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(status, reqwest::StatusCode::ACCEPTED, "{receipt}");
+        let deployment_id = receipt["deployment_id"].as_str().unwrap();
+        let effective = app
+            .store
+            .effective_configuration(deployment_id)
+            .unwrap()
+            .unwrap()
+            .effective;
+        assert_eq!(
+            effective["engine_config"]["memory"]["share"]["total_bytes"],
+            serde_json::json!(121i64 << 30),
+            "{engine:?}: {effective}"
+        );
+        app.controller
+            .activate_for_request(deployment_id)
+            .await
+            .expect("the admitted fixed share reaches the Fake engine");
+        server.abort();
+        let _ = app.shutdown().await;
+    }
+}

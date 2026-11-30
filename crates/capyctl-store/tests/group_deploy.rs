@@ -114,6 +114,7 @@ impl World {
                     )
                     .unwrap(),
                     scoped: true,
+                    observations: Vec::new(),
                 }
             })
             .collect()

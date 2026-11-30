@@ -453,6 +453,7 @@ mod tests {
                         )
                         .unwrap(),
                         scoped: true,
+                        observations: Vec::new(),
                     }
                 })
                 .collect();
