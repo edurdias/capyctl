@@ -1,0 +1,54 @@
+{
+  "schema_version": 2,
+  "kind": "sglang_launch",
+  "engine": "sglang",
+  "binding_id": "01K00000000000000000000001",
+  "incarnation": "01K00000000000000000000099",
+  "endpoint": "http://<address>",
+  "served_name": "model",
+  "rendered_settings_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "device": {
+    "host_id": "<host>",
+    "hardware_fingerprint": "fixture",
+    "device_id": "gpu0",
+    "memory_domain": "unified"
+  },
+  "settings": {
+    "chunked_prefill_size": 1024,
+    "context_length": 73728,
+    "cpu_weight_backup": false,
+    "cuda_graphs": null,
+    "dtype": null,
+    "extra_args": [
+      "--attention-backend", "flashinfer",
+      "--mamba-ssm-dtype", "bfloat16",
+      "--max-prefill-tokens", "8192",
+      "--speculative-algorithm", "EAGLE",
+      "--speculative-num-steps", "3",
+      "--speculative-eagle-topk", "1",
+      "--speculative-num-draft-tokens", "4",
+      "--max-mamba-cache-size", "32"
+    ],
+    "kv_cache_dtype": "fp8_e4m3",
+    "language_model_only": false,
+    "max_running_requests": 2,
+    "max_total_tokens": 262144,
+    "memory": {
+      "kv_cache_bytes": 95563022336,
+      "margin_bytes": 0,
+      "request_bytes": 95563022336,
+      "share": {
+        "total_bytes": 130662936576,
+        "units": 7800000000
+      },
+      "static_bytes": 95563022336
+    },
+    "memory_saver": false,
+    "quantization": null,
+    "reasoning_parser": "nemotron_3",
+    "tokenizer_workers": 1,
+    "tool_call_parser": "qwen3_coder",
+    "trust_remote_code": true,
+    "weight_restore": "disk_reload"
+  }
+}

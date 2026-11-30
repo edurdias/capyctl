@@ -410,7 +410,17 @@ fn public_settings(s: &SglangLaunchSettings) -> Result<Value, RuntimeError> {
     // (`(request - kv) / 11`) and the static pool holds the weights and the
     // KV cache. The unified placeholder margin (8 GiB) would leave a card's
     // static pool smaller than the weights it must load.
-    let (margin_bytes, static_bytes) = capyctl_config::context_fit::static_pool_bytes(memory);
+    let declared_peak = memory
+        .startup_bytes
+        .filter(|_| memory.share.is_some() && !s.provenance.contains_key("memory.startup"));
+    // ADR 0014 A25 / T52: the declaration already covers the whole charged
+    // pool, on a card too. Do not re-derive a byte-grant margin from its KV
+    // bound. Undeclared descriptors retain their previous byte encoding.
+    let (margin_bytes, static_bytes) = if declared_peak.is_some() {
+        (memory.margin_bytes, memory.request_bytes)
+    } else {
+        capyctl_config::context_fit::static_pool_bytes(memory)
+    };
     let expected_restore = if s.cpu_weight_backup {
         "cpu_backup"
     } else {
@@ -471,6 +481,20 @@ fn public_settings(s: &SglangLaunchSettings) -> Result<Value, RuntimeError> {
         "memory": public_memory(memory, margin_bytes, static_bytes, s.static_allowance_bytes),
         "extra_args": s.extra_args,
     });
+    // ADR 0014 A25 / T52: the frozen settings already distinguish a declared
+    // startup peak from a derived placeholder by provenance. Carry that fact
+    // explicitly to Python, without changing any snapshot or no-peak digest.
+    if let Some(peak) = declared_peak {
+        if peak <= 0
+            || peak != memory.request_bytes
+            || memory.margin_bytes != 0
+            || !memory.share.is_some_and(|share| peak <= share.total_bytes)
+            || memory.device_total_bytes.is_some_and(|total| peak > total)
+        {
+            return Err(RuntimeError::Unsupported);
+        }
+        rendered["memory"]["declared_peak_bytes"] = json!(peak);
+    }
     // ADR 0014 amendment A14: present only when CapyCTL sized a hybrid
     // model's recurrent-state pool, so every other launch renders as before.
     if let Some(slots) = s.max_mamba_cache_size {

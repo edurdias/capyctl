@@ -7,6 +7,9 @@ mod args;
 mod forward;
 mod http;
 mod initialize;
+
+#[cfg(test)]
+mod fixed_share_contract_tests;
 // SPEC §9.2, §10: the observation key and engine gauges a host reads.
 pub mod observation;
 pub mod pinned;
