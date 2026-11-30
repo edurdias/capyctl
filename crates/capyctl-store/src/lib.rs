@@ -11,6 +11,8 @@ pub mod dispatch;
 pub mod enrollment;
 // ADR 0037 §7: each launch's engine tracing decision, for the lane and status.
 pub mod engine_tracing;
+// ADR 0044 §§4–5: separate installer owners and authoritative uninstall usage.
+pub mod engine_install;
 pub mod events;
 // ADR 0028 §5, §11: multi-node group plans, member owners and settlement.
 pub mod groups;

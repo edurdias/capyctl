@@ -50,6 +50,9 @@ impl Fixture {
         Command::EngineInstall {
             file: self.file.clone(),
             preview: true,
+            host: None,
+            confirm: None,
+            yes: false,
         }
     }
 
@@ -105,25 +108,27 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     files
 }
 
-// T54: refusal precedes spec reads, local facts and role/config/state discovery.
+// T56: --yes cannot authorize execution without a reviewed plan digest.
 #[tokio::test]
-async fn execution_is_unimplemented_before_reading_any_inputs() {
+async fn execution_requires_digest_before_reading_any_inputs() {
     let dir = tempfile::tempdir().unwrap();
     let command = Command::EngineInstall {
         file: dir.path().join("missing.yaml"),
         preview: false,
+        host: None,
+        confirm: None,
+        yes: true,
     };
     assert!(is_engine_command(&command));
     let err = execute_in(
         &command,
         Some(&dir.path().join("missing-role.yaml")),
         &dir.path().join("state"),
-        &|_| panic!("execution refusal must not read environment facts"),
+        &|_| panic!("confirmation refusal must not read environment facts"),
     )
     .await
     .unwrap_err();
-    assert_eq!(err.code, "not_implemented");
-    assert!(err.message.contains("not implemented in this build"));
+    assert_eq!(err.code, "confirmation_required");
     assert!(snapshot(dir.path()).is_empty());
 }
 
@@ -265,8 +270,8 @@ fn binary_preview_outputs_json_and_text_without_role_state() {
         .unwrap();
     assert!(!output.status.success());
     let refusal = String::from_utf8(output.stderr).unwrap();
-    assert!(refusal.contains("not_implemented"));
-    assert!(refusal.contains("not implemented in this build"));
+    assert!(refusal.contains("invalid_config"), "{refusal}");
+    assert!(refusal.contains("capyctl start standalone"), "{refusal}");
     assert_eq!(snapshot(fixture.dir.path()), before);
 }
 
@@ -290,4 +295,449 @@ async fn invalid_spec_is_refused_without_host_discovery() {
     .unwrap_err();
     assert_ne!(err.code, "not_implemented");
     assert_eq!(snapshot(fixture.dir.path()), before);
+}
+
+struct ScriptedManagement {
+    state: PathBuf,
+    config: PathBuf,
+    requests: std::sync::Arc<std::sync::Mutex<Vec<(String, String, Value)>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for ScriptedManagement {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl ScriptedManagement {
+    async fn new(root: &Path) -> Self {
+        use axum::{body, extract::Request, http::StatusCode, Json, Router};
+        use serde_json::json;
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = requests.clone();
+        let snapshot = std::sync::Arc::new(std::sync::Mutex::new(None::<(Value, Value)>));
+        let app = Router::new().fallback(move |request: Request| {
+            let captured = captured.clone();
+            let snapshot = snapshot.clone();
+            async move {
+                assert_eq!(request.headers()["authorization"], "Bearer install-test-token");
+                let method = request.method().to_string();
+                let path = request.uri().to_string();
+                let bytes = body::to_bytes(request.into_body(), 64 * 1024).await.unwrap();
+                let value = if bytes.is_empty() { Value::Null } else {
+                    serde_json::from_slice(&bytes).unwrap()
+                };
+                let stale = {
+                    let mut snapshot = snapshot.lock().unwrap();
+                    if path.ends_with("/engine-installs/preview") {
+                        *snapshot = Some((value["spec_digest"].clone(), value["files"].clone()));
+                        false
+                    } else {
+                        method == "POST" && path.ends_with("/engine-installs")
+                            && snapshot.as_ref().is_some_and(|(spec, files)| {
+                                &value["spec_digest"] != spec || &value["files"] != files
+                            })
+                    }
+                };
+                let list = method == "GET" && path.contains("/engine-installs?");
+                let after = path.contains("after_operation_id=");
+                let oversized = path.contains("/hosts/oversized/");
+                let repeating = path.contains("/hosts/repeating/");
+                captured.lock().unwrap().push((method, path, value));
+                if stale {
+                    return (StatusCode::CONFLICT, Json(json!({"error": {
+                        "code": "confirmation_stale", "message": "input snapshot changed; preview again"
+                    }})));
+                }
+                if list {
+                    if oversized {
+                        return (StatusCode::OK, Json(json!({
+                            "installations": vec![json!({"operation_id": "metadata"}); 8193],
+                            "next_operation_id": null
+                        })));
+                    }
+                    return (StatusCode::OK, Json(if after && !repeating {
+                        json!({"installations": [{"operation_id": "second", "summary": true}], "next_operation_id": null})
+                    } else {
+                        json!({"installations": [{"operation_id": "first", "summary": true}], "next_operation_id": "first"})
+                    }));
+                }
+                (StatusCode::OK, Json(json!({
+                    "operation_id": "retained-operation", "digest": "a".repeat(64),
+                    "registration": {
+                        "command": "capyctl engine add /home/test/install/bin/python --name test",
+                        "approvals": ["--approve-env BUILD_JOBS"]
+                    }
+                })))
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let state = root.join("state");
+        std::fs::create_dir_all(state.join("identity")).unwrap();
+        std::fs::create_dir_all(state.join("run")).unwrap();
+        std::fs::write(
+            state.join("identity/credentials"),
+            "admin_token: install-test-token\n",
+        )
+        .unwrap();
+        std::fs::write(state.join("run/management-address"), format!("{address}\n")).unwrap();
+        let config = root.join("standalone.yaml");
+        std::fs::write(&config, "schema_version: 1\nkind: standalone\nname: test\n").unwrap();
+        Self {
+            state,
+            config,
+            requests,
+            task,
+        }
+    }
+
+    async fn execute(&self, command: &Command) -> Value {
+        execute_in(command, Some(&self.config), &self.state, &|_| {
+            panic!("management commands must not collect local host facts")
+        })
+        .await
+        .unwrap()
+    }
+}
+
+// T56 / ADR 0044 §§3–4: default preview uploads bounded immutable data to the
+// running role; no subprocess, dependency fetch or registration runs in the CLI.
+#[tokio::test]
+async fn default_preview_uploads_content_addressed_chunks_to_selected_host() {
+    use sha2::{Digest, Sha256};
+    let fixture = Fixture::new();
+    let mut spec = std::fs::read(&fixture.file).unwrap();
+    spec.extend_from_slice(format!("# {}\n", "padding".repeat(6000)).as_bytes());
+    std::fs::write(&fixture.file, &spec).unwrap();
+    let api = ScriptedManagement::new(fixture.dir.path()).await;
+    let command = Command::EngineInstall {
+        file: fixture.file.clone(),
+        preview: false,
+        host: Some("worker".into()),
+        confirm: None,
+        yes: false,
+    };
+    let result = api.execute(&command).await;
+    assert_eq!(result["operation_id"], "retained-operation");
+    let requests = api.requests.lock().unwrap();
+    let mut uploaded = Vec::new();
+    let mut digest = None;
+    for (method, path, body) in &requests[..requests.len() - 1] {
+        assert_eq!(method, "POST");
+        assert_eq!(path, "/management/v1/hosts/worker/engine-installs/inputs");
+        assert_eq!(body["action"], "upload");
+        assert_eq!(body["offset"], uploaded.len());
+        let hex = body["hex"].as_str().unwrap();
+        assert!(hex.len() <= 32 * 1024);
+        let chunk: Vec<_> = hex
+            .as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect();
+        uploaded.extend(chunk);
+        assert_eq!(body["complete"], uploaded.len() == spec.len());
+        digest = Some(body["digest"].clone());
+    }
+    assert_eq!(uploaded, spec);
+    let expected: String = Sha256::digest(&spec)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(digest.unwrap(), expected);
+    let (method, path, body) = requests.last().unwrap();
+    assert_eq!(method, "POST");
+    assert_eq!(path, "/management/v1/hosts/worker/engine-installs/preview");
+    assert_eq!(body["spec_digest"], expected);
+    assert_eq!(body["files"], serde_json::json!([]));
+    assert!(!fixture.dir.path().join("executed").exists());
+}
+
+// T56 / ADR 0044 §3: confirmation uses the retained digest, never re-previews,
+// uploads, registers, approves or deploys; reconnect uses the same operation ID.
+#[tokio::test]
+async fn confirmed_start_and_lifecycle_use_management_without_new_preview() {
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+    let fixture = Fixture::new();
+    let api = ScriptedManagement::new(fixture.dir.path()).await;
+    let digest = "a".repeat(64);
+    let spec_digest: String = Sha256::digest(std::fs::read(&fixture.file).unwrap())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    api.execute(&Command::EngineInstall {
+        file: fixture.file.clone(),
+        preview: false,
+        host: None,
+        confirm: Some(digest.clone()),
+        yes: true,
+    })
+    .await;
+    let status = Command::EngineInstallStatus {
+        operation: "retained-operation".into(),
+        host: None,
+    };
+    let result = api.execute(&status).await;
+    let rendered = capyctl_cli::views::render(
+        &status,
+        &result,
+        &capyctl_cli::views::Context {
+            names: &HostNames::default(),
+            deployment_name: None,
+        },
+    );
+    assert!(rendered.contains("capyctl engine add"));
+    assert!(rendered.contains("--approve-env BUILD_JOBS"));
+    api.execute(&Command::EngineInstallCancel {
+        operation: "retained-operation".into(),
+        host: Some("worker".into()),
+    })
+    .await;
+    api.execute(&Command::EngineInstalls { host: None }).await;
+    api.execute(&Command::EngineUninstall {
+        installation: "retained-operation".into(),
+        host: None,
+        confirm: None,
+        yes: false,
+    })
+    .await;
+    api.execute(&Command::EngineUninstall {
+        installation: "retained-operation".into(),
+        host: None,
+        confirm: Some(digest.clone()),
+        yes: true,
+    })
+    .await;
+    let requests = api.requests.lock().unwrap();
+    assert_eq!(requests.len(), 7);
+    assert_eq!(
+        requests[0],
+        (
+            "POST".into(),
+            "/management/v1/hosts/standalone/engine-installs".into(),
+            json!({"digest": digest, "confirm_name": "vllm", "spec_digest": spec_digest, "files": []})
+        )
+    );
+    assert_eq!(requests[1].0, "GET");
+    assert_eq!(
+        requests[1].1,
+        "/management/v1/operations/retained-operation?host=standalone"
+    );
+    assert_eq!(requests[2].0, "POST");
+    assert_eq!(
+        requests[2].1,
+        "/management/v1/operations/retained-operation/cancel?host=worker"
+    );
+    assert_eq!(requests[3].0, "GET");
+    assert_eq!(
+        requests[3].1,
+        "/management/v1/hosts/standalone/engine-installs?limit=128"
+    );
+    assert_eq!(requests[4].0, "GET");
+    assert_eq!(
+        requests[4].1,
+        "/management/v1/hosts/standalone/engine-installs?after_operation_id=first&limit=128"
+    );
+    assert_eq!(
+        requests[5].1,
+        "/management/v1/hosts/standalone/engine-installs/retained-operation/uninstall/preview"
+    );
+    assert_eq!(
+        requests[6].1,
+        "/management/v1/hosts/standalone/engine-installs/retained-operation/uninstall"
+    );
+    assert_eq!(
+        requests[6].2,
+        json!({
+            "operation_id": "retained-operation", "digest": digest, "confirm_name": "retained-operation",
+        })
+    );
+    assert!(!fixture.dir.path().join("executed").exists());
+}
+
+// T56: auxiliary bytes are verified locally, transferred under their own hash
+// and referenced by safe spec-relative names, not the CLI's absolute paths.
+#[tokio::test]
+async fn preview_uploads_verified_patch_and_refuses_changed_pin() {
+    use sha2::{Digest, Sha256};
+    let fixture = Fixture::new();
+    let patch = b"diff --git a/example.txt b/example.txt\n--- a/example.txt\n+++ b/example.txt\n@@ -1 +1 @@\n-old\n+new\n";
+    let digest: String = Sha256::digest(patch)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    std::fs::write(fixture.dir.path().join("change.patch"), patch).unwrap();
+    let spec = std::fs::read_to_string(&fixture.file).unwrap().replace(
+        "package: {name: vllm, version: '0.1.0', index: primary}",
+        &format!("source: {{git: 'https://example.invalid/engine.git', commit: '{}'}}\npatches:\n  - {{path: change.patch, sha256: '{digest}', strip: 1}}", "a".repeat(40)),
+    ).replace("backend: python_wheel",
+        "backend: python_wheel\n  packages:\n    - {name: build, version: '1.2.2', index: primary}");
+    std::fs::write(&fixture.file, spec).unwrap();
+    let api = ScriptedManagement::new(fixture.dir.path()).await;
+    let command = Command::EngineInstall {
+        file: fixture.file.clone(),
+        preview: true,
+        host: Some("worker".into()),
+        confirm: None,
+        yes: false,
+    };
+    api.execute(&command).await;
+    {
+        let requests = api.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[1].2["digest"], digest);
+        assert_eq!(requests[1].2["complete"], true);
+        assert_eq!(
+            requests[2].2["files"],
+            serde_json::json!([
+                {"path": "change.patch", "digest": digest}
+            ])
+        );
+    }
+    std::fs::write(fixture.dir.path().join("change.patch"), b"changed").unwrap();
+    let err = execute_in(&command, Some(&api.config), &api.state, &|_| {
+        panic!("invalid patch must not collect host facts")
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "invalid_engine_install");
+    assert_eq!(api.requests.lock().unwrap().len(), 3);
+}
+
+// T56 / ADR 0044 §3: a partial or malformed digest is never execution authority.
+#[tokio::test]
+async fn malformed_confirmation_is_rejected_before_input_or_role_access() {
+    let dir = tempfile::tempdir().unwrap();
+    for digest in ["", "short", &"A".repeat(64)] {
+        let command = Command::EngineInstall {
+            file: dir.path().join("missing.yaml"),
+            preview: false,
+            host: None,
+            confirm: Some(digest.into()),
+            yes: true,
+        };
+        let err = execute_in(
+            &command,
+            Some(&dir.path().join("missing-role.yaml")),
+            dir.path(),
+            &|_| panic!("invalid confirmation must not read host facts"),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "confirmation_required");
+    }
+    assert!(snapshot(dir.path()).is_empty());
+}
+
+// T56 / ADR 0044 §3: the server compares confirmed input hashes with the
+// retained preview; the CLI never re-uploads or re-previews stale content.
+#[tokio::test]
+async fn changed_spec_confirmation_is_refused_through_server_snapshot_contract() {
+    let fixture = Fixture::new();
+    let api = ScriptedManagement::new(fixture.dir.path()).await;
+    let preview = api
+        .execute(&Command::EngineInstall {
+            file: fixture.file.clone(),
+            preview: false,
+            host: None,
+            confirm: None,
+            yes: false,
+        })
+        .await;
+    let mut changed = std::fs::read_to_string(&fixture.file).unwrap();
+    changed.push_str("# changed after preview\n");
+    std::fs::write(&fixture.file, changed).unwrap();
+    let command = Command::EngineInstall {
+        file: fixture.file.clone(),
+        preview: false,
+        host: None,
+        confirm: Some(preview["digest"].as_str().unwrap().into()),
+        yes: true,
+    };
+    let error = execute_in(&command, Some(&api.config), &api.state, &|_| {
+        panic!("confirmation must not collect local host facts")
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(error.closed_code(), "confirmation_stale");
+    let requests = api.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(
+        requests[1].1,
+        "/management/v1/hosts/standalone/engine-installs/preview"
+    );
+    assert_eq!(
+        requests[2].1,
+        "/management/v1/hosts/standalone/engine-installs"
+    );
+    assert_ne!(requests[1].2["spec_digest"], requests[2].2["spec_digest"]);
+    assert_eq!(requests[2].2["files"], serde_json::json!([]));
+    assert!(!fixture.dir.path().join("executed").exists());
+}
+
+// T56: a complete list follows the server's retained-operation cursor and
+// combines all summary pages without expanding the full receipt manifests.
+#[tokio::test]
+async fn installs_follows_cursors_and_returns_all_summaries() {
+    let fixture = Fixture::new();
+    let api = ScriptedManagement::new(fixture.dir.path()).await;
+    let command = Command::EngineInstalls {
+        host: Some("worker".into()),
+    };
+    let result = api.execute(&command).await;
+    assert_eq!(
+        result["installations"],
+        serde_json::json!([
+            {"operation_id": "first", "summary": true},
+            {"operation_id": "second", "summary": true}
+        ])
+    );
+    assert!(result["next_operation_id"].is_null());
+    let text = capyctl_cli::views::render(
+        &command,
+        &result,
+        &capyctl_cli::views::Context {
+            names: &HostNames::default(),
+            deployment_name: None,
+        },
+    );
+    assert!(text.contains("first") && text.contains("second"));
+    let requests = api.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[0].1,
+        "/management/v1/hosts/worker/engine-installs?limit=128"
+    );
+    assert_eq!(
+        requests[1].1,
+        "/management/v1/hosts/worker/engine-installs?after_operation_id=first&limit=128"
+    );
+}
+
+// T56: pagination bounds fail explicitly rather than publishing a partial list.
+#[tokio::test]
+async fn installs_refuses_overall_entry_limit_and_repeated_cursor() {
+    for (host, message, count) in [
+        ("oversized", "exceeds 8192", 1),
+        ("repeating", "repeated a cursor", 2),
+    ] {
+        let fixture = Fixture::new();
+        let api = ScriptedManagement::new(fixture.dir.path()).await;
+        let command = Command::EngineInstalls {
+            host: Some(host.into()),
+        };
+        let error = execute_in(&command, Some(&api.config), &api.state, &|_| {
+            panic!("listing must not collect local host facts")
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "internal");
+        assert!(error.message.contains(message), "{error}");
+        assert_eq!(api.requests.lock().unwrap().len(), count);
+    }
 }

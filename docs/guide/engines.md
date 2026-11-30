@@ -1,12 +1,85 @@
 # Add an engine
 
 CapyCTL runs the vLLM, SGLang, TensorFold or llama.cpp you already have.
-TensorRT-LLM is not supported by CapyCTL. CapyCTL does not
-install engines. To install one first, see
+TensorRT-LLM is not supported by CapyCTL. CapyCTL
+can prepare an explicitly confirmed engine in your user-owned installation
+root, as described below. For manual installation, see
 [Install an engine](install-engines.md). An executable outside those built-in
 launch or API contracts can run as a [custom engine](#custom-engines).
 You register each installation once per machine; CapyCTL calls it an engine
 profile, and a deployment names the profile in `engine`.
+
+## Prepare an engine
+
+This feature is for the release after 0.2.0. Installation, registration with
+approvals, and deployment are three separate confirmations. Start the standalone
+role, or select your server context and a host, then preview a closed `engine.yaml`:
+
+```bash
+capyctl engine install --file engine.yaml
+capyctl engine install --file engine.yaml --host HOST --format json
+```
+
+The plan shows the operation ID and digest, destination, origins, commands,
+patches, limits and unknown downloads or hashes. Preview runs no engine code,
+version check, metadata hook or installer. It does retain verified input data
+on the selected host. No system packages, drivers or CUDA toolkits are installed.
+Missing prerequisites need your attention outside CapyCTL.
+
+Standard mode is the lighter default. Upstream build code has your host user's
+filesystem and network access; a virtual environment is not a sandbox.
+When delegated resource controls are unavailable, the plan warns that bounded
+parallelism is not an enforced memory ceiling. Strict mode is optional and
+requires its complete lock, enforced limits and offline confinement.
+
+Confirm the digest from that preview, then answer the terminal confirmation:
+
+```bash
+capyctl engine install --file engine.yaml --confirm DIGEST
+```
+
+For automation, add `--yes`; it still requires `--confirm DIGEST`. The command
+returns after durable admission, not after a potentially long build. Keep the
+operation ID and inspect it after a disconnected response; do not submit a new
+preview as a retry.
+
+```bash
+capyctl engine install status OPERATION
+capyctl engine install cancel OPERATION
+capyctl engine installs
+```
+
+Add the same `--host HOST` for a remote job. Every command has text output by
+default and accepts `--format json`. A server or host without `engine_install_v1`
+refuses installation explicitly; existing engine commands still work.
+
+The build reserves separate memory and disk capacity without evicting models.
+Unavailable observations or insufficient room refuse admission with a reason.
+Cancellation waits for verified worker exit before releasing the build's memory;
+uncertain ownership keeps the charge. Retained installation and diagnostic bytes
+keep their disk accounting until removal.
+
+After success, status prints the exact `capyctl engine add PATH --name NAME`
+command. CapyCTL does not run it. Registration still measures the installed
+fingerprint, checks the engine, and requires individually selected option,
+external-path, environment and remote-code approvals when a deployment needs
+them. The receipt is provenance, not qualification or permission. Manual
+`engine add` works as before without receipt provenance.
+
+`engine remove NAME` retires a profile but leaves the installation bytes.
+To remove a managed installation, preview its receipt-owned files and confirm
+the new uninstall digest:
+
+```bash
+capyctl engine uninstall INSTALL_ID
+capyctl engine uninstall INSTALL_ID --confirm DIGEST
+```
+
+Uninstall refuses registered profiles, active or uncertain processes and retained
+deployment bindings that use the result. It never removes a manually installed
+environment, model weights or shared caches. Install upgrades side by side,
+register a new name, and explicitly revise deployments; no approvals are copied.
+
 
 ## Find your installations
 

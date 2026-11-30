@@ -908,6 +908,45 @@ pub fn valid_profile_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_')
 }
 
+/// ADR 0044 §§4–5: provenance accompanies, never replaces, measured identity.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallReceipt {
+    pub operation_id: String,
+    pub directory: PathBuf,
+    pub spec_digest: String,
+    pub plan_digest: String,
+    pub receipt_sha256: String,
+}
+
+impl InstallReceipt {
+    pub fn valid(&self) -> bool {
+        !self.operation_id.is_empty()
+            && self.operation_id.len() <= 128
+            && self
+                .operation_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+            && self.directory.is_absolute()
+            && self.directory.file_name().and_then(|s| s.to_str())
+                == Some(self.operation_id.as_str())
+            && self.directory.components().all(|c| {
+                matches!(
+                    c,
+                    std::path::Component::RootDir | std::path::Component::Normal(_)
+                )
+            })
+            && [&self.spec_digest, &self.plan_digest, &self.receipt_sha256]
+                .iter()
+                .all(|hash| {
+                    hash.len() == 64
+                        && hash
+                            .bytes()
+                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                })
+    }
+}
+
 /// What `capyctl engine add` measured and the operator chose.
 #[derive(Debug, Clone)]
 pub struct ProfileSpec {

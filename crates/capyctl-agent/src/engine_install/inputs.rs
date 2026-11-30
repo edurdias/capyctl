@@ -194,6 +194,21 @@ impl InputProvider for LocalInputs {
     }
 }
 
+/// Read-only strict confinement prerequisites, not a claim that namespaces have
+/// already been exercised. Confirmed execution still probes actual confinement.
+pub fn sandbox_prerequisites_available() -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata("/usr/bin/bwrap")
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        && std::fs::read_to_string("/proc/sys/user/max_user_namespaces")
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .is_some_and(|n| n > 0)
+        && std::fs::read_to_string("/proc/sys/kernel/unprivileged_userns_clone")
+            .map(|s| s.trim() != "0")
+            .unwrap_or(true)
+}
+
 pub async fn sandbox_available() -> bool {
     // ADR 0044 §2: probe the actual confinement, not a weaker namespace setup.
     let Ok(root) = tempfile::tempdir() else {

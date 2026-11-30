@@ -449,6 +449,17 @@ pub fn schema(kind: ConfigKind) -> &'static KindSchema {
         ("revision", SCALAR),
         ("executable", SCALAR),
         ("build_fingerprint", SCALAR),
+        // ADR 0044 §4: inert provenance alongside the measured fingerprint.
+        (
+            "install_receipt",
+            FieldSpec::RequiredStruct(&[
+                ("operation_id", SCALAR),
+                ("directory", SCALAR),
+                ("spec_digest", SCALAR),
+                ("plan_digest", SCALAR),
+                ("receipt_sha256", SCALAR),
+            ]),
+        ),
         // ADR 0014 §1: host-fixed arguments stay with the installation.
         ("args", FieldSpec::Seq(&SCALAR)),
         ("launch_settings", FieldSpec::Moved(LAUNCH_SETTINGS_MOVED)),

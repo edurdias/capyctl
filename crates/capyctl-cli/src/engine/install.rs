@@ -1,4 +1,4 @@
-//! SPEC §15.3, ADR 0044: local facts and data verification only; no installer.
+//! SPEC §15.3, ADR 0044: inert previews and authenticated durable install jobs.
 
 use super::error;
 use crate::output::StructuredError;
@@ -6,25 +6,348 @@ use capyctl_config::engine_install::{self, HostFacts, Limits, Platform, PythonAv
 use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
 
-pub(super) fn execute(
-    file: &Path,
-    preview: bool,
-    env: &dyn Fn(&str) -> Option<String>,
+pub(super) async fn execute(
+    command: &crate::grammar::Command,
+    config: Option<&Path>,
+    state_dir: &Path,
+    env: &(dyn Fn(&str) -> Option<String> + Sync),
 ) -> Result<Value, StructuredError> {
-    // ADR 0044: refuse before reading the spec, facts, role config or state.
-    if !preview {
+    use crate::grammar::Command;
+    use reqwest::Method;
+    use serde_json::json;
+    match command {
+        Command::EngineInstall {
+            file,
+            preview: true,
+            host: None,
+            confirm: None,
+            yes: false,
+        } => {
+            let spec = engine_install::load(file).map_err(install_error)?;
+            let host = host_facts(env)?;
+            let operation = ulid::Ulid::new().to_string();
+            let plan = engine_install::preview_for_operation(&spec, &host, &operation)
+                .map_err(install_error)?;
+            serde_json::to_value(plan).map_err(|e| error("internal", e.to_string()))
+        }
+        Command::EngineInstall {
+            file,
+            host,
+            confirm,
+            yes,
+            ..
+        } => {
+            if *yes && confirm.is_none() {
+                return Err(error(
+                    "confirmation_required",
+                    "--yes requires --confirm DIGEST",
+                ));
+            }
+            if let Some(digest) = confirm {
+                validate_digest(digest)?;
+            }
+            let inputs = inputs(file)?;
+            let api = crate::client::EngineInstallClient::new(state_dir, config)?;
+            let path = host_path(host.as_deref())?;
+            if let Some(digest) = confirm {
+                let name = serde_json::to_value(inputs.engine)
+                    .map_err(|e| error("internal", e.to_string()))?;
+                let name = name
+                    .as_str()
+                    .ok_or_else(|| error("internal", "invalid engine name"))?;
+                confirm_name(name, *yes)?;
+                // ADR 0044 §3: never re-preview here: the digest recovers the
+                // immutable host-side snapshot and its original operation ID.
+                let files: Vec<_> = inputs
+                    .files
+                    .iter()
+                    .map(|(path, bytes)| json!({"path": path, "digest": sha256(bytes)}))
+                    .collect();
+                api.request(
+                    Method::POST,
+                    &path,
+                    Some(json!({
+                        "digest": digest, "confirm_name": name,
+                        "spec_digest": sha256(&inputs.spec), "files": files,
+                    })),
+                )
+                .await
+            } else {
+                let spec_digest = upload(&api, &path, &inputs.spec).await?;
+                let mut files = Vec::with_capacity(inputs.files.len());
+                for (name, bytes) in &inputs.files {
+                    let digest = upload(&api, &path, bytes).await?;
+                    files.push(json!({"path": name, "digest": digest}));
+                }
+                api.request(
+                    Method::POST,
+                    &format!("{path}/preview"),
+                    Some(json!({"spec_digest": spec_digest, "files": files})),
+                )
+                .await
+            }
+        }
+        Command::EngineInstallStatus { operation, host }
+        | Command::EngineInstallCancel { operation, host } => {
+            let api = crate::client::EngineInstallClient::new(state_dir, config)?;
+            let cancel = matches!(command, Command::EngineInstallCancel { .. });
+            let host = segment(host.as_deref().unwrap_or("standalone"))?;
+            let operation = segment(operation)?;
+            let suffix = if cancel { "/cancel" } else { "" };
+            api.request(
+                if cancel { Method::POST } else { Method::GET },
+                &format!("/operations/{operation}{suffix}?host={host}"),
+                None,
+            )
+            .await
+        }
+        Command::EngineInstalls { host } => {
+            let api = crate::client::EngineInstallClient::new(state_dir, config)?;
+            let path = host_path(host.as_deref())?;
+            let mut installations = Vec::new();
+            let mut cursor = None;
+            let mut seen = std::collections::HashSet::new();
+            loop {
+                let query = match &cursor {
+                    Some(cursor) => format!("?after_operation_id={cursor}&limit=128"),
+                    None => "?limit=128".into(),
+                };
+                let mut page = api
+                    .request(Method::GET, &format!("{path}{query}"), None)
+                    .await?;
+                let next = match page.get_mut("next_operation_id").map(Value::take) {
+                    Some(Value::Null) => None,
+                    Some(Value::String(next)) if !next.is_empty() => Some(next),
+                    _ => return Err(error("internal", "Invalid installation list cursor")),
+                };
+                let rows = page
+                    .get_mut("installations")
+                    .and_then(Value::as_array_mut)
+                    .ok_or_else(|| error("internal", "Invalid installation list response"))?;
+                // ADR 0044 §4 / T56: receipts are paginated summaries, but the
+                // command must never silently print only the first page.
+                if installations.len().saturating_add(rows.len()) > 8192 {
+                    return Err(error("internal", "Installation list exceeds 8192 metadata entries; no partial result was printed"));
+                }
+                if next.is_some() && rows.is_empty() {
+                    return Err(error(
+                        "internal",
+                        "Installation list cursor made no progress",
+                    ));
+                }
+                installations.append(rows);
+                match next {
+                    Some(next) => {
+                        cursor = Some(segment(&next)?);
+                        if !seen.insert(next) {
+                            return Err(error("internal", "Installation list repeated a cursor"));
+                        }
+                    }
+                    None => {
+                        page["installations"] = Value::Array(installations);
+                        return Ok(page);
+                    }
+                }
+            }
+        }
+        Command::EngineUninstall {
+            installation,
+            host,
+            confirm,
+            yes,
+        } => {
+            if *yes && confirm.is_none() {
+                return Err(error(
+                    "confirmation_required",
+                    "--yes requires --confirm DIGEST",
+                ));
+            }
+            let api = crate::client::EngineInstallClient::new(state_dir, config)?;
+            let path = format!(
+                "{}/{}/uninstall",
+                host_path(host.as_deref())?,
+                segment(installation)?
+            );
+            if let Some(digest) = confirm {
+                validate_digest(digest)?;
+                confirm_name(installation, *yes)?;
+                api.request(Method::POST, &path, Some(json!({
+                    "operation_id": installation, "digest": digest, "confirm_name": installation,
+                }))).await
+            } else {
+                api.request(Method::POST, &format!("{path}/preview"), Some(json!({})))
+                    .await
+            }
+        }
+        _ => Err(error("internal", "not an engine installation command")),
+    }
+}
+
+fn segment(value: &str) -> Result<String, StructuredError> {
+    if value.is_empty() || matches!(value, "." | "..") || value.chars().any(char::is_control) {
         return Err(error(
-            "not_implemented",
-            "engine installation is not implemented in this build; use --preview to inspect a plan",
+            "invalid_config",
+            "host and operation identifiers must not be empty or contain controls",
         ));
     }
-    let spec = engine_install::load(file).map_err(install_error)?;
-    let host = host_facts(env)?;
-    // ADR 0044 §3: a preview authorizes one immutable operation, never retries.
-    let operation = ulid::Ulid::new().to_string();
-    let plan =
-        engine_install::preview_for_operation(&spec, &host, &operation).map_err(install_error)?;
-    serde_json::to_value(plan).map_err(|e| error("internal", e.to_string()))
+    // Encode a single path/query component, never allow host selectors to alter routes.
+    use std::fmt::Write;
+    let mut encoded = String::with_capacity(value.len());
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(char::from(b));
+        } else {
+            write!(encoded, "%{b:02X}").expect("writing a String cannot fail");
+        }
+    }
+    Ok(encoded)
+}
+
+fn host_path(host: Option<&str>) -> Result<String, StructuredError> {
+    Ok(format!(
+        "/hosts/{}/engine-installs",
+        segment(host.unwrap_or("standalone"))?
+    ))
+}
+
+fn validate_digest(digest: &str) -> Result<(), StructuredError> {
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(error(
+            "confirmation_required",
+            "--confirm requires the complete lowercase SHA-256 plan digest",
+        ));
+    }
+    Ok(())
+}
+
+fn confirm_name(name: &str, yes: bool) -> Result<(), StructuredError> {
+    use std::io::{BufRead, IsTerminal, Write};
+    if yes {
+        return Ok(());
+    }
+    // ADR 0044 §3: terminal confirmation is additional to the plan digest.
+    if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
+        return Err(error(
+            "not_interactive",
+            "confirmation requires a terminal, or --yes with --confirm DIGEST",
+        ));
+    }
+    let mut stderr = std::io::stderr();
+    write!(stderr, "Type {name} to confirm the reviewed plan: ")
+        .and_then(|_| stderr.flush())
+        .map_err(|e| error("not_interactive", e.to_string()))?;
+    let mut answer = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut answer)
+        .map_err(|e| error("not_interactive", e.to_string()))?;
+    if answer.trim() != name {
+        return Err(error(
+            "declined",
+            "confirmation did not match; nothing was started",
+        ));
+    }
+    Ok(())
+}
+
+struct Inputs {
+    engine: engine_install::Engine,
+    spec: Vec<u8>,
+    files: Vec<(String, Vec<u8>)>,
+}
+
+fn read_bounded(path: &Path) -> Result<Vec<u8>, StructuredError> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(16 * 1024 * 1024 + 1).read_to_end(&mut bytes))
+        .map_err(|e| error("invalid_engine_install", e.to_string()))?;
+    if bytes.len() > 16 * 1024 * 1024 {
+        return Err(error(
+            "invalid_engine_install",
+            "installation input exceeds 16 MiB",
+        ));
+    }
+    Ok(bytes)
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    encode_hex(&Sha256::digest(bytes))
+}
+
+fn encode_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        write!(encoded, "{b:02x}").expect("writing a String cannot fail");
+    }
+    encoded
+}
+
+fn inputs(file: &Path) -> Result<Inputs, StructuredError> {
+    let verified = engine_install::load(file).map_err(install_error)?;
+    let spec = read_bounded(file)?;
+    let parsed = engine_install::parse(
+        std::str::from_utf8(&spec).map_err(|e| error("invalid_engine_install", e.to_string()))?,
+    )
+    .map_err(install_error)?;
+    if serde_json::to_value(&parsed).map_err(|e| error("internal", e.to_string()))?
+        != serde_json::to_value(&verified.document).map_err(|e| error("internal", e.to_string()))?
+    {
+        return Err(error(
+            "invalid_engine_install",
+            "spec changed while reading; preview again",
+        ));
+    }
+    let mut files: Vec<_> = verified
+        .patches
+        .into_iter()
+        .map(|p| (p.declaration.path, p.bytes))
+        .collect();
+    if let Some(lock) = &verified.document.lock {
+        let bytes = read_bounded(&file.parent().unwrap_or(Path::new(".")).join(&lock.path))?;
+        if sha256(&bytes) != lock.sha256 {
+            return Err(error(
+                "invalid_engine_install",
+                "lock changed while reading; preview again",
+            ));
+        }
+        files.push((lock.path.clone(), bytes));
+    }
+    Ok(Inputs {
+        engine: verified.document.engine,
+        spec,
+        files,
+    })
+}
+
+async fn upload(
+    api: &crate::client::EngineInstallClient,
+    path: &str,
+    bytes: &[u8],
+) -> Result<String, StructuredError> {
+    use serde_json::json;
+    let digest = sha256(bytes);
+    // ADR 0044 §4: transfers are content-addressed and bounded, not large manifests.
+    for (index, chunk) in bytes.chunks(16 * 1024).enumerate() {
+        let offset = index * 16 * 1024;
+        let hex = encode_hex(chunk);
+        api.request(
+            reqwest::Method::POST,
+            &format!("{path}/inputs"),
+            Some(json!({
+                "action": "upload", "digest": digest, "offset": offset,
+                "hex": hex, "complete": offset + chunk.len() == bytes.len(),
+            })),
+        )
+        .await?;
+    }
+    Ok(digest)
 }
 
 fn install_error(refusal: engine_install::InstallError) -> StructuredError {

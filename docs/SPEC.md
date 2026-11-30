@@ -59,7 +59,7 @@ The initial product does not install drivers, compile kernels, quantize checkpoi
 
 > **Amended by [ADR 0044](design/adr/0044-engine-installation.md)** (owner decisions 2026-11-30; following release, not 0.2.0).
 
-The kernel-compilation exclusion has one narrow exception: an owner may explicitly select and confirm user-local installation of an engine and building that engine's kernels, including cold-start JIT. This does not authorize driver, system-package or CUDA-toolkit installation, privilege elevation, implicit engine installation, automatic upgrades or checkpoint quantization. S2 supplies only declarative parsing and read-only preview; installation remains unimplemented.
+The kernel-compilation exclusion has one narrow exception: an owner may explicitly select and confirm user-local installation of an engine and building that engine's kernels, including cold-start JIT. This does not authorize driver, system-package or CUDA-toolkit installation, privilege elevation, implicit engine installation, automatic upgrades or checkpoint quantization. Installation, registration-and-approval, and deployment remain separate actions (ADR 0044).
 
 llama-swap and NVIDIA PAIR are reference projects, not dependencies or the implementation base. Do not position CapyCTL merely as the first router with unloading or sleep. Any later integration must establish one lifecycle owner rather than letting two controllers manage the same engine.
 
@@ -1055,6 +1055,15 @@ capyctl engine list
 capyctl engine remove NAME [--drain] [--yes]
 capyctl engine flags vllm|sglang|tensorfold|llamacpp [--version V]
 capyctl list engines --config server.yaml
+
+# Prepare an engine as a separately confirmed durable job (ADR 0044).
+capyctl engine install --file engine.yaml [--host HOST]
+capyctl engine install --file engine.yaml [--host HOST] --confirm DIGEST [--yes]
+capyctl engine install status OPERATION [--host HOST]
+capyctl engine install cancel OPERATION [--host HOST]
+capyctl engine installs [--host HOST]
+capyctl engine uninstall INSTALL_ID [--host HOST]
+capyctl engine uninstall INSTALL_ID [--host HOST] --confirm DIGEST [--yes]
 ```
 
 `start host` starts the local agent, not a remote machine or power-on action. A client-only installation selects a server context and credential reference. Do not mix action-first commands with the previous `capyctl server run` grammar in user documentation.
@@ -1114,9 +1123,13 @@ Ordinary built-in registration needs no custom-program consent.
 
 A web UI built into the server and standalone roles is served under `/ui/` on the management listener and acts only through the management API. Browser sessions, created from one-time sign-in links (`capyctl open ui`), are a second management credential with the admin token's authority; the admin bearer token is accepted only from loopback or the connection's own local address. The management API gains sign-in links and sessions, supported-action hints in the snapshot, `POST /management/v1/deployments/check`, host-scoped engine, model-copy and host-configuration routes (capability `host_admin`), custom-engine preview and confirmation, and a playground route (ADR 0040 §2–§12).
 
-> **Amended by [ADR 0044](design/adr/0044-engine-installation.md) §§3–5** (owner decisions 2026-11-30; future execution contract).
+> **Amended by [ADR 0044](design/adr/0044-engine-installation.md) §§3–5** (owner decisions 2026-11-30; release after 0.2.0).
 
-CLI and browser engine installation MUST share read-only preview semantics and domain-separated, host/policy/content-bound plan digests. Future execution requires that digest plus terminal confirmation (noninteractive `--yes` still requires the digest), or the installation name typed in the authenticated browser session. Changed inputs or host policy require remeasurement and fresh confirmation; install consent grants neither registration approvals nor deployment authority. Durable installation operations are inspected and cancelled by operation ID, never squeezed into synchronous `host_admin` replies. The future versioned host capability `engine_install_v1` MUST be negotiated before dispatch; absent capability preserves older-host refusals and existing work. S2 introduces no install command, endpoint, job execution or advertised host capability.
+CLI and browser engine installation MUST share read-only preview semantics and domain-separated, operation/host/policy/content-bound plan digests. Execution requires that digest plus terminal confirmation (noninteractive `--yes` still requires the digest), or the installation name typed in the authenticated browser session. Changed inputs or host policy require fresh confirmation. Upload and preview verify data but run no installer, version check or metadata hook. Confirmation starts the retained operation, not a new preview or an automatic retry. A lost reply or reconnect inspects that same operation ID. Installation consent grants neither registration approvals nor deployment authority.
+
+Authenticated management resources are `POST /management/v1/hosts/{host}/engine-installs/inputs` (bounded digest-verified input chunks), `POST .../engine-installs/preview`, `POST .../engine-installs` (short admission acknowledgement), `GET .../engine-installs` (jobs and receipts), `GET /management/v1/operations/{id}?host=HOST`, and `POST /management/v1/operations/{id}/cancel?host=HOST`. Uninstall uses `POST .../engine-installs/{id}/uninstall/preview` and `POST .../engine-installs/{id}/uninstall`, with its own digest and installation-name confirmation. Long builds run as host-owned durable jobs, not synchronous host-administration replies. The versioned `engine_install_v1` capability is checked before sending any installer control request; a missing capability is named explicitly and ordinary older-host operations remain unchanged.
+
+After success, status prints the exact `capyctl engine add PATH --name NAME` handoff and explains the existing deployment approvals; it MUST NOT run the command. Adding a completed managed result attaches receipt provenance alongside, never instead of, its measured fingerprint. Manual registration remains unchanged. Profile removal never deletes installation bytes. Uninstall rechecks registered profiles, active or uncertain processes, and retained deployment bindings from authoritative usage before deleting only receipt-owned files. The build has its own host memory owner and disk charge, never evicts models, and refuses with the accounting reason when current policy, observations or capacity cannot admit it. Uncertainty retains its reservation until verified end evidence.
 
 ## 15. Configuration model and generated defaults
 
@@ -1683,6 +1696,7 @@ and blanks invalid memory-source text, accepting the remaining inventory even
 from older hosts. Optional diagnostic text cannot deny a control session.
 | T54 | Declarative engine installation and read-only preview (S2; ADR 0044) | Closed v1 parsing rejects mutable refs, inexact versions, unknown fields, conflicting source forms, unsupported backends and unsafe patches/paths; standard mode permits missing index hashes but detects supplied-hash mismatches and labels hash coverage honestly; strict locks require complete artifact/tool/runtime/build hashes and reject incomplete or mismatched locks; preview identifies mode, origins, destination, patches, limits, known/unknown downloads and standard-mode resolution/network and unenforced-memory warnings. Parsing/preview execute no subprocess, package import, version check, metadata hook, installer or network fetch and leave input files unchanged. CPU evidence is not recipe qualification; S2 implements no installation, registration or deployment execution. |
 | T55 | Owner-confirmed user-local engine installer (S3; ADR 0044) | CPU-only temporary fixtures cover digest-bound execution, private destinations, immutable receipts with observed versions/origins/hash coverage and complete output manifests, bounded resource accounting or explicit unenforced-memory warnings, cancellation/restart reconciliation, and receipt-owned removal refusing registered or active/uncertain use. Closed explicit submodules require full commits and unique safe paths, including explicitly declared nested paths without repository-driven recursion; strict locks match those pins. Binary-only package policy, selected-index isolation, per-install pip reports, isolated Git and local-only source-wheel installation bind the plan digest. Installation does not register, approve, qualify or deploy an engine; CPU fixtures do not establish real-engine or cold-JIT qualification. |
+| T56 | Engine installation CLI, management and registration handoff (S4; ADR 0044) | Text-default and JSON commands expose preview, digest-confirmed durable start, inspection, cancellation, receipt listing and separately confirmed uninstall. Stale consent and missing `engine_install_v1` are refused by name; disconnect/reconnect inspects the same operation without rebuilding. Success prints but does not execute registration. Managed add retains receipt provenance and measured fingerprint; manual add has no receipt provenance. Real profile/process/retained-binding usage refuses uninstall. The build's separate real-ledger memory/disk owner appears, never evicts deployments, and releases only after verified end evidence. CPU fixtures are offline and do not qualify an engine recipe. |
 
 Multi-node live rows MN1–MN9 (ADR 0028) supplement T16, T20, T22, T30–T32 on two hosts.
 

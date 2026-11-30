@@ -2741,7 +2741,7 @@ async fn start_standalone_in(
         match (&engines, &engine_control) {
             (Some(engines), Some(control)) => {
                 let role_document = path.clone();
-                Arc::new(crate::standalone_engines::StandaloneAdmin {
+                let admin = Arc::new(crate::standalone_engines::StandaloneAdmin {
                     control: control.clone(),
                     target: capyctl_agent::host_admin::Target {
                         role_document,
@@ -2751,7 +2751,9 @@ async fn start_standalone_in(
                         socket: state_dir.join(capyctl_agent::control_socket::SOCKET_NAME),
                     },
                     owner: owner.clone(),
-                })
+                });
+                admin.resume_installations();
+                admin
             }
             _ => Arc::new(capyctl_management::host_admin::UnavailableHostAdmin),
         };

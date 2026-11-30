@@ -20,8 +20,8 @@ pub use custom::{
     MAX_REMOTE_MANIFEST_BYTES,
 };
 pub use engines::{
-    add_builtin, candidates, detected, preview_builtin, remove, BuiltinAdd, BuiltinApproval,
-    BuiltinPreview, Toolchain,
+    add_builtin, candidates, detected, installed_usage, preview_builtin, remove, BuiltinAdd,
+    BuiltinApproval, BuiltinPreview, Toolchain,
 };
 pub use model_store::{list_copies, model_store, prune_copies};
 pub use pin_and_size::{pin_and_size, CachedSourcePinner};
@@ -258,7 +258,7 @@ pub fn engine_key(manifest: &CustomManifest) -> &'static str {
 /// the role's state directory belongs to another user: a new engines.yaml
 /// goes to that user so the role can read it. `None` otherwise (the writer
 /// owns it).
-fn service_owner(target: &Target) -> Option<(u32, u32)> {
+pub(crate) fn service_owner(target: &Target) -> Option<(u32, u32)> {
     use std::os::unix::fs::MetadataExt;
     // SAFETY: geteuid has no preconditions and cannot fail.
     if unsafe { libc::geteuid() } != 0 {

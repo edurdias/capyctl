@@ -417,7 +417,17 @@ message HostAdminRequest {
     ModelStoreList model_store_list = 16;
     ModelStorePrune model_store_prune = 17;
     PinAndSize pin_and_size = 18;
+    // ADR 0044 §4 / ADR 0017: short control acknowledgements only. Builds
+    // outlive this request; inspect the same operation after a lost reply.
+    EngineInstallControl engine_install = 19;
   }
+}
+// Content-addressed bounded uploads, preview, start, inspection and cancellation.
+// No arbitrary commands or unbounded artifact manifest travels on this channel.
+message EngineInstallControl {
+  string request_json = 1;
+  // Authoritative server-store usage, never copied from an HTTP request.
+  string usage_json = 2;
 }
 // `engine detect --path`: extra search directories beside the host's own.
 message DetectEngines { repeated string extra_dirs = 1; }

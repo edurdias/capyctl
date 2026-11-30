@@ -21,7 +21,7 @@ const MAX_LINK_BYTES: usize = 64 * 1024;
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug)]
-pub(super) struct Directory(File);
+pub(crate) struct Directory(File);
 
 /// Symlinks contribute their textual target, never the target's contents/hash.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,7 +38,7 @@ impl Directory {
     }
 
     /// Opens every ancestor separately with O_NOFOLLOW, then verifies the root.
-    pub(super) fn open(path: &Path) -> io::Result<Self> {
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
         let (mut directory, names) = root_parent(path)?;
         for name in names {
             directory = open_dir(&directory, &name)?;
@@ -88,7 +88,7 @@ impl Directory {
         let mut directory = self.0.try_clone()?;
         for name in names {
             match mkdir(&directory, &name) {
-                Ok(()) => {}
+                Ok(()) => directory.sync_all()?,
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error),
             }
@@ -188,9 +188,72 @@ impl Directory {
     }
 
     /// Opens an existing regular file without following any path component.
-    pub(super) fn open_file(&self, relative: &Path) -> io::Result<File> {
+    pub(crate) fn open_file(&self, relative: &Path) -> io::Result<File> {
         let (parent, name) = self.parent(relative)?;
         open_regular(&parent, &name)
+    }
+
+    /// Existing upload chunks are written in place, never through a symlink.
+    pub(super) fn open_file_write(&self, relative: &Path) -> io::Result<File> {
+        let (parent, name) = self.parent(relative)?;
+        let before = stat_at(&parent, &name)?;
+        if kind(&before) != libc::S_IFREG {
+            return Err(invalid("receipt entry is not a regular file"));
+        }
+        let file = open_at(&parent, &name, libc::O_RDWR, 0)?;
+        if !unchanged(&before, &stat_file(&file)?) {
+            return Err(invalid("receipt entry changed while opening"));
+        }
+        Ok(file)
+    }
+
+    /// One chosen output's manifest identity, without following its final link.
+    pub(crate) fn entry(&self, relative: &Path) -> io::Result<Entry> {
+        let (parent, name) = self.parent(relative)?;
+        let before = stat_at(&parent, &name)?;
+        let bytes = size(&before)?;
+        let (sha256, symlink) = match kind(&before) {
+            libc::S_IFREG => (Some(hash_file(&parent, &name, &before)?), None),
+            libc::S_IFLNK => {
+                if bytes > MAX_LINK_BYTES as u64 {
+                    return Err(invalid("receipt symlink target exceeds limit"));
+                }
+                let mut target = vec![0_u8; bytes as usize + 1];
+                // SAFETY: parent/name are live; target is writable storage.
+                let length = unsafe {
+                    libc::readlinkat(
+                        parent.as_raw_fd(),
+                        name.as_ptr(),
+                        target.as_mut_ptr().cast(),
+                        target.len(),
+                    )
+                };
+                if length < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if length as u64 != bytes || !unchanged(&before, &stat_at(&parent, &name)?) {
+                    return Err(invalid("receipt symlink changed while reading"));
+                }
+                target.truncate(length as usize);
+                (
+                    None,
+                    Some(
+                        String::from_utf8(target)
+                            .map_err(|_| invalid("receipt symlink target is not UTF-8"))?,
+                    ),
+                )
+            }
+            _ => return Err(invalid("receipt output is not a regular file or symlink")),
+        };
+        Ok(Entry {
+            path: relative
+                .to_str()
+                .ok_or_else(|| invalid("receipt path is not UTF-8"))?
+                .to_owned(),
+            bytes,
+            sha256,
+            symlink,
+        })
     }
 
     /// Exclusive provider output. The caller owns streaming, syncing, limits
@@ -210,7 +273,7 @@ impl Directory {
         Ok(file)
     }
 
-    pub(super) fn read(&self, relative: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    pub(crate) fn read(&self, relative: &Path, limit: u64) -> io::Result<Vec<u8>> {
         let (parent, name) = self.parent(relative)?;
         let mut file = open_regular(&parent, &name)?;
         let before = stat_file(&file)?;
@@ -891,6 +954,17 @@ mod tests {
         symlink("artifact", path.join("link")).unwrap();
         assert!(directory.create_new_file(Path::new("link")).is_err());
         assert!(directory.open_file(Path::new("link")).is_err());
+        assert!(directory.open_file_write(Path::new("link")).is_err());
+        assert!(directory.open_file_write(Path::new("artifact")).is_ok());
+        assert_eq!(directory.entry(Path::new("artifact")).unwrap().bytes, 9);
+        assert_eq!(
+            directory
+                .entry(Path::new("link"))
+                .unwrap()
+                .symlink
+                .as_deref(),
+            Some("artifact")
+        );
         assert_eq!(fs::read_dir(path).unwrap().count(), 3);
     }
 

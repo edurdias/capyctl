@@ -648,7 +648,8 @@ async fn connect_once(
             .into_iter()
             // ADR 0040 §10: declared only by a host that runs the operations.
             .filter(|name| {
-                name != capyctl_protocol::capabilities::HOST_ADMIN
+                (name != capyctl_protocol::capabilities::HOST_ADMIN
+                    && name != capyctl_protocol::capabilities::ENGINE_INSTALL_V1)
                     || updates
                         .as_ref()
                         .is_some_and(|u| u.host_admin.lock().is_ok_and(|h| h.is_some()))

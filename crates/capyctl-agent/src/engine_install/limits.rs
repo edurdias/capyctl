@@ -36,6 +36,28 @@ impl Drop for Scope {
         let _ = std::fs::remove_dir(&self.path);
     }
 }
+/// Read-only delegation prerequisites for inert previews. Execution verifies
+/// actual child creation and every limit through `delegated_parent` again.
+pub fn delegation_available() -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Some(path) = current_parent() else {
+        return false;
+    };
+    let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    if unsafe { libc::access(name.as_ptr(), libc::W_OK | libc::X_OK) } != 0 {
+        return false;
+    }
+    let Ok(controllers) = std::fs::read_to_string(path.join("cgroup.subtree_control")) else {
+        return false;
+    };
+    ["memory", "cpu", "pids"]
+        .iter()
+        .all(|needed| controllers.split_whitespace().any(|c| c == *needed))
+        && path.join("cgroup.kill").exists()
+        && path.join("memory.swap.max").exists()
+}
 pub fn delegated_parent() -> Option<PathBuf> {
     let path = current_parent()?;
     let probe = format!("probe-{}", ulid::Ulid::new());

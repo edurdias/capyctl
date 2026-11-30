@@ -1,0 +1,863 @@
+//! T56 / ADR 0044: tiny offline archives, never real engine qualification.
+use super::*;
+use crate::engine_install::{InputProvider, LocalInputs};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::sync::Notify;
+
+struct Fixture {
+    _home: tempfile::TempDir,
+    target: Target,
+    host: HostFacts,
+    inputs: LocalInputs,
+    plan: Value,
+}
+impl Fixture {
+    async fn new() -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let target = Target {
+            role_document: home.path().join("host.yaml"),
+            kind: host_admin::RoleKind::Standalone,
+            engines: home.path().join("engines.yaml"),
+            state_dir: home.path().join("state"),
+            socket: home.path().join("role.sock"),
+        };
+        let mut host =
+            host_facts(&|key| (key == "HOME").then(|| home.path().to_string_lossy().into_owned()))
+                .unwrap();
+        host.strict_sandbox_available = false;
+        // Match the real worker's execution measurement without Python or package
+        // imports. The artifact below is an inert three-byte POSIX tar payload.
+        host = Worker::new(host, Arc::new(LocalInputs::default()), 0, 0)
+            .host_facts()
+            .await
+            .unwrap();
+        let archive = archive();
+        let archive_path = home.path().join("fixture.tar");
+        std::fs::write(&archive_path, &archive).unwrap();
+        let origin = "https://example.invalid/tiny-offline.tar";
+        let mut inputs = LocalInputs::default();
+        inputs.artifacts.insert(origin.into(), archive_path);
+        let document = json!({
+            "schema_version":1,"kind":"engine_install","engine":"tensorfold",
+            "platform":host.platform,
+            "archive":{"url":origin,"bytes":archive.len(),"sha256":crate::engine_install::digest(&archive)},
+            "build":{"backend":"native_archive","limits":{"memory":"64MiB","swap":"0GiB","cpus":1,"timeout":"5s","disk":"16MiB","processes":32}}
+        });
+        let bytes = serde_json::to_vec(&document).unwrap();
+        let hash = crate::engine_install::digest(&bytes);
+        let dir = state(&target).unwrap();
+        upload(&dir, &hash, 0, &hex::encode(&bytes), true).unwrap();
+        let plan = preview(&target, &dir, "host-a", host.clone(), hash, Vec::new()).unwrap();
+        Self {
+            _home: home,
+            target,
+            host,
+            inputs,
+            plan,
+        }
+    }
+    fn operation(&self) -> &str {
+        self.plan["operation_id"].as_str().unwrap()
+    }
+    fn digest(&self) -> &str {
+        self.plan["digest"].as_str().unwrap()
+    }
+    fn inputs(&self) -> LocalInputs {
+        LocalInputs {
+            artifacts: self.inputs.artifacts.clone(),
+            source_bundles: self.inputs.source_bundles.clone(),
+        }
+    }
+    fn worker(&self) -> Worker {
+        Worker::new(self.host.clone(), Arc::new(self.inputs()), 0, 0)
+    }
+    async fn status(&self) -> Value {
+        handle(
+            &self.target,
+            "host-a",
+            self.host.clone(),
+            Request::Status {
+                operation_id: self.operation().into(),
+            },
+            None,
+        )
+        .await
+        .unwrap()
+    }
+    async fn terminal(&self) -> Value {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let value = self.status().await;
+                if !["planned", "downloading", "building"]
+                    .contains(&value["state"].as_str().unwrap())
+                {
+                    return value;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+}
+fn archive() -> Vec<u8> {
+    let mut header = [0u8; 512];
+    header[..12].copy_from_slice(b"bin/fixture\0");
+    header[100..108].copy_from_slice(b"0000700\0");
+    header[124..136].copy_from_slice(b"00000000003\0");
+    header[148..156].fill(b' ');
+    header[156] = b'0';
+    let checksum: u64 = header.iter().map(|&byte| u64::from(byte)).sum();
+    header[148..156].copy_from_slice(format!("{checksum:06o}\0 ").as_bytes());
+    let mut bytes = header.to_vec();
+    bytes.extend_from_slice(b"ok\n");
+    bytes.resize(2048, 0);
+    bytes
+}
+
+#[tokio::test] // T56
+async fn inert_preview_retains_operation_inputs_and_resolves_by_host_bound_digest() {
+    let fixture = Fixture::new().await;
+    assert!(!fixture.host.install_root.exists());
+    assert!(!fixture.target.engines.exists());
+    assert!(!fixture.target.role_document.exists());
+    let dir = state(&fixture.target).unwrap();
+    let resolved = handle(
+        &fixture.target,
+        "host-a",
+        fixture.host.clone(),
+        Request::Resolve {
+            digest: fixture.digest().into(),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(resolved["digest"], fixture.plan["digest"]);
+    assert_eq!(resolved["operation_id"], fixture.plan["operation_id"]);
+    assert_eq!(resolved["host"], fixture.plan["host"]);
+    assert!(resolved["input_disk_bytes"].as_u64().unwrap() > 0);
+    assert!(load_preview(
+        &fixture.target,
+        &dir,
+        "host-b",
+        None,
+        Some(fixture.digest())
+    )
+    .is_err());
+    let stored = load_preview(
+        &fixture.target,
+        &dir,
+        "host-a",
+        None,
+        Some(fixture.digest()),
+    )
+    .unwrap();
+    assert_eq!(stored.operation_id, fixture.operation());
+    assert_eq!(
+        stored.plan.destination,
+        fixture.host.install_root.join(fixture.operation())
+    );
+    assert!(fixture.plan.get("registration_command").is_none());
+}
+
+#[test] // T56
+fn uploads_are_bounded_verified_resumable_and_no_follow() {
+    let home = tempfile::tempdir().unwrap();
+    let target = Target {
+        role_document: home.path().join("role"),
+        kind: host_admin::RoleKind::Host,
+        engines: home.path().join("engines"),
+        state_dir: home.path().join("state"),
+        socket: home.path().join("socket"),
+    };
+    let dir = state(&target).unwrap();
+    let bytes = vec![b'a'; MAX_CHUNK + 3];
+    let hash = crate::engine_install::digest(&bytes);
+    assert_eq!(
+        upload(&dir, &hash, 0, &hex::encode(&bytes[..MAX_CHUNK]), false).unwrap()["offset"],
+        MAX_CHUNK
+    );
+    upload(&dir, &hash, 0, &hex::encode(&bytes[..MAX_CHUNK]), false).unwrap();
+    upload(
+        &dir,
+        &hash,
+        MAX_CHUNK as u64,
+        &hex::encode(&bytes[MAX_CHUNK..]),
+        true,
+    )
+    .unwrap();
+    assert_eq!(blob(&dir, &hash).unwrap(), bytes);
+    assert!(upload(&dir, &"0".repeat(64), 0, "01", true).is_err());
+    assert!(upload(&dir, "../escape", 0, "", true).is_err());
+    assert!(upload(&dir, &hash, 0, &"00".repeat(MAX_CHUNK + 1), false).is_err());
+    assert!(upload(&dir, &hash, MAX_BLOB + 1, "", false).is_err());
+    let canary = home.path().join("canary");
+    std::fs::write(&canary, b"untouched").unwrap();
+    let malicious = "f".repeat(64);
+    std::os::unix::fs::symlink(
+        &canary,
+        target
+            .state_dir
+            .join("engine-install-service/uploads")
+            .join(&malicious),
+    )
+    .unwrap();
+    assert!(upload(&dir, &malicious, 0, "00", true).is_err());
+    assert_eq!(std::fs::read(canary).unwrap(), b"untouched");
+}
+
+#[tokio::test] // T56
+async fn changed_facts_or_retained_bytes_refuse_before_admission() {
+    let fixture = Fixture::new().await;
+    let dir = state(&fixture.target).unwrap();
+    let mut worker = fixture.worker();
+    worker.host.policy.timeout = 1;
+    let error = start(
+        &fixture.target,
+        &dir,
+        "host-a",
+        worker,
+        None,
+        fixture.digest(),
+        "tensorfold",
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.to_string(), "confirmation_stale");
+    assert!(!fixture.host.install_root.exists());
+    let snapshot =
+        Directory::open(&snapshot_path(&fixture.target, fixture.operation()).join("inputs"))
+            .unwrap();
+    snapshot
+        .write(Path::new("engine.yaml"), b"changed")
+        .unwrap();
+    let error = start(
+        &fixture.target,
+        &dir,
+        "host-a",
+        fixture.worker(),
+        None,
+        fixture.digest(),
+        "tensorfold",
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.to_string(), "confirmation_stale");
+    assert!(!fixture.host.install_root.exists());
+}
+
+struct GatedInputs {
+    local: LocalInputs,
+    calls: Arc<AtomicUsize>,
+    release: Arc<Notify>,
+}
+#[async_trait::async_trait]
+impl InputProvider for GatedInputs {
+    async fn artifact(
+        &self,
+        origin: &str,
+        destination: &Path,
+        limit: u64,
+    ) -> crate::engine_install::Result<()> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.release.notified().await;
+        self.local.artifact(origin, destination, limit).await
+    }
+}
+fn gated(fixture: &Fixture) -> (Worker, Arc<AtomicUsize>, Arc<Notify>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let release = Arc::new(Notify::new());
+    let inputs = GatedInputs {
+        local: fixture.inputs(),
+        calls: calls.clone(),
+        release: release.clone(),
+    };
+    (
+        Worker::new(fixture.host.clone(), Arc::new(inputs), 0, 0),
+        calls,
+        release,
+    )
+}
+async fn entered(calls: &AtomicUsize) {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while calls.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test] // T56
+async fn admission_returns_before_artifact_and_reconnect_never_duplicates_or_registers() {
+    let fixture = Fixture::new().await;
+    let dir = state(&fixture.target).unwrap();
+    let (worker, calls, release) = gated(&fixture);
+    let initial = tokio::time::timeout(
+        Duration::from_secs(2),
+        start(
+            &fixture.target,
+            &dir,
+            "host-a",
+            worker.clone(),
+            None,
+            fixture.digest(),
+            "tensorfold",
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(["planned", "downloading"].contains(&initial["state"].as_str().unwrap()));
+    assert!(initial.get("registration_command").is_none());
+    entered(&calls).await;
+    let mut reconnect = worker;
+    reconnect.host.policy.timeout = 1;
+    let again = start(
+        &fixture.target,
+        &dir,
+        "host-a",
+        reconnect,
+        Some(fixture.operation()),
+        fixture.digest(),
+        "tensorfold",
+    )
+    .await
+    .unwrap();
+    assert_eq!(initial["operation_id"], again["operation_id"]);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    release.notify_one();
+    let done = fixture.terminal().await;
+    assert_eq!(done["state"], "installed", "{done}");
+    assert!(done["registration_command"]
+        .as_str()
+        .unwrap()
+        .contains("capyctl engine add"));
+    let registration_name = done["registration_name"].as_str().unwrap();
+    assert_eq!(
+        registration_name,
+        format!("engine-{}", fixture.operation().to_ascii_lowercase())
+    );
+    assert!(capyctl_config::registration::valid_profile_name(
+        registration_name
+    ));
+    assert!(done["registration_command"]
+        .as_str()
+        .unwrap()
+        .ends_with(&format!(" --name {registration_name}")));
+    assert_eq!(done["registration_command_scope"], "installation_host");
+    assert_eq!(done["approvals_required"]["granted"], false);
+    assert!(done["approvals_required"]["status"]
+        .as_str()
+        .unwrap()
+        .contains("unknown until a deployment is selected"));
+    let flags: Vec<_> = done["approvals_required"]["guidance"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["flag"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        flags,
+        [
+            "--approve-option",
+            "--approve-path",
+            "--approve-env",
+            "--allow-remote-code"
+        ]
+    );
+    assert_eq!(done["receipt"]["result"], "installed");
+    assert_eq!(done["receipt"]["summary"], true);
+    assert!(done["receipt"].get("manifest").is_none());
+    assert!(done["receipt"].get("installed_packages").is_none());
+    assert!(done["receipt"]["manifest_entry_count"].as_u64().unwrap() > 0);
+    assert_eq!(
+        done["receipt"]["complete_receipt_path"],
+        fixture
+            .host
+            .install_root
+            .join(fixture.operation())
+            .join("receipt.complete.json")
+            .to_string_lossy()
+            .as_ref()
+    );
+    assert_eq!(
+        std::fs::read(
+            fixture
+                .host
+                .install_root
+                .join(fixture.operation())
+                .join("prefix/bin/fixture")
+        )
+        .unwrap(),
+        b"ok\n"
+    );
+    assert!(!fixture.target.engines.exists());
+    assert!(!fixture.target.role_document.exists());
+    let listed = handle(
+        &fixture.target,
+        "host-a",
+        fixture.host.clone(),
+        Request::List {
+            after_operation_id: None,
+            limit: None,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        listed["installations"][0]["operation_id"],
+        fixture.operation()
+    );
+    assert!(listed["installations"][0]
+        .get("registration_command")
+        .is_some());
+    // Receipt loss must remove the handoff, not silently trust installed state.
+    std::fs::remove_file(
+        fixture
+            .host
+            .install_root
+            .join(fixture.operation())
+            .join("receipt.complete.json"),
+    )
+    .unwrap();
+    let uncertain = fixture.status().await;
+    assert_eq!(uncertain["state"], "outcome_unknown");
+    assert!(uncertain.get("registration_command").is_none());
+}
+
+#[tokio::test] // T56
+async fn durable_cancel_reaps_download_owner_and_never_exposes_handoff() {
+    let fixture = Fixture::new().await;
+    let dir = state(&fixture.target).unwrap();
+    let (worker, calls, _release) = gated(&fixture);
+    start(
+        &fixture.target,
+        &dir,
+        "host-a",
+        worker.clone(),
+        None,
+        fixture.digest(),
+        "tensorfold",
+    )
+    .await
+    .unwrap();
+    entered(&calls).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let cancelled = handle(
+        &fixture.target,
+        "host-a",
+        fixture.host.clone(),
+        Request::Cancel {
+            operation_id: fixture.operation().into(),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(cancelled["state"], "cancelled", "{cancelled}");
+    assert_eq!(cancelled["charged"], false);
+    assert!(cancelled.get("registration_command").is_none());
+    let reconnect = start(
+        &fixture.target,
+        &dir,
+        "host-a",
+        worker,
+        None,
+        fixture.digest(),
+        "tensorfold",
+    )
+    .await
+    .unwrap();
+    assert_eq!(reconnect["state"], "cancelled");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(!fixture.target.engines.exists());
+}
+
+#[tokio::test] // T56
+async fn uninstall_never_accepts_usage_from_the_request_body() {
+    let fixture = Fixture::new().await;
+    let missing = execute(
+        &fixture.target,
+        "host-a",
+        json!({"action":"uninstall_preview","operation_id":fixture.operation()}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(missing.code, "usage_unavailable");
+    let forged = execute(&fixture.target, "host-a", json!({"action":"uninstall_preview","operation_id":fixture.operation(),"usage":{"registered_profiles":[]}})).await.unwrap_err();
+    assert_eq!(forged.code, "invalid_engine_install");
+    let dir = state(&fixture.target).unwrap();
+    start(
+        &fixture.target,
+        &dir,
+        "host-a",
+        fixture.worker(),
+        None,
+        fixture.digest(),
+        "tensorfold",
+    )
+    .await
+    .unwrap();
+    assert_eq!(fixture.terminal().await["state"], "installed");
+    let usage = Usage {
+        registered_profiles: vec!["retired-profile".into()],
+        ..Usage::default()
+    };
+    assert!(handle(
+        &fixture.target,
+        "host-a",
+        fixture.host.clone(),
+        Request::UninstallPreview {
+            operation_id: fixture.operation().into()
+        },
+        Some(&usage)
+    )
+    .await
+    .is_err());
+    assert!(fixture.host.install_root.join(fixture.operation()).exists());
+    let free = Usage::default();
+    let plan = handle(
+        &fixture.target,
+        "host-a",
+        fixture.host.clone(),
+        Request::UninstallPreview {
+            operation_id: fixture.operation().into(),
+        },
+        Some(&free),
+    )
+    .await
+    .unwrap();
+    let request = Request::Uninstall {
+        operation_id: fixture.operation().into(),
+        digest: plan["digest"].as_str().unwrap().into(),
+        confirm_name: fixture.operation().into(),
+    };
+    handle(
+        &fixture.target,
+        "host-a",
+        fixture.host.clone(),
+        request,
+        Some(&free),
+    )
+    .await
+    .unwrap();
+    assert!(!fixture.host.install_root.join(fixture.operation()).exists());
+    let error = start(
+        &fixture.target,
+        &dir,
+        "host-a",
+        fixture.worker(),
+        None,
+        fixture.digest(),
+        "tensorfold",
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.to_string(), "operation_not_found");
+    let status = fixture.status().await;
+    assert_eq!(status["state"], "uninstalled");
+    assert_eq!(status["charged"], false);
+    assert_eq!(status["disk_bytes"], 0);
+    assert!(!fixture.target.engines.exists());
+}
+
+#[test] // T56
+fn capacity_and_explicit_host_facts_are_read_only() {
+    let home = tempfile::tempdir().unwrap();
+    let host = host_facts(&|key| match key {
+        "HOME" => Some(home.path().to_string_lossy().into_owned()),
+        "CAPYCTL_INSTALL_PYTHON_VERSION" => Some("3.12.12".into()),
+        "CAPYCTL_INSTALL_PYTHON_EXECUTABLE" => Some(
+            home.path()
+                .join("never-executed")
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        _ => None,
+    })
+    .unwrap();
+    assert_eq!(host.python.as_ref().unwrap().version, "3.12.12");
+    assert!(!host.install_root.exists());
+    let sample = capacity(&host).unwrap();
+    assert!(sample["memory_total"].as_u64().unwrap() > 0);
+    assert!(sample["memory_available"].as_u64().unwrap() > 0);
+    assert!(sample["disk_available"].as_u64().unwrap() > 0);
+    assert!(sample["sampled_at_ms"].as_i64().unwrap() > 0);
+    assert!(!host.install_root.exists());
+    assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
+}
+
+#[tokio::test] // T56
+async fn cli_current_input_refs_and_typed_name_are_checked_before_admission() {
+    let fixture = Fixture::new().await;
+    let dir = state(&fixture.target).unwrap();
+    let error = start(
+        &fixture.target,
+        &dir,
+        "host-a",
+        fixture.worker(),
+        None,
+        fixture.digest(),
+        "wrong-name",
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.to_string(), "confirmation_required");
+    let error = handle(
+        &fixture.target,
+        "host-a",
+        fixture.host.clone(),
+        Request::Start {
+            operation_id: None,
+            digest: fixture.digest().into(),
+            confirm_name: "tensorfold".into(),
+            spec_digest: Some("0".repeat(64)),
+            files: Some(Vec::new()),
+        },
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.to_string(), "confirmation_stale");
+    let saved = load_preview(
+        &fixture.target,
+        &dir,
+        "host-a",
+        None,
+        Some(fixture.digest()),
+    )
+    .unwrap();
+    let error = handle(
+        &fixture.target,
+        "host-a",
+        fixture.host.clone(),
+        Request::Start {
+            operation_id: None,
+            digest: fixture.digest().into(),
+            confirm_name: "tensorfold".into(),
+            spec_digest: Some(saved.spec_digest),
+            files: Some(vec![FileRef {
+                path: "extra.patch".into(),
+                digest: "0".repeat(64),
+            }]),
+        },
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.to_string(), "confirmation_stale");
+    assert!(!fixture.host.install_root.exists());
+}
+
+#[tokio::test] // T56
+async fn aggregate_staging_limit_refuses_without_pruning_confirmed_inputs() {
+    let fixture = Fixture::new().await;
+    let dir = state(&fixture.target).unwrap();
+    // A sparse file exercises logical/allocated accounting without consuming
+    // hundreds of megabytes or depending on filesystem free space.
+    let sparse = dir
+        .create_new_file(Path::new("uploads/quota-fixture"))
+        .unwrap();
+    sparse.set_len(MAX_STAGING_BYTES).unwrap();
+    let hash = crate::engine_install::digest(b"new");
+    let error = upload(&dir, &hash, 0, &hex::encode(b"new"), true).unwrap_err();
+    assert_eq!(error.to_string(), "input_staging_full");
+    assert!(blob(&dir, &hash).is_err());
+    assert!(staging_budget(&dir, 0, MAX_STAGING_ENTRIES).is_err());
+    let saved = load_preview(
+        &fixture.target,
+        &dir,
+        "host-a",
+        None,
+        Some(fixture.digest()),
+    )
+    .unwrap();
+    assert!(verified_snapshot(&fixture.target, &saved).is_ok());
+    assert!(!fixture.host.install_root.exists());
+}
+
+#[tokio::test] // T56
+async fn large_results_are_immutable_verified_bounded_chunk_snapshots() {
+    let fixture = Fixture::new().await;
+    let small = json!({"small":true});
+    assert_eq!(
+        result_envelope(&fixture.target, small).unwrap(),
+        json!({"small":true})
+    );
+    let value = json!({"payload":"x".repeat(INLINE_RESULT_BYTES + 1)});
+    let expected = serde_json::to_vec(&value).unwrap();
+    let reference = result_envelope(&fixture.target, value).unwrap();
+    let digest = reference["result_digest"].as_str().unwrap();
+    assert_eq!(reference["result_bytes"], expected.len());
+    let mut bytes = Vec::with_capacity(expected.len());
+    let mut offset = 0;
+    loop {
+        let chunk = handle(
+            &fixture.target,
+            "host-a",
+            fixture.host.clone(),
+            Request::ReadResult {
+                digest: digest.into(),
+                offset,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(chunk["offset"], offset);
+        assert_eq!(chunk["total"], expected.len());
+        let hex = chunk["hex"].as_str().unwrap();
+        assert!(hex.len() <= MAX_CHUNK * 2);
+        assert!(serde_json::to_vec(&chunk).unwrap().len() < INLINE_RESULT_BYTES);
+        bytes.extend(hex::decode(hex).unwrap());
+        offset = chunk["next_offset"].as_u64().unwrap();
+        if chunk["complete"] == true {
+            break;
+        }
+    }
+    assert_eq!(bytes, expected);
+    assert_eq!(crate::engine_install::digest(&bytes), digest);
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(result_envelope(&fixture.target, value).unwrap(), reference);
+    let dir = state(&fixture.target).unwrap();
+    assert!(read_result(&dir, digest, bytes.len() as u64 + 1).is_err());
+    let at_end = read_result(&dir, digest, bytes.len() as u64).unwrap();
+    assert_eq!(at_end["hex"], "");
+    assert_eq!(at_end["complete"], true);
+    dir.write(&PathBuf::from(format!("results/{digest}")), b"changed")
+        .unwrap();
+    let value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        result_envelope(&fixture.target, value)
+            .unwrap_err()
+            .to_string(),
+        "result_digest_mismatch"
+    );
+    let canary = fixture._home.path().join("result-canary");
+    std::fs::write(&canary, b"untouched").unwrap();
+    let symlink_digest = "f".repeat(64);
+    std::os::unix::fs::symlink(
+        &canary,
+        fixture
+            .target
+            .state_dir
+            .join("engine-install-service/results")
+            .join(&symlink_digest),
+    )
+    .unwrap();
+    assert!(read_result(&dir, &symlink_digest, 0).is_err());
+    assert_eq!(std::fs::read(canary).unwrap(), b"untouched");
+}
+
+#[tokio::test] // T56
+async fn oversized_or_over_quota_results_refuse_without_unbounded_publication() {
+    let fixture = Fixture::new().await;
+    let error = result_envelope(
+        &fixture.target,
+        json!({"payload":"x".repeat(MAX_BLOB as usize)}),
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "result_limit");
+    let dir = state(&fixture.target).unwrap();
+    let sparse = dir
+        .create_new_file(Path::new("results/quota-fixture"))
+        .unwrap();
+    sparse.set_len(MAX_STAGING_BYTES).unwrap();
+    let error = result_envelope(
+        &fixture.target,
+        json!({"payload":"x".repeat(INLINE_RESULT_BYTES)}),
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "input_staging_full");
+    assert!(!fixture.host.install_root.exists());
+}
+
+#[tokio::test] // T56
+async fn installation_list_pages_ids_before_loading_receipt_summaries() {
+    let fixture = Fixture::new().await;
+    let dir = state(&fixture.target).unwrap();
+    let initial = load_preview(
+        &fixture.target,
+        &dir,
+        "host-a",
+        None,
+        Some(fixture.digest()),
+    )
+    .unwrap();
+    let worker = fixture.worker();
+    let mut installed = Vec::new();
+    for _ in 0..3 {
+        let value = preview(
+            &fixture.target,
+            &dir,
+            "host-a",
+            fixture.host.clone(),
+            initial.spec_digest.clone(),
+            Vec::new(),
+        )
+        .unwrap();
+        let saved = load_preview(
+            &fixture.target,
+            &dir,
+            "host-a",
+            None,
+            value["digest"].as_str(),
+        )
+        .unwrap();
+        let verified = verified_snapshot(&fixture.target, &saved).unwrap();
+        let job = worker
+            .install(
+                &saved.operation_id,
+                &verified,
+                &saved.plan.digest,
+                Cancellation::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(job.state, State::Installed);
+        installed.push(saved.operation_id);
+    }
+    installed.sort();
+    let mut observed = Vec::new();
+    let mut after = None;
+    loop {
+        let page = handle(
+            &fixture.target,
+            "host-a",
+            fixture.host.clone(),
+            Request::List {
+                after_operation_id: after,
+                limit: Some(1),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        let jobs = page["installations"].as_array().unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0]["receipt"]["summary"], true);
+        assert!(jobs[0]["receipt"].get("manifest").is_none());
+        observed.push(jobs[0]["operation_id"].as_str().unwrap().to_owned());
+        after = page["next_operation_id"].as_str().map(str::to_owned);
+        if after.is_none() {
+            break;
+        }
+    }
+    assert_eq!(observed, installed);
+    assert!(handle(
+        &fixture.target,
+        "host-a",
+        fixture.host.clone(),
+        Request::List {
+            after_operation_id: None,
+            limit: Some(MAX_LIST_LIMIT + 1)
+        },
+        None
+    )
+    .await
+    .is_err());
+    assert!(!fixture.target.engines.exists());
+}

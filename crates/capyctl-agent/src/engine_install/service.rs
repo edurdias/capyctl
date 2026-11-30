@@ -1,0 +1,1112 @@
+//! SPEC §15.3 / ADR 0044 §§3–5: host-local durable installation admission.
+//! Installation never writes profiles, grants approvals, or deploys a model.
+use super::{safe_fs::Directory, Cancellation, Error, HttpInputs, Job, Lock, State, Usage, Worker};
+use crate::host_admin::{self, HostAdminError, Target};
+use capyctl_config::engine_install::{
+    self as spec, HostFacts, InstallPlan, Limits, Mode, Platform, PythonAvailable,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeSet,
+    io::{Read, Seek, SeekFrom, Write},
+    os::unix::fs::MetadataExt,
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+const MAX_BLOB: u64 = 16 << 20;
+const MAX_CHUNK: usize = 16 << 10;
+const MAX_FILES: usize = 128;
+const MAX_PLAN: u64 = 16 << 20;
+// The host's authenticated staging area is independently bounded; it is not
+// part of an installation receipt's worker-owned disk_bytes.
+const MAX_STAGING_BYTES: u64 = 256 << 20;
+const MAX_STAGING_ENTRIES: usize = 8192;
+const INLINE_RESULT_BYTES: usize = 48 << 10;
+const DEFAULT_LIST_LIMIT: usize = 64;
+const MAX_LIST_LIMIT: usize = 128;
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum Request {
+    Upload {
+        digest: String,
+        offset: u64,
+        hex: String,
+        complete: bool,
+    },
+    Preview {
+        spec_digest: String,
+        #[serde(default)]
+        files: Vec<FileRef>,
+    },
+    Resolve {
+        digest: String,
+    },
+    ReadResult {
+        digest: String,
+        offset: u64,
+    },
+    Start {
+        #[serde(default)]
+        operation_id: Option<String>,
+        digest: String,
+        confirm_name: String,
+        #[serde(default)]
+        spec_digest: Option<String>,
+        #[serde(default)]
+        files: Option<Vec<FileRef>>,
+    },
+    Status {
+        operation_id: String,
+    },
+    Cancel {
+        operation_id: String,
+    },
+    List {
+        #[serde(default)]
+        after_operation_id: Option<String>,
+        #[serde(default)]
+        limit: Option<usize>,
+    },
+    Capacity,
+    UninstallPreview {
+        operation_id: String,
+    },
+    Uninstall {
+        operation_id: String,
+        digest: String,
+        confirm_name: String,
+    },
+}
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileRef {
+    path: String,
+    digest: String,
+}
+#[derive(Serialize, Deserialize)]
+struct Preview {
+    host_id: String,
+    operation_id: String,
+    spec_digest: String,
+    files: Vec<FileRef>,
+    plan: InstallPlan,
+    digest: String,
+}
+#[derive(Serialize, Deserialize)]
+struct Tombstone {
+    host_id: String,
+    operation_id: String,
+    directory: PathBuf,
+    digest: String,
+}
+impl Tombstone {
+    fn value(&self) -> Value {
+        json!({"host_id":self.host_id,"operation_id":self.operation_id,"state":"uninstalled","charged":false,"disk_bytes":0,"uninstalled":true})
+    }
+}
+fn tombstone(dir: &Directory, host_id: &str, operation: &str) -> super::Result<Option<Tombstone>> {
+    super::token(operation)?;
+    let bytes = match dir.read(&PathBuf::from(format!("tombstones/{operation}.json")), 4096) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let tombstone: Tombstone = serde_json::from_slice(&bytes)?;
+    if tombstone.operation_id != operation || tombstone.host_id != host_id {
+        return Err(Error::refuse("operation_conflict"));
+    }
+    match std::fs::symlink_metadata(&tombstone.directory) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Some(tombstone)),
+        Err(e) => Err(e.into()),
+        Ok(_) => Err(Error::refuse("outcome_unknown")),
+    }
+}
+
+/// Explicit operator facts only: no Python, package, namespace, or cgroup probe.
+/// The worker independently measures these facts at confirmed execution.
+pub fn host_facts(env: &dyn Fn(&str) -> Option<String>) -> Result<HostFacts, HostAdminError> {
+    facts(env).map_err(admin_error)
+}
+fn facts(env: &dyn Fn(&str) -> Option<String>) -> super::Result<HostFacts> {
+    let unavailable = || Error::refuse("install_root_unavailable");
+    let home = env("HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(unavailable)?;
+    if !home.is_absolute() || home.parent().is_none() {
+        return Err(unavailable());
+    }
+    let home = home.canonicalize().map_err(|_| unavailable())?;
+    let metadata = std::fs::symlink_metadata(&home)?;
+    if !metadata.is_dir() || metadata.uid() != unsafe { libc::geteuid() } || home.parent().is_none()
+    {
+        return Err(unavailable());
+    }
+    let data = env("XDG_DATA_HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".local/share"));
+    let install_root = directory_destination(&data.join("capyctl/engine-installs"))?;
+    if !install_root.starts_with(&home) || install_root == home {
+        return Err(unavailable());
+    }
+    let version = env("CAPYCTL_INSTALL_PYTHON_VERSION").filter(|s| !s.is_empty());
+    let executable = env("CAPYCTL_INSTALL_PYTHON_EXECUTABLE").filter(|s| !s.is_empty());
+    let python = match (version, executable) {
+        (Some(version), Some(executable)) if Path::new(&executable).is_absolute() => Some(PythonAvailable { version, executable: executable.into() }),
+        (None, None) => None,
+        _ => return Err(Error::refuse("python_unavailable: supply both exact CAPYCTL_INSTALL_PYTHON_VERSION and absolute CAPYCTL_INSTALL_PYTHON_EXECUTABLE")),
+    };
+    let tool_directories = env("CAPYCTL_INSTALL_TOOL_DIRECTORIES")
+        .map(|s| std::env::split_paths(&s).collect())
+        .unwrap_or_default();
+    Ok(HostFacts {
+        platform: Platform {
+            os: std::env::consts::OS.into(),
+            arch: std::env::consts::ARCH.into(),
+        },
+        python,
+        policy: Limits {
+            memory: 12 << 30,
+            swap: 0,
+            cpus: 2,
+            timeout: 3600,
+            disk: 30 << 30,
+            processes: 256,
+        },
+        cgroup_available: super::limits::delegation_available(),
+        // Availability here means read-only prerequisites; strict start still
+        // verifies actual namespace confinement before accepting the digest.
+        strict_sandbox_available: super::inputs::sandbox_prerequisites_available(),
+        install_root,
+        home,
+        tool_directories,
+        allowed_mirror_origins: Vec::new(),
+    })
+}
+fn directory_destination(path: &Path) -> super::Result<PathBuf> {
+    if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
+        return Err(Error::refuse("install_root_unavailable"));
+    }
+    let mut ancestor = path;
+    let mut missing = Vec::new();
+    loop {
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(_) => {
+                let mut resolved = ancestor.canonicalize()?;
+                if !resolved.is_dir() {
+                    return Err(Error::refuse("install_root_unavailable"));
+                }
+                for name in missing.into_iter().rev() {
+                    resolved.push(name);
+                }
+                return Ok(resolved);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                missing.push(
+                    ancestor
+                        .file_name()
+                        .ok_or_else(|| Error::refuse("install_root_unavailable"))?,
+                );
+                ancestor = ancestor
+                    .parent()
+                    .ok_or_else(|| Error::refuse("install_root_unavailable"))?;
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+fn admin_error(error: Error) -> HostAdminError {
+    let message = error.to_string();
+    let reason = message.split(':').next().unwrap_or("");
+    let code = match reason {
+        "confirmation_stale" => "confirmation_stale",
+        "confirmation_required" => "confirmation_required",
+        "operation_conflict" => "operation_conflict",
+        "operation_not_found" => "operation_not_found",
+        "install_root_unavailable" => "install_root_unavailable",
+        "python_unavailable" | "interpreter_unavailable" => "python_unavailable",
+        "installation_in_use" => "installation_in_use",
+        "usage_unavailable" => "usage_unavailable",
+        "input_staging_full" => "input_staging_full",
+        "input_staging_busy" => "input_staging_busy",
+        "outcome_unknown" => "outcome_unknown",
+        "result_limit" => "result_limit",
+        "result_digest_mismatch" => "result_digest_mismatch",
+        "invalid_result_offset" => "invalid_result_offset",
+        "invalid_list_limit" => "invalid_list_limit",
+        "upload_digest_mismatch" => "upload_digest_mismatch",
+        "upload_offset_mismatch" => "upload_offset_mismatch",
+        "upload_limit" | "input_limit" => "input_limit",
+        "invalid_operation_id" => "invalid_operation_id",
+        "memory_headroom" | "disk_headroom" | "install_root_busy" => "installation_busy",
+        _ if matches!(&error, Error::Io(e) if e.kind() == std::io::ErrorKind::NotFound) => {
+            "operation_not_found"
+        }
+        _ => "invalid_engine_install",
+    };
+    host_admin::error(code, message)
+}
+
+/// Uninstall deliberately has no authority in the unprivileged request body.
+pub async fn execute(
+    target: &Target,
+    host_id: &str,
+    request: Value,
+) -> Result<Value, HostAdminError> {
+    dispatch(target, host_id, request, None).await
+}
+/// The role supplies its authoritative profile/process/deployment usage ledger.
+pub async fn execute_with_usage(
+    target: &Target,
+    host_id: &str,
+    request: Value,
+    usage: Usage,
+) -> Result<Value, HostAdminError> {
+    dispatch(target, host_id, request, Some(usage)).await
+}
+async fn dispatch(
+    target: &Target,
+    host_id: &str,
+    request: Value,
+    mut usage: Option<Usage>,
+) -> Result<Value, HostAdminError> {
+    let request: Request = serde_json::from_value(request)
+        .map_err(|e| host_admin::error("invalid_engine_install", e.to_string()))?;
+    if matches!(
+        &request,
+        Request::UninstallPreview { .. } | Request::Uninstall { .. }
+    ) && usage.is_none()
+    {
+        return Err(host_admin::error(
+            "usage_unavailable",
+            "uninstall requires authoritative host usage",
+        ));
+    }
+    let env = |key: &str| std::env::var(key).ok();
+    let host = host_facts(&env)?;
+    if let Request::UninstallPreview { operation_id } = &request {
+        let job = worker(host.clone())
+            .and_then(|worker| worker.inspect(operation_id))
+            .map_err(admin_error)?;
+        let local = host_admin::installed_usage(target, operation_id, &job.directory)?;
+        if let Some(usage) = &mut usage {
+            usage.registered_profiles.extend(local);
+        }
+    }
+    let value = handle(target, host_id, host, request, usage.as_ref())
+        .await
+        .map_err(admin_error)?;
+    result_envelope(target, value).map_err(admin_error)
+}
+fn state(target: &Target) -> super::Result<Directory> {
+    let dir = Directory::create_all(&target.state_dir.join("engine-install-service"))?;
+    for name in [
+        "uploads",
+        "blobs",
+        "previews",
+        "digests",
+        "tombstones",
+        "results",
+    ] {
+        dir.create_dir(Path::new(name))?;
+    }
+    // Never rename a lock inode: concurrent initializers must lock the same file.
+    match dir.create_new_file(Path::new(".staging.lock")) {
+        Ok(file) => file.sync_all()?,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e.into()),
+    }
+    Ok(dir)
+}
+fn staging_lock(dir: &Directory) -> super::Result<Lock> {
+    Lock::acquire(dir, Path::new(".staging.lock"), true)?
+        .ok_or_else(|| Error::refuse("input_staging_busy"))
+}
+fn staging_budget(dir: &Directory, added_bytes: u64, added_entries: usize) -> super::Result<()> {
+    // ADR 0044 §§2, 4: uploads and retained consent cannot become an unbounded
+    // second disk consumer. Never prune a confirmed snapshot implicitly.
+    let mut entries = 7usize;
+    for name in [
+        "uploads",
+        "blobs",
+        "previews",
+        "digests",
+        "tombstones",
+        "results",
+    ] {
+        entries = entries.saturating_add(dir.entries_under(Path::new(name), false, false)?.len());
+        if entries.saturating_add(added_entries) > MAX_STAGING_ENTRIES {
+            return Err(Error::refuse("input_staging_full"));
+        }
+    }
+    if dir.disk_bytes()?.saturating_add(added_bytes) > MAX_STAGING_BYTES {
+        return Err(Error::refuse("input_staging_full"));
+    }
+    Ok(())
+}
+fn with_staging(mut value: Value, dir: &Directory) -> super::Result<Value> {
+    value["input_disk_bytes"] = json!(dir.disk_bytes()?);
+    value["input_disk_coverage"] = json!("All host-local service uploads, retained snapshots, result cache and metadata; separate from installation job disk_bytes");
+    Ok(value)
+}
+struct ResultBuffer {
+    bytes: Vec<u8>,
+    exceeded: bool,
+}
+impl Write for ResultBuffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.bytes.len().saturating_add(bytes.len()) > MAX_BLOB as usize {
+            self.exceeded = true;
+            return Err(std::io::Error::other("result_limit"));
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+fn result_envelope(target: &Target, value: Value) -> super::Result<Value> {
+    // ADR 0044 §4: bounded control acknowledgements transfer retained data,
+    // never hold the host-admin reply open for the installation's lifetime.
+    let mut buffer = ResultBuffer {
+        bytes: Vec::new(),
+        exceeded: false,
+    };
+    if let Err(error) = serde_json::to_writer(&mut buffer, &value) {
+        return Err(if buffer.exceeded {
+            Error::refuse("result_limit")
+        } else {
+            error.into()
+        });
+    }
+    let bytes = buffer.bytes;
+    if bytes.len() <= INLINE_RESULT_BYTES {
+        return Ok(value);
+    }
+    let dir = state(target)?;
+    let _staging = staging_lock(&dir)?;
+    let hash = super::digest(&bytes);
+    let path = PathBuf::from(format!("results/{hash}"));
+    match dir.open_file(&path) {
+        Ok(file) => {
+            let (observed, length) = super::hash_file(file, MAX_BLOB)?;
+            if observed != hash || length != bytes.len() as u64 {
+                return Err(Error::refuse("result_digest_mismatch"));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            staging_budget(&dir, bytes.len() as u64 + 4096, 1)?;
+            immutable(&dir, &path, &bytes)?;
+        }
+        Err(e) => return Err(e.into()),
+    }
+    Ok(json!({"result_digest":hash,"result_bytes":bytes.len()}))
+}
+fn read_result(dir: &Directory, digest: &str, offset: u64) -> super::Result<Value> {
+    let hash = sha(digest)?;
+    let mut file = dir.open_file(&PathBuf::from(format!("results/{hash}")))?;
+    let total = file.metadata()?.len();
+    if total > MAX_BLOB || offset > total {
+        return Err(Error::refuse("invalid_result_offset"));
+    }
+    let length = (total - offset).min(MAX_CHUNK as u64) as usize;
+    let mut bytes = vec![0; length];
+    file.seek(SeekFrom::Start(offset))?;
+    file.read_exact(&mut bytes)?;
+    let next = offset + length as u64;
+    Ok(
+        json!({"hex":hex::encode(bytes),"offset":offset,"next_offset":next,"total":total,"complete":next == total}),
+    )
+}
+fn bounded_text(text: &str, limit: usize) -> &str {
+    let mut end = text.len().min(limit);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+fn sha(value: &str) -> super::Result<&str> {
+    let value = value.strip_prefix("sha256:").unwrap_or(value);
+    if value.len() != 64
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(Error::refuse("invalid_input_digest"));
+    }
+    Ok(value)
+}
+fn upload(
+    dir: &Directory,
+    hash: &str,
+    offset: u64,
+    encoded: &str,
+    complete: bool,
+) -> super::Result<Value> {
+    let hash = sha(hash)?;
+    if encoded.len() > MAX_CHUNK * 2 || offset > MAX_BLOB {
+        return Err(Error::refuse("upload_limit"));
+    }
+    let chunk = hex::decode(encoded).map_err(|_| Error::refuse("invalid_upload_hex"))?;
+    if offset.saturating_add(chunk.len() as u64) > MAX_BLOB {
+        return Err(Error::refuse("upload_limit"));
+    }
+    let blob = PathBuf::from(format!("blobs/{hash}"));
+    let path = PathBuf::from(format!("uploads/{hash}"));
+    let _lock = staging_lock(dir)?;
+    match dir.read(&blob, MAX_BLOB) {
+        Ok(bytes) => {
+            if super::digest(&bytes) != hash {
+                return Err(Error::refuse("upload_digest_mismatch"));
+            }
+            let end = offset as usize + chunk.len();
+            if end > bytes.len() || bytes[offset as usize..end] != chunk {
+                return Err(Error::refuse("upload_offset_mismatch"));
+            }
+            return Ok(json!({"digest":hash,"offset":bytes.len(),"complete":true}));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    staging_budget(
+        dir,
+        MAX_CHUNK as u64 + if complete { MAX_BLOB } else { 0 } + 3 * 4096,
+        3,
+    )?;
+    let mut file = match dir.create_new_file(&path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => dir.open_file_write(&path)?,
+        Err(e) => return Err(e.into()),
+    };
+    let length = file.metadata()?.len();
+    if length > MAX_BLOB || offset > length {
+        return Err(Error::refuse("upload_offset_mismatch"));
+    }
+    file.seek(SeekFrom::Start(offset))?;
+    if offset < length {
+        let mut existing = vec![0; chunk.len()];
+        if offset + chunk.len() as u64 > length {
+            return Err(Error::refuse("upload_offset_mismatch"));
+        }
+        file.read_exact(&mut existing)?;
+        if existing != chunk {
+            return Err(Error::refuse("upload_offset_mismatch"));
+        }
+    } else {
+        file.write_all(&chunk)?;
+        file.sync_all()?;
+    }
+    let length = file.metadata()?.len();
+    if complete {
+        let bytes = dir.read(&path, MAX_BLOB)?;
+        if super::digest(&bytes) != hash {
+            return Err(Error::refuse("upload_digest_mismatch"));
+        }
+        dir.write(&blob, &bytes)?;
+    }
+    Ok(json!({"digest":hash,"offset":length,"complete":complete}))
+}
+fn immutable(dir: &Directory, path: &Path, bytes: &[u8]) -> super::Result<()> {
+    // Exclusive admission prevents replacing any previously retained input.
+    // Atomic publication syncs both the complete bytes and their parent entry.
+    let _exclusive = dir.create_new_file(path)?;
+    dir.write(path, bytes)?;
+    Ok(())
+}
+fn blob(dir: &Directory, hash: &str) -> super::Result<Vec<u8>> {
+    let hash = sha(hash)?;
+    let bytes = dir.read(&PathBuf::from(format!("blobs/{hash}")), MAX_BLOB)?;
+    if super::digest(&bytes) != hash {
+        return Err(Error::refuse("upload_digest_mismatch"));
+    }
+    Ok(bytes)
+}
+fn external_digest(preview: &Preview) -> String {
+    host_admin::confirmation_digest(
+        "capyctl.engine-install.service.v1",
+        &json!({"host_id":preview.host_id,"operation_id":preview.operation_id,"spec_digest":preview.spec_digest,"files":preview.files,"worker_plan_digest":preview.plan.digest}),
+    )
+}
+fn plan_value(preview: &Preview) -> super::Result<Value> {
+    let mut value = serde_json::to_value(&preview.plan)?;
+    value["operation_id"] = json!(preview.operation_id);
+    value["host_id"] = json!(preview.host_id);
+    value["digest"] = json!(preview.digest);
+    Ok(value)
+}
+fn snapshot_path(target: &Target, operation: &str) -> PathBuf {
+    target
+        .state_dir
+        .join("engine-install-service/previews")
+        .join(operation)
+}
+fn load_preview(
+    target: &Target,
+    dir: &Directory,
+    host_id: &str,
+    operation: Option<&str>,
+    digest: Option<&str>,
+) -> super::Result<Preview> {
+    let indexed;
+    let operation = if let Some(operation) = operation {
+        operation
+    } else {
+        let hash = sha(digest.ok_or_else(|| Error::refuse("confirmation_required"))?)?;
+        indexed = String::from_utf8(dir.read(&PathBuf::from(format!("digests/{hash}")), 128)?)
+            .map_err(|_| Error::refuse("invalid_preview"))?;
+        &indexed
+    };
+    super::token(operation)?;
+    let snapshot = Directory::open(&snapshot_path(target, operation))?;
+    let preview: Preview =
+        serde_json::from_slice(&snapshot.read(Path::new("preview.json"), MAX_PLAN)?)?;
+    if preview.operation_id != operation
+        || preview.host_id != host_id
+        || external_digest(&preview) != preview.digest
+        || digest.is_some_and(|d| d != preview.digest)
+    {
+        return Err(Error::refuse("confirmation_stale"));
+    }
+    Ok(preview)
+}
+fn verified_snapshot(target: &Target, preview: &Preview) -> super::Result<spec::VerifiedSpec> {
+    let path = snapshot_path(target, &preview.operation_id).join("inputs");
+    let dir = Directory::open(&path)?;
+    let spec_bytes = dir.read(Path::new("engine.yaml"), MAX_BLOB)?;
+    if super::digest(&spec_bytes) != preview.spec_digest {
+        return Err(Error::refuse("confirmation_stale"));
+    }
+    for file in &preview.files {
+        if super::digest(&dir.read(Path::new(&file.path), MAX_BLOB)?) != file.digest {
+            return Err(Error::refuse("confirmation_stale"));
+        }
+    }
+    Ok(spec::load(&path.join("engine.yaml"))?)
+}
+fn preview(
+    target: &Target,
+    dir: &Directory,
+    host_id: &str,
+    mut host: HostFacts,
+    spec_digest: String,
+    mut files: Vec<FileRef>,
+) -> super::Result<Value> {
+    if files.len() > MAX_FILES {
+        return Err(Error::refuse("input_limit"));
+    }
+    let spec_digest = sha(&spec_digest)?.to_owned();
+    let bytes = blob(dir, &spec_digest)?;
+    let document = spec::parse(
+        std::str::from_utf8(&bytes).map_err(|_| Error::refuse("invalid_spec_encoding"))?,
+    )?;
+    let mut paths = BTreeSet::new();
+    for file in &mut files {
+        spec::relative_path(&file.path)?;
+        if file.path.len() > 4096 || file.path == "engine.yaml" || !paths.insert(file.path.clone())
+        {
+            return Err(Error::refuse("invalid_input_path"));
+        }
+        file.digest = sha(&file.digest)?.to_owned();
+    }
+    let expected: BTreeSet<_> = document
+        .patches
+        .iter()
+        .map(|p| p.path.clone())
+        .chain(document.lock.iter().map(|p| p.path.clone()))
+        .collect();
+    if paths != expected {
+        return Err(Error::refuse("input_files_mismatch"));
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut inputs = Vec::with_capacity(files.len());
+    let mut total = bytes.len() as u64;
+    for file in &files {
+        let bytes = blob(dir, &file.digest)?;
+        total = total.saturating_add(bytes.len() as u64);
+        if total > MAX_BLOB {
+            return Err(Error::refuse("input_limit"));
+        }
+        inputs.push(bytes);
+    }
+    let _staging = staging_lock(dir)?;
+    let added_entries = files
+        .iter()
+        .map(|file| Path::new(&file.path).components().count())
+        .sum::<usize>()
+        .saturating_add(6);
+    staging_budget(
+        dir,
+        total
+            .saturating_add(MAX_PLAN)
+            .saturating_add(added_entries as u64 * 4096),
+        added_entries,
+    )?;
+    // ADR 0044 §3: no destination/build effects before confirmation. Only the
+    // private immutable input snapshot and its bound preview are retained.
+    let operation_id = ulid::Ulid::new().to_string();
+    let base = snapshot_path(target, &operation_id);
+    let snapshot = Directory::create_all(&base)?;
+    snapshot.create_dir(Path::new("inputs"))?;
+    let input_dir = Directory::open(&base.join("inputs"))?;
+    immutable(&input_dir, Path::new("engine.yaml"), &bytes)?;
+    for (file, bytes) in files.iter().zip(inputs) {
+        let path = Path::new(&file.path);
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            input_dir.create_dir(parent)?;
+        }
+        immutable(&input_dir, path, &bytes)?;
+    }
+    let verified = spec::load(&base.join("inputs/engine.yaml"))?;
+    if document.install.mode != Mode::Strict {
+        host.strict_sandbox_available = false;
+    }
+    let plan = spec::preview_for_operation(&verified, &host, &operation_id)?;
+    let mut preview = Preview {
+        host_id: host_id.into(),
+        operation_id,
+        spec_digest,
+        files,
+        plan,
+        digest: String::new(),
+    };
+    preview.digest = external_digest(&preview);
+    immutable(&snapshot, Path::new(".start.lock"), b"")?;
+    immutable(
+        &snapshot,
+        Path::new("preview.json"),
+        &serde_json::to_vec(&preview)?,
+    )?;
+    let hash = sha(&preview.digest)?;
+    immutable(
+        dir,
+        &PathBuf::from(format!("digests/{hash}")),
+        preview.operation_id.as_bytes(),
+    )?;
+    plan_value(&preview)
+}
+fn capacity(host: &HostFacts) -> super::Result<Value> {
+    use std::os::unix::ffi::OsStrExt;
+    let memory = std::fs::read_to_string("/proc/meminfo")?;
+    let field = |name: &str| -> super::Result<u64> {
+        memory
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .and_then(|line| line.split_whitespace().next())
+            .and_then(|value| value.parse::<u64>().ok())
+            .and_then(|value| value.checked_mul(1024))
+            .ok_or_else(|| Error::refuse("memory_headroom_unknown"))
+    };
+    let mut path = host.install_root.as_path();
+    while !path.exists() {
+        path = path
+            .parent()
+            .ok_or_else(|| Error::refuse("install_root_unavailable"))?;
+    }
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| Error::refuse("install_root_unavailable"))?;
+    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    if unsafe { libc::statvfs(name.as_ptr(), stat.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let stat = unsafe { stat.assume_init() };
+    let sampled_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| Error::refuse("capacity_clock_unavailable"))?
+        .as_millis();
+    let sampled_at_ms =
+        i64::try_from(sampled_at_ms).map_err(|_| Error::refuse("capacity_clock_unavailable"))?;
+    Ok(json!({
+        "memory_total":field("MemTotal:")?,
+        "memory_available":field("MemAvailable:")?,
+        "disk_available":stat.f_bavail.saturating_mul(stat.f_frsize),
+        "sampled_at_ms":sampled_at_ms,
+    }))
+}
+
+fn worker(host: HostFacts) -> super::Result<Worker> {
+    let inputs = HttpInputs::with_mirror_origins(host.allowed_mirror_origins.clone())?;
+    // S4's role reserves the authoritative build ledger before dispatch. The
+    // worker retains its existing local headroom/journal accounting, not a new ledger.
+    Ok(Worker::new(host, Arc::new(inputs), 0, 0))
+}
+async fn start(
+    target: &Target,
+    dir: &Directory,
+    host_id: &str,
+    mut executor: Worker,
+    operation: Option<&str>,
+    digest: &str,
+    name: &str,
+) -> super::Result<Value> {
+    let preview = load_preview(target, dir, host_id, operation, Some(digest))?;
+    let expected_name = serde_json::to_value(preview.plan.spec.engine)?;
+    if expected_name.as_str() != Some(name) {
+        return Err(Error::refuse("confirmation_required"));
+    }
+    let snapshot = Directory::open(&snapshot_path(target, &preview.operation_id))?;
+    let _admission = loop {
+        if let Some(lock) = Lock::acquire(&snapshot, Path::new(".start.lock"), true)? {
+            break lock;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    // ADR 0044 §4: reconnect finds the original destination even if host facts
+    // subsequently changed. It cannot create a second operation or implicit retry.
+    let existing = worker(preview.plan.host.clone())?;
+    if std::fs::symlink_metadata(&preview.plan.destination).is_ok() {
+        let job = existing.reconcile(&preview.operation_id)?;
+        if job.plan_digest != preview.plan.digest || job.spec_digest != preview.plan.spec_digest {
+            return Err(Error::refuse("operation_conflict"));
+        }
+        return job_value(&existing, job, Some(&preview));
+    }
+    match snapshot.read(Path::new("uninstall-intent"), 128) {
+        Ok(_) => return Err(Error::refuse("operation_not_found")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    if preview.plan.mode != Mode::Strict {
+        executor.host.strict_sandbox_available = false;
+    }
+    let worker = executor;
+    let verified = verified_snapshot(target, &preview)?;
+    // Stale consent is refused synchronously, before task creation or admission.
+    let measured = worker.host_facts().await?;
+    let fresh = spec::preview_for_operation(&verified, &measured, &preview.operation_id)
+        .map_err(|_| Error::refuse("confirmation_stale"))?;
+    if fresh.digest != preview.plan.digest {
+        return Err(Error::refuse("confirmation_stale"));
+    }
+    spec::validate_tool_directories(&measured, unsafe { libc::geteuid() }, fresh.mode)?;
+    let background = worker.clone();
+    let operation = preview.operation_id.clone();
+    let confirmed = preview.plan.digest.clone();
+    let (send, mut receive) = tokio::sync::oneshot::channel();
+    // Dropping a reply future does not abort this task. Journals, cancellation
+    // requests and restart reconciliation remain owned by the existing worker.
+    tokio::spawn(async move {
+        let result = background
+            .install(&operation, &verified, &confirmed, Cancellation::default())
+            .await;
+        let _ = send.send(result);
+    });
+    loop {
+        // A directory alone is not admission evidence; require a valid journal.
+        if let Ok(directory) = Directory::open(&preview.plan.destination) {
+            if let Ok(job) = super::read_job(&directory) {
+                super::validate_job(&preview.plan.destination, &preview.operation_id, &job)?;
+                return job_value(&worker, job, Some(&preview));
+            }
+        }
+        tokio::select! {
+            result = &mut receive => {
+                let job = result.map_err(|_| Error::refuse("worker_admission_failed"))??;
+                return job_value(&worker, job, Some(&preview));
+            }
+            _ = tokio::time::sleep(Duration::from_millis(5)) => {}
+        }
+    }
+}
+fn job_value(worker: &Worker, job: Job, preview: Option<&Preview>) -> super::Result<Value> {
+    let receipt = if job.state == State::Installed {
+        Some(worker.receipt(&job.operation_id)?)
+    } else {
+        None
+    };
+    let mut value = serde_json::to_value(&job)?;
+    if let Some(preview) = preview {
+        value["digest"] = json!(preview.digest);
+        value["host_id"] = json!(preview.host_id);
+    }
+    // ADR 0044 §5: only a complete successful receipt permits handoff. These
+    // instructions grant nothing and never call registration or approval code.
+    if let Some(receipt) = receipt {
+        let path = if job.directory.join("venv").is_dir() {
+            job.directory.join("venv")
+        } else {
+            job.directory.join("prefix")
+        };
+        let quoted = format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
+        let mut registration_name = if job.operation_id.len() <= 57 {
+            format!("engine-{}", job.operation_id)
+        } else {
+            format!(
+                "engine-{}",
+                &super::digest(job.operation_id.as_bytes())[..57]
+            )
+        };
+        registration_name.make_ascii_lowercase();
+        value["registration_command"] = json!(format!(
+            "capyctl engine add {quoted} --name {registration_name}"
+        ));
+        value["registration_name"] = json!(registration_name);
+        value["registration_command_scope"] = json!("installation_host");
+        value["registration_instructions"] = json!("Run on the installation host; engine add has no remote --host option. Registration and approval require separate confirmation; this suggested name is not reserved.");
+        value["approvals_required"] = json!({
+            "status":"Deployment-specific approvals are unknown until a deployment is selected.",
+            "granted":false,
+            "guidance":[
+                {"flag":"--approve-option","instruction":"Individually select each sensitive option required by the deployment."},
+                {"flag":"--approve-path","instruction":"Individually select each additional path required by the deployment."},
+                {"flag":"--approve-env","instruction":"Individually select each environment variable the deployment may set."},
+                {"flag":"--allow-remote-code","instruction":"Select only when the deployment requires remote code and the owner explicitly approves it."}
+            ],
+            "deployment_confirmation":"Required separately after registration and approval."
+        });
+        let warnings: Vec<_> = receipt
+            .warnings
+            .iter()
+            .take(32)
+            .map(|warning| bounded_text(warning, 1024))
+            .collect();
+        value["receipt"] = json!({
+            "summary":true,
+            "schema_version":receipt.schema_version,
+            "operation_id":receipt.operation_id,
+            "spec_digest":receipt.spec_digest,
+            "plan_digest":receipt.plan_digest,
+            "lock_digest":receipt.lock_digest,
+            "mode":receipt.mode,
+            "result":receipt.result,
+            "limits":receipt.limits,
+            "build_log_sha256":receipt.build_log_sha256,
+            "build_log_truncated":receipt.build_log_truncated,
+            "manifest_entry_count":receipt.manifest.len(),
+            "installed_package_count":receipt.installed_packages.len(),
+            "input_count":receipt.inputs.len(),
+            "toolchain_entry_count":receipt.toolchain.len(),
+            "settings_count":receipt.settings.len(),
+            "warnings":warnings,
+            "warning_count":receipt.warnings.len(),
+            "warnings_truncated":receipt.warnings.len() > 32 || receipt.warnings.iter().any(|warning| warning.len() > 1024),
+            "complete_receipt_path":job.directory.join("receipt.complete.json"),
+        });
+    }
+    Ok(value)
+}
+async fn handle(
+    target: &Target,
+    host_id: &str,
+    host: HostFacts,
+    request: Request,
+    usage: Option<&Usage>,
+) -> super::Result<Value> {
+    if matches!(&request, Request::Capacity) {
+        return capacity(&host);
+    }
+    let cancel = matches!(&request, Request::Cancel { .. });
+    let dir = state(target)?;
+    let result = match request {
+        Request::Upload {
+            digest,
+            offset,
+            hex,
+            complete,
+        } => upload(&dir, &digest, offset, &hex, complete),
+        Request::Preview { spec_digest, files } => {
+            preview(target, &dir, host_id, host, spec_digest, files)
+        }
+        Request::Resolve { digest } => {
+            plan_value(&load_preview(target, &dir, host_id, None, Some(&digest))?)
+        }
+        Request::ReadResult { digest, offset } => return read_result(&dir, &digest, offset),
+        Request::Start {
+            operation_id,
+            digest,
+            confirm_name,
+            spec_digest,
+            files,
+        } => {
+            if spec_digest.is_some() || files.is_some() {
+                let preview = load_preview(
+                    target,
+                    &dir,
+                    host_id,
+                    operation_id.as_deref(),
+                    Some(&digest),
+                )?;
+                let (Some(spec_digest), Some(mut files)) = (spec_digest, files) else {
+                    return Err(Error::refuse("confirmation_stale"));
+                };
+                if files.len() > MAX_FILES
+                    || sha(&spec_digest).ok() != Some(preview.spec_digest.as_str())
+                {
+                    return Err(Error::refuse("confirmation_stale"));
+                }
+                for file in &mut files {
+                    file.digest = sha(&file.digest)
+                        .map_err(|_| Error::refuse("confirmation_stale"))?
+                        .to_owned();
+                }
+                files.sort_by(|a, b| a.path.cmp(&b.path));
+                if files != preview.files {
+                    return Err(Error::refuse("confirmation_stale"));
+                }
+            }
+            start(
+                target,
+                &dir,
+                host_id,
+                worker(host)?,
+                operation_id.as_deref(),
+                &digest,
+                &confirm_name,
+            )
+            .await
+        }
+        Request::Status { operation_id } | Request::Cancel { operation_id } => {
+            if let Some(tombstone) = tombstone(&dir, host_id, &operation_id)? {
+                return with_staging(tombstone.value(), &dir);
+            }
+            let preview = load_preview(target, &dir, host_id, Some(&operation_id), None)?;
+            let worker = worker(preview.plan.host.clone())?;
+            let job = if cancel {
+                worker.cancel(&operation_id).await?
+            } else {
+                worker.reconcile(&operation_id)?
+            };
+            job_value(&worker, job, Some(&preview))
+        }
+        Request::List {
+            after_operation_id,
+            limit,
+        } => {
+            let limit = limit.unwrap_or(DEFAULT_LIST_LIMIT);
+            if limit == 0 || limit > MAX_LIST_LIMIT {
+                return Err(Error::refuse("invalid_list_limit"));
+            }
+            if let Some(after) = &after_operation_id {
+                super::token(after)?;
+            }
+            let worker = worker(host)?;
+            // Retain only the requested page and one lookahead ID, not every
+            // receipt (or its manifest) on a long-lived installation host.
+            let mut operations = BTreeSet::new();
+            match std::fs::read_dir(&worker.host.install_root) {
+                Ok(entries) => {
+                    for entry in entries {
+                        let entry = entry?;
+                        if !entry.file_type()?.is_dir() {
+                            continue;
+                        }
+                        let operation = entry.file_name().to_string_lossy().into_owned();
+                        super::token(&operation)?;
+                        if after_operation_id
+                            .as_ref()
+                            .is_some_and(|after| operation <= *after)
+                        {
+                            continue;
+                        }
+                        operations.insert(operation);
+                        if operations.len() > limit + 1 {
+                            operations.pop_last();
+                        }
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+            let has_more = operations.len() > limit;
+            if has_more {
+                operations.pop_last();
+            }
+            let next_operation_id = if has_more {
+                operations.last().cloned()
+            } else {
+                None
+            };
+            let mut jobs = Vec::with_capacity(operations.len());
+            for operation in operations {
+                let job = worker.reconcile(&operation)?;
+                let preview = load_preview(target, &dir, host_id, Some(&operation), None).ok();
+                jobs.push(job_value(&worker, job, preview.as_ref())?);
+            }
+            Ok(
+                json!({"installations":jobs,"host_id":host_id,"next_operation_id":next_operation_id}),
+            )
+        }
+        Request::Capacity => capacity(&host),
+        Request::UninstallPreview { operation_id } => {
+            let usage = usage.ok_or_else(|| Error::refuse("usage_unavailable"))?;
+            Ok(serde_json::to_value(
+                worker(host)?.uninstall_preview(&operation_id, usage)?,
+            )?)
+        }
+        Request::Uninstall {
+            operation_id,
+            digest,
+            confirm_name,
+        } => {
+            if operation_id != confirm_name {
+                return Err(Error::refuse("confirmation_required"));
+            }
+            let usage = usage.ok_or_else(|| Error::refuse("usage_unavailable"))?;
+            // ADR 0044 §5 / ADR 0018: serialize the final local profile read
+            // and byte deletion with registration publication. No await occurs
+            // while this shared engines/custom-engines lock is held.
+            let _registration = capyctl_config::registration::lock_engines_for(
+                &target.engines,
+                host_admin::service_owner(target),
+            )
+            .map_err(|e| Error::refuse(format!("usage_unavailable: {}", e.detail)))?;
+            if let Some(tombstone) = tombstone(&dir, host_id, &operation_id)? {
+                if tombstone.digest != digest {
+                    return Err(Error::refuse("confirmation_stale"));
+                }
+                return with_staging(tombstone.value(), &dir);
+            }
+            let worker = worker(host)?;
+            let job = worker.inspect(&operation_id)?;
+            let local = host_admin::installed_usage(target, &operation_id, &job.directory)
+                .map_err(|e| Error::refuse(format!("usage_unavailable: {e}")))?;
+            if !local.is_empty() {
+                return Err(Error::refuse("installation_in_use"));
+            }
+            let snapshot = match Directory::open(&snapshot_path(target, &operation_id)) {
+                Ok(snapshot) => Some(snapshot),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e.into()),
+            };
+            let _admission = snapshot
+                .as_ref()
+                .map(|snapshot| {
+                    Lock::acquire(snapshot, Path::new(".start.lock"), true)?
+                        .ok_or_else(|| Error::refuse("installation_in_use"))
+                })
+                .transpose()?;
+            let _staging = staging_lock(&dir)?;
+            staging_budget(&dir, 16 * 1024, 3)?;
+            // Retain deletion intent before removing the job: even a crash
+            // cannot turn this operation's old consent into a second build.
+            if let Some(snapshot) = snapshot {
+                snapshot.write(Path::new("uninstall-intent"), operation_id.as_bytes())?;
+            }
+            worker.uninstall(&operation_id, &digest, usage)?;
+            // Publish only after verified deletion, outside the removed receipt
+            // directory, so a lost reply can settle the role's uninstall fence.
+            let tombstone = Tombstone {
+                host_id: host_id.into(),
+                operation_id,
+                directory: job.directory,
+                digest,
+            };
+            dir.write(
+                &PathBuf::from(format!("tombstones/{}.json", tombstone.operation_id)),
+                &serde_json::to_vec(&tombstone)?,
+            )?;
+            Ok(tombstone.value())
+        }
+    };
+    with_staging(result?, &dir)
+}
+
+#[cfg(test)]
+#[path = "service_tests.rs"]
+mod tests;

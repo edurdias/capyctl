@@ -55,8 +55,12 @@ pub fn render(command: &Command, value: &Value, context: &Context) -> String {
         Command::EngineRemove { .. } => engine_remove(value),
         // SPEC §15.3, ADR 0044: enumerate every plan field, including null
         // (unknown) values and nested downloads, invocations and warnings.
-        Command::EngineInstall { .. } => {
-            let mut detail = Detail::new("Engine installation preview (read-only)");
+        Command::EngineInstall { confirm, .. } => {
+            let mut detail = Detail::new(if confirm.is_some() {
+                "Engine installation operation"
+            } else {
+                "Engine installation preview (read-only)"
+            });
             if let Some(fields) = value.as_object() {
                 for (key, value) in fields {
                     detail = detail.row(key, value.to_string());
@@ -64,6 +68,12 @@ pub fn render(command: &Command, value: &Value, context: &Context) -> String {
             }
             detail.render()
         }
+        // ADR 0044 §§4–5: retain the complete receipt, diagnostics and explicit
+        // registration handoff. Installed never implies registered or approved.
+        Command::EngineInstallStatus { .. }
+        | Command::EngineInstallCancel { .. }
+        | Command::EngineInstalls { .. }
+        | Command::EngineUninstall { .. } => installer_record(&command.label(), value),
         Command::Drain { host, .. } => drain(host.as_deref(), value),
         Command::Revoke { host } => revoke(host, value),
         Command::PruneSources { .. } => prune(value),
@@ -718,6 +728,19 @@ fn prune(value: &Value) -> String {
         }
     }
     out
+}
+fn installer_record(title: &str, value: &Value) -> String {
+    let mut detail = Detail::new(title);
+    // ADR 0044 §§3–5: unknown/null coverage, receipts and the registration
+    // handoff must remain visible in text just as in the complete JSON result.
+    if let Some(fields) = value.as_object() {
+        for (key, value) in fields {
+            detail = detail.row(key, value.to_string());
+        }
+    } else {
+        detail = detail.row("result", value.to_string());
+    }
+    detail.render()
 }
 #[cfg(test)]
 mod tests {

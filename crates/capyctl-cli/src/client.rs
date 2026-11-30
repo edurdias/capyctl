@@ -795,6 +795,10 @@ pub(crate) fn refusal(status: reqwest::StatusCode, value: &Value) -> StructuredE
         // SPEC §6.4: a stop is still being confirmed; nothing was started.
         "still_stopping" => "still_stopping",
         "unsupported_capability" => "unsupported",
+        "server_capability_missing:engine_install_v1" => {
+            "server_capability_missing:engine_install_v1"
+        }
+        "host_capability_missing:engine_install_v1" => "host_capability_missing:engine_install_v1",
         "not_found" => "not_found",
         "invalid_config"
         | "invalid_request"
@@ -1026,6 +1030,90 @@ fn management_context(
     // role running on this machine.
     let target = crate::local_role::resolve(state_dir, config)?;
     Ok((target.endpoint, target.token, target.journal_root))
+}
+
+/// ADR 0044 §§3–4: install effects belong to the running role. Each request
+/// returns an acknowledgement; the durable worker outlives this HTTP client.
+pub(crate) struct EngineInstallClient {
+    client: Client,
+    endpoint: String,
+    token: String,
+}
+
+impl EngineInstallClient {
+    pub(crate) fn new(state_dir: &Path, config: Option<&Path>) -> Result<Self, StructuredError> {
+        let (endpoint, token, _) = management_context(state_dir, config)?;
+        let client = Client::builder()
+            .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .build()
+            .map_err(|_| error("internal", "Cannot build management client"))?;
+        Ok(Self {
+            client,
+            endpoint,
+            token,
+        })
+    }
+
+    pub(crate) async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, StructuredError> {
+        // The host journals the operation-bound digest, not a CLI request
+        // journal: reconnect/confirmation must never allocate another job.
+        let mut request = self
+            .client
+            .request(method, format!("{}{path}", self.endpoint))
+            .bearer_auth(&self.token);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let mut response = request.send().await.map_err(|_| {
+            error(
+                "management_unavailable",
+                "Management request did not complete; inspect the same operation before retrying",
+            )
+        })?;
+        let status = response.status();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| {
+            error(
+                "management_unavailable",
+                "Management response was interrupted",
+            )
+        })? {
+            if bytes.len().saturating_add(chunk.len()) > 16 * 1024 * 1024 {
+                return Err(error("internal", "Management response exceeds its bound"));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let parsed = serde_json::from_slice::<Value>(&bytes);
+        let value = parsed.as_ref().ok();
+        if installer_route_missing(status, path, value) {
+            return Err(error("server_capability_missing:engine_install_v1",
+                "server_capability_missing:engine_install_v1: upgrade the running management role to use engine installation"));
+        }
+        let value = parsed.map_err(|_| error("internal", "Invalid management response"))?;
+        if !status.is_success() {
+            return Err(refusal(status, &value));
+        }
+        Ok(value)
+    }
+}
+
+fn installer_route_missing(status: reqwest::StatusCode, path: &str, value: Option<&Value>) -> bool {
+    let code = value.and_then(|value| value["error"]["code"].as_str());
+    let path = path.split('?').next().unwrap_or(path);
+    let collection = path.ends_with("/engine-installs")
+        || path.ends_with("/engine-installs/preview")
+        || path.ends_with("/engine-installs/inputs");
+    // ADR 0044 §4: an older server lacks routes, not a particular receipt.
+    status == reqwest::StatusCode::METHOD_NOT_ALLOWED
+        || (status == reqwest::StatusCode::NOT_FOUND
+            && (code.is_none() || (collection && code == Some("not_found"))))
 }
 
 /// Owner decision 2026-09-25: host names for a table view, from the host
@@ -2447,5 +2535,46 @@ mod tests {
             ],
             "{deploy}"
         );
+    }
+}
+#[cfg(test)]
+mod installer_route_tests {
+    use super::*;
+
+    // T56: missing feature routes are named, but missing durable identities
+    // and host selectors retain the management API's actual refusal.
+    #[test]
+    fn capability_absence_is_not_receipt_absence() {
+        let missing = json!({"error": {"code": "not_found"}});
+        assert!(installer_route_missing(
+            reqwest::StatusCode::NOT_FOUND,
+            "/hosts/standalone/engine-installs",
+            Some(&missing)
+        ));
+        assert!(installer_route_missing(
+            reqwest::StatusCode::METHOD_NOT_ALLOWED,
+            "/hosts/standalone/engine-installs/id/uninstall",
+            None
+        ));
+        assert!(installer_route_missing(
+            reqwest::StatusCode::NOT_FOUND,
+            "/hosts/standalone/engine-installs/id/uninstall",
+            None
+        ));
+        assert!(!installer_route_missing(
+            reqwest::StatusCode::NOT_FOUND,
+            "/hosts/standalone/engine-installs/id/uninstall",
+            Some(&missing)
+        ));
+        assert!(!installer_route_missing(
+            reqwest::StatusCode::NOT_FOUND,
+            "/operations/id?host=standalone",
+            Some(&missing)
+        ));
+        assert!(!installer_route_missing(
+            reqwest::StatusCode::NOT_FOUND,
+            "/hosts/missing/engine-installs",
+            Some(&json!({"error": {"code": "host_not_found"}}))
+        ));
     }
 }

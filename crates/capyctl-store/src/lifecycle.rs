@@ -562,6 +562,17 @@ pub(crate) fn insert_prepared_binding(
     let instance = fence_instance(tx, &prepared.fence)?;
     // SPEC §3 (v21): a port lease belongs to the host the instance is placed on.
     let host_id = endpoint_host_key(tx, &prepared.fence)?;
+    // ADR 0044 §5: uninstall fences frozen revisions before byte deletion.
+    if !crate::engine_install::binding_available(
+        tx,
+        &host_id,
+        &prepared.fence.deployment_id,
+        prepared.fence.revision,
+    )
+    .map_err(|_| LifecycleError::Conflict)?
+    {
+        return Err(LifecycleError::Conflict);
+    }
     // ADR 0028 §13: never a port an unsettled group plan holds on that host as
     // its rendezvous port; the torch store binds it on every interface.
     if crate::groups::rendezvous_port_held(tx, &host_id, prepared.port)? {

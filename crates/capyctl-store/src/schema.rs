@@ -1476,6 +1476,71 @@ CREATE UNIQUE INDEX startup_measurement_scope ON startup_measurements(
 CREATE INDEX startup_evidence_identity ON startup_measurements(evidence_version,evidence_key,host_id,tensor_parallel,domain);
 "#;
 
+/// ADR 0044 §4: installer memory shares the real ledger; disk outlives workers.
+pub const SCHEMA_V65: &str = r#"
+CREATE TABLE engine_install_charges(
+  host_id TEXT NOT NULL,
+  operation_id TEXT NOT NULL,
+  memory INTEGER NOT NULL CHECK(memory>0),
+  disk INTEGER NOT NULL CHECK(disk>0),
+  verified_end INTEGER NOT NULL DEFAULT 0 CHECK(verified_end IN (0,1)),
+  retained_disk INTEGER NOT NULL CHECK(retained_disk>=0),
+  PRIMARY KEY(host_id,operation_id)
+);
+CREATE TABLE resource_owners_v65(
+  owner_id TEXT PRIMARY KEY,
+  footprint_json TEXT NOT NULL,
+  deployment_id TEXT REFERENCES deployments(id),
+  instance_index INTEGER NOT NULL DEFAULT 0 CHECK(instance_index>=0),
+  member_rank INTEGER CHECK(member_rank IS NULL OR member_rank>=0),
+  install_host_id TEXT,
+  install_operation_id TEXT,
+  FOREIGN KEY(install_host_id,install_operation_id)
+    REFERENCES engine_install_charges(host_id,operation_id),
+  CHECK((install_host_id IS NOT NULL AND install_operation_id IS NOT NULL
+      AND deployment_id IS NULL AND instance_index=0 AND member_rank IS NULL
+      AND owner_id='engine-install:'||install_host_id||':'||install_operation_id)
+    OR (install_host_id IS NULL AND install_operation_id IS NULL
+      AND deployment_id IS NOT NULL
+      AND ((member_rank IS NULL
+        AND ((instance_index=0 AND owner_id=deployment_id)
+          OR (instance_index>0 AND owner_id='deployment:'||deployment_id||'/instance:'||instance_index)))
+        OR (member_rank IS NOT NULL
+          AND owner_id='deployment:'||deployment_id||'/instance:'||instance_index||'/member:'||member_rank))))
+);
+INSERT INTO resource_owners_v65(owner_id,footprint_json,deployment_id,instance_index,member_rank)
+  SELECT owner_id,footprint_json,deployment_id,instance_index,member_rank FROM resource_owners;
+DROP TABLE resource_owners;
+ALTER TABLE resource_owners_v65 RENAME TO resource_owners;
+CREATE UNIQUE INDEX one_instance_owner ON resource_owners(deployment_id,instance_index)
+  WHERE member_rank IS NULL AND deployment_id IS NOT NULL;
+CREATE TABLE engine_install_observations(
+  host_id TEXT NOT NULL,
+  domain TEXT NOT NULL,
+  capacity INTEGER NOT NULL CHECK(capacity>0),
+  available INTEGER NOT NULL CHECK(available>=0 AND available<=capacity),
+  sampled_at_ms INTEGER NOT NULL CHECK(sampled_at_ms>=0),
+  PRIMARY KEY(host_id,domain)
+);
+CREATE TABLE engine_install_disk_observations(
+  host_id TEXT PRIMARY KEY,
+  available INTEGER NOT NULL CHECK(available>=0),
+  sampled_at_ms INTEGER NOT NULL CHECK(sampled_at_ms>=0)
+);
+CREATE TABLE engine_install_profiles(
+  host_id TEXT PRIMARY KEY,
+  profiles_json TEXT NOT NULL CHECK(json_valid(profiles_json) AND json_type(profiles_json)='object')
+);
+CREATE TABLE engine_install_uninstall_claims(
+  host_id TEXT NOT NULL,
+  operation_id TEXT NOT NULL,
+  directory TEXT NOT NULL,
+  removed INTEGER NOT NULL DEFAULT 0 CHECK(removed IN (0,1)),
+  PRIMARY KEY(host_id,operation_id),
+  UNIQUE(host_id,directory)
+);
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;

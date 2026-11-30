@@ -68,6 +68,10 @@ pub fn is_engine_command(command: &Command) -> bool {
         command,
         Command::EngineDetect { .. }
             | Command::EngineInstall { .. }
+            | Command::EngineInstallStatus { .. }
+            | Command::EngineInstallCancel { .. }
+            | Command::EngineInstalls { .. }
+            | Command::EngineUninstall { .. }
             | Command::EngineAdd { .. }
             | Command::EngineAddCustom { .. }
             | Command::EngineList
@@ -125,7 +129,13 @@ pub async fn execute_with(
     search: &capyctl_config::toolchain::ToolchainSearch,
 ) -> Result<Value, StructuredError> {
     match command {
-        Command::EngineInstall { file, preview } => install::execute(file, *preview, env),
+        Command::EngineInstall { .. }
+        | Command::EngineInstallStatus { .. }
+        | Command::EngineInstallCancel { .. }
+        | Command::EngineInstalls { .. }
+        | Command::EngineUninstall { .. } => {
+            install::execute(command, config, state_dir, env).await
+        }
         Command::EngineDetect { paths } => {
             Ok(host_admin::detected(&ScanRoots::from_env(paths.clone())))
         }

@@ -982,6 +982,17 @@ impl AgentSessions {
         }
         // ADR 0017: capability and dispatch use this same session under one
         // lock, so reconnect cannot substitute a host that never declared it.
+        // ADR 0017 / ADR 0044 §4: never send a new operation to an older
+        // host, even when it supports the older administration envelope.
+        if matches!(&op, pb::host_admin_request::Op::EngineInstall(_))
+            && !session
+                .capabilities
+                .contains(capabilities::ENGINE_INSTALL_V1)
+        {
+            return Err(Refusal::CapabilityMissing(capabilities::missing(
+                capabilities::ENGINE_INSTALL_V1,
+            )));
+        }
         if !session.capabilities.contains(capabilities::HOST_ADMIN) {
             return Err(Refusal::CapabilityMissing(capabilities::missing(
                 capabilities::HOST_ADMIN,

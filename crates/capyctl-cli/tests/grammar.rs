@@ -2,7 +2,7 @@ use capyctl_cli::grammar::{
     parse, parse_invocation, Command, InitTarget, LifecycleAction, ListResource, Resource, Role,
 };
 
-// T54: preview is explicit; execution flags and implicit spec paths do not exist.
+// T54/T56: explicit local preview remains compatible; default preview uses the role.
 #[test]
 fn engine_install_preview_grammar() {
     let invocation = parse_invocation([
@@ -20,7 +20,10 @@ fn engine_install_preview_grammar() {
         invocation.command,
         Command::EngineInstall {
             file: "engine.yaml".into(),
-            preview: true
+            preview: true,
+            host: None,
+            confirm: None,
+            yes: false,
         }
     );
     assert_eq!(invocation.format.as_deref(), Some("json"));
@@ -30,18 +33,97 @@ fn engine_install_preview_grammar() {
         Ok(Command::EngineInstall { preview: false, .. })
     ));
     assert!(parse(["capyctl", "engine", "install", "--preview"]).is_err());
-    for flag in ["--yes", "--confirm", "--host"] {
-        assert!(parse([
+    assert!(parse([
+        "capyctl",
+        "engine",
+        "install",
+        "--file",
+        "engine.yaml",
+        "--yes"
+    ])
+    .is_err());
+    assert!(parse([
+        "capyctl",
+        "engine",
+        "install",
+        "--file",
+        "engine.yaml",
+        "--preview",
+        "--confirm",
+        "digest"
+    ])
+    .is_err());
+}
+
+// T56 / ADR 0044 §3: confirmation requires a digest; status/cancel retain identity.
+#[test]
+fn engine_install_execution_grammar() {
+    let digest = "a".repeat(64);
+    assert!(matches!(
+        parse(["capyctl", "engine", "install", "--file", "engine.yaml", "--host", "worker", "--confirm", &digest, "--yes"]).unwrap(),
+        Command::EngineInstall { host: Some(host), confirm: Some(confirm), yes: true, preview: false, .. }
+            if host == "worker" && confirm == digest
+    ));
+    assert_eq!(
+        parse([
             "capyctl",
             "engine",
             "install",
-            "--file",
-            "engine.yaml",
-            "--preview",
-            flag,
+            "status",
+            "operation",
+            "--host",
+            "worker"
         ])
-        .is_err());
-    }
+        .unwrap(),
+        Command::EngineInstallStatus {
+            operation: "operation".into(),
+            host: Some("worker".into())
+        }
+    );
+    assert_eq!(
+        parse(["capyctl", "engine", "install", "cancel", "operation"]).unwrap(),
+        Command::EngineInstallCancel {
+            operation: "operation".into(),
+            host: None
+        }
+    );
+    assert_eq!(
+        parse(["capyctl", "engine", "installs", "--host", "worker"]).unwrap(),
+        Command::EngineInstalls {
+            host: Some("worker".into())
+        }
+    );
+    assert_eq!(
+        parse(["capyctl", "engine", "uninstall", "receipt"]).unwrap(),
+        Command::EngineUninstall {
+            installation: "receipt".into(),
+            host: None,
+            confirm: None,
+            yes: false
+        }
+    );
+    assert!(parse(["capyctl", "engine", "uninstall", "receipt", "--yes"]).is_err());
+    assert!(matches!(
+        parse(["capyctl", "engine", "uninstall", "receipt", "--confirm", &digest, "--yes"]).unwrap(),
+        Command::EngineUninstall { confirm: Some(confirm), yes: true, .. } if confirm == digest
+    ));
+    assert_eq!(
+        parse_invocation([
+            "capyctl",
+            "engine",
+            "install",
+            "status",
+            "operation",
+            "--host",
+            "worker",
+            "--format",
+            "json"
+        ])
+        .unwrap()
+        .format
+        .as_deref(),
+        Some("json")
+    );
 }
 
 #[test]

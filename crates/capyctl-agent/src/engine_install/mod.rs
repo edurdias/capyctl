@@ -3,7 +3,8 @@ mod archive;
 mod inputs;
 mod limits;
 mod process;
-mod safe_fs;
+pub(crate) mod safe_fs;
+pub mod service;
 #[cfg(test)]
 mod tests;
 
@@ -159,7 +160,10 @@ impl Worker {
             return Err(Error::refuse("install_root_unavailable"));
         }
         host.cgroup_available = limits::delegated_parent().is_some();
-        host.strict_sandbox_available = inputs::sandbox_available().await;
+        // Standard previews do not claim strict confinement; probing an unused
+        // sandbox must not invalidate their confirmation (ADR 0044 §3).
+        host.strict_sandbox_available =
+            host.strict_sandbox_available && inputs::sandbox_available().await;
         if let Some(python) = &mut host.python {
             let mut command = tokio::process::Command::new(&python.executable);
             command

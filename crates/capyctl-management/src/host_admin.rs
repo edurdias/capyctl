@@ -16,14 +16,21 @@ use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc, time::Duration};
 /// Transport-independent operations; the source owns all host semantics.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Operation {
-    Detect { paths: Vec<PathBuf> },
+    Detect {
+        paths: Vec<PathBuf>,
+    },
     Add(Value),
-    Remove { name: String, body: Value },
+    Remove {
+        name: String,
+        body: Value,
+    },
     Preview(Value),
     Confirm(Value),
     ModelStore,
     Prune(Value),
     Config,
+    /// ADR 0044: a bounded control request, never a synchronous build.
+    EngineInstall(Value),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,11 +53,16 @@ impl HostAdminSource for UnavailableHostAdmin {
     fn execute(
         &self,
         _: String,
-        _: Operation,
+        operation: Operation,
     ) -> Pin<Box<dyn Future<Output = Result<Value, Failure>> + Send + '_>> {
-        Box::pin(async {
+        Box::pin(async move {
             Err(Failure {
-                code: "unsupported_capability".into(),
+                code: if matches!(operation, Operation::EngineInstall(_)) {
+                    "server_capability_missing:engine_install_v1"
+                } else {
+                    "unsupported_capability"
+                }
+                .into(),
                 message: "Host administration is unavailable on this role".into(),
             })
         })
@@ -76,6 +88,7 @@ pub fn router(source: Arc<dyn HostAdminSource>) -> Router {
             post(preview),
         )
         .route("/management/v1/hosts/{host}/custom-engines", post(confirm))
+        .merge(crate::engine_install::routes())
         .method_not_allowed_fallback(crate::method_denied)
         .layer(middleware::from_fn(crate::authenticate))
         .with_state(source)
@@ -105,6 +118,9 @@ impl Failure {
             code if code.starts_with("host_capability_missing:") => {
                 StatusCode::UNPROCESSABLE_ENTITY
             }
+            code if code.starts_with("server_capability_missing:") => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
             _ => StatusCode::CONFLICT,
         };
         // ADR 0040 §10: a lost answer is never automatically retried.
@@ -119,13 +135,15 @@ impl Failure {
     }
 }
 
-async fn execute(
+pub(crate) async fn execute(
     source: Arc<dyn HostAdminSource>,
     principal: crate::ui_sessions::Principal,
     host: String,
     operation: Operation,
 ) -> Response {
-    let status = if matches!(&operation, Operation::Remove { .. }) {
+    let status = if matches!(&operation, Operation::Remove { .. })
+        || matches!(&operation, Operation::EngineInstall(value) if value["action"] == "start")
+    {
         StatusCode::ACCEPTED
     } else {
         StatusCode::OK

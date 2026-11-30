@@ -33,7 +33,30 @@ enum Prepared {
 
 impl RemoteHostAdmin {
     pub fn new(owner: SharedCoordinatorState, sessions: Arc<AgentSessions>) -> Arc<Self> {
-        Arc::new(Self { owner, sessions })
+        let source = Arc::new(Self { owner, sessions });
+        // ADR 0044 §4: restart resumes inspection, never an execution request.
+        let running = source.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                let owner = running.owner.clone();
+                let hosts = tokio::task::spawn_blocking(move || {
+                    owner.lock().ok()?.store().enrolled_hosts().ok()
+                })
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+                for host in hosts.into_iter().filter(|host| !host.revoked) {
+                    let _ = crate::engine_install_dispatch::resume(
+                        running.owner.clone(),
+                        host.host_id.clone(),
+                        install_transport(running.sessions.clone(), host.host_id),
+                    )
+                    .await;
+                }
+            });
+        }
+        source
     }
 
     async fn run(&self, selector: String, operation: Operation) -> Result<Value, Failure> {
@@ -92,6 +115,15 @@ impl RemoteHostAdmin {
             Prepared::Config(config) => return Ok(config),
             Prepared::Remote { host, referenced } => (host, referenced),
         };
+        if let Operation::EngineInstall(body) = operation {
+            return crate::engine_install_dispatch::execute(
+                self.owner.clone(),
+                host.clone(),
+                body,
+                install_transport(self.sessions.clone(), host),
+            )
+            .await;
+        }
         let op = to_wire(operation, referenced)?;
         online(&self.sessions, &host)?;
         let deadline = deadline(&op);
@@ -332,7 +364,38 @@ fn to_wire(operation: Operation, referenced: Vec<String>) -> Result<Op, Failure>
             apply: body["apply"].as_bool().unwrap_or(false),
         }),
         Operation::Config => unreachable!("configuration is read from the approved document"),
+        Operation::EngineInstall(body) => Op::EngineInstall(pb::EngineInstallControl {
+            request_json: body.to_string(),
+            usage_json: String::new(),
+        }),
     })
+}
+
+fn install_transport(
+    sessions: Arc<AgentSessions>,
+    host: String,
+) -> crate::engine_install_dispatch::Transport {
+    let raw: crate::engine_install_dispatch::Transport = Arc::new(move |body, usage| {
+        let sessions = sessions.clone();
+        let host = host.clone();
+        Box::pin(async move {
+            online(&sessions, &host)?;
+            let reply = request(
+                &sessions,&host,
+                Op::EngineInstall(pb::EngineInstallControl {
+                    request_json: body.to_string(),
+                    usage_json: serde_json::to_string(&usage).map_err(|_| internal())?,
+                }),
+                READ_DEADLINE,
+            ).await.map_err(|reason| Failure {
+                code:reason.code().to_owned(),
+                message:"Inspect the same installation operation after reconnect; do not start another build".into(),
+            })?;
+            answered(&reply)?;
+            serde_json::from_str(&reply.result_json).map_err(|_| internal())
+        })
+    });
+    crate::engine_install_dispatch::verified_transport(raw)
 }
 
 #[cfg(test)]

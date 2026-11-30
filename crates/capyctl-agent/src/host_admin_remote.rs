@@ -189,6 +189,50 @@ impl HostAdminService {
                 host_admin::prune_copies(&store, &referenced, prune.apply)
             }
             Op::PinAndSize(_) => unreachable!("answered by the pinner"),
+            Op::EngineInstall(control) => {
+                // ADR 0044 §4: only admission/control is synchronous. The
+                // host-owned task survives a reply or control-session loss.
+                let body: Value = serde_json::from_str(&control.request_json)
+                    .map_err(|_| invalid("invalid installation control request"))?;
+                if control.usage_json.is_empty()
+                    && matches!(
+                        body["action"].as_str(),
+                        Some("uninstall_preview" | "uninstall")
+                    )
+                {
+                    return Err(HostAdminError {
+                        code: "usage_unavailable",
+                        message: "Authoritative installation usage is required".into(),
+                    });
+                }
+                #[derive(serde::Deserialize, Default)]
+                #[serde(deny_unknown_fields)]
+                struct StoreUsage {
+                    #[serde(default)]
+                    registered_profiles: Vec<String>,
+                    #[serde(default)]
+                    running_processes: Vec<String>,
+                    #[serde(default)]
+                    retained_bindings: Vec<String>,
+                }
+                let usage: StoreUsage = if control.usage_json.is_empty() {
+                    StoreUsage::default()
+                } else {
+                    serde_json::from_str(&control.usage_json)
+                        .map_err(|_| invalid("invalid installation usage evidence"))?
+                };
+                crate::engine_install::service::execute_with_usage(
+                    &self.target,
+                    &self.host_id,
+                    body,
+                    crate::engine_install::Usage {
+                        registered_profiles: usage.registered_profiles,
+                        running_or_uncertain_processes: usage.running_processes,
+                        retained_deployment_bindings: usage.retained_bindings,
+                    },
+                )
+                .await
+            }
         }
     }
 
