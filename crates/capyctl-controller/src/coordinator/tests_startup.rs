@@ -16,6 +16,30 @@ use std::sync::atomic::AtomicI64;
 
 const GIB: i64 = 1 << 30;
 
+// T14 T40 / SPEC §§8.1, 17: reusable evidence needs recorded content, not
+// the fake model's label. Zero scripted weight bytes preserve these fixtures'
+// existing request/layout budgets; this is not native qualification.
+fn record_startup_fixture_content(owner: &SharedCoordinatorState, fence: &DeploymentFence) {
+    let o = owner.lock().unwrap();
+    let host = o
+        .store()
+        .checkpoint_digest(&fence.deployment_id, fence.revision)
+        .unwrap()
+        .unwrap()
+        .host_id;
+    o.store()
+        .record_checkpoint_digest(
+            o.session(),
+            &fence.deployment_id,
+            fence.revision,
+            &host,
+            "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            0,
+            1700,
+        )
+        .unwrap();
+}
+
 fn startup_worker(
     owner: SharedCoordinatorState,
     observations: Arc<dyn ServiceObservation>,
@@ -424,6 +448,7 @@ async fn a_measured_startup_peak_is_recorded_and_reused() {
             generation: receipt.generation,
         }
     };
+    record_startup_fixture_content(&owner, &fence);
     let baseline = observations[0].available_bytes;
     let available = Arc::new(AtomicI64::new(baseline));
     // One scripted engine per launch: the first run, then the second.
@@ -1227,6 +1252,7 @@ fn discrete_setup() -> (
     let owner = Arc::new(Mutex::new(
         crate::ownership::OwnedCoordinatorState::open(dir.path()).unwrap(),
     ));
+    record_startup_fixture_content(&owner, &fence);
     (dir, owner, fence, f.observations.clone())
 }
 

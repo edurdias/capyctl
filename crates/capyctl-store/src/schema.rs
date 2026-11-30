@@ -1443,6 +1443,39 @@ DROP TABLE wake_canaries;
 ALTER TABLE wake_canaries_v63 RENAME TO wake_canaries;
 "#;
 
+/// v64 (SPEC §§8.1, 17; ADR 0014 draft A24): startup evidence has its own
+/// versioned content identity, independent of deployment/revision provenance.
+/// Historical rows retain version zero and no identity; no backfill guesses
+/// what a historical engine actually ran.
+pub const SCHEMA_V64: &str = r#"
+CREATE TABLE startup_measurements_v64(
+  deployment_id TEXT NOT NULL,
+  revision INTEGER NOT NULL CHECK(revision>=1),
+  host_id TEXT NOT NULL,
+  installation TEXT NOT NULL,
+  tensor_parallel INTEGER NOT NULL DEFAULT 1 CHECK(tensor_parallel>=1),
+  domain TEXT NOT NULL CHECK(length(domain)>0),
+  peak_bytes INTEGER NOT NULL CHECK(peak_bytes>0),
+  step_id TEXT NOT NULL,
+  measured_at_ms INTEGER NOT NULL CHECK(measured_at_ms>=0),
+  evidence_version INTEGER NOT NULL DEFAULT 0 CHECK(evidence_version IN (0,1)),
+  evidence_key TEXT NOT NULL DEFAULT '',
+  CHECK((evidence_version=0 AND evidence_key='') OR
+        (evidence_version=1 AND (evidence_key='' OR
+         (length(evidence_key)=71 AND substr(evidence_key,1,7)='sha256:'))))
+);
+INSERT INTO startup_measurements_v64(deployment_id,revision,host_id,installation,tensor_parallel,domain,peak_bytes,step_id,measured_at_ms)
+  SELECT deployment_id,revision,host_id,installation,tensor_parallel,domain,peak_bytes,step_id,measured_at_ms FROM startup_measurements;
+DROP TABLE startup_measurements;
+ALTER TABLE startup_measurements_v64 RENAME TO startup_measurements;
+-- Unidentified launches remain separate observations. The leading revision
+-- columns also index status's historical-row lookup.
+CREATE UNIQUE INDEX startup_measurement_scope ON startup_measurements(
+  deployment_id,revision,host_id,installation,tensor_parallel,domain,evidence_version,evidence_key,
+  CASE WHEN evidence_version=1 AND evidence_key='' THEN step_id ELSE '' END);
+CREATE INDEX startup_evidence_identity ON startup_measurements(evidence_version,evidence_key,host_id,tensor_parallel,domain);
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;

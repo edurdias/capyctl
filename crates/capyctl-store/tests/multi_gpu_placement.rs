@@ -736,11 +736,10 @@ fn auto_chooses_from_the_cards_limits_never_their_free_memory() {
 // T46 (ADR 0035 §§1a, 3, 13): a start under `auto` whose N differs from the
 // instance's previous start journals `topology_auto_changed` with both sizes
 // and writes the management event of that name; a start at the same N does
-// not. Measured startup peaks are kept per N: the peak measured at N = 1
-// (41 GiB, above the card's 40 GiB limit) moves the next start to N = 2 and
-// never sizes it; the peak measured at N = 2 (35 GiB, the largest of its
-// GPUs) sizes every GPU of the next N = 2 start, on a set it was never
-// measured on. Status shows `auto` and, once placed, the size and GPUs.
+// not. Measured startup peaks are kept per N and resolved device identity:
+// N = 1's peak moves the next start to N = 2 but never sizes it; N = 2's
+// peak sizes every GPU of the same set, never a different set's devices
+// (T14, ADR 0014 draft A24). Status shows `auto` and the placed size and GPUs.
 #[test]
 fn a_changed_size_is_journaled_and_peaks_are_kept_per_size() {
     const CHANGED: &str = "topology_auto_changed";
@@ -815,9 +814,17 @@ fn a_changed_size_is_journaled_and_peaks_are_kept_per_size() {
     t.peak(&planned[0].0, &[("gpu0", 35 * GIB), ("gpu1", 34 * GIB)]);
     t.stop(&id, 0, "stop-2");
 
-    // gpu0 is busy now; the N = 2 peak sizes both GPUs of another set.
-    t.busy("b", "gpu0", 300);
+    // A matching identity at N = 2 reuses the larger per-GPU peak on both.
     t.start(&id, "start-3", StartScope::All).unwrap();
+    let same = t.planned(&id);
+    let context = t.arm(&same[0].0);
+    assert_eq!((t.charged("gpu0"), t.charged("gpu1")), (35 * GIB, 35 * GIB));
+    t.complete(&same[0].0, context, 300);
+    t.stop(&id, 0, "stop-3");
+
+    // T14 T40: a different device set has not measured this identity.
+    t.busy("b", "gpu0", 400);
+    t.start(&id, "start-4", StartScope::All).unwrap();
     let planned = t.planned(&id);
     assert_eq!(planned[0].2, strings(&["gpu1", "gpu2"]));
     assert_eq!(t.events(CHANGED).len(), 1, "the same N journals nothing");
@@ -825,8 +832,8 @@ fn a_changed_size_is_journaled_and_peaks_are_kept_per_size() {
     t.arm(&planned[0].0);
     assert_eq!(
         (t.charged("gpu1"), t.charged("gpu2")),
-        (35 * GIB, 35 * GIB),
-        "the per-GPU peak measured at N = 2 applies to every GPU of the set"
+        (W30_N2, W30_N2),
+        "a different resolved device identity keeps its conservative startup estimate"
     );
 }
 
@@ -978,15 +985,30 @@ fn explicit_size_refusals_name_what_would_fit() {
 // T46 (ADR 0035 §§1a, 2, 9): a parked instance keeps the N and GPU set it
 // was started at. Parking at N > 1 is gated off in the shipped support data,
 // so the park is recorded directly: instance 0 of an `auto` deployment runs
-// at N = 2 on gpu0 and gpu1 and is marked parked. A peak measured at N = 2
-// since (45 GiB, recorded for every size) leaves no size of `auto` fitting
-// the 40 GiB cards, so instance 1 is refused `insufficient_device_memory` at
+// at N = 2 on gpu0 and gpu1 and is marked parked. Peaks measured at each
+// resolved size (45 GiB, equivalent content at N = 3 and 4) leave no size of
+// `auto` fitting the 40 GiB cards, so instance 1 is refused at
 // placement; instance 0's wake is still planned, through its recorded set,
 // and the restore it is accepted as wakes that launch: same binding, same
 // generation, the same two GPUs, no placement.
 #[test]
 fn a_parked_instance_keeps_its_set_and_wakes_through_it() {
     let t = lab(4, "40GiB");
+    // T14 T40: measure the actual resolved layouts rather than relabeling
+    // N = 2 evidence as another size. Equivalent deployments share maxima.
+    for n in [3, 4] {
+        let measured = t.deploy(
+            &format!("measured-{n}"),
+            json!({"topology": {"tensor_parallel": n},
+                   "engine_config": {"memory": {"kv_cache": "4GiB"}}}),
+        );
+        t.measure(&measured, 40 * GIB);
+        t.start(&measured, "measure", StartScope::All).unwrap();
+        let step = t.planned(&measured)[0].0.clone();
+        t.ready(&step, 300 + n * 10);
+        t.peak(&step, &[("gpu0", 45 * GIB)]);
+        t.stop(&measured, 0, "measured-stop");
+    }
     let id = t.deploy(
         "auto",
         json!({"instances": 2, "topology": "auto",
@@ -1000,16 +1022,6 @@ fn a_parked_instance_keeps_its_set_and_wakes_through_it() {
     t.ready(&planned[0].0, 100);
     t.ready(&planned[1].0, 200);
     t.peak(&planned[0].0, &[("gpu0", 45 * GIB)]);
-    for n in [3, 4] {
-        t.sql
-            .execute(
-                "INSERT INTO startup_measurements(deployment_id,revision,host_id,installation,tensor_parallel,domain,peak_bytes,step_id,measured_at_ms)
-                 SELECT deployment_id,revision,host_id,installation,?2,domain,peak_bytes,step_id,measured_at_ms
-                   FROM startup_measurements WHERE deployment_id=?1 AND tensor_parallel=2",
-                rusqlite::params![id, n],
-            )
-            .unwrap();
-    }
     let placed = t.placed(&id)[0].clone();
     let generation: i64 = t
         .sql
