@@ -88,6 +88,23 @@ class StartupGuardsTests(unittest.TestCase):
                 """)
                 self.assertEqual(child.returncode, 0, child.stderr)
 
+    # T21: the entry preserves the named category rather than startup_error.
+    def test_entry_names_a_refused_server_selection(self):
+        child = self.child("""
+            import os
+            from runtime import sglang_entry as entry
+            os.environ["SGLANG_RUST_SERVER"] = "1"
+            try:
+                entry._guarded_engine_import()
+            except entry.LaunchError as error:
+                assert error.code == "server_selection_refused"
+            else:
+                raise AssertionError("alternative server accepted")
+            assert "sglang" not in sys.modules
+        """)
+        self.assertEqual(child.returncode, 0, child.stderr)
+
+
     # T21 / SPEC §13.3: the default guard keeps engine output (it reaches the
     # private log through capyctl's redacting writer) and still rejects plugins.
     def test_default_guard_keeps_output_and_still_rejects_plugins(self):

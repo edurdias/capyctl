@@ -124,6 +124,7 @@ fn owned_names_are_never_settable() {
         }
     }
 }
+
 // T21 T37 / ADR 0017 §2: even a named host approval cannot select a server.
 #[test]
 fn sglang_server_selection_cannot_be_approved() {
@@ -136,7 +137,6 @@ fn sglang_server_selection_cannot_be_approved() {
         assert_eq!(error.code(), format!("engine_env_reserved:{name}"));
     }
 }
-
 
 // T21, ADR 0008 amendment 2026-10-17: the selection CapyCTL renders is the
 // one the runtime guard accepts, and no approval reaches smg's settings.

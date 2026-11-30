@@ -113,7 +113,6 @@ def enforce_python_server():
     os.environ.update(_SERVER_ENV)
 
 
-
 def trusted_search_path(site_packages):
     """The search entries composed for a verified site-packages, in append order.
 
@@ -289,9 +288,9 @@ def preimport_guard():
     """One-call preimport safety for a freshly spawned interpreter.
 
     Runs install_log_scrubber(), enforce_python_server(), then
-    enforce_closed_plugins(), with or without --debug-engine-logs. Runs at the top of a spawned
-    interpreter's main before native Process arguments are unpickled. Raises a
-    closed StartupGuardError category; the caller exits without rendering
+    enforce_closed_plugins(), with or without --debug-engine-logs. Runs at the
+    top of a spawned interpreter's main before native Process arguments are
+    unpickled. Raises a closed StartupGuardError category; the caller exits without rendering
     native details. The selector rejection and installed entry-point inventory
     observation in enforce_closed_plugins() are the complete in-child posture:
     trusted immutable package/code/metadata/search paths (including children),

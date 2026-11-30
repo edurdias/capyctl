@@ -1,4 +1,4 @@
-"""Pure ServerArgs mapping for SGLang 94602c9c2b7cbdb8efd5c52802dac6a1c180089e.
+"""Pure ServerArgs mapping for the supported SGLang argument layouts.
 
 ADR 0014 §2, §3, §4, §6: a deployment's typed engine settings and its extra
 arguments flow into ServerArgs; only the settings capyctl owns (the reserved
@@ -38,7 +38,7 @@ GROUP_FIELDS = ("tp_size", "pp_size", "nnodes", "node_rank", "dist_init_addr")
 # constants that keep it one tensor-parallel group of one host; a change
 # SGLang's resolution makes to any is named `tp_drift:<field>`.
 TP_FIELDS = ("tp_size", "base_gpu_id", "gpu_id_step", "dp_size", "pp_size", "ep_size",
-             "enable_dp_attention", "nnodes")
+             "enable_dp_attention", "attn_dp_size", "nnodes")
 
 
 class ServerArgsError(Exception):
@@ -615,7 +615,7 @@ def construct_server_args(spec, placement, guarded_constructor, available_bytes=
     checked = CheckedServerArgs(native, tuple(expected.items()),
                                 disabled_graph_phases(settings["cuda_graphs"]),
                                 GROUP_FIELDS if group is not None else (),
-                                tuple(name for name in (*TP_FIELDS, "attn_dp_size")
-                                      if name in reserved) if devices is not None else ())
+                                tuple(name for name in TP_FIELDS if name in reserved)
+                                if devices is not None else ())
     checked.revalidate()
     return checked
