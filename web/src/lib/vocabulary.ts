@@ -306,6 +306,23 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     reason: 'The host’s details changed after you reviewed the change.',
     action: 'Request a new preview, review it, and confirm again.',
   },
+  // ADR 0044: engine installation refusals.
+  installation_in_use: {
+    reason: 'The installation is still used by a registered engine, a running process or a parked model.',
+    action: 'Stop the deployments that use it and remove its engine registration, then uninstall it again.',
+  },
+  usage_unavailable: {
+    reason: 'CapyCTL could not confirm whether the installation is still in use, so it was not removed.',
+    action: 'Check that the host is connected, then try again.',
+  },
+  invalid_install_receipt: {
+    reason: 'The installation’s completion record is missing or no longer matches the files on the host.',
+    action: 'Check the installation’s status. If it is damaged, install the engine again before registering it.',
+  },
+  engine_install_accounting: {
+    reason: 'CapyCTL could not record the installation because the host’s answer was incomplete or disagrees with its records.',
+    action: 'Check the installation’s status before trying again.',
+  },
   agent_unreachable: {
     reason: 'CapyCTL could not reach the role on the host, so the outcome is unknown.',
     action: 'Check the host’s engines list before trying again.',
