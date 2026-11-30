@@ -430,3 +430,107 @@ fn a_declared_drafter_is_sized_with_the_checkpoint_without_approvals() {
         );
     }
 }
+
+// T03 T14 T51: serial intent survives both identities and frozen revisions.
+#[test]
+fn explicit_serial_baseline_is_durable() {
+    for engine in ["vllm", "sglang", "tensorfold"] {
+        let (mut deployment, host) = fixture(engine, None);
+        deployment["engine_config"]
+            .as_object_mut()
+            .unwrap()
+            .remove("extra_args");
+        if engine == "tensorfold" {
+            // The fixture declares phases, so keep its KV grant inside them.
+            deployment["engine_config"]["memory"] = json!({"kv_cache": "4GiB"});
+        }
+        let ordinary = resolve_effective_with_checkpoint(&deployment, &host, weights()).unwrap();
+        let before = deployment_command_fingerprint(&deployment, 600_000).unwrap();
+        deployment["speculation"] = json!("off");
+        let serial = resolve_effective_with_checkpoint(&deployment, &host, weights()).unwrap();
+        assert_eq!(
+            serial.speculation,
+            Some(capyctl_config::effective::Speculation::Off)
+        );
+        assert_ne!(ordinary.recipe_fingerprint, serial.recipe_fingerprint);
+        assert_ne!(
+            before,
+            deployment_command_fingerprint(&deployment, 600_000).unwrap()
+        );
+        let frozen = serde_json::to_string(&serial).unwrap();
+        assert_eq!(decode_effective_snapshot(&frozen).unwrap(), serial);
+        if engine == "tensorfold" {
+            assert!(serial.profile.args.iter().any(|arg| arg == "--no-drafts"));
+        }
+        deployment["model"]["draft"] = json!({"type": "local", "path": "draft"});
+        assert!(resolve_effective(&deployment, &host)
+            .unwrap_err()
+            .to_string()
+            .contains("speculation"));
+    }
+}
+
+// T03 T14 T51: host-fixed and deployment aliases cannot override a baseline.
+#[test]
+fn serial_baseline_rejects_enabling_argument_aliases() {
+    use capyctl_config::engine_policy::no_speculation_admitted;
+    for (engine, args) in [
+        (Engine::Vllm, vec!["--speculative_conf={}"]),
+        (Engine::Sglang, vec!["--speculative_algo=MTP"]),
+        (Engine::Sglang, vec!["--speculative-draft-model-path=draft"]),
+        (Engine::Sglang, vec!["--enable-mtp"]),
+        (Engine::Tensorfold, vec!["--draft=auto"]),
+        (Engine::Tensorfold, vec!["--mtp"]),
+        (Engine::Tensorfold, vec!["--enable-drafts"]),
+        (Engine::Llamacpp, vec!["--spec-type=ngram-mod"]),
+        (Engine::Llamacpp, vec!["--spec-draft-model=draft.gguf"]),
+        (Engine::Llamacpp, vec!["--model-draft", "draft.gguf"]),
+        (Engine::Llamacpp, vec!["--spec-draft-hf", "org/draft"]),
+        (Engine::Llamacpp, vec!["--hf-repo-draft", "org/draft"]),
+        (Engine::Llamacpp, vec!["--spec-default"]),
+    ] {
+        assert!(no_speculation_admitted(
+            engine,
+            &args.into_iter().map(str::to_owned).collect::<Vec<_>>()
+        )
+        .is_err());
+    }
+    assert!(no_speculation_admitted(Engine::Custom, &[]).is_err());
+    assert!(no_speculation_admitted(Engine::TensorrtLlm, &[]).is_err());
+}
+
+// T03 T14 T51: only the literal off is accepted; fixed arguments are checked
+// before their ordinary security approval can make them launchable.
+#[test]
+fn serial_baseline_checks_values_and_host_fixed_settings() {
+    for engine in ["vllm", "sglang"] {
+        let (mut deployment, mut host) = fixture(engine, None);
+        let enabling = deployment["engine_config"]["extra_args"].take();
+        deployment["engine_config"]
+            .as_object_mut()
+            .unwrap()
+            .remove("extra_args");
+        deployment["speculation"] = json!("off");
+        host["runtime_profiles"]["local"]["args"] = json!([]);
+        resolve_effective(&deployment, &host)
+            .unwrap_or_else(|error| panic!("{engine} serial baseline: {error}"));
+        host["runtime_profiles"]["local"]["args"] = enabling;
+        let error = resolve_effective(&deployment, &host).unwrap_err();
+        assert_eq!(error.path, "speculation");
+        host["runtime_profiles"]["local"]["args"] = json!([]);
+        for value in [json!("on"), json!("auto"), json!(false), json!(0)] {
+            deployment["speculation"] = value.clone();
+            let error = resolve_effective(&deployment, &host).unwrap_err();
+            assert_eq!(error.path, "speculation", "{engine}: {value}: {error}");
+            assert_eq!(
+                error.code,
+                ConfigErrorCode::UnsupportedCombination,
+                "{engine}: {value}: {error}"
+            );
+            assert_eq!(
+                error.detail, "only `speculation: off` is supported",
+                "{engine}: {value}: {error}"
+            );
+        }
+    }
+}

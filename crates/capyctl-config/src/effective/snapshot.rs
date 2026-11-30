@@ -129,6 +129,9 @@ pub(super) fn snapshot_inputs(
         "request_deadline": quantity(&value["request_deadline_ms"], "ms")?,
         "engine_config": engine_config,
     });
+    if let Some(speculation) = value.get("speculation") {
+        deployment["speculation"] = speculation.clone();
+    }
     // ADR 0030 §1: the API is frozen only when it is not the default; a
     // revision that states none serves chat, as every revision did before.
     if let Some(api) = value.get("api") {

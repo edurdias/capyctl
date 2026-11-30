@@ -148,69 +148,7 @@ pub fn validate_config_at(
         }
         ConfigKind::Deployment => {
             let deployment = parse_strict(kind, &text).map_err(|e| named(file, Some(kind), &e))?;
-            let instances = capyctl_config::instances::parse_instance_spec(&deployment)
-                .map_err(|e| named(file, Some(kind), &e))?;
-            // ADR 0014 amendment A1: declared timeouts, their floors, and the
-            // deployment's own request deadline; the host's default is checked
-            // when `--host` resolves it.
-            capyctl_config::effective::validate_declared_timeouts(&deployment)
-                .map_err(|e| named(file, Some(kind), &e))?;
-            // Owner decision 2026-09-23: a declared startup peak.
-            capyctl_config::effective::validate_declared_startup(&deployment)
-                .map_err(|e| named(file, Some(kind), &e))?;
-            // SPEC §15.3, ADR 0023 §4: `resources` is decoded as the server decodes it.
-            capyctl_config::effective::validate_declared_resources(&deployment)
-                .map_err(|e| named(file, Some(kind), &e))?;
-            let group = instances.group.as_ref();
-            match (hosts, group) {
-                // Owner decision 2026-09-25: the document with the defaults a
-                // minimal file leaves out, as deploy sends it.
-                // SPEC §15.3: say plainly what was not checked.
-                ([], _) => {
-                    let mut out = json!({
-                        "valid": true,
-                        "kind": kind.as_str(),
-                        "file": file.display().to_string(),
-                        "resolved_against": Value::Null,
-                        "document": deployment,
-                    });
-                    let mut unchecked = vec![
-                        "resolution against a host: pass --host <host.yaml> to check the runtime profile, placement, the host's devices and capacity, and timeouts, and to see the host's defaults; a TensorFold profile under another name than tensorfold is recognised only there",
-                    ];
-                    unchecked.extend_from_slice(REQUIRES_SERVER);
-                    out["requires_server"] = json!(unchecked);
-                    // The phases the short form of `resources` stands for;
-                    // the host names their domains.
-                    if let Some(phases) =
-                        capyctl_config::short_resources::offline_phases(&deployment["resources"])
-                    {
-                        out["resources"] = phases;
-                    }
-                    return Ok(out);
-                }
-                ([host_file], None) => {
-                    let (name, host_document) = host_file_document(host_file)?;
-                    let (out, _) = resolve_on_host(
-                        file,
-                        &deployment,
-                        &instances,
-                        host_file,
-                        &name,
-                        &host_document,
-                    )?;
-                    return Ok(out);
-                }
-                (_, None) => {
-                    return Err(invalid(format!(
-                        "{}: deployment document: it declares no group, so --host names one host document, not {}",
-                        file.display(),
-                        hosts.len()
-                    )));
-                }
-                (_, Some(shape)) => {
-                    return resolve_group(file, &deployment, &instances, shape, hosts);
-                }
-            }
+            return validate_deployment_value(file, &deployment, hosts);
         }
     };
     let mut out = json!({
@@ -226,6 +164,57 @@ pub fn validate_config_at(
         out["ignored"] = json!(standalone_ignored);
     }
     Ok(out)
+}
+
+/// SPEC §§8.2, 15.3: a catalog selection uses exactly the ordinary deployment
+/// checks, without writing a temporary file or submitting deployment intent.
+pub fn validate_deployment_value(
+    file: &Path,
+    deployment: &Value,
+    hosts: &[PathBuf],
+) -> Result<Value, StructuredError> {
+    let kind = ConfigKind::Deployment;
+    let instances = capyctl_config::instances::parse_instance_spec(deployment)
+        .map_err(|e| named(file, Some(kind), &e))?;
+    capyctl_config::effective::validate_declared_timeouts(deployment)
+        .map_err(|e| named(file, Some(kind), &e))?;
+    capyctl_config::effective::validate_declared_startup(deployment)
+        .map_err(|e| named(file, Some(kind), &e))?;
+    capyctl_config::effective::validate_declared_resources(deployment)
+        .map_err(|e| named(file, Some(kind), &e))?;
+    match (hosts, instances.group.as_ref()) {
+        ([], _) => {
+            let mut unchecked = vec![
+                "resolution against a host: pass --host <host.yaml> to check the runtime profile, placement, the host's devices and capacity, and timeouts, and to see the host's defaults; a TensorFold profile under another name than tensorfold is recognised only there",
+            ];
+            unchecked.extend_from_slice(REQUIRES_SERVER);
+            let mut out = json!({
+                "valid": true,
+                "kind": kind.as_str(),
+                "file": file.display().to_string(),
+                "resolved_against": Value::Null,
+                "document": deployment,
+                "requires_server": unchecked,
+            });
+            if let Some(phases) =
+                capyctl_config::short_resources::offline_phases(&deployment["resources"])
+            {
+                out["resources"] = phases;
+            }
+            Ok(out)
+        }
+        ([host_file], None) => {
+            let (name, host_document) = host_file_document(host_file)?;
+            resolve_on_host(file, deployment, &instances, host_file, &name, &host_document)
+                .map(|(report, _)| report)
+        }
+        (_, None) => Err(invalid(format!(
+            "{}: deployment document: it declares no group, so --host names one host document, not {}",
+            file.display(),
+            hosts.len()
+        ))),
+        (_, Some(shape)) => resolve_group(file, deployment, &instances, shape, hosts),
+    }
 }
 
 /// A `--host` document as host publication reads it: its name and its policy
@@ -706,7 +695,7 @@ fn detect_kind(text: &str) -> Result<ConfigKind, ConfigError> {
     }
 }
 
-fn read(file: &Path) -> Result<String, StructuredError> {
+pub(crate) fn read(file: &Path) -> Result<String, StructuredError> {
     use std::io::Read;
     let source = std::fs::File::open(file).map_err(|_| {
         invalid(format!(

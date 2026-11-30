@@ -264,8 +264,10 @@ SPEC §1.2 forbids ("one lifecycle owner").
 ### 8. Speculative decoding
 
 Speculative decoding is configured with extra arguments. `--spec-type` and its tuning
-options are ordinary, including the weight-free `ngram-*` types and `draft-mtp`
-(MTP heads in the checkpoint). A draft model is `--model-draft`, a path option the
+options are operator-owned, including the weight-free `ngram-*` types and `draft-mtp`
+(MTP heads in the checkpoint), except that explicit deployment `speculation: off`
+renders `--spec-type none` and refuses conflicting arguments (ADR 0042 §2).
+A draft model is `--model-draft`, a path option the
 host approves by name, inside `security.approved_paths`, checked lexically at deploy
 time and through symlinks before launch, never fetched and never digested (the
 TensorFold drafter rule, ADR 0023 §5). Its GGUF size, every shard of a split set

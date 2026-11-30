@@ -182,6 +182,27 @@ model:
   draft: {http: {url: https://example.com/draft.tar, sha256: <64 hex>, archive: tar}}
 ```
 
+`speculation: off` is an optional deployment-only field. It declares real
+no-speculation intent, including built-in MTP: a `model.draft` or enabling
+engine argument in either the deployment or the runtime profile is a conflict,
+not silently overridden. Only `off` is accepted. Omission preserves existing
+behavior and revision identity. llama.cpp renders `--spec-type none` for this
+explicit choice; all other `--spec-type` choices remain operator-owned
+(ADR 0029 §8). TensorFold renders `--no-drafts`. A fixed TensorFold
+`--drafter none` conflicts with off because it does not disable checkpoint MTP.
+When the field is absent, the Python line still renders `--drafter none` only
+when neither `--drafter` nor `--no-drafts` is supplied (ADR 0023 §5); the native
+line renders no draft option and leaves checkpoint MTP enabled unless explicitly
+disabled, and refuses `--drafter` (ADR 0039 §§4, 6).
+Unsupported engine paths refuse the guarantee.
+
+An advisory `drafters.yaml` in the recipes repository can record compatible
+choices and scoped measurements. The local `show drafters`, `validate drafters`,
+`compare drafters` and `generate deployment` commands read it without downloads
+or activation; see [Choose a drafter explicitly](../guide/deploy.md#choose-a-drafter-explicitly).
+CapyCTL owns its schema at `schemas/drafters.schema.json`. Performance evidence
+does not confer quality approval or change a running deployment.
+
 ## Engine installation
 
 These describe the role's own engine installation. One executable is published

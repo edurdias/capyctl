@@ -520,6 +520,20 @@ fn the_builder_renders_the_checkpoint_gguf() {
     );
 }
 
+// T51 (SPEC §8.1): explicit serial intent reaches the launched llama.cpp argv.
+#[test]
+fn a_serial_baseline_renders_spec_type_none() {
+    let checkpoint = tempfile::tempdir().unwrap();
+    touch(checkpoint.path(), &["m.gguf"]);
+    let (mut deployment, host) = fixture(checkpoint.path());
+    deployment["speculation"] = json!("off");
+    let effective = resolve_measured(&deployment, &host);
+    let plan = plan_from_effective(&effective, 8101, "/l/i.log".into(), &dirs()).unwrap();
+    let argv = render_command(&plan).unwrap().argv;
+    assert_eq!(argv.iter().filter(|arg| *arg == "--spec-type").count(), 1);
+    assert!(argv.windows(2).any(|pair| pair == ["--spec-type", "none"]));
+}
+
 // T42 (ADR 0029 §9, review focus 4): two quantizations without `gguf_file`
 // are refused naming both; with it, the one named renders.
 #[test]

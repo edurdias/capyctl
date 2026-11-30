@@ -956,3 +956,32 @@ fn several_gguf_candidates_need_gguf_file() {
         .unwrap_err()
         .contains("no GGUF"));
 }
+
+// T42 T51: explicit off survives snapshot reconstruction and never silently
+// overrides an enabling host argument or duplicates an existing disable alias.
+#[test]
+fn explicit_no_speculation_keeps_llamacpp_plain() {
+    let (mut deployment, mut host) = fixture();
+    deployment["speculation"] = json!("off");
+    let effective = resolve(&deployment, &host).unwrap();
+    assert!(effective
+        .profile
+        .args
+        .windows(2)
+        .any(|pair| pair == ["--spec-type", "none"]));
+    let frozen = serde_json::to_string(&effective).unwrap();
+    assert_eq!(
+        capyctl_config::effective::decode_effective_snapshot(&frozen).unwrap(),
+        effective
+    );
+    for alias in ["--spec-type", "--spec_type"] {
+        host["runtime_profiles"]["local"]["args"] = json!([alias, "none"]);
+        let effective = resolve(&deployment, &host).unwrap();
+        assert_eq!(
+            effective.profile.args,
+            vec![alias.to_owned(), "none".to_owned()]
+        );
+        host["runtime_profiles"]["local"]["args"] = json!([alias, "draft-mtp"]);
+        assert_eq!(resolve(&deployment, &host).unwrap_err().path, "speculation");
+    }
+}

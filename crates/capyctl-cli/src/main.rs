@@ -64,6 +64,26 @@ fn main() -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
+    // SPEC §§1.2, 15.2, 17: catalog reads and generation never create state,
+    // contact a server, pin a remote reference, or start an engine.
+    if matches!(
+        invocation.command,
+        Command::ShowDrafters { .. }
+            | Command::ValidateDrafters { .. }
+            | Command::CompareDrafters { .. }
+            | Command::GenerateDeployment { .. }
+    ) {
+        return match capyctl_cli::drafters::execute(&invocation.command) {
+            Ok(value) => {
+                emit(&invocation.command, &value, format, &context);
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                output::print_error(&error, format);
+                ExitCode::from(error.exit_code().0 as u8)
+            }
+        };
+    }
     // ADR 0021: the flag ownership table, from this build's own tables; no
     // state, runtime or network.
     if let Command::EngineFlags { engine, version } = &invocation.command {
