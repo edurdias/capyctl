@@ -10,7 +10,7 @@ type: docs
 An owner can discover a model recipe, inspect everything it requires, install its engine if necessary, and create an ordinary managed deployment without copying commands from a README.
 Engine installation comes first; a bundle must not be a script runner disguised as a deployment.
 These are proposed contracts ahead of implementation plans, not new capabilities or amendments already in force.
-The eight owner choices at the end carry recommended defaults used throughout this design.
+The owner has settled the release boundary, lighter installation default and separate confirmations; the registry model remains undecided.
 
 Existing deployments and manual `engine add` remain usable without a registry or bundle.
 A bundle contains the information needed to obtain and run a model, not necessarily its large weights or a compiler toolchain.
@@ -59,11 +59,11 @@ source:
   git: "<engine-git-url>"
   commit: "92e894ef904bfdb5c0cf2f2a541cbd4eec023573"
   subdirectory: python
-  tree_sha256: "<64 lowercase hex>"
+  tree_sha256: "<optional expected 64 lowercase hex>"
 package_indexes:
   - {id: primary, url: "<https-package-index-url>"}
   - {id: tensor, url: "<https-tensor-package-index-url>"}
-lock: {path: engine.lock.json, sha256: "<64 lowercase hex>"}
+install: {mode: standard}
 patches:
   - path: patches/loader.diff
     sha256: "46ec5d560bd8507c2a5f935092af98c1d803bb10d2c2cf872b6c68a1c0bf02d8"
@@ -78,7 +78,7 @@ prerequisites: {cuda_toolkit: "13.0", compiler: "<exact compiler requirement>"}
 `package: {name, version}` replaces `source`, never accompanies it; `version` is exact, not a range.
 Source commits are full immutable object IDs, not short hashes, branches or PR numbers.
 Supported backend values are `python_wheel`, `cmake` and `native_archive`, implemented by engine-aware adapters, not arbitrary command arrays.
-Native archives require URL, bytes and SHA-256; `cmake` uses closed build options and pinned tool inputs.
+Native archives declare URL and bytes, with an expected SHA-256 when the publisher provides one; `cmake` uses closed build options and exact declared tool versions.
 Non-Python backends omit `python` and Python-only fields.
 Custom engines keep ADR 0031's separate whole-command manifest and confirmation; v1 engine installation does not create a new generic executable backend.
 Patches apply only to the pinned source before building, with exact context and no fuzz; reject unsafe patch paths and unsupported binary patches.
@@ -86,32 +86,41 @@ The installer builds a wheel then installs it, rather than patching installed pa
 `install.sh`, `launch.sh`, repository hooks, arbitrary post-install commands and conversion scripts are not engine-spec fields.
 Build backends and package installers nevertheless execute upstream code: declarative input is not a safety guarantee.
 
-### Locking and execution
+### Pins, optional locks and execution
 
-`engine.lock.json` records platform/interpreter, every runtime and build dependency, package name/version, originating index, exact artifact URL, bytes and SHA-256.
-There is one selected index per package: no unconstrained extra-index fallback or dependency re-resolution at install time.
-Source/submodule trees, patches, installer tools and build tools are also hashed lock inputs.
-Python uses an already available exact interpreter, or an explicitly selected, hashed user-local interpreter artifact; no automatic system Python change.
+Default `install.mode: standard` requires exact declared package/tool versions, full source commits and pinned patch files with SHA-256.
+Each declared package names its selected package index; a recipe cannot add arbitrary fallback indexes outside the preview.
+Check artifact hashes supplied by that index before using the artifact and retain both the supplied and observed hashes in the receipt.
+If an index supplies no hash, compute and record the downloaded artifact's hash and clearly label it as observed, not independently pinned.
+Resolve transitive runtime/build dependencies during installation and record their exact installed versions, origins and observed hashes where obtainable.
+A complete transitive lock is not required in standard mode.
+Python uses an already available exact interpreter, or an explicitly selected user-local interpreter artifact with the same hash reporting; no automatic system Python change.
 Missing compiler/toolkit prerequisites block installation with instructions, not package-manager commands.
-Locks are generated and reviewed by recipe authors in CI; generating a lock is not an operation on an unsuspecting owner's machine.
-An unavailable pinned artifact fails closed instead of silently selecting another wheel or source distribution.
+An unavailable declared version or source commit fails rather than silently upgrading it.
+
+A recipe author may opt into `install.mode: strict` and `lock: {path: engine.lock.json, sha256: "<64 lowercase hex>"}`.
+That lock covers the platform/interpreter, every runtime/build dependency, exact artifact URL, originating index, bytes and SHA-256, including submodules and build tools.
+Strict locks are generated and reviewed by recipe authors; strict installation performs no dependency re-resolution and builds offline in a filesystem/network-sandboxed worker.
+Missing hashes, unavailable locked artifacts or unavailable strict confinement refuse that recipe's strict install; they do not prevent ordinary standard installs or manual `engine add`.
 
 Fetch and preview only read and verify data; they do not import Python packages, run version checks or invoke build metadata hooks.
 An explicit `capyctl engine install --file engine.yaml --host HOST` first returns a plan.
 `--confirm PLAN_DIGEST` plus terminal confirmation, or browser confirmation typing the installation name, starts that exact plan.
 Noninteractive `--yes` still requires the preview digest and is never inferred from `bundle add`.
-The preview lists every download, size, hash, origin, destination, executable/tool invocation, patch and resource limit.
-Installation executes only CapyCTL-rendered argv: create an environment, install locked build inputs, apply verified patches, build and install locked artifacts, then inspect the result.
+The preview lists declared downloads, known sizes/hashes, origins, destination, executable/tool invocations, patches, resource limits and standard/strict mode.
+Unknown transitive downloads, sizes or hashes are shown as unknown, with install-time resolution and network access disclosed before confirmation.
+Installation executes only CapyCTL-rendered argv: create an environment, install declared build inputs, apply verified patches, build and install the selected engine, then inspect the result.
 No shell is used; inherited `PYTHONPATH`, package-manager configuration, credentials and preload variables are cleared.
-Host-owned secret references are resolved only for approved fetch origins and never passed to build code.
-Dependencies are downloaded and verified first; builds run without network in an unprivileged constrained worker.
-A backend needing undeclared network access is unsupported, not silently retried online.
+Host-owned fetch secrets are scoped to their approved origins and never deliberately passed to build code.
+Standard builds run as the host user and may access the network; network or filesystem isolation is not claimed.
+Strict mode stages verified inputs before its offline sandboxed build.
 
-Pins identify inputs, not trustworthy authors or reproducible outputs.
-A hash from the same hostile publisher detects change but does not establish trust.
+Pins identify requested inputs, not trustworthy authors or reproducible outputs.
+A hash supplied by an index detects a payload mismatch, not a malicious index serving changed bytes under the same pinned version.
+Standard-mode transitive resolution and build-time downloads may also change between installations; confirmation acknowledges this uncertainty rather than pinning unknown results.
 Existing driver, kernel, CUDA toolkit, CPU/GPU, compiler and Python measurements go into the receipt; an external system dependency cannot be frozen by a Python lock.
-Timestamps, compiler nondeterminism, hardware-specific code generation and later JIT can change outputs.
-Record that uncertainty rather than label the installation reproducible.
+Timestamps, compiler nondeterminism, hardware-specific code generation and later JIT can change outputs even in strict mode.
+Record those uncertainties rather than label the installation reproducible.
 
 ### Location, limits and registration
 
@@ -123,16 +132,18 @@ Locks prevent concurrent writes to an installation; disk reservations include do
 Host policy caps spec limits; a bundle cannot raise them or consume memory reserved to deployments.
 
 For Python kernel builds, default to two build jobs and one NVCC thread; clamp all supported backend parallelism knobs, including Cargo and Ninja.
-`MAX_JOBS` alone is not a memory limit.
-Use a cgroup-v2 worker with `memory.max`, `memory.swap.max`, CPU and process limits, a wall deadline and disk accounting; refuse if enforceable confinement is unavailable.
-Require sufficient live headroom after the host reserve and existing commitments, and account build memory as a separate host owner.
+Use cgroup-v2 `memory.max`, `memory.swap.max`, CPU and process limits when delegated to the executing user, plus a wall deadline and disk accounting.
+When cgroup limits are unavailable, standard mode still permits installation with bounded parallelism and a clear warning in both preview and receipt: there is no enforced memory ceiling and the build may exhaust host memory.
+`MAX_JOBS` alone is not a memory limit; do not report the fallback as memory-capped.
+Strict mode requires its enforceable resource limits and sandbox.
+Require sufficient observed live headroom after the host reserve and existing commitments, and account the planned build budget as a separate host owner; fallback accounting cannot stop an overrun.
 Never evict managed models to make a build fit without an explicit lifecycle action.
 Persist bounded JIT parallelism and cache locations as installation settings, visible in registration and the effective launch.
-Cold-start JIT remains inside ordinary startup reservations and launch process limits, not an uncharged background build.
-The existing launch path needs an enforceable JIT memory bound before enabling an installation that builds kernels at first start.
+Cold-start JIT remains charged to ordinary startup reservations; use cgroup limits when available and repeat the unenforced-memory warning when falling back to parallelism alone.
+Strict recipes that require cold JIT need the strict launch confinement too; standard recipes are not refused solely because that confinement is unavailable.
 An OOM or timeout stops only the owned worker/process group and reports failure; no automatic higher-memory retry.
 
-A durable receipt records spec/lock digests, inputs, observed toolchain, output-file manifest, build log digest, limits and result.
+A durable receipt records spec digest, optional lock digest, requested and installed versions, origins, expected/observed hashes, unknown hash coverage, observed toolchain, output-file manifest, build log digest, effective limits, fallback warnings and result.
 Keep the final venv at its original absolute path: venv shebangs are not relocatable.
 Create it in a private receipt directory, mark it complete atomically only after success, and never register an incomplete directory.
 Installed is not registered, approved, qualified or ready.
@@ -151,7 +162,7 @@ Retain the failure receipt and bounded redacted diagnostics; delete partial exec
 Verified immutable download cache entries may survive, still charged and eligible for explicit pruning.
 A registration/publication failure leaves a completed, unregistered installation with a clear retry action; do not rebuild it.
 
-Upgrade means resolve and preview a new spec/lock, install side by side, register a new name, then explicitly revise deployments.
+Upgrade means resolve and preview a new spec and optional lock, install side by side, register a new name, then explicitly revise deployments.
 Never mutate a running installation, retarget a name silently or copy approvals into a changed build.
 Rollback selects the previous installation/deployment revision and still rechecks drift and host policy.
 `engine remove NAME [--drain]` retains its existing two-phase profile retirement and never deletes installation bytes (SPEC §4.2).
@@ -214,10 +225,10 @@ Requests enumerate permissions to explain, not permissions to grant; deriving ad
 Engine registration and ordinary deployment validation recheck them even if the bundle lists none.
 Model/engine/bundle licences and required notices remain separate; a licence declaration does not manufacture access to gated weights.
 
-`content.json` is a sorted list of `{path, bytes, sha256}` for every payload file, including engine spec, lock, patches, deployments, evidence, notices and documentation.
-It excludes itself and `bundle.yaml`; the generated lock hashes both explicitly and hashes every listed payload.
-Unlisted files cannot become inputs to install/deploy, and a source build's full pinned tree has its own locked manifest.
-The resolver writes an immutable `bundle.lock.json` envelope containing `source.repository`, `source.commit`, `source.path`, publisher claim, manifest digest, bundle digest, engine lock and normalized model/drafter pins.
+`content.json` is a sorted list of `{path, bytes, sha256}` for every payload file, including engine spec, optional lock, patches, deployments, evidence, notices and documentation.
+It excludes itself and `bundle.yaml`; the generated bundle lock hashes both explicitly and hashes every listed payload.
+Unlisted bundle files cannot become inputs to install/deploy; standard-mode dependencies and build downloads remain external inputs disclosed by the plan and recorded in the receipt.
+The resolver writes an immutable `bundle.lock.json` envelope containing `source.repository`, `source.commit`, `source.path`, publisher claim, manifest digest, bundle digest, engine spec and optional strict lock, and normalized model/drafter pins.
 The immutable source commit lives in this envelope, not as a self-referential commit inside its own Git tree.
 Bundle identity is repository + full commit + path + content digest; `publisher/id` is a display/search name, never proof of ownership.
 Existing installations satisfy a requirement only with a matching engine-spec receipt and measured output identity, or an explicit manual binding with its measured fingerprint and clearly marked provenance unknown.
@@ -241,7 +252,20 @@ Evidence never grants approvals, raises resource limits or supplies trusted admi
 
 ## C. Registry
 
-Recipes CI generates a closed `kind: bundle_index`, `schema_version: 1` index after strict bundle, engine-lock, content-manifest and deployment validation.
+**Not yet decided.** Here, a registry means a place CapyCTL consults to discover bundles and their requirements before the owner chooses one.
+It is not an engine installer, an approval authority or evidence that a recipe works.
+The owner will choose the registry model after comparing these alternatives; commands below are proposed, not implemented.
+
+| Alternative | What the owner would type | Cost to run | What it can and cannot guarantee |
+|---|---|---|---|
+| Git repository of bundles, read directly | `capyctl registry add <git-url> --kind git --name community` | Maintain the repository and bundle manifests; no extra publication job or running service | A resolved commit and verified content identify fetched bundles; discovery requires reading the repository, and repository ownership does not establish code safety or qualification |
+| Generated index file published from that repository | `capyctl registry add <index-url> --kind index --name community` | Repository, CI index-generation job and static file hosting; no always-running service | A pinned index/hash enables compact discovery and validation reports; clients still verify bundle content, and an unsigned index cannot authenticate publisher claims |
+| Hosted discovery service | `capyctl registry add <service-url> --kind service --name community` | Operate, secure and update an available service and its storage | Can offer search and freshness information; availability and responses depend on its operator, and clients still need immutable bundle pins and cannot infer safety from service approval |
+
+### Candidate: generated index
+
+The following retains the initial index proposal for discussion, not as a settled requirement.
+Recipes CI could generate a closed `kind: bundle_index`, `schema_version: 1` index after strict bundle, optional engine-lock, content-manifest and deployment validation.
 Each entry contains `id`, publisher claim, description, licence, hardware summary, managed/outside marker, repository, full commit, path, bundle SHA-256 and content-manifest SHA-256.
 The index identifies the recipes commit and has a canonical payload hash excluding its own hash field.
 A refresh resolves the index repository to an immutable commit and stores that commit plus the verified payload hash; pinned HTTPS index artifacts use an owner-supplied expected SHA-256 instead.
@@ -252,7 +276,7 @@ Namespace IDs by registry; collisions are displayed with provenance, never last-
 A registry removal does not remove installed bundles or deployments; refresh cannot mutate their pinned lock.
 Unsigned registries require an explicit initial trust acknowledgement, with no special privileged registry.
 Signing, key rotation, revocation and rollback/freshness policy come later as one contract; do not describe a later signature as proof that engine code is safe.
-ADR **0045** records the bundle/index trust and identity contract.
+ADR **0045** will record the chosen bundle/registry trust and identity contract after the owner settles this choice.
 
 ---
 
@@ -271,7 +295,7 @@ No bundle at the selected directory means an actionable error, not a scan-and-ex
 4. **Present.** Return plan ID/digest, selected host/variant, download/reuse bytes (unknown explicitly), disk/build peaks, engine installed/missing/mismatch, exact execution preview, approvals requested, licence/access requirements and fit verdict.
 5. **Install.** Explicit `engine install --bundle BUNDLE_ID --host HOST --confirm DIGEST`; refresh stale host/resource facts first.
 6. **Approve/register.** Explicit `engine add PATH --name NAME` with individually selected existing `--approve-option`, `--approve-path`, `--approve-env` and remote-code approval; preview reflects the actual post-build fingerprint.
-7. **Deploy.** `capyctl bundle deploy BUNDLE_ID --variant VARIANT --host HOST --engine NAME` submits ordinary intent; only `--activate [--wait]` starts it.
+7. **Deploy.** Separately confirm `capyctl bundle deploy BUNDLE_ID --variant VARIANT --host HOST --engine NAME --confirm DIGEST` to submit ordinary intent; only `--activate [--wait]` starts it.
 
 New `bundle plan BUNDLE_ID --host HOST` refreshes the read-only plan without re-resolving its commit.
 Fit reuses ADR 0040 §9's `fits`, `needs_room`, `does_not_fit`, `unknown` with estimated/measured provenance (`docs/design/adr/0040-web-ui.md:167-179`).
@@ -279,6 +303,8 @@ A missing engine means launch fit may be unknown, not that installation or start
 Admission rechecks current capacity and policy; a preview is not a reservation or readiness promise.
 Confirmations bind operation, host identity, variant, resolved pins/content, engine spec and toolchain, destination, limits, licence acknowledgements and policy revision.
 Installation and registration have different digests; knowing an install digest cannot authorize future remote code or a changed installed result.
+Install, register-and-approve, and deploy are three separately confirmed steps; no frontend may combine their consent into one click.
+In standard mode, an install digest binds the declared inputs, indexes, limits and disclosed resolution/network risks, not the unknown transitive artifacts that will later appear in its receipt.
 A changed input returns `confirmation_stale` and a fresh preview, not a new action under old consent.
 
 All paths use bounded normalized relative components; reject absolute paths, `..`, NUL, backslashes/drive forms, symlinks, hardlinks, devices, duplicate normalized names and case-colliding names.
@@ -286,7 +312,8 @@ Read and create beneath owned directory descriptors without following symlinks; 
 Archives are hash-verified before bounded extraction; declared compressed and expanded sizes are independently enforced.
 No archive entry may overwrite private state or another installation.
 Model-store downloads still use their existing verification, origin/secret handling and disk accounting; bundle importing does not replace that policy.
-Bundle/model/engine fetches deny loopback, link-local and private-network targets by default, including redirects and re-resolved addresses; explicit host policy can authorize a mirror.
+CapyCTL-controlled bundle/model/engine fetches deny loopback, link-local and private-network targets by default, including redirects and re-resolved addresses; explicit host policy can authorize a mirror.
+That fetch policy does not constrain arbitrary network requests made by standard-mode upstream build code.
 Never fetch embedded documentation images or follow evidence links automatically; render text with the existing UI CSP.
 
 ---
@@ -321,17 +348,19 @@ Closing either wrapper does not stop engines or the foreground/service-managed r
 | Registry impersonates a publisher or silently rolls back | Registry namespace, pinned snapshots, visible provenance, explicit new plan and no deployed mutation; unsigned initial trust is still an owner decision |
 | Git URL runs a helper, reads credentials or probes private services | Restricted transports, isolated Git config, no hooks/checkout, bounded fetch, origin/address checks and scoped host secret references |
 | Huge trees, YAML bombs, path traversal or malicious patches | Byte/file/depth/time caps, closed parser, complete manifests, no-follow descriptor-relative paths, bounded extraction and exact source patching |
-| Version/tag moves or a dependency is substituted | Immutable resolved commits plus content hashes, complete per-platform lock, one origin per artifact and no install-time resolver |
-| Build backend exfiltrates secrets, writes outside its root or exhausts memory | Explicit code-execution consent, clean environment, no-network unprivileged worker, read-only inputs, isolated writable root/caches, cgroup and disk bounds; kernel/sandbox escape and malicious toolchains remain risks |
+| Version/tag moves or a dependency is substituted | Exact declared versions, full source commits, hashed patches and index-provided artifact hash checks prevent mismatches against those declarations; standard mode does not stop an index substituting bytes within a pinned version or transitive resolution changing; optional strict locks prevent undeclared input substitution |
+| Build backend exfiltrates secrets, writes outside its root or exhausts memory | Confirmation, a clean inherited environment and cgroup limits where available reduce exposure; standard build code has the host user's filesystem and network access, and parallelism-only fallback does not prevent memory exhaustion; strict mode adds offline sandboxing and enforced limits |
 | Bundle grants remote code, widens paths or overrides launch ownership | Requests are inert; existing `engine add` approval and custom-command confirmation plus ordinary host policy and adapter checks remain mandatory |
 | Stale preview targets changed content or a different host | Domain-separated digest with host/policy/content identity and host remeasurement; registration confirms actual output after building |
 | Fake evidence or a similar device claims qualification | Validate evidence binding, exact scopes and explicit unknown/native-only labels; evidence never becomes trusted admission data or quality approval |
 | Registry Markdown attacks browser or phones home through images | Text-only rendering, no automatic remote media/evidence fetch, existing CSP and restricted desktop navigation |
 | Removal follows a link or kills unrelated work | Receipt-only ownership, no-follow deletion, retirement and verified process-exit evidence; uncertain ownership retains charges and blocks deletion |
 
-The build worker's filesystem/network isolation is a new prerequisite, not a property of a Python venv or cgroup.
+The default installer is not a sandbox: a venv isolates packages, not the user's files, credentials or network.
+CapyCTL never invokes system-package, driver or CUDA installers, but malicious upstream build code can still modify files accessible to its user; receipt-based cleanup cannot undo arbitrary such writes.
+Optional strict filesystem/network confinement is additional protection, not a property of a cgroup.
 Registration and engine execution still introduce trusted code as the host user under existing policy; hashes and confirmation do not sandbox an engine at inference time.
-No frontend or registry is allowed a trusted-local bypass.
+No frontend or registry is allowed to skip the chosen mode's checks or its confirmation warnings.
 
 ---
 
@@ -345,32 +374,35 @@ The test paths below are proposed files unless the table identifies an existing 
 | Step | Scope and primary files | CPU acceptance | Live checking / release |
 |---|---|---|---|
 | S1 | Land #264, #262 and managed recipe revisions; existing context-fit, memory policy and adapter renderers | Affected tests assert fixed-share admission and looped KV/state facts; deployment/native argv agrees | Inkling and Super VL ordinary deployments, cold/warm memory bounds, correctness and lifecycle; **0.2.0 gate** |
-| S2 | ADR 0044, SPEC amendments, closed engine spec/lock and preview; `crates/capyctl-config/src/engine_install.rs`, `crates/capyctl-config/tests/engine_install.rs` | Reject missing/transitive hashes, mutable refs, wrong platform, unsafe patches and unsupported backend; preview executes nothing | No GPU needed for parser; owner approves scope change; **0.2.0 target** |
-| S3 | User-local constrained install worker, receipts and uninstall; `crates/capyctl-agent/src/engine_install/`, `crates/capyctl-agent/tests/engine_install.rs` | Tiny offline wheel/source fixture installs in a temporary home; no network/outside writes; memory limit, cancellation/crash reconciliation, partial cleanup and in-use removal refusal | Real pinned wheel and patched source install with capped kernel builds/cold JIT; **0.2.0 target, must not ship without these checks** |
-| S4 | CLI/API install jobs and existing add-path handoff; `crates/capyctl-cli`, `crates/capyctl-management`, protocol capability; `crates/capyctl-management/tests/engine_install.rs` | Preview/confirm stale rejection, missing capability, disconnect queries same job, post-build registration approval and unchanged manual add semantics | Standalone plus remote-agent job reconnect, publication and upgrade/rollback; **0.2.0 target** |
-| S5 | ADR 0045, bundle schema/lock and safe URL importer; `crates/capyctl-config/src/bundle.rs`, `crates/capyctl-agent/src/bundles.rs`, `crates/capyctl-agent/tests/bundles.rs` | Hostile tree/archive/URL fixtures rejected; branch resolves once; no fetch-time execution; offline locked replan; outside-only deploy refused | Real recipe import, engine install/approve/deploy and source-policy enforcement; **later, after engine installation** |
-| S6 | Recipes CI index and multi-registry management; recipe `bundle.yaml`/manifests and `crates/capyctl-management/tests/registries.rs` | Deterministic index hashes, tamper/collision/rollback display, cached offline browsing, #282 evidence binding; refresh changes no deployment | Validate downloadable recipe artifacts and licence/gated-source UX; **later** |
-| S7 | Shared bundle/registry/install web pages and status snapshot; `web/src`, `crates/capyctl-management/tests/status_snapshot.rs`, `web/tests/bundles.spec.ts` | API/CLI parity, authentication, stale snapshot, redaction, all confirmation boundaries and hostile text rendered inert | Browser-to-agent install, cold managed launch, role/UI restart leaves engine owned; **later** |
-| S8 | Omarchy launcher/widget and thin desktop packaging; proposed `packaging/omarchy/`, `packaging/desktop/`, their fixture tests | Snapshot version compatibility/staleness, no secret launch args, restricted navigation, wrapper close never sends stop | Actual Omarchy session and desktop install/update/uninstall on supported architectures; **later** |
-| S9 | Registry signing and freshness/key policy, ADR 0045 amendment, registry signature fixtures | Wrong/revoked keys, replay/expiry, key rotation and unsigned-policy behavior are explicit | Initial trust/bootstrap and rotation exercise; **later** |
+| S2 | ADR 0044, SPEC amendments, engine spec, standard/optional strict modes and preview; `crates/capyctl-config/src/engine_install.rs`, `crates/capyctl-config/tests/engine_install.rs` | Reject mutable refs, inexact declared versions, unsafe patches and unsupported backend; distinguish missing index hashes from mismatches, require complete hashes only for strict locks; preview executes nothing | No GPU needed for parser; **following release, not 0.2.0** |
+| S3 | User-local installer, receipts, limits and uninstall; `crates/capyctl-agent/src/engine_install/`, `crates/capyctl-agent/tests/engine_install.rs` | Tiny standard fixture can resolve/install over network; assert receipt versions/hash coverage, cgroup cap or explicit parallelism warning, cancellation/crash cleanup and in-use removal refusal; strict fixture rejects network and outside writes | Real pinned wheel and patched source install, cold JIT, both memory-limit and warned fallback paths; **following release, not 0.2.0** |
+| S4 | CLI/API install jobs and existing add-path handoff; `crates/capyctl-cli`, `crates/capyctl-management`, protocol capability; `crates/capyctl-management/tests/engine_install.rs` | Preview/confirm stale rejection, mode/warning disclosure, missing capability, disconnect queries same job, separate post-build registration approval and unchanged manual add semantics | Standalone plus remote-agent job reconnect, publication and upgrade/rollback; **following release, not 0.2.0** |
+| S5 | ADR 0045, bundle schema/lock and safe URL importer; `crates/capyctl-config/src/bundle.rs`, `crates/capyctl-agent/src/bundles.rs`, `crates/capyctl-agent/tests/bundles.rs` | Hostile tree/archive/URL fixtures rejected; branch resolves once; no fetch-time execution; offline locked replan; outside-only deploy refused | Real recipe import, three confirmed install/register/deploy steps and source-policy enforcement; **following release, after engine installation** |
+| S6 | Owner-selected registry model; candidate recipes CI index and multi-registry management; recipe `bundle.yaml`/manifests and `crates/capyctl-management/tests/registries.rs` | After the model decision: verify pinned content, tamper/collision handling, cached offline browsing, #282 evidence binding and refresh changing no deployment; candidate index also has deterministic hashes | Validate downloadable recipe artifacts and licence/gated-source UX; **following release; registry model undecided** |
+| S7 | Shared bundle/registry/install web pages and status snapshot; `web/src`, `crates/capyctl-management/tests/status_snapshot.rs`, `web/tests/bundles.spec.ts` | API/CLI parity, authentication, stale snapshot, redaction, three confirmation boundaries, fallback warnings and hostile text rendered inert | Browser-to-agent install, cold managed launch, role/UI restart leaves engine owned; **following release** |
+| S8 | Omarchy launcher/widget and thin desktop packaging; proposed `packaging/omarchy/`, `packaging/desktop/`, their fixture tests | Snapshot version compatibility/staleness, no secret launch args, restricted navigation, wrapper close never sends stop | Actual Omarchy session and desktop install/update/uninstall on supported architectures; **following release** |
+| S9 | Registry signing and freshness/key policy, ADR 0045 amendment, registry signature fixtures | Wrong/revoked keys, replay/expiry, key rotation and unsigned-policy behavior are explicit | Initial trust/bootstrap and rotation exercise; **after the unsigned registry, not 0.2.0** |
 
-S2 depends on the owner's approval of ADR 0044; S3 depends on S2; S4 depends on S3.
-S5 follows S4 and #282; S6 follows S5; S7 follows S4–S6; S8 follows S7; S9 follows S6.
-The 0.2.0 target for S2–S4 is a recommendation, not an existing release promise; S1 remains mandatory even if installation misses that release.
-Do not advertise URL installation, a registry or four finished frontends in 0.2.0 unless their complete later gates actually land.
+S2 requires ADR 0044 to record the owner's narrow scope approval and lighter default; S3 depends on S2; S4 depends on S3.
+S5 follows S4 and #282; S6 requires the owner's registry-model decision and follows S5; S7 follows S4–S6; S8 follows S7; S9 follows S6.
+The owner limits 0.2.0 to S1: #264, #262 and their ordinary managed recipes.
+S2–S8 move to the following release in this order; S9 remains a later signing step, not an installation prerequisite.
+Do not advertise engine installation, URL installation, a registry or new desktop/Omarchy frontends as 0.2.0 features.
 Affected-crate CPU tests, affected-crate clippy and formatting accompany implementation; no design-only change claims runtime verification.
 
 ---
 
-## H. Eight owner decisions
+## H. Eight owner choices
 
-| # | Decision | Recommended answer and reason |
+Owner decisions from 2026-11-30 supersede the earlier release and installer recommendations; the registry model is still open.
+
+| # | Decision | Owner answer or remaining recommendation and reason |
 |---|---|---|
 | 1 | Permit engine installation despite current §1.2? | **Yes, the narrow ADR 0044 exception above.** Explicit user-local engine builds are necessary; drivers, system packages, CUDA changes and implicit installation stay excluded. |
-| 2 | What enters 0.2.0? | **S1 required; S2–S4 targeted only with live checks; bundles/registry/frontends later.** This preserves the managed-model commitment and delivers installation before a distribution layer. |
-| 3 | Execute existing recipe installers? | **No; translate them into closed engine specs and locks.** Scripts lack a predictable preview and their dependency resolution is not a lock; upstream build code still needs explicit consent. |
-| 4 | What if build confinement or full dependency hashes are unavailable? | **Refuse managed installation and keep manual `engine add` available.** A venv and MAX_JOBS do not enforce isolation or memory bounds. |
-| 5 | How is an unsigned registry trusted initially? | **Owner opts into each URL, with pinned snapshot/hash and visible unsigned status; signatures later.** Checksums alone cannot establish publisher identity. |
+| 2 | What enters 0.2.0? | **Owner decided: S1 only, the two fixes #264/#262 and managed recipes.** Engine installation S2–S4 and subsequent bundle/frontend work move to the following release; this keeps 0.2.0 focused on ordinary managed model support. |
+| 3 | Execute existing recipe installers? | **No; translate them into closed engine specs with optional strict locks.** Nothing runs at fetch time and recipe scripts are never executed; upstream build code still needs explicit consent. |
+| 4 | What if confinement or full dependency hashes are unavailable? | **Owner decided: use the lighter standard mode.** Exact declared versions/full commits, hashed patches, index-provided hash checks and observed receipts remain; allow network and warn before parallelism-only builds without cgroups. Authors may opt into fully locked, offline sandboxed strict mode. |
+| 5 | What is the registry? | **Undecided: compare direct Git, a generated static index and a hosted service in §C before choosing.** The static index remains a candidate, not an approved requirement; publisher claims and checksums alone do not establish trust. |
 | 6 | Should bundles install, approve and start in one click? | **No; separate previewed install, actual-output registration/approval and deployment/activation.** Build outputs and requested host permissions are different consent boundaries. |
 | 7 | How should native-only recipes appear? | **Keep `outside_capyctl` entries, evidence and incompatibility reasons, but no native launch button.** This preserves useful measurements without inventing managed capability or bypassing #262/#264. |
 | 8 | How much logic belongs in desktop and Omarchy? | **Thin UI/launcher wrappers and one versioned redacted status snapshot.** Shared management semantics prevent four competing lifecycle owners; choose wrapper tooling in its packaging plan. |
