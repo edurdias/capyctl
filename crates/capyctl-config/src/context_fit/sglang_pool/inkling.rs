@@ -465,3 +465,24 @@ pub(super) fn sized_pool(
         ..SglangPool::default()
     })
 }
+
+/// SPEC §§7.5, 17 / A25–A26: a physical-domain share does not establish
+/// a KV grant. Keep known geometry without inventing native allocations.
+pub(super) fn engine_sized_pool(
+    settings: &SglangLaunchSettings,
+    args: &[String],
+    config: &Value,
+    draft: Option<Result<&Value, &str>>,
+) -> Result<SglangPool, String> {
+    let (layout, _, _) = launch_layout(settings, args, config, draft)?;
+    Ok(SglangPool {
+        reason: Some(
+            "fixed memory share: Inkling native KV/state capacity is unknown until startup".into(),
+        ),
+        looped: Some(InklingPool {
+            layout,
+            allocation: None,
+        }),
+        ..SglangPool::default()
+    })
+}
