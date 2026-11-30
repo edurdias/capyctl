@@ -53,6 +53,17 @@ pub fn render(command: &Command, value: &Value, context: &Context) -> String {
         }
         Command::EngineAdd { .. } | Command::EngineAddCustom { .. } => engine_add(value),
         Command::EngineRemove { .. } => engine_remove(value),
+        // SPEC §15.3, ADR 0044: enumerate every plan field, including null
+        // (unknown) values and nested downloads, invocations and warnings.
+        Command::EngineInstall { .. } => {
+            let mut detail = Detail::new("Engine installation preview (read-only)");
+            if let Some(fields) = value.as_object() {
+                for (key, value) in fields {
+                    detail = detail.row(key, value.to_string());
+                }
+            }
+            detail.render()
+        }
         Command::Drain { host, .. } => drain(host.as_deref(), value),
         Command::Revoke { host } => revoke(host, value),
         Command::PruneSources { .. } => prune(value),

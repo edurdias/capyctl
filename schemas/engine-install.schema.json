@@ -1,0 +1,634 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "engine-install.schema.json",
+  "title": "Engine installation v1 (ADR 0044 / T54)",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "kind": {
+      "const": "engine_install"
+    },
+    "engine": {
+      "enum": [
+        "sglang",
+        "vllm",
+        "llamacpp",
+        "tensorfold",
+        "tensorrt_llm"
+      ]
+    },
+    "platform": {
+      "$ref": "#/$defs/platform"
+    },
+    "python": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/python"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "source": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/source"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "package": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/package"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "archive": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/artifact"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "package_indexes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/index"
+      }
+    },
+    "install": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "enum": [
+            "standard",
+            "strict"
+          ],
+          "default": "standard"
+        }
+      },
+      "required": []
+    },
+    "lock": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/file_pin"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "patches": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/patch"
+      },
+      "maxItems": 128
+    },
+    "build": {
+      "$ref": "#/$defs/build"
+    },
+    "prerequisites": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cuda_toolkit": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9]+(?:\\.[0-9]+)+(?:[-_.]?(?:a|b|rc|dev|post)[0-9]+|-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?(?:\\+[0-9A-Za-z]+(?:[._-][0-9A-Za-z]+)*)?$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "compiler": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/compiler"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": []
+    }
+  },
+  "required": [
+    "schema_version",
+    "kind",
+    "engine",
+    "platform",
+    "build"
+  ],
+  "$defs": {
+    "platform": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "os": {
+          "const": "linux"
+        },
+        "arch": {
+          "enum": [
+            "aarch64",
+            "x86_64"
+          ]
+        }
+      },
+      "required": [
+        "os",
+        "arch"
+      ]
+    },
+    "python": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+        }
+      },
+      "required": [
+        "version"
+      ]
+    },
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://[^/@?#]+(?:/[^?#]*)?$"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "url",
+        "bytes"
+      ]
+    },
+    "package": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^[0-9]+(?:\\.[0-9]+)+(?:[-_.]?(?:a|b|rc|dev|post)[0-9]+|-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?(?:\\+[0-9A-Za-z]+(?:[._-][0-9A-Za-z]+)*)?$"
+        },
+        "index": {
+          "type": "string"
+        },
+        "artifact": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/artifact"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "index"
+      ]
+    },
+    "index": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://[^/@?#]+(?:/[^?#]*)?$"
+        }
+      },
+      "required": [
+        "id",
+        "url"
+      ]
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "git": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://[^/@?#]+(?:/[^?#]*)?$"
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "subdirectory": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?!.*(?:^|/)(?:\\.|\\.\\.)(?:/|$))(?!.*[\\\\:\\x00])[^/]+(?:/[^/]+)*$",
+              "maxLength": 4096
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tree_sha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "git",
+        "commit"
+      ]
+    },
+    "patch": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "pattern": "^(?!.*(?:^|/)(?:\\.|\\.\\.)(?:/|$))(?!.*[\\\\:\\x00])[^/]+(?:/[^/]+)*$",
+          "maxLength": 4096
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "strip": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16
+        }
+      },
+      "required": [
+        "path",
+        "sha256",
+        "strip"
+      ]
+    },
+    "file_pin": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "pattern": "^(?!.*(?:^|/)(?:\\.|\\.\\.)(?:/|$))(?!.*[\\\\:\\x00])[^/]+(?:/[^/]+)*$",
+          "maxLength": 4096
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "path",
+        "sha256"
+      ]
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "memory": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*(B|KiB|MiB|GiB|TiB)$"
+        },
+        "swap": {
+          "type": "string",
+          "pattern": "^[0-9]+(B|KiB|MiB|GiB|TiB)$"
+        },
+        "cpus": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "timeout": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*(s|m|h)$"
+        },
+        "disk": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*(B|KiB|MiB|GiB|TiB)$"
+        },
+        "processes": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "memory",
+        "swap",
+        "cpus",
+        "timeout",
+        "disk"
+      ]
+    },
+    "compiler": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "enum": [
+            "gcc",
+            "clang"
+          ]
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^[0-9]+(?:\\.[0-9]+)+(?:[-_.]?(?:a|b|rc|dev|post)[0-9]+|-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?(?:\\+[0-9A-Za-z]+(?:[._-][0-9A-Za-z]+)*)?$"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ]
+    },
+    "cmake": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "build_type": {
+          "enum": [
+            "Release",
+            "RelWithDebInfo"
+          ]
+        },
+        "cuda": {
+          "type": "boolean"
+        },
+        "cuda_architectures": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          }
+        }
+      },
+      "required": [
+        "build_type"
+      ]
+    },
+    "tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "enum": [
+            "git",
+            "cmake",
+            "ninja",
+            "gcc",
+            "clang",
+            "rust",
+            "cargo"
+          ]
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^[0-9]+(?:\\.[0-9]+)+(?:[-_.]?(?:a|b|rc|dev|post)[0-9]+|-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?(?:\\+[0-9A-Za-z]+(?:[._-][0-9A-Za-z]+)*)?$"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ]
+    },
+    "build": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "backend": {
+          "enum": [
+            "python_wheel",
+            "cmake",
+            "native_archive"
+          ]
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "MAX_JOBS": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "CMAKE_BUILD_PARALLEL_LEVEL": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "NVCC_THREADS": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "CARGO_BUILD_JOBS": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "NINJA_NUM_JOBS": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "OMP_NUM_THREADS": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "TORCH_CUDA_ARCH_LIST": {
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^[0-9]+\\.[0-9]+(?:\\+PTX)?(?:;[0-9]+\\.[0-9]+(?:\\+PTX)?)*$"
+            }
+          },
+          "required": []
+        },
+        "limits": {
+          "$ref": "#/$defs/limits"
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/tool"
+          }
+        },
+        "packages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/package"
+          }
+        },
+        "cmake": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/cmake"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "backend",
+        "limits"
+      ]
+    }
+  },
+  "oneOf": [
+    {
+      "required": [
+        "source"
+      ],
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/source"
+        },
+        "package": {
+          "type": "null"
+        },
+        "archive": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "required": [
+        "package"
+      ],
+      "properties": {
+        "package": {
+          "$ref": "#/$defs/package"
+        },
+        "source": {
+          "type": "null"
+        },
+        "archive": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "required": [
+        "archive"
+      ],
+      "properties": {
+        "archive": {
+          "$ref": "#/$defs/artifact"
+        },
+        "source": {
+          "type": "null"
+        },
+        "package": {
+          "type": "null"
+        }
+      }
+    }
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "install": {
+            "properties": {
+              "mode": {
+                "const": "strict"
+              }
+            },
+            "required": [
+              "mode"
+            ]
+          }
+        },
+        "required": [
+          "install"
+        ]
+      },
+      "then": {
+        "required": [
+          "lock"
+        ],
+        "properties": {
+          "lock": {
+            "$ref": "#/$defs/file_pin"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "lock": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {"properties": {"build": {"properties": {"backend": {"const": "python_wheel"}}}}},
+      "then": {
+        "required": ["python", "package_indexes"],
+        "properties": {"python": {"$ref": "#/$defs/python"}, "package_indexes": {"minItems": 1}, "archive": {"type": "null"}}
+      },
+      "else": {
+        "properties": {"python": {"type": "null"}, "package_indexes": {"maxItems": 0}, "package": {"type": "null"}, "build": {"properties": {"packages": {"maxItems": 0}}}}
+      }
+    },
+    {
+      "if": {"properties": {"build": {"properties": {"backend": {"const": "cmake"}}}}},
+      "then": {"required": ["source"], "properties": {"source": {"$ref": "#/$defs/source"}, "build": {"required": ["cmake"], "properties": {"cmake": {"$ref": "#/$defs/cmake"}}}}}
+    },
+    {
+      "if": {"properties": {"build": {"properties": {"backend": {"const": "native_archive"}}}}},
+      "then": {"required": ["archive"], "properties": {"archive": {"$ref": "#/$defs/artifact"}, "patches": {"maxItems": 0}, "build": {"properties": {"env": {"maxProperties": 0}, "tools": {"maxItems": 0}, "cmake": {"type": "null"}}}}}
+    }
+  ]
+}

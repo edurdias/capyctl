@@ -2,6 +2,48 @@ use capyctl_cli::grammar::{
     parse, parse_invocation, Command, InitTarget, LifecycleAction, ListResource, Resource, Role,
 };
 
+// T54: preview is explicit; execution flags and implicit spec paths do not exist.
+#[test]
+fn engine_install_preview_grammar() {
+    let invocation = parse_invocation([
+        "capyctl",
+        "engine",
+        "install",
+        "--file",
+        "engine.yaml",
+        "--preview",
+        "--format",
+        "json",
+    ])
+    .unwrap();
+    assert_eq!(
+        invocation.command,
+        Command::EngineInstall {
+            file: "engine.yaml".into(),
+            preview: true
+        }
+    );
+    assert_eq!(invocation.format.as_deref(), Some("json"));
+    assert_eq!(invocation.command.label(), "engine install");
+    assert!(matches!(
+        parse(["capyctl", "engine", "install", "--file", "engine.yaml"]),
+        Ok(Command::EngineInstall { preview: false, .. })
+    ));
+    assert!(parse(["capyctl", "engine", "install", "--preview"]).is_err());
+    for flag in ["--yes", "--confirm", "--host"] {
+        assert!(parse([
+            "capyctl",
+            "engine",
+            "install",
+            "--file",
+            "engine.yaml",
+            "--preview",
+            flag,
+        ])
+        .is_err());
+    }
+}
+
 #[test]
 fn action_first_grammar() {
     assert!(matches!(

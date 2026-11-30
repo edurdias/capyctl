@@ -205,7 +205,7 @@ fn main() -> ExitCode {
             format,
         );
     }
-    // ADR 0018: engine registration, on this machine, through its role's socket.
+    // ADR 0018 / ADR 0044: local registration or read-only installation preview.
     if capyctl_cli::engine::is_engine_command(&invocation.command) {
         let runtime = match tokio::runtime::Runtime::new() {
             Ok(runtime) => runtime,

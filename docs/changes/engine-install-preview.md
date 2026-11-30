@@ -1,0 +1,11 @@
+# Status: Declarative engine-install preview — 2026-11-30 (branch `feat/engine-install-spec`)
+
+The owner approved the narrow user-local engine-installation and selected-engine kernel/JIT exception in [ADR 0044](../design/adr/0044-engine-installation.md), amending SPEC §§1.2, 4.2, 14 and 15.1–15.3. Installation, registration-and-approval, and deployment remain separately confirmed. Standard mode is the default; fully locked offline sandboxed strict mode is optional. Persisted build/JIT settings use ADR 0014 amendment A27; custom-engine gates remain unchanged.
+
+S2 adds a closed declarative engine-spec parser and read-only preview: exact declared versions and source commits, verified patch inputs, standard/strict mode distinctions, honest unknown hash/download coverage and explicit network/resource-limit warnings. Parsing and preview do not execute an installer, package import, version check or build metadata hook. Installation, uninstall, durable execution jobs and install CLI/API effects remain unimplemented. This work is for a future release following 0.2.0, not a 0.2.0 feature.
+
+SPEC acceptance T54 covers hostile-input rejection, supplied-hash mismatches versus missing hashes, complete strict locks, preview disclosure and no execution or input mutation. The focused engine-install config suite passed 17 tests; the shared strict-YAML parser passed 15 tests; the CLI engine-install and grammar suites passed 35 tests. Formatting and affected-crate all-target clippy passed with warnings denied. A dedicated preview test denies filesystem opens, network and process creation at the system-call boundary. CPU and Fake-engine tests are not qualification. Real pinned-wheel and patched-source installation, cold JIT, enforced limits and warned fallback, cancellation/recovery and in-use removal require later implementation and live checking.
+
+# Release note: Engines
+
+- **Inspect declarative engine-install inputs without running them.** Read-only parsing and preview distinguish standard mode from optional strict locks and disclose unknown downloads, hash coverage and resource-limit warnings. Installation itself is not implemented; registration and deployment remain separate actions. Planned for a release after 0.2.0.

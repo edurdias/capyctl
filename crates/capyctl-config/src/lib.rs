@@ -21,6 +21,8 @@ pub mod deployment_defaults;
 pub mod deployment_pin;
 pub mod effective;
 pub mod engine_env;
+// ADR 0044 / T54: declarative installation inputs and read-only preview.
+pub mod engine_install;
 pub mod engine_policy;
 // Owner rule 2026-09-25: the engine-installation settings of a role, three
 // ways (flag > environment > YAML > default), shared by host and standalone.

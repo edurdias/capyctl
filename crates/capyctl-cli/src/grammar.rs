@@ -206,6 +206,11 @@ pub enum Command {
     EngineDetect {
         paths: Vec<PathBuf>,
     },
+    // SPEC §15.3, ADR 0044: this build only reads and previews engine specs.
+    EngineInstall {
+        file: PathBuf,
+        preview: bool,
+    },
     /// ADR 0018 §1: register an installation as a runtime profile.
     EngineAdd {
         path: Option<PathBuf>,
@@ -344,6 +349,7 @@ impl Command {
                 format!("prune sources{}", if *apply { " --apply" } else { "" })
             }
             Command::EngineDetect { .. } => "engine detect".into(),
+            Command::EngineInstall { .. } => "engine install".into(),
             Command::EngineAdd { .. } | Command::EngineAddCustom { .. } => "engine add".into(),
             Command::EngineList => "engine list".into(),
             Command::EngineRemove { name, .. } => format!("engine remove {name}"),
@@ -549,8 +555,8 @@ enum CliCommand {
         #[command(subcommand)]
         resource: PruneArgs,
     },
-    /// Register, list or remove the vLLM, SGLang, TensorFold and llama.cpp installations on this
-    /// machine. Each one becomes a runtime profile deployments can name.
+    /// Inspect installation plans or register, list and remove existing engines
+    /// on this machine. Registration creates runtime profiles deployments can name.
     Engine {
         #[command(subcommand)]
         action: EngineArgs,
@@ -568,6 +574,16 @@ enum EngineArgs {
         /// Also scan this directory (repeatable).
         #[arg(long = "path")]
         paths: Vec<PathBuf>,
+    },
+    /// Preview a user-local engine installation without executing anything.
+    /// Installation itself is not implemented in this build.
+    Install {
+        /// The engine installation specification.
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        /// Read and verify local inputs, then show the plan. Executes nothing.
+        #[arg(long)]
+        preview: bool,
     },
     /// Register an installation as a runtime profile and publish it.
     Add {
@@ -1434,6 +1450,7 @@ impl From<CliCommand> for Command {
             },
             CliCommand::Engine { action } => match action {
                 EngineArgs::Detect { paths } => Command::EngineDetect { paths },
+                EngineArgs::Install { file, preview } => Command::EngineInstall { file, preview },
                 // ADR 0031 §1: clap makes `--custom` exclude the positional
                 // path and the known-engine flags, and require `--name` and
                 // `--manifest`.
