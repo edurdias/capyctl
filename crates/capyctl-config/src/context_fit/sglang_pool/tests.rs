@@ -1439,3 +1439,89 @@ fn inkling_unaccounted_shapes_precision_and_state_are_refused() {
     changed["mtp_config"]["torch_dtype"] = json!("float16");
     assert!(pool(&settings, &changed).unwrap_err().contains("precision"));
 }
+
+// T53 / ADR 0014 A25–A26: a share retains requirements, never inferred capacity.
+#[test]
+fn inkling_fixed_share_keeps_context_and_unknown_native_allocations() {
+    use capyctl_domain::launch::MemoryShare;
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("config.json"),
+        include_str!("inkling_config.json"),
+    )
+    .unwrap();
+    let mut settings = inkling_settings();
+    settings.common.context_length = Some(262_144);
+    settings.memory.share = Some(MemoryShare {
+        units: 8_000_000_000,
+        total_bytes: 128 * GIB,
+    });
+    for cap in [None, Some(300_000)] {
+        settings.max_total_tokens = cap;
+        let sized = sglang_sizing_for_launch(&settings, &[], Some(root.path()), None);
+        let breakdown = sized.breakdown().unwrap();
+        assert_eq!(breakdown.context.tokens, Some(262_144));
+        assert_eq!(
+            breakdown.context.source,
+            super::super::ContextSource::Declared
+        );
+        assert_eq!(breakdown.kv_tokens, None);
+        assert_eq!(breakdown.kv_bytes_per_token, None);
+        assert_eq!(breakdown.recurrent_slots, None);
+        assert_eq!(breakdown.recurrent_bytes, None);
+        assert_eq!(breakdown.speculative_scratch_bytes, None);
+        let looped = breakdown.looped.as_ref().unwrap();
+        assert_eq!(looped.layout.visits, 48);
+        assert!(looped.allocation.is_none());
+        assert_eq!(sized.settings().unwrap(), &settings);
+        let generic = super::super::sglang_sizing::fixed_share(&settings);
+        assert_eq!(
+            breakdown.static_bytes,
+            generic.breakdown().unwrap().static_bytes
+        );
+        let original = looped.clone();
+        settings.memory.share.as_mut().unwrap().total_bytes = 160 * GIB;
+        let larger = sglang_sizing_for_launch(&settings, &[], Some(root.path()), None);
+        assert_eq!(larger.breakdown().unwrap().looped.as_ref(), Some(&original));
+        assert_eq!(larger.settings().unwrap().max_total_tokens, cap);
+    }
+}
+
+// T53: the lower public shortcut and launch path both refuse unknown loop layouts.
+#[test]
+fn inkling_fixed_share_still_validates_shapes_precision_and_overrides() {
+    use capyctl_domain::launch::MemoryShare;
+    let mut settings = inkling_settings();
+    settings.common.context_length = Some(262_144);
+    settings.memory.share = Some(MemoryShare {
+        units: 8_000_000_000,
+        total_bytes: 128 * GIB,
+    });
+    let root = tempfile::tempdir().unwrap();
+    let config = inkling_config();
+    let mut bad_shape = config.clone();
+    bad_shape["text_config"]["loop_config"]["is_varloop"] = json!(true);
+    let mut bad_precision = settings.clone();
+    bad_precision.common.kv_cache_dtype = Some("fp8_e4m3".into());
+    let mut bad_args = settings.clone();
+    bad_args
+        .extra_args
+        .push("--inkling2-loop-share-cache".into());
+    for (settings, config) in [
+        (&settings, &bad_shape),
+        (&bad_precision, &config),
+        (&bad_args, &config),
+    ] {
+        assert!(pool(settings, config).is_err());
+        std::fs::write(
+            root.path().join("config.json"),
+            serde_json::to_vec(config).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            sglang_sizing_for_launch(settings, &[], Some(root.path()), None)
+                .settings()
+                .is_err()
+        );
+    }
+}

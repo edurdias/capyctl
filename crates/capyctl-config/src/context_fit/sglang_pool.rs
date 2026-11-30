@@ -452,6 +452,17 @@ pub fn sglang_pool(
         .chain(&settings.extra_args)
         .cloned()
         .collect();
+    // ADR 0014 A25–A26: even public pool sizing must validate looped shares.
+    if settings.memory.share.is_some() {
+        return match config {
+            Ok(config) if inkling::is_looped(config) => {
+                inkling::engine_sized_pool(settings, &args, config, draft)
+            }
+            _ => Ok(left_to_sglang(
+                "fixed memory share: native KV/state capacity is unknown until startup",
+            )),
+        };
+    }
     let fixed_state = config
         .as_ref()
         .ok()
@@ -1050,11 +1061,6 @@ pub fn sglang_sizing_for_launch(
     checkpoint_root: Option<&Path>,
     draft_root: Option<&Path>,
 ) -> super::SglangSizing {
-    // SPEC §8.2 / T52: leave every native pool at its declared/engine value.
-    // The share ceiling is not a KV byte grant for dense, hybrid or ReplaySSM.
-    if settings.memory.share.is_some() {
-        return super::sglang_sizing::fixed_share(settings);
-    }
     let config = checkpoint_root
         .ok_or_else(|| "the deployment resolves to no checkpoint directory".to_owned())
         .and_then(read_model_config);
@@ -1069,6 +1075,18 @@ pub fn sglang_sizing_for_launch(
         })
     });
     let draft = draft_path.as_deref().map(read_model_config);
+    // ADR 0014 A25–A26: inspect looped layouts before the native share shortcut.
+    if settings.memory.share.is_some() {
+        let pool = sglang_pool(
+            settings,
+            profile_args,
+            config.as_ref().map_err(Clone::clone),
+            draft
+                .as_ref()
+                .map(|config| config.as_ref().map_err(String::as_str)),
+        );
+        return super::sglang_sizing::fixed_share_pool(settings, pool);
+    }
     // A revision that declares its request and KV cache is not re-resolved
     // with the measured weights (found live 2026-10-03), so the launch sizes
     // them here, where it reads the checkpoint: the weight files of the

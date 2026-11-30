@@ -8,6 +8,17 @@ use serde_json::{json, Value};
 // visit-aware context, target/draft KV bound and convolution-slot allocation.
 #[test]
 fn inkling_managed_render_uses_the_looped_assessment() {
+    check_managed_render(false, None);
+}
+
+// T53: the native share survives frozen rendering without derived pool flags.
+#[test]
+fn inkling_fixed_share_render_keeps_native_pools_and_explicit_cap() {
+    check_managed_render(true, None);
+    check_managed_render(true, Some(300_000));
+}
+
+fn check_managed_render(share: bool, cap: Option<u32>) {
     let root = tempfile::tempdir().unwrap();
     let checkpoint = root.path().join("model");
     std::fs::create_dir(&checkpoint).unwrap();
@@ -42,6 +53,14 @@ fn inkling_managed_render_uses_the_looped_assessment() {
         "--speculative-num-draft-tokens",
         "8"
     ]);
+    if share {
+        host["resource_policy"]["domains"]["unified"]["managed_limit"] = json!("240GiB");
+        deployment["engine_config"]["memory"] = json!({"share": 0.80});
+        deployment["engine_config"]["context_length"] = json!(262_144);
+        if let Some(cap) = cap {
+            deployment["engine_config"]["sglang"]["max_total_tokens"] = json!(cap);
+        }
+    }
     let effective = resolve_effective_with_checkpoint(
         &deployment,
         &host,
@@ -66,10 +85,20 @@ fn inkling_managed_render_uses_the_looped_assessment() {
     let rendered = SglangLaunch::from_frozen(&frozen).unwrap();
     let public = rendered.public_metadata();
     let settings = &public["settings"];
-    assert_eq!(settings["context_length"], json!(1_048_576));
-    assert_eq!(settings["max_total_tokens"], json!(1_117_952));
+    if share {
+        assert_eq!(settings["context_length"], json!(262_144));
+        assert_eq!(
+            settings["memory"]["share"]["units"],
+            json!(8_000_000_000_u64)
+        );
+        assert_eq!(settings["max_total_tokens"], json!(cap));
+        assert!(settings["max_mamba_cache_size"].is_null());
+    } else {
+        assert_eq!(settings["context_length"], json!(1_048_576));
+        assert_eq!(settings["max_total_tokens"], json!(1_117_952));
+        assert_eq!(settings["max_mamba_cache_size"], json!(240));
+    }
     assert_eq!(settings["max_running_requests"], json!(48));
-    assert_eq!(settings["max_mamba_cache_size"], json!(240));
     assert_eq!(settings["reasoning_parser"], json!("inkling"));
     assert_eq!(settings["tool_call_parser"], json!("inkling2"));
 }

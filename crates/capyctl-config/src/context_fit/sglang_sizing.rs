@@ -80,11 +80,33 @@ pub(super) fn fixed_share(settings: &SglangLaunchSettings) -> SglangSizing {
             .expect("fixed-share sizing")
             .pool_bytes()
             .expect("validated memory share ceiling"),
+        looped: None,
     };
     SglangSizing {
         context,
         resolved: Ok((settings.clone(), breakdown)),
     }
+}
+
+/// ADR 0014 A25–A26: retain validated loop facts without claiming capacity.
+pub(super) fn fixed_share_pool(
+    settings: &SglangLaunchSettings,
+    pool: Result<SglangPool, String>,
+) -> SglangSizing {
+    let mut sizing = fixed_share(settings);
+    match pool {
+        Ok(pool) => {
+            if pool.looped.is_some() {
+                sizing.context.reason = pool.reason;
+                let (_, breakdown) = sizing.resolved.as_mut().expect("fixed-share assessment");
+                breakdown.context = sizing.context.clone();
+                breakdown.kv_tokens = None;
+                breakdown.looped = pool.looped;
+            }
+        }
+        Err(reason) => sizing.resolved = Err(reason),
+    }
+    sizing
 }
 
 pub(super) fn resolve(
