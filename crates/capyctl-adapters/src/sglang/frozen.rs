@@ -27,19 +27,9 @@ pub fn frozen_from_effective(
             ));
         }
     };
-    // ADR 0014 §5 (owner decision 2026-09-25): an undeclared context is fitted
-    // to the KV cache grant from the checkpoint's configuration, read here
-    // where the checkpoint is, and rendered as `--context-length`. The digest
-    // below covers the value the entry is given.
-    let mut settings = declared.clone();
-    settings.common.context_length =
-        capyctl_config::context_fit::fit_for_effective(effective).tokens;
-    // ADR 0014 amendment A14 (owner decision 2026-10-03): `memory.kv_cache` is
-    // SGLang's KV pool, in tokens, and a hybrid model's recurrent state is
-    // sized for its running requests beside it; a state that does not fit
-    // the memory request is refused here, before anything starts.
-    // ADR 0008 amendment 2026-10-08: a declared drafter is read where the
-    // launch reads it, the directory CapyCTL materialized.
+    // SPEC §§7.5, 8.1–8.2 / ADR 0014 A14: fit and render from one immutable
+    // host-local assessment. A state pool that does not fit refuses the launch.
+    // ADR 0008: a declared drafter is read where the launch reads it.
     let draft_root = effective
         .model
         .draft
@@ -50,8 +40,8 @@ pub fn frozen_from_effective(
             })
         })
         .transpose()?;
-    let pool = capyctl_config::context_fit::sglang_pool_for_launch(
-        &settings,
+    let sizing = capyctl_config::context_fit::sglang_sizing_for_launch(
+        declared,
         &profile.args,
         effective
             .model
@@ -59,20 +49,11 @@ pub fn frozen_from_effective(
             .as_deref()
             .map(std::path::Path::new),
         draft_root.as_deref().map(std::path::Path::new),
-    )
-    .map_err(RuntimeError::Refused)?;
-    settings.max_total_tokens = settings.max_total_tokens.or(pool.max_total_tokens);
-    if let Some(running) = pool.max_running_requests {
-        settings.common.max_concurrent_requests = Some(running);
-    }
-    settings.max_mamba_cache_size = pool.max_mamba_cache_size;
-    settings.static_allowance_bytes = pool.static_allowance;
-    // The static pool holds the weights, the KV cache, the state and SGLang's
-    // own allocations (unified memory only): what it takes beyond the request
-    // less the margin comes out of the margin.
-    if let Some(static_bytes) = pool.static_bytes {
-        settings.memory.margin_bytes = settings.memory.request_bytes - static_bytes;
-    }
+    );
+    let mut settings = sizing
+        .settings()
+        .map_err(|reason| RuntimeError::Refused(reason.to_owned()))?
+        .clone();
     // ADR 0024 (owner decision 2026-10-03): the parsers chosen by model
     // family from the checkpoint read here, unless the deployment named or
     // turned them off or its extras already pass them. The digest covers them.

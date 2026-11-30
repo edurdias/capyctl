@@ -851,3 +851,54 @@ fn a_derived_discrete_request_holds_the_state_the_card_fits() {
     assert_eq!(settings["max_mamba_cache_size"], json!(35));
     assert_eq!(settings["max_total_tokens"], json!(2 * GIB / 32768));
 }
+
+// T14/T39: the immutable physical assessment and the protected renderer agree
+// on ReplaySSM, including argument-owned slots and explicitly declared limits.
+#[test]
+fn sglang_replayssm_renders_the_shared_sizing_result() {
+    let (_store, effective) = sized_sglang(&qwen38_27b(), Some(21_920_000_000), |d| {
+        d["engine_config"]["memory"] = json!({"request": "79GiB", "kv_cache": "29GiB"});
+        d["engine_config"]["context_length"] = json!(12345);
+        d["engine_config"]["max_concurrent_requests"] = json!(22);
+        d["engine_config"]["sglang"]["max_total_tokens"] = json!(23456);
+        d["engine_config"]["accept_extra_args"] = json!(true);
+        d["engine_config"]["extra_args"] = json!([
+            "--speculative-algorithm",
+            "EAGLE",
+            "--speculative-num-draft-tokens",
+            "4",
+            "--max-mamba-cache-size",
+            "110",
+            "--enable-linear-replayssm-spec"
+        ]);
+    });
+    let capyctl_domain::launch::LaunchSettings::Sglang(settings) = &effective.engine_config else {
+        panic!("SGLang settings");
+    };
+    let sizing = capyctl_config::context_fit::sglang_sizing_for_launch(
+        settings,
+        &effective.profile.args,
+        effective
+            .model
+            .resolved_path
+            .as_deref()
+            .map(std::path::Path::new),
+        None,
+    );
+    let physical = sizing.breakdown().unwrap();
+    let rendered = sglang_public(&effective);
+    assert_eq!(rendered["context_length"], json!(12345));
+    assert_eq!(rendered["max_total_tokens"], json!(23456));
+    assert_eq!(rendered["max_running_requests"], json!(22));
+    assert!(rendered.get("max_mamba_cache_size").is_none());
+    assert_eq!(physical.context.tokens, Some(12345));
+    assert_eq!(physical.kv_tokens, Some(23456));
+    assert_eq!(physical.recurrent_slots, Some(110));
+    assert_eq!(physical.recurrent_bytes, Some(111 * 153_944_064));
+    assert_eq!(physical.speculative_scratch_bytes, Some(23 * 31_211_520));
+    assert_eq!(
+        rendered["memory"]["static_bytes"],
+        json!(physical.static_bytes)
+    );
+    assert_eq!(physical.static_bytes, 71 * GIB);
+}

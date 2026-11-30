@@ -1151,3 +1151,88 @@ fn other_launches_of_an_mtp_checkpoint_size_as_before() {
     let counted = |config: &Value| counted_in(&pool(&mtp_eagle(&[]), config).unwrap_err());
     assert_eq!(counted(&target) - counted(&tied), TABLE);
 }
+
+// T14/T39: one immutable assessment exposes exactly the allocations used by
+// the renderer, including the padding slot and speculative scratch.
+#[test]
+fn sizing_exposes_the_physical_pools_without_rereading_the_checkpoint() {
+    let target = qwen38_27b();
+    let drafter = dflash_drafter();
+    let root = tempfile::tempdir().unwrap();
+    let draft = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("config.json"), target.to_string()).unwrap();
+    std::fs::write(draft.path().join("config.json"), drafter.to_string()).unwrap();
+    let mut settings = dflash(fp8(settings(96 * GIB, 16 * GIB, Some(25_770_000_000))));
+    settings.common.max_concurrent_requests = Some(8);
+    let sized = sglang_sizing_for_launch(&settings, &[], Some(root.path()), Some(draft.path()));
+    let breakdown = sized.breakdown().unwrap();
+    assert_eq!(breakdown.kv_tokens, Some(399457));
+    assert_eq!(breakdown.kv_bytes_per_token, Some(43008));
+    assert_eq!(breakdown.recurrent_slots, Some(40));
+    assert_eq!(breakdown.recurrent_bytes, Some(41 * STATE));
+    assert_eq!(breakdown.speculative_scratch_bytes, Some(9 * 8 * STATE));
+    assert_eq!(breakdown.context.tokens, Some(262144));
+    let rendered = sized.settings().unwrap().clone();
+    assert_eq!(rendered.common.context_length, breakdown.context.tokens);
+    assert_eq!(rendered.max_total_tokens, breakdown.kv_tokens);
+    assert_eq!(rendered.max_mamba_cache_size, Some(40));
+    assert_eq!(
+        static_pool_bytes(&rendered.memory).1,
+        breakdown.static_bytes
+    );
+    std::fs::write(root.path().join("config.json"), "{}").unwrap();
+    std::fs::write(draft.path().join("config.json"), "{}").unwrap();
+    assert_eq!(sized.settings().unwrap(), &rendered);
+    assert_eq!(sized.context(), &breakdown.context);
+}
+
+// T14/T39: ReplaySSM scratch replaces intermediate states, without changing
+// explicit context, KV or argument-owned recurrent-slot precedence.
+#[test]
+fn sizing_exposes_replayssm_and_preserves_explicit_values() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("config.json"), qwen38_27b().to_string()).unwrap();
+    let mut settings = eagle_27b(&["--enable-linear-replayssm-spec"]);
+    settings.common.context_length = Some(12345);
+    settings.max_total_tokens = Some(23456);
+    let sized = sglang_sizing_for_launch(&settings, &[], Some(root.path()), None);
+    let physical = sized.breakdown().unwrap();
+    assert_eq!(physical.context.tokens, Some(12345));
+    assert_eq!(physical.kv_tokens, Some(23456));
+    assert_eq!(physical.recurrent_slots, Some(110));
+    assert_eq!(physical.recurrent_bytes, Some(111 * STATE));
+    assert_eq!(physical.speculative_scratch_bytes, Some(23 * REPLAY));
+    assert_eq!(physical.static_bytes, 71 * GIB);
+    let rendered = sized.settings().unwrap();
+    assert_eq!(rendered.max_mamba_cache_size, None);
+    assert_eq!(rendered.extra_args, settings.extra_args);
+}
+
+// T14: a known dense model has no recurrent allocation; unsupported layouts
+// keep unknowns, and a refusal is shared by fitting and rendering.
+#[test]
+fn sizing_distinguishes_dense_unknown_and_refused_allocations() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("config.json");
+    let settings = settings(16 * GIB, 4 * GIB, None);
+    std::fs::write(&path, dense().to_string()).unwrap();
+    let dense = sglang_sizing_for_launch(&settings, &[], Some(root.path()), None);
+    let physical = dense.breakdown().unwrap();
+    assert_eq!(physical.context.tokens, Some(8192));
+    assert_eq!(physical.kv_tokens, Some(8192));
+    assert_eq!(physical.recurrent_slots, Some(0));
+    assert_eq!(physical.recurrent_bytes, Some(0));
+    assert_eq!(physical.speculative_scratch_bytes, Some(0));
+    std::fs::write(&path, "{}").unwrap();
+    let unknown = sglang_sizing_for_launch(&settings, &[], Some(root.path()), None);
+    assert_eq!(unknown.breakdown().unwrap().recurrent_slots, None);
+    assert_eq!(unknown.breakdown().unwrap().kv_tokens, None);
+    std::fs::write(&path, qwen38_27b().to_string()).unwrap();
+    let mut refused = settings;
+    refused.memory.weights_bytes = Some(21_920_000_000);
+    let refused = sglang_sizing_for_launch(&refused, &[], Some(root.path()), None);
+    assert_eq!(
+        refused.settings().unwrap_err(),
+        refused.context().warning.as_deref().unwrap()
+    );
+}

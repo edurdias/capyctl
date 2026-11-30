@@ -120,6 +120,12 @@ pub struct SglangPool {
     /// discrete device and its pools are fixed: the KV pool in tokens and, on
     /// a hybrid model, the state pool in slots.
     pub static_allowance: Option<i64>,
+    /// Physical allocation facts, retained from the pool calculation. Unknown
+    /// layouts are `None`, rather than a dense-model zero (SPEC §17).
+    pub kv_bytes_per_token: Option<u64>,
+    pub recurrent_slots: Option<u64>,
+    pub recurrent_bytes: Option<u64>,
+    pub speculative_scratch_bytes: Option<u64>,
 }
 
 /// ADR 0014 §5: SGLang's static pool and the margin left outside it. A
@@ -564,16 +570,16 @@ fn fixed_state_fits(
 /// charged for no more than the slots (`capped_reqs`), the ReplaySSM ring
 /// for the count as it is (`replay_req_slots`). Zero for any other model,
 /// or when SGLang sizes the state itself.
-fn argument_state(settings: &SglangLaunchSettings, config: &Value, args: &[String]) -> u64 {
-    let Some(hybrid) = gated_delta_hybrid(config, args) else {
-        return 0;
-    };
-    let Some(slots) = option_value(args, "--max-mamba-cache-size")
-        .1
-        .and_then(|value| value.parse::<u64>().ok())
-    else {
-        return 0;
-    };
+fn argument_state_parts(
+    settings: &SglangLaunchSettings,
+    config: &Value,
+    args: &[String],
+) -> Option<(u64, u64, u64)> {
+    let hybrid = gated_delta_hybrid(config, args)?;
+    let slots = option_value(args, "--max-mamba-cache-size")
+        .1?
+        .parse::<u64>()
+        .ok()?;
     let draft_tokens = if option_value(args, "--speculative-algorithm").0 {
         option_value(args, "--speculative-num-draft-tokens")
             .1
@@ -589,10 +595,16 @@ fn argument_state(settings: &SglangLaunchSettings, config: &Value, args: &[Strin
         None => declared.map_or(slots, |running| running.min(slots)),
     };
     let scratch = hybrid.scratch_bytes(draft_tokens, ring).unwrap_or(u64::MAX);
-    slots
-        .saturating_add(1)
-        .saturating_mul(hybrid.state_bytes)
-        .saturating_add(running.saturating_add(1).saturating_mul(scratch))
+    Some((
+        slots,
+        slots.saturating_add(1).saturating_mul(hybrid.state_bytes),
+        running.saturating_add(1).saturating_mul(scratch),
+    ))
+}
+
+fn argument_state(settings: &SglangLaunchSettings, config: &Value, args: &[String]) -> u64 {
+    argument_state_parts(settings, config, args)
+        .map_or(0, |(_, state, scratch)| state.saturating_add(scratch))
 }
 
 const LEFT_TO_SGLANG: &str = "; SGLang sizes its pools itself";
@@ -659,7 +671,10 @@ fn sized_pool(
     let per_token = target.saturating_add(draft_bytes);
     let memory = &settings.memory;
     let kv = u64::try_from(memory.kv_cache_bytes).unwrap_or(0);
-    let mut pool = SglangPool::default();
+    let mut pool = SglangPool {
+        kv_bytes_per_token: Some(per_token),
+        ..SglangPool::default()
+    };
     // A declared `max_total_tokens` is the deployment's own KV pool.
     if settings.max_total_tokens.is_none() {
         let tokens = kv / per_token.max(1);
@@ -671,6 +686,9 @@ fn sized_pool(
         pool.max_total_tokens = Some(u32::try_from(tokens.min(i32::MAX as u64)).unwrap_or(0));
     }
     let Some(hybrid) = hybrid else {
+        pool.recurrent_slots = Some(0);
+        pool.recurrent_bytes = Some(0);
+        pool.speculative_scratch_bytes = Some(0);
         pool.static_bytes = grown_static(memory, 0);
         return Ok(pool);
     };
@@ -678,6 +696,11 @@ fn sized_pool(
     // when they size it; CapyCTL then passes nothing for it.
     for option in ["--max-mamba-cache-size", "--mamba-full-memory-ratio"] {
         if option_value(&args, option).0 {
+            if let Some((slots, state, scratch)) = argument_state_parts(settings, config, &args) {
+                pool.recurrent_slots = Some(slots);
+                pool.recurrent_bytes = Some(state);
+                pool.speculative_scratch_bytes = Some(scratch);
+            }
             pool.reason = Some(format!("the arguments set `{option}`"));
             return Ok(pool);
         }
@@ -706,6 +729,18 @@ fn sized_pool(
         // declared requests only, and let SGLang check it.
         if let Some(running) = declared {
             pool.max_mamba_cache_size = state_slots(running);
+            pool.recurrent_slots = Some(u64::from(running) * STATE_SLOTS_PER_REQUEST);
+            pool.recurrent_bytes = Some(
+                (u64::from(running) * STATE_SLOTS_PER_REQUEST + 1)
+                    .saturating_mul(hybrid.state_bytes),
+            );
+            pool.speculative_scratch_bytes = Some(
+                (u64::from(running) + 1).saturating_mul(
+                    hybrid
+                        .scratch_bytes(draft_tokens, replayssm_ring(&args))
+                        .unwrap_or(u64::MAX),
+                ),
+            );
         }
         pool.reason = Some("the checkpoint's weight size is not known".into());
         return Ok(pool);
@@ -812,6 +847,10 @@ fn sized_pool(
         }
     };
     pool.max_mamba_cache_size = state_slots(running);
+    pool.recurrent_slots = Some(u64::from(running) * STATE_SLOTS_PER_REQUEST);
+    pool.recurrent_bytes =
+        Some((u64::from(running) * STATE_SLOTS_PER_REQUEST + 1).saturating_mul(hybrid.state_bytes));
+    pool.speculative_scratch_bytes = Some((u64::from(running) + 1).saturating_mul(scratch));
     let taken = need(running).unwrap_or(0).saturating_sub(room + borrowable);
     if from_kv > 0 && taken > 0 {
         let tokens = (kv - taken.min(kv)) / per_token.max(1);
@@ -990,15 +1029,14 @@ fn state_slots(running: u32) -> Option<u32> {
     u32::try_from(u64::from(running) * STATE_SLOTS_PER_REQUEST).ok()
 }
 
-/// [`sglang_pool`] for a launch, reading the checkpoint (and the draft
-/// model: the declared drafter at `draft_root`, else one the arguments name)
-/// where the launch reads them.
-pub fn sglang_pool_for_launch(
+/// Size one launch from one read of the target and drafter configurations.
+/// SPEC §§7.5, 8.1–8.2: fitting and rendering consume this same immutable result.
+pub fn sglang_sizing_for_launch(
     settings: &SglangLaunchSettings,
     profile_args: &[String],
     checkpoint_root: Option<&Path>,
     draft_root: Option<&Path>,
-) -> Result<SglangPool, String> {
+) -> super::SglangSizing {
     let config = checkpoint_root
         .ok_or_else(|| "the deployment resolves to no checkpoint directory".to_owned())
         .and_then(read_model_config);
@@ -1021,7 +1059,7 @@ pub fn sglang_pool_for_launch(
     // arguments keep on disk stay out of it but for SGLang's cache of them
     // (amendment A20).
     let mut measured;
-    let settings = match (settings.memory.weights_bytes, checkpoint_root) {
+    let pool_settings = match (settings.memory.weights_bytes, checkpoint_root) {
         (None, Some(root)) => {
             measured = settings.clone();
             let whole = [Some(root), draft_path.as_deref()]
@@ -1062,13 +1100,22 @@ pub fn sglang_pool_for_launch(
         }
         _ => settings,
     };
-    sglang_pool(
+    let pool = sglang_pool(
+        pool_settings,
+        profile_args,
+        config.as_ref().map_err(Clone::clone),
+        draft
+            .as_ref()
+            .map(|config| config.as_ref().map_err(String::as_str)),
+    );
+    super::sglang_sizing::resolve(
         settings,
         profile_args,
         config.as_ref().map_err(Clone::clone),
         draft
             .as_ref()
             .map(|config| config.as_ref().map_err(String::as_str)),
+        pool,
     )
 }
 
@@ -1096,22 +1143,6 @@ fn weight_file_bytes(root: &Path) -> Option<u64> {
         Some(total)
     }
     walk(root, 1)
-}
-
-/// [`sglang_pool_for_launch`] for a resolved deployment on the machine that
-/// reads its checkpoint; `None` for another engine.
-pub fn sglang_pool_for_effective(
-    effective: &crate::effective::EffectiveDeployment,
-) -> Option<Result<SglangPool, String>> {
-    match &super::sized_on_device(effective) {
-        capyctl_domain::launch::LaunchSettings::Sglang(settings) => Some(sglang_pool_for_launch(
-            settings,
-            &effective.profile.args,
-            effective.model.resolved_path.as_deref().map(Path::new),
-            super::draft_root(effective),
-        )),
-        _ => None,
-    }
 }
 
 #[cfg(test)]
