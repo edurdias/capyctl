@@ -211,6 +211,7 @@ fn group_member_launch(
         startup_host_bytes: None,
         lmcache: None,
         devices: Vec::new(),
+        unified_total_bytes: None,
         vllm_device_request_no_floor: false,
     }
 }
@@ -254,6 +255,7 @@ fn single_host_launch_binds_local_resolution_and_retained_grant() {
         startup_host_bytes: None,
         lmcache: None,
         devices: Vec::new(),
+        unified_total_bytes: None,
         vllm_device_request_no_floor: false,
     });
     typed.identity.payload_digest = typed.canonical_digest();
@@ -473,6 +475,7 @@ fn launch_single() -> MemberCommand {
         startup_host_bytes: None,
         lmcache: None,
         devices: Vec::new(),
+        unified_total_bytes: None,
         vllm_device_request_no_floor: false,
     });
     typed.identity.payload_digest = typed.canonical_digest();

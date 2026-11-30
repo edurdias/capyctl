@@ -146,6 +146,176 @@ async fn authenticated_configuration_accepts_replays_and_replaces_without_runtim
     );
 }
 
+struct FixedShareReadings {
+    owner: Arc<Mutex<OwnedCoordinatorState>>,
+    observations: Mutex<Vec<capyctl_domain::resources::MemoryObservation>>,
+    reads: std::sync::atomic::AtomicUsize,
+}
+
+impl capyctl_controller::coordinator::ServiceObservation for FixedShareReadings {
+    fn observe(&self, _: String) -> capyctl_controller::coordinator::ObservationFuture {
+        assert!(
+            self.owner.try_lock().is_ok(),
+            "observation I/O must not hold the store lock"
+        );
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let observations = self.observations.lock().unwrap().clone();
+        Box::pin(async move { Ok(observations) })
+    }
+}
+
+// T52: real management acceptance reads fresh domain evidence before
+// resolution/freezing, for both engines, and exact retries need no new sample.
+#[tokio::test]
+async fn fixed_share_management_requires_fresh_capacity_and_preserves_receipt_replay() {
+    use capyctl_management::configuration::ConfigurationSource;
+    for engine in ["vllm", "sglang"] {
+        let (_directory, owner, mut config, mut host) = fixture();
+        config.as_object_mut().unwrap().remove("resources");
+        config["engine_config"] = json!({"context_length": 4096, "memory": {"share": 0.1}});
+        host["runtime_profiles"]["local"]["engine"] = engine.into();
+        host["runtime_profiles"]["local"]["args"] = json!([]);
+        host["runtime_profiles"]["local"]["security"]["admin_credential_ref"] =
+            "secret://admin".into();
+        let readings = Arc::new(FixedShareReadings {
+            owner: owner.clone(),
+            observations: Mutex::new(Vec::new()),
+            reads: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let worker = capyctl_testkit::spawn_fake_coordinator(
+            owner.clone(),
+            readings.clone(),
+            Arc::new(|| Ok(capyctl_protocol::now_unix_ms())),
+            capyctl_controller::coordinator::CoordinatorOptions::default(),
+        )
+        .unwrap();
+        let source = Arc::new(
+            SharedConfigurationSource::new(owner.clone(), host, "owner")
+                .unwrap()
+                .with_observations(worker.commands()),
+        );
+        let router = support::composed(
+            ManagementCredentials::from_trusted_resolver(MANAGEMENT, INFERENCE).unwrap(),
+            configuration_router(Arc::new(
+                capyctl_management::actions::OwnedActionSource::new(
+                    source.clone(),
+                    worker.commands(),
+                )
+                .unwrap(),
+            )),
+        );
+        let command = json!({"config": config, "activate": false});
+        let observed = |capacity, sampled_at_ms| capyctl_domain::resources::MemoryObservation {
+            domain: "unified".into(),
+            capacity_bytes: capacity,
+            available_bytes: capacity,
+            sampled_at_ms,
+            outside_processes: None,
+        };
+        for (key, samples) in [
+            ("missing", Vec::new()),
+            (
+                "stale",
+                vec![observed(
+                    160 << 30,
+                    capyctl_protocol::now_unix_ms() - 60_000,
+                )],
+            ),
+        ] {
+            *readings.observations.lock().unwrap() = samples;
+            let response = router
+                .clone()
+                .oneshot(request(
+                    "POST",
+                    "/management/v1/deployments",
+                    key,
+                    command.clone(),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 400);
+            let body = json_response(response).await;
+            assert_eq!(
+                body["error"]["details"]["path"],
+                "engine_config.memory.share"
+            );
+            assert!(body["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("fixed_share_capacity_unobserved"));
+        }
+        *readings.observations.lock().unwrap() =
+            vec![observed(160 << 30, capyctl_protocol::now_unix_ms())];
+        let accepted = router
+            .clone()
+            .oneshot(request(
+                "POST",
+                "/management/v1/deployments",
+                "fresh",
+                command.clone(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            accepted.status(),
+            202,
+            "{engine}: {}",
+            json_response(accepted).await
+        );
+        let accepted = json_response(accepted).await;
+        let id = accepted["deployment_id"].as_str().unwrap();
+        assert_eq!(
+            source.effective_configuration(id).unwrap().unwrap()["effective"]["engine_config"]
+                ["memory"]["share"]["total_bytes"],
+            160_i64 << 30,
+        );
+        readings.observations.lock().unwrap().clear();
+        let before_replay = readings.reads.load(std::sync::atomic::Ordering::SeqCst);
+        let replayed = router
+            .clone()
+            .oneshot(request(
+                "POST",
+                "/management/v1/deployments",
+                "fresh",
+                command,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(replayed.status(), 202);
+        assert_eq!(json_response(replayed).await, accepted);
+        assert_eq!(
+            readings.reads.load(std::sync::atomic::Ordering::SeqCst),
+            before_replay
+        );
+        *readings.observations.lock().unwrap() =
+            vec![observed(128 << 30, capyctl_protocol::now_unix_ms())];
+        config["routes"] = json!(["replacement"]);
+        let replaced = router
+            .oneshot(request(
+                "PUT",
+                &format!("/management/v1/deployments/{id}"),
+                "replace-share",
+                json!({"config": config, "expected_revision": 1}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            replaced.status(),
+            202,
+            "{engine}: {}",
+            json_response(replaced).await
+        );
+        assert_eq!(json_response(replaced).await["revision"], "2");
+        assert_eq!(
+            source.effective_configuration(id).unwrap().unwrap()["effective"]["engine_config"]
+                ["memory"]["share"]["total_bytes"],
+            128_i64 << 30,
+        );
+        assert_eq!(owner.lock().unwrap().store().deployment_count().unwrap(), 1);
+        worker.shutdown().await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn activation_and_inference_credentials_cannot_create_configuration() {
     let (_directory, state, config, host) = fixture();

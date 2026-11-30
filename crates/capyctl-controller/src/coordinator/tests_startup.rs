@@ -1819,8 +1819,12 @@ async fn a_unified_peak_above_the_managed_limit_is_refused_naming_the_setting() 
 // a larger grant. The real failed-launch path stops the Fake and proves it gone.
 #[tokio::test]
 async fn fixed_memory_share_peak_overrun_stops_owned_engine_before_ready() {
-    for declared_startup in [None, Some("24GiB")] {
-        let (dir, owner, _, observations) = setup().await;
+    for declared_startup in [None, Some("16GiB")] {
+        let (dir, owner, _, mut observations) = setup().await;
+        for observation in &mut observations {
+            observation.capacity_bytes = 64 * GIB;
+            observation.available_bytes = 64 * GIB;
+        }
         let fence = {
             let o = owner.lock().unwrap();
             let source: serde_json::Value = serde_json::from_str(include_str!(
@@ -1843,12 +1847,19 @@ async fn fixed_memory_share_peak_overrun_stops_owned_engine_before_ready() {
             }
             let receipt = o
                 .store()
-                .create_stopped_managed_configuration(
+                .create_managed_configuration_on_hosts(
                     o.session(),
                     "owner",
                     "fixed-share",
                     &serde_json::json!({"config": deployment}).to_string(),
-                    &host,
+                    &[capyctl_store::managed_configuration::HostTarget {
+                        host_id: "lab".into(),
+                        host_name: "lab".into(),
+                        trusted_host: host,
+                        scoped: false,
+                        observations: observations.clone(),
+                    }],
+                    &[],
                     1700,
                 )
                 .unwrap();
@@ -1911,6 +1922,12 @@ async fn fixed_memory_share_peak_overrun_stops_owned_engine_before_ready() {
         .unwrap();
         let start = w.start(&fence, 60_000).unwrap();
         gate.entered().await;
+        if declared_startup.is_some() {
+            assert_eq!(
+                footprint(&owner, &fence.deployment_id).unwrap().allocations[0].bytes,
+                16 * GIB + OVERHEAD,
+            );
+        }
         available.store(baseline - 30 * GIB, Ordering::SeqCst);
         until_sampled(&scripted, 3).await;
         gate.release.add_permits(1);
@@ -1939,5 +1956,198 @@ async fn fixed_memory_share_peak_overrun_stops_owned_engine_before_ready() {
             .unwrap()
             .contains("fixed_share_peak_exceeds_charge"));
         w.shutdown().await.unwrap();
+    }
+}
+
+// T52 / ADR 0014 A25: successful sampled evidence is retained, but a declared
+// fixed-share charge remains identical in Ready and on the next cold start.
+#[tokio::test]
+async fn declared_fixed_share_charge_survives_measured_peak_and_restart() {
+    let (dir, owner, _, mut observations) = setup().await;
+    for observation in &mut observations {
+        observation.capacity_bytes = 64 * GIB;
+        observation.available_bytes = 64 * GIB;
+    }
+    let fence = {
+        let o = owner.lock().unwrap();
+        let source: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../capyctl-config/tests/fixtures/effective-vllm-golden.json"
+        ))
+        .unwrap();
+        let mut host = source["input"]["host"].clone();
+        host["runtime_profiles"]["local"]["build_fingerprint"] =
+            serde_json::json!("qualification-fake-v1");
+        host["runtime_profiles"]["local"]["args"] = serde_json::json!([]);
+        let mut deployment = source["input"]["deployment"].clone();
+        deployment.as_object_mut().unwrap().remove("resources");
+        deployment["name"] = serde_json::json!("declared-peak");
+        deployment["routes"] = serde_json::json!(["declared-peak"]);
+        deployment["engine_config"] = serde_json::json!({
+            "context_length": 4096, "memory": {"share": 0.2, "startup": "16GiB"}
+        });
+        let receipt = o
+            .store()
+            .create_managed_configuration_on_hosts(
+                o.session(),
+                "owner",
+                "declared-peak",
+                &serde_json::json!({"config": deployment}).to_string(),
+                &[capyctl_store::managed_configuration::HostTarget {
+                    host_id: "lab".into(),
+                    host_name: "lab".into(),
+                    trusted_host: host,
+                    scoped: false,
+                    observations: observations.clone(),
+                }],
+                &[],
+                1700,
+            )
+            .unwrap();
+        DeploymentFence {
+            deployment_id: receipt.deployment_id,
+            revision: receipt.revision,
+            generation: receipt.generation,
+        }
+    };
+    record_startup_fixture_content(&owner, &fence);
+    let baseline = observations[0].available_bytes;
+    let available = Arc::new(AtomicI64::new(baseline));
+    let (gate, again) = (Gate::new(false), Gate::new(false));
+    let launches = Arc::new(Mutex::new(vec![again.clone(), gate.clone()]));
+    let scripted = Arc::new(ScriptedAvailability {
+        domains: observations,
+        available: available.clone(),
+        sampled: AtomicI64::new(1000),
+    });
+    let w = OwnedCoordinator::spawn(
+        owner.clone(),
+        scripted.clone(),
+        Arc::new(|| Ok(1900)),
+        CoordinatorOptions {
+            startup_sample_interval: Some(Duration::from_millis(10)),
+            ..Default::default()
+        },
+        Arc::new(move |_| match launches.lock().unwrap().pop() {
+            Some(gate) => Ok(test_driver(gate)),
+            None => Err(CoordinatorError::Service("no scripted engine left".into())),
+        }),
+    )
+    .unwrap();
+    let first = w.start(&fence, 60_000).unwrap();
+    gate.entered().await;
+    let charge = 16 * GIB + OVERHEAD;
+    assert_eq!(
+        footprint(&owner, &fence.deployment_id).unwrap().allocations[0].bytes,
+        charge
+    );
+    available.store(baseline - 12 * GIB, Ordering::SeqCst);
+    until_sampled(&scripted, 5).await;
+    gate.release.add_permits(1);
+    assert_eq!(
+        first.wait(Duration::from_secs(10)).await.unwrap(),
+        InitializeStatus::Completed,
+    );
+    let sql = rusqlite::Connection::open(dir.path().join("srv.sqlite3")).unwrap();
+    let measured = || -> Option<i64> {
+        sql.query_row(
+            "SELECT peak_bytes FROM startup_measurements WHERE deployment_id=?1 AND revision=?2",
+            rusqlite::params![fence.deployment_id, fence.revision],
+            |row| row.get(0),
+        )
+        .ok()
+    };
+    until("the declared startup evidence", || measured().is_some()).await;
+    assert_eq!(measured(), Some(12 * GIB));
+    let held = footprint(&owner, &fence.deployment_id).unwrap();
+    assert_eq!(held.phase, ResourcePhase::Ready);
+    assert_eq!(held.allocations[0].bytes, charge);
+    available.store(baseline, Ordering::SeqCst);
+    let stop = w
+        .stop("owner", &fence, "stop-declared-peak", 60_000)
+        .unwrap();
+    assert_eq!(
+        stop.wait(Duration::from_secs(10)).await.unwrap(),
+        OrdinaryCleanupStatus::Completed,
+    );
+    w.commands()
+        .start(
+            "owner",
+            &fence.deployment_id,
+            fence.revision,
+            "restart-declared-peak",
+            60_000,
+        )
+        .unwrap();
+    again.entered().await;
+    let held = footprint(&owner, &fence.deployment_id).unwrap();
+    assert_eq!(held.phase, ResourcePhase::Cold);
+    assert_eq!(held.allocations[0].bytes, charge);
+    again.release.add_permits(1);
+    w.shutdown().await.unwrap();
+}
+
+// T52: the pre-factory guard refuses missing/stale evidence and a newly
+// tighter cgroup without renormalizing the already frozen share.
+#[test]
+fn fixed_share_unified_prelaunch_requires_fresh_capacity_and_refuses_tighter_ceiling() {
+    for engine in ["vllm", "sglang"] {
+        let source: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../capyctl-config/tests/fixtures/f2-deployment.json"
+        ))
+        .unwrap();
+        let (mut deployment, mut host) = (source["deployment"].clone(), source["host"].clone());
+        deployment.as_object_mut().unwrap().remove("resources");
+        deployment["engine_config"] = serde_json::json!({
+            "context_length": 4096, "memory": {"share": 0.1}
+        });
+        host["runtime_profiles"]["local"]["engine"] = engine.into();
+        host["runtime_profiles"]["local"]["args"] = serde_json::json!([]);
+        host["runtime_profiles"]["local"]["security"]["admin_credential_ref"] =
+            "secret://admin".into();
+        let effective = capyctl_config::effective::resolve_effective_with_checkpoint(
+            &deployment,
+            &host,
+            capyctl_config::effective::CheckpointFacts {
+                unified_total_bytes: Some(121 * GIB),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let observation = MemoryObservation {
+            domain: "unified".into(),
+            capacity_bytes: 121 * GIB,
+            available_bytes: 121 * GIB,
+            sampled_at_ms: 100,
+            outside_processes: None,
+        };
+        assert!(check_fixed_share_observation(
+            &effective,
+            std::slice::from_ref(&observation),
+            100,
+            2000
+        )
+        .is_ok());
+        let mut smaller = observation.clone();
+        smaller.capacity_bytes -= GIB;
+        smaller.available_bytes -= GIB;
+        let error = check_fixed_share_observation(&effective, &[smaller], 100, 2000).unwrap_err();
+        assert_eq!(step_code(&error), "fixed_share_total_exceeds_ceiling");
+        let mut invalid = observation.clone();
+        invalid.capacity_bytes = 0;
+        for (evidence, now) in [
+            (Vec::new(), 100),
+            (vec![observation.clone()], 2101),
+            (vec![observation.clone()], 99),
+            (vec![invalid], 100),
+            (vec![observation.clone(), observation.clone()], 100),
+        ] {
+            let error =
+                check_fixed_share_observation(&effective, &evidence, now, 2000).unwrap_err();
+            assert_eq!(step_code(&error), "fixed_share_capacity_unobserved");
+        }
+        assert_eq!(
+            effective.engine_config.memory().share.unwrap().total_bytes,
+            121 * GIB
+        );
     }
 }

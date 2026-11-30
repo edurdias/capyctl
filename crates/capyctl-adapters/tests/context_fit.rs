@@ -6,7 +6,7 @@
 
 use capyctl_adapters::sglang::frozen_from_effective;
 use capyctl_adapters::vllm::{plan_from_effective, render_command};
-use capyctl_config::effective::{resolve_effective, EffectiveDeployment};
+use capyctl_config::effective::EffectiveDeployment;
 use serde_json::{json, Value};
 
 /// SGLang's own allocations inside its static pool on unified memory.
@@ -53,7 +53,17 @@ fn resolved(
         host["runtime_profiles"]["local"]["args"] = json!([]);
     }
     edit(&mut deployment, &mut host);
-    let effective = resolve_effective(&deployment, &host).unwrap();
+    // T52: this unified fixture's capacity observation is independent of its
+    // managed limit. Rendering retains the exact admitted physical ceiling.
+    let effective = capyctl_config::effective::resolve_effective_with_checkpoint(
+        &deployment,
+        &host,
+        capyctl_config::effective::CheckpointFacts {
+            unified_total_bytes: Some(176 << 30),
+            ..Default::default()
+        },
+    )
+    .unwrap();
     (store, effective)
 }
 

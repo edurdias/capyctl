@@ -655,7 +655,10 @@ async fn serve_server(config: ServerConfig) -> Result<Value, StructuredError> {
             owner.clone(),
             "owner",
         )
-        .map_err(|_| unavailable())?,
+        .map_err(|_| unavailable())?
+        // SPEC §7.2 / ADR 0014 A25: the enrolled host's same fresh domain
+        // observation sizes fixed shares and admits their reservations.
+        .with_observations(coordinator.commands()),
     );
     // SPEC §10, ADR 0013 §8 (W10): one switcher for request-driven switching
     // and the operator's `start --evict`, bounded by `switching.drain_timeout`.

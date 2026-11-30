@@ -217,6 +217,295 @@ fn setup() -> (Store, CoordinatorSession, Value, Value) {
     (store, session, config, host)
 }
 
+fn fixed_share_fixture(engine: &str, discrete: bool) -> (Value, Value) {
+    let (mut config, mut host) = fixture();
+    config.as_object_mut().unwrap().remove("resources");
+    config["engine_config"] = json!({"context_length": 4096, "memory": {"share": 0.5}});
+    host["runtime_profiles"]["local"]["engine"] = engine.into();
+    host["runtime_profiles"]["local"]["args"] = json!([]);
+    host["runtime_profiles"]["local"]["security"]["admin_credential_ref"] = "secret://admin".into();
+    host["resource_policy"]["domains"] = if discrete {
+        config["residency"] = "restart_only".into();
+        host["resource_policy"]["devices"]["gpu0"]["domain"] = "gpu0".into();
+        json!({
+            "system": {"memory": "distinct", "managed_limit": "32GiB", "free_reserve": "8GiB"},
+            "gpu0": {"memory": "device", "device": "gpu0", "managed_limit": "30GiB", "free_reserve": "2GiB"}
+        })
+    } else {
+        json!({"unified": {"memory": "unified", "managed_limit": "128GiB", "free_reserve": "16GiB"}})
+    };
+    (config, host)
+}
+
+fn share_observation(
+    domain: &str,
+    capacity_gib: i64,
+) -> capyctl_domain::resources::MemoryObservation {
+    capyctl_domain::resources::MemoryObservation {
+        domain: domain.into(),
+        capacity_bytes: capacity_gib << 30,
+        available_bytes: capacity_gib << 30,
+        sampled_at_ms: 100,
+        outside_processes: None,
+    }
+}
+
+// T52: resolution must charge the observed 160 GiB total, not the 144 GiB
+// policy sum, before deciding whether a fixed share fits the managed limit.
+#[test]
+fn fixed_share_unified_fit_uses_fresh_observed_capacity() {
+    for engine in ["vllm", "sglang"] {
+        let (mut config, host) = fixed_share_fixture(engine, false);
+        config["engine_config"]["memory"]["share"] = json!(0.8);
+        let store = Store::open_in_memory().unwrap();
+        let session = store.begin_coordinator_session().unwrap();
+        let policy = capyctl_config::effective::normalize_host_policy(&host).unwrap();
+        let observations = [share_observation("unified", 160)];
+        store
+            .import_resource_policy(&session, &policy, &observations, 100)
+            .unwrap();
+        let checks = store
+            .check_deployment_fit(
+                &config,
+                &[embedded_target(&host).unwrap()],
+                Some(4 << 30),
+                &observations,
+                &[],
+                100,
+            )
+            .unwrap();
+        assert!(
+            matches!(&checks[0].fit, HostFit::Refused(reason)
+                if reason.contains("managed memory limit")),
+            "{engine}: {:?}",
+            checks[0].fit,
+        );
+    }
+}
+
+// T52: acceptance freezes the same total into launch settings and resource
+// charges for both engine families; a discrete card still uses its own total.
+#[test]
+fn fixed_share_acceptance_freezes_observed_unified_total_and_keeps_discrete_basis() {
+    for engine in ["vllm", "sglang"] {
+        for discrete in [false, true] {
+            let (config, host) = fixed_share_fixture(engine, discrete);
+            let store = Store::open_in_memory().unwrap();
+            let session = store.begin_coordinator_session().unwrap();
+            let policy = capyctl_config::effective::normalize_host_policy(&host).unwrap();
+            let observations = if discrete {
+                vec![
+                    share_observation("system", 64),
+                    share_observation("gpu0", 32),
+                ]
+            } else {
+                vec![share_observation("unified", 160)]
+            };
+            store
+                .import_resource_policy(&session, &policy, &observations, 100)
+                .unwrap();
+            let mut target = embedded_target(&host).unwrap();
+            if !discrete {
+                target.observations = observations.clone();
+            }
+            let receipt = store
+                .create_managed_configuration_on_hosts(
+                    &session,
+                    "owner",
+                    "share",
+                    &json!({"config": config}).to_string(),
+                    &[target],
+                    &[],
+                    100,
+                )
+                .unwrap();
+            let frozen: String = store
+                .conn
+                .query_row(
+                    "SELECT effective_json FROM host_effective_revisions WHERE deployment_id=?1",
+                    [&receipt.deployment_id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let effective = capyctl_config::effective::decode_effective_snapshot(&frozen).unwrap();
+            let memory = effective.engine_config.memory();
+            let share = memory.share.unwrap();
+            assert_eq!(
+                share.total_bytes,
+                if discrete { 32 << 30 } else { 160 << 30 }
+            );
+            assert_eq!(
+                memory.request_bytes,
+                share.pool_bytes().unwrap() + if discrete { 0 } else { 8 << 30 },
+            );
+            if !discrete {
+                let expected = capyctl_config::effective::resolve_effective_with_checkpoint(
+                    &config,
+                    &host,
+                    capyctl_config::effective::CheckpointFacts {
+                        unified_total_bytes: Some(160 << 30),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                assert_eq!(effective.resources, expected.resources);
+                assert!(effective.with_device_total(|_| None).is_ok());
+            }
+        }
+    }
+}
+
+// T52: neither a policy nor invalid, stale, future, duplicate or absent
+// physical evidence can authorize a unified fixed-share revision.
+#[test]
+fn fixed_share_unified_missing_or_stale_capacity_is_refused_before_freeze() {
+    for engine in ["vllm", "sglang"] {
+        let (config, host) = fixed_share_fixture(engine, false);
+        let store = Store::open_in_memory().unwrap();
+        let session = store.begin_coordinator_session().unwrap();
+        let policy = capyctl_config::effective::normalize_host_policy(&host).unwrap();
+        let valid = share_observation("unified", 160);
+        store
+            .import_resource_policy(&session, &policy, std::slice::from_ref(&valid), 100)
+            .unwrap();
+        let mut invalid = valid.clone();
+        invalid.capacity_bytes = 0;
+        let mut future = valid.clone();
+        future.sampled_at_ms = 101;
+        for (index, evidence, now) in [
+            (0, Vec::new(), 100),
+            (1, vec![valid.clone()], 2101),
+            (2, vec![future], 100),
+            (3, vec![invalid], 100),
+            (4, vec![valid.clone(), valid.clone()], 100),
+        ] {
+            let mut target = embedded_target(&host).unwrap();
+            target.observations = evidence.clone();
+            let error = store
+                .create_managed_configuration_on_hosts(
+                    &session,
+                    "owner",
+                    &format!("share-{index}"),
+                    &json!({"config": config}).to_string(),
+                    &[target.clone()],
+                    &[],
+                    now,
+                )
+                .unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("fixed_share_capacity_unobserved"),
+                "{error}"
+            );
+            let checks = store
+                .check_deployment_fit(&config, &[target], Some(4 << 30), &evidence, &[], now)
+                .unwrap();
+            assert_eq!(checks[0].fit, HostFit::Unknown("no_observations"));
+        }
+        let error = store
+            .create_stopped_managed_configuration(
+                &session,
+                "owner",
+                "unobserved",
+                &json!({"config": config}).to_string(),
+                &host,
+                100,
+            )
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("fixed_share_capacity_unobserved"));
+        assert_eq!(
+            store
+                .conn
+                .query_row("SELECT count(*) FROM effective_revisions", [], |row| row
+                    .get::<_, i64>(0),)
+                .unwrap(),
+            0
+        );
+    }
+}
+
+// T52: server acceptance reads the selected remote domain's scoped evidence,
+// not an identically named local domain or a remote host's policy budget.
+#[test]
+fn fixed_share_remote_acceptance_uses_scoped_observed_capacity() {
+    for engine in ["vllm", "sglang"] {
+        let (config, host) = fixed_share_fixture(engine, false);
+        let store = Store::open_in_memory().unwrap();
+        let session = store.begin_coordinator_session().unwrap();
+        store.conn.execute(
+            "INSERT INTO enrolled_hosts(host_id,host_name,key_digest,revoked) VALUES('remote','remote','key',0)",
+            [],
+        ).unwrap();
+        let policy = capyctl_config::effective::normalize_host_policy(&host).unwrap();
+        store
+            .import_remote_resource_policy(
+                &session,
+                "remote",
+                &policy,
+                &[share_observation("unified", 160)],
+                100,
+            )
+            .unwrap();
+        let mut observed = share_observation("unified", 160);
+        observed.domain = crate::resource_namespace::ledger_key("remote", "domain", "unified");
+        let target = HostTarget {
+            host_id: "remote".into(),
+            host_name: "remote".into(),
+            scoped: true,
+            trusted_host: capyctl_config::remote_resources::scope_host_document("remote", &host)
+                .unwrap(),
+            observations: vec![observed.clone()],
+        };
+        let receipt = store
+            .create_managed_configuration_on_hosts(
+                &session,
+                "owner",
+                "remote-share",
+                &json!({"config": config}).to_string(),
+                std::slice::from_ref(&target),
+                &[],
+                100,
+            )
+            .unwrap();
+        let raw: String = store
+            .conn
+            .query_row(
+                "SELECT effective_json FROM host_effective_revisions WHERE deployment_id=?1",
+                [&receipt.deployment_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let effective = capyctl_config::effective::decode_effective_snapshot(&raw).unwrap();
+        assert_eq!(
+            effective.engine_config.memory().share.unwrap().total_bytes,
+            160 << 30
+        );
+        assert_eq!(
+            effective.resources.ready.allocations[0].domain,
+            observed.domain
+        );
+        let mut local_only = target;
+        local_only.observations = vec![share_observation("unified", 160)];
+        let error = store
+            .create_managed_configuration_on_hosts(
+                &session,
+                "owner",
+                "unscoped-share",
+                &json!({"config": config}).to_string(),
+                &[local_only],
+                &[],
+                100,
+            )
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("fixed_share_capacity_unobserved"));
+    }
+}
+
 #[test]
 fn replacement_preserves_history_and_replay_survives_revision_advance() {
     let (store, session, mut config, host) = setup();

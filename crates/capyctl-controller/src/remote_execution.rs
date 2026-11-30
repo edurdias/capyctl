@@ -1581,6 +1581,13 @@ fn remote_launch(
         _ => (reservation.bytes, None),
     };
     let plan = SingleLaunchPlan {
+        unified_total_bytes: work
+            .effective()
+            .engine_config
+            .memory()
+            .share
+            .filter(|_| work.effective().ready_device_allocation().is_none())
+            .map(|share| share.total_bytes),
         // ADR 0014 §5: the host resolves with the facts this revision was
         // frozen with, so both sides derive the same memory request: the
         // whole checkpoint's weights, which the host verifies.
@@ -1988,6 +1995,7 @@ mod tests {
                 coordinator_session_id: "session".into(),
                 checkpoint_digest: String::new(),
                 checkpoint_weights_bytes: None,
+                unified_total_bytes: None,
                 checkpoint_state_slot_bytes: None,
                 checkpoint_layout: None,
                 checkpoint_tables: None,
@@ -2167,6 +2175,7 @@ mod tests {
                 )
                 .unwrap(),
                 scoped: true,
+                observations: Vec::new(),
             };
             let mut config = golden["input"]["deployment"].clone();
             let object = config.as_object_mut().unwrap();

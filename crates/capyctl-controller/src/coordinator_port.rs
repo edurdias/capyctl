@@ -587,6 +587,9 @@ impl CoordinatorLifecycle {
     ///
     /// Written together or not at all: a deployment without one can be named but
     /// never started.
+    /// Unified fixed shares require fresh physical evidence and use the
+    /// asynchronous management acceptance path; this evidence-free API
+    /// refuses them rather than inferring capacity from resource policy.
     pub fn create_configuration(
         &self,
         principal: &str,

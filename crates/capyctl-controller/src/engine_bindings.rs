@@ -85,6 +85,19 @@ impl ProfileBindings {
         &self,
         work: &InitializeWork,
     ) -> Result<capyctl_config::effective::EffectiveDeployment, CoordinatorError> {
+        let effective = work.effective();
+        if let Some(share) = effective
+            .engine_config
+            .memory()
+            .share
+            .filter(|_| effective.ready_device_allocation().is_none())
+        {
+            let physical =
+                capyctl_adapters::host_memory::read_physical_host_memory().map_err(|error| {
+                    CoordinatorError::Service(format!("fixed_share_capacity_unobserved: {error}"))
+                })?;
+            check_engine_share_total(share.total_bytes, physical.memory.capacity_bytes)?;
+        }
         work.effective()
             .clone()
             .with_device_total(|index| self.device_totals.get(&index).copied())
@@ -457,6 +470,17 @@ pub(crate) fn clear_stale_build_locks(
     if capyctl_agent::engine_cache::clear_stale_locks(dir, recorded) > 0 {
         *extensions_built = capyctl_agent::engine_cache::has_build(dir);
     }
+}
+
+/// SPEC §8.2 / T52: native profilers see host-wide RAM, not memory.max.
+/// They cannot honour a fixed share normalized against a tighter cgroup.
+fn check_engine_share_total(ceiling: i64, engine_total: i64) -> Result<(), CoordinatorError> {
+    if engine_total > ceiling {
+        return Err(CoordinatorError::Service(format!(
+            "fixed_share_total_exceeds_ceiling: engine memory total {engine_total} bytes exceeds the frozen {ceiling}-byte unified total"
+        )));
+    }
+    Ok(())
 }
 
 /// ADR 0037 §§7, 11: an embedded launch's engine tracing, from this role's

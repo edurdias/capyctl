@@ -257,10 +257,11 @@ async fn run(
             Err(error) => return Ok(invalid_config(error, None)),
         };
         let (observations, residents, now_ms) = if let Some(commands) = &state.observations {
+            let evidence = commands.observe_for_check(target.host_id.clone()).await;
             let now_ms = commands
                 .now_ms()
                 .map_err(|_| ConfigurationFailure::Internal)?;
-            match commands.observe_for_check(target.host_id.clone()).await {
+            match evidence {
                 Ok((observations, residents)) => (observations, residents, now_ms),
                 Err(_) => (Vec::new(), Vec::new(), now_ms),
             }

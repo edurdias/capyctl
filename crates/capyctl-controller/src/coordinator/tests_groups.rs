@@ -1814,6 +1814,7 @@ impl GroupWorld {
                         )
                         .unwrap(),
                         scoped: true,
+                        observations: Vec::new(),
                     }
                 })
                 .collect();
@@ -2395,6 +2396,7 @@ fn launch(host: &str, rank: u32, plan: &GroupPlan, command_id: &str) -> MemberCo
                 coordinator_session_id: ulid(99),
                 checkpoint_digest: GROUP_CHECKPOINT_DIGEST.into(),
                 checkpoint_weights_bytes: None,
+                unified_total_bytes: None,
                 startup_bytes: None,
                 startup_host_bytes: None,
                 checkpoint_state_slot_bytes: None,

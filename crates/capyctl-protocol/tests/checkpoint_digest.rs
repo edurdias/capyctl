@@ -97,7 +97,27 @@ fn launch_plan() -> pb::SingleLaunchPlan {
         startup_host_bytes: None,
         lmcache: None,
         devices: Vec::new(),
+        unified_total_bytes: None,
         vllm_device_request_no_floor: false,
+    }
+}
+
+// T52: the capacity behind a unified fixed-share charge survives transport
+// and binds the retained launch identity; malformed capacity fails closed.
+#[test]
+fn unified_share_capacity_is_frozen_and_digest_bound() {
+    let mut plan = launch_plan();
+    plan.unified_total_bytes = Some(121 << 30);
+    let command = decode(pb::execute_member::Action::LaunchSingle(plan.clone())).unwrap();
+    let decoded = decode(command.to_wire().action.unwrap()).unwrap();
+    assert_eq!(decoded, command);
+    let mut changed = plan.clone();
+    changed.unified_total_bytes = Some(120 << 30);
+    let changed = decode(pb::execute_member::Action::LaunchSingle(changed)).unwrap();
+    assert_ne!(command.canonical_digest(), changed.canonical_digest());
+    for capacity in [0, -1] {
+        plan.unified_total_bytes = Some(capacity);
+        assert!(decode(pb::execute_member::Action::LaunchSingle(plan.clone())).is_err());
     }
 }
 

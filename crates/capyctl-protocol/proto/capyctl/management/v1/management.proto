@@ -632,6 +632,9 @@ message SingleLaunchPlan {
   // False/absent preserves pre-0.2.0 derivation and the exact old encoding
   // and digest. True requires capability `vllm_device_request_no_floor`.
   bool vllm_device_request_no_floor = 21;
+  // ADR 0014 A25 / T52: the observed unified domain capacity used by the
+  // admitted fixed share. Absent on discrete cards and non-share launches.
+  optional int64 unified_total_bytes = 22;
 }
 // ADR 0033 §§3, 6: the ports and the charge of one launch's LMCache server.
 message LmcacheGrant {

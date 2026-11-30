@@ -278,6 +278,28 @@ def available_memory_bytes(meminfo="/proc/meminfo"):
     raise ServerArgsError("memory_grant_unavailable") from None
 
 
+def total_memory_bytes(meminfo="/proc/meminfo"):
+    """ADR 0014 A25 / SPEC §7.2: bound a unified engine's host-wide pool.
+
+    SGLang's integrated-device psutil reading is not cgroup-aware. A smaller
+    cgroup-backed share ceiling cannot bound that pool; never substitute
+    MemAvailable for physical capacity, even when today's availability fits.
+    """
+    try:
+        with open(meminfo, "rb") as stream:
+            for line in stream.read(65536).decode("ascii").splitlines():
+                name, _, rest = line.partition(":")
+                if name == "MemTotal":
+                    value, unit = rest.split()
+                    total = int(value) * 1024
+                    if unit != "kB" or not 0 < total < 2**62:
+                        raise ValueError()
+                    return total
+    except Exception:
+        pass
+    raise ServerArgsError("memory_grant_unavailable") from None
+
+
 def available_bytes_for(memory):
     """The baseline mem_fraction_static is a fraction of (discrete GPU design §6).
 
@@ -531,17 +553,21 @@ def construct_server_args(spec, placement, guarded_constructor, available_bytes=
     # both; this rechecks).
     if "draft_model_path" in settings and "speculative_draft_model_path" in extra:
         raise ServerArgsError("effective_args_mismatch")
-    available = (available_bytes_for(settings["memory"]) if available_bytes is None
-                 else available_bytes)
-    share = settings["memory"].get("share")
+    memory = settings["memory"]
+    share = memory.get("share")
     if share is not None:
-        # SPEC §8.2 / T52: no free-at-startup translation or rounding.
-        if available > share["total_bytes"]:
+        # SPEC §8.2 / T52, ADR 0014 A25: compare physical capacity, not
+        # startup availability. This also refuses a tighter cgroup ceiling
+        # that SGLang's host-wide integrated-device profiler cannot honour.
+        total = (memory["device_total_bytes"] if "device_total_bytes" in memory
+                 else total_memory_bytes())
+        if total > share["total_bytes"]:
             raise ServerArgsError("fixed_share_total_exceeds_ceiling")
         fraction = share["units"] / 10000000000
     else:
-        fraction = static_fraction(
-            fraction_bytes(settings["memory"], available), available)
+        available = (available_bytes_for(memory) if available_bytes is None
+                     else available_bytes)
+        fraction = static_fraction(fraction_bytes(memory, available), available)
     fields = engine_capabilities.record_fields(guarded_constructor)
     if fields is None:
         raise ServerArgsError("effective_args_mismatch")

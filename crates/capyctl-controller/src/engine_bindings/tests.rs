@@ -603,6 +603,99 @@ fn an_embedded_discrete_launch_is_sized_against_the_card() {
     );
 }
 
+fn unified_share_work(engine: &str) -> (InitializeWork, i64) {
+    let source: Value = serde_json::from_str(include_str!(
+        "../../../capyctl-config/tests/fixtures/f2-deployment.json"
+    ))
+    .unwrap();
+    let (mut deployment, mut host) = (source["deployment"].clone(), source["host"].clone());
+    deployment.as_object_mut().unwrap().remove("resources");
+    deployment["engine_config"] = json!({"context_length": 4096, "memory": {"share": 0.5}});
+    host["runtime_profiles"]["local"]["engine"] = engine.into();
+    host["runtime_profiles"]["local"]["args"] = json!([]);
+    host["runtime_profiles"]["local"]["security"]["admin_credential_ref"] = "secret://admin".into();
+    let total = capyctl_adapters::host_memory::read_physical_host_memory()
+        .unwrap()
+        .memory
+        .capacity_bytes
+        .max(160 << 30);
+    host["resource_policy"]["domains"] = json!({
+        "unified": {"memory": "unified",
+            "managed_limit": format!("{}B", total - total / 8),
+            "free_reserve": format!("{}B", total / 16)}
+    });
+    let policy = capyctl_config::effective::normalize_host_policy(&host).unwrap();
+    let observations = vec![MemoryObservation {
+        domain: "unified".into(),
+        capacity_bytes: total,
+        available_bytes: total,
+        sampled_at_ms: 1000,
+        outside_processes: None,
+    }];
+    let store = Store::open_in_memory().unwrap();
+    let session = store.begin_coordinator_session().unwrap();
+    store
+        .import_resource_policy(&session, &policy, &observations, 1000)
+        .unwrap();
+    let target = capyctl_store::managed_configuration::HostTarget {
+        host_id: "lab".into(),
+        host_name: "lab".into(),
+        trusted_host: host,
+        scoped: false,
+        observations,
+    };
+    let receipt = store
+        .create_managed_configuration_on_hosts(
+            &session,
+            "owner",
+            "share",
+            &json!({"config": deployment}).to_string(),
+            &[target],
+            &[],
+            1000,
+        )
+        .unwrap();
+    store
+        .accept_start(
+            &session,
+            &capyctl_store::lifecycle::DeploymentFence {
+                deployment_id: receipt.deployment_id,
+                revision: receipt.revision,
+                generation: receipt.generation,
+            },
+            1100,
+            10_000,
+        )
+        .unwrap();
+    (store.next_initialize(&session).unwrap().unwrap(), total)
+}
+
+// T52: embedded unified launches keep the frozen observation without asking
+// an integrated GPU for a nonexistent per-card memory counter.
+#[test]
+fn fixed_share_unified_bindings_build_both_engines_without_device_totals() {
+    for engine in ["vllm", "sglang"] {
+        let (work, total) = unified_share_work(engine);
+        let bindings = bindings();
+        let sized = bindings.sized(&work).unwrap();
+        assert_eq!(
+            sized.engine_config.memory().share.unwrap().total_bytes,
+            total
+        );
+        assert!(bindings.spec(&work).is_ok(), "{engine}");
+    }
+}
+
+// T52: native host-wide profiling cannot honour a tighter cgroup denominator.
+#[test]
+fn fixed_share_unified_binding_refuses_engine_total_above_ceiling() {
+    let error = check_engine_share_total(121 << 30, 128 << 30).unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("fixed_share_total_exceeds_ceiling"));
+    assert!(check_engine_share_total(128 << 30, 128 << 30).is_ok());
+}
+
 // T41 (ADR 0023 §3): the embedded path builds the same TensorFold plan the
 // host agent builds, with the private extensions directory, and no key.
 #[test]

@@ -325,17 +325,37 @@ The raw flags remain refused in `extra_args`.
 with `share`. Other engine families refuse the field. An explicit
 `engine_config.context_length` is required: CapyCTL reports it as requested,
 with actual native KV/state capacity unknown until startup. It derives no
-pool caps from this reservation ceiling. A declared `memory.startup` is allowed
-and keeps its usual meaning.
+pool caps from this reservation ceiling.
 
-The fixed share is charged against the domain's physical-total ceiling
-(`managed_limit + free_reserve`), rounded upward, never startup free memory.
-Discrete cards add the existing device/communication allowances and separate
-host-RAM reservation; unified memory adds the existing unified margin and
-loader/graph startup placeholders. A complete charge above the managed limit
-or current available memory is refused. Launch refuses a missing observed
-device total or one above the ceiling. Derived startup placeholders can still
-be replaced by measured startup peaks. See
+**Declare a measured peak; CapyCTL holds you to it.** Set `memory.startup`
+alongside `share` to state the engine's measured peak. Cold and Ready then both
+charge that number plus the fixed 1.25 GiB device allowance and any communication
+allowance, with no derived request, unified margin or loader placeholder.
+A declaration below the old steady estimate is allowed. On unified memory it
+covers the shared pool; on a discrete card it covers only the card, while host
+RAM keeps its own overhead and residency-dependent weights-copy reservation.
+CapyCTL refuses a peak below the checkpoint's measured weights with
+`fixed_share_startup_below_weights`, or above domain/card capacity with
+`fixed_share_startup_exceeds_capacity`. A sampled peak above the charge fails
+before Ready with `fixed_share_peak_exceeds_charge` and stops the owned engine.
+Successful measurements are stored as evidence, never used to raise or lower
+the declaration on a later start.
+
+Without `startup`, the conservative accounting is unchanged. On unified memory,
+the share is charged against the domain's published physical capacity, rounded
+upward, never startup free memory or `managed_limit + free_reserve`. Capacity is
+system physical total bounded by an effective cgroup-v2 memory limit; a smaller
+managed limit does not reduce this basis. Discrete cards retain their policy
+ceiling (`managed_limit + free_reserve`), validated against each observed card
+total. They add device/communication allowances and separate host RAM; unified
+memory adds its unified margin and loader/graph startup placeholders.
+A complete charge above the managed limit or current available memory is
+refused with the free reserve kept. Launch refuses a missing physical total
+or an engine-visible total above the ceiling. Because integrated-device engine
+profilers read host-wide memory, a tighter cgroup refuses a unified fixed-share
+launch with `fixed_share_total_exceeds_ceiling`, even if current availability
+is below that limit. Derived startup placeholders can still be replaced by
+measured startup peaks. See
 [ADR 0014 A25](../design/adr/0014-deployment-engine-configuration.md#amendment-a25-a-fixed-engine-memory-share-264)
 for engine-source semantics and the qualification boundary.
 
@@ -347,9 +367,10 @@ context and graphs. Its first start is charged `engine_config.memory.startup`
 plus the same 1.25 GiB. Left unset, the startup peak is the request, so the
 first start is charged the Ready figure until a first run measures the real
 peak on the card, whether or not the checkpoint had been measured when the
-deployment was accepted. A declared `memory.startup` is the operator's and no
-measurement replaces it: state it without the CUDA context, at least the
-request. A start whose charge on a card is above that card's managed limit is
+deployment was accepted. Without a fixed share, a declared `memory.startup`
+is the operator's and no measurement replaces it: state it without the CUDA
+context, at least the request. With a fixed share, use the measured-peak rule
+above instead. A start whose charge on a card is above that card's managed limit is
 never admitted there, because a card has no first start that runs alone on the
 machine; `capyctl validate config --host` and `capyctl status deployment` say
 so and name the host, the card, the charge and the limit

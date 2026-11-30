@@ -257,6 +257,7 @@ fn plan() -> SingleLaunchPlan {
         checkpoint_tables: None,
         checkpoint_gguf: None,
         vllm_device_request_no_floor: false,
+        unified_total_bytes: None,
         startup_bytes: None,
         startup_host_bytes: None,
         lmcache: None,

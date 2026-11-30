@@ -2438,7 +2438,10 @@ async fn start_standalone_in(
             embedded.shared_document(),
             "standalone",
         )
-        .map_err(|_| StartError::Deploy("management configuration unavailable".into()))?,
+        .map_err(|_| StartError::Deploy("management configuration unavailable".into()))?
+        // SPEC §7.2 / ADR 0014 A25: resolve fixed shares from admission's
+        // fresh physical-domain observation, not the configured budget.
+        .with_observations(coordinator.commands()),
     );
     // ADR 0019 (upgrade of a generated policy): a machine whose shape changed
     // since the stored policy was generated gets its policy replaced here,

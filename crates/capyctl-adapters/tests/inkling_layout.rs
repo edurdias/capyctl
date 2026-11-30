@@ -11,7 +11,7 @@ fn inkling_managed_render_uses_the_looped_assessment() {
     check_managed_render(false, None);
 }
 
-// T53: the native share survives frozen rendering without derived pool flags.
+// T52/T53: the native share survives frozen rendering without derived pool flags.
 #[test]
 fn inkling_fixed_share_render_keeps_native_pools_and_explicit_cap() {
     check_managed_render(true, None);
@@ -67,6 +67,8 @@ fn check_managed_render(share: bool, cap: Option<u32>) {
         CheckpointFacts {
             weights_bytes: Some(20 << 30),
             state_slot_bytes: Some(2_506_752),
+            // SPEC §8.2 / T52: observed physical capacity, not the managed limit.
+            unified_total_bytes: Some(256 << 30),
             ..Default::default()
         },
     )
@@ -90,6 +92,10 @@ fn check_managed_render(share: bool, cap: Option<u32>) {
         assert_eq!(
             settings["memory"]["share"]["units"],
             json!(8_000_000_000_u64)
+        );
+        assert_eq!(
+            settings["memory"]["share"]["total_bytes"],
+            json!(256_i64 << 30)
         );
         assert_eq!(settings["max_total_tokens"], json!(cap));
         assert!(settings["max_mamba_cache_size"].is_null());
