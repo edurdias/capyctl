@@ -381,6 +381,82 @@ mod tests {
         }
     }
 
+    // T33 T56 / ADR 0044 §4: main and 0.2.0-rc.1 end at V64. Installation
+    // advances their store without changing earlier schema or retained owners.
+    #[test]
+    fn v64_installer_upgrade_preserves_released_schema_and_owners() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+        apply_through(&conn, 64).unwrap();
+        conn.execute_batch(
+            "INSERT INTO deployments(id,name,kind,desired_state,admission_enabled,suspended,current_generation,schema_version,revision)
+               VALUES('retained','retained','model','stopped',0,0,7,1,3);
+             INSERT INTO resource_owners(owner_id,footprint_json,deployment_id,instance_index,member_rank)
+               VALUES('retained','{}','retained',0,NULL),
+                     ('deployment:retained/instance:1','{}','retained',1,NULL),
+                     ('deployment:retained/instance:2/member:0','{}','retained',2,0);
+             UPDATE resource_ledger_meta SET epoch=19;",
+        )
+        .unwrap();
+        let schema = || {
+            conn.prepare(
+                "SELECT name,sql FROM sqlite_master
+                   WHERE tbl_name <> 'resource_owners'
+                     AND tbl_name NOT LIKE 'engine_install_%' ORDER BY name",
+            )
+            .unwrap()
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+        };
+        let owners = || {
+            conn.prepare(
+                "SELECT owner_id,footprint_json,deployment_id,instance_index,member_rank
+                   FROM resource_owners ORDER BY owner_id",
+            )
+            .unwrap()
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+        };
+        let released_schema = schema();
+        let retained_owners = owners();
+        apply(&conn).unwrap();
+        apply(&conn).unwrap();
+        assert_eq!(schema(), released_schema);
+        assert_eq!(owners(), retained_owners);
+        let (version, stamps, epoch): (i64, i64, i64) = conn
+            .query_row(
+                "SELECT MAX(version),COUNT(*),(SELECT epoch FROM resource_ledger_meta)
+                   FROM schema_migrations",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((version, stamps, epoch), (65, 65, 19));
+        let violations: bool = conn
+            .prepare("PRAGMA foreign_key_check")
+            .unwrap()
+            .query([])
+            .unwrap()
+            .next()
+            .unwrap()
+            .is_some();
+        assert!(!violations);
+    }
+
     // T33: ambiguous pre-release version stamps never select a released
     // migration, including when no migration would otherwise be needed.
     #[test]

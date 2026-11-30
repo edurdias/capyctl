@@ -424,6 +424,8 @@ fn every_post_baseline_field_names_its_capability() {
             HOST_ADMIN,
             // T19 T47 / ADR 0036 §10: live host body budgets are gated.
             INFERENCE_BODY_LIMITS,
+            // T56 / ADR 0044: installation uses gated host administration.
+            ENGINE_INSTALL_V1,
         ]
         .contains(name)
         {
@@ -593,6 +595,7 @@ fn live_profile_update_is_declared_both_ways() {
             FIXED_SHARE_MEMORY_TOTAL_CHANGED.to_owned(),
             STOP_DURING_INITIALIZE.to_owned(),
             INFERENCE_BODY_LIMITS.to_owned(),
+            ENGINE_INSTALL_V1.to_owned(),
         ]
     );
     let before = pb::SessionReady {

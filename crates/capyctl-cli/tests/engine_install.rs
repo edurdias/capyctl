@@ -1,5 +1,7 @@
 //! T54 / SPEC §15.3, ADR 0044: CPU-only previews execute no upstream code.
 
+mod support;
+
 use capyctl_cli::engine::{execute_in, is_engine_command};
 use capyctl_cli::grammar::Command;
 use capyctl_cli::table::HostNames;
@@ -66,7 +68,7 @@ impl Fixture {
     }
 
     fn binary(&self) -> std::process::Command {
-        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_capyctl"));
+        let mut command = support::capyctl();
         command
             .env_clear()
             .env("HOME", self.dir.path())

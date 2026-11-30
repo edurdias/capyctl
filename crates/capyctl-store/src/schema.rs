@@ -1478,7 +1478,7 @@ CREATE INDEX startup_evidence_identity ON startup_measurements(evidence_version,
 
 /// ADR 0044 §4: installer memory shares the real ledger; disk outlives workers.
 pub const SCHEMA_V65: &str = r#"
-CREATE TABLE engine_install_charges(
+CREATE TABLE IF NOT EXISTS engine_install_charges(
   host_id TEXT NOT NULL,
   operation_id TEXT NOT NULL,
   memory INTEGER NOT NULL CHECK(memory>0),
@@ -1514,7 +1514,7 @@ DROP TABLE resource_owners;
 ALTER TABLE resource_owners_v65 RENAME TO resource_owners;
 CREATE UNIQUE INDEX one_instance_owner ON resource_owners(deployment_id,instance_index)
   WHERE member_rank IS NULL AND deployment_id IS NOT NULL;
-CREATE TABLE engine_install_observations(
+CREATE TABLE IF NOT EXISTS engine_install_observations(
   host_id TEXT NOT NULL,
   domain TEXT NOT NULL,
   capacity INTEGER NOT NULL CHECK(capacity>0),
@@ -1522,16 +1522,16 @@ CREATE TABLE engine_install_observations(
   sampled_at_ms INTEGER NOT NULL CHECK(sampled_at_ms>=0),
   PRIMARY KEY(host_id,domain)
 );
-CREATE TABLE engine_install_disk_observations(
+CREATE TABLE IF NOT EXISTS engine_install_disk_observations(
   host_id TEXT PRIMARY KEY,
   available INTEGER NOT NULL CHECK(available>=0),
   sampled_at_ms INTEGER NOT NULL CHECK(sampled_at_ms>=0)
 );
-CREATE TABLE engine_install_profiles(
+CREATE TABLE IF NOT EXISTS engine_install_profiles(
   host_id TEXT PRIMARY KEY,
   profiles_json TEXT NOT NULL CHECK(json_valid(profiles_json) AND json_type(profiles_json)='object')
 );
-CREATE TABLE engine_install_uninstall_claims(
+CREATE TABLE IF NOT EXISTS engine_install_uninstall_claims(
   host_id TEXT NOT NULL,
   operation_id TEXT NOT NULL,
   directory TEXT NOT NULL,

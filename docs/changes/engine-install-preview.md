@@ -30,10 +30,6 @@ The ledger covers build memory and planned/retained receipt-owned disk bytes. Tr
 
 No real engine or live machine was changed. Live qualification must still prove real pinned-wheel and patched-source installs, pinned submodules and binary-only dependencies, actual interpreter/tool prerequisites, complete provenance and output inspection, enforced limits and warned fallback, and bounded cold JIT. S4 additionally needs standalone and server-plus-host lost-response/reconnect checks, cancellation with verified charge release, separate registration approval/publication, in-use uninstall, and side-by-side upgrade/rollback. CPU fixtures are not engine qualification.
 
-## Notes for maintainers
-
-The S4 review checked migration numbering: this branch adds V65, while `origin/main` and the 0.2.0 release-candidate branch reached V64. The current local `origin/main` reference still ends at V64. Do not renumber this branch before the planned rebase. Recheck main then: if it has acquired V65 or later, renumber the installer migration and its positional entry in `MIGRATIONS` together. The pre-release V59 guard is unchanged.
-
 # Release note: Engines
 
 - **Prepare engines through confirmed durable jobs.** Preview with `engine install --file`, confirm its digest, inspect or cancel the operation, list receipts with `engine installs`, and preview removal with `engine uninstall`. Authenticated management resources use the same semantics. Standard mode is explicitly not a sandbox; strict mode requires additional confinement. Successful installation prints a separate registration command and grants no approvals.
