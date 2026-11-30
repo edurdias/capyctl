@@ -68,6 +68,13 @@ SGLANG_DEEP_ROUTES = ("/release_memory_occupation", "/resume_memory_occupation",
 SGLANG_DEEP_FIELDS = ("enable_memory_saver", "enable_weights_cpu_backup")
 # Load gauges the host agent scrapes (crates/capyctl-agent/src/load.rs).
 SGLANG_GAUGES = ("sglang:num_running_reqs", "sglang:num_queue_reqs", "sglang:token_usage")
+# ADR 0017 §2 / SPEC §9.1: retired fields may disappear only while every
+# replacement protection remains declared and is pinned by the argument mapper.
+SGLANG_FIELD_REPLACEMENTS = {
+    "enable_dp_attention": ("attn_dp_size",),
+    "smg_grpc_mode": ("grpc_mode", "grpc_port"),
+    "smg_http_sidecar_port": ("sidecar", "sidecar_args", "grpc_port"),
+}
 VLLM_GAUGES = ("vllm:num_requests_running", "vllm:num_requests_waiting",
                "vllm:kv_cache_usage_perc")
 # vLLM development routes the adapter drives (crates/capyctl-adapters/src/vllm/residency.rs).
@@ -180,7 +187,12 @@ def sglang_core(arguments, launch, reserved_fields=()):
         ("http_server.launch_server", _callable(launch, "launch_server")),
     ]
     if fields is not None:
-        checks.extend(("ServerArgs." + name, name in fields) for name in reserved_fields)
+        checks.extend(
+            ("ServerArgs." + name,
+             name in fields or (name in SGLANG_FIELD_REPLACEMENTS
+                                and all(replacement in fields for replacement
+                                        in SGLANG_FIELD_REPLACEMENTS[name])))
+            for name in reserved_fields)
     return _missing(checks)
 
 
@@ -370,7 +382,8 @@ def _run(engine):
     if engine == "sglang":
         # SPEC §9.2: the same plugin closure the entry enforces before any
         # engine import; a refused closure is a failed probe, not a report.
-        from runtime.sglang_startup_guards import enforce_closed_plugins
+        from runtime.sglang_startup_guards import enforce_closed_plugins, enforce_python_server
+        enforce_python_server()
         enforce_closed_plugins()
         return probe_sglang(reserved_fields=_sglang_reserved_fields())
     if engine == "tensorfold":

@@ -68,6 +68,57 @@ as soon as the server is upgraded. Its engines are untouched.
 only in a minor (or major) release. A patch release never changes the protocol, which is
 why the patch level plays no part in the policy.
 
+**Engine API layouts (amendment 2026-11-30).** Engine package versions are
+independent of the host/server release policy above. As with vLLM's moved CLI
+environment setup, the protected entry and capability probe accept either
+supported internal layout by shape, without dropping any security obligation
+(SPEC §9.1, ADR 0012).
+
+SGLang 0.5.21 and 0.5.22 declare `enable_dp_attention`, `smg_grpc_mode` and
+`smg_http_sidecar_port`. The build at
+[`92e894ef`](https://github.com/sgl-project/sglang/commit/92e894ef904bfdb5c0cf2f2a541cbd4eec023573)
+removes those constructor fields:
+
+| Protection | Released layout | New layout |
+|---|---|---|
+| No attention data parallelism | `enable_dp_attention=False` | `attn_dp_size=1` |
+| No alternate gRPC server | `smg_grpc_mode=False`, `grpc_mode=False`, `grpc_port=None` | `grpc_mode=False`, `grpc_port=None` |
+| No sidecar module or listener | `smg_http_sidecar_port=None`, `sidecar=None`, `sidecar_args=None` | `sidecar=None`, `sidecar_args=None` |
+
+The new fields are declared in
+[`parallel.py`](https://github.com/sgl-project/sglang/blob/92e894ef904bfdb5c0cf2f2a541cbd4eec023573/python/sglang/srt/arg_groups/fields/parallel.py)
+and
+[`serving.py`](https://github.com/sgl-project/sglang/blob/92e894ef904bfdb5c0cf2f2a541cbd4eec023573/python/sglang/srt/arg_groups/fields/serving.py).
+The mapper passes only declared layout-dependent keywords, pins every applicable
+old and new field, and checks exact values and types after resolution. A missing
+old field is accepted only when all its replacement controls are declared;
+missing both layouts still refuses `capability_missing:core`. The new attention
+width also participates in the tensor-parallel drift check.
+
+The environment cannot select a replacement listener: `SGLANG_RUST_SERVER`,
+`SGLANG_HTTP_SERVER_APP_PATH` and `SGLANG_GRPC_PORT` are reserved, even under a
+host approval. Before any native import, the entry forces the Python frontend
+and its standard HTTP app, and refuses an alternative selection with
+`server_selection_refused`. The optional gated-launch listener stays disabled,
+HTTP worker socket reuse stays off, and the new weight-cache daemon/client mode
+stays off wherever those fields exist. These controls are rendered and
+rechecked, never left to upstream defaults.
+
+The noneditable PR build reporting `0.0.0.dev1+g92e894ef9` is supported for
+protected launch, **not qualified until the live check**. Its package version
+is retained verbatim, not parsed as the host's strict SemVer. Stand-in module
+tests prove both layouts and their closed failures, not native import, FP8
+loading, readiness or inference.
+
+Deep parking is not inferred from launch support. The pinned
+[`http_server.py`](https://github.com/sgl-project/sglang/blob/92e894ef904bfdb5c0cf2f2a541cbd4eec023573/python/sglang/srt/entrypoints/http_server.py)
+declares `/release_memory_occupation`, `/resume_memory_occupation`,
+`/update_weights_from_disk` and `/flush_cache`; the installed build must still
+pass the unchanged route and saver-hook probe. Missing any route refuses
+`capability_missing:deep_park`, while `restart_only` remains available. Keep the
+recipe on `restart_only` until a separate live park/wake check qualifies it.
+
+
 ### 3. Capability gating for every post-baseline feature
 
 The baseline is protocol version 2 as introduced: the typed member actions (Prepare,

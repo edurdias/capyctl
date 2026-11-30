@@ -88,6 +88,10 @@ fn owned_names_are_never_settable() {
         "SGLANG_PLUGINS",
         "SGLANG_PLATFORM",
         "SMG_SGLANG_ZMQ_HANDSHAKE",
+        // T21 / ADR 0017 §2: Python auth cannot be replaced by another server.
+        "SGLANG_RUST_SERVER",
+        "SGLANG_HTTP_SERVER_APP_PATH",
+        "SGLANG_GRPC_PORT",
     ] {
         let e = resolve_engine_env(&map(&[]), &a, &map(&[(name, "x")])).unwrap_err();
         assert_eq!(e.code(), format!("engine_env_reserved:{name}"));
@@ -118,6 +122,19 @@ fn owned_names_are_never_settable() {
             assert!(resolve_engine_env(&map(&[]), approval, &map(&[(name, "x")])).is_err());
             assert!(resolve_engine_env(&map(&[(name, "x")]), approval, &map(&[])).is_err());
         }
+    }
+}
+
+// T21 T37 / ADR 0017 §2: even a named host approval cannot select a server.
+#[test]
+fn sglang_server_selection_cannot_be_approved() {
+    for name in [
+        "SGLANG_RUST_SERVER",
+        "SGLANG_HTTP_SERVER_APP_PATH",
+        "SGLANG_GRPC_PORT",
+    ] {
+        let error = ApprovedEnv::parse(&[name.to_owned()]).unwrap_err();
+        assert_eq!(error.code(), format!("engine_env_reserved:{name}"));
     }
 }
 

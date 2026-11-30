@@ -89,6 +89,12 @@ _CODES = frozenset({"invalid_descriptor", "invalid_credentials", "descriptor_io"
                     # site-packages (an editable install, or a dependency that
                     # failed to import); no detail of the failure is rendered.
                     "engine_import_failed",
+                    # SPEC §9.1, ADR 0017 §2: an environment-selected frontend
+                    # or extra listener may not bypass the protected HTTP app.
+                    "server_selection_refused",
+                    *("tp_drift:" + name for name in (
+                        "tp_size", "base_gpu_id", "gpu_id_step", "dp_size", "pp_size",
+                        "ep_size", "enable_dp_attention", "attn_dp_size", "nnodes", "devices")),
                     # ADR 0028 §10: a group field SGLang's resolution changed.
                     "group_drift:tp_size", "group_drift:pp_size", "group_drift:nnodes",
                     "group_drift:node_rank", "group_drift:dist_init_addr"})
@@ -712,8 +718,11 @@ def _guarded_engine_import():
     closed `engine_import_failed`, never its exception text.
     """
     _compose_search_path()
-    from runtime.sglang_startup_guards import preimport_guard
-    preimport_guard()
+    from runtime.sglang_startup_guards import preimport_guard, StartupGuardError
+    try:
+        preimport_guard()
+    except StartupGuardError as error:
+        raise LaunchError(error.code) from None
     try:
         from sglang.srt.entrypoints import http_server as launch
         from sglang.srt import server_args as arguments

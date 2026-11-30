@@ -80,9 +80,20 @@ class SyntheticArgs(SimpleNamespace):
         parser.add_argument("--otlp-traces-endpoint", default="localhost:4317")
         parser.add_argument("--otlp-service-name", default="sglang")
         parser.add_argument("--trace-modules", default="request")
+        # ADR 0017 §2: newer native destinations and their alias spellings.
+        parser.add_argument("--attn-dp-size", "--attention-data-parallel-size",
+                            dest="attn_dp_size", type=int)
+        parser.add_argument("--grpc-mode", action="store_true")
+        parser.add_argument("--grpc-port", type=int)
+        parser.add_argument("--sidecar")
+        parser.add_argument("--sidecar-args")
+        parser.add_argument("--gated-launch-port", type=int)
+        parser.add_argument("--enable-http-worker-reuseport", action="store_true")
+        parser.add_argument("--weight-cache-mode")
+        parser.add_argument("--weight-cache-socket")
 
 
-SyntheticArgs.__struct_fields__ = (
+SyntheticArgs.__struct_fields__ = tuple(mapping._RESERVED_CONSTANT) + (
     "model_path", "host", "port", "tp_size", "mem_fraction_static", "enable_metrics",
     "enable_cache_report",
     "ssl_keyfile", "dtype", "context_length", "reasoning_parser",
@@ -105,6 +116,8 @@ synthetic_constructor.__struct_fields__ = SyntheticArgs.__struct_fields__
 
 
 def construct(spec, placement, constructor=synthetic_constructor):
+    if not hasattr(constructor, "__struct_fields__"):
+        constructor.__struct_fields__ = SyntheticArgs.__struct_fields__
     return mapping.construct_server_args(spec, placement, constructor, AVAILABLE)
 
 
@@ -407,6 +420,18 @@ class MappingTests(LaunchFixture, unittest.TestCase):
         # Unset options keep the engine's defaults: nothing defaulted leaks in.
         self.assertNotIn("model_path_extra", kwargs)
         self.assertEqual(kwargs["host"], "127.0.0.1")
+
+    # T21 / SPEC §9.1, ADR 0017 §2: no approval overrides listener ownership.
+    def test_new_control_surface_extras_are_reserved_after_native_parsing(self):
+        for extra in (["--attn-dp-size=2"], ["--attention-data-parallel-size", "2"],
+                      ["--grpc-mode"], ["--grpc-port", "31000"],
+                      ["--sidecar=fixture"], ["--sidecar-args=[]"],
+                      ["--gated-launch-port=31000"], ["--enable-http-worker-reuseport"],
+                      ["--weight-cache-mode=daemon"], ["--weight-cache-socket=/tmp/fixture.sock"]):
+            with self.subTest(extra=extra), self.assertRaises(mapping.ServerArgsError) as caught:
+                construct(self.spec_with(extra_args=extra), self.placement())
+            self.assertEqual(caught.exception.code, "effective_args_mismatch")
+
 
     # T14 T21: reserved fields refused however spelled (abbreviation, alias,
     # `=value`, config file), before construction.
@@ -910,7 +935,7 @@ class LocalTensorParallelTests(LaunchFixture, unittest.TestCase):
     def test_tp_size_and_base_come_from_the_device_list(self):
         args = self.kwargs()
         self.assertEqual(
-            {field: args[field] for field in mapping.TP_FIELDS},
+            {field: args[field] for field in mapping.TP_FIELDS if field in args},
             {"tp_size": 2, "base_gpu_id": 0, "gpu_id_step": 1, "dp_size": 1, "pp_size": 1,
              "ep_size": 1, "enable_dp_attention": False, "nnodes": 1})
         self.public = tp_public(4)
@@ -942,6 +967,23 @@ class LocalTensorParallelTests(LaunchFixture, unittest.TestCase):
                     self.assertRaises(mapping.ServerArgsError) as ctx:
                 self.kwargs(drifted)
             self.assertEqual(ctx.exception.code, "tp_drift:" + field)
+
+    # T46 T22 / ADR 0017 §2: the renamed attention width keeps its TP drift check.
+    def test_new_layout_attention_width_is_pinned_and_rechecked(self):
+        class NewArgs(SyntheticArgs):
+            __struct_fields__ = tuple(
+                name for name in SyntheticArgs.__struct_fields__
+                if name not in ("enable_dp_attention", "smg_grpc_mode",
+                                "smg_http_sidecar_port")) + ("attn_dp_size",)
+
+        checked = construct(self.build(), self.placement(), NewArgs)
+        self.assertEqual(checked._native.attn_dp_size, 1)
+        self.assertFalse(hasattr(checked._native, "enable_dp_attention"))
+        checked._native.attn_dp_size = 2
+        with self.assertRaises(mapping.ServerArgsError) as caught:
+            checked.revalidate()
+        self.assertEqual(caught.exception.code, "tp_drift:attn_dp_size")
+
 
     # T46 T22 (ADR 0035 §4): the observed namespace must list the plan's GPUs
     # in rank order from index 0.

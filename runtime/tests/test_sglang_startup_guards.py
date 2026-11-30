@@ -52,6 +52,59 @@ class StartupGuardsTests(unittest.TestCase):
              textwrap.dedent(body)], capture_output=True, timeout=10,
             env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
 
+    # T21 / SPEC §9.1, ADR 0017 §2: no environment-selected server bypass.
+    def test_python_server_selection_is_forced_before_native_imports(self):
+        child = self.child("""
+            import os
+            from runtime.sglang_startup_guards import preimport_guard
+            for name in ("SGLANG_RUST_SERVER", "SGLANG_HTTP_SERVER_APP_PATH",
+                         "SGLANG_GRPC_PORT", "SGLANG_PLUGINS", "SGLANG_PLATFORM"):
+                os.environ.pop(name, None)
+            preimport_guard()
+            assert os.environ["SGLANG_RUST_SERVER"] == "0"
+            assert os.environ["SGLANG_HTTP_SERVER_APP_PATH"] == "sglang.srt.entrypoints.http_server:app"
+            assert "SGLANG_GRPC_PORT" not in os.environ
+            assert "sglang" not in sys.modules
+        """)
+        self.assertEqual(child.returncode, 0, child.stderr)
+
+    # T21: named refusals, not a silent replacement of a requested server.
+    def test_alternative_server_requests_are_refused_before_native_imports(self):
+        for name, value in (("SGLANG_RUST_SERVER", "1"),
+                            ("SGLANG_HTTP_SERVER_APP_PATH", "fixture:app"),
+                            ("SGLANG_GRPC_PORT", "31000")):
+            with self.subTest(name=name):
+                child = self.child(f"""
+                    import os
+                    from runtime.sglang_startup_guards import preimport_guard, StartupGuardError
+                    os.environ[{name!r}] = {value!r}
+                    try:
+                        preimport_guard()
+                    except StartupGuardError as error:
+                        assert error.code == "server_selection_refused"
+                    else:
+                        raise AssertionError("alternative server accepted")
+                    assert "sglang" not in sys.modules
+                """)
+                self.assertEqual(child.returncode, 0, child.stderr)
+
+    # T21: the entry preserves the named category rather than startup_error.
+    def test_entry_names_a_refused_server_selection(self):
+        child = self.child("""
+            import os
+            from runtime import sglang_entry as entry
+            os.environ["SGLANG_RUST_SERVER"] = "1"
+            try:
+                entry._guarded_engine_import()
+            except entry.LaunchError as error:
+                assert error.code == "server_selection_refused"
+            else:
+                raise AssertionError("alternative server accepted")
+            assert "sglang" not in sys.modules
+        """)
+        self.assertEqual(child.returncode, 0, child.stderr)
+
+
     # T21 / SPEC §13.3: the default guard keeps engine output (it reaches the
     # private log through capyctl's redacting writer) and still rejects plugins.
     def test_default_guard_keeps_output_and_still_rejects_plugins(self):
