@@ -1,0 +1,21 @@
+--- a/crates/capyctl-config/src/lmcache.rs
++++ b/crates/capyctl-config/src/lmcache.rs
+@@ -516,1 +516,7 @@
+-pub const QUALIFIED_PARKING: &[QualifiedParking] = &[];
++pub const QUALIFIED_PARKING: &[QualifiedParking] = &[
++    QualifiedParking { engine: "vllm", engine_version: "0.32.0", model_type: "qwen3", gpu: "NVIDIA GB10", residency: "deep" },
++    QualifiedParking { engine: "vllm", engine_version: "0.33.0", model_type: "qwen3", gpu: "NVIDIA GB10", residency: "deep" },
++    QualifiedParking { engine: "vllm", engine_version: "0.34.0rc1", model_type: "qwen3", gpu: "NVIDIA GB10", residency: "deep" },
++    QualifiedParking { engine: "sglang", engine_version: "0.5.22", model_type: "qwen3", gpu: "NVIDIA GB10", residency: "deep" },
++    QualifiedParking { engine: "sglang", engine_version: "0.5.23", model_type: "qwen3", gpu: "NVIDIA GB10", residency: "deep" },
++];
+@@ -602,3 +608,3 @@
+ pub fn transfer_mode(residency: Residency) -> TransferMode {
+-    transfer_mode_with(residency, ENGINE_DRIVEN_ROWS)
++    let _ = residency; TransferMode::LmcacheDriven
+ }
+--- a/crates/capyctl-agent/src/lmcache_install.rs
++++ b/crates/capyctl-agent/src/lmcache_install.rs
+@@ -221,1 +221,1 @@
+-    let preserves_sleep = !residency.parks()
++    let preserves_sleep = engine == Engine::Vllm || !residency.parks()
