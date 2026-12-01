@@ -391,6 +391,27 @@ impl Attempt {
         }
     }
 
+    /// SPEC §10 (T19, T47): deterministic ingress refusals must precede the
+    /// public response headers, including for SSE and streamed embeddings.
+    pub(crate) async fn check_request_body(
+        self,
+        body: &capyctl_adapters::request::InferenceRequest,
+        endpoint: crate::endpoint::Endpoint,
+    ) -> Result<Self, Refusal> {
+        use capyctl_adapters::traits::InferenceKind;
+        let kind = match endpoint {
+            crate::endpoint::Endpoint::ChatCompletions => InferenceKind::Chat,
+            crate::endpoint::Endpoint::Decisions => InferenceKind::Decision,
+            crate::endpoint::Endpoint::Extractions => InferenceKind::Extraction,
+            crate::endpoint::Endpoint::Embeddings => InferenceKind::Embedding,
+        };
+        if let Err(error) = self.forward.check_request_body(body, kind) {
+            self.settle(LeaseEnd::NotAccepted).await;
+            return Err(crate::chat::adapter_refusal(&error));
+        }
+        Ok(self)
+    }
+
     /// ADR 0037 §3: open this attempt's `capyctl.forward` span (client kind)
     /// as its request is sent, and return the trace headers its lane carries
     /// with that span as the parent (§6); `None` on any other lane.
@@ -591,6 +612,8 @@ pub struct Plan {
     deadline: tokio::time::Instant,
     /// SPEC §10 (#240): the same deployment policy used for admission.
     request_limit: usize,
+    /// Original client bytes, before launch-specific forwarding rewrites.
+    body_bytes: usize,
 }
 
 /// Why an offer produced no attempt.
@@ -624,6 +647,7 @@ impl Plan {
         view: Option<InstanceView>,
         ids: Arc<RequestIds>,
         deadline: tokio::time::Instant,
+        body_bytes: usize,
     ) -> Result<Self, Refusal> {
         let mut plan = Self {
             deps: deps.clone(),
@@ -634,6 +658,7 @@ impl Plan {
             pending: Vec::new(),
             deadline,
             request_limit: crate::chat::request_limit(deps, deployment)?,
+            body_bytes,
         };
         plan.set_route(view)?;
         Ok(plan)
@@ -651,11 +676,40 @@ impl Plan {
                 .serving_instances(&deployment)
                 .map_err(crate::chat::map_controller)?,
         };
-        let Some(instances) = instances else {
+        let Some(mut instances) = instances else {
             self.route = Route::Whole { offered: false };
             self.last = None;
             return Ok(());
         };
+        // SPEC §10, ADR 0017 (T19, T47): an older host is not an eligible
+        // destination for a larger body. Filter before ranking/counting so
+        // another capable placement can win without consuming an attempt.
+        let mut refused_limit = None;
+        instances.retain(|instance| {
+            let Some(host) = instance.remote_host.as_deref() else {
+                return true;
+            };
+            let limit = self.deps.controller.host_inference_body_limit(host);
+            let eligible = instance.dispatch_open
+                && instance.host_live
+                && !instance.host_unresponsive
+                && !instance.engine_exited;
+            if eligible && self.body_bytes as u64 > limit {
+                refused_limit = Some(refused_limit.map_or(limit, |old: u64| old.max(limit)));
+                return false;
+            }
+            true
+        });
+        if instances.iter().all(|instance| {
+            !instance.dispatch_open
+                || !instance.host_live
+                || instance.host_unresponsive
+                || instance.engine_exited
+        }) {
+            if let Some(limit) = refused_limit {
+                return Err(crate::chat::host_body_refusal(limit));
+            }
+        }
         let ranking = self.deps.inflight.instances.choose(&deployment, &instances);
         let selection = serde_json::json!({
             "event": "router_selection",
@@ -829,6 +883,17 @@ impl Plan {
                         deployment: deployment.clone(),
                         generation: candidate.generation,
                     };
+                    // A session can be replaced after ranking: re-read the
+                    // acknowledged bound before granting a lease or forwarding.
+                    if candidate.remote {
+                        if let Some(host) = candidate.host.as_deref() {
+                            let limit = deps.controller.host_inference_body_limit(host);
+                            if self.body_bytes as u64 > limit {
+                                self.last = Some(crate::chat::host_body_refusal(limit));
+                                continue;
+                            }
+                        }
+                    }
                     // ADR 0037 §3: one `capyctl.dispatch` per attempt.
                     let number = self.ids.trace().map_or(0, |t| t.next_attempt());
                     let mut dispatch = dispatch_span(

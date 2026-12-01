@@ -77,6 +77,11 @@ pub trait SessionExecution: Send + Sync {
     /// ADR 0017 / #235: called on each SessionReady before its commands,
     /// so a host reports only refusal codes the connected server accepts.
     fn server_ready(&self, _capabilities: &[String]) {}
+    /// ADR 0036 §10: apply a control-session body budget before acknowledging
+    /// it. The default executor has no ingress; native execution overrides it.
+    fn inference_body_limit(&self, _limit: u64) -> Result<(), SessionError> {
+        Ok(())
+    }
     /// SPEC §10, D9: one tick of engine load reports for this host's Ready
     /// scopes. `None` when the host reports no load. Sent only on a reconciled
     /// session; a full outbound queue drops the tick, never the session.
@@ -102,6 +107,16 @@ pub trait SessionExecution: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<Provisioned, SessionError>> + Send>> {
         Box::pin(async { Err(SessionError) })
     }
+}
+
+/// ADR 0036 §10: every session starts from the legacy promise, even after
+/// reconnecting from a server that previously negotiated a larger budget.
+fn prepare_execution(
+    execution: &dyn SessionExecution,
+    capabilities: &[String],
+) -> Result<(), SessionError> {
+    execution.server_ready(capabilities);
+    execution.inference_body_limit(capyctl_config::inference_limits::LEGACY_BODY_BYTES)
 }
 /// What a private ingress provision established.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -811,6 +826,7 @@ async fn connect_once(
     // been heard from the controller for its lost bound. Ending the session
     // leaves engines and claims exactly as any other session end does.
     let mut lost_after: Option<Duration> = None;
+    let mut server_body_limits = false;
     let mut last_heard = tokio::time::Instant::now();
     let mut beat = tokio::time::interval(Duration::from_secs(1));
     // ADR 0018: requests from the control handler, held for this session.
@@ -931,7 +947,8 @@ async fn connect_once(
                         .map_err(end("host execution refused the session"))?;
                 }
                 if let Some(execution) = &execution {
-                    execution.server_ready(&ready.capabilities);
+                    prepare_execution(execution.as_ref(), &ready.capabilities)
+                        .map_err(end("host ingress refused the legacy body bound"))?;
                 }
                 fence = Some(connected);
                 if ready.heartbeat_interval_ms > 0 && ready.heartbeat_lost_after_ms > 0 {
@@ -952,6 +969,10 @@ async fn connect_once(
                         .any(|name| name == capyctl_protocol::capabilities::LMCACHE),
                     std::sync::atomic::Ordering::Release,
                 );
+                server_body_limits = ready
+                    .capabilities
+                    .iter()
+                    .any(|name| name == capyctl_protocol::capabilities::INFERENCE_BODY_LIMITS);
                 let _ = load_ready.send(true);
                 if let Some(drain) = &drain {
                     drain.connected.send_replace(true);
@@ -961,6 +982,24 @@ async fn connect_once(
                 if let Some(u) = &updates {
                     u.observe_session(Some(&ready.capabilities));
                 }
+            }
+            Some(server_to_agent::Msg::InferenceBodyLimits(limits))
+                if fence.is_some() && server_body_limits =>
+            {
+                let limit = limits.max_buffered_bytes_total;
+                if !(1..=capyctl_config::inference_limits::MAX_BODY_BYTES).contains(&limit) {
+                    return Err(SessionEnd::fixed("controller sent an invalid body bound"));
+                }
+                if let Some(execution) = &execution {
+                    execution
+                        .inference_body_limit(limit)
+                        .map_err(end("host ingress refused the body bound"))?;
+                }
+                reports
+                    .try_send(frame(agent_to_server::Msg::InferenceBodyLimitsApplied(
+                        limits,
+                    )))
+                    .map_err(end("outbound report queue is full"))?;
             }
             Some(server_to_agent::Msg::HostDrainAcknowledged(ack))
                 if fence.is_some() && announced && ack.host_id == host =>
@@ -1158,6 +1197,43 @@ async fn connect_once(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct BodyLimitExecution(std::sync::atomic::AtomicU64);
+    impl SessionExecution for BodyLimitExecution {
+        fn execute(
+            &self,
+            _: u64,
+            _: capyctl_protocol::execution::MemberCommand,
+        ) -> ExecutionFuture {
+            Box::pin(async { Err(SessionError) })
+        }
+        fn inference_body_limit(&self, limit: u64) -> Result<(), SessionError> {
+            self.0.store(limit, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    // T19 T47 T34: an older server's SessionReady cannot preserve a limit
+    // learned from another server; no capability means the original 8 MiB.
+    #[test]
+    fn an_older_server_resets_a_new_host_to_the_legacy_body_bound() {
+        let execution = BodyLimitExecution(std::sync::atomic::AtomicU64::new(64 << 20));
+        prepare_execution(&execution, &[]).unwrap();
+        assert_eq!(
+            execution.0.load(std::sync::atomic::Ordering::SeqCst),
+            8 << 20
+        );
+        prepare_execution(
+            &execution,
+            &capyctl_protocol::capabilities::server_capabilities(),
+        )
+        .unwrap();
+        // Even a newer server starts conservatively until its limit arrives.
+        assert_eq!(
+            execution.0.load(std::sync::atomic::Ordering::SeqCst),
+            8 << 20
+        );
+    }
 
     // T06 T34: ADR 0017. A controller older than this host refuses the
     // session; the host logs "upgrade the server first" with the versions

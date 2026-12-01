@@ -299,7 +299,7 @@ CapyCTL either way. See
 
 `engine_config.max_concurrent_requests` also sets the router's total
 in-flight request bound **per deployment**, shared by all its instances, for
-chat, decisions and embeddings. When unset, that router bound is 32, even
+chat, decisions, embeddings and extractions. When unset, that router bound is 32, even
 when the engine's default parallelism is smaller. The declared count applies
 both below and above 32, to standalone and remote deployments. Host-fixed
 engine arguments and reported engine load do not change this admission bound;
@@ -311,6 +311,38 @@ allows at most 64 concurrent forwards in total across deployments.
 The server owns the deployment bound, so this setting needs no new host
 capability: a 0.2 server can use it with a supported 0.1 host under the
 [version-skew policy](../design/adr/0017-version-skew-and-capability-gating.md).
+
+### Buffered inference request bodies
+
+`resource_policy.queue.max_buffered_bytes_total` in a host document
+(`host.resource_policy.queue.max_buffered_bytes_total` in standalone YAML)
+defaults to 64 MiB. The router selects the smallest bound across hosts' current
+durable queue policies; there is no separate router setting. Values above
+512 MiB are invalid (the previous configuration ceiling was 1 GiB).
+The effective bound limits one original request and the aggregate original
+request bodies buffered by a host across all inference kinds and deployments,
+with at most 64 concurrent host requests (SPEC §10, ADR 0036 §10, ADR 0041 §3).
+The host reserves bytes before reading and retains reservations through forwarding.
+If the bound is B, raw-body exposure is at most B + 256 KiB, not 64 times B:
+authenticated forwarding may add at most 4 KiB per request for wire rewriting.
+Without the original-byte header, wire bytes are charged; an unknown declared
+length reserves B. The hard maximum is 512 MiB + 256 KiB, preserving the former
+64 times 8 MiB raw-body budget plus that bounded allowance. JSON parsing and
+serialization add O(B) working memory; this is not a total-RSS limit.
+On a shrink, existing reservations remain charged; new reads must fit the new
+budget as existing requests drain. Nothing new is retained about request content.
+
+When both peers advertise `inference_body_limits`, the existing authenticated
+bidirectional mTLS host session sends the live bound and receives an
+acknowledgement after the host applies it. Configuration refresh also updates
+connected hosts; the router uses the confirmed bound conservatively while
+an update is in progress and does not use a higher limit before acknowledgement.
+These messages are ephemeral, not a separate persisted host setting.
+A new server with an older host refuses requests above that host's 8 MiB
+limit before forwarding, with HTTP 413 `request_too_large` naming the host
+limit. A new host with an older server keeps 8 MiB. Host transport refusals
+are `request_too_large` with the actual limit; genuine engine 413 responses
+remain `engine_rejected`.
 
 `engine_config.cuda_graphs` keeps its boolean behavior: `false` disables
 graphs (both prefill and decode for SGLang); `true` or omission leaves the

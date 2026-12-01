@@ -286,9 +286,30 @@ After=tailscaled.service
   `POST /v1/embeddings` for embedding models. A host's ingress checks each
   request against the same closed contract the router uses, choosing
   `questions` or `fields` for `/v1/systemone` from the launch's `api`, never
-  from the body. It refuses a body over 8 MiB with HTTP 400. The extraction
-  contract accepts up to four images, checks setting shapes, and refuses
-  unknown settings; cross-setting semantics belong to the engine
+  from the body. The host buffers whole requests under the router's
+  effective `max_buffered_bytes_total` bound (default 64 MiB, hard ceiling 512 MiB):
+  the smallest value across hosts' current durable
+  `resource_policy.queue.max_buffered_bytes_total` policies
+  (`host.resource_policy.queue.max_buffered_bytes_total` in standalone).
+  At most 64 requests across all inference kinds share that original-body byte
+  budget, reserved before reading and held through forwarding. Authenticated
+  wire rewriting may add at most 4 KiB per request, so raw-body exposure is
+  at most B + 256 KiB (hard ceiling 512 MiB + 256 KiB), not 64 times B.
+  Parsing and serialization add O(B) working memory, so this is not a total-RSS
+  limit (SPEC §10, ADR 0036 §10). Existing reservations remain charged on a
+  configuration shrink; new reads must fit the new budget as they drain.
+  When both peers advertise `inference_body_limits`, ephemeral updates and
+  application acknowledgements travel over their existing authenticated
+  bidirectional mTLS host session, including configuration refreshes. The
+  router uses the confirmed bound conservatively during transitions.
+  A new server with an older host refuses above the host's 8 MiB limit
+  upfront, never forwarding; a new host with an older server retains 8 MiB.
+  Transport refusals return HTTP 413 `request_too_large` naming the actual
+  limit, not `engine_rejected`; genuine engine 413 responses remain
+  `engine_rejected`. Content retention does not change.
+  The extraction contract still accepts at most four images or one PDF asset,
+  never both, checks setting shapes, and refuses unknown settings;
+  engine-specific decoded-media and page limits still apply
   ([Extraction requests](../guide/requests.md#extraction-requests)).
   An embedding answer passes on as it arrives without being held whole;
   decision and extraction responses are read whole up to 16 MiB, and a

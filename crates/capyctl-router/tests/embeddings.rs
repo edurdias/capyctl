@@ -39,6 +39,9 @@ struct Authority {
     /// ADR 0036 §4: cut leases recorded as answered by the engine's complete
     /// error answer, to settle on its idle reading.
     answered: Mutex<Vec<String>>,
+    remote: bool,
+    body_limit: AtomicUsize,
+    body_limits: AtomicBool,
 }
 
 impl Authority {
@@ -76,6 +79,13 @@ fn refuse(what: &str) -> LifecycleFault {
 
 #[async_trait::async_trait]
 impl capyctl_controller::LifecyclePort for Authority {
+    fn inference_body_limit(&self) -> Result<Option<usize>, LifecycleFault> {
+        let limit = self.body_limit.load(Ordering::SeqCst);
+        Ok((limit != 0).then_some(limit))
+    }
+    fn inference_body_limits(&self, _deployment: &str, _generation: i64) -> bool {
+        self.body_limits.load(Ordering::SeqCst)
+    }
     fn deployment_inputs(
         &self,
         _: &str,
@@ -152,7 +162,7 @@ impl capyctl_controller::LifecyclePort for Authority {
                     instance_index: 0,
                     generation: GENERATION,
                     host_id: None,
-                    remote_host: None,
+                    remote_host: self.remote.then(|| "host-a".into()),
                     launch_command_id: None,
                     dispatch_open: true,
                     host_live: true,
@@ -405,6 +415,9 @@ fn authority(api: DeploymentApi, engine: &'static str, endpoint: &str) -> Arc<Au
         leases: Mutex::new(Vec::new()),
         settled: Mutex::new(Vec::new()),
         answered: Mutex::new(Vec::new()),
+        remote: false,
+        body_limit: AtomicUsize::new(0),
+        body_limits: AtomicBool::new(false),
     })
 }
 
@@ -1156,4 +1169,76 @@ async fn models_name_the_embeddings_api_without_waking() {
         "{listed}"
     );
     assert_eq!(authority.activations.load(Ordering::SeqCst), 0);
+}
+
+// T19 T47 (SPEC §10, ADR 0036 §3, ADR 0017): an embeddings body's
+// original-byte bound survives a longer served-model rewrite. Legacy ingress
+// must be refused with HTTP 413 before the streamed response opens.
+#[tokio::test]
+async fn embedding_rewrite_overflow_is_refused_only_for_legacy_ingress() {
+    use capyctl_adapters::forward::BODY_BYTES_HEADER;
+    use capyctl_config::inference_limits::LEGACY_BODY_BYTES;
+    let original = LEGACY_BODY_BYTES as usize - 1;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let captured = seen.clone();
+    let app = axum::Router::new()
+        .route(
+            "/v1/embeddings",
+            axum::routing::post(
+                move |headers: axum::http::HeaderMap, bytes: axum::body::Bytes| {
+                    let captured = captured.clone();
+                    async move {
+                        captured.lock().unwrap().push((
+                            headers
+                                .get(BODY_BYTES_HEADER)
+                                .unwrap()
+                                .to_str()
+                                .unwrap()
+                                .to_owned(),
+                            bytes.len(),
+                        ));
+                        ([("content-type", "application/json")], answer())
+                    }
+                },
+            ),
+        )
+        .layer(axum::extract::DefaultBodyLimit::max(12 << 20));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", socket.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    let authority = Arc::new(Authority {
+        remote: true,
+        ..Arc::into_inner(authority(DeploymentApi::Embeddings, "vllm", &endpoint)).unwrap()
+    });
+    authority.body_limit.store(12 << 20, Ordering::SeqCst);
+    let (authority, deps, router) = stack_on(authority);
+    for negotiated in [false, true] {
+        authority.body_limits.store(negotiated, Ordering::SeqCst);
+        let mut request = embed_body();
+        request["input"][0] = "".into();
+        let base = serde_json::to_vec(&request).unwrap().len();
+        request["input"][0] = "x".repeat(original - base).into();
+        let bytes = serde_json::to_vec(&request).unwrap();
+        assert_eq!(bytes.len(), original);
+        let (status, body) = send(&router, "/v1/embeddings", bytes).await;
+        assert_eq!(status, if negotiated { 200 } else { 413 }, "{body}");
+        if !negotiated {
+            assert_eq!(body["code"], "request_too_large");
+            assert!(
+                body["message"].as_str().unwrap().contains("8388608"),
+                "{body}"
+            );
+            assert!(seen.lock().unwrap().is_empty());
+        }
+    }
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0].0, original.to_string());
+    assert!(seen[0].1 > LEGACY_BODY_BYTES as usize);
+    assert!(seen[0].1 <= original + 4096);
+    assert_eq!(
+        authority.ends(),
+        vec![Some(LeaseEnd::NotAccepted), Some(LeaseEnd::Completed)]
+    );
+    assert_eq!(deps.inflight.current(DEPLOYMENT), 0);
 }

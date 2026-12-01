@@ -1535,6 +1535,7 @@ async fn the_router_sees_each_instance_with_its_host_load_and_generation_fence()
     let live = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let load = Arc::new(crate::load_table::LoadTable::new());
     let traced = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let body_limits = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let signals = crate::coordinator_port::RoutingSignals {
         load: load.clone(),
         host_live: {
@@ -1546,6 +1547,24 @@ async fn the_router_sees_each_instance_with_its_host_load_and_generation_fence()
         host_trace_context: {
             let traced = traced.clone();
             Arc::new(move |host: &str| host == "lab" && traced.load(Ordering::SeqCst))
+        },
+        host_inference_body_limit: {
+            let live = live.clone();
+            let body_limits = body_limits.clone();
+            Arc::new(move |_: &str| {
+                if live.load(Ordering::SeqCst) && body_limits.load(Ordering::SeqCst) {
+                    16 << 20
+                } else {
+                    capyctl_config::inference_limits::LEGACY_BODY_BYTES
+                }
+            })
+        },
+        host_inference_body_limits: {
+            let live = live.clone();
+            let body_limits = body_limits.clone();
+            Arc::new(move |_: &str| {
+                live.load(Ordering::SeqCst) && body_limits.load(Ordering::SeqCst)
+            })
         },
     };
     let lifecycle =
@@ -1596,6 +1615,15 @@ async fn the_router_sees_each_instance_with_its_host_load_and_generation_fence()
     assert!(lifecycle.trace_context(&fence.deployment_id, fence.generation));
     assert!(!lifecycle.trace_context(&fence.deployment_id, fence.generation + 1));
     assert!(!lifecycle.trace_context("another-deployment", fence.generation));
+    // T19 T47 (SPEC §10, ADR 0017): only the serving incarnation's
+    // acknowledged capable session raises the host bound.
+    assert_eq!(lifecycle.host_inference_body_limit("lab"), 8 << 20);
+    assert!(!lifecycle.inference_body_limits(&fence.deployment_id, fence.generation));
+    body_limits.store(true, Ordering::SeqCst);
+    assert_eq!(lifecycle.host_inference_body_limit("lab"), 16 << 20);
+    assert!(lifecycle.inference_body_limits(&fence.deployment_id, fence.generation));
+    assert!(!lifecycle.inference_body_limits(&fence.deployment_id, fence.generation + 1));
+    assert!(!lifecycle.inference_body_limits("another-deployment", fence.generation));
     let view = only.load.as_ref().expect("a fresh sample for this launch");
     assert_eq!(view.engine_queue(), Some(4));
     assert_eq!(view.owned_handle, launch.step_id);
@@ -1629,6 +1657,8 @@ async fn the_router_sees_each_instance_with_its_host_load_and_generation_fence()
     ));
     // SPEC §13.2: the host's session is gone; the view says so at once.
     live.store(false, Ordering::SeqCst);
+    assert_eq!(lifecycle.host_inference_body_limit("lab"), 8 << 20);
+    assert!(!lifecycle.inference_body_limits(&fence.deployment_id, fence.generation));
     let instances = lifecycle
         .serving_instances(&fence.deployment_id)
         .unwrap()

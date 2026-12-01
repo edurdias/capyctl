@@ -395,7 +395,7 @@ class EmbeddingProtocolTests(unittest.TestCase):
                 actual = json.dumps(dict(input=[[100]*length for _ in range(batch)], model=name)).encode()
                 self.assertEqual(measurements.embedding_body_bytes(name, batch, length), len(actual))
         largest = measurements.embedding_body_bytes('em8-vllm034', 256, 8192)
-        self.assertGreater(largest, measurements.HOST_INGRESS_BODY_BYTES)
+        self.assertGreater(largest, 8*1024*1024)
         self.assertLess(largest, measurements.ENROLLED_ROUTER_BODY_BYTES)
 
     def test_em8_load_uses_enrolled_host_and_keeps_response_validation(self):
@@ -433,30 +433,27 @@ class EmbeddingProtocolTests(unittest.TestCase):
             batch=batch, input_tokens=length, clients=clients, role=role, verdict='pass'))
         return ctx, load, sampling
 
-    def test_em8_issue301_blocks_only_large_uploads_on_enrolled_host(self):
+    def test_em8_runs_all_cells_through_enrolled_host_with_negotiated_limit(self):
         from rows import measurements
         with tempfile.TemporaryDirectory() as root:
             ctx, load, sampler = self.em8_fixture(root)
             with mock.patch.object(measurements, 'embedding_load', load), \
                     mock.patch.object(measurements, 'sampling', sampler):
                 result = measurements.run(ctx, dict(id='EM8'))
-        self.assertEqual(result['verdict'], 'blocked')
+        self.assertEqual(result['verdict'], 'skip')  # Retrieval still needs its pinned fixture.
         evidence = result['evidence']
-        self.assertIn('issue301', result['reason'])
-        self.assertEqual(len(evidence['blocked_cells']), 9)
-        self.assertEqual(len(load.call_args_list), 72)
+        self.assertNotIn('blocked_cells', evidence)
+        self.assertEqual(len(load.call_args_list), 81)
         self.assertEqual(evidence['transport']['role'], 'em8-server')
         for engine in ('vllm034', 'sglang0523', 'llamacpp110'):
             matrix = evidence[engine]['matrix']
             self.assertEqual(len(matrix), 27)
-            self.assertEqual(sum(cell['verdict'] == 'pass' for cell in matrix), 24)
-            self.assertEqual(evidence[engine]['last_completed_cell'], dict(batch=256, input_tokens=512, clients=16))
-        for cell in evidence['blocked_cells']:
-            self.assertEqual((cell['batch'], cell['input_tokens']), (256, 8192))
-            self.assertEqual(cell['verdict'], 'blocked')
-            self.assertEqual(cell['issue'], 301)
-            self.assertGreater(cell['request_body_bytes'], cell['host_ingress_body_bound_bytes'])
-            self.assertLess(cell['request_body_bytes'], cell['router_body_bound_bytes'])
+            self.assertEqual(sum(cell['verdict'] == 'pass' for cell in matrix), 27)
+            self.assertEqual(evidence[engine]['last_completed_cell'], dict(batch=256, input_tokens=8192, clients=16))
+        largest = [call for call in load.call_args_list if call.args[2:4] == (256, 8192)]
+        self.assertEqual(len(largest), 9)
+        self.assertEqual(evidence['transport']['host_ingress_body_bound_bytes'],
+                         evidence['transport']['router_body_bound_bytes'])
         self.assertTrue(all(call.kwargs['role'] == 'em8-server' for call in ctx.deploy.call_args_list))
         self.assertTrue(all(call.kwargs['role'] == 'em8-server' for call in load.call_args_list))
         self.assertEqual({call.kwargs['body']['encoding_format'] for call in ctx.request.call_args_list},
@@ -466,7 +463,7 @@ class EmbeddingProtocolTests(unittest.TestCase):
         self.assertEqual(evidence['base64']['peak_delta_bytes'], 1)
         self.assertEqual(len(evidence['binary_sha256']), 64)
 
-    def test_em8_runnable_failure_overrides_already_blocked_cells(self):
+    def test_em8_enrolled_transport_failure_remains_a_failure(self):
         from rows import measurements
         with tempfile.TemporaryDirectory() as root:
             ctx, load, sampler = self.em8_fixture(root)
@@ -481,9 +478,9 @@ class EmbeddingProtocolTests(unittest.TestCase):
                 result = measurements.run(ctx, dict(id='EM8'))
         self.assertEqual(result['verdict'], 'fail')
         self.assertEqual(result['reason'], 'runnable transport failed')
-        self.assertEqual(len(result['evidence']['blocked_cells']), 3)
+        self.assertEqual(len(result['evidence']['vllm034']['matrix']), 27)
 
-    def test_em8_memory_bound_remains_strict_despite_blocked_uploads(self):
+    def test_em8_memory_bound_remains_strict_with_large_uploads(self):
         from rows import measurements
         import contextlib
         @contextlib.contextmanager
@@ -507,15 +504,15 @@ class EmbeddingProtocolTests(unittest.TestCase):
             ctx, load, _ = self.em8_fixture(root)
             ctx.save = lambda name, data: snapshots.append(json.loads(json.dumps(data)))
             def stop_at_cell(ctx, name, batch, length, clients, role):
-                if (batch, length, clients) == (256, 512, 16):
+                if (batch, length, clients) == (256, 8192, 16):
                     raise ReachedCell
                 return dict(batch=batch, input_tokens=length, clients=clients)
             load.side_effect = stop_at_cell
             with mock.patch.object(measurements, 'embedding_load', load):
                 with self.assertRaises(ReachedCell):
                     measurements.em8(ctx, evidence)
-        self.assertEqual(snapshots[-1]['current_cell'], dict(batch=256, input_tokens=512, clients=16))
-        self.assertEqual(snapshots[-1]['last_completed_cell'], dict(batch=256, input_tokens=512, clients=4))
+        self.assertEqual(snapshots[-1]['current_cell'], dict(batch=256, input_tokens=8192, clients=16))
+        self.assertEqual(snapshots[-1]['last_completed_cell'], dict(batch=256, input_tokens=8192, clients=4))
 
     def test_em9_canary_query_excludes_old_launches_and_other_api_kinds(self):
         with closing(sqlite3.connect(':memory:')) as db:

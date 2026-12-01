@@ -143,6 +143,10 @@ struct Authority {
     closed: Mutex<HashSet<i64>>,
     /// Generations that no longer hold a runtime when the forwarder is resolved.
     moved: Mutex<HashSet<i64>>,
+    body_limit: AtomicUsize,
+    host_body_limits: Mutex<HashMap<String, u64>>,
+    ready: std::sync::atomic::AtomicBool,
+    activations: AtomicUsize,
 }
 
 impl Authority {
@@ -167,6 +171,10 @@ impl Authority {
             leases: Mutex::new(Vec::new()),
             closed: Mutex::new(HashSet::new()),
             moved: Mutex::new(HashSet::new()),
+            body_limit: AtomicUsize::new(0),
+            host_body_limits: Mutex::new(HashMap::new()),
+            ready: std::sync::atomic::AtomicBool::new(true),
+            activations: AtomicUsize::new(0),
         })
     }
 
@@ -219,7 +227,11 @@ impl Authority {
             kind: "vllm".into(),
             route_model_id: Some(ROUTE.into()),
             desired_state: capyctl_domain::LifecycleState::Ready,
-            observed_state: capyctl_domain::LifecycleState::Ready,
+            observed_state: if self.ready.load(Ordering::SeqCst) {
+                capyctl_domain::LifecycleState::Ready
+            } else {
+                capyctl_domain::LifecycleState::Parked
+            },
             schema_version: 1,
             current_generation: 6,
         }
@@ -232,6 +244,36 @@ fn refuse(what: &str) -> LifecycleFault {
 
 #[async_trait::async_trait]
 impl capyctl_controller::LifecyclePort for Authority {
+    fn inference_body_limit(&self) -> Result<Option<usize>, LifecycleFault> {
+        let limit = self.body_limit.load(Ordering::SeqCst);
+        Ok((limit != 0).then_some(limit))
+    }
+    fn host_inference_body_limit(&self, host: &str) -> u64 {
+        self.host_body_limits
+            .lock()
+            .unwrap()
+            .get(host)
+            .copied()
+            .unwrap_or(capyctl_config::inference_limits::LEGACY_BODY_BYTES)
+    }
+    fn deployment_inference_body_limit(
+        &self,
+        _deployment: &str,
+    ) -> Result<Option<u64>, LifecycleFault> {
+        Ok(self
+            .instances
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|instance| instance.remote_host.as_deref())
+            .map(|host| self.host_inference_body_limit(host))
+            .max())
+    }
+    async fn activate_for_request(&self, _deployment: &str) -> Result<(), LifecycleFault> {
+        self.activations.fetch_add(1, Ordering::SeqCst);
+        self.ready.store(true, Ordering::SeqCst);
+        Ok(())
+    }
     fn deployment_inputs(
         &self,
         _: &str,
@@ -822,4 +864,156 @@ async fn an_ingress_at_capacity_fails_over_to_another_instance() {
     );
     assert_eq!(f.authority.ends(5), vec![Some(LeaseEnd::NotAccepted); 2]);
     assert_eq!(f.authority.ends(6), vec![Some(LeaseEnd::Completed); 2]);
+}
+
+// T19 T47 (SPEC §10, ADR 0036 §§3-4): standalone and enrolled paths obey
+// default and live configured body bounds. Whitespace exercises raw byte
+// accounting without making parsed JSON or an engine context limit the subject.
+#[tokio::test]
+async fn standalone_and_enrolled_requests_follow_the_live_body_bound() {
+    use capyctl_config::inference_limits::DEFAULT_BODY_BYTES;
+    for remote in [false, true] {
+        for api in [DeploymentApi::Chat, DeploymentApi::Embeddings] {
+            let f = fixture(0);
+            *f.authority.api.lock().unwrap() = api;
+            f.authority.instances.lock().unwrap().truncate(1);
+            if !remote {
+                f.authority.with(5, |instance| instance.remote_host = None);
+            }
+            let router = capyctl_router::serve_router(f.deps.clone());
+            for limit in [DEFAULT_BODY_BYTES as usize, 12 << 20] {
+                f.authority.body_limit.store(limit, Ordering::SeqCst);
+                if remote {
+                    f.authority
+                        .host_body_limits
+                        .lock()
+                        .unwrap()
+                        .insert("host-a".into(), limit as u64);
+                }
+                let (path, payload) = match api {
+                    DeploymentApi::Chat => (
+                        "/v1/chat/completions",
+                        json!({"model": ROUTE, "messages": []}),
+                    ),
+                    DeploymentApi::Embeddings => {
+                        ("/v1/embeddings", json!({"model": ROUTE, "input": "hello"}))
+                    }
+                    _ => unreachable!(),
+                };
+                for (size, expected) in [(limit - 1, 200), (limit + 1, 413)] {
+                    let before = f.a.served();
+                    let mut bytes = payload.to_string().into_bytes();
+                    bytes.resize(size, b' ');
+                    let response = router
+                        .clone()
+                        .oneshot(
+                            axum::http::Request::post(path)
+                                .header("content-type", "application/json")
+                                .body(axum::body::Body::from(bytes))
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        response.status(),
+                        expected,
+                        "remote={remote}, api={api:?}, size={size}"
+                    );
+                    let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                        .await
+                        .unwrap();
+                    let answer: Value = serde_json::from_slice(&bytes).unwrap();
+                    if expected == 413 {
+                        assert_eq!(answer["code"], "request_too_large");
+                        assert!(
+                            answer["message"]
+                                .as_str()
+                                .unwrap()
+                                .contains(&limit.to_string()),
+                            "{answer}"
+                        );
+                        assert_eq!(f.a.served(), before, "oversized request never ran");
+                    } else {
+                        assert_eq!(f.a.served(), before + 1);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// T19 T47 (SPEC §10, ADR 0017): refuse an oversized legacy placement before
+// activation, leases or forwarding; a capable placement remains eligible.
+#[tokio::test]
+async fn legacy_host_bounds_refuse_upfront_and_do_not_hide_capable_placements() {
+    use capyctl_config::inference_limits::LEGACY_BODY_BYTES;
+    for api in [DeploymentApi::Chat, DeploymentApi::Embeddings] {
+        let f = fixture(0);
+        *f.authority.api.lock().unwrap() = api;
+        f.authority.ready.store(false, Ordering::SeqCst);
+        f.authority.body_limit.store(12 << 20, Ordering::SeqCst);
+        let (path, payload) = match api {
+            DeploymentApi::Chat => (
+                "/v1/chat/completions",
+                json!({"model": ROUTE, "messages": []}),
+            ),
+            DeploymentApi::Embeddings => {
+                ("/v1/embeddings", json!({"model": ROUTE, "input": "hello"}))
+            }
+            _ => unreachable!(),
+        };
+        let mut bytes = payload.to_string().into_bytes();
+        bytes.resize(LEGACY_BODY_BYTES as usize + 1, b' ');
+        let request = || {
+            axum::http::Request::post(path)
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(bytes.clone()))
+                .unwrap()
+        };
+        let router = capyctl_router::serve_router(f.deps.clone());
+        let response = router.clone().oneshot(request()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let answer: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(answer["code"], "request_too_large");
+        assert!(
+            answer["message"].as_str().unwrap().contains("8388608"),
+            "{answer}"
+        );
+        assert!(
+            answer["message"].as_str().unwrap().contains("host"),
+            "{answer}"
+        );
+        assert_eq!(f.authority.activations.load(Ordering::SeqCst), 0);
+        assert!(f.authority.leases.lock().unwrap().is_empty());
+        assert!(f.engines.resolved.lock().unwrap().is_empty());
+        assert_eq!((f.a.served(), f.b.served()), (0, 0));
+        // Host a has the best score but remains ineligible for this body.
+        f.authority
+            .host_body_limits
+            .lock()
+            .unwrap()
+            .insert("host-b".into(), 12 << 20);
+        f.authority.report(6, 10, true);
+        let response = router.clone().oneshot(request()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert_eq!((f.a.served(), f.b.served()), (0, 1));
+        assert!(f.authority.ends(5).is_empty());
+        assert_eq!(f.authority.ends(6), vec![Some(LeaseEnd::Completed)]);
+        // A standalone placement has no implicit 8 MiB host fallback.
+        f.authority.with(5, |instance| instance.remote_host = None);
+        let response = router.oneshot(request()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert_eq!((f.a.served(), f.b.served()), (1, 1));
+    }
 }

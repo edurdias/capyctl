@@ -93,7 +93,10 @@ impl ResourceControls {
             || self.queue.max_pending_per_deployment > 4_096
             || !(1..=16_384).contains(&self.queue.max_pending_total)
             || self.queue.max_pending_per_deployment > self.queue.max_pending_total
-            || !(1..=(1_i64 << 30)).contains(&self.queue.max_buffered_bytes_total)
+            // ADR 0036 §10: a host's aggregate body budget must not exceed
+            // the historical 64 × 8 MiB ingress exposure.
+            || !(1..=crate::inference_limits::MAX_BODY_BYTES as i64)
+                .contains(&self.queue.max_buffered_bytes_total)
             || !(1..=3_600_000).contains(&self.queue.request_deadline_ms)
             || !(1..=30_000).contains(&self.queue.admission_window_ms)
             || self.queue.admission_window_ms > self.queue.request_deadline_ms
@@ -192,7 +195,7 @@ mod tests {
             queue: QueuePolicy {
                 max_pending_per_deployment: 4_096,
                 max_pending_total: 16_384,
-                max_buffered_bytes_total: 1 << 30,
+                max_buffered_bytes_total: crate::inference_limits::MAX_BODY_BYTES as i64,
                 request_deadline_ms: 3_600_000,
                 admission_window_ms: 30_000,
                 stream_idle_ms: 3_600_000,
@@ -204,6 +207,7 @@ mod tests {
         (context, controls)
     }
 
+    // T19 T47: the exact host memory ceiling is valid, one byte over is not.
     #[test]
     fn structural_validation_accepts_exact_maxima_and_zero_optional_limits() {
         let (context, mut controls) = fixture();
@@ -214,6 +218,7 @@ mod tests {
         assert!(controls.validate(&context).is_ok());
     }
 
+    // T19 T47: configured limits cannot remove the host's hard ceiling.
     #[test]
     fn structural_validation_rejects_one_over_and_zero_positive_bounds() {
         let (context, controls) = fixture();
@@ -234,7 +239,7 @@ mod tests {
         value.queue.max_pending_total = 16_385;
         cases.push(value);
         let mut value = controls.clone();
-        value.queue.max_buffered_bytes_total = (1 << 30) + 1;
+        value.queue.max_buffered_bytes_total = crate::inference_limits::MAX_BODY_BYTES as i64 + 1;
         cases.push(value);
         let mut value = controls.clone();
         value.queue.request_deadline_ms = 3_600_001;

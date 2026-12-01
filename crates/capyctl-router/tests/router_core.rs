@@ -351,6 +351,9 @@ struct InstanceStub {
     serving: Option<capyctl_controller::ServingInstance>,
     stall_timeout: std::time::Duration,
     reports: Mutex<Vec<(String, u32, i64)>>,
+    /// Zero means no durable body policy: retain RouterDeps' fallback.
+    body_limit: std::sync::atomic::AtomicUsize,
+    body_limits: std::sync::atomic::AtomicBool,
 }
 
 impl StubAuthority {
@@ -414,6 +417,8 @@ impl StubAuthority {
                 }),
                 stall_timeout: std::time::Duration::from_secs(120),
                 reports: Mutex::new(Vec::new()),
+                body_limit: std::sync::atomic::AtomicUsize::new(0),
+                body_limits: std::sync::atomic::AtomicBool::new(false),
             },
             closes: CloseGate::default(),
             abort: AbortStub::default(),
@@ -458,6 +463,8 @@ impl StubAuthority {
                 }),
                 stall_timeout: std::time::Duration::from_secs(120),
                 reports: Mutex::new(Vec::new()),
+                body_limit: std::sync::atomic::AtomicUsize::new(0),
+                body_limits: std::sync::atomic::AtomicBool::new(false),
             },
             closes: CloseGate::default(),
             abort: AbortStub::default(),
@@ -513,6 +520,18 @@ impl StubAuthority {
 
 #[async_trait::async_trait]
 impl capyctl_controller::LifecyclePort for StubAuthority {
+    fn inference_body_limit(&self) -> Result<Option<usize>, capyctl_controller::LifecycleFault> {
+        let limit = self
+            .instances
+            .body_limit
+            .load(std::sync::atomic::Ordering::SeqCst);
+        Ok((limit != 0).then_some(limit))
+    }
+    fn inference_body_limits(&self, _deployment: &str, _generation: i64) -> bool {
+        self.instances
+            .body_limits
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
     fn deployment_inputs(
         &self,
         _: &str,
@@ -1439,30 +1458,199 @@ async fn unforwardable_requests_are_400_before_any_engine_and_tools_are_forwarde
     );
 }
 
-// T19 (SPEC §10: limit body size): the router's configured bound is the body
-// limit, not axum's implicit 2 MiB default; past it the refusal is the
-// structured 413.
+// T19 T47 (SPEC §10, ADR 0036 §3): the live durable body bound overrides
+// boot-time defaults, including above axum's implicit 2 MiB bound.
 #[tokio::test]
 async fn the_configured_body_bound_is_the_request_limit() {
     let (endpoint, hits) =
         scripted_engine(200, "text/event-stream", engine_sse("served-name")).await;
-    let (_authority, mut deps) = stub_router(&endpoint);
-    deps.limits.max_buffered_bytes_total = 4 << 20;
-    let router = capyctl_router::serve_router(deps.clone());
-    let large = serde_json::json!({"messages": [{"role":"user","content":"x".repeat(3 << 20)}]});
-    let mut body = large.clone();
-    body["model"] = serde_json::json!("public-alias");
-    let (status, answer) = post_raw(&router, body.to_string().into_bytes(), None).await;
-    assert_eq!(
-        status, 200,
-        "a 3 MiB body under a 4 MiB bound is served: {answer}"
+    let (authority, deps) = stub_router(&endpoint);
+    let router = capyctl_router::serve_router(deps);
+    for (accepted, limit) in [
+        (64 * 1024 - 1, 64 * 1024),
+        (4 * 1024 * 1024 - 1, 4 * 1024 * 1024),
+    ] {
+        authority
+            .instances
+            .body_limit
+            .store(limit, std::sync::atomic::Ordering::SeqCst);
+        let mut body = chat_body("public-alias", serde_json::json!({}));
+        body.resize(accepted, b' ');
+        let (status, answer) = post_raw(&router, body, None).await;
+        assert_eq!(status, 200, "body just under {limit}: {answer}");
+        let mut body = chat_body("public-alias", serde_json::json!({}));
+        body.resize(limit + 1, b' ');
+        let before = hits.load(std::sync::atomic::Ordering::SeqCst);
+        // Unknown length and an oversized declared length obey the same bound.
+        for declared in [None, Some(limit + 1)] {
+            let mut request = axum::http::Request::post("/v1/chat/completions")
+                .header("content-type", "application/json");
+            if let Some(length) = declared {
+                request = request.header("content-length", length);
+            }
+            let response = router
+                .clone()
+                .oneshot(request.body(axum::body::Body::from(body.clone())).unwrap())
+                .await
+                .unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(status, 413, "{answer}");
+            assert_eq!(answer["code"], "request_too_large");
+            assert!(
+                answer["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&limit.to_string()),
+                "{answer}"
+            );
+        }
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), before);
+    }
+    // A policy from an older ledger cannot exceed the hard body ceiling
+    // even when current validation did not see it.
+    authority
+        .instances
+        .body_limit
+        .store(usize::MAX, std::sync::atomic::Ordering::SeqCst);
+    let response = router
+        .oneshot(
+            axum::http::Request::post("/v1/chat/completions")
+                .header(
+                    "content-length",
+                    capyctl_config::inference_limits::MAX_BODY_BYTES + 1,
+                )
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 413);
+    let bytes = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(
+        answer["message"].as_str().unwrap().contains("536870912"),
+        "{answer}"
     );
-    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
-    body["messages"][0]["content"] = serde_json::json!("x".repeat(5 << 20));
-    let (status, answer) = post_raw(&router, body.to_string().into_bytes(), None).await;
-    assert_eq!(status, 413);
-    assert_eq!(answer["code"], "request_too_large");
-    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+// T19 T47 (SPEC §10, ADR 0017): legacy ingress counts wire bytes, so a
+// rewrite crossing 8 MiB is refused before HTTP/SSE headers or forwarding.
+// Negotiated ingress instead counts original bytes and permits bounded rewrites.
+#[tokio::test]
+async fn legacy_wire_overflow_is_413_before_forwarding_but_negotiated_rewrites_fit() {
+    use capyctl_adapters::forward::BODY_BYTES_HEADER;
+    use capyctl_config::inference_limits::LEGACY_BODY_BYTES;
+    let original = LEGACY_BODY_BYTES as usize - 1;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let captured = seen.clone();
+    let app = axum::Router::new()
+        .route(
+            "/v1/chat/completions",
+            axum::routing::post(
+                move |headers: axum::http::HeaderMap, body: axum::body::Bytes| {
+                    let captured = captured.clone();
+                    async move {
+                        captured.lock().unwrap().push((
+                            headers
+                                .get(BODY_BYTES_HEADER)
+                                .unwrap()
+                                .to_str()
+                                .unwrap()
+                                .to_owned(),
+                            body.len(),
+                        ));
+                        (
+                            [("content-type", "text/event-stream")],
+                            engine_sse("served-model-with-a-longer-name"),
+                        )
+                    }
+                },
+            ),
+        )
+        .layer(axum::extract::DefaultBodyLimit::max(12 << 20));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", socket.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    let authority = StubAuthority::sglang(&endpoint, true, false);
+    authority.runtime.lock().unwrap().served_model = "served-model-with-a-longer-name".into();
+    authority
+        .instances
+        .body_limit
+        .store(12 << 20, std::sync::atomic::Ordering::SeqCst);
+    let port = authority.clone() as Arc<dyn capyctl_controller::LifecyclePort>;
+    let (_, mut deps) = stub_router(&endpoint);
+    deps.controller = port.clone();
+    deps.forwards = Arc::new(capyctl_router::forwarders::LiveForwarders::new(port));
+    let router = capyctl_router::serve_router(deps.clone());
+    for negotiated in [false, true] {
+        authority
+            .instances
+            .body_limits
+            .store(negotiated, std::sync::atomic::Ordering::SeqCst);
+        for stream in [false, true] {
+            let mut request = serde_json::json!({
+                "model": "public-alias", "stream": stream,
+                "messages": [{"role": "user", "content": ""}],
+            });
+            let base = serde_json::to_vec(&request).unwrap().len();
+            request["messages"][0]["content"] = "x".repeat(original - base).into();
+            let body = serde_json::to_vec(&request).unwrap();
+            assert_eq!(body.len(), original);
+            let response = router
+                .clone()
+                .oneshot(
+                    axum::http::Request::post("/v1/chat/completions")
+                        .header("content-type", "application/json")
+                        .body(axum::body::Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), if negotiated { 200 } else { 413 });
+            let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            if !negotiated {
+                let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(answer["code"], "request_too_large");
+                assert!(
+                    answer["message"].as_str().unwrap().contains("8388608"),
+                    "{answer}"
+                );
+                assert!(
+                    seen.lock().unwrap().is_empty(),
+                    "legacy overflow was never forwarded"
+                );
+            } else if stream {
+                assert!(std::str::from_utf8(&bytes).unwrap().contains("[DONE]"));
+            }
+        }
+    }
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    for (charged, wire) in seen.lock().unwrap().iter() {
+        assert_eq!(charged, &original.to_string());
+        assert!(
+            *wire > LEGACY_BODY_BYTES as usize,
+            "rewrite really crosses the old wire bound"
+        );
+        assert!(*wire <= original + 4096);
+    }
+    assert_eq!(
+        ends(&authority),
+        vec![
+            Some(capyctl_controller::LeaseEnd::NotAccepted),
+            Some(capyctl_controller::LeaseEnd::NotAccepted),
+            Some(capyctl_controller::LeaseEnd::Completed),
+            Some(capyctl_controller::LeaseEnd::Completed),
+        ]
+    );
+    assert_eq!(deps.inflight.current("dep-1"), 0);
 }
 
 // T37 (SPEC §13.3): the API key check accepts the Bearer scheme in any case and

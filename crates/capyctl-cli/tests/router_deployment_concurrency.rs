@@ -101,6 +101,7 @@ async fn holds_exactly(declared: Option<u32>, api: DeploymentApi, expected: usiz
             view,
             ids,
             received + Duration::from_secs(5),
+            1,
         )
         .unwrap();
         let attempt = plan

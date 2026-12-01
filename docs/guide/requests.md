@@ -559,7 +559,20 @@ the whole answer with the public name. Completion evidence follows decisions:
 a whole JSON object whose `answers` is a non-empty object of objects each
 naming a string `type`. The response is read whole up to 16 MiB; a longer
 answer is uncertain, never replayed and held until the instance stops.
-Ingress has its own 8 MiB request bound, returning HTTP 400 above it.
+Ingress follows the router's effective `max_buffered_bytes_total`: the smallest
+bound across hosts' current durable `resource_policy.queue.max_buffered_bytes_total`
+policies (`host.resource_policy.queue.max_buffered_bytes_total` in standalone),
+default 64 MiB, hard ceiling 512 MiB.
+A transport refusal is HTTP 413 `request_too_large`, naming the actual
+limit, not `engine_rejected`. With an older host, a new server preflights above
+the host's 8 MiB limit without forwarding; a new host with an older server keeps
+8 MiB. Both peers need `inference_body_limits` to synchronize live bounds over
+their authenticated mTLS session, with host application acknowledged before a
+higher bound is usable. At most 64 requests across all kinds share the
+original-body budget; bounded wire rewriting adds at most 256 KiB in aggregate.
+Parsing and serialization add O(B) working memory, not a total-RSS guarantee
+(ADR 0036 §10). The four-image or one-PDF shape caps and engine-specific
+decoded-media limits still apply; content retention is unchanged.
 For PDF input, `state_text` is mandatory, text spans must match that source in
 Unicode code points, and optional `page`/parallel `pages` use positive one-based
 page numbers or null when no single page applies. Invalid PDF evidence leaves

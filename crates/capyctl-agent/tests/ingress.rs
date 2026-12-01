@@ -44,19 +44,20 @@ async fn an_ingress_embedding_upload_survives_engine_backpressure_beyond_thirty_
             "/v1/embeddings",
             post(|body: axum::body::Bytes| async move {
                 let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
-                assert_eq!(request["input"].as_str().unwrap().len(), 4 << 20);
+                assert_eq!(request["input"].as_str().unwrap().len(), 10 << 20);
                 (
                     [("content-type", "application/json")],
                     r#"{"object":"list","model":"model","data":[{"object":"embedding","index":0,"embedding":[0.5]}]}"#,
                 )
             }),
         )
-        .layer(axum::extract::DefaultBodyLimit::max(8 << 20));
+        .layer(axum::extract::DefaultBodyLimit::max(16 << 20));
     let native_task = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(35)).await;
         axum::serve(listener, native).await.unwrap();
     });
     let ingress = Ingress::new().unwrap();
+    ingress.set_body_limit(64 << 20).unwrap();
     let first = scope(1);
     ingress
         .register(first.clone(), native_addr, "model".into(), [1; 32], [2; 32])
@@ -66,7 +67,7 @@ async fn an_ingress_embedding_upload_survives_engine_backpressure_beyond_thirty_
     let response = reqwest::Client::new()
         .post(format!("http://{address}/v1/embeddings"))
         .bearer_auth(hex::encode([1; 32]))
-        .json(&serde_json::json!({"model":"model","input":"a".repeat(4 << 20)}))
+        .json(&serde_json::json!({"model":"model","input":"a".repeat(10 << 20)}))
         .timeout(Duration::from_secs(60))
         .send()
         .await
@@ -89,6 +90,7 @@ async fn an_ingress_embedding_upload_avoids_an_expired_keepalive_connection() {
     const ANSWER: &str = r#"{"object":"list","model":"model","data":[{"object":"embedding","index":0,"embedding":[0.5]},{"object":"embedding","index":1,"embedding":[0.25]}]}"#;
     let peer = capyctl_testkit::held_engine::ExpiredKeepaliveEngine::start(ANSWER).await;
     let ingress = Ingress::new().unwrap();
+    ingress.set_body_limit(64 << 20).unwrap();
     let first = scope(1);
     ingress
         .register(
@@ -104,7 +106,7 @@ async fn an_ingress_embedding_upload_avoids_an_expired_keepalive_connection() {
     let client = reqwest::Client::new();
     for input in [
         serde_json::json!(["a", "b"]),
-        serde_json::json!(["a".repeat(4 << 20), "b"]),
+        serde_json::json!(["a".repeat(10 << 20), "b"]),
     ] {
         let response = client
             .post(format!("http://{address}/v1/embeddings"))
@@ -798,8 +800,8 @@ async fn decision_requests_pass_only_on_their_own_path_and_contract() {
     native_task.abort();
 }
 
-// T50: ADR 0041 §3 chooses System One's contract from the frozen launch,
-// including its declared types, never from the body's fields or questions.
+// T19 T47 T50: ADR 0041 §3 chooses System One's contract from the frozen
+// launch after the shared transport bound, including its stricter input caps.
 #[tokio::test]
 async fn extraction_launch_accepts_only_fields_of_its_declared_types() {
     use capyctl_config::custom::{CustomManifest, CustomProfile};
@@ -817,7 +819,7 @@ async fn extraction_launch_accepts_only_fields_of_its_declared_types() {
         async move {
             let path = request.uri().path().to_owned();
             let headers = request.headers().clone();
-            let body = axum::body::to_bytes(request.into_body(), 8 * 1024 * 1024)
+            let body = axum::body::to_bytes(request.into_body(), 16 * 1024 * 1024)
                 .await
                 .unwrap();
             let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
@@ -837,6 +839,7 @@ async fn extraction_launch_accepts_only_fields_of_its_declared_types() {
         capyctl_trace::Service::Host,
     );
     let ingress = Ingress::traced(tracing).unwrap();
+    ingress.set_body_limit(12 << 20).unwrap();
     let live = scope(1);
     ingress
         .register(live.clone(), native_addr, "model".into(), [1; 32], [2; 32])
@@ -880,6 +883,11 @@ async fn extraction_launch_accepts_only_fields_of_its_declared_types() {
             format!("Bearer {}", hex::encode([2; 32]))
         );
     }
+    let mut large = extraction.clone();
+    large["state"] = "x".repeat(9 << 20).into();
+    let response = post("/v1/systemone", large.clone()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    response.bytes().await.unwrap();
     let mut both = extraction.clone();
     both["questions"] = serde_json::Value::Null;
     let mut undeclared = extraction.clone();
@@ -887,14 +895,22 @@ async fn extraction_launch_accepts_only_fields_of_its_declared_types() {
     let mut other_model = extraction.clone();
     other_model["model"] = "other".into();
     let mut oversized = extraction.clone();
-    oversized["state"] = "x".repeat(8 * 1024 * 1024).into();
+    oversized["state"] = "x".repeat(12 * 1024 * 1024).into();
     let mut image = extraction.clone();
     image["images"] = serde_json::json!(["data:image/png;base64,AAAA"]);
+    // This input is within the negotiated transport bound, but the frozen
+    // manifest still refuses images, even on a body larger than 8 MiB.
+    image["state"] = large["state"].clone();
     let pdf = serde_json::json!({
         "model": "model", "state": "invoice",
         "assets": {"invoice":{"format":"pdf","data_base64":"JVBERi0="}},
         "fields": {"order":{"type":"text"}}
     });
+    let response = post("/v1/systemone", oversized).await;
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let refusal = response.json::<serde_json::Value>().await.unwrap();
+    assert_eq!(refusal["error"]["code"], "request_too_large");
+    assert_eq!(refusal["error"]["limit_bytes"], 12 << 20);
     for (path, body) in [
         (
             "/v1/systemone",
@@ -906,7 +922,6 @@ async fn extraction_launch_accepts_only_fields_of_its_declared_types() {
         ("/v1/systemone", both),
         ("/v1/systemone", undeclared),
         ("/v1/systemone", other_model),
-        ("/v1/systemone", oversized),
         ("/v1/systemone", image),
         ("/v1/systemone", pdf),
         (
@@ -920,7 +935,7 @@ async fn extraction_launch_accepts_only_fields_of_its_declared_types() {
     ] {
         assert_eq!(post(path, body).await.status(), StatusCode::BAD_REQUEST);
     }
-    assert_eq!(seen.lock().unwrap().len(), 1);
+    assert_eq!(seen.lock().unwrap().len(), 2);
     assert_eq!(ingress.current_requests(&live).unwrap(), 0);
     task.abort();
     native_task.abort();
@@ -1869,4 +1884,184 @@ async fn a_host_without_an_endpoint_passes_the_router_context_on_unchanged() {
         ]
     );
     tasks.iter().for_each(|t| t.abort());
+}
+
+fn sized_embedding(bytes: usize) -> String {
+    let empty = r#"{"model":"model","input":""}"#;
+    format!(
+        r#"{{"model":"model","input":"{}"}}"#,
+        "a".repeat(bytes - empty.len())
+    )
+}
+
+// T19 T47: default and configured bounds have the same inclusive boundary;
+// absent negotiation keeps the old-server pairing at 8 MiB. Both declared
+// and streamed uploads refuse size as 413, never as an engine's answer.
+#[tokio::test]
+async fn host_body_limits_follow_the_negotiated_bound_and_keep_legacy_default() {
+    let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let captured = seen.clone();
+    let native = Router::new().route(
+        "/v1/embeddings",
+        post(move |request: Request<Body>| {
+            let seen = captured.clone();
+            async move {
+                assert!(!request
+                    .headers()
+                    .contains_key(capyctl_adapters::forward::BODY_BYTES_HEADER));
+                let body = axum::body::to_bytes(request.into_body(), 65 << 20)
+                    .await
+                    .unwrap();
+                seen.fetch_add(body.len(), std::sync::atomic::Ordering::SeqCst);
+                ([("content-type", "application/json")], "{}")
+            }
+        }),
+    );
+    let (native_addr, native_task) = serve(native).await;
+    let ingress = Ingress::new().unwrap();
+    let first = scope(1);
+    ingress
+        .register(first.clone(), native_addr, "model".into(), [1; 32], [2; 32])
+        .unwrap();
+    ingress.open(&first).unwrap();
+    let (address, task) = serve(ingress.clone().router()).await;
+    let client = reqwest::Client::new();
+    for bound in [8 << 20, 64 << 20, 12 << 20] {
+        if bound != 8 << 20 {
+            ingress.set_body_limit(bound as u64).unwrap();
+        }
+        for size in [bound - 1, bound, bound + 1] {
+            let response = client
+                .post(format!("http://{address}/v1/embeddings"))
+                .bearer_auth(hex::encode([1; 32]))
+                .header("content-type", "application/json")
+                .body(sized_embedding(size))
+                .send()
+                .await
+                .unwrap();
+            let status = response.status();
+            let answer = response.json::<serde_json::Value>().await.unwrap();
+            if size <= bound {
+                assert_eq!(status, StatusCode::OK, "{answer}");
+            } else {
+                assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+                assert_eq!(answer["error"]["code"], "request_too_large");
+                assert_eq!(answer["error"]["limit_bytes"], bound);
+                assert!(answer["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("{bound} bytes")));
+            }
+        }
+        let oversized = sized_embedding(bound + 1);
+        let stream = futures::stream::iter([Ok::<_, std::io::Error>(oversized)]);
+        let response = client
+            .post(format!("http://{address}/v1/embeddings"))
+            .bearer_auth(hex::encode([1; 32]))
+            .header("content-type", "application/json")
+            .body(reqwest::Body::wrap_stream(stream))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap()["error"]["code"],
+            "request_too_large"
+        );
+    }
+    assert_eq!(
+        seen.load(std::sync::atomic::Ordering::SeqCst),
+        [8 << 20, 64 << 20, 12 << 20]
+            .into_iter()
+            .map(|b| 2 * b - 1)
+            .sum::<usize>()
+    );
+    assert!(ingress.set_body_limit(0).is_err());
+    assert!(ingress
+        .set_body_limit(capyctl_config::inference_limits::MAX_BODY_BYTES + 1)
+        .is_err());
+    task.abort();
+    native_task.abort();
+}
+
+// T19 T47: concurrent large requests share one byte reservation, across
+// deployments as well as within one. A configuration shrink cannot erase
+// an existing charge; capacity returns only when the forward ends.
+#[tokio::test]
+async fn concurrent_large_bodies_share_one_host_budget_and_survive_a_shrink() {
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let native = {
+        let (entered, release) = (entered.clone(), release.clone());
+        Router::new().route(
+            "/v1/embeddings",
+            post(move |request: Request<Body>| {
+                let (entered, release) = (entered.clone(), release.clone());
+                async move {
+                    axum::body::to_bytes(request.into_body(), 16 << 20)
+                        .await
+                        .unwrap();
+                    entered.notify_one();
+                    release.notified().await;
+                    ([("content-type", "application/json")], "{}")
+                }
+            }),
+        )
+    };
+    let (native_addr, native_task) = serve(native).await;
+    let ingress = Ingress::new().unwrap();
+    ingress.set_body_limit(16 << 20).unwrap();
+    for (id, gate) in [("first", 1), ("second", 3)] {
+        let scope = IngressScope {
+            deployment_id: id.into(),
+            ..scope(1)
+        };
+        ingress
+            .register(
+                scope.clone(),
+                native_addr,
+                "model".into(),
+                [gate; 32],
+                [gate + 1; 32],
+            )
+            .unwrap();
+        ingress.open(&scope).unwrap();
+    }
+    let (address, task) = serve(ingress.clone().router()).await;
+    let send = move |gate: u8, size: usize| async move {
+        reqwest::Client::new()
+            .post(format!("http://{address}/v1/embeddings"))
+            .bearer_auth(hex::encode([gate; 32]))
+            .header("content-type", "application/json")
+            .body(sized_embedding(size))
+            .send()
+            .await
+            .unwrap()
+    };
+    let first = tokio::spawn(send(1, 10 << 20));
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    assert_eq!(
+        send(3, 10 << 20).await.status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    ingress.set_body_limit(8 << 20).unwrap();
+    assert_eq!(
+        send(3, 7 << 20).await.status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    release.notify_one();
+    let first = first.await.unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    first.bytes().await.unwrap();
+    // Polling the response's end releases the ingress's conservative charge.
+    let second = tokio::spawn(send(3, 7 << 20));
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    release.notify_one();
+    assert_eq!(second.await.unwrap().status(), StatusCode::OK);
+    task.abort();
+    native_task.abort();
 }

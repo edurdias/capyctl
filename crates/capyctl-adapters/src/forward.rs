@@ -502,11 +502,18 @@ pub enum RequestIdLane {
     /// [`CAPYCTL_REQUEST_ID_HEADER`] header, which the ingress consumes and
     /// sets as `rid` on a launch with the capability.
     Ingress,
+    /// Host ingress without per-request abort; carries body accounting only.
+    IngressWithoutAbort,
+    /// Older host without negotiated body limits; encoded bodies stay at 8 MiB.
+    LegacyIngress { request_abort: bool },
 }
 
 /// ADR 0032 §2: the header that carries CapyCTL's request ID to a host
 /// ingress. The ingress never forwards it to the engine as a header.
 pub const CAPYCTL_REQUEST_ID_HEADER: &str = "x-capyctl-request-id";
+
+/// SPEC §10, ADR 0036 §10 / ADR 0041 §3: original charged body length, consumed only by ingress.
+pub const BODY_BYTES_HEADER: &str = "x-capyctl-body-bytes";
 
 /// Holds only service-selected endpoint, model, and inference authentication.
 /// Intentionally no Debug implementation: credentials must never be formatted.
@@ -1016,16 +1023,31 @@ impl ChatHttp {
         &self,
         url: &'a reqwest::Url,
         body: Vec<u8>,
+        original_body: &InferenceRequest,
         request_id: Option<&str>,
         trace: Option<&crate::traits::TraceHeaders>,
         unverified: fn() -> AdapterError,
     ) -> Result<(reqwest::Response, ForwardDiagnostic<'a>), AdapterError> {
+        // SPEC §10, ADR 0036 §10: the legacy bound includes encoded rewrites.
+        if matches!(self.request_ids, RequestIdLane::LegacyIngress { .. })
+            && body.len() > 8 * 1024 * 1024
+        {
+            return Err(AdapterError::RequestTooLarge {
+                limit: 8 * 1024 * 1024,
+            });
+        }
         let diagnostic = ForwardDiagnostic::new(url.path(), body.len());
         let mut send = self
             .client
             .post(url.clone())
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(body);
+        if matches!(
+            self.request_ids,
+            RequestIdLane::Ingress | RequestIdLane::IngressWithoutAbort
+        ) {
+            send = send.header(BODY_BYTES_HEADER, original_body.body_bytes());
+        }
         if let Some(key) = &self.key {
             send = send.bearer_auth(key);
         }
@@ -1074,7 +1096,17 @@ impl ChatHttp {
         // engine's complete reply, relayed as such rather than as uncertainty.
         let status = response.status().as_u16();
         if rejection_status(status) {
-            return Err(rejected_by_engine(response).await);
+            return Err(rejected_by_engine(
+                response,
+                unverified,
+                matches!(
+                    self.request_ids,
+                    RequestIdLane::Ingress
+                        | RequestIdLane::IngressWithoutAbort
+                        | RequestIdLane::LegacyIngress { .. }
+                ),
+            )
+            .await);
         }
         // SPEC §10 (amended 2026-10-17, found live): an engine's complete
         // error answer is relayed with its message; the request is cancelling
@@ -1139,7 +1171,14 @@ impl ChatHttp {
             .encode(&[("model", &json!(self.model))])
             .map_err(|_| AdapterError::UnsupportedCapability)?;
         let (response, _) = self
-            .post(&self.decisions, request, None, trace, decision_uncertain)
+            .post(
+                &self.decisions,
+                request,
+                body,
+                None,
+                trace,
+                decision_uncertain,
+            )
             .await?;
         if !response.status().is_success() || !content_type_is(&response, "application/json") {
             return Err(decision_uncertain());
@@ -1193,7 +1232,14 @@ impl ChatHttp {
         // ADR 0037 §6: trace headers are threaded through chat and decisions
         // forwards only; an embeddings forward sends none.
         let (response, diagnostic) = self
-            .post(&self.embeddings, request, None, None, embedding_uncertain)
+            .post(
+                &self.embeddings,
+                request,
+                body,
+                None,
+                None,
+                embedding_uncertain,
+            )
             .await?;
         if !response.status().is_success() || !content_type_is(&response, "application/json") {
             diagnostic.failed(
@@ -1253,23 +1299,14 @@ impl ChatHttp {
         })
     }
 
-    async fn stream_inner(
+    fn with_chat_replacements<T>(
         &self,
         body: &InferenceRequest,
-        sink: &mut dyn ChatSink,
-        read_idle: Option<Duration>,
         usage: Usage,
-    ) -> Result<StreamEnded, AdapterError> {
-        // SPEC §10 / T21: engine-internal fields never reach the engine, and a
-        // parameter the relay cannot answer faithfully is refused before
-        // anything is sent (tools are forwarded: SPEC §10 preserves tool calls).
-        validate_chat_request(body)?;
-        // SPEC §10, ADR 0033 §5: a requested prefix-cache partition reaches only
-        // an engine that honours it, as the effective salt of this launch's
-        // deployment and revision; anywhere else it would be silently absent,
-        // so the request is refused before anything is sent. Validation above
-        // made a non-null salt a string; no salt stays no salt.
-        let effective = match (
+        rid: Option<&Value>,
+        apply: impl FnOnce(&[(&str, &Value)]) -> Result<T, serde_json::Error>,
+    ) -> Result<T, AdapterError> {
+        let salt = match (
             body.get("cache_salt").and_then(Value::as_str),
             &self.cache_salt,
         ) {
@@ -1281,8 +1318,44 @@ impl ChatHttp {
                     deployment_id,
                     revision,
                 },
-            ) => Some(effective_cache_salt(deployment_id, *revision, salt)),
+            ) => Some(Value::String(effective_cache_salt(
+                deployment_id,
+                *revision,
+                salt,
+            ))),
         };
+        let model = json!(self.model);
+        let stream = json!(true);
+        let include_usage = json!({"include_usage": true});
+        let mut replace = [("model", &model); 5];
+        replace[1] = ("stream", &stream);
+        let mut len = 2;
+        if let Some(salt) = &salt {
+            replace[len] = ("cache_salt", salt);
+            len += 1;
+        }
+        if usage == Usage::Requested && body.get("stream_options").is_none_or(Value::is_null) {
+            replace[len] = ("stream_options", &include_usage);
+            len += 1;
+        }
+        if let Some(rid) = rid {
+            replace[len] = ("rid", rid);
+            len += 1;
+        }
+        apply(&replace[..len]).map_err(|_| AdapterError::UnsupportedCapability)
+    }
+
+    async fn stream_inner(
+        &self,
+        body: &InferenceRequest,
+        sink: &mut dyn ChatSink,
+        read_idle: Option<Duration>,
+        usage: Usage,
+    ) -> Result<StreamEnded, AdapterError> {
+        // SPEC §10 / T21: engine-internal fields never reach the engine, and a
+        // parameter the relay cannot answer faithfully is refused before
+        // anything is sent (tools are forwarded: SPEC §10 preserves tool calls).
+        validate_chat_request(body)?;
         let public = body
             .get("model")
             .and_then(Value::as_str)
@@ -1292,42 +1365,38 @@ impl ChatHttp {
         // added only after the caller's request was validated, so a caller's
         // own `rid` is still refused above.
         let request_id = match self.request_ids {
-            RequestIdLane::Absent => None,
-            RequestIdLane::Engine | RequestIdLane::Ingress => sink.request_id().map(str::to_owned),
+            RequestIdLane::Absent
+            | RequestIdLane::IngressWithoutAbort
+            | RequestIdLane::LegacyIngress {
+                request_abort: false,
+            } => None,
+            RequestIdLane::Engine
+            | RequestIdLane::Ingress
+            | RequestIdLane::LegacyIngress {
+                request_abort: true,
+            } => sink.request_id().map(str::to_owned),
         };
-        // Issue #220: the caller's members keep their order and bytes (the
-        // property order of a schema can matter); only these are set.
-        let model = json!(self.model);
-        let stream = json!(true);
-        let mut replace: Vec<(&str, &Value)> = vec![("model", &model), ("stream", &stream)];
-        let salt = effective.map(Value::String);
-        if let Some(salt) = &salt {
-            replace.push(("cache_salt", salt));
-        }
-        // SPEC §10 (found live 2026-10-03): vLLM streams usage only when asked;
-        // a collected response must carry it as a non-streaming one does.
-        let include_usage = json!({"include_usage": true});
-        if usage == Usage::Requested && body.get("stream_options").is_none_or(Value::is_null) {
-            replace.push(("stream_options", &include_usage));
-        }
         let rid = match (self.request_ids, &request_id) {
             (RequestIdLane::Engine, Some(id)) => Some(Value::String(id.clone())),
             _ => None,
         };
-        if let Some(rid) = &rid {
-            replace.push(("rid", rid));
-        }
         let header = match (self.request_ids, &request_id) {
-            (RequestIdLane::Ingress, Some(id)) => Some(id.as_str()),
+            (
+                RequestIdLane::Ingress
+                | RequestIdLane::LegacyIngress {
+                    request_abort: true,
+                },
+                Some(id),
+            ) => Some(id.as_str()),
             _ => None,
         };
-        let request = body
-            .encode(&replace)
-            .map_err(|_| AdapterError::UnsupportedCapability)?;
+        let request =
+            self.with_chat_replacements(body, usage, rid.as_ref(), |replace| body.encode(replace))?;
         let (response, _) = self
             .post(
                 &self.endpoint,
                 request,
+                body,
                 header,
                 sink.trace_headers(),
                 uncertain,
@@ -1468,6 +1537,16 @@ pub const INGRESS_FAILURE_CODE: &str = "inference_unavailable";
 /// JSON object, which leaves the answer unproven.
 pub fn rejection_message(body: &[u8]) -> Option<String> {
     let object = json_object(body)?;
+    // SPEC §10: the ingress's own failure is not an engine answer, even
+    // when malformed ingress input produced HTTP 400.
+    if object
+        .get("error")
+        .and_then(|error| error.get("code"))
+        .and_then(Value::as_str)
+        == Some(INGRESS_FAILURE_CODE)
+    {
+        return None;
+    }
     Some(answer_message(
         &object,
         "the engine rejected the request as invalid",
@@ -1567,15 +1646,34 @@ async fn read_answer(response: reqwest::Response) -> Option<Vec<u8>> {
 
 /// Read an invalid-request answer in full (bounded in size and time). Only a
 /// complete JSON body is evidence; anything else stays uncertain.
-async fn rejected_by_engine(response: reqwest::Response) -> AdapterError {
+async fn rejected_by_engine(
+    response: reqwest::Response,
+    unverified: fn() -> AdapterError,
+    ingress: bool,
+) -> AdapterError {
     let status = response.status().as_u16();
-    match read_answer(response)
-        .await
-        .as_deref()
-        .and_then(rejection_message)
-    {
+    let Some(body) = read_answer(response).await else {
+        return unverified();
+    };
+    // SPEC §10, ADR 0036 §10: only this complete host refusal proves a body
+    // limit, not an engine's native 413 or a malformed refusal.
+    if ingress && status == 413 {
+        if let Some(object) = json_object(&body) {
+            let error = object.get("error").unwrap_or(&Value::Null);
+            if error["code"] == "request_too_large" {
+                if let Some(limit) = error["limit_bytes"]
+                    .as_u64()
+                    .and_then(|limit| usize::try_from(limit).ok())
+                {
+                    return AdapterError::RequestTooLarge { limit };
+                }
+                return unverified();
+            }
+        }
+    }
+    match rejection_message(&body) {
         Some(message) => AdapterError::Rejected { status, message },
-        None => uncertain(),
+        None => unverified(),
     }
 }
 
@@ -1653,8 +1751,73 @@ async fn ingress_at_capacity(
 /// an inference credential.
 struct EngineForward(ChatHttp);
 
+// T19 T47 T50 (SPEC §10, ADR 0036 §10 / ADR 0041 §3): exact legacy preflight admits a body
+// whose model rewrite fits, and refuses the next byte before connecting.
+#[test]
+fn legacy_preflight_measures_transformed_bytes_exactly() {
+    let forward = engine_forwarder_on(
+        "http://127.0.0.1:1".parse().unwrap(),
+        "m".into(),
+        None,
+        CacheSalt::for_launch(Some("vllm"), "dep-1", 1),
+        RequestIdLane::LegacyIngress {
+            request_abort: false,
+        },
+    );
+    for extra in [0, 1] {
+        let prefix = r#"{"model":"public","padding":""#;
+        let suffix = r#""}"#;
+        let padding = 8 * 1024 * 1024 + 5 + extra - prefix.len() - suffix.len();
+        let raw = format!("{prefix}{}{suffix}", "x".repeat(padding));
+        let request = InferenceRequest::parse(raw.into()).unwrap();
+        let result = forward.check_request_body(&request, crate::traits::InferenceKind::Decision);
+        if extra == 0 {
+            assert_eq!(result, Ok(()));
+        } else {
+            assert_eq!(
+                result,
+                Err(AdapterError::RequestTooLarge {
+                    limit: 8 * 1024 * 1024
+                })
+            );
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl crate::traits::ChatForward for EngineForward {
+    fn check_request_body(
+        &self,
+        body: &InferenceRequest,
+        kind: crate::traits::InferenceKind,
+    ) -> Result<(), AdapterError> {
+        if !matches!(self.0.request_ids, RequestIdLane::LegacyIngress { .. }) {
+            return Ok(());
+        }
+        let length = match kind {
+            crate::traits::InferenceKind::Chat => {
+                let usage = if body.get("stream").and_then(Value::as_bool) == Some(true) {
+                    Usage::AsSent
+                } else {
+                    Usage::Requested
+                };
+                self.0
+                    .with_chat_replacements(body, usage, None, |replace| {
+                        body.encoded_len(replace)
+                    })?
+            }
+            _ => body
+                .encoded_len(&[("model", &json!(self.0.model))])
+                .map_err(|_| AdapterError::UnsupportedCapability)?,
+        };
+        if length > 8 * 1024 * 1024 {
+            Err(AdapterError::RequestTooLarge {
+                limit: 8 * 1024 * 1024,
+            })
+        } else {
+            Ok(())
+        }
+    }
     async fn forward_chat_stream_async(
         &self,
         body: &crate::request::InferenceRequest,
@@ -2003,6 +2166,105 @@ pub(crate) mod tests {
     use crate::traits::AdapterError;
     use serde_json::{json, Value};
 
+    // T19 T47 T50 (SPEC §10, ADR 0036 §10 / ADR 0041 §3): only host lanes carry the original
+    // charge, even when rewriting changes a request larger than 8 MiB.
+    #[tokio::test]
+    async fn ingress_body_header_preserves_original_large_request_charge() {
+        use super::{engine_forwarder_on, RequestIdLane, BODY_BYTES_HEADER};
+        use axum::http::HeaderMap;
+        let raw = format!(
+            "{{ \"model\": \"public\", \"messages\": [], \"user\": \"private-body-{}\" }}",
+            "x".repeat(8 * 1024 * 1024 + 1)
+        );
+        let original_len = raw.len();
+        let request = InferenceRequest::parse(raw.into()).unwrap();
+        for lane in [
+            RequestIdLane::Absent,
+            RequestIdLane::Engine,
+            RequestIdLane::Ingress,
+            RequestIdLane::IngressWithoutAbort,
+        ] {
+            let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+            let record = seen.clone();
+            let router = axum::Router::new().fallback(
+                move |headers: HeaderMap, request: axum::extract::Request| {
+                    let record = record.clone();
+                    async move {
+                        *record.lock().unwrap() = Some(
+                            headers
+                                .get(BODY_BYTES_HEADER)
+                                .map(|v| v.to_str().unwrap().to_owned()),
+                        );
+                        let bytes = axum::body::to_bytes(request.into_body(), 9 * 1024 * 1024)
+                            .await
+                            .unwrap();
+                        assert!(bytes.len() > 8 * 1024 * 1024);
+                        axum::http::StatusCode::NO_CONTENT
+                    }
+                },
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move { axum::serve(listener, router).await });
+            let forward = engine_forwarder_on(
+                format!("http://{address}").parse().unwrap(),
+                "longer-served-model".into(),
+                None,
+                super::CacheSalt::for_launch(Some("vllm"), "dep-1", 1),
+                lane,
+            );
+            assert!(matches!(
+                forward.forward_chat(&request).await,
+                Err(AdapterError::Uncertain(_))
+            ));
+            let expected = matches!(
+                lane,
+                RequestIdLane::Ingress | RequestIdLane::IngressWithoutAbort
+            )
+            .then(|| original_len.to_string());
+            assert_eq!(*seen.lock().unwrap(), Some(expected), "{lane:?}");
+            server.abort();
+        }
+        // A legacy host cannot accept this encoded upload at all.
+        let forward = engine_forwarder_on(
+            "http://127.0.0.1:1".parse().unwrap(),
+            "m".into(),
+            None,
+            super::CacheSalt::for_launch(Some("vllm"), "dep-1", 1),
+            RequestIdLane::LegacyIngress {
+                request_abort: false,
+            },
+        );
+        assert!(matches!(
+            forward.forward_chat(&request).await,
+            Err(AdapterError::RequestTooLarge { limit: 8388608 })
+        ));
+        let event = super::ForwardDiagnostic::new("/v1/chat/completions", original_len).event(
+            "send_or_await_head",
+            super::ForwardFailure::Transport,
+            0,
+            None,
+        );
+        assert_eq!(event["request_body_bytes"], original_len);
+        assert!(event["bytes_sent"].is_null());
+        assert!(!event.to_string().contains("private-body-"));
+    }
+
+    // T19 T47 (SPEC §10): a native engine's complete 413 remains its answer.
+    #[tokio::test]
+    async fn native_engine_body_rejection_is_still_terminal() {
+        let forward = super::engine_forwarder(
+            answering(413, json!({"error":{"code":"request_too_large","limit_bytes":16777216,"message":"engine body too large"}})).await,
+            "m".into(),
+            None,
+            super::CacheSalt::for_launch(Some("vllm"), "dep-1", 1),
+        );
+        assert!(matches!(
+            forward.forward_chat(&json!({"model":"m","messages":[]}).into()).await,
+            Err(AdapterError::Rejected { status: 413, message }) if message == "engine body too large"
+        ));
+    }
+
     // T47 T21 (SPEC §§10, 13.3): a peer closing before its response head
     // stays uncertain, but the role log records the safe transport category.
     #[tokio::test]
@@ -2317,6 +2579,45 @@ pub(crate) mod tests {
             forward.forward_chat(&request.clone().into()).await,
             Err(AdapterError::EngineError { status: 500, .. })
         ));
+    }
+
+    // T19 T47 (SPEC §10, ADR 0036 §10): ingress body refusals carry a typed
+    // limit; incomplete evidence and generic ingress failures are uncertain.
+    #[tokio::test]
+    async fn host_body_refusal_is_not_an_engine_rejection() {
+        let request = json!({"model":"m","messages":[]});
+        for (status, body, expected) in [
+            (
+                413,
+                json!({"error":{"code":"request_too_large","limit_bytes":16777216}}),
+                Some(16777216),
+            ),
+            (413, json!({"error":{"code":"request_too_large"}}), None),
+            (
+                413,
+                json!({"error":{"code":"request_too_large","limit_bytes":"16777216"}}),
+                None,
+            ),
+            (
+                400,
+                json!({"error":{"code":"inference_unavailable","message":"invalid body"}}),
+                None,
+            ),
+        ] {
+            let forward = crate::forward::engine_forwarder_on(
+                answering(status, body).await,
+                "m".into(),
+                None,
+                crate::forward::CacheSalt::for_launch(Some("vllm"), "dep-1", 1),
+                super::RequestIdLane::IngressWithoutAbort,
+            );
+            let result = forward.forward_chat(&request.clone().into()).await;
+            match expected {
+                Some(limit) => assert!(matches!(result,
+                    Err(AdapterError::RequestTooLarge { limit: got }) if got == limit)),
+                None => assert!(matches!(result, Err(AdapterError::Uncertain(_)))),
+            }
+        }
     }
 
     // T19 T17 (SPEC §10, found live 2026-09-24): an engine that rejects a
@@ -3705,6 +4006,7 @@ pub(crate) mod tests {
             (RequestIdLane::Absent, Some(RID), None, None),
             (RequestIdLane::Engine, None, None, None),
             (RequestIdLane::Ingress, None, None, None),
+            (RequestIdLane::IngressWithoutAbort, Some(RID), None, None),
         ] {
             let (url, seen) = recording_ids(completed_sse("stop")).await;
             let forward = engine_forwarder_on(

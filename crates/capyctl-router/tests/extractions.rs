@@ -550,7 +550,9 @@ async fn invalid_extractions_never_activate_or_lease() {
     assert!(authority.ends().is_empty());
     assert!(seen.lock().unwrap().is_empty());
 
-    let (authority, _deps, router) = stack(DeploymentApi::Extractions, "http://127.0.0.1:9");
+    let (authority, mut deps, _) = stack(DeploymentApi::Extractions, "http://127.0.0.1:9");
+    deps.limits.max_buffered_bytes_total = 12 << 20;
+    let router = capyctl_router::serve_router(deps);
     for (key, value) in [
         ("fields", json!({})),
         ("fields", json!({"bad name": {"type": "text"}})),
@@ -587,6 +589,19 @@ async fn invalid_extractions_never_activate_or_lease() {
         assert_eq!(status, 400, "{sent}: {body}");
         assert_eq!(body["code"], "invalid_request", "{sent}: {body}");
     }
+    // T19 T50: raising the HTTP bound does not relax extraction's stricter
+    // image count. This body exceeds the old host bound, not the new one.
+    let mut sent = extraction_body();
+    sent["images"] = json!(["data:a", "data:b", "data:c", "data:d", "data:e"]);
+    let mut bytes = sent.to_string().into_bytes();
+    bytes.resize((8 << 20) + 1, b' ');
+    let (status, body) = send(&router, "/v1/systemone", bytes).await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["code"], "invalid_request");
+    assert!(
+        body["message"].as_str().unwrap().contains("at most 4"),
+        "{body}"
+    );
     assert_eq!(authority.activations.load(Ordering::SeqCst), 0);
     assert!(authority.ends().is_empty());
 }

@@ -128,6 +128,17 @@ async fn resolve_held(
     if let Some(trace) = ids.trace() {
         trace.resolved(&deployment_id, &row.kind);
     }
+    // SPEC §10, ADR 0017 (T19, T47): do not activate an older host for a
+    // body its ingress cannot accept. Instance selection checks each host.
+    if let Some(limit) = deps
+        .controller
+        .deployment_inference_body_limit(&deployment_id)
+        .map_err(map_controller)?
+    {
+        if body_bytes as u64 > limit {
+            return Err(host_body_refusal(limit));
+        }
+    }
     if let Some(view) = serves_now(deps, &deployment_id, row.observed_state)? {
         timing.queued(std::time::Duration::ZERO, None);
         return Ok((deployment_id, Resolution::Now(view)));
@@ -501,10 +512,15 @@ pub(crate) async fn dispatch_resolved_timed(
     // forwarder. Nothing has been sent yet: a refusal releases the guard on drop.
     let started = std::time::Instant::now();
     let deadline = received + deps.inflight.waiting.limits().deadline;
-    let mut plan = crate::balance::Plan::new(deps, &deployment_id, view, ids, deadline)?;
+    let mut plan =
+        crate::balance::Plan::new(deps, &deployment_id, view, ids, deadline, body_bytes)?;
     timing.selected(started.elapsed());
     let started = std::time::Instant::now();
-    let first = plan.next().await?;
+    let first = plan
+        .next()
+        .await?
+        .check_request_body(&body, endpoint)
+        .await?;
     timing.leased(started.elapsed());
     // SPEC §10: the collected response is bounded like a relayed stream (the
     // request deadline for its first backend event, then the idle bound), not
@@ -819,12 +835,25 @@ pub(crate) fn refusal(code: &str, message: &str) -> (StatusCode, Json<serde_json
     err(code, message)
 }
 
+/// SPEC §10, ADR 0017: a host-bound refusal is not an engine rejection;
+/// nothing was sent and retrying the same body on that host cannot help.
+pub(crate) fn host_body_refusal(limit: u64) -> (StatusCode, Json<serde_json::Value>) {
+    err(
+        "request_too_large",
+        &format!(
+            "request exceeds host ingress body limit of {limit} bytes; \
+             request was not forwarded to an engine"
+        ),
+    )
+}
+
 /// ADR 0037 §5: the CapyCTL code a forward error is answered by, for its
 /// span. Never the engine's own text.
 pub(crate) fn forward_code(error: &AdapterError) -> &'static str {
     match error {
         AdapterError::NotAccepted(reason) if reason.contains("shutting down") => "shutting_down",
         AdapterError::NotAccepted(_) => "unavailable",
+        AdapterError::RequestTooLarge { .. } => "request_too_large",
         AdapterError::Rejected { .. } => "engine_rejected",
         AdapterError::EngineError { .. } => "engine_error",
         AdapterError::PolicyDenied => "invalid_request",
@@ -887,6 +916,7 @@ pub(crate) fn refused_before_sending(error: &AdapterError) -> bool {
     matches!(
         error,
         AdapterError::PolicyDenied
+            | AdapterError::RequestTooLarge { .. }
             | AdapterError::UnsupportedCapability
             | AdapterError::UnsupportedCombination
             | AdapterError::CacheSaltUnsupported
@@ -896,6 +926,7 @@ pub(crate) fn refused_before_sending(error: &AdapterError) -> bool {
 /// The client answer for a refusal decided before sending.
 pub(crate) fn adapter_refusal(error: &AdapterError) -> (StatusCode, Json<serde_json::Value>) {
     match error {
+        AdapterError::RequestTooLarge { limit } => host_body_refusal(*limit as u64),
         AdapterError::PolicyDenied => err(
             "invalid_request",
             "the request carries a field that is not accepted",
@@ -1037,6 +1068,7 @@ fn err(code: &str, message: &str) -> (StatusCode, Json<serde_json::Value>) {
             | "api_mismatch" => StatusCode::BAD_REQUEST,
             // SPEC §10 (T19): a full queue is transient; 413 is for body size.
             "queue_full" => StatusCode::TOO_MANY_REQUESTS,
+            "request_too_large" => StatusCode::PAYLOAD_TOO_LARGE,
             "unsupported" => StatusCode::NOT_IMPLEMENTED,
             "insufficient_resources" => StatusCode::TOO_MANY_REQUESTS,
             "conflict" => StatusCode::CONFLICT,
@@ -1165,5 +1197,24 @@ mod tests {
             .unwrap();
         assert_eq!(ended, Err(()));
         assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    // T19 T47 (SPEC §10, ADR 0017): an ingress body refusal is not a
+    // completed engine rejection or uncertain work, including after a host
+    // answers the forwarded HTTP request with its own typed 413.
+    #[test]
+    fn body_refusals_are_413_and_close_as_not_accepted() {
+        use capyctl_adapters::traits::AdapterError;
+        let error = AdapterError::RequestTooLarge { limit: 8 << 20 };
+        let (status, axum::Json(body)) = super::adapter_refusal(&error);
+        assert_eq!(status, axum::http::StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(body["code"], "request_too_large");
+        assert!(body["message"].as_str().unwrap().contains("8388608"));
+        assert!(body["message"].as_str().unwrap().contains("not forwarded"));
+        assert_eq!(super::forward_code(&error), "request_too_large");
+        assert_eq!(
+            super::lease_end(Some(&error)),
+            capyctl_controller::LeaseEnd::NotAccepted
+        );
     }
 }

@@ -181,10 +181,14 @@ pub(crate) async fn dispatch(
     // been sent yet: a refusal releases the guard on drop.
     let started = std::time::Instant::now();
     let deadline = received + deps.inflight.waiting.limits().deadline;
-    let mut plan = Plan::new(deps, &deployment, view, ids.clone(), deadline)?;
+    let mut plan = Plan::new(deps, &deployment, view, ids.clone(), deadline, body_bytes)?;
     timing.selected(started.elapsed());
     let started = std::time::Instant::now();
-    let first = plan.next().await?;
+    let first = plan
+        .next()
+        .await?
+        .check_request_body(&body, Endpoint::Embeddings)
+        .await?;
     timing.leased(started.elapsed());
     // SPEC §17: the phases known before the first byte, as for a stream.
     let header = timing.header_enabled().then(|| timing.header_value());

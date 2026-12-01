@@ -19,7 +19,7 @@ from .functional import embedding, vectors
 ROWS = [dict(id=key, priority=2, budget=budget, measurement=True, criteria=criteria)
         for key, budget, criteria in (
     ("EM1", 900, "Qwen3-Embedding-4B BF16/Q8_0: native 2560 dimensions, ordered batch, API/certification/LMCache evidence and memory/start/charge."),
-    ("EM8", 14400, "Enrolled-host embedding latency/load matrix and pinned retrieval; issue301 blocked uploads remain non-passing; Qwen8B 2048-input float/base64 router memory bound."),
+    ("EM8", 14400, "Enrolled-host embedding latency/load matrix and pinned retrieval; Qwen8B 2048-input float/base64 router memory bound."),
     ("OT8", 3000, "200 requests per tracing arm/engine, phase arrays and throughput; SGLang trace levels 1 and 3."),
     ("TF2", 900, "TensorFold cold/warm readiness, full-context eight-stream device/process/host memory and startup sizing."),
     ("TF3", 1200, "TensorFold request options, drafted/no-draft greedy SHA equivalence and 1/8 stream baseline throughput."),
@@ -190,9 +190,9 @@ def embedding_body_bytes(name, batch, length):
     return empty + batch*(5*length+2)-2
 
 
-# Current enrolled-role wiring: remote_roles.rs QueueLimits and ingress.rs to_bytes.
+# T43 / ADR 0036 §10: the enrolled host follows this router's negotiated bound.
 ENROLLED_ROUTER_BODY_BYTES = 64*1024*1024
-HOST_INGRESS_BODY_BYTES = 8*1024*1024
+HOST_INGRESS_BODY_BYTES = ENROLLED_ROUTER_BODY_BYTES
 
 
 def embedding_load(ctx, name, batch, length, clients, role='standalone'):
@@ -223,8 +223,7 @@ def em8(ctx, evidence):
     role = 'em8-server'
     evidence['transport'] = dict(role=role, path='router -> enrolled host ingress -> engine',
         router_body_bound_bytes=ENROLLED_ROUTER_BODY_BYTES, host_ingress_body_bound_bytes=HOST_INGRESS_BODY_BYTES,
-        bounds_source='capyctl-cli remote_roles.rs QueueLimits; capyctl-agent ingress.rs to_bytes')
-    blocked = evidence['blocked_cells'] = []
+        bounds_source='capyctl-cli remote_roles.rs QueueLimits; authenticated inference_body_limits')
     for engine in ('vllm034', 'sglang0523', 'llamacpp110'):
         name = 'em8-' + engine
         ctx.deploy(name, engine, model='embedding', api='embeddings', role=role,
@@ -241,15 +240,6 @@ def em8(ctx, evidence):
                     cell = dict(batch=batch, input_tokens=length, clients=clients)
                     evidence[engine]['current_cell'] = cell
                     ctx.save(name+'-matrix-progress', evidence[engine])
-                    if request_bytes > HOST_INGRESS_BODY_BYTES:
-                        record = dict(**cell, engine=engine, role=role, verdict='blocked', issue=301,
-                            request_body_bytes=request_bytes, router_body_bound_bytes=ENROLLED_ROUTER_BODY_BYTES,
-                            host_ingress_body_bound_bytes=HOST_INGRESS_BODY_BYTES,
-                            reason='issue301: enrolled host ingress is limited to 8MiB although the router allows this body')
-                        matrix.append(record)
-                        blocked.append(record)
-                        ctx.save(name+'-matrix-progress', evidence[engine])
-                        continue
                     matrix.append(embedding_load(ctx,name,batch,length,clients,role=role))
                     evidence[engine]['last_completed_cell'] = cell
                     ctx.save(name+'-matrix-progress', evidence[engine])
@@ -376,9 +366,6 @@ def run(ctx,row):
                 {'TF2':tf2,'TF3':tf3}[row['id']](ctx,evidence[engine],engine)
         else:
             {'EM1':em1,'EM8':em8,'OT8':ot8,'TF2':tf2,'TF3':tf3,'TR3':tr3}[row['id']](ctx,evidence)
-        if evidence.get('blocked_cells'):
-            return dict(verdict='blocked',reason='issue301: required EM8 uploads exceed the enrolled host 8MiB ingress bound',
-                        evidence=evidence)
         if evidence.get('retrieval_skipped'):
             return dict(verdict='skip',reason=evidence['retrieval_skipped'],evidence=evidence)
         return dict(verdict='pass',reason='All required measurement arms and evidence bounds passed',evidence=evidence)

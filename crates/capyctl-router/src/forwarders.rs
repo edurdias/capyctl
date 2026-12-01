@@ -214,10 +214,13 @@ impl ForwarderSource for LiveForwarders {
         // ingress; any other lane carries none.
         let request_abort = runtime.request_abort;
         let engine_trace = runtime.engine_trace;
-        let request_ids = match (request_abort, ingress) {
-            (false, _) => RequestIdLane::Absent,
-            (true, false) => RequestIdLane::Engine,
-            (true, true) => RequestIdLane::Ingress,
+        let body_limits = ingress && self.port.inference_body_limits(deployment, generation);
+        let request_ids = match (request_abort, ingress, body_limits) {
+            (request_abort, true, false) => RequestIdLane::LegacyIngress { request_abort },
+            (false, true, true) => RequestIdLane::IngressWithoutAbort,
+            (true, true, true) => RequestIdLane::Ingress,
+            (false, false, _) => RequestIdLane::Absent,
+            (true, false, _) => RequestIdLane::Engine,
         };
         // ADR 0037 §6: the trace headers go to a host's ingress only when
         // the host declared `trace_context`.

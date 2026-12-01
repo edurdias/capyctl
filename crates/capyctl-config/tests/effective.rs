@@ -274,13 +274,14 @@ fn missing_host_bounds_use_named_product_defaults() {
     assert_eq!(effective.host.max_parked, 16);
 }
 
+// T19 T47: the shared ingress memory ceiling is the configuration ceiling.
 #[test]
 fn host_bounds_accept_limits_and_reject_zero_or_just_over() {
     let (deployment, mut host) = fixture();
     let policy = &mut host["resource_policy"];
     policy["queue"] = serde_json::json!({
         "max_pending_per_deployment": 4096, "max_pending_total": 16384,
-        "max_buffered_bytes_total": "1GiB", "request_deadline": "1h",
+        "max_buffered_bytes_total": "512MiB", "request_deadline": "1h",
         "admission_window": "30s", "stream_idle_timeout": "1h"
     });
     policy["observation_ttl"] = "10s".into();
@@ -299,7 +300,7 @@ fn host_bounds_accept_limits_and_reject_zero_or_just_over() {
         ),
         (
             "/resource_policy/queue/max_buffered_bytes_total",
-            serde_json::json!("1025MiB"),
+            serde_json::json!("536870913B"),
         ),
         (
             "/resource_policy/queue/request_deadline",
