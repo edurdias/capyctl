@@ -578,6 +578,68 @@ async fn an_embedding_restart_compares_before_ready_and_preserves_the_first_refe
     }
 }
 
+// T10 T47 (SPEC §6.3; ADR 0036 §§5–6): the mandatory pre-Ready
+// embedding comparison remains Initialize work, so Stop must cancel it.
+#[tokio::test]
+async fn an_operator_stop_interrupts_the_embedding_readiness_comparison() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture::fixture();
+    let fence = fixture::managed_edit(&f, "embedding-stop", |deployment, _| {
+        deployment["api"] = serde_json::json!("embeddings");
+    });
+    let dir = tempfile::tempdir_in(std::env::var_os("HOME").unwrap()).unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = dir.path().join("srv.sqlite3");
+    f.sql
+        .execute("VACUUM INTO ?1", [path.to_str().unwrap()])
+        .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let owner = Arc::new(Mutex::new(
+        crate::ownership::OwnedCoordinatorState::open(dir.path()).unwrap(),
+    ));
+    let clock = Arc::new(AtomicI64::new(1900));
+    let engine = Residency::embedding_model(Default::default(), clock.clone());
+    engine.canary_hangs.store(true, Ordering::SeqCst);
+    let w = residency_worker(
+        owner.clone(),
+        f.observations.clone(),
+        engine.clone(),
+        clock,
+        IdlePolicy::default(),
+    );
+    let _start = w.start(&fence, 100_000).unwrap();
+    until("the embedding comparison started", || {
+        !engine.canaries.lock().unwrap().is_empty()
+    })
+    .await;
+    let stop = w
+        .commands()
+        .administrative_stop(
+            "operator",
+            &fence.deployment_id,
+            fence.revision,
+            "stop-embedding-comparison",
+            100_000,
+        )
+        .unwrap();
+    until("the embedding loading stop settled", || {
+        operation(&owner, stop.operation_id()).0 == "succeeded"
+    })
+    .await;
+    assert_eq!(engine.cleanups.load(Ordering::SeqCst), 1);
+    assert_eq!(instance(&dir, &fence.deployment_id).0, "stopped");
+    assert!(!instance(&dir, &fence.deployment_id).1);
+    let events = owner
+        .lock()
+        .unwrap()
+        .store()
+        .events_after(None, 1000)
+        .unwrap()
+        .events;
+    assert!(!events.iter().any(|event| event.kind == "ready_committed"));
+    w.shutdown().await.unwrap();
+}
+
 #[async_trait::async_trait]
 impl EngineAdapter for Residency {
     fn can_stop_initializing(&self) -> bool {

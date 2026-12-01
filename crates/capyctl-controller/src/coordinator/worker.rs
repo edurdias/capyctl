@@ -3088,8 +3088,14 @@ async fn drive(
         context.identities = capyctl_domain::completion::ExecutionIdentities::Retained(
             observation.identities.clone(),
         );
-        let answered =
-            embedding_readiness_check(shared, &driver, work.instance_index(), context).await?;
+        // SPEC §6.3 / T10: the mandatory embedding canary is still
+        // Initialize work and cannot delay an accepted owned-process Stop.
+        let answered = tokio::select! {
+            biased;
+            _ = stop.changed() => return Err(CoordinatorError::Stopped("shutdown during Initialize".into())),
+            _ = loading_stop(shared, work, &driver) => return Err(CoordinatorError::Stopped("administrative stop during Initialize".into())),
+            result = embedding_readiness_check(shared, &driver, work.instance_index(), context) => result?,
+        };
         engine_processes_alive(&driver, &mut observation.identities).map_err(service)?;
         observation.observed_at_ms = answered;
     }
