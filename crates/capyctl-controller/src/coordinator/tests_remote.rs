@@ -1005,14 +1005,14 @@ async fn a_restarted_controller_resumes_a_stop_its_crashed_session_accepted() {
 
 /// A remote engine whose host refused the launch on its own policy before any
 /// effect, as `remote_execution` reports it: nothing recorded, nothing claimed.
-struct RefusingHost;
+struct RefusingHost(&'static str);
 #[async_trait::async_trait]
 impl EngineAdapter for RefusingHost {
     async fn execute_persisted(
         &self,
         _: &RuntimeCommand,
     ) -> Result<capyctl_domain::completion::EffectObservation, RuntimeError> {
-        Err(RuntimeError::Refused("checkpoint_mismatch".into()))
+        Err(RuntimeError::Refused(self.0.into()))
     }
     async fn inspect(&self, _: &MemberRef) -> Result<EngineState, AdapterError> {
         Err(AdapterError::UnsupportedCapability)
@@ -1067,7 +1067,9 @@ async fn a_host_policy_refusal_settles_the_launch_at_once_with_its_reason() {
             retry_cooldown: Duration::from_millis(50),
             ..Default::default()
         },
-        Arc::new(move |_: &InitializeWork| Ok(scripted.binding(Arc::new(RefusingHost)))),
+        Arc::new(move |_: &InitializeWork| {
+            Ok(scripted.binding(Arc::new(RefusingHost("checkpoint_mismatch"))))
+        }),
     )
     .unwrap();
     let start = w.start(&fence, 10000).unwrap();
@@ -1103,6 +1105,54 @@ async fn a_host_policy_refusal_settles_the_launch_at_once_with_its_reason() {
             .unwrap()
             .unwrap();
         assert_eq!(operation.error_code.as_deref(), Some("launch_failed"));
+    }
+    running(&w).await;
+    w.shutdown().await.unwrap();
+}
+
+// T52 / SPEC §§8.2, 13: remote observations cannot prove the physical total.
+// The host's earliest truthful admission refusal must settle the real start
+// immediately, not leave its deployment queued or its operation pending.
+#[tokio::test]
+async fn a_fixed_share_cgroup_host_refusal_leaves_no_queued_or_pending_start() {
+    let (_dir, owner, fence, observations) = setup().await;
+    let host = ScriptedHost::new(true);
+    let w = remote_worker(
+        owner.clone(),
+        observations,
+        host.clone(),
+        Arc::new(RefusingHost("fixed_share_total_exceeds_ceiling")),
+    );
+    let start = w.start(&fence, 10000).unwrap();
+    assert_eq!(
+        start.wait(Duration::from_secs(60)).await.unwrap(),
+        InitializeStatus::Closed
+    );
+    assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+    assert!(host.contexts.lock().unwrap()[0].identities.is_empty());
+    assert_eq!(binding_state(&owner, &fence), "released");
+    assert!(!owns(&owner, &fence));
+    {
+        let state = owner.lock().unwrap();
+        let snapshot = state.store().snapshot().unwrap();
+        let deployment = snapshot
+            .deployments
+            .iter()
+            .find(|deployment| deployment.id == fence.deployment_id)
+            .unwrap();
+        assert_ne!(deployment.observed_state, "queued");
+        let operation = snapshot
+            .operations
+            .iter()
+            .find(|operation| operation.id == start.operation_id())
+            .unwrap();
+        assert_eq!(operation.state, "failed");
+        assert!(state
+            .store()
+            .journal_evidence(start.operation_id())
+            .unwrap()
+            .iter()
+            .any(|entry| entry.contains("fixed_share_total_exceeds_ceiling")));
     }
     running(&w).await;
     w.shutdown().await.unwrap();

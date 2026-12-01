@@ -1256,7 +1256,17 @@ fn unresolved(status: &tonic::Status, uncertain: &str) -> RuntimeError {
 /// - Anything short of a usable model with the claim retained is unproven.
 fn launch_evidence(result: &pb::MemberExecutionResult) -> Result<(), RuntimeError> {
     if !result.refused.is_empty() {
-        return Err(RuntimeError::Refused(result.refused.clone()));
+        let reason = match result.refused.as_str() {
+            // #297: the server only receives cgroup-bounded observations.
+            // The host's admission is the first physical/ceiling proof; keep
+            // its terminal refusal distinct from a changed frozen total.
+            "fixed_share_total_exceeds_ceiling" => format!(
+                "{}: run the host role outside the tighter memory limit, or remove engine_config.memory.share and let the engine size itself",
+                result.refused
+            ),
+            _ => result.refused.clone(),
+        };
+        return Err(RuntimeError::Refused(reason));
     }
     if result.model_usable && result.claim_retained {
         return Ok(());
@@ -3336,5 +3346,33 @@ mod tests {
             observed("rank-0", 12, Some(0)),
         ]);
         assert!(remote_receipt(&partial, &devices).is_err());
+    }
+}
+
+#[cfg(test)]
+mod fixed_share_refusal_tests {
+    use super::*;
+
+    // T52 / SPEC §8.2: host admission keeps its actionable, distinct refusal.
+    #[test]
+    fn host_cgroup_refusal_is_terminal_and_actionable_without_relabeling_drift() {
+        let result = pb::MemberExecutionResult {
+            refused: "fixed_share_total_exceeds_ceiling".into(),
+            ..Default::default()
+        };
+        let Err(RuntimeError::Refused(reason)) = launch_evidence(&result) else {
+            panic!("host admission refusal must stay typed and terminal");
+        };
+        assert!(reason.starts_with("fixed_share_total_exceeds_ceiling:"));
+        assert!(reason.contains("outside the tighter memory limit"));
+        assert!(reason.contains("let the engine size itself"));
+        let changed = pb::MemberExecutionResult {
+            refused: "fixed_share_memory_total_changed".into(),
+            ..Default::default()
+        };
+        assert!(matches!(
+            launch_evidence(&changed),
+            Err(RuntimeError::Refused(reason)) if reason == "fixed_share_memory_total_changed"
+        ));
     }
 }

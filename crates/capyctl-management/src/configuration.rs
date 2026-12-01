@@ -451,6 +451,7 @@ pub struct SharedConfigurationSource {
     host: HostSource,
     principal: String,
     observations: Option<capyctl_controller::coordinator::CoordinatorCommands>,
+    memory: capyctl_agent::memory::MemoryReader,
 }
 enum HostSource {
     /// ADR 0018 §5: shared with the standalone control handler, which replaces
@@ -504,6 +505,9 @@ impl SharedConfigurationSource {
             state,
             host: HostSource::Embedded { document: host, id },
             observations: None,
+            memory: Arc::new(|| {
+                capyctl_agent::memory::read_host_memory().map_err(|error| error.to_string())
+            }),
             principal: principal.into(),
         })
     }
@@ -519,6 +523,9 @@ impl SharedConfigurationSource {
             host: HostSource::Registry,
             principal: principal.into(),
             observations: None,
+            memory: Arc::new(|| {
+                capyctl_agent::memory::read_host_memory().map_err(|error| error.to_string())
+            }),
         })
     }
 
@@ -527,6 +534,12 @@ impl SharedConfigurationSource {
         observations: capyctl_controller::coordinator::CoordinatorCommands,
     ) -> Self {
         self.observations = Some(observations);
+        self
+    }
+
+    /// Use admission's memory source for both physical RAM and its cgroup ceiling.
+    pub fn with_memory_reader(mut self, memory: capyctl_agent::memory::MemoryReader) -> Self {
+        self.memory = memory;
         self
     }
 }
@@ -710,6 +723,36 @@ impl ConfigurationSource for SharedConfigurationSource {
         for target in &mut targets {
             target.observations = observations.remove(&target.host_id).unwrap_or_default();
         }
+        if !retry && matches!(self.host, HostSource::Embedded { .. }) {
+            let mut config: Value = serde_json::from_str(config_json)
+                .map_err(|_| ConfigurationFailure::InvalidConfig)?;
+            capyctl_config::deployment_defaults::expand(&mut config)?;
+            // T52 / SPEC §8.2 / ADR 0014 A25: only this role can compare
+            // physical total with its cgroup ceiling. Registry observations
+            // are already bounded; remote hosts retain admission's own proof.
+            if config
+                .pointer("/engine_config/memory/share")
+                .is_some_and(|share| !share.is_null())
+                && targets.iter().try_fold(false, |unified, target| {
+                    Ok::<_, ConfigurationFailure>(
+                        unified || fixed_share_uses_host_memory(&config, &target.trusted_host)?,
+                    )
+                })?
+            {
+                let sample =
+                    (self.memory)().map_err(|_| ConfigurationFailure::ReconciliationRequired)?;
+                let (physical, ceiling) =
+                    (sample.physical_capacity_bytes, sample.memory.capacity_bytes);
+                if physical > ceiling {
+                    return Err(ConfigurationFailure::InvalidConfigReason {
+                        path: "engine_config.memory.share".into(),
+                        reason: format!(
+                            "fixed_share_total_exceeds_ceiling: engine memory total {physical} bytes exceeds the current {ceiling}-byte memory ceiling; run the role outside the tighter memory limit, or remove engine_config.memory.share and let the engine size itself"
+                        ),
+                    });
+                }
+            }
+        }
         match command {
             ConfigurationCommand::Create { config_json } => store
                 .create_managed_configuration_on_hosts(
@@ -762,6 +805,39 @@ impl ConfigurationSource for SharedConfigurationSource {
             }
         }
     }
+}
+
+fn fixed_share_uses_host_memory(
+    config: &Value,
+    host: &Value,
+) -> Result<bool, ConfigurationFailure> {
+    let normalized = capyctl_config::deployment_defaults::for_host(config, host)?;
+    if normalized
+        .pointer("/resources/ready/allocations")
+        .and_then(Value::as_array)
+        .is_some_and(|allocations| {
+            allocations.iter().any(|allocation| {
+                allocation["domain"].as_str().is_some_and(|domain| {
+                    host["resource_policy"]["domains"][domain]["memory"] == "device"
+                })
+            })
+        })
+    {
+        return Ok(false);
+    }
+    let device_memory = normalized["devices"].as_array().is_some_and(|devices| {
+        devices.iter().any(|device| {
+            let Some(id) = device["id"].as_str() else {
+                return false;
+            };
+            let policy = &host["resource_policy"];
+            let Some(domain) = policy["devices"][id]["domain"].as_str() else {
+                return false;
+            };
+            policy["domains"][domain]["memory"] == "device"
+        })
+    });
+    Ok(!device_memory)
 }
 impl SharedConfigurationSource {
     /// ADR 0040 §9: a host without its first observation still has a
@@ -1733,5 +1809,162 @@ mod lmcache_tests {
             add_certifications(&mut view);
             assert!(view["effective"].get("certification").is_none(), "{api}");
         }
+    }
+}
+
+#[cfg(test)]
+mod fixed_share_cgroup_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    // T52 / SPEC §8.2: a proven tighter cgroup refuses before persistence.
+    #[tokio::test]
+    async fn tighter_cgroup_refuses_submission_without_deployment_or_operation() {
+        for engine in ["vllm", "sglang"] {
+            let directory = tempfile::Builder::new()
+                .prefix("capyctl-fixed-share-")
+                .tempdir_in(std::env::var_os("HOME").unwrap())
+                .unwrap();
+            std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+            let owner = Arc::new(Mutex::new(
+                OwnedCoordinatorState::open(directory.path()).unwrap(),
+            ));
+            let fixture: Value = serde_json::from_str(include_str!(
+                "../../capyctl-config/tests/fixtures/effective-vllm-golden.json"
+            ))
+            .unwrap();
+            let mut config = fixture["input"]["deployment"].clone();
+            config.as_object_mut().unwrap().remove("resources");
+            let mut host = fixture["input"]["host"].clone();
+            host["runtime_profiles"]["local"]["engine"] = Value::from(engine);
+            host["runtime_profiles"]["local"]["args"] = serde_json::json!([]);
+            host["runtime_profiles"]["local"]["security"]["admin_credential_ref"] =
+                serde_json::json!("secret://admin");
+            config["engine_config"]["context_length"] = serde_json::json!(4096);
+            config["engine_config"]["memory"] = serde_json::json!({"share": 0.15});
+            let effective = capyctl_config::effective::resolve_effective(
+                &fixture["input"]["deployment"],
+                &fixture["input"]["host"],
+            )
+            .unwrap();
+            {
+                let state = owner.lock().unwrap();
+                state
+                    .store()
+                    .import_resource_policy(
+                        state.session(),
+                        &effective.host,
+                        &[capyctl_domain::resources::MemoryObservation {
+                            domain: "unified".into(),
+                            capacity_bytes: 100_i64 << 30,
+                            available_bytes: 100_i64 << 30,
+                            sampled_at_ms: 1000,
+                            outside_processes: None,
+                        }],
+                        1000,
+                    )
+                    .unwrap();
+            }
+            let source = SharedConfigurationSource::new(owner.clone(), host, "owner")
+                .unwrap()
+                .with_memory_reader(Arc::new(|| {
+                    let mut sample = capyctl_agent::memory::parse_meminfo(
+                        "MemTotal: 127926272 kB\nMemAvailable: 127926272 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n",
+                        1000,
+                    )
+                    .unwrap();
+                    sample.memory.capacity_bytes = 100_i64 << 30;
+                    sample.memory.available_bytes = 100_i64 << 30;
+                    Ok(sample)
+                }));
+            let failure = source
+                .accept(
+                    "cgroup-refusal",
+                    ConfigurationCommand::Create {
+                        config_json: config.to_string(),
+                    },
+                )
+                .unwrap_err();
+            let response = failure.response();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let body: Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), MAX_BODY).await.unwrap())
+                    .unwrap();
+            assert_eq!(body["error"]["code"], "invalid_config");
+            assert_eq!(body["error"]["operation_id"], Value::Null);
+            assert_eq!(body["error"]["retryable"], false);
+            assert_eq!(
+                body["error"]["details"]["path"],
+                "engine_config.memory.share"
+            );
+            let message = body["error"]["message"].as_str().unwrap();
+            assert!(message.contains("fixed_share_total_exceeds_ceiling:"));
+            assert!(!message.contains("fixed_share_memory_total_changed"));
+            assert!(message.contains("outside the tighter memory limit"));
+            assert!(message.contains("let the engine size itself"));
+            let snapshot = owner.lock().unwrap().store().snapshot().unwrap();
+            assert!(snapshot.deployments.is_empty());
+            assert!(snapshot.operations.is_empty());
+            assert!(snapshot.reservations.is_empty());
+            // The same submitted share succeeds when the injected physical
+            // total fits the ceiling, even on a constrained test runner.
+            let source = source.with_memory_reader(Arc::new(|| {
+                capyctl_agent::memory::parse_meminfo(
+                    "MemTotal: 104857600 kB\nMemAvailable: 104857600 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n",
+                    1000,
+                )
+                .map_err(|error| error.to_string())
+            }));
+            let now = i64::try_from(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis(),
+            )
+            .unwrap();
+            let receipt = source
+                .accept_observed(
+                    "without-cgroup-refusal",
+                    ConfigurationCommand::Create {
+                        config_json: config.to_string(),
+                    },
+                    ConfigurationObservations::from([(
+                        effective.host.name.clone(),
+                        vec![capyctl_domain::resources::MemoryObservation {
+                            domain: "unified".into(),
+                            capacity_bytes: 100_i64 << 30,
+                            available_bytes: 100_i64 << 30,
+                            sampled_at_ms: now,
+                            outside_processes: None,
+                        }],
+                    )]),
+                )
+                .unwrap();
+            assert!(!receipt.deployment_id.is_empty());
+        }
+    }
+}
+
+#[cfg(test)]
+mod fixed_share_domain_tests {
+    use super::*;
+
+    // T52 / SPEC §8.2: defaulted discrete device shares size against GPU
+    // memory, not the role's physical host RAM or its tighter cgroup.
+    #[test]
+    fn an_omitted_device_uses_the_normalized_host_default_memory_domain() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../capyctl-config/tests/fixtures/effective-vllm-golden.json"
+        ))
+        .unwrap();
+        let mut host = fixture["input"]["host"].clone();
+        let config = serde_json::json!({
+            "runtime_profile": "local",
+            "engine_config": {"memory": {"share": 0.15}}
+        });
+        assert!(fixed_share_uses_host_memory(&config, &host).unwrap());
+        host["resource_policy"]["domains"]["unified"]["memory"] = Value::from("device");
+        assert!(!fixed_share_uses_host_memory(&config, &host).unwrap());
     }
 }

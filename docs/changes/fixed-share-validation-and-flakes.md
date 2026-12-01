@@ -1,0 +1,14 @@
+# Status: Fixed-share checks and lifecycle test timing — 2026-11-30 (branch `fix/fixed-share-validation-and-flakes`)
+
+SPEC §15.3 and §8.2, ADR 0014 A25, T03 and T52: offline validation against a host document checks the document, profile, placement and engine options without inventing physical capacity. A unified fixed share now reports “not checked here: needs the host's memory total”, with the physical, cgroup, startup-peak and admission checks still needed at deploy. A declared peak still has to fit the known managed limit. No CLI machine's memory is substituted for an unidentified target's total. Regression coverage includes both supported engines, declared and undeclared peaks, invalid independent settings and text and JSON reports.
+
+A standalone role compares its physical total and cgroup ceiling before storing a fixed-share deployment. A tighter limit refuses the submission, leaving no queued deployment or pending operation, and explains how to run the role outside the limit or let the engine size itself. A separate server cannot infer a remote machine's physical total from its cgroup-bounded observations. It retains the host-local admission check as its first trustworthy comparison; a host refusal settles the start terminally rather than leaving it queued. Later launch checks remain in place. `fixed_share_total_exceeds_ceiling` remains distinct from `fixed_share_memory_total_changed`; neither code is added or renamed.
+
+T48/T41 and T09/T12/T33: two test-only waits now require complete stand-in reap before traced Terminate and the completed marker write before journal restart. All original assertions remain. These test changes have no release note. Each timing regression is exercised 50 times. CPU and Fake-engine tests are not native qualification; a live tighter-cgroup submission and start check is still needed.
+
+Verification: the offline regression first failed with `invalid_config` and now passes. The five affected crates' full locked all-target suites, with four test threads, passed 2,799 distinct tests with two ignored (excluding the owned-session child's duplicate summary). The workspace build, workspace all-target clippy with warnings denied, and formatting passed. The two timing regressions each passed 50 of 50 runs. No refusal code was added or renamed, so no web vocabulary change was needed.
+
+# Release note: Fixes
+
+- **Offline fixed-share validation distinguishes unknown fit from invalid configuration.** A host document without observed physical memory no longer makes a valid deployment invalid; validation names the checks still required at deploy.
+- **Tighter memory limits refuse fixed shares earlier.** A standalone role refuses submission before queueing, with instructions to run outside the tighter limit or let the engine size itself. Remote host admission refusals remain terminal and actionable.
