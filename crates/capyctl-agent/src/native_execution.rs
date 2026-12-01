@@ -5622,13 +5622,30 @@ mod tests {
         serde_json::json!({"start": 1024, "end": 65535})
     }
 
-    /// A port nobody listens on.
+    /// A distinct, unbound port below the kernel's ephemeral range.
     fn closed_port() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
+        capyctl_testkit::ports::free_port()
+    }
+
+    // T45: the engine and both LMCache grant ports must stay distinct even
+    // when the kernel immediately recycles a released ephemeral port.
+    #[test]
+    fn closed_ports_are_distinct_and_outside_the_ephemeral_pool() {
+        let ephemeral_start: u16 =
+            std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
+                .unwrap()
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap();
+        let ports = [closed_port(), closed_port(), closed_port()];
+        assert!(ports.iter().all(|port| *port < ephemeral_start));
+        assert_ne!(ports[0], ports[1]);
+        assert_ne!(ports[0], ports[2]);
+        assert_ne!(ports[1], ports[2]);
+        let _listeners =
+            ports.map(|port| std::net::TcpListener::bind(("127.0.0.1", port)).unwrap());
     }
 
     /// A TensorFold launch on `port`, accepted with its stand-in process
