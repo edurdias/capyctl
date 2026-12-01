@@ -44,7 +44,7 @@ export interface Refusal {
 // from ADR 0040's request checks (plan KTD5).
 export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
   'lmcache_unavailable:sleep_clears_cache': {
-    reason: 'This engine clears LMCache when it parks.',
+    reason: 'This engine cannot be verified to preserve LMCache when it parks.',
     action: 'Use an engine installation that preserves LMCache through sleep, or set lmcache to auto or off.',
   },
   admin_required: {
