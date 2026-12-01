@@ -130,10 +130,6 @@ _RESERVED_CONSTANT = {
     # is the typed `quantization` field, not modelopt export.
     "quantize_and_serve": False, "modelopt_checkpoint_restore_path": None,
     "modelopt_checkpoint_save_path": None, "modelopt_export_path": None,
-    # ADR 0036 §2: an embedding server only when capyctl renders one (an
-    # embeddings deployment's `is_embedding` setting, below); never from extra
-    # arguments.
-    "is_embedding": False,
 }
 # ADR 0017 §2: pin new fields when declared, without demanding them of an
 # older release that has no such surface. Never pass removed constructor names.
@@ -181,7 +177,7 @@ _TYPED_DESTINATIONS = frozenset({
 })
 _FORBIDDEN_EXTRA = frozenset({*_RESERVED_CONSTANT, *_RESERVED_VERSIONED,
                               *_RESERVED_BOUND, *_RESERVED_DUMP,
-                              *_RESERVED_TRACING, "config"})
+                              *_RESERVED_TRACING, "is_embedding", "config"})
 # ADR 0014 §4: capyctl safe defaults the deployment may override with extra args.
 _SAFE_DEFAULTS = {"detokenizer_worker_num": 1}
 
@@ -599,8 +595,9 @@ def construct_server_args(spec, placement, guarded_constructor, available_bytes=
     if "lmcache_config_file" in settings:
         reserved.update(enable_lmcache=True,
                         lmcache_config_file=settings["lmcache_config_file"])
-    # ADR 0036 §2: an embeddings deployment launches SGLang as an embedding
-    # server; every other launch keeps the constant pin off.
+    # ADR 0036 §2: pin embedding mode only for embeddings deployments.
+    # Otherwise SGLang selects the checkpoint's native mode, including the
+    # prefill-only mode needed by Clef decision heads (ADR 0030 §6).
     if "is_embedding" in settings:
         reserved.update(is_embedding=True)
     # ADR 0037 §7: a traced launch exports to the host's loopback endpoint;
