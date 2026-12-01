@@ -132,8 +132,18 @@ never push to `main` directly. Never publish a GitHub release; the owner publish
   and engine virtual environments only in the home directory. The lab-host rules
   above (no new environments beyond the listed exceptions) still apply to the lab
   hosts.
+- Measurements require an idle host; the owner's work takes precedence.
+- Never touch anything under ~/capyctl-extract* on either host. This standing
+  restriction on live qualification work does not revoke the separately approved
+  extraction work recorded below.
+- A busy host B may run only GPU-less CapyCTL control roles, never an engine or
+  measurements.
+- Owner decisions 2026-11-30: host B may be used together with host A for the
+  two-host TensorFold rows once host A is free. Serving-node software on host A
+  may start by itself, so every live run keeps a guard against GPU processes it
+  did not start. A live run isolates its model-source store as well as its state.
 - Do not change engine environments, drivers, or reboot hosts. The engine virtual
-  environments in use, all owner-approved (list updated 2026-11-29):
+  environments and historical approvals (list updated 2026-11-30):
   - both hosts: SGLang 0.5.21, SGLang 0.5.22 (approved 2026-10-17, for decision
     models), vLLM 0.30.0, TensorFold 0.6.5 and TensorFold 0.6.6
     (on host B, each TensorFold venv is a byte-identical copy of host A's, made with
@@ -166,6 +176,41 @@ never push to `main` directly. Never publish a GitHub release; the owner publish
     1.0.0 at ~/tensorfold-1.0.0 (the release archive as installed, owner decision
     2026-10-25) and TensorFold 1.1.5 at ~/tensorfold-1.1.5 (the release archive,
     unpacked with its checksum file checked, owner decision 2026-10-27);
+  - host A, approved 2026-11-10 for the measured 0.2.0 catalog: SGLang 0.5.23
+    (~/sglang-0.5.23-venv, torch 2.14.1+cu130), TensorFold native 1.2.6
+    (~/tensorfold-1.2.6, checksum-verified aarch64 release), llama.cpp v0.9.0
+    (~/llamacpp-v0.9.0, commit cd959bae99ff4bed22bef2604f45241c09bbb8c8,
+    CUDA architecture 121a-real), and LMCache 0.5.7 source builds in separate
+    copies of the latest engine environments (~/vllm-0.33.0-lmcache057-venv,
+    torch 2.14.0+cu130; ~/sglang-0.5.23-lmcache057-venv, torch 2.14.1+cu130,
+    both TORCH_CUDA_ARCH_LIST=12.1). Existing environments remain read-only;
+    the new approved installations stay after session cleanup;
+  - historical only: the 2026-11-10 host A catalog also approved TensorRT-LLM
+    1.4.0rc3 (~/tensorrt-llm-1.4.0rc3-venv, aarch64 NVIDIA wheel,
+    torch 2.14.0+cu132, pip Open MPI 4.1.8
+    and mpi4py). TensorRT-LLM is held out of 0.2.0 (owner decision
+    2026-11-11, confirmed 2026-11-30); this is not a current environment
+    approval and nothing is to be installed for it;
+  - host A, approved 2026-11-11 for LMCache through sleep on unified memory
+    (LC13U–LC16U, ADR 0034 owner decision 2026-11-11): vLLM 0.34.0rc1 with
+    LMCache 0.5.7 source-built against its own torch
+    (~/vllm-0.34.0rc1-lmcache057-venv, TORCH_CUDA_ARCH_LIST=12.1), made the
+    same way as the 0.33.0 copy above and kept after session cleanup. Only this
+    test tuple has the bounded dependency exception of 2026-11-12 below;
+  - host A, approved 2026-11-13 for the 0.2.0 tracing, EM6 and #235 rows,
+    in the home directory and kept after the session: SGLang 0.5.23 with
+    OpenTelemetry API, SDK and OTLP exporter 1.39.1; SDK-free SGLang 0.5.23;
+    observational vLLM 0.33.0 with the EM6 header-name recorder hook; editable
+    SGLang 0.5.23 for #235; and, only if ~/vllm-0.33.0-venv lacks the OTLP
+    exporter, a tracing copy of vLLM 0.33.0. The approved recipe was the
+    aarch64 form of the old live branch's `scripts/live/v020/setup.sh`;
+    each environment retains its freeze and fingerprint;
+  - the maintainer's discrete-GPU laptop, approved 2026-11-13 for LC13–LC16
+    (ADR 0034), in the home directory: separate vLLM 0.33.0 and SGLang 0.5.23
+    environments, each with LMCache 0.5.7 source-built against its own torch,
+    and vLLM 0.34.0rc1 with LMCache 0.5.7 under the same test-only dependency
+    exception as host A. They run only while the owner has paused the laptop's
+    own GPU work;
   - the maintainer's discrete-GPU laptop, approved 2026-11-09: the official
     `lmsysorg/sglang:v0.5.22` Docker image, for the live check of #230 (an editable
     SGLang refused at `engine add`); removed after that check, to be pulled again for
@@ -247,25 +292,78 @@ never push to `main` directly. Never publish a GitHub release; the owner publish
     in a home-directory venv (~/sglang-0.5.22-venv), for qualifying 16 GB recipes,
     with any other GPU workload on that machine stopped while testing;
   - earlier, still allowed: SGLang 0.5.20 on both hosts and vLLM 0.29 on host B;
+  - historical rented discrete-GPU session (owner approval 2026-11-11),
+    scoped to a session that is over; this records history and authorizes
+    nothing new: fresh vLLM 0.34.0rc1 and a separate LMCache 0.5.7 copy built
+    against its installed torch; tracing-enabled vLLM 0.33.0 and SGLang 0.5.23
+    with OpenTelemetry API, SDK and OTLP exporter 1.39.1; SDK-free SGLang
+    0.5.23; observational vLLM 0.33.0 with the EM6 header-name recorder hook;
+    TensorFold 0.6.6; checksum-pinned static strace 6.3 and Rust 1.99.0.
+    Everything was session-local and to be removed with the rental; supplied
+    host environments remained read-only. The fresh vLLM 0.34.0rc1/LMCache
+    test copy had the 2026-11-12 dependency exception below;
+  - historical one-GPU rental (owner approval 2026-11-10), scoped to a
+    session that is over; this records history and authorizes nothing new:
+    fresh x86_64 CUDA installs of vLLM 0.32.0 and 0.33.0, SGLang 0.5.22 and
+    0.5.23, editable SGLang 0.5.23 for #235, LMCache source-built separately
+    against each engine's installed torch, llama.cpp v0.9.0, and native
+    TensorFold 1.1.5 and 1.2.6 release archives. The original TensorRT-LLM
+    entry is historical only under the holdout above. Owner decision
+    2026-11-11, item 4 option A, added fresh vLLM 0.34.0rc1 with LMCache
+    0.5.7 built against its own torch, without build isolation and with
+    engine constraints, for LC13–LC16. The 2026-11-12 dependency exception
+    below applied only to that fresh test copy. The old live branch's
+    `scripts/live/v020/run.sh` made and removed the session installations
+    and recorded their fingerprints with the rows;
   - the rented two-GPU machine of ADR 0035 §14 (owner decision 2026-10-25), for
-    its one session only: fresh x86_64 CUDA installs of vLLM 0.32.0
+    its one session, now over (historical; authorizes nothing new): fresh
+    x86_64 CUDA installs of vLLM 0.32.0
     (~/vllm-0.32.0-venv), SGLang 0.5.22 (~/sglang-0.5.22-venv) and the llama.cpp
     v0.7.0 build (~/llamacpp-v0.7.0), made and removed by
     `scripts/live/multi-gpu/run.sh`, with their fingerprints recorded with the rows.
   - a rented single-L40S machine (owner decision 2026-11-11, while the lab hosts
-    trained), for its one session only: fresh x86_64 installs of vLLM 0.32.0,
+    trained), for its one session, now over (historical; authorizes nothing new):
+    fresh x86_64 installs of vLLM 0.32.0,
     vLLM 0.33.0 (both `--torch-backend=cu130`), SGLang 0.5.22 and NVIDIA's CUDA
     13.0 toolkit wheels (as `cuda_home`), all in the home directory and deleted
     with the machine (Shadeform, supervised by `scripts/live/shade_session.py`;
     results in `docs/changes/live-checks-l40s-2026-11-11.md`).
+  - historical 0.2.0 rental hardware decisions, 2026-11-10: an A100 80 GB
+    x86_64 machine substituted for the unavailable RTX PRO 6000 and was
+    deleted after its session; then an RTX PRO 6000 Blackwell 96 GB machine
+    was approved when available. Each entry was scoped to a session that is
+    over, records history and authorizes nothing new. Each had a $20 spend
+    cap, deletion supervision by `scripts/live/shade_session.py`, timing and
+    memory rows labeled as discrete-GPU evidence, and an optional TensorFold
+    0.6.6 baseline for TF3. The old branch's AGENTS.md records 160 GB RAM for
+    the A100 machine; its `scripts/live/v020/README.md` records 118 GiB RAM.
+    These statements disagree; neither is treated as verified machine sizing.
+
+  **Test-only dependency exception, owner approval 2026-11-12:** only the fresh
+  vLLM 0.34.0rc1/LMCache 0.5.7 test copies listed above (including host A and
+  the laptop's approved equivalent), never supplied read-only mappings or other
+  existing engine environments. LMCache caps `opentelemetry-api <=1.40.0`
+  and `opentelemetry-exporter-prometheus <=0.61b0`; this vLLM requires
+  `opentelemetry-api >=1.45.1`. The approved resolver override pins
+  OpenTelemetry API, SDK and OTLP exporter to 1.45.1 and Prometheus exporter
+  to 0.66b1 (which requires SDK `~=1.45.1`). Build LMCache against that
+  engine's own torch without build isolation, preserving exact engine, torch
+  and kernel constraints. Use `uv --override`, never `--no-deps`.
+  Retain the override file and dependency receipt: owner reason, exact packages,
+  torch build, source archive fingerprint, vLLM commit, freeze/diff and startup
+  receipts; embed the dependency receipt in each override-arm row record.
+  Import/model-free loopback health and native-metrics smoke is not cache
+  hit/retrieval, inference or sleep qualification and adds no certified row;
+  its startup receipt records `row_metrics_verified: false`.
 
   Use these as they are. Do not create or modify any engine environment without the
   owner's explicit approval, and add each approved one to this list.
 - The rented machine (owner decision 2026-10-25, ADR 0035 §14): one x86_64 machine
   with two RTX A6000 48 GB cards, rented by the owner when the implementation is
-  ready, is authorized as a live host for one session only: MG1–MG14 and the
-  download bandwidth test, run with `scripts/live/multi-gpu/run.sh`, which removes
-  everything it created; the owner shuts the machine down straight afterwards. The
+  ready, was authorized for one session only, now over: MG1–MG14 and the download
+  bandwidth test, run with `scripts/live/multi-gpu/run.sh`, which removes everything
+  it created; the owner shuts the machine down straight afterwards. This records
+  history and authorizes nothing new. The
   other rules here apply to it (one live session at a time, fault injection only by
   signals to CapyCTL-owned processes, no driver, CUDA or system-package change).
 - A rented machine for extraction-model training experiments (owner approval
