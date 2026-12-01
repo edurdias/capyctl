@@ -40,11 +40,13 @@ installation, environment change, rental or live-session approval.
   enrolled-host configurations, separate from the read-only model links.
   Downloads, runtime files, caches and role documents cannot fall back to an
   ordinary installation's store.
-- Do not rely on `stop` or `delete --stop` to abort Loading. Until a launch
-  records its process, there is no process to stop. Cleanup reads the owned
-  launch/process journal, verifies recorded process groups, and terminates
-  those groups. Final teardown fences owned roles and re-reads ownership
-  evidence before proving no owned GPU processes remain.
+- Stop interrupts Loading once recorded, live-verified ownership exists
+  (stack step 04); older peers may still defer it. Cleanup does not rely
+  solely on `stop` or `delete --stop`: until a launch records its process,
+  there is no process to stop. It reads the owned launch/process journal,
+  verifies recorded process groups, and terminates those groups. Final
+  teardown fences owned roles and re-reads ownership evidence before proving
+  no owned GPU processes remain.
 - Never read engine keys, copy raw state or edit ledger contents. SQL is
   read-only. Faults use recorded owned identities, not process names.
   No driver, system CUDA, package, firewall, interface or reboot changes.
@@ -88,18 +90,20 @@ share from startup availability, or rewrite frozen plans. Standalone refreshes
 fixed-share revisions after capacity changes; separate-server deployments must
 be redeployed when the published denominator changes.
 
-The following are **dependencies, not relaxed acceptance criteria**. On the
-port's main baseline, missing ports are expected to expose failures:
+The following are **dependencies, not relaxed acceptance criteria**. All
+listed product changes are included in `stack/0.2.0`, at the marker steps
+below. CPU and Fake-engine tests are not qualification; native evidence and
+the stated environments remain required.
 
-| Rows | Product change required |
-|---|---|
-| EM4 | Retained embedding restart-reference comparison and durable `embedding_canary_checked` verdict/projection. A fresh reference is insufficient. |
-| LC13–LC16 and LC13U–LC16U | Destructive-sleep required-refusal/auto-off guard, zero held engine KV, prompt enrolled-host refusal propagation, source-recognized preserving sleep and LMCache 0.5.7 identity-backed salts/source compatibility. |
-| EM8 | Fresh inference connections, disabled implicit TCP-user timeout at both inference hops, and safe `inference_forward_failed` diagnostics. These fixes do not remove issue #301. |
-| SGLang 0.5.23 P3/decision, embedding and tracing arms | The external-linker/protected-argument audit, native decision-mode fix and selected CUDA toolkit propagation in capability probes. Preserve main's newer old/new ServerArgs layout and log-scrubber fixes. Printable editable display-fingerprint registration remains separate product work, not certified by ISSUE235's normalized fixture. |
-| P3-vllm033 and every 0.33 arm | vLLM 0.33 protected sleep/watchdog/Boolean-alias audit; an existing functional launch is not a VERIFIED entry or full qualification. |
-| llama.cpp 0.9 arms | Tag-commit recognition, protected tunnel/router options and 0.9 compatibility, retaining main's typed `speculation: off`. |
-| Native TensorFold 1.2.6 arms | 1.2.6 capabilities/library/metrics compatibility and zero-retention/reserved-option protections. Registration fixtures do not certify the release. |
+| Rows | Product change required | Included stack step |
+|---|---|---|
+| EM4 | Retained embedding restart-reference comparison and durable `embedding_canary_checked` verdict/projection. A fresh reference is insufficient. | 07, embedding restart reference |
+| LC13–LC16 and LC13U–LC16U | Destructive-sleep required-refusal/auto-off guard, zero held engine KV, prompt enrolled-host refusal propagation, source-recognized preserving sleep and LMCache 0.5.7 identity-backed salts/source compatibility. | 08, LMCache through sleep |
+| EM8 | Fresh inference connections, disabled implicit TCP-user timeout at both inference hops, and safe `inference_forward_failed` diagnostics. These fixes do not remove issue #301. | 06, inference transport |
+| SGLang 0.5.23 P3/decision, embedding and tracing arms | The external-linker/protected-argument audit, native decision-mode fix and selected CUDA toolkit propagation in capability probes. Main's newer old/new ServerArgs layout and log-scrubber fixes remain. Printable editable display-fingerprint registration is also included, but ISSUE235's normalized fixture does not certify it. | 09, SGLang live fixes |
+| P3-vllm033 and every 0.33 arm | vLLM 0.33 protected sleep/watchdog/Boolean-alias audit; an existing functional launch is not a VERIFIED entry or full qualification. | 10, engine versions |
+| llama.cpp 0.9 arms | Tag-commit recognition, protected tunnel/router options and 0.9 compatibility, retaining main's typed `speculation: off`. | 10, engine versions |
+| Native TensorFold 1.2.6 arms | 1.2.6 capabilities/library/metrics compatibility and zero-retention/reserved-option protections. Registration fixtures do not certify the release. | 10, engine versions |
 
 EM6 follows the owner decision: successful qualification is vLLM only, using
 its separate observational environment. It records ASGI header names, byte
@@ -114,14 +118,14 @@ fixtures; it is not native multi-host serving.
 ### Runnable, waiting and blocked
 
 “Runnable” means the harness can attempt the protocol with its stated
-prerequisites, not that the row passed. The current-main core supports the
+prerequisites, not that the row passed. The integrated core supports the
 base embedding contracts, tracing, concurrency/no-floor and graph-phase
-regressions, and the native TensorFold base lifecycle. EM1/EM2/EM3/EM5/EM6/
-EM7/EM9, OT1–OT11, ISSUE225/235/236/240, LC17, and TF1–TF14 therefore have
-runnable protocols, but their engine-version arms still need the product
-ports and environments above. P3 rows similarly retain those dependencies.
-EM4 and sleep-preservation rows specifically wait on their named product
-ports. No group has been declared qualified on today's main.
+regressions, and the native TensorFold base lifecycle. EM1–EM9, OT1–OT11,
+ISSUE225/235/236/240, LC13–LC17 and LC13U–LC16U, TF1–TF14 and the
+release-scoped P3 rows have their product dependencies included. Their
+engine-version arms still need the stated environments and approved live
+evidence. The patch and issue blockers below remain unchanged; no group is
+declared qualified by this stack.
 
 - **LC12 and LC18: blocked pending patch regeneration.** Their committed
   historical patches embed older source context and fail zero-fuzz application
