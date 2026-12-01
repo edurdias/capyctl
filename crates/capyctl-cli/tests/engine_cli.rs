@@ -464,6 +464,65 @@ async fn add_version_mismatch_writes_nothing() {
     assert!(!capyctl_config::test_support::host_engines_path(&document).exists());
 }
 
+// T21 T37 / ADR 0018: registration probes with the toolkit it records,
+// without inheriting Python or loader hooks from the ambient environment.
+#[tokio::test]
+async fn add_sglang_probes_with_the_cuda_home_it_records() {
+    let dir = private_dir();
+    let document = host_doc(dir.path());
+    let cuda = dir.path().join("cuda");
+    script(&cuda.join("bin/nvcc"), "exit 0");
+    let search = capyctl_config::toolchain::ToolchainSearch {
+        default_cuda_home: cuda.clone(),
+        ..Default::default()
+    };
+    for version in ["0.5.22", "0.5.23"] {
+        let env = dir.path().join(format!("sglang-{version}"));
+        let site = env.join("lib/python3.12/site-packages");
+        std::fs::create_dir_all(site.join("sglang")).unwrap();
+        let metadata = site.join(format!("sglang-{version}.dist-info"));
+        std::fs::create_dir_all(&metadata).unwrap();
+        std::fs::write(
+            metadata.join("METADATA"),
+            format!("Name: sglang\nVersion: {version}\n"),
+        )
+        .unwrap();
+        std::fs::write(env.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+        let available = json!({"schema": "capyctl/engine-capabilities/v1", "engine": "sglang",
+            "capabilities": {"core": [], "deep_park": [], "metrics": [], "observation": []}});
+        let missing = json!({"schema": "capyctl/engine-capabilities/v1", "engine": "sglang",
+            "capabilities": {"core": ["http_server.launch_server"],
+                "deep_park": ["route:/release_memory_occupation"], "metrics": [], "observation": []}});
+        script(
+            &env.join("bin/python3"),
+            &format!(
+                "if [ \"$2\" != '-S' ]; then echo '{version}'; exit 0; fi\n\
+                 [ \"$1\" = '-I' ] && [ \"$3\" = '-B' ] || exit 18\n\
+                 [ -z \"${{HOME+x}}${{PYTHONPATH+x}}${{LD_PRELOAD+x}}\" ] || exit 19\n\
+                 if [ \"${{CUDA_HOME-unset}}\" = '{}' ]; then\n\
+                 echo '{available}'\nelse\necho '{missing}'\nfi",
+                cuda.display()
+            ),
+        );
+        let command = named(add(&env), &format!("sglang-{}", version.replace('.', "-")));
+        let process_env = |key: &str| match key {
+            "CUDA_HOME" => Some(cuda.to_string_lossy().into_owned()),
+            _ => std::env::var(key).ok().filter(|v| !v.is_empty()),
+        };
+        let out = execute_with(&command, Some(&document), dir.path(), &process_env, &search)
+            .await
+            .unwrap();
+        assert_eq!(out["cuda_home"], cuda.to_string_lossy().as_ref());
+        assert_eq!(out["deep_park_probe"], "available", "{out}");
+        assert_eq!(out["deep_park"], "enabled");
+        assert_eq!(
+            engines_of(&document).profiles[&format!("sglang-{}", version.replace('.', "-"))]
+                ["cuda_home"],
+            cuda.to_string_lossy().as_ref()
+        );
+    }
+}
+
 // T21 (owner decision 2026-09-25): a probe that reports deep park missing
 // writes it disabled, unless the operator asked for enabled.
 #[tokio::test]
