@@ -28,6 +28,24 @@ The new remote-host regression initially failed because the skipped-profile
 warning omitted the typed holdout reason. The warning now distinguishes the
 release holdout from an unknown engine kind.
 
+The remote-host fixture now uses the complete profile emitted by engine
+registration, keeping every skip, reload and available-engine assertion and
+the existing connectivity bound. The earlier hand-built profile omitted
+required typed fields, so publication failed when resource-policy preparation
+reached validation first. Host and server logs remain in failure diagnostics.
+Invalid policy publications name the validation code and field, without values;
+the host reflects only the bounded, printable publication-refusal prefix
+from its authenticated controller.
+
+T03/T34/T49 regressions freeze the default registered and golden-fixture vLLM
+profile shapes emitted by v0.1.12 and candidate 5879015f. Both contain
+`revision`, `args`, `env` and `log_policy`, and are tested with resource policy
+present and absent. The incomplete fixture is not evidence of release skew.
+The pre-existing conditional validation remains characterized, not repaired:
+without a policy an incomplete profile is accepted; with a valid policy the
+same profile is refused at its missing typed field. CPU and Fake-engine
+tests are not qualification.
+
 This corrects the already assembled 0.2.0 notes: TensorRT-LLM's place in the
 release is no longer undecided, and the implemented engine path is not
 available in 0.2.0. Per the change-file and release-assembly rules, this
@@ -51,3 +69,6 @@ engine kind remains unchanged.
   Store schema v66 preserves the authenticated source publication separately
   from the runnable approved profiles, so later deployment attempts retain
   the same refusal reason.
+- **Host publication refusals identify the invalid field.** A host reconnecting
+  after a refused resource policy reports its validation code and field instead
+  of only saying that the controller closed the session.

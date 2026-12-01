@@ -386,7 +386,7 @@ impl Service {
                 .env_remove("CAPYCTL_VLLM_BIN")
                 .env_remove("CAPYCTL_SGLANG_BIN")
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null()),
+                .stderr(fs::File::create(root.join("role-stderr")).unwrap()),
         ))
     }
     fn stop(&mut self) {
@@ -648,10 +648,28 @@ fn remote_host_skips_held_out_profiles_without_losing_vllm() {
         let temp = root();
         let (mut server, server_root, server_config, host_root, host_config) =
             enrolled_server(temp.path(), "holdout-host");
-        let profile = serde_json::json!({
-            "engine": "vllm", "executable": "/bin/true", "build_fingerprint": "0.29.0",
-            "security": {"deep_park": "disabled", "trust_remote_code": false}
-        });
+        // T03/T49: use the complete typed shape engine add writes. An
+        // incomplete hand-built profile fails once default policy is prepared.
+        let profile = capyctl_config::registration::profile_document(
+            &capyctl_config::registration::ProfileSpec {
+                engine: capyctl_config::engine_policy::Engine::Vllm,
+                executable: "/bin/true".into(),
+                build_fingerprint: "0.29.0".into(),
+                deep_park: false,
+                installation_drift: Default::default(),
+                args: Vec::new(),
+                cuda_home: None,
+                approved_options: Vec::new(),
+                approved_paths: Vec::new(),
+                env: Default::default(),
+                approved_env: Vec::new(),
+                trust_remote_code: false,
+                lmcache: None,
+                line: Default::default(),
+                native: None,
+            },
+        );
+        capyctl_config::effective::check_runtime_profile(&profile).unwrap();
         let mut held = profile.clone();
         held["engine"] = serde_json::json!("tensorrt-llm");
         let path = engines_path(&host_root);
@@ -677,7 +695,18 @@ fn remote_host_skips_held_out_profiles_without_losing_vllm() {
                 .stdout(std::process::Stdio::null())
                 .stderr(fs::File::create(&log).unwrap()),
         ));
-        hosts(&server_root, &server_config, true, 1);
+        let connected = std::panic::catch_unwind(|| {
+            hosts(&server_root, &server_config, true, 1);
+        });
+        if let Err(error) = connected {
+            eprintln!(
+                "inline={inline}; host startup exited {:?}; host log: {}; server log: {}",
+                host.0.child().try_wait().unwrap(),
+                fs::read_to_string(&log).unwrap(),
+                fs::read_to_string(server_root.join("role-stderr")).unwrap()
+            );
+            std::panic::resume_unwind(error);
+        }
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let request = |request: &capyctl_agent::control_socket::ControlRequest| {
             runtime
