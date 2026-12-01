@@ -811,6 +811,7 @@ struct PendingCommand {
     /// The terminal result and the authenticated host session it arrived on.
     result: tokio::sync::watch::Sender<Option<(String, pb::MemberExecutionResult)>>,
     observer: Option<Arc<dyn RemoteEvidenceObserver>>,
+    loading_owned: Option<(String, i64)>,
 }
 struct PendingGuard {
     pending: Arc<Mutex<BTreeMap<String, PendingCommand>>>,
@@ -1159,6 +1160,29 @@ impl AgentSessions {
                 .is_some_and(|recorded| recorded.capabilities.iter().any(|c| c == name)),
         }
     }
+    /// SPEC §6.3 / T10: only a fresh report on the current authenticated
+    /// session authorizes interrupting this unsettled launch. A role restart
+    /// loses the hint, not the host's journal or either side's accounting.
+    pub fn loading_owned(&self, host: &str, handle: &str) -> bool {
+        let Some(session) = self.current_session(host) else {
+            return false;
+        };
+        if !self.supports(host, capabilities::STOP_DURING_INITIALIZE) {
+            return false;
+        }
+        self.pending.lock().ok().is_some_and(|pending| {
+            pending.get(handle).is_some_and(|pending| {
+                pending.command.identity.member.host_id == host
+                    && pending
+                        .loading_owned
+                        .as_ref()
+                        .is_some_and(|(reported, at)| {
+                            *reported == session
+                                && capyctl_protocol::now_unix_ms().saturating_sub(*at) <= 2_000
+                        })
+            })
+        })
+    }
     /// ADR 0032 §2, §3: whether `host` declared `request_abort` ([`Self::supports`]):
     /// its ingress sets CapyCTL's request ID as `rid` on a capable launch and
     /// it runs the AbortRequest action. A remote lane is capable only on such
@@ -1359,6 +1383,7 @@ impl AgentSessions {
                     command,
                     result: send,
                     observer,
+                    loading_owned: None,
                 },
             );
         }
@@ -1440,8 +1465,8 @@ impl AgentSessions {
         if identity.host_id != host {
             return Err(denied().into());
         }
-        let pending = self.pending.lock().map_err(|_| denied())?;
-        let Some(expected) = pending.get(&identity.command_id) else {
+        let mut pending = self.pending.lock().map_err(|_| denied())?;
+        let Some(expected) = pending.get_mut(&identity.command_id) else {
             // A cancelled observer does not authorize adopting late evidence.
             return Ok(());
         };
@@ -1462,6 +1487,15 @@ impl AgentSessions {
             return Ok(());
         };
         result.observed_at_unix_ms = observed;
+        if !self
+            .sessions
+            .lock()
+            .map_err(|_| denied())?
+            .get(host)
+            .is_some_and(|current| current.view.session_id == session)
+        {
+            return Ok(());
+        }
         if let Some(observer) = &expected.observer {
             observer.retain(&expected.command, &result)?;
         }
@@ -1492,6 +1526,22 @@ impl AgentSessions {
             .map_err(|_| denied())?
             .get(host)
             .is_some_and(|s| s.view.session_id == session);
+        if expected.command.action.launch_plan().is_some() {
+            expected.loading_owned = None;
+        }
+        if current
+            && expected.command.action.launch_plan().is_some()
+            && result.state == "attempted"
+            && result.claim_retained
+            && !result.model_usable
+            && !result.processes.is_empty()
+            && result
+                .processes
+                .iter()
+                .any(|process| process.presence == "alive")
+        {
+            expected.loading_owned = Some((session.to_owned(), observed));
+        }
         if terminal && current {
             let _ = expected.result.send(Some((session.to_owned(), result)));
         }

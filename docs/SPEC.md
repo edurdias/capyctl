@@ -259,17 +259,49 @@ An embeddings deployment (`api: embeddings`) on vLLM or SGLang that states no re
 | start deployment | Enable it and request one transition to READY. Restore if parked, initialize if stopped. Not a permanent pin against future swaps. |
 | preinitialize deployment | Sequentially start, validate, and park; park at the declared tier (ADR 0010). Never evict live user work just to preinitialize. |
 | park deployment | Drain and park at the declared tier. Leave eligible for later on-demand activation; fail clearly if explicit parking is unsupported. |
-| stop deployment | Suspend automatic activation, drain, and terminate engine workers. Preserve deployment identity and configured persistent storage. |
+| stop deployment | Immediately set desired state to STOPPED and suspend automatic activation, drain accepted work when present, and terminate owned engine workers. During initialization, terminate the owned process group as soon as its recorded identity can be verified, without waiting for model readiness. Preserve deployment identity and configured persistent storage. |
 | delete deployment | Remove route and deployment after authorized cleanup. Refuse while any instance still holds a runtime, reservation, lease, or open operation. `--stop` first stops every instance, waits for verified cleanup, then deletes; when cleanup cannot be proven yet it reports the operation as pending, leaves the deployment intact, and resumes on a retry with the same request identity. Do not delete user-owned checkpoints or cache files implicitly. The name becomes free for a new deployment with a new ID. (Owner decision 2026-09-23 replaced `undeploy model`.) |
 | attach model | Register an existing service under attached ownership semantics. |
 
 Automatic idle stop differs from administrative stop: idle eviction leaves the deployment eligible for on-demand activation. Required explicit stop behavior MUST NOT be undone by the next inference request.
+
+An administrative stop accepted during STARTING MUST prevent that initialization
+from enabling admission, becoming READY, or activating again. Once the launcher
+has recorded a process identity and live ownership is verified, cleanup MUST
+begin by the next ownership check (at most one 100 ms polling interval in the
+worker), with the usual configured stop grace and escalation, not wait for
+readiness or the initialization timeout. After the grace, the existing five-second
+kill-proof window bounds verification; an unproven exit stays pending and charged.
+Cancellation alone is not cleanup:
+workers and descendants MUST be verified gone before releasing their runtime,
+endpoint, or resource accounting. Until then, uncertain ownership or exit retains
+the reservation and keeps admission closed.
+
+Deferral is permitted while no process identity is recorded or its ownership
+cannot be verified, not merely because the model is still loading. The accepted
+stop MUST remain visible and resume cleanup when ownership becomes verifiable.
+An older host peer that cannot stop an in-flight initialization may retain its
+existing deferral until initialization settles; status and the acceptance
+explanation MUST state this limitation rather than promise immediate termination.
+
+The same ownership boundary applies to an instance stop, an explicit role or host
+drain, deletion with `--stop`, and waking sleeping or deep-parked residency. A
+later Start may supersede a deferred Stop before a process exists. Once owned
+termination can begin, a new Start is refused until verified cleanup; an exact
+retry of either command keeps its original receipt.
 
 ### 6.4 Durable acceptance and status
 
 Persist the deployment record and accepted operation transactionally before returning its ID. Default CLI stdout contains the deployment ID; diagnostics use stderr; structured output may include acceptance state. No `--wait` means submission returns after durable acceptance, not after readiness.
 
 `--wait` observes the same operation. CLI exit or watch timeout does not cancel it. Status exposes desired state, runtime state, latest operation and error, participants, reservation state, and conditions such as blocked or degraded. An on-demand STOPPED deployment can be a successful accepted deployment, not a failed startup.
+
+A stop receipt acknowledges durable intent, not verified process exit. Desired
+state MUST already be STOPPED at acceptance, including for a deferred stop.
+Status MUST distinguish the observed initialization or cleanup state from that
+intent, expose the pending `administrative_stop_deferred` operation when
+applicable, and explain what delays cleanup. The CLI MUST explain deferred
+acceptance without treating it as a refusal; older-peer deferral remains explicit.
 
 Use idempotency keys for retries and revision/generation preconditions for mutations. A response lost after persistence must not produce another deployment on retry. Native engine calls are not assumed idempotent: reconcile ambiguous effects instead of blindly repeating a sleep/reload collective. A deployment ID is stable; operations and generations are distinct internal identities.
 
@@ -1325,7 +1357,7 @@ Every requirement below needs an automated test where feasible; real-engine and 
 | T07 | Online host without prepared runtimes | Inventory visible; deployment preflight fails specifically; no implicit installation. |
 | T08 | Non-wait deployment and CLI crash | ID returned after persistence; operation continues; status works from a new client. |
 | T09 | Lost response and idempotent retry | One deployment and one launch despite repeated submission. |
-| T10 | Administrative stop versus idle stop | Explicit stop blocks autoactivation; idle eviction remains on-demand eligible. |
+| T10 | Administrative stop versus idle stop | Explicit stop immediately sets desired STOPPED and blocks autoactivation; idle eviction remains on-demand eligible. A stop during initialization terminates recorded, live-verified owned processes promptly with the usual grace, without waiting for readiness, and never subsequently admits, becomes READY, or reactivates. Runtime, endpoint, and resource accounting remains until verified exit. Missing or unverifiable process identity retains accounting and a visible deferred stop until ownership can be verified; older peers may defer until initialization settles and explicitly report that limitation. CLI acceptance and status explain `administrative_stop_deferred` without a new refusal. |
 | T11 | Attached service | Routing works; no implicit sleep/kill/restart/adoption. |
 | T12 | Patched foreground wrapper | Native arguments preserved; signals/exit status and owned descendants handled. |
 | T13 | Detached or hidden remote launch | Invalid ownership rejected or managed by an explicit supported launcher. |

@@ -685,6 +685,23 @@ impl HostJournal {
         }
         tx.execute("INSERT INTO commands(command_id,digest,body,deployment,member,generation,revision,operation,step,state,claim,instance) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,0,?10,?11)",params![id.command_id,id.payload_digest.as_slice(),body,id.deployment_id,id.member.member_id,id.generation,id.revision,id.operation_id,id.step_id,claim,instance])?;
         tx.execute("INSERT INTO assignments(deployment,instance,generation,revision) VALUES(?1,?2,?3,?4) ON CONFLICT(deployment,instance) DO UPDATE SET generation=excluded.generation,revision=excluded.revision",params![id.deployment_id,instance,id.generation,id.revision])?;
+        // SPEC §6.3 / T10: an initializing stop is durable before the native
+        // probe is cancelled or any signal is sent. Reuse the existing
+        // uncertain lifecycle fence; only verified Terminate removes it.
+        if let MemberAction::Terminate { owned_handle, .. } = &command.action {
+            if id.expected_state == "initializing" {
+                if let Ok(owner) = load_command(&tx, owned_handle) {
+                    if !same_owner(&owner, command) || owner.action.launch_plan().is_none() {
+                        return Err(JournalError::Unauthorized);
+                    }
+                    tx.execute(
+                        "INSERT INTO residency(owner,state,command_id) VALUES(?1,'uncertain',?2)
+                         ON CONFLICT(owner) DO UPDATE SET state='uncertain',command_id=excluded.command_id",
+                        params![owned_handle, id.command_id],
+                    )?;
+                }
+            }
+        }
         tx.commit()?;
         Ok(Acceptance::Fresh(ExecutionTicket {
             journal: Arc::downgrade(self),
@@ -818,6 +835,80 @@ impl HostJournal {
         self.validate()?;
         let db = self.db.lock().map_err(|_| JournalError::Storage)?;
         load_command(&db, command_id)
+    }
+
+    /// A server-authorized initialization stop survives a host-role restart.
+    /// No timeout, cancelled future or missing model probe releases the claim.
+    pub(crate) fn initialization_interrupted(&self, owner: &str) -> Result<bool, JournalError> {
+        self.validate()?;
+        let db = self.db.lock().map_err(|_| JournalError::Storage)?;
+        let record = record(&db, owner)?;
+        if !record.claim_retained {
+            return Ok(true);
+        }
+        let Some((_, command)) = residency_row(&db, owner)? else {
+            return Ok(false);
+        };
+        Ok(matches!(
+            load_command(&db, &command)?.action,
+            MemberAction::Terminate { .. }
+        ))
+    }
+
+    /// Live leader identities only: children may still appear or depart while
+    /// loading, and must keep their durable roles until the final launch reply.
+    pub(crate) fn initialization_progress(
+        self: &Arc<Self>,
+        command: &MemberCommand,
+    ) -> Result<Option<pb::MemberExecutionResult>, JournalError> {
+        let id = &command.identity.command_id;
+        let mut result = self.execution_result(id, capyctl_protocol::now_unix_ms())?;
+        if !result.claim_retained || result.model_usable || self.initialization_interrupted(id)? {
+            return Ok(None);
+        }
+        let recorded = {
+            let db = self.db.lock().map_err(|_| JournalError::Storage)?;
+            record(&db, id)?.processes
+        };
+        let tools = DurableProcessLaunch::new(Arc::new(JournalAssociation {
+            journal: Arc::downgrade(self),
+            command_id: id.clone(),
+            effect: None,
+        }));
+        let mut leaders = Vec::new();
+        for leader in recorded
+            .iter()
+            .filter(|p| p.role == "api" || p.role == capyctl_domain::completion::LMCACHE_ROLE)
+        {
+            let group = if leader.is_lmcache() {
+                tools.observe_lmcache_group(leader)
+            } else {
+                tools.observe_group(leader)
+            }
+            .map_err(|_| JournalError::Uncertain)?;
+            if group.contains(leader) && tools.present(leader) == Presence::Alive {
+                leaders.push(reported_identity(command, leader));
+            }
+        }
+        result.processes.retain(|p| {
+            (p.presence == "gone" && (p.role == "lmcache" || p.role.starts_with("lmcache-")))
+                || p.presence == "alive"
+                    && leaders.iter().any(|leader| {
+                        leader.role == p.role
+                            && leader.pid == p.pid
+                            && leader.boot_id == p.boot_id
+                            && leader.start_ticks == p.start_ticks
+                    })
+        });
+        if !result.processes.iter().any(|p| p.presence == "alive") {
+            return Ok(None);
+        }
+        // `attempted` is nonterminal for both a single launch and a group
+        // member. `launched` is the final worker reply on older servers.
+        result.state = "attempted".into();
+        result.kernel_builds.clear();
+        result.probe_extraction = None;
+        Ok(Some(result))
     }
     /// ADR 0018 §3; SPEC §13.2: keep the locally approved document before
     /// its accepted launch gains effect authority. It is immutable evidence
@@ -1374,6 +1465,9 @@ impl HostJournal {
         let _gate = self.transition.lock().map_err(|_| JournalError::Storage)?;
         self.validate()?;
         self.check_session(session)?;
+        if self.initialization_interrupted(command_id)? {
+            return Err(JournalError::Fenced);
+        }
         let command = {
             let db = self.db.lock().map_err(|_| JournalError::Storage)?;
             load_command(&db, command_id)?
@@ -2153,6 +2247,32 @@ impl HostJournal {
             },
         };
         let db = self.db.lock().map_err(|_| JournalError::Storage)?;
+        // A server stopped before the engine spawned may already have been
+        // reported to the controller during loading. Keep its identity as
+        // gone evidence until that controller has consumed its departure.
+        let departed: Vec<ProcessIdentity> = db.prepare(
+            "SELECT role,pid,boot,ticks FROM departed_processes WHERE command_id=?1 AND (role='lmcache' OR role LIKE 'lmcache-%')",
+        )?.query_map([&handle], |row| Ok(ProcessIdentity {
+            role: row.get(0)?, pid: row.get(1)?, boot_id: row.get(2)?, start_ticks: row.get(3)?,
+        }))?.collect::<Result<_, _>>()?;
+        result
+            .processes
+            .extend(departed.into_iter().map(|identity| {
+                let presence = capyctl_launchers::process_absence::presence(&identity);
+                pb::OwnedProcessObservation {
+                    role: identity.role,
+                    pid: identity.pid,
+                    boot_id: identity.boot_id,
+                    start_ticks: identity.start_ticks,
+                    presence: match presence {
+                        Presence::Alive => "alive",
+                        Presence::Gone => "gone",
+                        Presence::Unknown => "unknown",
+                    }
+                    .into(),
+                    rank: None,
+                }
+            }));
         // A launch that is not resident (parking, parked, restoring or
         // quarantined) is never reported usable by an earlier readiness proof.
         let resident = handle.is_empty() || residency_row(&db, &handle)?.is_none();
@@ -3044,6 +3164,12 @@ impl JournalLaunchTools {
                 )
                 .map_err(|_| failure())?;
             if owned != (1, true) {
+                return Err(failure());
+            }
+            if residency_row(&db, &self.command.identity.command_id)
+                .map_err(|_| failure())?
+                .is_some()
+            {
                 return Err(failure());
             }
             // SPEC §§3.1, 7.3: the last local check before the engine starts

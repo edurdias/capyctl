@@ -44,6 +44,10 @@ pub const INSTANCE_INDEX: &str = "instance_index";
 pub const RESTORE_CHECKPOINT_DIGEST: &str = "restore_checkpoint_digest";
 /// ADR 0016: `ExecuteMember.terminate_recorded_processes`.
 pub const TERMINATE_RECORDED_PROCESSES: &str = "terminate_recorded_processes";
+/// SPEC §§6.3–6.4 / T10: authenticated ownership while Initialize is
+/// unsettled, and Terminate with expected_state `initializing`. Older hosts
+/// keep deferring an administrative stop until Initialize settles.
+pub const STOP_DURING_INITIALIZE: &str = "stop_during_initialize";
 /// SPEC §§6.4, 13.2: `MemberExecutionResult.launch_failure`.
 pub const LAUNCH_FAILURE: &str = "launch_failure";
 /// SPEC §13: `MemberExecutionResult.refused` and `IngressProvisioned.refused`.
@@ -226,6 +230,7 @@ pub fn server_capabilities() -> Vec<String> {
         LMCACHE.to_owned(),
         INSTALLATION_UNSUPPORTED.to_owned(),
         FIXED_SHARE_MEMORY_TOTAL_CHANGED.to_owned(),
+        STOP_DURING_INITIALIZE.to_owned(),
     ]
 }
 
@@ -260,6 +265,7 @@ pub const CATALOGUE: &[(&str, Direction)] = &[
     (INSTANCE_INDEX, Direction::ServerToHost),
     (RESTORE_CHECKPOINT_DIGEST, Direction::ServerToHost),
     (TERMINATE_RECORDED_PROCESSES, Direction::ServerToHost),
+    (STOP_DURING_INITIALIZE, Direction::ServerToHost),
     (LAUNCH_FAILURE, Direction::HostToServer),
     (POLICY_REFUSAL, Direction::HostToServer),
     (LOAD_LATENCY, Direction::HostToServer),
@@ -346,6 +352,14 @@ pub fn declared(connect: &pb::Connect) -> Option<BTreeSet<String>> {
 pub fn required(command: &pb::ExecuteMember) -> Vec<&'static str> {
     use pb::execute_member::Action;
     let mut needs = Vec::new();
+    if matches!(command.action, Some(Action::TerminateOwnedHandle(_)))
+        && command
+            .identity
+            .as_ref()
+            .is_some_and(|identity| identity.expected_state == "initializing")
+    {
+        needs.push(STOP_DURING_INITIALIZE);
+    }
     match &command.action {
         Some(Action::LaunchSingle(plan)) => {
             if !plan.checkpoint_digest.is_empty() || plan.checkpoint_weights_bytes.is_some() {
@@ -678,5 +692,38 @@ mod extraction_tests {
             Some(missing(EXTRACTIONS))
         );
         assert!(is_gate_refusal(&missing(EXTRACTIONS)));
+    }
+}
+
+#[cfg(test)]
+mod initializing_stop_tests {
+    use super::*;
+
+    #[test]
+    fn initializing_terminate_needs_negotiation_but_the_baseline_stop_does_not() {
+        let mut command = pb::ExecuteMember {
+            identity: Some(pb::CommandIdentity {
+                expected_state: "initializing".into(),
+                ..Default::default()
+            }),
+            action: Some(pb::execute_member::Action::TerminateOwnedHandle(
+                "launch".into(),
+            )),
+            ..Default::default()
+        };
+        assert_eq!(required(&command), vec![STOP_DURING_INITIALIZE]);
+        assert_eq!(
+            refusal(false, &BTreeSet::new(), &command),
+            Some(missing(STOP_DURING_INITIALIZE))
+        );
+        let current = agent_capabilities().into_iter().collect();
+        assert_eq!(refusal(false, &current, &command), None);
+        assert_eq!(refusal(true, &current, &command), None);
+        assert!(server_capabilities()
+            .iter()
+            .any(|name| name == STOP_DURING_INITIALIZE));
+        command.identity.as_mut().unwrap().expected_state = "retained".into();
+        assert!(required(&command).is_empty());
+        assert_eq!(refusal(false, &BTreeSet::new(), &command), None);
     }
 }

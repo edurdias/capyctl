@@ -437,11 +437,10 @@ async fn a_ready_deployment_offers_stop_and_park_and_refuses_delete_until_cleanu
     s.shutdown().await;
 }
 
-// ADR 0040 §8: while a stop is in flight no lifecycle action that changes
-// what runs is available. Preinitialize is accepted in any state (SPEC §6.5:
-// it waits while work is in flight), so it stays offered.
+// T10 / ADR 0040 §8: a repeated Stop joins cleanup already in flight.
+// Preinitialize is accepted too (SPEC §6.5: it waits for the current work).
 #[tokio::test]
-async fn a_stopping_deployment_offers_no_lifecycle_action_but_preinitialize() {
+async fn a_stopping_deployment_offers_stop_and_preinitialize() {
     let s = in_state("stopping").await;
     let d = deployment(&s).await;
     assert_eq!(d["observed_state"], "stopping");
@@ -449,7 +448,7 @@ async fn a_stopping_deployment_offers_no_lifecycle_action_but_preinitialize() {
         hints(&d["actions"]),
         expect(&[
             ("start", Some("runtime_retained")),
-            ("stop", Some("lifecycle_conflict")),
+            ("stop", None),
             ("park", Some("lifecycle_conflict")),
             ("preinitialize", None),
             ("delete", Some("delete_requires_cleanup")),

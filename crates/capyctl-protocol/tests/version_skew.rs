@@ -297,6 +297,20 @@ fn every_post_baseline_field_names_its_capability() {
             ),
             vec![],
         ),
+        (
+            {
+                let mut command = wire(
+                    MemberAction::Terminate {
+                        owned_handle: handle(),
+                        recorded: vec![],
+                    },
+                    0,
+                );
+                command.identity.as_mut().unwrap().expected_state = "initializing".into();
+                command
+            },
+            vec![STOP_DURING_INITIALIZE],
+        ),
         (wire(launch(false, false), 0), vec![]),
         (wire(launch(true, false), 0), vec![CHECKPOINT_DIGEST]),
         (
@@ -404,6 +418,7 @@ fn every_post_baseline_field_names_its_capability() {
             TENSORFOLD_NATIVE,
             VLLM_DEVICE_REQUEST_NO_FLOOR,
             CUDA_GRAPH_PHASES,
+            STOP_DURING_INITIALIZE,
             // ADR 0040 §10, KTD11: the server sends host administration only to
             // a host that declares it.
             HOST_ADMIN,
@@ -574,6 +589,7 @@ fn live_profile_update_is_declared_both_ways() {
             LMCACHE.to_owned(),
             INSTALLATION_UNSUPPORTED.to_owned(),
             FIXED_SHARE_MEMORY_TOTAL_CHANGED.to_owned(),
+            STOP_DURING_INITIALIZE.to_owned(),
         ]
     );
     let before = pb::SessionReady {

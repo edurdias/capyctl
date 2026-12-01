@@ -562,9 +562,8 @@ fn status(value: &Value, names: &HostNames) -> String {
     let initialize = number(&d["timeouts"]["initialize_ms"])
         .map(seconds)
         .unwrap_or_else(|| "-".into());
-    // See the comment on `deployments` above: KIND and DESIRED stay out of
-    // the table, and STATE (the derived `observed_state`) says on its own
-    // whether an instance is stopped by intent, still starting, or failed.
+    // KIND and DESIRED stay out of the summary table; a deferred Stop shows
+    // its desired intent separately from the still-starting observed state.
     let mut out = table(
         &[
             "NAME",
@@ -608,6 +607,17 @@ fn status(value: &Value, names: &HostNames) -> String {
     }
     let op = &d["latest_operation"];
     if op["state"] == "pending" {
+        // SPEC §6.4 / T10: the raw operation name alone does not explain
+        // why an accepted Stop can still show an engine loading.
+        if op["kind"] == "administrative_stop_deferred" {
+            notes.push(format!("Desired     {}", text(&d["desired_state"])));
+            notes.push(
+                "Stop        accepted; cleanup waits for recorded, verifiable process ownership, \
+                 not model readiness; older hosts may defer until initialization settles. \
+                 Resources remain charged until verified exit."
+                    .into(),
+            );
+        }
         if let Some(reason) = op["reason"].as_str().and_then(|r| r.lines().next()) {
             notes.push(format!("Waiting     {}: {}", operation(op), clean(reason)));
         }
@@ -1398,6 +1408,37 @@ mod tests {
              INSTANCE   HOST    STATE   LIFECYCLE   DEVICES   LAST ERROR\n\
              0          gpu-a   ready   active      gpu0      -\n"
         );
+    }
+
+    // T10 (SPEC §6.4): keep observed loading distinct from stopped intent,
+    // and explain the pending Stop even when the snapshot has no reason.
+    #[test]
+    fn status_explains_an_administrative_stop_deferred_during_loading() {
+        let mut deployment = json!({
+            "name": "chat", "desired_state": "stopped", "observed_state": "starting",
+            "latest_operation": {"kind": "administrative_stop_deferred", "state": "pending"},
+            "instances": []
+        });
+        let out = render(View::Status, &deployment, &HostNames::new());
+        for expected in [
+            "starting",
+            "administrative_stop_deferred pending",
+            "Desired     stopped",
+            "recorded, verifiable process ownership",
+            "not model readiness",
+            "older hosts may defer until initialization settles",
+            "charged until verified exit",
+        ] {
+            assert!(out.contains(expected), "{out}");
+        }
+        // An older snapshot may still report ready intent: do not invent a
+        // stopped desired state that the server did not report.
+        deployment["desired_state"] = json!("ready");
+        let out = render(View::Status, &deployment, &HostNames::new());
+        assert!(out.contains("Desired     ready"), "{out}");
+        deployment["latest_operation"]["state"] = json!("succeeded");
+        let out = render(View::Status, &deployment, &HostNames::new());
+        assert!(!out.contains("cleanup waits"), "{out}");
     }
 
     #[test]

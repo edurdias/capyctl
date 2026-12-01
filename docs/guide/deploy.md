@@ -669,9 +669,26 @@ Stop requested for my-model
   Operation   01M3R7BZ8SSE6F0WGNSV09WNHV
 ```
 
-`stop` returns once the stop is accepted, while the engine is still going
-away. A `start` right after it is refused, exit status 25, and nothing is
-started:
+`stop` returns once the stop is accepted, not once the engine has exited.
+It immediately sets the desired state to `stopped` and disables automatic
+activation, including when the engine is still loading. Once CapyCTL has a
+recorded process identity and verifies that it still owns the process group,
+it starts the usual graceful stop and escalation without waiting for the
+model to answer. The initialization must not become ready after that stop.
+Memory reservations and runtime ownership stay charged until CapyCTL verifies
+that the owned workers and their descendants have exited.
+
+If the process identity is not recorded yet, or ownership cannot be verified,
+the accepted stop stays pending as `administrative_stop_deferred`. The CLI
+explains the deferral, and `capyctl status deployment my-model` shows it
+alongside the observed state and the stopped desired state. This waits for
+verifiable ownership, not for model readiness. Older host versions that
+cannot stop a launch in progress retain their existing deferral until
+initialization settles; the explanation calls out that limitation. A pending
+receipt is not proof that memory is free, and unknown ownership never permits
+killing an unrelated process.
+
+A `start` right after `stop` is refused, exit status 25, and nothing is started:
 
 ```text
 $ capyctl start deployment my-model

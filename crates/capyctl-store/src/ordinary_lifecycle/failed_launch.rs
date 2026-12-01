@@ -12,6 +12,7 @@ use capyctl_domain::completion::{CleanupEvidence, ProcessIdentity};
 #[serde(rename_all = "snake_case")]
 enum EvidenceKind {
     FailedLaunchReleased,
+    StoppedLaunchReleased,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -29,11 +30,15 @@ struct Gone {
 
 /// The one encoding of this evidence. Replay compares these bytes, so every field
 /// the guard reads is inside them and nothing else is.
-fn evidence_value(id: &str, e: &CleanupEvidence) -> Result<String, LifecycleError> {
+fn evidence_value(id: &str, e: &CleanupEvidence, stopped: bool) -> Result<String, LifecycleError> {
     nonempty_receipt(&e.receipt)?;
     encode(&Gone {
         version: 1,
-        kind: EvidenceKind::FailedLaunchReleased,
+        kind: if stopped {
+            EvidenceKind::StoppedLaunchReleased
+        } else {
+            EvidenceKind::FailedLaunchReleased
+        },
         step_id: id.into(),
         binding_id: e.binding_id.clone(),
         incarnation: e.incarnation.clone(),
@@ -152,6 +157,24 @@ impl crate::Store {
         Ok(())
     }
 
+    /// SPEC §6.3 / T10: settle an interrupted initialization as stopped,
+    /// never failed. The same identity, freshness and gone-evidence guards
+    /// apply as to a failed launch; intent alone never releases accounting.
+    pub fn release_stopped_launch(
+        &self,
+        s: &CoordinatorSession,
+        id: &str,
+        evidence: &CleanupEvidence,
+        now: i64,
+        ttl: i64,
+    ) -> Result<(), LifecycleError> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        check_session(&tx, s)?;
+        release_with_code(&tx, s, id, evidence, now, ttl, "stopped")?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Spec §6: the ttl the release guard checks is the host's observation ttl on
     /// the step's own effective revision. A caller reads it here so that it offers
     /// the value the guard will compare against, rather than one derived elsewhere
@@ -199,13 +222,19 @@ pub(super) fn release_with_code(
         capyctl_config::tensorrt_llm::ENGINE_PROCESS_ESCAPED,
     ]
     .contains(&error_code);
-    if error_code != "launch_failed" && !lmcache_code && !local_tp_code && !tensorrt_llm_code {
+    let stopped = error_code == "stopped";
+    if error_code != "launch_failed"
+        && !stopped
+        && !lmcache_code
+        && !local_tp_code
+        && !tensorrt_llm_code
+    {
         return Err(LifecycleError::Invalid);
     }
     if !is_ordinary(tx, id)? {
         return Err(LifecycleError::Unsupported);
     }
-    let supplied = evidence_value(id, evidence)?;
+    let supplied = evidence_value(id, evidence, stopped)?;
     // A replay is answered from the evidence alone, before the plan is loaded. The
     // release deletes the reservation and the claim the plan describes, so after it
     // the plan no longer reads back as live work; the recorded evidence is what
@@ -221,6 +250,18 @@ pub(super) fn release_with_code(
     // Admission may already have been closed by whatever noticed the failure, so
     // this is the current check without the admission requirement.
     current_admitted(tx, s, &p, false, false)?;
+    if stopped {
+        let intent: bool = tx.query_row(
+            "SELECT (d.admin_stopped=1 OR i.operator_stopped=1) AND i.desired_state='stopped'
+               FROM deployment_instances i JOIN deployments d ON d.id=i.deployment_id
+              WHERE i.deployment_id=?1 AND i.instance_index=?2",
+            params![p.deployment_id, p.instance_index],
+            |r| r.get(0),
+        )?;
+        if !intent {
+            return Err(LifecycleError::Conflict);
+        }
+    }
     if !matches!(state.as_str(), "armed" | "uncertain")
         || evidence.binding_id != p.binding_id
         || evidence.incarnation != p.incarnation
@@ -239,12 +280,16 @@ pub(super) fn release_with_code(
         [id],
     )?)?;
     one(tx.execute(
-        "UPDATE lifecycle_runs SET state='failed' WHERE operation_id=?1 AND state IN ('running','uncertain')",
-        [&p.operation_id],
+        "UPDATE lifecycle_runs SET state=?2 WHERE operation_id=?1 AND state IN ('running','uncertain')",
+        params![p.operation_id, if stopped { "succeeded" } else { "failed" }],
     )?)?;
     one(tx.execute(
-        "UPDATE operations SET state='failed',error_code=?2 WHERE id=?1 AND state='running'",
-        params![p.operation_id, error_code],
+        "UPDATE operations SET state=?2,error_code=?3 WHERE id=?1 AND state='running'",
+        params![
+            p.operation_id,
+            if stopped { "succeeded" } else { "failed" },
+            if stopped { None } else { Some(error_code) }
+        ],
     )?)?;
     // ADR 0028 §11, SPEC §11: a failed group launch is released only once
     // every member settled on its own host's evidence; it holds no
@@ -285,7 +330,24 @@ pub(super) fn release_with_code(
         "INSERT INTO lifecycle_evidence(step_id,evidence_json,committed_epoch) VALUES(?1,?2,?3)",
         params![id, supplied, epoch],
     )?;
-    event(tx, s, &p, Transition::LaunchFailed, Some(epoch))
+    if stopped {
+        tx.execute(
+            "UPDATE deployment_instances SET desired_state='stopped',admission_enabled=0,dispatch_enabled=0
+              WHERE deployment_id=?1 AND instance_index=?2 AND generation=?3",
+            params![p.deployment_id, p.instance_index, p.generation],
+        )?;
+    }
+    event(
+        tx,
+        s,
+        &p,
+        if stopped {
+            Transition::LaunchStopped
+        } else {
+            Transition::LaunchFailed
+        },
+        Some(epoch),
+    )
 }
 
 /// Evidence already recorded against this step, if the release ran before. What it
@@ -347,6 +409,70 @@ mod tests {
             "SELECT desired_state FROM deployments WHERE id=?1",
             id,
         )
+    }
+
+    // T10 T20: accepted intent and a stale empty read do not prove the
+    // recorded process exited. Only exact fresh gone evidence releases it.
+    #[test]
+    fn stopped_loading_launch_retains_accounting_until_exact_exit_evidence() {
+        let (store, session, fence, execution) = armed_ordinary();
+        let now = execution.issued_at_ms + 10;
+        let api = identity("api", 7);
+        store
+            .record_launch_identity(&session, &fence, &execution.binding_id, &api)
+            .unwrap();
+        let epoch = store.resource_snapshot().unwrap().epoch;
+        store
+            .accept_administrative_stop_command(
+                &session,
+                "owner",
+                &fence.deployment_id,
+                fence.revision,
+                "stop-loading",
+                now,
+                now + 1000,
+            )
+            .unwrap();
+        let ttl = store
+            .observation_ttl_for_step(&execution.token.step_id)
+            .unwrap();
+        let mut evidence = CleanupEvidence {
+            binding_id: execution.binding_id.clone(),
+            incarnation: execution.incarnation.clone(),
+            identities: Vec::new(),
+            observed_at_ms: now,
+            receipt: "verified process group exit".into(),
+        };
+        assert!(store
+            .release_stopped_launch(&session, &execution.token.step_id, &evidence, now, ttl)
+            .is_err());
+        assert_eq!(store.resource_snapshot().unwrap().epoch, epoch);
+        assert_eq!(binding_state(&store, &execution.binding_id), "uncertain");
+        assert_eq!(
+            count(
+                &store,
+                "SELECT count(*) FROM resource_owners WHERE deployment_id=?1",
+                &fence.deployment_id
+            ),
+            1
+        );
+        evidence.identities.push(api);
+        store
+            .release_stopped_launch(&session, &execution.token.step_id, &evidence, now, ttl)
+            .unwrap();
+        assert_eq!(store.resource_snapshot().unwrap().epoch, epoch + 1);
+        assert_eq!(binding_state(&store, &execution.binding_id), "released");
+        assert_eq!(
+            run_state(&store, &execution.token.operation_id),
+            "succeeded"
+        );
+        assert_eq!(desired_state(&store, &fence.deployment_id), "stopped");
+        assert_eq!(
+            store
+                .initialize_status(&session, &execution.token.step_id, now)
+                .unwrap(),
+            worker::InitializeStatus::Closed
+        );
     }
 
     // T30/T34: an explicit retry is legal only after verified failed-launch cleanup.

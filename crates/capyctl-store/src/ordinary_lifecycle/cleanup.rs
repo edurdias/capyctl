@@ -514,18 +514,14 @@ fn read(
     } else {
         &p.source_state
     };
-    let expected_source_run = if source_terminal {
-        "failed"
-    } else if p.source_state == "completed" {
+    let expected_source_run = if source_terminal || p.source_state == "completed" {
         "succeeded"
     } else if expected_source_state == "uncertain" {
         "uncertain"
     } else {
         "running"
     };
-    let expected_source_operation = if source_terminal {
-        "failed"
-    } else if p.source_state == "completed" {
+    let expected_source_operation = if source_terminal || p.source_state == "completed" {
         "succeeded"
     } else {
         "running"
@@ -541,17 +537,22 @@ fn read(
         expected_source_state,
         expected_source_run,
         expected_source_operation,
-        source_terminal.then_some("resolved_by_owned_cleanup"),
+        None,
     )?;
-    // An expired Stop's source may since have been resolved by the Stop issued
-    // in its place.
-    if !source_exact && state == "cancelled" && p.source_state != "completed" {
-        source_exact = source_is(
-            "cancelled",
-            "failed",
-            "failed",
-            Some("resolved_by_owned_cleanup"),
-        )?;
+    // Retained evidence from an earlier version may have labelled an
+    // interrupted initialization failed. It remains valid historical proof;
+    // new verified Stops settle the source as stopped, never failed (T10).
+    if !source_exact
+        && matches!(state.as_str(), "cancelled" | "completed")
+        && p.source_state != "completed"
+    {
+        source_exact = source_is("cancelled", "succeeded", "succeeded", None)?
+            || source_is(
+                "cancelled",
+                "failed",
+                "failed",
+                Some("resolved_by_owned_cleanup"),
+            )?;
     }
     if !source_exact {
         return Err(LifecycleError::CorruptStoredData);
@@ -973,15 +974,12 @@ impl crate::Store {
         // uncertain).
         let deferring = administrative && defer && super::recorded_stop::launching(tx, deployment)?;
         if administrative {
-            // SPEC §6.3: the operator stops the whole deployment. An instance
-            // holding nothing (its launch failed and was released) wants
-            // nothing either; each instance holding a runtime is stopped below
-            // and its fence records the same.
+            // SPEC §6.3 / T10: acceptance changes intent immediately, including
+            // a loading instance. Keep its ownership fence until the effect
+            // settles; dispatch closes now and no reservation is released.
             tx.execute(
                 "UPDATE deployment_instances SET desired_state='stopped',admission_enabled=0,dispatch_enabled=0
-                  WHERE deployment_id=?1 AND NOT EXISTS(SELECT 1 FROM runtime_bindings b
-                        WHERE b.deployment_id=deployment_instances.deployment_id
-                          AND b.instance_index=deployment_instances.instance_index AND b.state!='released')",
+                  WHERE deployment_id=?1",
                 [deployment],
             )?;
         }
@@ -1008,7 +1006,7 @@ impl crate::Store {
             )?;
             first.get_or_insert(receipt);
         }
-        if deferring {
+        if deferring || (administrative && first.is_none()) {
             return super::recorded_stop::defer(
                 tx, principal, deployment, revision, key, now, deadline,
             );
@@ -1060,6 +1058,18 @@ impl crate::Store {
             tx.commit()?;
             return Ok(None);
         };
+        if super::recorded_stop::launching_instance(&tx, deployment, instance)? {
+            tx.execute(
+                "UPDATE deployment_instances SET desired_state='stopped',operator_stopped=1,admission_enabled=0,dispatch_enabled=0
+                  WHERE deployment_id=?1 AND instance_index=?2",
+                params![deployment, instance],
+            )?;
+            let receipt = super::recorded_stop::defer_instance(
+                &tx, principal, deployment, instance, revision, key, now, deadline,
+            )?;
+            tx.commit()?;
+            return Ok(Some(receipt));
+        }
         let command = StopCommand {
             scope: Some(scope),
             revision: Some(revision),
@@ -1537,8 +1547,9 @@ pub(crate) fn complete(
     )?;
     if p.source_state != "completed" {
         one(tx.execute("UPDATE lifecycle_steps SET state='cancelled' WHERE id=?1 AND state IN ('armed','uncertain')",[&original.step_id])?)?;
-        one(tx.execute("UPDATE lifecycle_runs SET state='failed' WHERE operation_id=?1 AND state IN ('running','uncertain')",[&original.operation_id])?)?;
-        one(tx.execute("UPDATE operations SET state='failed',error_code='resolved_by_owned_cleanup' WHERE id=?1 AND state='running'",[&original.operation_id])?)?;
+        // SPEC §6.3 / T10: this launch was stopped, not failed by its engine.
+        one(tx.execute("UPDATE lifecycle_runs SET state='succeeded' WHERE operation_id=?1 AND state IN ('running','uncertain')",[&original.operation_id])?)?;
+        one(tx.execute("UPDATE operations SET state='succeeded',error_code=NULL WHERE id=?1 AND state='running'",[&original.operation_id])?)?;
     }
     // ADR 0028 §11, SPEC §11: a group instance leaves its step only once
     // every member settled on its own host's evidence (the port with them);

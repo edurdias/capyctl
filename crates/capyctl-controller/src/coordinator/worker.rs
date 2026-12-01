@@ -3040,6 +3040,7 @@ async fn drive(
     let observation = tokio::select! {
         biased;
         _ = stop.changed() => return Err(CoordinatorError::Stopped("shutdown during Initialize".into())),
+        _ = loading_stop(shared, work, &driver) => return Err(CoordinatorError::Stopped("administrative stop during Initialize".into())),
         result = crate::activation_trace::within(launch.cx(), tokio::time::timeout(bound, driver.engine.execute_persisted(&command))) => result.map_err(|_| CoordinatorError::Service("Initialize timeout".into()))?.map_err(|e| CoordinatorError::Service(e.to_string()))?,
         _ = sampling => unreachable!("sampling never ends"),
     };
@@ -3054,6 +3055,7 @@ async fn drive(
     let observation = tokio::select! {
         biased;
         _ = stop.changed() => return Err(CoordinatorError::Stopped("shutdown during Initialize".into())),
+        _ = loading_stop(shared, work, &driver) => return Err(CoordinatorError::Stopped("administrative stop during Initialize".into())),
         result = crate::activation_trace::within(readiness.cx(), local_ranks::at_readiness(shared, work, source, &driver, observation)) => result?,
     };
     let step = work.step_id().to_owned();
@@ -3208,81 +3210,90 @@ async fn drive(
         })
         .await?;
     readiness.completed();
-    // Other APIs retain their existing best-effort readiness canary.
-    // Extractions already persisted the actual startup answer before Ready.
-    if !extraction_reference {
-        record_wake_canary(shared, &driver, work.instance_index(), &command.context).await;
-    }
-    // Owner decision 2026-09-23: a peak measured while nothing else changed
-    // the host's memory (no other activation or cleanup on it) is recorded
-    // for later starts of this revision there, per memory domain. A failure
-    // to record it costs nothing but the measurement.
-    if !peaks.is_empty() && !contended.load(Ordering::Acquire) {
-        let step = work.step_id().to_owned();
-        let _ = shared
-            .read(move |owner, now| {
-                owner
-                    .store()
-                    .record_startup_peak(owner.session(), &step, &peaks, now)
-            })
-            .await;
-    }
-    // ADR 0033 §6, A1 (lifecycle design §7): the server's resident set
-    // beyond its pool and its own GPU memory, as measured while the engine
-    // started and now; later starts of the revision here charge them in
-    // place of the allowances. A failure to record it costs nothing but the
-    // measurement. Only an embedded server's resident set is read from this
-    // machine's `/proc` (`VmRSS`, the basis of A1's allowance); a startup
-    // sample of its anonymous and shared pages counts only beside that
-    // reading, never alone. Its GPU memory is what the host's per-process
-    // sample attributes to its processes, on unified memory and on a
-    // discrete GPU alike (a remote host's sample comes with its
-    // observation). A figure nothing read is recorded as zero, which keeps
-    // its allowance; a remote server's resident set is measured by its host
-    // (its load reports, `agent_sessions`).
-    if let Some(capyctl_adapters::lmcache::LmcacheReport::On {
-        server, pool_bytes, ..
-    }) = &lmcache
-    {
-        let figure = |bytes: u64| i64::try_from(bytes).unwrap_or(i64::MAX);
-        let (sampled_host, sampled_device) = peak.server_residency(server);
-        let overhead = driver
-            .tools
-            .as_ref()
-            .and_then(|_| capyctl_agent::process_residency::group_resident_bytes(server))
-            .map_or(0, |resident| {
-                figure(resident)
-                    .max(sampled_host)
-                    .saturating_sub(*pool_bytes)
-                    .max(0)
-            });
-        let now_device = match tokio::time::timeout(
-            shared.options.protocol_timeout,
-            source.observe_with_residents(work.effective().host.name.clone()),
-        )
-        .await
-        {
-            Ok(Ok((_, residents))) => {
-                capyctl_agent::process_residency::group_device_bytes(&residents, server)
-                    .map_or(0, figure)
-            }
-            _ => 0,
-        };
-        let device = sampled_device.max(now_device);
-        if overhead > 0 || device > 0 {
-            let binding = work.binding_id().to_owned();
+    // SPEC §6.3 / T10: the optional canary and measurements are still owned
+    // by this task; none may outlive an accepted Stop of the launch.
+    let follow_up = async {
+        // Other APIs retain their existing best-effort readiness canary.
+        // Extractions already persisted the actual startup answer before Ready.
+        if !extraction_reference {
+            record_wake_canary(shared, &driver, work.instance_index(), &command.context).await;
+        }
+        // Owner decision 2026-09-23: a peak measured while nothing else changed
+        // the host's memory (no other activation or cleanup on it) is recorded
+        // for later starts of this revision there, per memory domain. A failure
+        // to record it costs nothing but the measurement.
+        if !peaks.is_empty() && !contended.load(Ordering::Acquire) {
+            let step = work.step_id().to_owned();
             let _ = shared
                 .read(move |owner, now| {
-                    owner.store().record_lmcache_overhead(
-                        owner.session(),
-                        &binding,
-                        overhead,
-                        device,
-                        now,
-                    )
+                    owner
+                        .store()
+                        .record_startup_peak(owner.session(), &step, &peaks, now)
                 })
                 .await;
         }
+        // ADR 0033 §6, A1 (lifecycle design §7): the server's resident set
+        // beyond its pool and its own GPU memory, as measured while the engine
+        // started and now; later starts of the revision here charge them in
+        // place of the allowances. A failure to record it costs nothing but the
+        // measurement. Only an embedded server's resident set is read from this
+        // machine's `/proc` (`VmRSS`, the basis of A1's allowance); a startup
+        // sample of its anonymous and shared pages counts only beside that
+        // reading, never alone. Its GPU memory is what the host's per-process
+        // sample attributes to its processes, on unified memory and on a
+        // discrete GPU alike (a remote host's sample comes with its
+        // observation). A figure nothing read is recorded as zero, which keeps
+        // its allowance; a remote server's resident set is measured by its host
+        // (its load reports, `agent_sessions`).
+        if let Some(capyctl_adapters::lmcache::LmcacheReport::On {
+            server, pool_bytes, ..
+        }) = &lmcache
+        {
+            let figure = |bytes: u64| i64::try_from(bytes).unwrap_or(i64::MAX);
+            let (sampled_host, sampled_device) = peak.server_residency(server);
+            let overhead = driver
+                .tools
+                .as_ref()
+                .and_then(|_| capyctl_agent::process_residency::group_resident_bytes(server))
+                .map_or(0, |resident| {
+                    figure(resident)
+                        .max(sampled_host)
+                        .saturating_sub(*pool_bytes)
+                        .max(0)
+                });
+            let now_device = match tokio::time::timeout(
+                shared.options.protocol_timeout,
+                source.observe_with_residents(work.effective().host.name.clone()),
+            )
+            .await
+            {
+                Ok(Ok((_, residents))) => {
+                    capyctl_agent::process_residency::group_device_bytes(&residents, server)
+                        .map_or(0, figure)
+                }
+                _ => 0,
+            };
+            let device = sampled_device.max(now_device);
+            if overhead > 0 || device > 0 {
+                let binding = work.binding_id().to_owned();
+                let _ = shared
+                    .read(move |owner, now| {
+                        owner.store().record_lmcache_overhead(
+                            owner.session(),
+                            &binding,
+                            overhead,
+                            device,
+                            now,
+                        )
+                    })
+                    .await;
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = loading_stop(shared, work, &driver) => {},
+        _ = follow_up => {},
     }
     Ok(())
 }
@@ -3300,6 +3311,78 @@ fn lmcache_outcome(
                 detail: detail.clone(),
             }
         }
+    }
+}
+
+/// SPEC §6.3 / T10: observe intent while the effect is still running. Dropping
+/// the effect cancels its probes before settlement signals the owned group.
+/// Nothing is released here; the process tools (or authenticated host) verify
+/// boot identity, start ticks and group ownership before any signal.
+async fn loading_stop(shared: &Arc<Shared>, work: &InitializeWork, driver: &Driver) {
+    owned_stop_intent(shared, work.binding_id(), driver).await;
+}
+
+async fn owned_stop_intent(shared: &Arc<Shared>, binding: &str, driver: &Driver) {
+    let binding: Arc<str> = Arc::from(binding);
+    loop {
+        let binding = binding.clone();
+        let owned = shared
+            .with_owner(move |owner| {
+                Ok(owner.store().stop_requested(&binding).map_err(service)?
+                    && !owner
+                        .store()
+                        .runtime_binding_identities(&binding)
+                        .map_err(service)?
+                        .is_empty())
+            })
+            .await
+            .unwrap_or(false);
+        if owned && (driver.tools.is_some() || driver.engine.can_stop_initializing()) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn group_loading_stop(
+    shared: &Arc<Shared>,
+    ctx: &crate::group_activation::GroupCtx,
+    work: &InitializeWork,
+) {
+    let binding: Arc<str> = Arc::from(work.binding_id());
+    loop {
+        let binding = binding.clone();
+        let stopped = shared
+            .with_owner(move |owner| owner.store().stop_requested(&binding).map_err(service))
+            .await
+            .unwrap_or(false);
+        if stopped && crate::group_activation::can_stop_initializing(ctx, work) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+async fn group_retained_stop(
+    shared: &Arc<Shared>,
+    ctx: &crate::group_activation::GroupCtx,
+    deployment: &str,
+    binding: &str,
+    instance: u32,
+    generation: i64,
+) {
+    let binding: Arc<str> = Arc::from(binding);
+    loop {
+        let id = binding.clone();
+        let stopped = shared
+            .with_owner(move |owner| owner.store().stop_requested(&id).map_err(service))
+            .await
+            .unwrap_or(false);
+        if stopped
+            && crate::group_activation::can_stop_retained(ctx, deployment, instance, generation)
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -3345,6 +3428,7 @@ async fn drive_group(
     let outcome = tokio::select! {
         biased;
         _ = stop.changed() => return Err(CoordinatorError::Stopped("shutdown during group activation".into())),
+        _ = group_loading_stop(shared, &ctx, work) => return Err(CoordinatorError::Stopped("administrative stop during group activation".into())),
         outcome = activate_group(&ctx, work, &shape) => outcome,
     };
     hosts.concluded(&work.fence().deployment_id, outcome.as_ref());
@@ -3547,7 +3631,19 @@ async fn drive_residency(
             return Ok(true);
         }
     }
-    execute_residency(shared, source, &driver, &work, context, stop, trace).await?;
+    // SPEC §6.3 / T10: stopping a wake cancels its reload, readiness and
+    // canary future together, before ordinary cleanup takes its claim.
+    tokio::select! {
+        biased;
+        _ = owned_stop_intent(shared, &work.binding_id, &driver) => {
+            let step = work.step_id.clone();
+            shared.read(move |owner, _| owner.store().mark_residency_uncertain(
+                owner.session(), &step, "administrative stop interrupted residency",
+            )).await?;
+            return Ok(true);
+        }
+        result = execute_residency(shared, source, &driver, &work, context, stop, trace) => result?,
+    }
     if work.kind == ResidencyKind::Park {
         measure_parked(shared, source, &work, stop).await;
     }
@@ -3704,6 +3800,7 @@ async fn drive_group_residency(
     let outcome = tokio::select! {
         biased;
         _ = stop.changed() => None,
+        _ = group_retained_stop(shared, &ctx, &work.deployment_id, &work.binding_id, work.instance, context.token.generation) => None,
         outcome = async {
             match work.kind {
                 ResidencyKind::Park => park_group(&ctx, &target).await,

@@ -103,6 +103,7 @@ pub(super) fn accept(
         key,
         now,
         deadline,
+        None,
         serde_json::json!({
             "administrative_stop": 1,
             "deployment_id": deployment,
@@ -126,13 +127,18 @@ fn record(
     key: &str,
     now: i64,
     deadline: i64,
+    instance: Option<u32>,
     evidence: serde_json::Value,
 ) -> Result<OrdinaryStopReceipt, LifecycleError> {
-    let generation: i64 = tx.query_row(
-        "SELECT current_generation FROM deployments WHERE id=?1",
-        [deployment],
-        |r| r.get(0),
-    )?;
+    let generation: i64 = match instance {
+        Some(i) => tx.query_row(
+            "SELECT generation FROM deployment_instances WHERE deployment_id=?1 AND instance_index=?2",
+            params![deployment, i], |r| r.get(0),
+        )?,
+        None => tx.query_row(
+            "SELECT current_generation FROM deployments WHERE id=?1", [deployment], |r| r.get(0),
+        )?,
+    };
     let receipt = OrdinaryStopReceipt::recorded(
         deferred,
         ulid::Ulid::new().to_string(),
@@ -146,7 +152,10 @@ fn record(
     } else {
         (KIND, "succeeded", "stopped")
     };
-    let command_scope = scope(deployment);
+    let command_scope = instance.map_or_else(
+        || scope(deployment),
+        |i| super::cleanup::instance_scope(deployment, i),
+    );
     tx.execute(
         "INSERT INTO operations(id,deployment_id,kind,state,error_code,idempotency_key) VALUES(?1,?2,?3,?4,NULL,NULL)",
         params![receipt.operation_id, deployment, kind, state],
@@ -187,8 +196,9 @@ pub(super) fn launching(tx: &Transaction<'_>, deployment: &str) -> Result<bool, 
     Ok(tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM lifecycle_steps s JOIN operations o ON o.id=s.operation_id
                   JOIN runtime_bindings b ON b.id=s.binding_id
-                 WHERE s.deployment_id=?1 AND o.kind='initialize' AND s.state='armed' AND b.state!='released'
-                   AND NOT EXISTS(SELECT 1 FROM owned_launch_associations a WHERE a.step_id=s.id))",
+                 WHERE s.deployment_id=?1 AND s.state='armed' AND b.state!='released'
+                   AND (o.kind IN ('park','restore') OR (o.kind='initialize'
+                   AND NOT EXISTS(SELECT 1 FROM owned_launch_associations a WHERE a.step_id=s.id))))",
         [deployment],
         |r| r.get(0),
     )?)
@@ -203,8 +213,9 @@ pub(super) fn launching_instance(
     Ok(tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM lifecycle_steps s JOIN operations o ON o.id=s.operation_id
                   JOIN runtime_bindings b ON b.id=s.binding_id
-                 WHERE s.deployment_id=?1 AND b.instance_index=?2 AND o.kind='initialize' AND s.state='armed' AND b.state!='released'
-                   AND NOT EXISTS(SELECT 1 FROM owned_launch_associations a WHERE a.step_id=s.id))",
+                 WHERE s.deployment_id=?1 AND b.instance_index=?2 AND s.state='armed' AND b.state!='released'
+                   AND (o.kind IN ('park','restore') OR (o.kind='initialize'
+                   AND NOT EXISTS(SELECT 1 FROM owned_launch_associations a WHERE a.step_id=s.id))))",
         params![deployment, instance],
         |r| r.get(0),
     )?)
@@ -251,6 +262,7 @@ pub(super) fn defer(
         key,
         now,
         deadline,
+        None,
         serde_json::json!({
             "administrative_stop": 1,
             "deployment_id": deployment,
@@ -258,6 +270,36 @@ pub(super) fn defer(
             "deferred": "launch in flight without an association",
             "principal": principal,
         }),
+    )
+}
+
+/// SPEC §4.3, §6.3 / T10: drain and instance Stop keep their instance scope,
+/// without stopping a sibling or changing the deployment's activation policy.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn defer_instance(
+    tx: &Transaction<'_>,
+    principal: &str,
+    deployment: &str,
+    instance: u32,
+    revision: i64,
+    key: &str,
+    now: i64,
+    deadline: i64,
+) -> Result<OrdinaryStopReceipt, LifecycleError> {
+    if deadline <= now {
+        return Err(LifecycleError::Conflict);
+    }
+    record(
+        tx,
+        true,
+        principal,
+        deployment,
+        revision,
+        key,
+        now,
+        deadline,
+        Some(instance),
+        serde_json::json!({"instance_index": instance, "deferred": "waiting for owned launch cleanup"}),
     )
 }
 
@@ -308,6 +350,19 @@ fn close(
 }
 
 impl crate::Store {
+    /// SPEC §6.3 / T10: durable stop intent on this exact binding's instance.
+    /// This is observation only: neither send nor release authority.
+    pub fn stop_requested(&self, binding: &str) -> Result<bool, LifecycleError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runtime_bindings b
+               JOIN deployment_instances i ON i.deployment_id=b.deployment_id AND i.instance_index=b.instance_index
+               JOIN deployments d ON d.id=i.deployment_id
+              WHERE b.id=?1 AND b.state!='released' AND i.desired_state='stopped'
+                AND (d.admin_stopped=1 OR i.operator_stopped=1))",
+            [binding], |r| r.get(0),
+        )?)
+    }
+
     /// SPEC §6.3 (live M47): carry out every deferred operator Stop whose
     /// deployment no longer has a launch in flight without an association.
     /// Each is resolved in its own transaction by an ordinary administrative
@@ -322,37 +377,75 @@ impl crate::Store {
         s: &CoordinatorSession,
         now: i64,
     ) -> Result<Vec<String>, LifecycleError> {
-        let pending: Vec<(String, String, String, String)> = {
+        let pending: Vec<(String, String, String, String, String)> = {
             let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred)?;
             check_session(&tx, s)?;
             let rows = tx
                 .prepare(
-                    "SELECT o.id,o.deployment_id,c.principal_id,c.response_json FROM operations o
+                    "SELECT o.id,o.deployment_id,c.principal_id,c.response_json,c.command_scope FROM operations o
                        JOIN command_receipts c ON c.operation_id=o.id
                       WHERE o.kind=?1 AND o.state='pending' ORDER BY o.accepted_at,o.id",
                 )?
                 .query_map([DEFERRED_KIND], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
             rows
         };
         let mut closed = Vec::new();
-        for (operation, deployment, principal, raw) in pending {
+        for (operation, deployment, principal, raw, command_scope) in pending {
+            let instance = if command_scope == scope(&deployment) {
+                None
+            } else {
+                Some(
+                    command_scope
+                        .strip_prefix(&format!(
+                            "POST:/management/v1/deployments/{deployment}/instances/"
+                        ))
+                        .and_then(|s| s.strip_suffix("/actions"))
+                        .and_then(|s| s.parse::<u32>().ok())
+                        .ok_or(LifecycleError::CorruptStoredData)?,
+                )
+            };
             let receipt: OrdinaryStopReceipt = decode(&raw)?;
             if receipt.recorded_kind() != Some(true) || receipt.operation_id != operation {
                 return Err(LifecycleError::CorruptStoredData);
             }
             let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
             check_session(&tx, s)?;
-            if launching(&tx, &deployment)? {
+            if match instance {
+                Some(i) => launching_instance(&tx, &deployment, i)?,
+                None => launching(&tx, &deployment)?,
+            } {
                 continue;
             }
-            let admin: bool = tx.query_row(
-                "SELECT admin_stopped=1 FROM deployments WHERE id=?1",
-                [&deployment],
-                |r| r.get(0),
-            )?;
+            // SPEC §6.3 / T10: a second Stop joins the cleanup in progress
+            // rather than refusing it or dispatching a second termination.
+            let cleaning: bool = match instance {
+                Some(i) => stopping(&tx, &deployment, i)?,
+                None => tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM lifecycle_runs WHERE deployment_id=?1
+                       AND action='stop' AND state IN ('queued','running','uncertain'))
+                     AND NOT EXISTS(SELECT 1 FROM runtime_bindings b
+                       WHERE b.deployment_id=?1 AND b.state!='released'
+                         AND NOT EXISTS(SELECT 1 FROM lifecycle_runs r
+                           WHERE r.deployment_id=b.deployment_id AND r.instance_index=b.instance_index
+                             AND r.action='stop' AND r.state IN ('queued','running','uncertain')))",
+                    [&deployment], |r| r.get(0),
+                )?,
+            };
+            if cleaning {
+                continue;
+            }
+            let admin: bool = match instance {
+                Some(i) => tx.query_row(
+                    "SELECT operator_stopped=1 FROM deployment_instances WHERE deployment_id=?1 AND instance_index=?2",
+                    params![deployment, i], |r| r.get(0),
+                )?,
+                None => tx.query_row(
+                    "SELECT admin_stopped=1 FROM deployments WHERE id=?1", [&deployment], |r| r.get(0),
+                )?,
+            };
             if !admin {
                 close(
                     &tx,
@@ -372,18 +465,51 @@ impl crate::Store {
                 .ok_or(LifecycleError::CorruptStoredData)?;
             let deadline = now.checked_add(window).ok_or(LifecycleError::Invalid)?;
             let key = format!("deferred:{operation}");
-            match Self::stop_in_transaction(
-                &tx,
-                s,
-                &principal,
-                &deployment,
-                receipt.revision,
-                &key,
-                now,
-                deadline,
-                true,
-                false,
-            ) {
+            let result = if let Some(instance) = instance {
+                let fence = super::receipt::runtime_fences(&tx, &deployment)?
+                    .into_iter()
+                    .find(|(i, _)| *i == instance)
+                    .map(|(_, f)| f);
+                let Some(fence) = fence else {
+                    close(
+                        &tx,
+                        &operation,
+                        "succeeded",
+                        None,
+                        &serde_json::json!({"instance_index": instance, "held": "nothing"}),
+                    )?;
+                    tx.commit()?;
+                    closed.push(operation);
+                    continue;
+                };
+                Self::accept_instance_stop_in_transaction(
+                    &tx,
+                    s,
+                    &principal,
+                    &fence,
+                    &key,
+                    now,
+                    deadline,
+                    &super::cleanup::StopCommand {
+                        scope: Some(command_scope),
+                        revision: Some(receipt.revision),
+                    },
+                )
+            } else {
+                Self::stop_in_transaction(
+                    &tx,
+                    s,
+                    &principal,
+                    &deployment,
+                    receipt.revision,
+                    &key,
+                    now,
+                    deadline,
+                    true,
+                    false,
+                )
+            };
+            match result {
                 Ok(stop) => {
                     close(
                         &tx,

@@ -248,14 +248,40 @@ pub(super) async fn adopt_retired_local_launches(
             refused(shared, &deployment, &operation, &format!("{error}")).await;
             continue;
         }
-        let mut retained = shared
-            .retained
-            .lock()
-            .map_err(|_| shared.fail("runtime registry poisoned"))?;
-        if retained.contains_key(&binding) {
-            return Err(shared.fail("immutable runtime binding already retained"));
+        {
+            let mut retained = shared
+                .retained
+                .lock()
+                .map_err(|_| shared.fail("runtime registry poisoned"))?;
+            if retained.contains_key(&binding) {
+                return Err(shared.fail("immutable runtime binding already retained"));
+            }
+            retained.insert(binding.clone(), driver.clone());
         }
-        retained.insert(binding, driver);
+        if !launch.completed {
+            let reference = native_failure::LaunchRef::of(&work);
+            let settled = native_failure::settle_failed_launch(
+                shared,
+                &driver,
+                &reference,
+                "the role restarted before initialization settled",
+                true,
+            )
+            .await?;
+            if settled != InitializeStatus::Closed {
+                shared.pause_locked(Paused {
+                    binding,
+                    status: WorkerStatus::Uncertain {
+                        operation_id: operation,
+                        reason: "an adopted loading engine awaits verified exit".into(),
+                    },
+                    retry: Some((
+                        reference,
+                        tokio::time::Instant::now() + shared.options.retry_cooldown,
+                    )),
+                });
+            }
+        }
     }
     Ok(())
 }

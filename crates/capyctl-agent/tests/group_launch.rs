@@ -235,6 +235,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_body(json.dumps({"is_sleeping": state["sleeping"]}).encode()); return
         if not self.keyed(): return
         if self.path == "/v1/models":
+            while os.path.exists(os.path.join(here, "loading")):
+                time.sleep(0.05)
             self.send_body(json.dumps({"object": "list", "data": [{"id": served, "object": "model"}]}).encode())
         elif self.path == "/metrics":
             if engine == "vllm":
@@ -270,6 +272,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             os.replace(os.path.join(here, "last-request.tmp"), os.path.join(here, "last-request.json"))
         if not self.keyed(): return
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+        while os.path.exists(os.path.join(here, "stall-completion")):
+            time.sleep(0.05)
         if self.path == "/v1/chat/completions":
             with open(os.path.join(here, "last-chat.tmp"), "w") as f:
                 json.dump({"body": body, "headers": sorted(k.lower() for k in self.headers.keys())}, f)
@@ -444,6 +448,7 @@ struct FakeHost {
     stub_saver: bool,
     /// ADR 0007: the host's GPU processes, as `nvidia-smi` would list them.
     gpu: Option<Arc<GpuCollector>>,
+    memory: Option<capyctl_agent::memory::MemoryReader>,
     built: OnceLock<Built>,
 }
 
@@ -549,12 +554,23 @@ impl FakeHost {
             completion: None,
             stub_saver: false,
             gpu: None,
+            memory: None,
             built: OnceLock::new(),
         }
     }
     /// ADR 0028 §3: the host's declared peer address.
     fn with_groups_policy(mut self, peer: &str) -> Self {
         self.peer = Some(peer.into());
+        self
+    }
+    fn with_fixed_memory(mut self) -> Self {
+        self.memory = Some(Arc::new(|| {
+            capyctl_agent::memory::parse_meminfo(
+                "MemTotal: 8388608 kB\nMemAvailable: 8388608 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n",
+                capyctl_protocol::now_unix_ms(),
+            )
+            .map_err(|error| error.to_string())
+        }));
         self
     }
     fn with_engine(mut self, engine: &str) -> Self {
@@ -799,6 +815,9 @@ impl FakeHost {
         // a group member never does.
         .with_rendezvous_root(private(&state.join("rendezvous")))
         .with_engine_cache_root(private(&path.join("engines")));
+        if let Some(memory) = &self.memory {
+            executor = executor.with_memory_reader(memory.clone());
+        }
         let mut saver = None;
         if self.stub_saver {
             let stub = Arc::new(StubSaver {
@@ -1034,6 +1053,14 @@ impl FakeHost {
     }
 
     async fn send(&self, command: &MemberCommand) -> Result<Launched, String> {
+        self.send_reporting(command, None).await
+    }
+
+    async fn send_reporting(
+        &self,
+        command: &MemberCommand,
+        progress: Option<capyctl_agent::session::ProgressReporter>,
+    ) -> Result<Launched, String> {
         let built = self.host();
         // ADR 0028 §6, §7: the server has every host measure its checkpoint
         // (DigestCheckpoint) before Prepare and Launch; the Launch's checks
@@ -1075,11 +1102,16 @@ impl FakeHost {
                 .await
                 .map_err(|_| "provision".to_owned())?;
         }
-        let result = built
-            .executor
-            .execute(built.session, command.clone())
-            .await
-            .map_err(|_| "session".to_owned())?;
+        let result = match progress {
+            Some(progress) => {
+                built
+                    .executor
+                    .execute_reporting(built.session, command.clone(), None, progress)
+                    .await
+            }
+            None => built.executor.execute(built.session, command.clone()).await,
+        }
+        .map_err(|_| "session".to_owned())?;
         capyctl_protocol::execution::validate_result(command, &result)
             .expect("the result is a valid answer to its Launch");
         if !result.refused.is_empty() {
@@ -1432,6 +1464,156 @@ fn launch(plan: GroupPlan) -> MemberAction {
         },
         plan,
     }
+}
+
+// T10: real native admission, durable spawn, authenticated progress and
+// concurrent Terminate, with no readiness response. Both a single launch and
+// a group head must finish without waiting for Initialize's deadline.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn initializing_terminate_cancels_an_unsettled_native_launch() {
+    use std::time::Duration;
+    for grouped in [false, true] {
+        let host = FakeHost::new("host-a")
+            .with_groups_policy(HEAD_PEER)
+            .with_fixed_memory();
+        let plan = two_member_plan(&host);
+        let built = host.host();
+        for dir in ["venv/bin", "runtime"] {
+            std::fs::write(built.root.path().join(dir).join("loading"), "").unwrap();
+        }
+        built
+            .executor
+            .server_ready(&capyctl_protocol::capabilities::server_capabilities());
+        let mut command = host.launch_command("launch", &plan);
+        if !grouped {
+            let member = command.action.launch_plan().unwrap().clone();
+            command.action = MemberAction::LaunchSingle(member);
+            command.identity.payload_digest = command.canonical_digest();
+        }
+        let (send, mut reports) = tokio::sync::mpsc::unbounded_channel();
+        let progress = Arc::new(move |result| {
+            let _ = send.send(result);
+        });
+        let launch = host.send_reporting(&command, Some(progress));
+        tokio::pin!(launch);
+        let ownership = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                result = &mut launch => panic!("Initialize settled without a readiness answer: {:?}", result.err()),
+                report = reports.recv() => report.unwrap(),
+            }
+        }).await.unwrap();
+        capyctl_protocol::execution::validate_result(&command, &ownership).unwrap();
+        assert_eq!(ownership.state, "attempted");
+        assert!(ownership.claim_retained && !ownership.model_usable);
+        assert!(ownership
+            .processes
+            .iter()
+            .any(|process| process.presence == "alive"));
+        let mut stop = MemberCommand {
+            identity: identity(
+                "stop-loading",
+                command.identity.member.clone(),
+                "initializing",
+                command.identity.generation,
+                &command.identity.profile_fingerprint,
+            ),
+            // The server has not recorded the final tree. The host must stop
+            // everything its own journal owns, not only the reported leader.
+            action: MemberAction::Terminate {
+                owned_handle: "launch".into(),
+                recorded: Vec::new(),
+            },
+        };
+        stop.identity.payload_digest = stop.canonical_digest();
+        let (launched, stopped) = tokio::time::timeout(Duration::from_secs(4), async {
+            tokio::join!(
+                &mut launch,
+                built.executor.execute(built.session, stop.clone())
+            )
+        })
+        .await
+        .unwrap();
+        assert!(!launched.unwrap().result.model_usable);
+        let stopped = stopped.unwrap();
+        capyctl_protocol::execution::validate_result(&stop, &stopped).unwrap();
+        assert_eq!(stopped.state, "completed");
+        assert!(!stopped.claim_retained);
+        assert!(stopped
+            .processes
+            .iter()
+            .all(|process| process.presence == "gone"));
+        assert!(built.journal.claimed_launches("").unwrap().is_empty());
+        let replay = built
+            .executor
+            .execute(built.session, command.clone())
+            .await
+            .unwrap();
+        assert!(!replay.model_usable);
+    }
+}
+
+// T10: stopping after head readiness but during its initial canary cancels
+// the host's pending HTTP probe as well; it never waits for the probe bound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn initializing_terminate_cancels_the_heads_inflight_canary() {
+    use std::time::Duration;
+    let host = FakeHost::new("host-a")
+        .with_groups_policy(HEAD_PEER)
+        .with_fixed_memory()
+        .with_fake_completion(vec![42]);
+    let plan = two_member_plan(&host);
+    let launched = host.execute(launch(plan)).await.unwrap();
+    let built = host.host();
+    for dir in ["venv/bin", "runtime"] {
+        std::fs::write(built.root.path().join(dir).join("stall-completion"), "").unwrap();
+    }
+    let probe = host.probe_command(launched.owned_handle.clone(), Some(8));
+    let pending = built.executor.execute(built.session, probe.clone());
+    tokio::pin!(pending);
+    // Start the real probe, then wait for its request to enter the fixture.
+    let entered = built.root.path().join("venv/bin/last-request.json");
+    if entered.exists() {
+        std::fs::remove_file(&entered).unwrap();
+    }
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            tokio::select! {
+                result = &mut pending => panic!("canary unexpectedly ended: {:?}", result),
+                _ = tokio::time::sleep(Duration::from_millis(10)) => {
+                    if entered.exists() { break; }
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let mut stop = MemberCommand {
+        identity: identity(
+            "stop-canary",
+            probe.identity.member.clone(),
+            "initializing",
+            probe.identity.generation,
+            &probe.identity.profile_fingerprint,
+        ),
+        action: MemberAction::Terminate {
+            owned_handle: launched.owned_handle,
+            recorded: Vec::new(),
+        },
+    };
+    stop.identity.payload_digest = stop.canonical_digest();
+    let (probed, stopped) = tokio::time::timeout(Duration::from_secs(4), async {
+        tokio::join!(&mut pending, built.executor.execute(built.session, stop))
+    })
+    .await
+    .unwrap();
+    assert!(!probed.unwrap().model_usable);
+    let stopped = stopped.unwrap();
+    assert_eq!(stopped.state, "completed");
+    assert!(!stopped.claim_retained);
+    assert!(stopped
+        .processes
+        .iter()
+        .all(|process| process.presence == "gone"));
 }
 
 // T30: a worker launches, journals first, reports identities, opens no ingress (each engine).

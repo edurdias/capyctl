@@ -76,6 +76,7 @@ struct Gate {
     /// process exists, instead of the full association a completed launch writes.
     api_only: AtomicBool,
     lost_reply: AtomicBool,
+    interruptible: AtomicBool,
     /// The builder's own reason for failing, once it has done whatever it does.
     failure: Mutex<Option<String>>,
     /// ADR 0014 amendment A12: the kernel builds the engine reports.
@@ -97,6 +98,7 @@ impl Gate {
             association: Mutex::new(None),
             api_only: AtomicBool::new(false),
             lost_reply: AtomicBool::new(false),
+            interruptible: AtomicBool::new(false),
             failure: Mutex::new(None),
             builds: Mutex::new(Vec::new()),
         })
@@ -122,6 +124,9 @@ impl Drop for Active<'_> {
 
 #[async_trait::async_trait]
 impl EngineAdapter for Gate {
+    fn can_stop_initializing(&self) -> bool {
+        self.interruptible.load(Ordering::SeqCst)
+    }
     async fn execute_persisted(
         &self,
         command: &RuntimeCommand,
@@ -2441,6 +2446,255 @@ mod native {
             .unwrap()
     }
 
+    // T10 T20: the pre-recording window still defers, but recording the
+    // leader, without opening the readiness gate, promptly wakes the Stop.
+    #[tokio::test]
+    async fn a_deferred_loading_stop_acts_when_the_launcher_records_its_process() {
+        let (dir, owner, fence, observations) = setup().await;
+        let id = fence.deployment_id.clone();
+        let gate = Gate::new(false);
+        let tools = ScriptedTool::proving();
+        let (g, t, options) = (gate.clone(), tools.clone(), native_options());
+        let driver_options = options.clone();
+        let w = OwnedCoordinator::spawn(
+            owner.clone(),
+            Arc::new(Observations(observations)),
+            Arc::new(|| Ok(1900)),
+            options,
+            Arc::new(move |_| {
+                let gate = if t.terminations().is_empty() {
+                    g.clone()
+                } else {
+                    let fresh = Gate::new(false);
+                    fresh.release.add_permits(1);
+                    fresh
+                };
+                Ok(native_driver(gate, t.clone(), &driver_options))
+            }),
+        )
+        .unwrap();
+        // The effect deadline outlasts the hang detector: timeout cleanup
+        // must not stand in for observing Stop while readiness is gated.
+        let start = w.start(&fence, 100_000).unwrap();
+        gate.entered().await;
+        let stop = w
+            .commands()
+            .administrative_stop("owner", &id, fence.revision, "stop-before-record", 10_000)
+            .unwrap();
+        let second = w
+            .commands()
+            .administrative_stop(
+                "owner",
+                &id,
+                fence.revision,
+                "stop-before-record-again",
+                10_000,
+            )
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert!(tools.terminations().is_empty(), "no invented ownership");
+        assert_eq!(held_bindings(&dir, &id), 1);
+        assert_eq!(deployment_states(&owner, &id).0, "stopped");
+        {
+            let o = owner.lock().unwrap();
+            let binding = o.store().runtime_binding(&id).unwrap().unwrap();
+            o.store()
+                .record_launch_identity(
+                    o.session(),
+                    &fence,
+                    &binding.id,
+                    &capyctl_domain::completion::ProcessIdentity {
+                        role: "api".into(),
+                        pid: 123,
+                        boot_id: "boot".into(),
+                        start_ticks: 7,
+                    },
+                )
+                .unwrap();
+        }
+        let observed = start.wait(Duration::from_secs(60)).await.unwrap();
+        assert!(
+            matches!(
+                observed,
+                InitializeStatus::Closed | InitializeStatus::Superseded
+            ),
+            "{observed:?}"
+        );
+        until_operation(&owner, stop.operation_id(), "succeeded").await;
+        until_operation(&owner, second.operation_id(), "succeeded").await;
+        assert_eq!(tools.terminations().len(), 1);
+        assert!(
+            !gate.active.load(Ordering::SeqCst),
+            "loading future was dropped"
+        );
+        assert_eq!(held_bindings(&dir, &id), 0);
+        assert_eq!(
+            deployment_states(&owner, &id),
+            ("stopped".into(), "stopped".into())
+        );
+        gate.release.add_permits(1);
+        let restarted = w
+            .commands()
+            .start("owner", &id, fence.revision, "start-after-stop", 10_000)
+            .unwrap();
+        until_operation(&owner, restarted.operation_id(), "succeeded").await;
+        w.shutdown().await.unwrap();
+    }
+
+    // T10 T31: the complete local API/worker set is already associated but
+    // its readiness reply is unsettled. Stop wins that race and cleans every
+    // recorded rank without publishing Ready or calling a later canary.
+    #[tokio::test]
+    async fn stopping_an_associated_loading_group_settles_every_local_rank_as_stopped() {
+        let (dir, owner, fence, observations) = setup().await;
+        let id = fence.deployment_id.clone();
+        let gate = Gate::new(false);
+        *gate.association.lock().unwrap() = Some(owner.clone());
+        let tools = ScriptedTool::proving();
+        let (g, t, options) = (gate.clone(), tools.clone(), native_options());
+        let driver_options = options.clone();
+        let w = OwnedCoordinator::spawn(
+            owner.clone(),
+            Arc::new(Observations(observations)),
+            Arc::new(|| Ok(1900)),
+            options,
+            Arc::new(move |_| Ok(native_driver(g.clone(), t.clone(), &driver_options))),
+        )
+        .unwrap();
+        let start = w.start(&fence, 100_000).unwrap();
+        gate.entered().await;
+        let stop = w
+            .commands()
+            .administrative_stop(
+                "owner",
+                &id,
+                fence.revision,
+                "stop-associated-loading",
+                10_000,
+            )
+            .unwrap();
+        until_operation(&owner, stop.operation_id(), "succeeded").await;
+        let stopped = tools.terminations();
+        assert_eq!(stopped.len(), 1);
+        assert!(stopped[0].iter().any(|p| p.role == "worker-0"));
+        assert_eq!(held_bindings(&dir, &id), 0);
+        assert_eq!(
+            deployment_states(&owner, &id),
+            ("stopped".into(), "stopped".into())
+        );
+        let operation = owner
+            .lock()
+            .unwrap()
+            .store()
+            .get_operation(start.operation_id())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            operation.state,
+            capyctl_store::deployments::OpState::Succeeded
+        );
+        assert_eq!(operation.error_code, None);
+        assert!(!gate.active.load(Ordering::SeqCst));
+        w.shutdown().await.unwrap();
+    }
+
+    // T10 T38: explicit instance Stop and the role/host drain path use the
+    // same bounded loading interrupt, without disabling sibling activation.
+    #[tokio::test]
+    async fn instance_stop_and_role_drain_interrupt_loading_owned_processes() {
+        for drain in [false, true] {
+            let (dir, owner, fence, observations) = setup().await;
+            let id = fence.deployment_id.clone();
+            let gate = Gate::new(false);
+            *gate.association.lock().unwrap() = Some(owner.clone());
+            gate.api_only.store(true, Ordering::SeqCst);
+            let tools = ScriptedTool::proving();
+            let (g, t, options) = (gate.clone(), tools.clone(), native_options());
+            let driver_options = options.clone();
+            let w = OwnedCoordinator::spawn(
+                owner.clone(),
+                Arc::new(Observations(observations)),
+                Arc::new(|| Ok(1900)),
+                options,
+                Arc::new(move |_| Ok(native_driver(g.clone(), t.clone(), &driver_options))),
+            )
+            .unwrap();
+            let _start = w.start(&fence, 100_000).unwrap();
+            gate.entered().await;
+            let commands = w.commands();
+            let stop = if drain {
+                commands.drain_stop_instance(
+                    "owner",
+                    &id,
+                    0,
+                    fence.revision,
+                    "drain-loading",
+                    10_000,
+                )
+            } else {
+                commands.stop_instance("owner", &id, 0, fence.revision, "stop-loading", 10_000)
+            }
+            .unwrap()
+            .unwrap();
+            until_operation(&owner, stop.operation_id(), "succeeded").await;
+            assert_eq!(tools.terminations().len(), 1);
+            assert_eq!(held_bindings(&dir, &id), 0);
+            assert!(!owner.lock().unwrap().store().is_admin_stopped(&id).unwrap());
+            assert_eq!(deployment_states(&owner, &id).0, "stopped");
+            w.shutdown().await.unwrap();
+        }
+    }
+
+    // T10 T20: an attempted termination that cannot prove exit keeps every
+    // reservation and the completion epoch, even after duplicate Stops.
+    #[tokio::test]
+    async fn a_loading_stop_without_verified_exit_retains_its_reservation() {
+        let (dir, owner, fence, observations) = setup().await;
+        let id = fence.deployment_id.clone();
+        let gate = Gate::new(false);
+        *gate.association.lock().unwrap() = Some(owner.clone());
+        gate.api_only.store(true, Ordering::SeqCst);
+        let tools = ScriptedTool::unprovable();
+        let (g, t, options) = (gate.clone(), tools.clone(), native_options());
+        let driver_options = options.clone();
+        let w = OwnedCoordinator::spawn(
+            owner.clone(),
+            Arc::new(Observations(observations)),
+            Arc::new(|| Ok(1900)),
+            options,
+            Arc::new(move |_| Ok(native_driver(g.clone(), t.clone(), &driver_options))),
+        )
+        .unwrap();
+        let _start = w.start(&fence, 100_000).unwrap();
+        gate.entered().await;
+        let stop = w
+            .commands()
+            .administrative_stop("owner", &id, fence.revision, "stop-unproven", 10_000)
+            .unwrap();
+        let retry = w
+            .commands()
+            .administrative_stop("owner", &id, fence.revision, "stop-unproven", 10_000)
+            .unwrap();
+        assert_eq!(stop, retry);
+        assert!(
+            w.commands()
+                .start("owner", &id, fence.revision, "start-before-exit", 10_000)
+                .is_err(),
+            "a fresh Start must not join a loading engine whose Stop can already terminate it"
+        );
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while tools.terminations().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(held_bindings(&dir, &id), 1, "uncertainty retains ownership");
+        assert_eq!(deployment_states(&owner, &id).0, "stopped");
+        assert!(!owner.lock().unwrap().store().dispatch_enabled(&id).unwrap());
+        w.shutdown().await.unwrap();
+    }
+
     /// Spec §4: Initialize is bounded by `initialize_timeout`, not by
     /// `protocol_timeout`. A cold start reads weights off disk; this project
     /// measured a 4B model taking 27 to 63 seconds, so the protocol bound would
@@ -2897,13 +3151,13 @@ mod native {
             .unwrap();
         assert_eq!(replay, stop);
         gate.release.add_permits(1);
-        // The launch completes (the deferred Stop never fenced it); an observer
-        // reading after the Stop is carried out sees it superseded by that Stop.
+        // With no recorded process, the effect is allowed to settle. It may
+        // establish ownership for cleanup, but never opens Ready after Stop.
         let observed = start.wait(Duration::from_secs(60)).await.unwrap();
         assert!(
             matches!(
                 observed,
-                InitializeStatus::Completed | InitializeStatus::Superseded
+                InitializeStatus::Uncertain | InitializeStatus::Superseded
             ),
             "{observed:?}"
         );
@@ -2973,7 +3227,7 @@ mod native {
             }),
         )
         .unwrap();
-        let start = w.start(&fence, 10_000).unwrap();
+        let start = w.start(&fence, 100_000).unwrap();
         gate.entered().await;
         let stop = w
             .commands()
@@ -2983,7 +3237,9 @@ mod native {
             operation_kind(&owner, stop.operation_id()),
             Some(("administrative_stop_deferred".into(), "pending".into()))
         );
-        gate.release.add_permits(1);
+        assert_eq!(deployment_states(&owner, &id).0, "stopped");
+        // T10: do not open the readiness gate. Stop must cancel loading as
+        // soon as the recorded leader is owned, not wait for this answer.
         // Closed if observed before the deferred Stop is carried out,
         // superseded after it; never an error.
         let observed = start.wait(Duration::from_secs(60)).await.unwrap();
@@ -3009,12 +3265,8 @@ mod native {
             deployment_states(&owner, &id),
             ("stopped".into(), "stopped".into())
         );
-        // The recorded Stop fenced the instance: an observer of the failed
-        // start reads it superseded, never corrupt.
-        assert_eq!(
-            status(&owner, start.step_id()),
-            InitializeStatus::Superseded
-        );
+        // The interrupted launch remains closed as stopped, never failed.
+        assert_eq!(status(&owner, start.step_id()), InitializeStatus::Closed);
         drop(start);
         w.shutdown().await.unwrap();
     }

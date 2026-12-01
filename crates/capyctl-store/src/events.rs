@@ -333,6 +333,8 @@ pub(crate) enum LifecycleTransition {
     ExpiredUnarmed,
     /// Spec §6: a launch that failed after arm, released against gone evidence.
     LaunchFailed,
+    /// SPEC §6.3 / T10: an accepted Stop interrupted initialization; all gone.
+    LaunchStopped,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -412,6 +414,7 @@ impl EventMetadata {
                 LifecycleTransition::Uncertain => "initialize_uncertain",
                 LifecycleTransition::ExpiredUnarmed => "initialize_expired_unarmed",
                 LifecycleTransition::LaunchFailed => "initialize_failed_released",
+                LifecycleTransition::LaunchStopped => "initialize_stopped_released",
             },
             Self::ResidencyRecorded { transition, .. } => match transition {
                 ResidencyTransition::ParkAccepted => "park_accepted",

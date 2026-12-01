@@ -12,9 +12,9 @@
 //!   fresh local evidence — every recorded process alive with the same start
 //!   ticks and boot, and an authenticated model probe — reopens it.
 //!
-//! Only launches that reached Ready are adopted. An embedded launch the retired
-//! session left uncertain is not transferred here: its outcome needs the
-//! failed-launch settlement, which stays with the operator Stop path.
+//! SPEC §6.3 / T10: unfinished launches are adopted for owned settlement too.
+//! Their processes and reservations survive a role restart; their Initialize
+//! is never replayed and only verified exit can release their accounting.
 use super::recovery::RemoteReadinessEvidence;
 use super::*;
 use capyctl_domain::completion::ProcessIdentity;
@@ -28,6 +28,7 @@ const MAX_READY: i64 = 256;
 /// session may adopt. Discovery is observation only.
 pub struct RetiredLocalLaunch {
     pub work: worker::InitializeWork,
+    pub completed: bool,
 }
 
 /// One Ready embedded launch of this session, with the group its association
@@ -84,26 +85,31 @@ fn retired(
     tx: &Transaction<'_>,
     s: &CoordinatorSession,
     id: &str,
-) -> Result<(Plan, EffectiveDeployment, Association), LifecycleError> {
+) -> Result<(Plan, EffectiveDeployment, Option<Association>, bool), LifecycleError> {
     let (p, e, state) = load(tx, id)?;
-    if state != "completed" || p.session_id == s.id() {
+    let completed = state == "completed";
+    if !matches!(state.as_str(), "completed" | "uncertain") || p.session_id == s.id() {
         return Err(LifecycleError::Conflict);
     }
     embedded(tx, &p.binding_id)?;
     let exact: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM instance_runtime WHERE id=?1 AND revision=?2 AND current_generation=?3 AND kind='model' AND desired_state='ready' AND suspended=0 AND observed_state IN ('ready','parked'))
-         AND EXISTS(SELECT 1 FROM runtime_bindings WHERE id=?4 AND deployment_id=?1 AND state='live')
+        "SELECT EXISTS(SELECT 1 FROM instance_runtime WHERE id=?1 AND revision=?2 AND current_generation=?3 AND kind='model' AND (desired_state='ready' OR (desired_state='stopped' AND (EXISTS(SELECT 1 FROM deployments WHERE id=?1 AND admin_stopped=1) OR EXISTS(SELECT 1 FROM deployment_instances WHERE deployment_id=?1 AND instance_index=?8 AND operator_stopped=1)))) AND suspended=0 AND (?9=0 OR observed_state IN ('ready','parked')))
+         AND EXISTS(SELECT 1 FROM runtime_bindings WHERE id=?4 AND deployment_id=?1 AND state!='released')
          AND NOT EXISTS(SELECT 1 FROM lifecycle_steps s JOIN runtime_bindings b ON b.id=s.binding_id WHERE s.deployment_id=?1 AND b.instance_index=?8 AND s.id!=?5 AND s.state IN ('planned','armed','uncertain') AND NOT EXISTS(SELECT 1 FROM operations po WHERE po.id=s.operation_id AND po.kind IN ('park','restore')))
          AND NOT EXISTS(SELECT 1 FROM lifecycle_runs WHERE deployment_id=?1 AND instance_index=?8 AND operation_id!=?6 AND state NOT IN ('succeeded','failed') AND operation_id NOT IN (SELECT id FROM operations WHERE kind IN ('park','restore')))
          AND NOT EXISTS(SELECT 1 FROM request_leases WHERE deployment_id=?1 AND instance_index=?8 AND (session_id=?7 OR revision!=?2 OR generation!=?3))",
-        params![p.deployment_id, p.revision, p.generation, p.binding_id, p.step_id, p.operation_id, s.id(), p.instance_index],
+        params![p.deployment_id, p.revision, p.generation, p.binding_id, p.step_id, p.operation_id, s.id(), p.instance_index, completed],
         |r| r.get(0),
     )?;
     if !exact {
         return Err(LifecycleError::Conflict);
     }
-    let association = association(tx, &p)?.ok_or(LifecycleError::CorruptStoredData)?;
-    Ok((p, e, association))
+    let association = association(tx, &p)?;
+    if completed && association.is_none() {
+        return Err(LifecycleError::CorruptStoredData);
+    }
+    super::failed_launch::recorded_identities(tx, &p.binding_id)?;
+    Ok((p, e, association, completed))
 }
 
 /// The Ready embedded launch `id` of this session, validated for readiness use.
@@ -134,8 +140,8 @@ impl crate::Store {
         let ids = tx
             .prepare(
                 "SELECT s.id FROM lifecycle_steps s JOIN operations o ON o.id=s.operation_id
-                 JOIN runtime_bindings b ON b.id=s.binding_id AND b.state='live'
-                 WHERE o.kind='initialize' AND s.state='completed' AND s.session_id!=?1
+                 JOIN runtime_bindings b ON b.id=s.binding_id AND b.state!='released'
+                 WHERE o.kind='initialize' AND s.state IN ('completed','uncertain') AND s.session_id!=?1
                    AND NOT EXISTS(SELECT 1 FROM remote_binding_ingress r WHERE r.binding_id=b.id)
                  ORDER BY o.accepted_at,o.id LIMIT ?2",
             )?
@@ -145,13 +151,13 @@ impl crate::Store {
         for id in ids {
             // A launch that no longer validates stays with its retired session:
             // it is never released, it is only not adopted.
-            let Ok((p, e, _)) = retired(&tx, s, &id) else {
+            let Ok((p, e, _, completed)) = retired(&tx, s, &id) else {
                 continue;
             };
             let Ok(work) = worker::prepare_work(&tx, p, e) else {
                 continue;
             };
-            launches.push(RetiredLocalLaunch { work });
+            launches.push(RetiredLocalLaunch { work, completed });
         }
         Ok(launches)
     }
@@ -169,7 +175,7 @@ impl crate::Store {
     ) -> Result<(), LifecycleError> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         check_session(&tx, s)?;
-        let (mut p, _, mut association) = retired(&tx, s, id)?;
+        let (mut p, _, association, completed) = retired(&tx, s, id)?;
         let retired_session = std::mem::replace(&mut p.session_id, s.id().into());
         one(tx.execute(
             "UPDATE lifecycle_steps SET session_id=?2,step_json=?3 WHERE id=?1 AND session_id=?4",
@@ -179,16 +185,20 @@ impl crate::Store {
             "UPDATE lifecycle_runs SET session_id=?2 WHERE operation_id=?1 AND session_id=?3",
             params![p.operation_id, s.id(), retired_session],
         )?)?;
-        association.session_id = s.id().into();
-        one(tx.execute(
-            "UPDATE owned_launch_associations SET association_json=?2 WHERE step_id=?1",
-            params![id, encode(&association)?],
-        )?)?;
+        if let Some(mut association) = association {
+            association.session_id = s.id().into();
+            one(tx.execute(
+                "UPDATE owned_launch_associations SET association_json=?2 WHERE step_id=?1",
+                params![id, encode(&association)?],
+            )?)?;
+        }
         // W5: its park or restore work moves with it (never re-armed).
         super::park::adopt_residency(&tx, s, &p.deployment_id, p.instance_index)?;
         let (adopted, _, _) = load(&tx, id)?;
-        current_admitted(&tx, s, &adopted, true, false)?;
-        super::association(&tx, &adopted)?.ok_or(LifecycleError::CorruptStoredData)?;
+        current_admitted(&tx, s, &adopted, completed, false)?;
+        if completed {
+            super::association(&tx, &adopted)?.ok_or(LifecycleError::CorruptStoredData)?;
+        }
         let leases = super::retired_leases::count(&tx, s, &p)?;
         journal(
             &tx,
@@ -394,6 +404,68 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap()
+    }
+
+    // T10 T38: accepted Stop survives a role restart during loading. The
+    // restarted owner adopts the exact identity, never replays Initialize,
+    // and retains its reservation until the same process is verified gone.
+    #[test]
+    fn a_restarted_role_adopts_a_stopped_intent_loading_launch_for_settlement() {
+        let (store, old, fence, execution) = armed_ordinary();
+        let api = identity("api", 61);
+        let now = execution.issued_at_ms + 10;
+        store
+            .record_launch_identity(&old, &fence, &execution.binding_id, &api)
+            .unwrap();
+        store
+            .accept_administrative_stop_command(
+                &old,
+                "owner",
+                &fence.deployment_id,
+                fence.revision,
+                "stop-loading",
+                now,
+                now + 1000,
+            )
+            .unwrap();
+        let session = store.begin_coordinator_session().unwrap();
+        let retired = store.retired_local_launches(&session).unwrap();
+        assert_eq!(retired.len(), 1);
+        assert!(!retired[0].completed);
+        store
+            .adopt_retired_local_launch(&session, &execution.token.step_id)
+            .unwrap();
+        assert_eq!(
+            store
+                .runtime_binding_identities(&execution.binding_id)
+                .unwrap(),
+            vec![api.clone()]
+        );
+        assert!(!dispatch(&store, &fence.deployment_id));
+        assert!(store
+            .resource_snapshot()
+            .unwrap()
+            .owners
+            .contains_key(&fence.deployment_id));
+        let ttl = store
+            .observation_ttl_for_step(&execution.token.step_id)
+            .unwrap();
+        store
+            .release_stopped_launch(
+                &session,
+                &execution.token.step_id,
+                &capyctl_domain::completion::CleanupEvidence {
+                    binding_id: execution.binding_id,
+                    incarnation: execution.incarnation,
+                    identities: vec![api],
+                    observed_at_ms: now,
+                    receipt: "recorded group verified gone by its new owner".into(),
+                },
+                now,
+                ttl,
+            )
+            .unwrap();
+        assert!(store.resource_snapshot().unwrap().owners.is_empty());
     }
 
     /// SPEC §4.3 (P3), §13.2: a standalone restart retires the session that
