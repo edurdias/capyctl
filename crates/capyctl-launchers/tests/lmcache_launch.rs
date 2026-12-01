@@ -622,3 +622,68 @@ fn a_parked_engines_files_are_removed_once_its_server_stops() {
     assert!(!released.exists(), "a file the server let go of is removed");
     assert!(replaced.exists(), "a different file at the same name stays");
 }
+
+// T45 T12 (ADR 0034): normal stop, failed-launch rollback and forced kill
+// share the verified-group cleanup, never a filename-only sweep.
+#[test]
+fn lmcache_cpu_segments_and_fd_sockets_follow_verified_launch_cleanup() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+    for outcome in ["stop", "failed", "kill"] {
+        let shm = tempfile::tempdir().unwrap();
+        let tools = DurableProcessLaunch::new(Arc::new(Recorder::default()))
+            .with_shm_root(shm.path().to_path_buf());
+        let mut cmd = command("exec sleep 60", &[]);
+        // sh consumes these positional arguments; the rendered LMCache
+        // command supplies the same allocated request-port pair.
+        cmd.argv.extend(["--port".into(), "42001".into()]);
+        let server = tools.spawn_lmcache(outcome, &cmd).unwrap();
+        let own = shm.path().join(format!("lmcache_kv_{}_0", server.pid));
+        let other = shm
+            .path()
+            .join(format!("lmcache_kv_{}_0", std::process::id()));
+        let similar = shm
+            .path()
+            .join(format!("lmcache_kv_{}_0_extra", server.pid));
+        let readable = shm.path().join(format!("lmcache_kv_{}_1", server.pid));
+        for path in [&own, &other, &similar, &readable] {
+            private_file(path);
+        }
+        std::fs::set_permissions(&readable, std::fs::Permissions::from_mode(0o666)).unwrap();
+        let socket = shm.path().join("lmcache_fd_42001.sock");
+        drop(UnixListener::bind(&socket).unwrap());
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o666)).unwrap();
+        let foreign = shm.path().join("lmcache_fd_42002.sock");
+        drop(UnixListener::bind(&foreign).unwrap());
+        let live = shm.path().join("lmcache_fd_42003.sock");
+        let _listener = UnixListener::bind(&live).unwrap();
+        if outcome == "failed" {
+            let mut invalid = command("exec sleep 60", &[]);
+            invalid.argv.clear();
+            assert!(tools.spawn_durable(outcome, &invalid).is_err());
+        }
+        if outcome == "kill" {
+            nix::sys::signal::kill(
+                nix::unistd::Pid::from_raw(server.pid as i32),
+                nix::sys::signal::Signal::SIGKILL,
+            )
+            .unwrap();
+        }
+        // A failure before Ready rolls back through terminate_owned too.
+        // Lifecycle operations use fresh process tools.
+        let stopping = DurableProcessLaunch::new(Arc::new(Recorder::default()))
+            .with_shm_root(shm.path().to_path_buf());
+        stopping
+            .terminate_owned(&[server], Duration::from_millis(100))
+            .unwrap();
+        assert!(!own.exists(), "{outcome}: owned CPU segment");
+        assert!(!socket.exists(), "{outcome}: allocated FD socket");
+        for path in [&other, &similar, &readable, &foreign, &live] {
+            assert!(
+                path.exists(),
+                "{outcome}: unrelated artifact {}",
+                path.display()
+            );
+        }
+    }
+}

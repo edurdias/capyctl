@@ -982,17 +982,46 @@ invariant, key guard, loopback checks and uncertified-table policy still apply.
 
 No named L1 transfer pool is rendered. The eager CUDA DRAM pool remains an
 anonymous pinned allocation in this mode. Optional named pools use
-`lmcache_l1_pool_`; CPU KV IPC wrappers still create
-`lmcache_kv_<pid>_<counter>` POSIX segments. Their normal lifetime uses
-finalizers plus `atexit` unmap/unlink; a killed process cannot run those handlers.
-0.5.8 moves POSIX helpers to
-[`v1/platform/posix_shm.py`](https://github.com/LMCache/LMCache/blob/v0.5.8/lmcache/v1/platform/posix_shm.py)
-and introduces a Linux FD channel for LMCache-driven transfer:
-[`lmcache_fd_<request-port>.sock`](https://github.com/LMCache/LMCache/blob/v0.5.8/lmcache/v1/platform/fd_channel.py)
-under `/dev/shm`, mode 0666, unlinked on normal close; it can remain after a
-forced stop. Stop qualification must inspect both segments and this socket.
-No broad name-prefix deletion is authorized: cleanup must retain proven process
-and instance ownership and must not delete a peer instance's resources.
+`lmcache_l1_pool_`. CPU KV IPC names are **not new in 0.5.8**: the tagged
+[`0.5.6`](https://github.com/LMCache/LMCache/blob/v0.5.6/lmcache/v1/platform/devices/cpu/shm.py),
+[`0.5.7`](https://github.com/LMCache/LMCache/blob/v0.5.7/lmcache/v1/platform/devices/cpu/shm.py)
+and [`0.5.8`](https://github.com/LMCache/LMCache/blob/v0.5.8/lmcache/v1/platform/devices/cpu/shm.py)
+CPU wrappers all construct `/lmcache_kv_<pid>_<counter>` using the creator's
+PID and a per-process counter starting at zero. These appear as
+`/dev/shm/lmcache_kv_<pid>_<counter>`, not `cuda.shm` or `torch_` names.
+Finalizers unmap/unlink them; the POSIX helpers also register `atexit`
+cleanup. A killed process cannot run those handlers. The helpers create
+segments with mode 0600; 0.5.8 relocates them from `v1/multiprocess/posix_shm.py`
+to [`v1/platform/posix_shm.py`](https://github.com/LMCache/LMCache/blob/v0.5.8/lmcache/v1/platform/posix_shm.py).
+
+0.5.8 introduces an FD channel for LMCache-driven transfer:
+[`v1/platform/fd_channel.py`](https://github.com/LMCache/LMCache/blob/v0.5.8/lmcache/v1/platform/fd_channel.py).
+Its `/dev/shm/lmcache_fd_<request-port>.sock` is mode 0666 and has no peer
+authentication. A connection delivers one FD through `SCM_RIGHTS` with a
+16-byte export ID; the reply is an acknowledgement, not a returned FD.
+Registrations claim delivered FDs by export ID. This deliver-only channel
+does not itself establish a capability to read cached KV. Export IDs are
+lookup keys, not authenticated identities: a sender knowing an ID can replace
+its pending FD (closing the previous one). Open connections consume sockets
+and threads, and unclaimed deliveries consume FDs and table entries until
+disconnect or shutdown, providing local denial-of-service surfaces. Normal
+close unlinks the socket; a forced stop can leave it behind. On machines with
+untrusted local users, disable LMCache-driven mode or, preferably, LMCache
+entirely; engine-driven mode avoids this channel but does not authenticate
+LMCache's loopback APIs. No upstream runtime hardening is implemented here.
+
+Cleanup requires ownership proof, not a matching prefix. A CPU segment must
+be a regular file with the exact `lmcache_kv_<pid>_<counter>` form, owned by
+the launch UID, and its PID must be a recorded process-group member verified
+gone before removal. An FD socket must be a socket owned by that UID at the
+exact path derived from the instance's allocated LMCache **request** port,
+with no alive process owning it. Missing or ambiguous ownership/liveness
+evidence leaves the artifact untouched. Never delete by pattern alone, follow
+a symlink, or delete another instance's resources. Stop qualification must
+inspect both artifact types after normal and forced stops.
+The request-port association is retained in the launching role's memory across
+process-tools instances. If that role restarts and loses the association,
+socket cleanup fails closed rather than inferring ownership from its name.
 No disk KV, trace file, Device-DAX region or L2 storage is selected by the command.
 The private SGLang YAML and engine/server logs remain CapyCTL-owned files.
 
