@@ -752,3 +752,16 @@ instead of freeing them after a transfer. This is consistent with the extra host
 not evidence of retained GPU KV. No live retest establishes a reduced host footprint.
 No sleep-based vLLM row is qualified by this investigation. CPU and Fake-engine tests
 are not qualification.
+
+## Amendment of 2026-11-10: prompt enrolled-host refusal
+
+I retain the LC15 required-LMCache failure: private-ingress provisioning rejected
+a typed admission refusal as an authentication failure, disconnected the enrolled
+session, and left the start waiting for a 555.85-second harness timeout. The
+provision result now accepts the closed LMCache refusal categories already
+defined by the protocol, alongside the closed host-policy categories (SPEC §13).
+Unknown or free-form refusals remain denied. A valid refusal settles the start
+promptly without provisioning ingress or replacing the authenticated session.
+T45/T34 TLS-session and coordinator regressions cover the boundary and terminal
+operation reason; CPU tests are not qualification. The live LC15 refusal and
+post-refusal session-continuity checks remain owed.
