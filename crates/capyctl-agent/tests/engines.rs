@@ -453,18 +453,25 @@ fn detection_lists_a_llama_server_by_its_library_and_runs_nothing() {
     let built = llamacpp_build(&home.join("llama.cpp/build-cuda/bin"), &run);
     let on_path = llamacpp_build(&dir.path().join("tools/bin"), &run);
     let named = llamacpp_build(&dir.path().join("src/llama.cpp/build/bin"), &run);
+    // T42: the ABI-major change does not turn a numeric library version unknown.
+    let major_dir = dir.path().join("major/bin");
+    std::fs::create_dir_all(&major_dir).unwrap();
+    let major = major_dir.join("llama-server");
+    script(&major, &run);
+    std::fs::write(major_dir.join("libllama.so.1.1.0"), "elf").unwrap();
     // No library beside it: the version is unknown until `engine add`.
     let bare = dir.path().join("bare/bin");
     std::fs::create_dir_all(&bare).unwrap();
     script(&bare.join("llama-server"), &run);
     let mut roots = empty_roots(&home);
-    roots.path_dirs = vec![dir.path().join("tools/bin"), bare.clone()];
+    roots.path_dirs = vec![dir.path().join("tools/bin"), bare.clone(), major_dir];
     roots.extra = vec![dir.path().join("src")];
     let found = detect(&roots, &ScanBounds::default());
     for (entry, source, version) in [
         (&built, "home", "0.6.0"),
         (&on_path, "PATH", "0.6.0"),
         (&named, "path", "0.6.0"),
+        (&major, "PATH", "1.1.0"),
         (&bare.join("llama-server"), "PATH", "unknown"),
     ] {
         let candidate = found
@@ -551,6 +558,19 @@ fn the_llama_server_version_is_read_from_standard_error() {
     let reported = check_version(&resolved, Duration::from_secs(5)).unwrap();
     assert_eq!(reported.version, "0.6.0-dev");
     assert_eq!(reported.build_fingerprint, "0.6.0-dev+d812350");
+    // T42: registration reads both major releases and CMake dev-tag spellings.
+    for (version, commit) in [("1.0.0", "b1b770d9"), ("1.1.0", "17152752")] {
+        for suffix in ["", "-dev"] {
+            let version = format!("{version}{suffix}");
+            script(
+                &binary,
+                &format!("echo 'version: {version} (build 1, commit {commit})' >&2"),
+            );
+            let reported = check_version(&resolved, Duration::from_secs(5)).unwrap();
+            assert_eq!(reported.version, version);
+            assert_eq!(reported.build_fingerprint, format!("{version}+{commit}"));
+        }
+    }
     script(&binary, "echo 'version: 0.6.0 (build 1, commit d812350)'");
     let error = check_version(&resolved, Duration::from_secs(5)).unwrap_err();
     assert_eq!(error, VersionCheckError::Unparsable);

@@ -27,6 +27,8 @@ pub const RELEASE_COMMITS: &[(&str, &str)] = &[
     ("0.6.0", "d812350"),
     ("0.7.0", "620d222"),
     ("0.9.0", "cd959ba"),
+    ("1.0.0", "b1b770d9"),
+    ("1.1.0", "17152752"),
 ];
 
 /// Git's shortest abbreviation; a commit compared with a tag's is at least
@@ -198,6 +200,9 @@ pub const RESERVED_NEVER_RENDERED: &[&[&str]] = &[
     &["--connect-code"],
     &["--rpc"],
     &["--slot-save-path"],
+    // ADR 0029 release audit: ngram-cache saves generated request state on exit.
+    // No path approval can supply SPEC §12's missing retention/accounting contract.
+    &["--lookup-cache-dynamic"],
     &["--cache-idle-slots", "--no-cache-idle-slots"],
     &["--props"],
     &["--reuse-port"],
@@ -213,6 +218,8 @@ pub const RESERVED_NEVER_RENDERED: &[&[&str]] = &[
     &["--hf-file"],
     &["--hf-token"],
     &["--model-url"],
+    // ADR 0029 release audit: all model shards belong to the pinned checkpoint.
+    &["--ple", "--shard"],
     &["--docker-repo"],
     &["--mmproj-url"],
     &["--spec-draft-hf", "--hf-repo-draft"],
@@ -239,6 +246,11 @@ pub const RESERVED_NEVER_RENDERED: &[&[&str]] = &[
         "--no-ui-mcp-proxy",
         "--no-webui-mcp-proxy",
     ],
+    // ADR 0029 release audit: no tools/UI or private-network fetch bypass.
+    &["--allow-unauthenticated-tools"],
+    &["--media-allow-private-urls"],
+    &["--ui-agent"],
+    &["--ui-mcp-proxy-allow-private-urls"],
     &["--device"],
     &["--spec-draft-device", "--device-draft"],
     &["--mmproj-device"],
@@ -278,7 +290,6 @@ pub const SENSITIVE: &[(&[&str], Sensitivity)] = &[
     (&["--grammar-file"], PATH),
     (&["--json-schema-file"], PATH),
     (&["--lookup-cache-static"], PATH),
-    (&["--lookup-cache-dynamic"], PATH),
     (&["--media-path"], PATH),
     (&["--video-ffmpeg-dir"], Sensitivity::Code),
 ];
@@ -381,10 +392,11 @@ pub fn path_values<'a>(name: &str, value: &'a str) -> Option<Vec<&'a str>> {
         .collect()
 }
 
-/// ADR 0029 §5: the KV cache types llama-server 0.6.0 accepts for
-/// `--cache-type-k` and `--cache-type-v`.
+/// ADR 0029 §5 and the v1.0.0 audit: the KV cache types accepted by the
+/// typed field. FP8 is one byte per scalar; model/backend restrictions
+/// remain llama.cpp's (`src/llama-context.cpp`).
 pub const CACHE_TYPES: &[&str] = &[
-    "f32", "f16", "bf16", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1",
+    "f32", "f16", "bf16", "f8_e4m3", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1",
 ];
 
 /// ADR 0029 §5: CapyCTL's cache type when the deployment names none.
@@ -411,7 +423,8 @@ pub fn slot_pool_tokens(context_length: u32, slots: u32) -> Option<u32> {
 
 /// ADR 0029 §6: environment names llama-server reads in place of a reserved
 /// option or of CapyCTL's listener, device and directories (every `getenv`
-/// of the v0.6.0 tag was read). A profile or deployment `env` naming one is
+/// of the original tag and the v1.0.0/v1.1.0 release audit were read). A
+/// profile or deployment `env` naming one is
 /// refused, whatever `approved_env` says:
 ///
 /// - option aliases: `LLAMA_ARG_*`, and the three without that prefix,
@@ -421,17 +434,35 @@ pub fn slot_pool_tokens(context_length: u32, slots: u32) -> Option<u32> {
 ///   `AIP_HTTP_PORT` and moves the routes, `tools/server/server-http.cpp`);
 /// - router mode: `LLAMA_SERVER_*` (`LLAMA_SERVER_ROUTER_PORT` makes the
 ///   process a router child that reports to that port and
-///   `LLAMA_SERVER_CHILD_MODE=download` replaces serving;
+///   `LLAMA_SERVER_CHILD_ROLE=download` replaces serving;
 ///   `LLAMA_SERVER_SLOTS_DEBUG` exposes prompts in `/slots`);
 /// - the device choice (one GPU, chosen by CapyCTL, ADR 0019) and device
 ///   accounting: the ggml variables that pick or multiply backend devices,
 ///   load another backend, or move device allocations into host memory;
-/// - `LLAMA_CACHE`, `XDG_CONFIG_HOME` and `HOME`, which would move the
-///   directories CapyCTL points at its own empty ones.
+/// - cache/config/source/proxy locations and router child commands;
+/// - diagnostic writers, invalid-output benchmark switches, and secondary
+///   backend/plugin configuration that can escape device or retention policy.
 pub const REFUSED_ENV_NAMES: &[&str] = &[
     "LLAMA_API_KEY",
     "MTMD_BACKEND_DEVICE",
     "HF_TOKEN",
+    // ADR 0029 release audit: HF cache precedence is separate from LLAMA_CACHE.
+    "HF_HUB_CACHE",
+    "HUGGINGFACE_HUB_CACHE",
+    "HF_HOME",
+    "XDG_CACHE_HOME",
+    "MODEL_ENDPOINT",
+    "HF_ENDPOINT",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "LLAMA_APP_CMD",
+    "LLAMA_MOE_CACHE_TRACE",
+    "LLAMA_MOE_RANDOM_ROUTING",
+    "LLAMA_MOE_AMAX_SKIP",
+    "LLAMA_TRACE",
+    "MTMD_DEBUG_EMBEDDINGS",
+    "LLGUIDANCE_LOG_LEVEL",
     "GGML_CUDA_DEVICES",
     "GGML_CUDA_ENABLE_UNIFIED_MEMORY",
     "GGML_VK_VISIBLE_DEVICES",
@@ -441,15 +472,21 @@ pub const REFUSED_ENV_NAMES: &[&str] = &[
     "GGML_OPENCL_PLATFORM",
     "GGML_OPENCL_DEVICE",
     "GGML_HEXAGON_DEVICES",
+    "GGML_HEXAGON_NDEV",
+    "GGML_HEXAGON_LIBHTP_DIR",
+    "GGML_DISABLE_VULKAN",
+    "GGML_SYCL_BMG_VRAM_CHECK",
+    "GGML_OPENCL_KERNEL_CACHE_DIR",
     "ONEAPI_DEVICE_SELECTOR",
     "GGML_BACKEND_PATH",
     "LLAMA_CACHE",
     "XDG_CONFIG_HOME",
     "HOME",
 ];
-/// The prefixes of the variable families above: options, router mode and
-/// the listener.
-pub const REFUSED_ENV_PREFIXES: &[&str] = &["LLAMA_ARG_", "LLAMA_SERVER_", "AIP_"];
+/// ADR 0029 release audit: options, router/listener inputs and OpenVINO's
+/// plugin/device/cache/dump configuration are owned, not arbitrary tuning.
+pub const REFUSED_ENV_PREFIXES: &[&str] =
+    &["LLAMA_ARG_", "LLAMA_SERVER_", "AIP_", "GGML_OPENVINO_"];
 
 /// Whether a profile or deployment environment may not name `name` on a
 /// llama.cpp profile (compared upper-cased, as `engine_env::is_owned` is).

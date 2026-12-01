@@ -11,7 +11,7 @@ more than one, each in its own environment.
 | SGLang | verified: 0.5.22, 0.5.21, 0.5.20; recipe below: 0.5.23 (unverified) | `~/venvs/sglang` |
 | TensorFold | 0.6.6, 0.6.5, 0.6.3, 0.6.2, 0.6.1, 0.6.0 | `~/venvs/tensorfold` |
 | TensorFold native | 1.2.6 (compatibility target; not certified) | Complete release archive |
-| llama.cpp | v0.9.0 (newest known), v0.7.0, v0.6.0 (every build lists as `CUSTOM yes` for now) | `~/llama.cpp` (a build, no environment) |
+| llama.cpp | v1.1.0 (newest audited), v1.0.0, v0.9.0, v0.7.0, v0.6.0 (every build lists as `CUSTOM yes` pending live qualification) | `~/llama.cpp` (a build, no environment) |
 | TensorRT-LLM | Unavailable in 0.2.0; returns in 0.2.x | retained instructions below |
 
 Another version still runs, but `capyctl engine detect` shows it as
@@ -235,7 +235,7 @@ listed in the [runtime requirements](https://github.com/ashhart/TensorFold/blob/
 CapyCTL still refuses native TP and decision deployments. CPU and
 Fake-engine tests are not qualification; native live checks remain owed.
 
-## llama.cpp v0.9.0
+## llama.cpp v1.1.0
 
 llama.cpp is a C++ program: CapyCTL runs its `llama-server` binary, built from
 the release tag. The build needs `git`, `cmake`, a C++ compiler and a CUDA
@@ -244,11 +244,11 @@ toolkit with `nvcc` (`ls /usr/local/cuda/bin/nvcc` to check).
 1. Get the release tag:
 
    ```bash
-   git clone --branch v0.9.0 --depth 1 https://github.com/ggml-org/llama.cpp ~/llama.cpp
+   git clone --branch v1.1.0 --depth 1 https://github.com/ggml-org/llama.cpp ~/llama.cpp
    ```
 
 2. Build `llama-server` with CUDA. `-DLLAMA_BUILD_IS_DEV=OFF` makes the binary
-   report `0.9.0` rather than `0.9.0-dev`; `CMAKE_CUDA_ARCHITECTURES` limits
+   report `1.1.0` rather than `1.1.0-dev`; `CMAKE_CUDA_ARCHITECTURES` limits
    the kernels to your GPU (`89` for RTX 40 series, `120a-real` for RTX PRO
    6000, `121a-real` for GB10; leave it out to build for every architecture):
 
@@ -269,7 +269,7 @@ toolkit with `nvcc` (`ls /usr/local/cuda/bin/nvcc` to check).
    ~/llama.cpp/build/bin/llama-server --version
    ```
 
-   It prints a line such as `version: 0.9.0 (build 1, commit cd959bae9)` on standard error.
+   It prints a line such as `version: 1.1.0 (build 1, commit 17152752)` on standard error.
 
 4. Get a model as a GGUF file, in a directory of its own under `~/models`,
    for example:
@@ -282,8 +282,27 @@ Do not create `/etc/llama.cpp/config.ini`: llama-server reads it as options, so
 CapyCTL refuses to register or start llama.cpp on a machine that has it.
 
 llama.cpp's own guide: the
-[server README](https://github.com/ggml-org/llama.cpp/blob/v0.9.0/tools/server/README.md)
+[server README](https://github.com/ggml-org/llama.cpp/blob/v1.1.0/tools/server/README.md)
 at the release tag.
+
+The audited tags are v1.0.0 (`b1b770d9`) and v1.1.0 (`17152752`), compared
+with v0.9.0 (`cd959ba`). The build helper accepts both new pins through
+`LLAMACPP_TAG`; its default remains unchanged. All of its CMake switches and
+the `llama-server` target still exist in both tags. Use a CUDA toolkit that
+supports your GPU's architecture; the helper does not install or change it.
+Recognition is not qualification: neither 1.x version is in a verified or
+certified table. CPU and Fake-engine tests are not qualification. The exact
+aarch64 and x86_64 evidence still required is listed in
+[ADR 0029's release audit](../design/adr/0029-llamacpp-engine.md#amendment-of-2026-12-01-v100-and-v110-source-audit).
+
+When upgrading from 0.9.0, remove `--defrag-thold` (a deprecated no-op that
+1.0.0 removed). Extra shards (`--ple`/`--shard`), tool-authentication bypasses,
+private-URL media/proxy access and the browser agent switch are refused.
+Dynamic lookup caches are also refused: they write generated request state
+outside CapyCTL's retention accounting. Static lookup caches still require
+path approval. New FP8 cache storage is `kv_cache_dtype: f8_e4m3`; its model
+and backend restrictions are validated by llama.cpp, not certified by the
+source audit.
 
 ## TensorRT-LLM 1.2.1, 1.3 pre-release or 1.4.0rc1
 

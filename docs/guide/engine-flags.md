@@ -272,7 +272,9 @@ every native version, certified or not.
 
 ## llama.cpp v0.6.0
 
-The options of `llama-server` at the v0.6.0 tag (`common/arg.cpp`). llama-server
+The options of `llama-server` from v0.6.0 through the v1.1.0 source audit
+([ADR 0029](../design/adr/0029-llamacpp-engine.md#amendment-of-2026-12-01-v100-and-v110-source-audit)).
+The historical heading is retained for existing links. llama-server
 matches option names exactly, so CapyCTL does too: every long spelling of an
 option (its aliases, its `--no-` form and `_` in place of `-`) is the same
 option, and `--name=value` is refused because llama-server takes only
@@ -297,6 +299,12 @@ option, and `--name=value` is refused because llama-server takes only
 | Adapters | `--lora`, `--lora-scaled`, `--control-vector`, `--control-vector-scaled` | approval | Each path must be inside `security.approved_paths`. |
 | Templates and grammars from files | `--chat-template-file`, `--grammar-file`, `--json-schema-file` | approval | The file must be inside `security.approved_paths`. |
 | Video decoding | `--video-ffmpeg-dir` | approval | It names programs llama-server runs. |
+| Extra model shards | `--ple`, `--shard` | reserved | They add GGUF files outside the pinned checkpoint and its measured weights. |
+| MoE cache miss CPU share | `--moe-cache-cpu-share` | extra | 1.0.0+, range 0 to 1; does not enable a cache by itself. Include offloading in declared resources. |
+| Speech generation defaults | `--tts-lang`, `--tts-voice` | extra | Server options from 1.0.0. `--tts-speaker-file` and `--tts-speaker-text` are not server options. |
+| Dynamic lookup cache | `--lookup-cache-dynamic` | reserved | Writes generated request state to disk; no supported retention/accounting contract, even with path approval. |
+| Static lookup cache | `--lookup-cache-static` | approval | Read-only, inside approved paths. |
+| Removed defragmentation setting | `--defrag-thold` | extra | A no-op in 0.9.0, removed and rejected by the server in 1.0.0; remove it when upgrading. |
 | Listener | `--host`, `--port`, `--reuse-port`, `--path`, `--api-prefix`, `--ssl-key-file`, `--ssl-cert-file` | reserved | CapyCTL listens for the engine on loopback. |
 | Authentication | `--api-key`, `--api-key-file` | reserved | CapyCTL owns authentication. |
 | Served name | `--alias` | reserved | The deployment's name. |
@@ -309,9 +317,18 @@ option, and `--name=value` is refused because llama-server takes only
 | Saved slots, RPC | `--slot-save-path`, `--rpc` | reserved | They write files or open connections. |
 | Logs | `--log-file`, `--verbose`, `--log-verbosity` | reserved | CapyCTL owns the engine log. |
 | Devices | `--device`, `--split-mode`, `--tensor-split`, `--main-gpu` | reserved | `devices` and `topology`. On several GPUs CapyCTL renders `--split-mode layer`, `--tensor-split` and `--main-gpu 0`; `row` and `tensor` are not supported. |
-| Built-in tools and agent | `--tools`, `--agent` | reserved | They run code on the host. |
+| Built-in tools and agent | `--tools`, `--agent`, `--allow-unauthenticated-tools`, `--ui-agent`, `--ui-mcp-proxy`, `--ui-mcp-proxy-allow-private-urls` | reserved | No server tools, browser agent or proxy and no authentication/private-network bypass. |
 | Embeddings and reranking | `--embedding`, `--embeddings`, `--rerank` | reserved | `api: embeddings`: CapyCTL renders `--embeddings` for an embedding deployment ([Embedding models](engines.md#embedding-models)). Reranking is not supported. |
 | Pooling | `--pooling` | reserved | Reserved on chat and decision deployments. An embedding deployment may pass one `--pooling <type>` in its extra arguments; `none` is refused, since llama.cpp serves no embeddings without pooling. |
+| Private-address media URLs | `--media-allow-private-urls` | reserved | Preserve upstream's 1.0.0+ default refusal of media fetches into the local network. |
+
+The 1.x audit also refuses `LLAMA_MOE_CACHE_TRACE`, invalid-output MoE
+benchmark inputs, request/embedding diagnostic writers, HF cache/endpoint
+and HTTP proxy overrides, router child commands, backend library/device
+and cache-path overrides, and `GGML_OPENVINO_*`. An `approved_env` entry
+cannot admit them. Ordinary kernel/scheduling tuning still needs host
+approval. The source decision fixture and full name-by-name comparison are
+recorded in ADR 0029's amendment.
 
 ## TensorRT-LLM 1.2.1, 1.3.0rc29 and 1.4.0rc1
 

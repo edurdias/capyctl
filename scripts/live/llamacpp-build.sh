@@ -38,6 +38,8 @@ case $LLAMACPP_TAG in
   v0.6.0) LLAMACPP_COMMIT=d812350 ;;
   v0.7.0) LLAMACPP_COMMIT=620d222 ;;
   v0.9.0) LLAMACPP_COMMIT=cd959ba ;;
+  v1.0.0) LLAMACPP_COMMIT=b1b770d9 ;;
+  v1.1.0) LLAMACPP_COMMIT=17152752 ;;
   *) echo "llamacpp-build: no approved commit for $LLAMACPP_TAG" >&2; exit 2 ;;
 esac
 LLAMACPP_PREBUILT=b11429

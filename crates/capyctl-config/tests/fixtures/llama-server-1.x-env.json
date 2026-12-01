@@ -1,0 +1,317 @@
+{
+  "provenance": "Source-only comparison of v0.9.0 cd959ba, v1.0.0 b1b770d9 and v1.1.0 17152752. No native engine run.",
+  "groups": [
+    {
+      "release": "1.0.0",
+      "source": "common/arg.cpp:2749-2759,3027-3036,3438-3444,3670-3676",
+      "policy": "refused",
+      "names": [
+        "LLAMA_ARG_MOE_CACHE_CPU_SHARE",
+        "LLAMA_ARG_SHARD",
+        "LLAMA_ARG_ALLOW_UNAUTHENTICATED_TOOLS",
+        "LLAMA_ARG_MEDIA_ALLOW_PRIVATE_URLS"
+      ],
+      "note": "New argument aliases; the LLAMA_ARG_ family is owned."
+    },
+    {
+      "release": "1.0.0",
+      "source": "tools/server/server-cors-proxy.h:73-74",
+      "policy": "refused",
+      "names": [
+        "LLAMA_SERVER_DEBUG_PROXY_ALLOW_PRIVATE"
+      ],
+      "note": "New private-network proxy bypass, removed in 1.1.0; the family remains refused."
+    },
+    {
+      "release": "1.0.0",
+      "source": "src/llama-moe-cache.cpp:493-500",
+      "policy": "refused",
+      "names": [
+        "LLAMA_MOE_CACHE_TRACE"
+      ],
+      "note": "New arbitrary file sink for per-slot selected-expert traces."
+    },
+    {
+      "release": "1.0.0",
+      "source": "ggml/src/ggml-hexagon/htp-drv.cpp:436-451",
+      "policy": "refused",
+      "names": [
+        "GGML_HEXAGON_LIBHTP_DIR"
+      ],
+      "note": "New backend library search-directory override."
+    },
+    {
+      "release": "1.0.0",
+      "source": "ggml/src/ggml-sycl/ggml-sycl.cpp:481",
+      "policy": "refused",
+      "names": [
+        "GGML_SYCL_BMG_VRAM_CHECK"
+      ],
+      "note": "New switch can disable the device memory guard."
+    },
+    {
+      "release": "1.0.0",
+      "source": "ggml/src/ggml-cuda/ggml-cuda.cu:184-186; ggml/src/ggml-sycl/ggml-sycl.cpp:455; ggml/src/ggml-vulkan/ggml-vulkan.cpp:5154-5157",
+      "policy": "approved",
+      "names": [
+        "GGML_CUDA_POOL_DEBUG",
+        "GGML_SYCL_MMID_SCHED",
+        "GGML_VK_FORCE_XE_FA"
+      ],
+      "note": "New pool diagnostics, scheduling and kernel controls; host approval required, no prompt/file/listener/device selector."
+    },
+    {
+      "release": "1.0.0",
+      "source": "ggml/src/ggml-opencl/ggml-opencl.cpp:11254,23276-23375,27007,28669,35024",
+      "policy": "approved",
+      "names": [
+        "GGML_OPENCL_K_FLOOR_256",
+        "GGML_OPENCL_FA_DECOMPOSE",
+        "GGML_OPENCL_FA_KQ_P8",
+        "GGML_OPENCL_FA_KQV_DIRECT",
+        "GGML_OPENCL_FA_DECOMPOSE_MB",
+        "GGML_OPENCL_Q8_0_MC",
+        "GGML_OPENCL_Q6_K_TILED_MC",
+        "GGML_OPENCL_MOE_GEMV_MAX_TOK"
+      ],
+      "note": "New OpenCL kernel/layout/buffer tuning; not CUDA qualification."
+    },
+    {
+      "release": "1.0.0",
+      "source": "ggml/src/ggml-opencl/ggml-opencl.cpp:6615,6620,25594,25982,27830,28665,29339",
+      "policy": "approved",
+      "names": [
+        "GGML_OPENCL_Q4_K_MC3_DQ",
+        "GGML_OPENCL_Q4_K_MC3_LDS",
+        "GGML_OPENCL_Q4_0_MC3",
+        "GGML_OPENCL_Q4_1_MC3",
+        "GGML_OPENCL_Q4_K_MC3",
+        "GGML_OPENCL_Q6_K_MC3",
+        "GGML_OPENCL_Q5_K_MC3"
+      ],
+      "note": "Renamed from Q4K_MC3_DQ, Q4K_MC3_LDS, Q40_MC3, Q41_MC3, Q4K_MC3, Q6K_MC3, Q5K_MC3 respectively; no old-name compatibility reads. Q5_K becomes numeric/default-on when eligible."
+    },
+    {
+      "release": "1.0.0",
+      "source": "common/arg.cpp (removed); ggml/src/ggml-opencl/ggml-opencl.cpp (removed)",
+      "policy": "removed",
+      "names": [
+        "LLAMA_ARG_DEFRAG_THOLD",
+        "GGML_OPENCL_MC3_PROBE"
+      ],
+      "note": "Removed reads. The former stays refused by the owned argument prefix; the latter is unused if approved."
+    },
+    {
+      "release": "1.0.0",
+      "source": "ggml/src/ggml-opencl/ggml-opencl.cpp:31906-31909",
+      "policy": "approved",
+      "names": [
+        "GGML_OPENCL_F32_MC"
+      ],
+      "note": "Existing input changes from presence opt-in to numeric override/default-on on X2E."
+    },
+    {
+      "release": "1.1.0",
+      "source": "common/arg.cpp:3429-3436,3497-3504",
+      "policy": "refused",
+      "names": [
+        "LLAMA_ARG_UI_MCP_PROXY_ALLOW_PRIVATE_URLS",
+        "LLAMA_ARG_UI_AGENT"
+      ],
+      "note": "New UI/proxy argument aliases; replaces the debug proxy environment bypass."
+    },
+    {
+      "release": "1.1.0",
+      "source": "src/llama-context.cpp:414-420; src/llama-model.cpp:1802-1811",
+      "policy": "refused",
+      "names": [
+        "LLAMA_MOE_RANDOM_ROUTING",
+        "LLAMA_MOE_AMAX_SKIP"
+      ],
+      "note": "New invalid-output benchmark routing and precision-policy bypass; not production tuning."
+    },
+    {
+      "release": "1.1.0",
+      "source": "ggml/src/ggml-sycl/ggml-sycl.cpp:448,450; ggml/src/ggml-hexagon/ggml-hexagon.cpp:3643-3730",
+      "policy": "approved",
+      "names": [
+        "GGML_SYCL_FUSE_CONV_WINDOW",
+        "GGML_SYCL_MMID_ESIMD",
+        "GGML_HEXAGON_OPLOWER",
+        "GGML_HEXAGON_SSM_SELECT"
+      ],
+      "note": "New kernel/lowering tuning; host approval required; non-CUDA backends remain unqualified."
+    },
+    {
+      "release": "1.1.0",
+      "source": "ggml/src/ggml-vulkan/ggml-vulkan.cpp:1332-1348,4227,4613-4690,5600-5601,9725,16490-16509",
+      "policy": "approved",
+      "names": [
+        "GGML_VK_DISABLE_FA_FLIP",
+        "GGML_VK_FORCE_FA_FLIP",
+        "GGML_VK_DISABLE_GDN_CHUNKED",
+        "GGML_VK_DISABLE_NARROW_MUL_MAT",
+        "GGML_VK_DISABLE_COOPMAT_MAINTENANCE1",
+        "GGML_VK_DISABLE_SHADER_CLOCK",
+        "GGML_VK_DISABLE_STREAM_K",
+        "GGML_VK_FORCE_STREAM_K",
+        "GGML_VK_DISABLE_CONV3D_SPLIT_K",
+        "GGML_VK_KEEPALIVE"
+      ],
+      "note": "New performance/kernel switches; KEEPALIVE starts periodic writes to a GPU buffer, not a disk file or an idle sleep facility."
+    },
+    {
+      "release": "1.1.0",
+      "source": "ggml/src/ggml-opencl/ggml-opencl.cpp:2124,23737,24035-24325,36922-39015",
+      "policy": "approved",
+      "names": [
+        "GGML_OPENCL_COOPK_Q6_K_BIN",
+        "GGML_OPENCL_FA_KQ_P8_FOLD",
+        "GGML_OPENCL_FA_KV_PITCH_ROUND",
+        "GGML_OPENCL_FA_KV_PITCH_ROUND_MIN",
+        "GGML_OPENCL_FA_KV_PITCH_ROUND_MAX_DV",
+        "GGML_OPENCL_FA_KQ_INT8",
+        "GGML_OPENCL_FA_KQ_DK512_F16",
+        "GGML_OPENCL_FA_KQ_INT8_MAX_CHUNK",
+        "GGML_OPENCL_Q4_0_MOE_COOPMAT",
+        "GGML_OPENCL_Q4_1_MOE_COOPMAT",
+        "GGML_OPENCL_Q5_0_MOE_COOPMAT",
+        "GGML_OPENCL_Q5_1_MOE_COOPMAT",
+        "GGML_OPENCL_Q4K_MOE_COOPMAT",
+        "GGML_OPENCL_Q5K_MOE_COOPMAT",
+        "GGML_OPENCL_Q6K_MOE_COOPMAT",
+        "GGML_OPENCL_MXFP4_MOE_COOPMAT"
+      ],
+      "note": "New kernel/layout/buffer tuning."
+    },
+    {
+      "release": "1.1.0",
+      "source": "ggml/src/ggml-opencl/ggml-opencl.cpp:11962-11965",
+      "policy": "approved",
+      "names": [
+        "GGML_OPENCL_ADRENO_E17_QUIRKS"
+      ],
+      "note": "Existing quirk default changes from enabled unless zero to disabled unless nonempty/nonzero."
+    },
+    {
+      "release": "1.1.0",
+      "source": "ggml/src/ggml-openvino/ggml-openvino-extra.cpp:133-201",
+      "policy": "refused",
+      "names": [
+        "GGML_OPENVINO_NPU_COMPILER_TYPE",
+        "GGML_OPENVINO_NPUW_FUNCALL_FOR_ALL",
+        "GGML_OPENVINO_NPUW_UNFOLD_IREQS",
+        "GGML_OPENVINO_COMPILATION_NUM_THREADS",
+        "GGML_OPENVINO_NPU_CONFIG",
+        "GGML_OPENVINO_GPU_CONFIG",
+        "GGML_OPENVINO_CPU_CONFIG",
+        "GGML_OPENVINO_NPUW_DUMP_SUBS",
+        "GGML_OPENVINO_NPUW_DUMP_SUBS_DIR",
+        "GGML_OPENVINO_NPUW_DUMP_SUBS_ON_FAIL",
+        "GGML_OPENVINO_NPUW_DUMP_IO",
+        "GGML_OPENVINO_NPU_REQUANT_POLICY",
+        "GGML_OPENVINO_NPU_TOKEN_EMBD_QUANT",
+        "GGML_OPENVINO_LAZY_HOST_THRESHOLD_MB",
+        "GGML_OPENVINO_GDN_DECOMPOSE_CHUNK",
+        "GGML_OPENVINO_GDN_Q_SCALE",
+        "GGML_OPENVINO_NPU_BLOB_PREBUILD",
+        "GGML_OPENVINO_NPU_KV_ON_DEMAND",
+        "GGML_OPENVINO_DISABLE_FUSED_RECURRENCE",
+        "GGML_OPENVINO_ENABLE_KV_4D",
+        "GGML_OPENVINO_KV_SCATTER_ELEMENTS",
+        "GGML_OPENVINO_EXACT_ZERO_POINT",
+        "GGML_OPENVINO_LOG_SUPPORTS_OP",
+        "GGML_OPENVINO_DIAG_GRAPH_IO",
+        "GGML_OPENVINO_ROPE_F32_ANGLE",
+        "GGML_OPENVINO_NPU_FAST_MASK",
+        "GGML_OPENVINO_DISABLE_SHAPE_FROM_MASK",
+        "GGML_OPENVINO_GDN_NATIVE_STATE",
+        "GGML_OPENVINO_GDN_DECOMPOSE",
+        "GGML_OPENVINO_NPU_L0_HOST_TENSORS",
+        "GGML_OPENVINO_KV_SLICE",
+        "GGML_OPENVINO_NPU_HFA_PREFILL",
+        "GGML_OPENVINO_NPU_DECODE_UNFOLD",
+        "GGML_OPENVINO_NPU_PARALLEL_COMPILE",
+        "GGML_OPENVINO_SELF_CONTAINED_BLOB",
+        "GGML_OPENVINO_SELF_CONTAINED_MMAP",
+        "GGML_OPENVINO_NPU_SHARED_BANK",
+        "GGML_OPENVINO_NPU_WEIGHTLESS_BANK"
+      ],
+      "note": "New OpenVINO inputs are refused by family: plugin config can redirect devices, fallback, memory and logging, and dump/cache inputs write files. This integration does not qualify OpenVINO."
+    },
+    {
+      "release": "1.1.0",
+      "source": "ggml/src/ggml-openvino/ggml-openvino-extra.cpp:107-201,224-336,346-357,502-538",
+      "policy": "refused",
+      "names": [
+        "GGML_OPENVINO_ENABLE_CACHE",
+        "GGML_OPENVINO_DISABLE_KV_SLICE",
+        "GGML_OPENVINO_DEVICE",
+        "GGML_OPENVINO_PROFILING",
+        "GGML_OPENVINO_REQUANT_KQUANT"
+      ],
+      "note": "First two reads removed; DISABLE_KV_SLICE replaced by KV_SLICE. Retained family gets typed validation; DEVICE now accepts GPU lists. All remain refused."
+    },
+    {
+      "release": "baseline",
+      "source": "common/hf-cache.cpp:35-59; common/common.cpp:968-1014,1560-1574; common/http.h:261-274; tools/server/server-models.cpp:346",
+      "policy": "refused",
+      "names": [
+        "HF_HUB_CACHE",
+        "HUGGINGFACE_HUB_CACHE",
+        "HF_HOME",
+        "XDG_CACHE_HOME",
+        "MODEL_ENDPOINT",
+        "HF_ENDPOINT",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "LLAMA_APP_CMD"
+      ],
+      "note": "Already existed in 0.9.0, not additions. Close cache/source/proxy/router-command override gaps."
+    },
+    {
+      "release": "baseline",
+      "source": "ggml/src/ggml-backend-reg.cpp:131; ggml/src/ggml-opencl/cl-program-cache.cpp:310; ggml/src/ggml-hexagon/ggml-hexagon.cpp; tools/mtmd/mtmd-subcontext.cpp:134,3012-3065; common/llguidance.cpp:21; common/speculative.cpp:2563-2585",
+      "policy": "refused",
+      "names": [
+        "GGML_DISABLE_VULKAN",
+        "GGML_OPENCL_KERNEL_CACHE_DIR",
+        "GGML_HEXAGON_NDEV",
+        "MTMD_DEBUG_EMBEDDINGS",
+        "LLGUIDANCE_LOG_LEVEL",
+        "LLAMA_TRACE"
+      ],
+      "note": "Existing backend selection/count, cache directory, embedding dump and request diagnostic inputs, previously outside exact-name refusals."
+    },
+    {
+      "release": "baseline",
+      "source": "tools/server/server-common.cpp:200; ggml/src/ggml-cuda/ggml-cuda.cu:842-849; ggml/src/ggml-cuda/graph.cuh:66",
+      "policy": "approved",
+      "names": [
+        "LLAMA_MEDIA_MARKER",
+        "GGML_CUDA_PDL",
+        "GGML_CUDA_DISABLE_GRAPHS"
+      ],
+      "note": "Existing request media marker and CUDA tuning. PDL and graph-disable reads moved in 1.0; names are not new."
+    },
+    {
+      "release": "1.1.0",
+      "source": "ggml/src/ggml-cuda/ggml-cuda.cu:319-334",
+      "policy": "windows_only",
+      "names": [
+        "ProgramW6432"
+      ],
+      "note": "NVML DLL search fallback on Windows. Not read by the Linux CUDA integration; not a new Linux runtime input."
+    },
+    {
+      "release": "1.1.0",
+      "source": "ui/apps/chat/src/lib/constants/app.constants.ts:3-10; vite.config.ts:94-100",
+      "policy": "build_only",
+      "names": [
+        "VITE_PUBLIC_AGENTIC"
+      ],
+      "note": "New UI bundle build switch, not read by the native server process. No new CMake environment-input names; existing HF_UI_VERSION/HF_WEBUI_VERSION moved with UI sources."
+    }
+  ]
+}

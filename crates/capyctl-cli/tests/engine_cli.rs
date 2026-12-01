@@ -1336,6 +1336,33 @@ async fn add_registers_llamacpp_from_its_standard_error() {
     assert!(profile.get("cuda_home").is_none(), "{profile}");
 }
 
+// T42 T07: engine add persists 1.x release/dev fingerprints without qualification.
+#[tokio::test]
+async fn add_registers_major_llamacpp_releases_without_qualification() {
+    for (version, commit) in [("1.0.0", "b1b770d9"), ("1.1.0", "17152752")] {
+        for suffix in ["", "-dev"] {
+            let version = format!("{version}{suffix}");
+            let fingerprint = format!("{version}+{commit}");
+            let dir = private_dir();
+            let body = format!("echo 'version: {version} (build 1, commit {commit})' >&2");
+            let binary = llamacpp_build(&dir.path().join("llama.cpp/build/bin"), &body);
+            let document = host_doc(dir.path());
+            let (_role, _stop) =
+                role(&document, json!({"ok": true, "published": "published"})).await;
+            let out = add_llamacpp(&add(&binary), &document, &dir.path().join("root"))
+                .await
+                .unwrap();
+            assert_eq!(out["version"], version);
+            assert_eq!(out["build_fingerprint"], fingerprint);
+            assert_eq!(out["custom"], true);
+            assert_eq!(
+                engines_of(&document).profiles["llamacpp"]["build_fingerprint"],
+                fingerprint
+            );
+        }
+    }
+}
+
 // T42 T21 T37 (ADR 0029 §2): `--deep-park enabled` is refused
 // `capability_missing`, a version printed to standard output alone is
 // unparsable (`engine_unsupported`), and a reserved host-fixed argument is

@@ -284,6 +284,11 @@ fn the_kv_cache_follows_the_formula() {
         kv_cache_bytes(&shape, 32768, 4, "f32", false),
         Some(4 * 32768 * 48 * 4 * (128 * 4 + 128 * 4))
     );
+    // T42: v1.0.0's FP8 cache stores one byte per scalar (ggml.c).
+    assert_eq!(
+        kv_cache_bytes(&shape, 32768, 4, "f8_e4m3", false),
+        Some(4 * 32768 * 48 * 4 * (128 + 128))
+    );
     // Each slot's window is padded to 256 cells: 15000 tokens hold 15104.
     assert_eq!(
         kv_cache_bytes(&shape, 15000, 4, "f16", false),

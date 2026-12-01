@@ -137,6 +137,10 @@ fn every_engine_version_with_a_route_resolves_and_tensorfold_is_refused() {
         ("sglang", "0.5.21", false),
         ("llamacpp", "0.7.0+620d222", true),
         ("llamacpp", "0.6.0+d812350", false),
+        ("llamacpp", "1.0.0+b1b770d9", false),
+        ("llamacpp", "1.0.0-dev+b1b770d9", false),
+        ("llamacpp", "1.1.0+17152752", false),
+        ("llamacpp", "1.1.0-dev+17152752", false),
     ] {
         let (deployment, host) = on(engine, fingerprint);
         let effective = resolve(&deployment, &host)

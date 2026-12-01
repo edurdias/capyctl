@@ -95,6 +95,10 @@ fn the_reserved_block_is_complete_and_in_order() {
     assert_eq!(argv[at("--cache-type-k") + 1], "q8_0");
     assert_eq!(argv[at("--cache-type-v") + 1], "q8_0");
     assert_eq!(argv[at("--mmproj") + 1], "/srv/models/qwen/mmproj-F16.gguf");
+    input.cache_type = "f8_e4m3".into();
+    let fp8 = render_command(&input).unwrap().argv;
+    assert_eq!(fp8[at("--cache-type-k") + 1], "f8_e4m3");
+    assert_eq!(fp8[at("--cache-type-v") + 1], "f8_e4m3");
     // The host-fixed arguments, then the deployment's, after CapyCTL's.
     assert!(at("--mmproj") < at("--threads") && at("--threads") < at("--cache-reuse"));
     assert_eq!(
@@ -114,8 +118,19 @@ fn the_reserved_block_is_complete_and_in_order() {
 // is refused at render in every spelling, and so is `--name=value`.
 #[test]
 fn reserved_pass_through_options_are_refused_at_render() {
-    // T42 T14: v0.9.0 tunnel/router controls stay refused at both boundaries.
-    for name in ["--connect", "--connect-code", "--models-memory-margin"] {
+    // T42 T14 T21: release additions and persistent generation caches stay closed.
+    for name in [
+        "--connect",
+        "--connect-code",
+        "--models-memory-margin",
+        "--ple",
+        "--shard",
+        "--allow-unauthenticated-tools",
+        "--media-allow-private-urls",
+        "--ui-agent",
+        "--ui-mcp-proxy-allow-private-urls",
+        "--lookup-cache-dynamic",
+    ] {
         for spelling in [
             name.to_owned(),
             format!("--{}", name.trim_start_matches("--").replace('-', "_")),
@@ -458,6 +473,27 @@ fn the_environment_drops_listener_and_device_overrides() {
         "GGML_CUDA_DEVICES",
         "GGML_CUDA_ENABLE_UNIFIED_MEMORY",
         "GGML_BACKEND_PATH",
+        "LLAMA_ARG_SHARD",
+        "LLAMA_ARG_UI_AGENT",
+        "LLAMA_SERVER_CHILD_ROLE",
+        "LLAMA_MOE_CACHE_TRACE",
+        "LLAMA_MOE_RANDOM_ROUTING",
+        "LLAMA_MOE_AMAX_SKIP",
+        "LLAMA_TRACE",
+        "MTMD_DEBUG_EMBEDDINGS",
+        "LLGUIDANCE_LOG_LEVEL",
+        "GGML_HEXAGON_LIBHTP_DIR",
+        "GGML_OPENVINO_NPUW_DUMP_IO",
+        "GGML_OPENVINO_DEVICE",
+        "HF_HUB_CACHE",
+        "HF_HOME",
+        "XDG_CACHE_HOME",
+        "HF_ENDPOINT",
+        "MODEL_ENDPOINT",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "LLAMA_APP_CMD",
     ];
     input.build_env = overrides
         .iter()

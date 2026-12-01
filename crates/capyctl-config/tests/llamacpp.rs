@@ -142,6 +142,8 @@ fn newer_tag_fingerprints_normalize_without_qualification() {
     for (version, commit) in [
         ("0.7.0", "620d2225cc436ab0b001e3200e590e3b286ef9ab"),
         ("0.9.0", "cd959bae99ff4bed22bef2604f45241c09bbb8c8"),
+        ("1.0.0", "b1b770d90d94cad9e9ea5b993bdbc383a522fb28"),
+        ("1.1.0", "171527522610996f5f0acf12334e185156ca8f44"),
     ] {
         let table = [(Engine::Llamacpp, version)];
         for hash in [&commit[..7], &commit[..12], commit] {
@@ -197,15 +199,143 @@ fn a_llamacpp_profile_never_parks() {
     assert!(error.detail.contains("capability_missing"), "{error}");
 }
 
-/// The long spellings of every llama-server 0.6.0 option, one option a line.
-const OPTIONS: &str = include_str!("fixtures/llama-server-0.6.0-options.txt");
+/// ADR 0029: old captured help plus source-only release inventories.
+const OPTION_FIXTURES: &[&str] = &[
+    include_str!("fixtures/llama-server-0.6.0-options.txt"),
+    include_str!("fixtures/llama-server-0.9.0-options.txt"),
+    include_str!("fixtures/llama-server-1.0.0-options.txt"),
+    include_str!("fixtures/llama-server-1.1.0-options.txt"),
+];
 
-fn options() -> Vec<Vec<&'static str>> {
-    OPTIONS
-        .lines()
+fn option_rows(text: &'static str) -> Vec<Vec<&'static str>> {
+    text.lines()
         .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
         .map(|line| line.split_whitespace().collect())
         .collect()
+}
+
+fn options() -> Vec<Vec<&'static str>> {
+    OPTION_FIXTURES
+        .iter()
+        .flat_map(|text| option_rows(text))
+        .collect()
+}
+
+// T42 T43 T47: the major version is numeric, including a tag built in dev mode.
+#[test]
+fn major_releases_parse_order_and_display_without_becoming_qualified() {
+    use capyctl_config::decisions::EngineVersion;
+    use capyctl_config::embeddings::{certification, Certification};
+    let previous = EngineVersion::new(0, 9, 0);
+    for (release, commit) in [("1.0.0", "b1b770d9"), ("1.1.0", "17152752")] {
+        for suffix in ["", "-dev"] {
+            let fingerprint = format!("{release}{suffix}+{commit}");
+            let version = EngineVersion::parse(&fingerprint).unwrap();
+            assert!(version.at_least(&previous));
+            assert_eq!(version.major, 1);
+            assert_eq!(
+                version.to_string(),
+                format!(
+                    "{release}{}",
+                    if suffix.is_empty() {
+                        ""
+                    } else {
+                        " (pre-release)"
+                    }
+                )
+            );
+            assert!(
+                capyctl_config::decisions::engine_refusal(Engine::Llamacpp, &fingerprint).is_none()
+            );
+            assert_eq!(
+                certification(Engine::Llamacpp, &fingerprint),
+                Certification::Uncertified
+            );
+            let build = LlamacppBuild::parse_version_output(&format!(
+                "version: {release}{suffix} (build 1, commit {commit})\n"
+            ))
+            .unwrap();
+            assert_eq!(build.release(), release);
+            assert_eq!(build.fingerprint(), fingerprint);
+            assert_eq!(
+                listed_version(Some(Engine::Llamacpp), Some(release), Some(&fingerprint)),
+                fingerprint
+            );
+            assert!(!is_verified(Engine::Llamacpp, &fingerprint));
+        }
+    }
+    assert!(!EngineVersion::new(0, 99, 99).at_least(&EngineVersion::new(1, 0, 0)));
+    assert!(EngineVersion::new(1, 1, 0).at_least(&EngineVersion::new(1, 0, 0)));
+    assert!(!EngineVersion::new(1, 0, 0).at_least(&EngineVersion::new(1, 1, 0)));
+}
+
+// T42 T14 T21: every server-option addition/removal across the major boundary
+// comes from the source inventory, with the new boundary-changing switches closed.
+#[test]
+fn release_option_deltas_have_deliberate_ownership() {
+    let names = |index| {
+        option_rows(OPTION_FIXTURES[index])
+            .into_iter()
+            .flatten()
+            .collect::<BTreeSet<_>>()
+    };
+    let old = names(1);
+    let one = names(2);
+    let latest = names(3);
+    assert_eq!(
+        one.difference(&old).copied().collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            "--allow-unauthenticated-tools",
+            "--media-allow-private-urls",
+            "--moe-cache-cpu-share",
+            "--ple",
+            "--shard",
+            "--tts-lang",
+            "--tts-voice",
+        ])
+    );
+    assert_eq!(
+        old.difference(&one).copied().collect::<Vec<_>>(),
+        ["--defrag-thold"]
+    );
+    assert_eq!(
+        latest.difference(&one).copied().collect::<BTreeSet<_>>(),
+        BTreeSet::from(["--ui-agent", "--ui-mcp-proxy-allow-private-urls"])
+    );
+    assert!(one.difference(&latest).next().is_none());
+    for name in [
+        "--ple",
+        "--shard",
+        "--allow-unauthenticated-tools",
+        "--media-allow-private-urls",
+        "--ui-agent",
+        "--ui-mcp-proxy-allow-private-urls",
+        "--lookup-cache-dynamic",
+    ] {
+        assert!(
+            reserved_refusal(extra(&[name, "/srv/cache"], &[name], &["/srv"], &[])),
+            "{name}"
+        );
+        assert!(
+            validate_profile_args(
+                Engine::Llamacpp,
+                Default::default(),
+                &args(&[name, "1"]),
+                false
+            )
+            .is_err(),
+            "{name}"
+        );
+    }
+    for list in [
+        ["--moe-cache-cpu-share", "0.5"],
+        ["--tts-lang", "en"],
+        ["--tts-voice", "default"],
+        // Removed upstream in 1.0: ordinary pass-through, rejected by that server.
+        ["--defrag-thold", "0.1"],
+    ] {
+        extra(&list, &[], &[], &[]).unwrap();
+    }
 }
 
 fn args(items: &[&str]) -> Vec<String> {
@@ -455,7 +585,7 @@ fn sensitive_options_need_approval_and_approved_paths() {
         ("--grammar-file", "/tmp/g.gbnf", false),
         ("--json-schema-file", "/srv/lora/s.json", true),
         ("--lookup-cache-static", "/srv/lora/l.bin", true),
-        ("--lookup-cache-dynamic", "/var/tmp/l.bin", false),
+        ("--lookup-cache-static", "/var/tmp/l.bin", false),
         ("--media-path", "/srv/lora/media", true),
     ] {
         assert_eq!(
@@ -518,12 +648,7 @@ fn forbidden_options_are_refused_even_when_approved() {
 // and an option reserved or sensitive in one spelling is so in all of them.
 #[test]
 fn the_tables_cover_every_spelling_of_their_options() {
-    // v0.9.0 adds these options to the v0.6.0 fixture inventory.
-    let known: BTreeSet<&str> = options()
-        .into_iter()
-        .flatten()
-        .chain(["--connect", "--connect-code", "--models-memory-margin"])
-        .collect();
+    let known: BTreeSet<&str> = options().into_iter().flatten().collect();
     let tables: Vec<&[&str]> = RESERVED_RENDERED
         .iter()
         .chain(RESERVED_NEVER_RENDERED)
@@ -881,6 +1006,25 @@ fn listener_device_and_router_overrides_in_the_environment_are_refused() {
         "GGML_BACKEND_PATH",
         "ONEAPI_DEVICE_SELECTOR",
         "mtmd_backend_device",
+        "LLAMA_ARG_SHARD",
+        "LLAMA_ARG_MOE_CACHE_CPU_SHARE",
+        "LLAMA_ARG_ALLOW_UNAUTHENTICATED_TOOLS",
+        "LLAMA_ARG_MEDIA_ALLOW_PRIVATE_URLS",
+        "LLAMA_ARG_UI_AGENT",
+        "LLAMA_ARG_UI_MCP_PROXY_ALLOW_PRIVATE_URLS",
+        "LLAMA_SERVER_CHILD_ROLE",
+        "LLAMA_SERVER_DEBUG_PROXY_ALLOW_PRIVATE",
+        "LLAMA_MOE_CACHE_TRACE",
+        "LLAMA_MOE_RANDOM_ROUTING",
+        "LLAMA_MOE_AMAX_SKIP",
+        "GGML_HEXAGON_LIBHTP_DIR",
+        "GGML_OPENVINO_NPUW_DUMP_IO",
+        "GGML_OPENVINO_DEVICE",
+        "HF_HUB_CACHE",
+        "HF_HOME",
+        "MODEL_ENDPOINT",
+        "http_proxy",
+        "MTMD_DEBUG_EMBEDDINGS",
     ] {
         let (deployment, mut host) = fixture();
         host["runtime_profiles"]["local"]["env"] = json!({ name: "1" });
@@ -1020,7 +1164,64 @@ fn explicit_no_speculation_keeps_llamacpp_plain() {
             effective.profile.args,
             vec![alias.to_owned(), "none".to_owned()]
         );
-        host["runtime_profiles"]["local"]["args"] = json!([alias, "draft-mtp"]);
-        assert_eq!(resolve(&deployment, &host).unwrap_err().path, "speculation");
+        for kind in [
+            "draft-mtp",
+            "draft-dflash",
+            "draft-dspark",
+            "draft-dflash2",
+            "draft-lilicorr",
+            "ngram-cache",
+            "none,draft-mtp",
+        ] {
+            host["runtime_profiles"]["local"]["args"] = json!([alias, kind]);
+            assert_eq!(resolve(&deployment, &host).unwrap_err().path, "speculation");
+        }
+    }
+}
+
+// T42 T47: the typed FP8 name resolves and survives the frozen launch contract;
+// old cache names and the default f16 remain unchanged.
+#[test]
+fn fp8_cache_resolves_with_its_exact_upstream_name() {
+    let (mut deployment, mut host) = fixture();
+    host["runtime_profiles"]["local"]["build_fingerprint"] = json!("1.1.0+17152752");
+    deployment["engine_config"]["kv_cache_dtype"] = json!("f8_e4m3");
+    let effective = resolve(&deployment, &host).unwrap();
+    assert_eq!(
+        llamacpp(&effective).common.kv_cache_dtype.as_deref(),
+        Some("f8_e4m3")
+    );
+    assert_eq!(
+        decode_effective_snapshot(&serde_json::to_string(&effective).unwrap()).unwrap(),
+        effective
+    );
+}
+
+// T42 T14 T21: the source audit records each new/renamed/removed native input.
+// Refused inputs cannot be approved; ordinary tuning still needs host approval.
+#[test]
+fn audited_environment_inputs_have_deliberate_ownership() {
+    let audit: Value =
+        serde_json::from_str(include_str!("fixtures/llama-server-1.x-env.json")).unwrap();
+    for group in audit["groups"].as_array().unwrap() {
+        let policy = group["policy"].as_str().unwrap();
+        if !matches!(policy, "refused" | "approved") {
+            continue;
+        }
+        for name in group["names"].as_array().unwrap() {
+            let name = name.as_str().unwrap();
+            assert_eq!(
+                capyctl_config::llamacpp::refused_env_name(name),
+                policy == "refused",
+                "{name} ({})",
+                group["source"]
+            );
+            if policy == "approved" {
+                let (mut deployment, mut host) = fixture();
+                host["runtime_profiles"]["local"]["security"]["approved_env"] = json!([name]);
+                deployment["engine_config"]["env"] = json!({ name: "1" });
+                resolve(&deployment, &host).unwrap_or_else(|error| panic!("{name}: {error}"));
+            }
+        }
     }
 }

@@ -116,7 +116,10 @@ fn suffix_is_pre_release(suffix: &str) -> Option<bool> {
     let tag = suffix.trim_end_matches(|c: char| c.is_ascii_digit());
     match tag {
         "" | "post" => Some(false),
-        "rc" | "dev" | "a" | "b" | "alpha" | "beta" => Some(true),
+        // ADR 0029 release audit: CMake's semantic release builds use `-dev`.
+        "rc" | "dev" | "a" | "b" | "alpha" | "beta" | "-rc" | "-dev" | "-alpha" | "-beta" => {
+            Some(true)
+        }
         _ => None,
     }
 }
