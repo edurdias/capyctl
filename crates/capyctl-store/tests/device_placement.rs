@@ -127,7 +127,8 @@ impl Gpus {
         for (field, value) in patch.as_object().unwrap() {
             config[field] = value.clone();
         }
-        self.store
+        let receipt = self
+            .store
             .create_stopped_managed_configuration(
                 &self.session,
                 "owner",
@@ -136,8 +137,23 @@ impl Gpus {
                 &self.host,
                 NOW,
             )
-            .unwrap()
-            .deployment_id
+            .unwrap();
+        // T54: these placement-only Fake models have zero weight payload;
+        // an unmeasured loader needs its size before first-start admission.
+        assert!(self
+            .store
+            .record_checkpoint_weights(
+                &self.session,
+                &receipt.deployment_id,
+                receipt.revision,
+                self.host["name"].as_str().unwrap(),
+                0,
+                None,
+                None,
+                NOW,
+            )
+            .unwrap());
+        receipt.deployment_id
     }
 
     fn start(&self, id: &str, key: &str, scope: StartScope) {

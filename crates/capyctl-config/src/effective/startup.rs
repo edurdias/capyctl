@@ -11,6 +11,91 @@ use super::EffectiveDeployment;
 use capyctl_domain::launch::SettingSource;
 use serde::Serialize;
 
+/// ADR 0019 amendment 2026-11-30 / T54: the first load's host-RAM
+/// placeholder, separate from VRAM and from an already charged CPU backup.
+pub(super) fn host_estimate(
+    settings: &capyctl_domain::launch::LaunchSettings,
+    profile_args: &[String],
+    ranks: u32,
+    steady: i64,
+    weights: Option<i64>,
+) -> Result<Option<i64>, crate::ConfigError> {
+    use capyctl_domain::launch::LaunchSettings;
+    let eager = matches!(settings, LaunchSettings::Vllm(s) if s.renders_eager_loader());
+    // The automatic Python loaders also accept .bin/.pt/.pth checkpoints
+    // (agent checkpoint::WEIGHT_SUFFIXES), whose deserialization can hold
+    // whole host tensors. Weight bytes alone do not prove safetensors mmap.
+    let streaming = match settings {
+        LaunchSettings::Llamacpp(_) => !profile_args
+            .iter()
+            .chain(settings.extra_args())
+            .any(|arg| crate::engine_policy::normalize_option_name(arg) == "--no-mmap"),
+        // ADR 0023 / ADR 0031: these engines must declare all resources.
+        LaunchSettings::Tensorfold(_) | LaunchSettings::Custom(_) => return Ok(Some(steady)),
+        LaunchSettings::Vllm(_) | LaunchSettings::Sglang(_) | LaunchSettings::TensorrtLlm(_) => {
+            false
+        }
+    };
+    if streaming {
+        return Ok(Some(steady));
+    }
+    if weights.is_none() {
+        return Ok(None);
+    }
+    // Every eager TP worker may read the same checkpoint files, not only
+    // its GPU's tensor slice. llama.cpp's layer split uses one mmap process.
+    let workers = if matches!(settings, LaunchSettings::Llamacpp(_)) {
+        1
+    } else {
+        ranks
+    };
+    let eager = eager.then_some(super::EagerStartup::Capped(
+        super::VLLM_EAGER_STARTUP_EXTRA_CAP_BYTES,
+    ));
+    let overhead = super::engine_host_overhead(ranks);
+    let estimate = super::default_startup_bytes(0, weights, 0, Some(0), eager)
+        .and_then(|load| load.checked_mul(i64::from(workers)))
+        .and_then(|load| load.checked_add(overhead))
+        .ok_or_else(|| {
+            super::invalid(
+                "engine_config.memory",
+                "host startup memory arithmetic overflows",
+            )
+        })?;
+    // A host_backed copy already contributes to steady. It is not a second
+    // loader copy, and parking/deep parking never retain the loading transient.
+    Ok(Some(estimate.max(steady)))
+}
+
+/// The current host-RAM placeholder for a replaceable discrete first start.
+/// Old snapshots keep their encoded identity; their unmeasured starts use
+/// this rule too. Measured and declared peaks are selected by the caller.
+/// A loader that needs weights returns `None` until they have been sized.
+pub fn estimated_startup_host(
+    effective: &EffectiveDeployment,
+    weights: Option<i64>,
+) -> Result<Option<(String, i64)>, crate::ConfigError> {
+    let Some(StartupMeasure::Domains { host, .. }) = startup_measure(effective) else {
+        return Ok(None);
+    };
+    let steady = effective
+        .resources
+        .ready
+        .allocations
+        .iter()
+        .filter(|a| a.domain == host)
+        .map(|a| a.bytes)
+        .sum();
+    host_estimate(
+        &effective.engine_config,
+        &effective.profile.args,
+        effective.local_tensor_parallel(),
+        steady,
+        weights,
+    )
+    .map(|bytes| bytes.map(|bytes| (host, bytes)))
+}
+
 /// Where a startup reservation came from (T14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -153,17 +238,18 @@ pub fn startup_over_limit(effective: &EffectiveDeployment) -> Option<StartupOver
 /// card's (ADR 0035 §3: each GPU's) and `startup_host_bytes` host RAM's.
 /// #219: the server sends both for an unmeasured start too, so a host that
 /// resolves the startup estimate by an older rule charges the server's
-/// figure. A declared peak or declared `resources:` keep the host's own.
+/// figure. Declared budgets stay; A25's declared card peak leaves host RAM
+/// independent (T54).
 pub fn apply_planned_startup(
     effective: &mut EffectiveDeployment,
     startup_bytes: Option<i64>,
     startup_host_bytes: Option<i64>,
 ) {
-    // ADR 0014 A25 / T52: the declared fixed-share peak remains the charge.
-    // Measurements are evidence, not permission to enlarge or shrink it.
-    if effective.engine_config.memory().share.is_some()
-        && startup_budget(effective).provenance == StartupProvenance::Declared
-    {
+    // ADR 0014 A25 / T52: a declared fixed-share peak freezes the card
+    // (or unified pool). ADR 0019 / T54: host RAM remains independent.
+    let declared_share = effective.engine_config.memory().share.is_some()
+        && startup_budget(effective).provenance == StartupProvenance::Declared;
+    if declared_share && startup_device_domains(effective).is_empty() {
         return;
     }
     if let (Some(startup), [cold], [ready]) = (
@@ -196,21 +282,29 @@ pub fn apply_planned_startup(
         .chain([(host.clone(), host_startup.max(steady(&host)))])
         .collect();
     for cold in &mut effective.resources.cold.allocations {
-        if let Some((_, bytes)) = charges.iter().find(|(domain, _)| *domain == cold.domain) {
+        if let Some((_, bytes)) = charges
+            .iter()
+            .find(|(domain, _)| *domain == cold.domain && (!declared_share || *domain == host))
+        {
             cold.bytes = *bytes;
         }
     }
 }
 
-/// How a measured peak may replace the frozen startup budget, if it may:
-/// only a placeholder or a pre-budget request is replaced. The derived cold
-/// phase must be one allocation, or exactly one card and one host RAM
-/// allocation on a discrete GPU, for the measured bytes to replace it.
+/// Which domains may supply startup evidence. Placeholders are replaceable.
+/// T54 / A25: beside a declared fixed-share card peak, only host RAM may be
+/// replaced; callers must retain the declared device allocations.
 pub fn startup_measure(effective: &EffectiveDeployment) -> Option<StartupMeasure> {
+    let provenance = startup_budget(effective).provenance;
+    // T54 / A25: only host RAM is replaceable beside a declared card peak.
+    let declared_card = provenance == StartupProvenance::Declared
+        && effective.engine_config.memory().share.is_some()
+        && !startup_device_domains(effective).is_empty();
     if !matches!(
-        startup_budget(effective).provenance,
+        provenance,
         StartupProvenance::Default | StartupProvenance::Request
-    ) {
+    ) && !declared_card
+    {
         return None;
     }
     let on_device = |domain: &str| {

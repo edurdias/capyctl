@@ -585,3 +585,90 @@ Owner decision 2026-11-09 supersedes the derived-request floor retained by the
 The historical vLLM 0.29 start failure on a 16 GB card remains unexplained.
 CPU and Fake-engine tests are not qualification; live launches on vLLM 0.32.0
 and 0.33.0 and a discrete-card co-residence check are still owed.
+
+## Amendment of 2026-11-30: first-start host RAM (0.2.0, #244)
+
+The owner extends ADR 0015's solo first start to the system domain of a
+discrete host. The earlier flat cold host charge missed eager loading:
+a reported vLLM 0.32.0 load of an 18.8 GB checkpoint held
+28,262,187,008 bytes (26.3 GiB) of anonymous/shared host RAM while charged
+4 GiB under a 16 GiB system limit. The reporter's later measurements show
+that loader and shard size, not a quantization label alone, explain the peak.
+
+For derived, unmeasured startup budgets, only the cold system allocation
+changes. Let H be 4 GiB plus 3 GiB per additional rank, W the whole
+checkpoint's known weight bytes, and N the number of local workers:
+
+| Loader | Host placeholder, before the existing steady floor |
+|---|---|
+| vLLM actually rendering `safetensors_load_strategy: eager` | H + N × min(W × 3.6, W + 32 GiB) |
+| vLLM lazy or no rendered loader choice; SGLang | H + N × W × 2.25 |
+| llama.cpp with mmap | existing host floor |
+| llama.cpp without mmap; TensorRT-LLM | H + N × W × 2.25 |
+
+llama.cpp splits layers in one process, so N is one there. vLLM TP workers
+can each read the same checkpoint shards before selecting their tensor
+slice: do not divide their host loading estimate by the number of cards.
+Unknown weights keep the floor in a configuration preview, but a loader
+that needs weights cannot start until the stat walk sizes them. The
+`checkpoint_digest_pending` refusal ends when those bytes arrive; a pending
+full hash does not block the now-sized first start. A declared card request
+must not bypass this and freeze a flat host budget.
+llama.cpp's `no_mmap` takes the conservative path. A custom engine's explicit
+resources are unchanged.
+
+These are placeholders, not newly measured per-engine or per-format ratios.
+The eager expression reuses ADR 0014 A21/A22's conservative loader rule;
+the other conservative expression reuses A8. The vLLM adapter renders eager
+only where `renders_eager_loader` says it does; non-parking defaults remain
+unrendered. vLLM lazy and SGLang's safetensors iterator map files and stream
+tensors rather than keeping every file as anonymous host memory. However,
+the automatic Python loaders can also deserialize PyTorch checkpoints:
+the agent accepts `.bin`, `.pt` and `.pth`, and effective checkpoint facts
+do not prove a safetensors-only loader. Thus their first-start bound remains
+conservative, not a claim that every model keeps a full host copy. This lets
+small mapped models start solo when the conservative estimate is too large,
+then use their smaller measured peak. No new unmeasured format ratios are set.
+
+llama.cpp's GGUF loader has mmap on by default in the adapter, so its
+file-backed path keeps the existing floor; disabling mmap takes the
+conservative bound in one loading process. TensorRT-LLM has no qualified
+discrete host-loading bound. TensorFold requires explicit `resources` and
+keeps that declared host budget; no first-start placeholder is derived.
+Upstream reference: [SGLang's iterator](https://github.com/sgl-project/sglang/blob/v0.5.22/python/sglang/srt/model_loader/weight_utils.py).
+
+Take the maximum of this estimate and the existing steady system charge.
+Do not add a `host_backed` CPU backup again: that copy is already charged
+in every phase. Ready, parking, parked and wake keep their previous charges;
+deep parking does not retain a cold loading transient.
+An ordinary declared `memory.startup`, or explicit `resources`, keeps its
+existing contract. A25's declared fixed-share peak describes the card only:
+host RAM retains its independent estimate and later measured peak, without
+changing the card's declared peak. The system domain alone may use the solo
+reservation; fixed-share overrun checks still apply before Ready.
+
+If an unmeasured host estimate exceeds the system managed limit while its
+steady charge fits, the first start reserves the whole system limit and
+runs with no other charged engine on the host, including on other cards.
+The card allocations must still fit their own limits; they are never clamped.
+The existing fresh-observation and full host free-reserve checks remain.
+This is controlled measurement under a reservation, not an OS memory cap or
+a guarantee that an estimated peak fits: as on unified memory the actual
+first peak can exceed the reservation. A measured or declared charge above
+the whole limit is refused with both numbers and the setting to raise (#242).
+
+For the reported weights the eager placeholder is 57,454,705,664 bytes
+(53.5 GiB), rather than 4 GiB. With a 16 GiB system limit the first start
+therefore runs alone, charged 16 GiB until Ready. After the reported peak is
+recorded, a later start still needs 26.3 GiB and is refused until the system
+managed limit is raised. No measured peak is reduced to make it fit.
+
+On upgrade, old normalized snapshots still decode exactly. A new start
+refreshes only an unmeasured system placeholder, including a pending
+checkpoint's sized weights. Existing in-flight plans and measurements keep
+their bytes and evidence identity. New resolutions record a derivation marker
+only when their cold host charge actually increases; unchanged loaders,
+unified deployments and declared ordinary budgets keep their fingerprints.
+CPU and Fake-engine T54 tests are not native qualification. Check first
+start, stop, measured restart, solo exclusion and explicit-loader behavior on
+a discrete-GPU laptop before claiming qualification.

@@ -2390,7 +2390,7 @@ mod tests {
         );
     }
 
-    // T26 T14 (#219, ADR 0017 version skew, ADR 0019 §3): an unmeasured
+    // T26 T14 T54 (#219, ADR 0017 version skew, ADR 0019 §3): an unmeasured
     // first start on a card is sent the server's card and host RAM figures
     // when the host takes `startup_host_bytes` (0.1.7 on). A host from 0.1.7
     // to 0.1.10 resolves a declared request accepted before its weights were
@@ -2403,7 +2403,6 @@ mod tests {
         use capyctl_config::effective::{
             apply_planned_startup, resolve_effective_with_checkpoint, startup_over_limit,
             CheckpointFacts, ENGINE_DEVICE_OVERHEAD_PLACEHOLDER_BYTES,
-            ENGINE_HOST_OVERHEAD_PLACEHOLDER_BYTES,
         };
         let (_dir, owned, host, work) = remote_work_with(
             None,
@@ -2412,13 +2411,13 @@ mod tests {
             None,
         );
         let card = (38_i64 << 30) + ENGINE_DEVICE_OVERHEAD_PLACEHOLDER_BYTES;
+        // T54: 20 GiB of weights through the conservative non-eager loader,
+        // plus 4 GiB overhead. The card's request is independent.
+        let host_startup = 49_i64 << 30;
         let launch = remote_launch(&owned, "controller", &work, true).unwrap();
         assert!(!launch.plan.vllm_device_request_no_floor);
         assert_eq!(launch.plan.startup_bytes, Some(card));
-        assert_eq!(
-            launch.plan.startup_host_bytes,
-            Some(ENGINE_HOST_OVERHEAD_PLACEHOLDER_BYTES)
-        );
+        assert_eq!(launch.plan.startup_host_bytes, Some(host_startup));
         // The host's own resolution, as a 0.1.10 host makes it.
         let host_document = {
             let owner = owned.lock().unwrap();
@@ -2431,6 +2430,7 @@ mod tests {
             serde_json::from_str(&launch.plan.deployment_config).unwrap();
         let old_rule = CheckpointFacts {
             legacy_device_placeholder: true,
+            legacy_discrete_host_startup: true,
             accepted_revision: true,
             ..Default::default()
         };
@@ -2453,7 +2453,7 @@ mod tests {
                 .iter()
                 .map(|a| a.bytes)
                 .collect::<Vec<_>>(),
-            [card, ENGINE_HOST_OVERHEAD_PLACEHOLDER_BYTES]
+            [card, host_startup]
         );
         // Without the capability the plan is the old one: the host keeps its
         // own figure.

@@ -258,9 +258,9 @@ fn a_world_size_of_one_is_byte_identical() {
     );
 }
 
-// T46: N GPUs are charged one rank each, with the weight share of ADR 0028's
-// formula at T = N, the CUDA context, and the communication allowance; the
-// host's RAM holds 4 GiB plus 3 GiB per rank after the first.
+// T46 T54: each GPU holds one rank's share, context and communication
+// allowance. Host RAM keeps 4 GiB plus 3 GiB per extra rank once Ready;
+// cold additionally covers each worker's whole-checkpoint loading allowance.
 #[test]
 fn each_gpu_is_charged_one_rank_and_the_host_the_ranks_overhead() {
     let h = host(4);
@@ -289,7 +289,9 @@ fn each_gpu_is_charged_one_rank_and_the_host_the_ranks_overhead() {
                 .collect()
         };
         let phases = phase_domains(&e);
-        assert_eq!(phases[0], gpus(cold), "cold at {n}");
+        let mut cold_expected = gpus(cold);
+        cold_expected.last_mut().unwrap().1 += i64::from(n) * WEIGHTS * 9 / 4;
+        assert_eq!(phases[0], cold_expected, "cold at {n}");
         assert_eq!(phases[1], gpus(per_gpu), "ready at {n}");
         let restart: Vec<(String, i64)> = expected
             .iter()

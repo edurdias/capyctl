@@ -20,6 +20,14 @@ const GIB: i64 = 1 << 30;
 // the fake model's label. Zero scripted weight bytes preserve these fixtures'
 // existing request/layout budgets; this is not native qualification.
 fn record_startup_fixture_content(owner: &SharedCoordinatorState, fence: &DeploymentFence) {
+    record_startup_fixture_weights(owner, fence, 0);
+}
+
+fn record_startup_fixture_weights(
+    owner: &SharedCoordinatorState,
+    fence: &DeploymentFence,
+    weights: i64,
+) {
     let o = owner.lock().unwrap();
     let host = o
         .store()
@@ -34,7 +42,7 @@ fn record_startup_fixture_content(owner: &SharedCoordinatorState, fence: &Deploy
             fence.revision,
             &host,
             "sha256:1111111111111111111111111111111111111111111111111111111111111111",
-            0,
+            weights,
             1700,
         )
         .unwrap();
@@ -1217,8 +1225,8 @@ fn discrete_host(host: &mut serde_json::Value) {
 }
 
 /// A deployment that states only its card request: its startup peak on the
-/// card is the request (ADR 0019 amendment A1) and on host RAM the engine
-/// host overhead, both placeholders a first run measures.
+/// card is the request (ADR 0019 amendment A1). The loader-aware host
+/// placeholder (T54) reduces to the overhead for these zero-weight fixtures.
 fn discrete_deployment(deployment: &mut serde_json::Value) {
     deployment.as_object_mut().unwrap().remove("resources");
     deployment["residency"] = serde_json::json!("restart_only");
@@ -1233,14 +1241,28 @@ fn discrete_setup() -> (
     DeploymentFence,
     Vec<MemoryObservation>,
 ) {
+    discrete_setup_with(|_, _| {}, Some(0))
+}
+
+fn discrete_setup_with(
+    customize: impl Fn(&mut serde_json::Value, &mut serde_json::Value),
+    weights: Option<i64>,
+) -> (
+    tempfile::TempDir,
+    SharedCoordinatorState,
+    DeploymentFence,
+    Vec<MemoryObservation>,
+) {
     use std::os::unix::fs::PermissionsExt;
     let f = fixture::fixture_with(|deployment, host| {
         discrete_deployment(deployment);
         discrete_host(host);
+        customize(deployment, host);
     });
     let fence = fixture::managed_edit(&f, "discrete", |deployment, host| {
         discrete_deployment(deployment);
         discrete_host(host);
+        customize(deployment, host);
     });
     let dir = tempfile::tempdir_in(std::env::var_os("HOME").unwrap()).unwrap();
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -1252,7 +1274,9 @@ fn discrete_setup() -> (
     let owner = Arc::new(Mutex::new(
         crate::ownership::OwnedCoordinatorState::open(dir.path()).unwrap(),
     ));
-    record_startup_fixture_content(&owner, &fence);
+    if let Some(weights) = weights {
+        record_startup_fixture_weights(&owner, &fence, weights);
+    }
     (dir, owner, fence, f.observations.clone())
 }
 
@@ -1688,6 +1712,105 @@ async fn a_discrete_host_ram_peak_above_the_system_limit_is_refused_naming_the_s
                 "host lab needs 40.0 GiB of system memory, above its whole 30.0 GiB limit \
                  (raise host.resource_policy.memory.system.managed_limit)"
             )
+        }
+        other => panic!("{:?}", other.map(|_| "accepted")),
+    }
+    assert!(footprint(&owner, &fence.deployment_id).is_none());
+    w.shutdown().await.unwrap();
+}
+
+// T54 T26: #244's first start reserves the whole system limit alone,
+// retains the card's independent charge, measures #241's exact host peak,
+// then refuses the next start with #242's actionable setting.
+#[tokio::test]
+async fn an_eager_discrete_first_start_runs_solo_then_keeps_the_measured_peak() {
+    use crate::coordinator::CoordinatorCommandError;
+    use capyctl_store::lifecycle::LifecycleError;
+    let (dir, owner, fence, observations) = discrete_setup_with(
+        |deployment, host| {
+            deployment["engine_config"]["memory"] =
+                serde_json::json!({"request": "26GiB", "kv_cache": "2GiB"});
+            deployment["engine_config"]["vllm"] =
+                serde_json::json!({"safetensors_load_strategy": "eager"});
+            host["resource_policy"]["domains"]["system"]["managed_limit"] =
+                serde_json::json!("16GiB");
+            host["resource_policy"]["domains"]["system"]["free_reserve"] =
+                serde_json::json!("6GiB");
+            host["resource_policy"]["domains"]["system"]["parked_limit"] =
+                serde_json::json!("8GiB");
+            host["resource_policy"]["domains"]["gpu0"]["managed_limit"] =
+                serde_json::json!("30GiB");
+        },
+        Some(18_800_000_000),
+    );
+    let shown = deployment_startup(&owner, &fence.deployment_id);
+    assert_eq!(shown["host_bytes"], 16 * GIB, "{shown}");
+    assert_eq!(shown["host_provenance"], "whole_host", "{shown}");
+    assert_eq!(shown["device_provenance"], "default", "{shown}");
+    let gate = Gate::new(false);
+    let launch = gate.clone();
+    let host = Arc::new(ScriptedProcesses {
+        domains: observations,
+        residents: Mutex::new(Vec::new()),
+        sampled: AtomicI64::new(1000),
+    });
+    let w = OwnedCoordinator::spawn(
+        owner.clone(),
+        host.clone(),
+        Arc::new(|| Ok(1900)),
+        CoordinatorOptions {
+            startup_sample_interval: Some(Duration::from_millis(10)),
+            ..Default::default()
+        },
+        Arc::new(move |_| Ok(test_driver(launch.clone()))),
+    )
+    .unwrap();
+    let first = w.start(&fence, 60_000).unwrap();
+    gate.entered().await;
+    let cold = footprint(&owner, &fence.deployment_id).unwrap();
+    assert_eq!(on(&cold, "system"), 16 * GIB);
+    assert_eq!(on(&cold, "gpu0"), 26 * GIB + OVERHEAD);
+    assert_eq!(
+        instance_startup(&owner, &fence.deployment_id)["host_provenance"],
+        "whole_host"
+    );
+    host.hold(vec![process(71, 25 * GIB, 28_262_187_008)]);
+    host.sampled(5).await;
+    gate.release.add_permits(1);
+    assert_eq!(
+        first.wait(Duration::from_secs(10)).await.unwrap(),
+        InitializeStatus::Completed
+    );
+    until("both discrete peaks", || {
+        recorded_peaks(&dir, &fence).len() == 2
+    })
+    .await;
+    let measured = deployment_startup(&owner, &fence.deployment_id);
+    assert_eq!(measured["host_bytes"], 28_262_187_008_i64, "{measured}");
+    assert_eq!(measured["host_provenance"], "measured", "{measured}");
+    assert_eq!(
+        on(&footprint(&owner, &fence.deployment_id).unwrap(), "system"),
+        4 * GIB
+    );
+    let stop = w.stop("owner", &fence, "stop-reported", 60_000).unwrap();
+    assert_eq!(
+        stop.wait(Duration::from_secs(10)).await.unwrap(),
+        OrdinaryCleanupStatus::Completed
+    );
+    match w.commands().start(
+        "owner",
+        &fence.deployment_id,
+        fence.revision,
+        "again-reported",
+        60_000,
+    ) {
+        Err(CoordinatorCommandError::Lifecycle(LifecycleError::CapacityBeyondLimit(detail))) => {
+            assert!(detail.contains("26.3 GiB of system memory"), "{detail}");
+            assert!(detail.contains("16.0 GiB limit"), "{detail}");
+            assert!(
+                detail.contains("host.resource_policy.memory.system.managed_limit"),
+                "{detail}"
+            );
         }
         other => panic!("{:?}", other.map(|_| "accepted")),
     }
@@ -2154,4 +2277,378 @@ fn fixed_share_unified_prelaunch_requires_fresh_capacity_and_refuses_changed_tot
             121 * GIB
         );
     }
+}
+
+// T54 T52: A25 declares the card peak, not the independent host peak.
+// A first host estimate can run solo; after measurement only host RAM changes.
+#[tokio::test]
+async fn a_declared_card_peak_keeps_its_independent_host_measurement() {
+    let (dir, owner, fence, observations) = discrete_setup_with(
+        |deployment, host| {
+            deployment["engine_config"] = serde_json::json!({
+                "context_length": 4096,
+                "memory": {"share": 0.8, "startup": "26GiB"},
+                "vllm": {"safetensors_load_strategy": "eager"}
+            });
+            host["runtime_profiles"]["local"]["args"] = serde_json::json!([]);
+            host["resource_policy"]["domains"]["system"]["managed_limit"] =
+                serde_json::json!("16GiB");
+            host["resource_policy"]["domains"]["system"]["free_reserve"] =
+                serde_json::json!("6GiB");
+            host["resource_policy"]["domains"]["system"]["parked_limit"] =
+                serde_json::json!("8GiB");
+            host["resource_policy"]["domains"]["gpu0"]["managed_limit"] =
+                serde_json::json!("30GiB");
+        },
+        Some(18_800_000_000),
+    );
+    let (gate, again) = (Gate::new(false), Gate::new(false));
+    let launches = Arc::new(Mutex::new(vec![again.clone(), gate.clone()]));
+    let host = Arc::new(ScriptedProcesses {
+        domains: observations,
+        residents: Mutex::new(Vec::new()),
+        sampled: AtomicI64::new(1000),
+    });
+    let w = OwnedCoordinator::spawn(
+        owner.clone(),
+        host.clone(),
+        Arc::new(|| Ok(1900)),
+        CoordinatorOptions {
+            startup_sample_interval: Some(Duration::from_millis(10)),
+            ..Default::default()
+        },
+        Arc::new(move |_| Ok(test_driver(launches.lock().unwrap().pop().unwrap()))),
+    )
+    .unwrap();
+    let first = w.start(&fence, 60_000).unwrap();
+    gate.entered().await;
+    let cold = footprint(&owner, &fence.deployment_id).unwrap();
+    assert_eq!(on(&cold, "gpu0"), 26 * GIB + OVERHEAD);
+    assert_eq!(on(&cold, "system"), 16 * GIB);
+    host.hold(vec![process(71, 25 * GIB, 7 * GIB)]);
+    host.sampled(5).await;
+    gate.release.add_permits(1);
+    assert_eq!(
+        first.wait(Duration::from_secs(10)).await.unwrap(),
+        InitializeStatus::Completed
+    );
+    until("the fixed-share host peak", || {
+        recorded_peaks(&dir, &fence).len() == 2
+    })
+    .await;
+    let measured = deployment_startup(&owner, &fence.deployment_id);
+    assert_eq!(measured["device_bytes"], 26 * GIB + OVERHEAD, "{measured}");
+    assert_eq!(measured["device_provenance"], "declared", "{measured}");
+    assert_eq!(measured["host_bytes"], 7 * GIB, "{measured}");
+    assert_eq!(measured["host_provenance"], "measured", "{measured}");
+    let stop = w.stop("owner", &fence, "stop-share", 60_000).unwrap();
+    assert_eq!(
+        stop.wait(Duration::from_secs(10)).await.unwrap(),
+        OrdinaryCleanupStatus::Completed
+    );
+    w.commands()
+        .start(
+            "owner",
+            &fence.deployment_id,
+            fence.revision,
+            "again-share",
+            60_000,
+        )
+        .unwrap();
+    again.entered().await;
+    let cold = footprint(&owner, &fence.deployment_id).unwrap();
+    assert_eq!(on(&cold, "gpu0"), 26 * GIB + OVERHEAD);
+    assert_eq!(on(&cold, "system"), 7 * GIB);
+    again.release.add_permits(1);
+    until("the fixed-share restart to reach Ready", || {
+        footprint(&owner, &fence.deployment_id).is_some_and(|f| f.phase == ResourcePhase::Ready)
+    })
+    .await;
+    w.shutdown().await.unwrap();
+}
+
+// T54 T27: a resident on another card is not stopped or queued by a plain
+// first-start command. Once one solo run measures host RAM, normal co-residence
+// resumes: the measured start can fit beside that same resident.
+#[tokio::test]
+async fn an_unmeasured_discrete_first_start_refuses_a_resident_until_measured() {
+    use crate::coordinator::CoordinatorCommandError;
+    use capyctl_store::lifecycle::LifecycleError;
+    fn two_card_host(host: &mut serde_json::Value) {
+        discrete_host(host);
+        host["resource_policy"]["domains"]["system"]["managed_limit"] = serde_json::json!("16GiB");
+        host["resource_policy"]["domains"]["system"]["free_reserve"] = serde_json::json!("6GiB");
+        host["resource_policy"]["domains"]["system"]["parked_limit"] = serde_json::json!("8GiB");
+        host["resource_policy"]["domains"]["gpu1"] =
+            host["resource_policy"]["domains"]["gpu0"].clone();
+        host["resource_policy"]["domains"]["gpu1"]["device"] = serde_json::json!("gpu1");
+        host["resource_policy"]["devices"]["gpu1"] =
+            serde_json::json!({"domain": "gpu1", "sharing": "shared"});
+    }
+    let (dir, owner, fence, observations) =
+        discrete_setup_with(|_, host| two_card_host(host), Some(8 * GIB));
+    let resident = {
+        let o = owner.lock().unwrap();
+        let source: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../capyctl-config/tests/fixtures/effective-vllm-golden.json"
+        ))
+        .unwrap();
+        let (mut deployment, mut host) = (
+            source["input"]["deployment"].clone(),
+            source["input"]["host"].clone(),
+        );
+        discrete_deployment(&mut deployment);
+        two_card_host(&mut host);
+        host["runtime_profiles"]["local"]["build_fingerprint"] =
+            serde_json::json!("qualification-fake-v1");
+        host["runtime_profiles"]["local"]["security"]["admin_credential_ref"] =
+            serde_json::json!("secret://another-admin");
+        deployment["name"] = serde_json::json!("resident");
+        deployment["routes"] = serde_json::json!(["resident"]);
+        deployment["devices"] = serde_json::json!([{"id": "gpu1", "sharing": "shared"}]);
+        let receipt = o
+            .store()
+            .create_stopped_managed_configuration(
+                o.session(),
+                "owner",
+                "resident",
+                &serde_json::json!({"config": deployment}).to_string(),
+                &host,
+                1700,
+            )
+            .unwrap();
+        DeploymentFence {
+            deployment_id: receipt.deployment_id,
+            revision: receipt.revision,
+            generation: receipt.generation,
+        }
+    };
+    record_startup_fixture_content(&owner, &resident);
+    let resident_gate = Gate::new(false);
+    resident_gate.release.add_permits(1);
+    // The Fake fences itself to one incarnation, just like one engine process.
+    let resident_again = Gate::new(false);
+    resident_again.release.add_permits(1);
+    let (first, again) = (Gate::new(false), Gate::new(false));
+    let launches = Arc::new(Mutex::new(vec![again.clone(), first.clone()]));
+    let resident_id = resident.deployment_id.clone();
+    let resident_launch = Arc::new(Mutex::new(vec![resident_again, resident_gate]));
+    let host = Arc::new(ScriptedProcesses {
+        domains: observations,
+        residents: Mutex::new(Vec::new()),
+        sampled: AtomicI64::new(1000),
+    });
+    let w = OwnedCoordinator::spawn(
+        owner.clone(),
+        host.clone(),
+        Arc::new(|| Ok(1900)),
+        CoordinatorOptions {
+            startup_sample_interval: Some(Duration::from_millis(10)),
+            ..Default::default()
+        },
+        Arc::new(move |work| {
+            if work.fence().deployment_id == resident_id {
+                Ok(test_driver(resident_launch.lock().unwrap().pop().unwrap()))
+            } else {
+                Ok(test_driver(launches.lock().unwrap().pop().unwrap()))
+            }
+        }),
+    )
+    .unwrap();
+    let other = w.start(&resident, 60_000).unwrap();
+    assert_eq!(
+        other.wait(Duration::from_secs(10)).await.unwrap(),
+        InitializeStatus::Completed
+    );
+    assert!(matches!(
+        w.commands().start(
+            "owner",
+            &fence.deployment_id,
+            fence.revision,
+            "first-beside",
+            60_000
+        ),
+        Err(CoordinatorCommandError::Lifecycle(
+            LifecycleError::StartupRequiresEmptyHost
+        ))
+    ));
+    assert!(first.calls.lock().unwrap().is_empty());
+    assert!(footprint(&owner, &fence.deployment_id).is_none());
+    assert_eq!(
+        footprint(&owner, &resident.deployment_id).unwrap().phase,
+        ResourcePhase::Ready
+    );
+    let stop = w.stop("owner", &resident, "stop-resident", 60_000).unwrap();
+    assert_eq!(
+        stop.wait(Duration::from_secs(10)).await.unwrap(),
+        OrdinaryCleanupStatus::Completed
+    );
+    w.commands()
+        .start(
+            "owner",
+            &fence.deployment_id,
+            fence.revision,
+            "first-alone",
+            60_000,
+        )
+        .unwrap();
+    first.entered().await;
+    assert_eq!(
+        on(&footprint(&owner, &fence.deployment_id).unwrap(), "system"),
+        16 * GIB
+    );
+    host.hold(vec![process(71, 12 * GIB, 7 * GIB)]);
+    host.sampled(5).await;
+    first.release.add_permits(1);
+    until("the solo first start to be measured", || {
+        recorded_peaks(&dir, &fence).len() == 2
+    })
+    .await;
+    let stop = w.stop("owner", &fence, "stop-measured", 60_000).unwrap();
+    assert_eq!(
+        stop.wait(Duration::from_secs(10)).await.unwrap(),
+        OrdinaryCleanupStatus::Completed
+    );
+    host.hold(Vec::new());
+    w.commands()
+        .start(
+            "owner",
+            &resident.deployment_id,
+            resident.revision,
+            "resident-again",
+            60_000,
+        )
+        .unwrap();
+    until("the resident to be Ready again", || {
+        footprint(&owner, &resident.deployment_id).is_some_and(|f| f.phase == ResourcePhase::Ready)
+    })
+    .await;
+    w.commands()
+        .start(
+            "owner",
+            &fence.deployment_id,
+            fence.revision,
+            "measured-beside",
+            60_000,
+        )
+        .unwrap();
+    again.entered().await;
+    assert_eq!(
+        on(&footprint(&owner, &fence.deployment_id).unwrap(), "system"),
+        7 * GIB
+    );
+    assert_eq!(
+        footprint(&owner, &resident.deployment_id).unwrap().phase,
+        ResourcePhase::Ready
+    );
+    again.release.add_permits(1);
+    until(
+        "the measured start beside the resident to reach Ready",
+        || footprint(&owner, &fence.deployment_id).is_some_and(|f| f.phase == ResourcePhase::Ready),
+    )
+    .await;
+    w.shutdown().await.unwrap();
+}
+
+// T54: a declared card request permits pending digests, but an unknown
+// host-loading peak must first get the stat walk's weight bytes, not a hash.
+#[tokio::test]
+async fn an_unsized_discrete_loader_waits_only_for_the_stat_walk() {
+    use crate::coordinator::CoordinatorCommandError;
+    use capyctl_store::lifecycle::LifecycleError;
+    let (dir, owner, fence, observations) = discrete_setup_with(
+        |_, host| {
+            host["resource_policy"]["domains"]["system"]["managed_limit"] =
+                serde_json::json!("16GiB");
+            host["resource_policy"]["domains"]["system"]["free_reserve"] =
+                serde_json::json!("6GiB");
+            host["resource_policy"]["domains"]["system"]["parked_limit"] =
+                serde_json::json!("8GiB");
+        },
+        None,
+    );
+    let gate = Gate::new(false);
+    let worker = startup_worker(
+        owner.clone(),
+        Arc::new(ScriptedProcesses {
+            domains: observations,
+            residents: Mutex::new(Vec::new()),
+            sampled: AtomicI64::new(1000),
+        }),
+        BTreeMap::from([(fence.deployment_id.clone(), gate.clone())]),
+        CoordinatorOptions::default(),
+    );
+    let result = worker.commands().start(
+        "owner",
+        &fence.deployment_id,
+        fence.revision,
+        "unsized",
+        60_000,
+    );
+    assert!(matches!(
+        result,
+        Err(CoordinatorCommandError::Lifecycle(
+            LifecycleError::CheckpointDigestPending
+        ))
+    ));
+    assert!(footprint(&owner, &fence.deployment_id).is_none());
+    {
+        let o = owner.lock().unwrap();
+        let host = o
+            .store()
+            .checkpoint_digest(&fence.deployment_id, fence.revision)
+            .unwrap()
+            .unwrap()
+            .host_id;
+        assert!(o
+            .store()
+            .record_checkpoint_weights(
+                o.session(),
+                &fence.deployment_id,
+                fence.revision,
+                &host,
+                8 * GIB,
+                None,
+                None,
+                1700,
+            )
+            .unwrap());
+        assert!(o
+            .store()
+            .checkpoint_digest(&fence.deployment_id, fence.revision)
+            .unwrap()
+            .unwrap()
+            .digest
+            .is_none());
+    }
+    worker
+        .commands()
+        .start(
+            "owner",
+            &fence.deployment_id,
+            fence.revision,
+            "sized",
+            60_000,
+        )
+        .unwrap();
+    gate.entered().await;
+    let held = footprint(&owner, &fence.deployment_id).unwrap();
+    assert_eq!(held.phase, ResourcePhase::Cold);
+    assert_eq!(
+        held.allocations
+            .iter()
+            .find(|a| a.domain == "system")
+            .unwrap()
+            .bytes,
+        16 * GIB
+    );
+    gate.release.add_permits(1);
+    until("the sized start to reach Ready", || {
+        footprint(&owner, &fence.deployment_id)
+            .is_some_and(|held| held.phase == ResourcePhase::Ready)
+    })
+    .await;
+    worker.shutdown().await.unwrap();
+    drop(owner);
+    drop(dir);
 }

@@ -567,8 +567,8 @@ observes (`device_policy_mismatch`, exit 2).
 
 **Both domains are charged.** Every deployment on a discrete GPU is charged on
 the card (weights, KV cache, and the engine's CUDA context and graphs, 1.25 GiB
-until measured) and in host RAM (the engine process itself, 4 GiB until
-measured). A deployment that states no memory is sized from its checkpoint:
+until measured) and in host RAM (the engine process itself, with a 4 GiB
+steady floor and a loader-specific first-start estimate). A deployment that states no memory is sized from its checkpoint:
 `weights × 1.10` plus a KV cache of `min(4 GiB, 25 % of the card's managed
 limit)`. A vLLM deployment whose request CapyCTL sizes asks for at least 75 %
 of the card, and vLLM is told `--gpu-memory-utilization 0.75` or the request's
@@ -591,18 +591,45 @@ starts, and each such vLLM deployment is refused with
 name the `system` domain as well as the GPU's (`missing_system_allocation`
 otherwise); leaving them out and letting CapyCTL derive them is the portable form.
 
-**The first start is charged the Ready figure.** Until a first run measures
-the real peak on the card, a start is charged on the card the deployment's
-memory request plus the CUDA context (the Ready figure), or its
-`memory.startup` plus the CUDA context when it states one; host RAM is charged
-as when it runs (on several GPUs, each card its Ready figure). A card has no
-first start that runs alone on the machine, so a start whose charge on a card
-is above that card's managed limit is never admitted there: `capyctl validate
-config --host` and `capyctl status deployment` name the host, the card, the
-charge and the limit for the card the revision was resolved on
-([configuration](configuration.md#engine-installation)). A host from 0.1.7
-on charges the server's figure for such a start; a host older than 0.1.7
-resolves its own figure and should be upgraded with the server.
+**The first start's card and host RAM are separate.** On the card, the first
+start keeps the memory request plus the CUDA context (the Ready figure), or
+`memory.startup` plus the context when declared. A card never gets a solo
+exception above its managed limit. `validate config --host` and status name
+the card, charge and limit when it cannot fit.
+
+In host RAM, vLLM eager loading estimates
+`min(weights × 3.6, weights + 32 GiB)` per worker plus the engine overhead.
+vLLM lazy/default, SGLang and TensorRT-LLM use `weights × 2.25` per
+worker plus overhead until measured. Mapped safetensors can use much less,
+but the automatic Python loaders also accept PyTorch checkpoints, so a
+weight size alone is not a safe streaming discount. llama.cpp mmap keeps
+the host floor; disabling mmap uses the 2.25 estimate in one process.
+TensorFold keeps its required explicit resources.
+These are conservative placeholders, replaced by measured
+anonymous/shared host peaks, not a claim that every checkpoint holds a full
+CPU copy. CPU parking backups are already charged and are not added again.
+See [configuration](configuration.md#engine-installation) for the rules.
+
+If that unmeasured system estimate exceeds the system managed limit but its
+steady charge fits, the first start runs alone on the whole machine and
+reserves the whole system limit until Ready. Current memory and the full
+system free reserve still have to fit. This reservation is not an OS cap:
+a first run can still measure more than the limit. A measured peak above it
+then refuses later starts with both numbers and the setting to raise.
+For example, the reported 18.8 GB eager checkpoint whose host peak was
+26.3 GiB is no longer first charged only 4 GiB under a 16 GiB limit: its
+conservative estimate is 53.5 GiB, so it first reserves 16 GiB alone. A later
+start needs its measured 26.3 GiB and names
+`host.resource_policy.memory.system.managed_limit` if that limit remains
+16 GiB. Plan RAM headroom before running such a model, not just VRAM.
+On upgrade this changes an unmeasured discrete deployment's first-start
+charge; measured deployments retain their peaks.
+
+With another deployment running, even on another card, a plain `capyctl start deployment <name>` refuses immediately with `startup_requires_empty_host` (exit 4): “The model's startup peak is unmeasured and exceeds the host's managed limit, so its first start needs an empty host; start it with --evict to release the other engines there”. It neither waits nor stops anything. Stop the other engines and retry, or use `capyctl start deployment <name> --evict` to stop them through normal confirmed cleanup. An inference-triggered first activation uses normal switching to release them automatically. This is a once-per-model first-measurement requirement on that host: it lasts until an uncontended start has measured the peak; later starts use the measured charge and ordinary capacity rules.
+
+If weights have not been sized yet, a loader-dependent first start is
+refused with `checkpoint_digest_pending` until the host's stat walk finishes.
+The full checkpoint hash may still be pending when the sized model starts.
 
 **One GPU per model; CapyCTL picks it.** On a machine with several GPUs, each GPU
 is its own domain. CapyCTL places a new instance on the GPU where it fits with the
@@ -652,10 +679,10 @@ devices: [{id: gpu0}, {id: gpu1}]         # optional: exactly that many, to pin 
   weights (the checkpoint's layer weights divided by N, plus the parts every
   rank holds), its KV cache, the margin (share × 0.10), the CUDA context
   (1.25 GiB) and 1 GiB for the buffers the cards use to talk to each other.
-  Host RAM is charged 4 GiB plus 3 GiB for each card after the first, one
-  engine process per card. The two allowances are estimates until measured on
-  a two-GPU machine, so a model may be refused on a machine where it would just
-  fit. A measured startup peak is kept per number of GPUs, and the largest card
+  Host RAM's steady floor is 4 GiB plus 3 GiB for each card after the first;
+  its first-start estimate also counts every eager loader's whole-checkpoint
+  buffers, not only that rank's weight slice. These allowances are estimates
+  until measured on a two-GPU machine. A measured startup peak is kept per number of GPUs, and the largest card
   of a start sets it for every card. `capyctl validate config --host` prints
   the GPUs and the charge on each.
 - **`topology: auto`.** CapyCTL takes the smallest number of identical GPUs

@@ -296,7 +296,13 @@ pub(super) fn frozen_startup(
             // set, apply the largest per-GPU peak to every GPU; on one GPU
             // retain that GPU's domain-specific peak.
             let n = e.local_tensor_parallel();
-            let (device_peak, devices) = if n > 1 {
+            // T54 / A25: a declared fixed-share peak is the card's
+            // immutable charge, not the independent host-memory budget.
+            let declared_card = e.engine_config.memory().share.is_some()
+                && startup_budget(e).provenance == StartupProvenance::Declared;
+            let (device_peak, devices) = if declared_card {
+                (None, Vec::new())
+            } else if n > 1 {
                 (
                     measured
                         .iter()
@@ -323,6 +329,50 @@ pub(super) fn frozen_startup(
     })
 }
 
+// ADR 0019 amendment 2026-11-30 / T54: a pending digest already has a
+// bounded stat-walk size. Both memory shapes use it before the first load.
+fn known_weights(
+    tx: &rusqlite::Connection,
+    deployment_id: &str,
+    revision: i64,
+) -> rusqlite::Result<Option<i64>> {
+    tx.query_row(
+        "SELECT COALESCE(
+            (SELECT weights_bytes FROM checkpoint_digests
+              WHERE deployment_id=?1 AND revision=?2 AND state='recorded'),
+            (SELECT z.weights_bytes FROM checkpoint_sizes z JOIN checkpoint_digests c
+               ON c.deployment_id=z.deployment_id AND c.revision=z.revision
+              WHERE z.deployment_id=?1 AND z.revision=?2 AND c.state='pending'))",
+        params![deployment_id, revision],
+        |r| r.get(0),
+    )
+    .optional()
+    .map(Option::flatten)
+}
+
+fn host_placeholder(
+    tx: &rusqlite::Connection,
+    deployment_id: &str,
+    revision: i64,
+    e: &EffectiveDeployment,
+) -> Result<Option<(String, i64)>, LifecycleError> {
+    if !matches!(startup_measure(e), Some(StartupMeasure::Domains { .. })) {
+        return Ok(None);
+    }
+    let weights = match e.engine_config.memory().checkpoint_weights_bytes() {
+        Some(weights) => Some(weights),
+        None => known_weights(tx, deployment_id, revision)?,
+    };
+    match capyctl_config::effective::estimated_startup_host(e, weights)
+        .map_err(|error| LifecycleError::Rejected(error.to_string()))?
+    {
+        Some(estimate) => Ok(Some(estimate)),
+        // A declared card request can start before its digest is complete,
+        // but must not freeze a flat host charge before even the stat walk.
+        None => Err(LifecycleError::CheckpointDigestPending),
+    }
+}
+
 /// Owner decision 2026-09-23 (solo first start): the placeholder startup peak
 /// `max(request + graphs, load + margin)` recomputed with the weights
 /// recorded for the revision since it was frozen, when it was frozen without
@@ -347,20 +397,7 @@ fn weighed_placeholder(
     if pool(e).is_none() || memory.weights_bytes.is_some() {
         return Ok(None);
     }
-    // The hashed weights once recorded, else the sized ones.
-    let weights: Option<i64> = tx
-        .query_row(
-            "SELECT COALESCE(
-                (SELECT weights_bytes FROM checkpoint_digests
-                  WHERE deployment_id=?1 AND revision=?2 AND state='recorded'),
-                (SELECT z.weights_bytes FROM checkpoint_sizes z JOIN checkpoint_digests c
-                   ON c.deployment_id=z.deployment_id AND c.revision=z.revision
-                  WHERE z.deployment_id=?1 AND z.revision=?2 AND c.state='pending'))",
-            params![deployment_id, revision],
-            |r| r.get(0),
-        )
-        .optional()?
-        .flatten();
+    let weights = known_weights(tx, deployment_id, revision)?;
     // The derived cold phase carries the engine's CUDA context and graphs
     // beside the startup peak (re-review parity rule), so the recomputed
     // estimate does too.
@@ -401,32 +438,35 @@ fn weighed_placeholder(
 /// runs alone on its host and its peak is measured uncontended. `None` for a
 /// declared or measured peak, one that fits, or one whose request cannot fit
 /// even once Ready (it stays refused for capacity).
-pub(super) fn whole_host_startup(
+fn whole_host_startup(
     tx: &Transaction<'_>,
     deployment_id: &str,
     revision: i64,
     e: &EffectiveDeployment,
-) -> Result<Option<i64>, LifecycleError> {
-    let Some(domain) = pool(e) else {
-        return Ok(None);
+) -> Result<Option<(String, i64)>, LifecycleError> {
+    let (domain, unified) = match startup_measure(e) {
+        Some(StartupMeasure::Pool { domain }) => (domain, true),
+        Some(StartupMeasure::Domains { host, .. }) => (host, false),
+        None => return Ok(None),
     };
     if measured_peaks(tx, deployment_id, revision, e)?.contains_key(&domain) {
         return Ok(None);
     }
-    let [allocation] = e.resources.cold.allocations.as_slice() else {
-        return Ok(None);
+    let estimate = if unified {
+        weighed_placeholder(tx, deployment_id, revision, e)?.unwrap_or(total(&e.resources.cold))
+    } else {
+        host_placeholder(tx, deployment_id, revision, e)?
+            .ok_or(LifecycleError::CorruptStoredData)?
+            .1
     };
-    let estimate = weighed_placeholder(tx, deployment_id, revision, e)?
-        .unwrap_or(allocation.bytes)
-        .max(allocation.bytes);
     let Some(policy) = read_selected_policy(tx, &e.host.name).map_err(resource)? else {
         return Ok(None);
     };
-    let Some(domain) = policy.controls.domains.get(&allocation.domain) else {
+    let Some(control) = policy.controls.domains.get(&domain) else {
         return Ok(None);
     };
-    let limit = domain.managed_limit;
-    Ok((estimate > limit && total(&e.resources.ready) <= limit).then_some(limit))
+    let limit = control.managed_limit;
+    Ok((estimate > limit && ready_on(e, &domain) <= limit).then_some((domain, limit)))
 }
 
 /// What a start accepted now freezes into its plan.
@@ -453,27 +493,48 @@ pub(super) fn frozen_plan_startup(
     revision: i64,
     e: &EffectiveDeployment,
 ) -> Result<FrozenStartup, LifecycleError> {
-    if let Some(limit) = whole_host_startup(tx, deployment_id, revision, e)? {
+    let (bytes, mut domains) = frozen_startup(tx, deployment_id, revision, e)?;
+    let mut estimated = false;
+    // T54: replace only an unmeasured system placeholder, including an old
+    // snapshot's flat charge. A measured card keeps its independent peak.
+    if let Some(StartupMeasure::Domains { host, .. }) = startup_measure(e) {
+        if let std::collections::btree_map::Entry::Vacant(entry) = domains.entry(host) {
+            if let Some((_, estimate)) = host_placeholder(tx, deployment_id, revision, e)? {
+                entry.insert(estimate);
+                estimated = true;
+            }
+        }
+    }
+    let whole = whole_host_startup(tx, deployment_id, revision, e)?;
+    if let Some((domain, limit)) = whole {
         return Ok(FrozenStartup {
-            bytes: Some(limit),
-            domains: BTreeMap::new(),
+            bytes: if pool(e).is_some() {
+                Some(limit)
+            } else {
+                bytes
+            },
+            domains: if pool(e).is_some() {
+                domains
+            } else {
+                domains.insert(domain, limit);
+                domains
+            },
             whole_host: true,
-            estimated: false,
+            estimated,
         });
     }
-    let (bytes, domains) = frozen_startup(tx, deployment_id, revision, e)?;
     if bytes.is_some() || !domains.is_empty() {
         return Ok(FrozenStartup {
             bytes,
             domains,
             whole_host: false,
-            estimated: false,
+            estimated,
         });
     }
     let estimate = weighed_placeholder(tx, deployment_id, revision, e)?;
     Ok(FrozenStartup {
         bytes: estimate,
-        domains: BTreeMap::new(),
+        domains,
         whole_host: false,
         estimated: estimate.is_some(),
     })
@@ -665,6 +726,7 @@ fn split(
     footprint: &PhaseFootprint,
     measured: &BTreeMap<String, i64>,
     unmeasured: StartupProvenance,
+    estimated: bool,
 ) -> Option<StartupSplit> {
     let on_device = |domain: &str| {
         e.host
@@ -686,8 +748,14 @@ fn split(
                 .clone()
                 .fold(0_i64, |sum, a| sum.saturating_add(a.bytes))
         };
-        let provenance = if allocations.all(|a| measured.contains_key(&a.domain)) && bytes > 0 {
+        let provenance = if !device && unmeasured == StartupProvenance::WholeHost {
+            StartupProvenance::WholeHost
+        } else if !device && estimated {
+            StartupProvenance::Default
+        } else if allocations.all(|a| measured.contains_key(&a.domain)) && bytes > 0 {
             StartupProvenance::Measured
+        } else if unmeasured == StartupProvenance::WholeHost {
+            startup_budget(e).provenance
         } else {
             unmeasured
         };
@@ -722,7 +790,7 @@ fn reservation(p: &Plan, e: &EffectiveDeployment) -> StartupReservation {
     } else {
         startup_budget(e).provenance
     };
-    let split = split(e, &footprint, &p.startup_domains, provenance);
+    let split = split(e, &footprint, &p.startup_domains, provenance, p.estimated);
     StartupReservation {
         bytes: total_domain(&footprint),
         provenance: overall(provenance, &split),
@@ -836,6 +904,7 @@ pub(crate) fn status(
     // eager-loader placeholder while every start of it reserved the 108 GiB
     // managed limit.
     let frozen = frozen_plan_startup(tx, deployment_id, revision, &e).ok();
+    let estimated = frozen.as_ref().is_some_and(|f| f.estimated);
     let (footprint, measured_domains, provenance) = match frozen {
         Some(f) => (
             with_startup(&e, f.bytes, &f.domains),
@@ -874,7 +943,7 @@ pub(crate) fn status(
             })
         })?
         .collect::<Result<_, _>>()?;
-    let split = split(&e, &footprint, &measured_domains, provenance);
+    let split = split(&e, &footprint, &measured_domains, provenance, estimated);
     Ok(Some(StartupStatus {
         bytes: total_domain(&footprint),
         provenance: overall(provenance, &split),
@@ -1264,7 +1333,7 @@ mod identity_tests {
         );
     }
 
-    // T14 T39: names, routes, provenance and placeholder budgets are not
+    // T14 T39 T54: names, routes, provenance and placeholder budgets are not
     // engine settings. Canonical resolved byte units and object order match.
     #[test]
     fn equivalent_resolved_settings_share_identity() {
@@ -1283,6 +1352,15 @@ mod identity_tests {
         equivalent.recipe_fingerprint.clear();
         equivalent.engine_config.provenance_mut().clear();
         equivalent.engine_config.memory_mut().startup_bytes = Some(1);
+        equivalent.engine_config.provenance_mut().insert(
+            "memory.startup_host".into(),
+            capyctl_domain::launch::SettingSource::Derived,
+        );
+        for allocation in &mut equivalent.resources.cold.allocations {
+            if allocation.domain == "system" {
+                allocation.bytes = 60 << 30;
+            }
+        }
         equivalent.resources.cold.allocations.reverse();
         equivalent.resources.ready.allocations.reverse();
         assert_eq!(

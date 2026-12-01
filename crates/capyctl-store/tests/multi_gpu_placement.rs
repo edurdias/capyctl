@@ -131,7 +131,8 @@ impl Lab {
                 config[field] = value.clone();
             }
         }
-        self.store
+        let receipt = self
+            .store
             .create_stopped_managed_configuration(
                 &self.session,
                 "owner",
@@ -140,8 +141,23 @@ impl Lab {
                 &self.host,
                 NOW,
             )
-            .unwrap()
-            .deployment_id
+            .unwrap();
+        // T54: Fake placement-only payloads are sized before admission;
+        // tests that need actual checkpoint weights record them explicitly.
+        assert!(self
+            .store
+            .record_checkpoint_weights(
+                &self.session,
+                &receipt.deployment_id,
+                receipt.revision,
+                self.host["name"].as_str().unwrap(),
+                0,
+                None,
+                None,
+                NOW,
+            )
+            .unwrap());
+        receipt.deployment_id
     }
 
     fn start(&self, id: &str, key: &str, scope: StartScope) -> Result<(), String> {

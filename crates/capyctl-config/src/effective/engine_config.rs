@@ -282,6 +282,9 @@ pub struct CheckpointFacts {
     /// placeholder (it records `startup_graphs_bytes`); it re-resolves
     /// exactly as it was. Never set for a new resolution.
     pub legacy_device_placeholder: bool,
+    /// ADR 0019 amendment 2026-11-30 / T54: old snapshots retain their
+    /// encoded cold footprint; new starts refresh only unmeasured host RAM.
+    pub legacy_discrete_host_startup: bool,
     /// ADR 0019 §§3–4 / #225: a frozen derived vLLM device request without
     /// the new zero-floor marker keeps its accepted 75% derivation.
     pub legacy_vllm_device_floor: bool,
