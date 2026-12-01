@@ -390,7 +390,12 @@ async fn hostile_unknown_duplicate_and_oversized_payloads_fail_before_headers() 
         assert!(!text.contains("secret"));
         assert!(text.contains("\"code\":\"internal\""));
     }
-    for kind in ["future_event", "coordinator_session_started\ninjected"] {
+    // T21: role-log transport diagnostics never enter the web event projection.
+    for kind in [
+        "future_event",
+        "coordinator_session_started\ninjected",
+        "inference_forward_failed",
+    ] {
         let source = fake(move |_, _| {
             let mut e = event(1);
             e.kind = kind.into();

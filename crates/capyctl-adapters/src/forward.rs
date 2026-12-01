@@ -369,6 +369,97 @@ fn embedding_uncertain() -> AdapterError {
     AdapterError::Uncertain("embeddings answer unverified".into())
 }
 
+/// Closed diagnostic categories, never an engine message or parser input.
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ForwardFailure {
+    Transport,
+    UnexpectedStatusOrContentType,
+    MalformedAnswer,
+}
+
+/// SPEC §§10, 13.3: diagnose uncertainty without logging a request, response,
+/// credential, URL or arbitrary upstream error text. Successful forwards
+/// allocate nothing for diagnostics.
+struct ForwardDiagnostic<'a> {
+    endpoint: &'a str,
+    started: std::time::Instant,
+    request_body_bytes: usize,
+}
+
+impl<'a> ForwardDiagnostic<'a> {
+    fn new(endpoint: &'a str, request_body_bytes: usize) -> Self {
+        Self {
+            endpoint,
+            started: std::time::Instant::now(),
+            request_body_bytes,
+        }
+    }
+
+    fn event(
+        &self,
+        phase: &'static str,
+        reason: ForwardFailure,
+        received: usize,
+        error: Option<&reqwest::Error>,
+    ) -> Value {
+        use std::error::Error;
+
+        let mut io_kind = None;
+        let mut closed_by_peer = false;
+        let mut source = error.and_then(Error::source);
+        for _ in 0..16 {
+            let Some(cause) = source else { break };
+            if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+                io_kind = Some(format!("{:?}", io.kind()));
+                closed_by_peer |= matches!(
+                    io.kind(),
+                    std::io::ErrorKind::ConnectionReset
+                        | std::io::ErrorKind::ConnectionAborted
+                        | std::io::ErrorKind::BrokenPipe
+                        | std::io::ErrorKind::UnexpectedEof
+                );
+            }
+            // Hyper's incomplete-message error has no public reqwest
+            // category. Recognize its fixed wording, but never log the
+            // source's text: other errors may contain private URLs or data.
+            closed_by_peer |= cause.to_string() == "connection closed before message completed";
+            source = cause.source();
+        }
+        json!({
+            "event": "inference_forward_failed",
+            "endpoint": self.endpoint,
+            "phase": phase,
+            "reason": reason,
+            "elapsed_ms": self.started.elapsed().as_millis(),
+            "at_unix_ms": std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis()),
+            "request_body_bytes": self.request_body_bytes,
+            "bytes_received": received,
+            // reqwest does not expose socket-write progress or pool reuse.
+            // The supplied body length is not proof those bytes were sent.
+            "bytes_sent": null,
+            "connection_reused": null,
+            "timeout": error.is_some_and(reqwest::Error::is_timeout),
+            "connect": error.is_some_and(reqwest::Error::is_connect),
+            "body": error.is_some_and(reqwest::Error::is_body),
+            "request": error.is_some_and(reqwest::Error::is_request),
+            "closed_by_peer": closed_by_peer,
+            "io_kind": io_kind,
+        })
+    }
+
+    fn failed(
+        &self,
+        phase: &'static str,
+        reason: ForwardFailure,
+        received: usize,
+        error: Option<&reqwest::Error>,
+    ) {
+        capyctl_domain::role_log::event(self.event(phase, reason, received, error));
+    }
+}
+
 /// The only upstream paths a forwarder may reach on an engine.
 ///
 /// SPEC §10: the router relays inference and nothing else. An engine also serves
@@ -921,14 +1012,15 @@ impl ChatHttp {
     /// host ingress only). `trace` goes as the W3C `traceparent` and
     /// `tracestate` headers (ADR 0037 §6: the router decided this lane
     /// carries them).
-    async fn post(
+    async fn post<'a>(
         &self,
-        url: &reqwest::Url,
+        url: &'a reqwest::Url,
         body: Vec<u8>,
         request_id: Option<&str>,
         trace: Option<&crate::traits::TraceHeaders>,
         unverified: fn() -> AdapterError,
-    ) -> Result<reqwest::Response, AdapterError> {
+    ) -> Result<(reqwest::Response, ForwardDiagnostic<'a>), AdapterError> {
+        let diagnostic = ForwardDiagnostic::new(url.path(), body.len());
         let mut send = self
             .client
             .post(url.clone())
@@ -947,6 +1039,17 @@ impl ChatHttp {
             }
         }
         let response = send.send().await.map_err(|error| {
+            // reqwest combines uploading and awaiting the response head.
+            diagnostic.failed(
+                if error.is_connect() {
+                    "connect"
+                } else {
+                    "send_or_await_head"
+                },
+                ForwardFailure::Transport,
+                0,
+                Some(&error),
+            );
             // SPEC §10, ADR 0013 §10: a connection that was never established
             // carried no request, so nothing can be running for it and the
             // router may fail over. Any other transport error may follow a sent
@@ -979,7 +1082,7 @@ impl ChatHttp {
         if engine_error_status(status) {
             return Err(failed_by_engine(response, unverified).await);
         }
-        Ok(response)
+        Ok((response, diagnostic))
     }
 
     /// ADR 0030 §2: forward one decision request and read its answer whole.
@@ -1035,7 +1138,7 @@ impl ChatHttp {
         let request = body
             .encode(&[("model", &json!(self.model))])
             .map_err(|_| AdapterError::UnsupportedCapability)?;
-        let response = self
+        let (response, _) = self
             .post(&self.decisions, request, None, trace, decision_uncertain)
             .await?;
         if !response.status().is_success() || !content_type_is(&response, "application/json") {
@@ -1089,20 +1192,33 @@ impl ChatHttp {
             .map_err(|_| AdapterError::UnsupportedCapability)?;
         // ADR 0037 §6: trace headers are threaded through chat and decisions
         // forwards only; an embeddings forward sends none.
-        let response = self
+        let (response, diagnostic) = self
             .post(&self.embeddings, request, None, None, embedding_uncertain)
             .await?;
         if !response.status().is_success() || !content_type_is(&response, "application/json") {
+            diagnostic.failed(
+                "await_head",
+                ForwardFailure::UnexpectedStatusOrContentType,
+                0,
+                None,
+            );
             return Err(embedding_uncertain());
         }
-        let malformed = |malformed: crate::embedding_answer::Malformed| {
-            AdapterError::Uncertain(format!("embeddings answer malformed: {}", malformed.0))
-        };
         let mut parser = AnswerParser::new(expected, public);
         let mut client_gone = false;
+        let mut received = 0;
         let mut stream = response.bytes_stream();
         while let Some(bytes) = stream.next().await {
-            let bytes = bytes.map_err(|_| embedding_uncertain())?;
+            let bytes = bytes.map_err(|error| {
+                diagnostic.failed(
+                    "read_body",
+                    ForwardFailure::Transport,
+                    received,
+                    Some(&error),
+                );
+                embedding_uncertain()
+            })?;
+            received += bytes.len();
             sink.progressed();
             // The bytes before a break are relayed whatever the transport's
             // chunking; nothing from the break on ever is.
@@ -1111,9 +1227,25 @@ impl ChatHttp {
             if !client_gone && !relayed.is_empty() {
                 client_gone = sink.send(relayed).await.is_err();
             }
-            checked.map_err(malformed)?;
+            checked.map_err(|malformed| {
+                diagnostic.failed(
+                    "validate_body",
+                    ForwardFailure::MalformedAnswer,
+                    received,
+                    None,
+                );
+                AdapterError::Uncertain(format!("embeddings answer malformed: {}", malformed.0))
+            })?;
         }
-        let complete = parser.finish().map_err(malformed)?;
+        let complete = parser.finish().map_err(|malformed| {
+            diagnostic.failed(
+                "validate_end",
+                ForwardFailure::MalformedAnswer,
+                received,
+                None,
+            );
+            AdapterError::Uncertain(format!("embeddings answer malformed: {}", malformed.0))
+        })?;
         Ok(EmbeddingAnswered {
             inputs: expected.inputs,
             prompt_tokens: complete.prompt_tokens,
@@ -1192,7 +1324,7 @@ impl ChatHttp {
         let request = body
             .encode(&replace)
             .map_err(|_| AdapterError::UnsupportedCapability)?;
-        let response = self
+        let (response, _) = self
             .post(
                 &self.endpoint,
                 request,
@@ -1870,6 +2002,151 @@ pub(crate) mod tests {
     use crate::request::InferenceRequest;
     use crate::traits::AdapterError;
     use serde_json::{json, Value};
+
+    // T47 T21 (SPEC §§10, 13.3): a peer closing before its response head
+    // stays uncertain, but the role log records the safe transport category.
+    #[tokio::test]
+    async fn forward_diagnostics_classify_a_peer_closed_before_its_head() {
+        use tokio::io::AsyncReadExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let peer = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 1];
+            socket.read_exact(&mut request).await.unwrap();
+        });
+        let error = reqwest::Client::builder()
+            .no_proxy()
+            .retry(reqwest::retry::never())
+            .build()
+            .unwrap()
+            .get(format!("http://{address}/private?key=must-not-log"))
+            .send()
+            .await
+            .unwrap_err();
+        peer.await.unwrap();
+        let event = super::ForwardDiagnostic::new("/v1/embeddings", 4096).event(
+            "send_or_await_head",
+            super::ForwardFailure::Transport,
+            0,
+            Some(&error),
+        );
+        assert_eq!(event["event"], "inference_forward_failed");
+        assert_eq!(event["reason"], "transport");
+        assert_eq!(event["phase"], "send_or_await_head");
+        assert_eq!(event["closed_by_peer"], true);
+        assert_eq!(event["timeout"], false);
+        assert_eq!(event["request_body_bytes"], 4096);
+        assert_eq!(event["bytes_received"], 0);
+        assert!(event["bytes_sent"].is_null());
+        assert!(event["connection_reused"].is_null());
+        let logged = event.to_string();
+        assert!(!logged.contains("must-not-log"));
+        assert!(!logged.contains("/private"));
+        assert!(!logged.contains(&address.to_string()));
+    }
+
+    // T47 T21: timeout diagnostics report measured progress, not arbitrary
+    // error text, request contents, credentials or an invented sent count.
+    #[tokio::test]
+    async fn forward_diagnostics_report_timeout_without_upstream_secrets() {
+        use std::time::Duration;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let peer = tokio::spawn(async move {
+            let (_socket, _) = listener.accept().await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let error = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_millis(50))
+            .build()
+            .unwrap()
+            .post(format!("http://{address}/private?key=must-not-log"))
+            .bearer_auth("secret-credential")
+            .body("secret-input")
+            .send()
+            .await
+            .unwrap_err();
+        peer.abort();
+        let event = super::ForwardDiagnostic::new("/v1/embeddings", 12).event(
+            "read_body",
+            super::ForwardFailure::Transport,
+            128,
+            Some(&error),
+        );
+        assert_eq!(event["timeout"], true);
+        assert_eq!(event["bytes_received"], 128);
+        assert!(event["elapsed_ms"].is_number());
+        assert!(event["at_unix_ms"].is_number());
+        let logged = event.to_string();
+        for private in [
+            "must-not-log",
+            "secret-credential",
+            "secret-input",
+            "/private",
+        ] {
+            assert!(!logged.contains(private));
+        }
+    }
+
+    // T21 T47: a zero-retention request needs no content-bearing diagnostic
+    // fields; validation uses only a closed category, not the rejected value.
+    #[test]
+    fn forward_diagnostics_have_a_closed_content_free_schema() {
+        for (phase, reason, category) in [
+            (
+                "await_head",
+                super::ForwardFailure::UnexpectedStatusOrContentType,
+                "unexpected_status_or_content_type",
+            ),
+            (
+                "validate_body",
+                super::ForwardFailure::MalformedAnswer,
+                "malformed_answer",
+            ),
+            (
+                "validate_end",
+                super::ForwardFailure::MalformedAnswer,
+                "malformed_answer",
+            ),
+        ] {
+            let event =
+                super::ForwardDiagnostic::new("/v1/embeddings", 64).event(phase, reason, 32, None);
+            assert_eq!(event["reason"], category);
+            assert_eq!(event["phase"], phase);
+            assert_eq!(event["bytes_received"], 32);
+            let fields: std::collections::BTreeSet<_> = event
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            assert_eq!(
+                fields,
+                std::collections::BTreeSet::from([
+                    "event",
+                    "endpoint",
+                    "phase",
+                    "reason",
+                    "elapsed_ms",
+                    "at_unix_ms",
+                    "request_body_bytes",
+                    "bytes_received",
+                    "bytes_sent",
+                    "connection_reused",
+                    "timeout",
+                    "connect",
+                    "body",
+                    "request",
+                    "closed_by_peer",
+                    "io_kind",
+                ])
+            );
+        }
+    }
 
     // T41 (ADR 0023 §7): the final chunk's `tensorfold` object survives
     // collection, beside usage.
@@ -3855,7 +4132,6 @@ pub(crate) mod tests {
             "two fresh requests, with no reset or replay of a reused upload"
         );
     }
-
 
     /// ADR 0036 §3-§4: the engine receives the served name; the client
     /// receives the answer as it streams, with the public name in `model`,
