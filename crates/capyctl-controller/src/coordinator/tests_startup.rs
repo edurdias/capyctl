@@ -120,6 +120,92 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
     .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
 }
 
+// T49 T07 (SPEC R01; ADR 0038 amendment): pre-holdout stored revisions
+// retain TRT decoding, but neither a local nor remote driver may launch them.
+// Other engines continue on the same coordinator after this refusal.
+#[tokio::test]
+async fn a_stored_tensorrt_revision_is_refused_before_driver_or_reservation() {
+    let (_dir, owner, available, observations) = setup().await;
+    let held = {
+        let o = owner.lock().unwrap();
+        let source: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../capyctl-config/tests/fixtures/effective-vllm-golden.json"
+        ))
+        .unwrap();
+        let mut host = source["input"]["host"].clone();
+        let profile = &mut host["runtime_profiles"]["local"];
+        profile["engine"] = serde_json::json!("tensorrt-llm");
+        profile["executable"] = serde_json::json!("/opt/trt/bin/trtllm-serve");
+        profile["build_fingerprint"] = serde_json::json!("1.2.1");
+        profile["args"] = serde_json::json!([]);
+        profile["env"] = serde_json::json!({});
+        profile["security"]["deep_park"] = serde_json::json!("disabled");
+        let mut deployment = source["input"]["deployment"].clone();
+        deployment["name"] = serde_json::json!("historical-trt");
+        deployment["routes"] = serde_json::json!(["historical-trt"]);
+        deployment["residency"] = serde_json::json!("restart_only");
+        deployment["engine_config"] = serde_json::json!({"memory":{"kv_cache":"4GiB"}});
+        // The low-level stored format remains supported for historical data;
+        // management admission, not decoding, owns the release restriction.
+        let receipt = o
+            .store()
+            .create_stopped_managed_configuration(
+                o.session(),
+                "owner",
+                "historical-trt",
+                &serde_json::json!({"config":deployment}).to_string(),
+                &host,
+                1700,
+            )
+            .unwrap();
+        DeploymentFence {
+            deployment_id: receipt.deployment_id,
+            revision: receipt.revision,
+            generation: receipt.generation,
+        }
+    };
+    let healthy = Gate::new(false);
+    healthy.release.add_permits(1);
+    let built = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = built.clone();
+    let w = OwnedCoordinator::spawn(
+        owner.clone(),
+        Arc::new(Observations(observations)),
+        Arc::new(|| Ok(1900)),
+        CoordinatorOptions::default(),
+        Arc::new(move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok(test_driver(healthy.clone()))
+        }),
+    )
+    .unwrap();
+    let start = w.start(&held, 60_000).unwrap();
+    assert_eq!(
+        start.wait(Duration::from_secs(10)).await.unwrap(),
+        InitializeStatus::Closed
+    );
+    assert_eq!(built.load(Ordering::SeqCst), 0);
+    assert!(footprint(&owner, &held.deployment_id).is_none());
+    {
+        let o = owner.lock().unwrap();
+        let journal = o.store().journal_evidence(start.operation_id()).unwrap();
+        assert!(journal
+            .iter()
+            .any(|entry| { entry.contains("engine_unavailable_in_release:tensorrt_llm") }));
+        assert_eq!(o.store().attempts(&held).unwrap().unwrap().attempts, 1);
+    }
+    assert_eq!(
+        w.start(&available, 60_000)
+            .unwrap()
+            .wait(Duration::from_secs(10))
+            .await
+            .unwrap(),
+        InitializeStatus::Completed
+    );
+    assert_eq!(built.load(Ordering::SeqCst), 1);
+    w.shutdown().await.unwrap();
+}
+
 /// T26 T27: the fixture's deployments reserve a 10 GiB startup peak (their
 /// declared cold phase) and 8 GiB once Ready. With a 19 GiB limit both peaks
 /// do not fit together, but one peak beside the other's steady footprint

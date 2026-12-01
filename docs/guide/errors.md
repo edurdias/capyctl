@@ -4,6 +4,13 @@ Every CapyCTL command exits 0 on success. On failure it prints one line to
 standard error, `error [<code>]: <message>`, and exits with the status below.
 With `--format json` the error is a JSON object with `code` and `message`.
 
+TensorRT-LLM is held out of 0.2.0 (ADR 0038; SPEC R01, T49).
+Registration reports exit 5 with the reason below. Explicit local-engine
+configuration, validation and deployment management report `invalid_config`
+with `engine_unavailable_in_release:tensorrt_llm` in the message; launch
+refuses the same reason. Historical profiles are skipped with a named
+warning rather than stopping unrelated profiles.
+
 | Exit | Code | What it means | What to do |
 |---|---|---|---|
 | 2 | `invalid_config` | A document or command argument is invalid. | Run `capyctl validate config --file <file>` and fix what it reports. |
@@ -43,6 +50,7 @@ With `--format json` the error is a JSON object with `code` and `message`.
 | 5 | `tensor_parallel_indivisible` | On vLLM or SGLang, `tensor_parallel` does not divide the model's attention heads; the message names the head count and the numbers that divide it. | Use one of the numbers the message names, or `topology: auto`. |
 | 5 | `unsupported_gpu_topology` | The machine has both an integrated and a discrete GPU. | Not supported in this release. |
 | 5 | `host_backed_unavailable` | `residency: host_backed` on unified memory. | Use `deep`, or leave `residency` out. |
+| 5 | `engine_unavailable_in_release:tensorrt_llm` | TensorRT-LLM is unavailable in 0.2.0. Its required single-process mode leaves `/metrics` iteration statistics empty in 1.2.1 and 1.4.0rc3, so CapyCTL cannot prove the KV pool. `engine add` refuses before probes or writes, including custom versions and deep-park requests. | Use another engine until its 0.2.x return; remove a saved profile with `capyctl engine remove <name>`. |
 | 5 | `capability_missing`, `capability_missing:deep_park` | `--deep-park enabled` on an engine that cannot park (TensorFold, llama.cpp, TensorRT-LLM, a custom engine), or a deployment asking such an engine to park (`residency: deep` or `host_backed`); on TensorFold's native line also `kv_cache_dtype` (its KV cache is BF16), `model.draft` or a `--drafter` argument (it drafts with the checkpoint's own MTP head). | Leave `--deep-park` out; use `residency: restart_only`; on TensorFold native, remove `kv_cache_dtype`, `model.draft` and `--drafter` (`--no-drafts` turns drafting off). |
 | 5 | `group_shape_unsupported`, `group_shape_unsupported:<engine>` | More than one rank per machine in a group, `pipeline_parallel` above 1 on one machine, or a shape the engine cannot run (TensorFold 0.6 runs `tensor_parallel: 2` on exactly two machines, and TensorFold's native line serves no group, `group_shape_unsupported:tensorfold`; a custom engine, `group_shape_unsupported:custom`, runs on one machine only). | Use one machine per rank and a shape the engine supports ([Groups across machines](engines.md#groups-across-machines)); on one machine use `tensor_parallel` only; for a custom engine or TensorFold native, remove `topology` and use `instances` for more copies. |
 | 5 | `group_instances_unsupported` | `instances` above 1 with a `topology` across machines. | Deploy one group per deployment. |

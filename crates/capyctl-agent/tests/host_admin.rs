@@ -157,6 +157,95 @@ fn custom_profiles(target: &Target) -> serde_json::Map<String, Value> {
         .profiles
 }
 
+// T49 T37, SPEC R01 / ADR 0038: local and remote registration boundaries
+// refuse before measurement, execution, file writes or publication. A custom
+// manifest or a previously confirmed add is not an escape hatch.
+#[tokio::test]
+async fn held_out_tensorrt_llm_refuses_every_registration_entrypoint() {
+    let dir = private_dir();
+    let target = host(dir.path());
+    let env = dir.path().join("trt");
+    let site = env.join("lib/python3.12/site-packages");
+    let dist = site.join("tensorrt_llm-1.2.1.dist-info");
+    std::fs::create_dir_all(&dist).unwrap();
+    std::fs::create_dir_all(site.join("tensorrt_llm")).unwrap();
+    std::fs::write(
+        dist.join("METADATA"),
+        "Name: tensorrt_llm\nVersion: 1.2.1\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(env.join("bin")).unwrap();
+    std::fs::write(env.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+    let marker = dir.path().join("ran");
+    let executable = env.join("bin/trtllm-serve");
+    for path in [&executable, &env.join("bin/python3")] {
+        script(path, &format!("touch {}; exit 9", marker.display()));
+    }
+    let search = search(dir.path());
+    let toolchain = Toolchain {
+        cuda_home_env: None,
+        search: &search,
+    };
+    let measurer = Arc::new(InstallationMeasurer::new());
+    let role = Role::published();
+    let roots = roots(dir.path(), vec![]);
+    let before = std::fs::read(&target.role_document).unwrap();
+    for deep_park in [None, Some(true)] {
+        let mut request = builtin(&env, false);
+        request.deep_park = deep_park;
+        let refused = host_admin::preview_builtin(&target, &request, &toolchain, &measurer)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "engine_unavailable_in_release:tensorrt_llm");
+        for approval in [
+            BuiltinApproval::Operator,
+            BuiltinApproval::Detected(&roots),
+            BuiltinApproval::Confirmed {
+                digest: "sha256:old",
+                typed_name: "tensorrt-llm",
+            },
+        ] {
+            let refused =
+                host_admin::add_builtin(&target, &request, &toolchain, approval, &measurer, &role)
+                    .await
+                    .unwrap_err();
+            assert_eq!(refused.code, "engine_unavailable_in_release:tensorrt_llm");
+        }
+        let request = CustomEngine {
+            host_id: "h1".into(),
+            operation: CustomOperation::Add,
+            name: "custom-trt".into(),
+            executable: executable.clone(),
+            manifest: ManifestInput::Remote(MANIFEST.into()),
+            deep_park,
+            drift: InstallationDrift::Warn,
+            env: BTreeMap::new(),
+            approved_env: vec![],
+        };
+        let refused = host_admin::preview_custom(&target, &request, &measurer)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "engine_unavailable_in_release:tensorrt_llm");
+        let refused = host_admin::confirm_custom(
+            &target,
+            &request,
+            "sha256:old",
+            "custom-trt",
+            &measurer,
+            &role,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.code, "engine_unavailable_in_release:tensorrt_llm");
+    }
+    assert_eq!(role.asked(), 0);
+    assert_eq!(std::fs::read(&target.role_document).unwrap(), before);
+    assert!(!target.engines.exists());
+    assert!(!custom_engines_beside(&target.engines).exists());
+    assert_eq!(std::fs::read_dir(&target.state_dir).unwrap().count(), 0);
+    assert!(!marker.exists());
+}
+
 // ADR 0040 §10: an installation outside the role's HOME and PATH is found
 // only when its directory is passed as an extra search directory.
 #[test]

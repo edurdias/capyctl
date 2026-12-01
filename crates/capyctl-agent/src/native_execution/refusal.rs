@@ -320,17 +320,16 @@ impl NativeHostExecution {
         plan: &SingleLaunchPlan,
         reading: GpuReading,
     ) -> Result<(), LaunchVerdict> {
-        // Found live 2026-10-03: another program listening on the leased
-        // engine port answered the new engine's readiness probe, which then
-        // treated it as an engine it could not prove its own and stopped the
-        // launch. A port in use is refused before anything starts. ADR 0028
-        // §8: a group worker other than SGLang's leases none.
-        if let Some(port) = super::leased_port(command) {
-            engine_port_free(port)?;
-        }
         if self.pre_admitted(command) {
             let refused = LaunchVerdict::Refused;
             let effective = self.resolve(command).map_err(|_| refused("unauthorized"))?;
+            // SPEC R01/T49, ADR 0038: cached admission is not a holdout bypass.
+            if effective.profile.engine == capyctl_config::engine_policy::Engine::TensorrtLlm {
+                return Err(refused("engine_unavailable_in_release:tensorrt_llm"));
+            }
+            if let Some(port) = super::leased_port(command) {
+                engine_port_free(port)?;
+            }
             self.admit_llamacpp_config(&effective)?;
             crate::runtime_integrity::verify(
                 &self.runtime_dir,
@@ -355,6 +354,15 @@ impl NativeHostExecution {
     ) -> Result<(), LaunchVerdict> {
         let refused = LaunchVerdict::Refused;
         let effective = self.resolve(command).map_err(|_| refused("unauthorized"))?;
+        // SPEC R01/T49, ADR 0038 amendment: previously approved documents
+        // retain decoding, not permission to launch in 0.2.0.
+        if effective.profile.engine == capyctl_config::engine_policy::Engine::TensorrtLlm {
+            return Err(refused("engine_unavailable_in_release:tensorrt_llm"));
+        }
+        // ADR 0028 §8: refuse an occupied leased port before anything starts.
+        if let Some(port) = super::leased_port(command) {
+            engine_port_free(port)?;
+        }
         // ADR 0029 §6: a machine-wide llama.cpp `config.ini` (one that
         // appeared after registration) refuses the launch before any effect.
         self.admit_llamacpp_config(&effective)?;

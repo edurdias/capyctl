@@ -3581,7 +3581,7 @@ impl SessionExecution for NativeHostExecution {
     fn inventory(&self) -> Option<pb::ReportInventory> {
         // ADR 0018 §3: the accepted set describes what this host publishes.
         let set = self.profiles.accepted();
-        let mut inventory = set.inventory.clone();
+        let mut inventory = set.publication_inventory();
         // ADR 0008: status carries installation drift and missing capabilities.
         set.installations.overlay(&mut inventory.profiles);
         // SPEC §7.2 / ADR 0019: each domain is refreshed from its own source.
@@ -7150,6 +7150,40 @@ mod tests {
         launch.identity.profile_fingerprint = "1.2.1".into();
         launch.identity.payload_digest = launch.canonical_digest();
         (launch, plan)
+    }
+
+    // T49 TR7, SPEC R01 / ADR 0038 amendment: historical launch plans are
+    // refused before integrity checks, measurement, ports or per-launch effects.
+    #[test]
+    fn release_holdout_refuses_a_previously_approved_tensorrt_llm_launch() {
+        let root = directory();
+        let identity_dir = directory();
+        let (executor, deployment, policy) = tensorrt_llm_fixture(root.path(), identity_dir.path());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (launch, plan) = tensorrt_llm_launch(
+            root.path(),
+            &deployment,
+            &policy,
+            listener.local_addr().unwrap().port(),
+        );
+        let refusal = Err(LaunchVerdict::Refused(
+            "engine_unavailable_in_release:tensorrt_llm",
+        ));
+        assert_eq!(
+            executor.admit_launch_full(&launch, &plan, GpuReading::Now),
+            refusal
+        );
+        assert_eq!(
+            executor.admit_launch(&launch, &plan, GpuReading::Now),
+            refusal
+        );
+        assert!(capyctl_protocol::execution::is_policy_refusal(
+            "engine_unavailable_in_release:tensorrt_llm"
+        ));
+        assert!(std::fs::read_dir(root.path().join("rendezvous"))
+            .unwrap()
+            .next()
+            .is_none());
     }
 
     // T49 T16 (ADR 0038 §3, §13): the host resolves and prepares a

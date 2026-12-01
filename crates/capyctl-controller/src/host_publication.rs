@@ -31,9 +31,17 @@ pub fn eligible(inventory: &ReportInventory) -> bool {
     inventory.profiles.iter().any(|profile| {
         !matches!(profile.eligibility.as_str(), "disabled" | "unsupported")
             && config.profiles.get(&profile.name).is_some_and(|approved| {
-                // The same derivation the host uses when it reports the profile.
-                approved["build_fingerprint"].as_str().unwrap_or("unknown")
-                    == profile.build_fingerprint
+                // SPEC R01/T49; ADR 0038: an older host's raw inventory is
+                // not evidence that its release-held-out engine can run.
+                approved["engine"]
+                    .as_str()
+                    .and_then(capyctl_config::engine_policy::Engine::from_name)
+                    .is_some_and(|engine| {
+                        capyctl_config::registration::check_release_availability(engine).is_ok()
+                    })
+                    // The same derivation the host uses when it reports the profile.
+                    && approved["build_fingerprint"].as_str().unwrap_or("unknown")
+                        == profile.build_fingerprint
             })
     })
 }
@@ -237,7 +245,7 @@ pub fn republish(
     inventory: &ReportInventory,
     previous: &ReportInventory,
 ) -> Result<(), String> {
-    let config =
+    let mut config =
         capyctl_config::remote_roles::HostConfig::parse(&inventory.approved_host_config_json)
             .map_err(|e| format!("the document is not a valid host document: {}", e.detail))?;
     if capyctl_config::remote_resources::policy_fingerprint(&config.document)
@@ -245,15 +253,11 @@ pub fn republish(
     {
         return Err("the document does not match its fingerprint".into());
     }
-    let old = capyctl_config::remote_roles::HostConfig::parse(&previous.approved_host_config_json)
-        .map_err(|_| "the approved document could not be read".to_owned())?;
-    for added in capyctl_config::registration::added_profiles(&old.document, &config.document) {
-        capyctl_config::registration::check_profile(
-            &added,
-            &config.document["runtime_profiles"][&added],
-        )
-        .map_err(|e| format!("profile {added}: {}", e.detail))?;
-    }
+    let mut old =
+        capyctl_config::remote_roles::HostConfig::parse(&previous.approved_host_config_json)
+            .map_err(|_| "the approved document could not be read".to_owned())?;
+    // SPEC R01/T49; ADR 0038: validate added runnable profiles only, after
+    // authenticating the original source. Keep that source for diagnostics.
     let publication = capyctl_store::host_publication::HostPublication {
         host_id: host_id.into(),
         config_json: config.document.to_string(),
@@ -261,6 +265,15 @@ pub fn republish(
         fingerprint: inventory.policy_fingerprint.clone(),
         received_at_ms: capyctl_protocol::now_unix_ms(),
     };
+    capyctl_config::registration::filter_runtime_profiles(&mut old.document);
+    capyctl_config::registration::filter_runtime_profiles(&mut config.document);
+    for added in capyctl_config::registration::added_profiles(&old.document, &config.document) {
+        capyctl_config::registration::check_profile(
+            &added,
+            &config.document["runtime_profiles"][&added],
+        )
+        .map_err(|e| format!("profile {added}: {}", e.detail))?;
+    }
     let state = state
         .lock()
         .map_err(|_| "the server could not record the publication".to_owned())?;
@@ -316,6 +329,90 @@ mod tests {
             host[key] = value.clone();
         }
         host
+    }
+
+    // T49 T33 (SPEC R01; ADR 0038): raw inventories still decode, but TRT
+    // alone grants no placement; an unrelated runnable profile still does.
+    #[test]
+    fn a_held_out_inventory_profile_never_grants_eligibility() {
+        let mut host = document(json!({}));
+        let mut held = host["runtime_profiles"]["local"].clone();
+        held["engine"] = json!("tensorrt-llm");
+        held["security"]["deep_park"] = json!("disabled");
+        host["runtime_profiles"]["held"] = held;
+        let mut inventory = ReportInventory {
+            approved_host_config_json: host.to_string(),
+            profiles: vec![capyctl_protocol::pb::RuntimeProfileStatus {
+                name: "held".into(),
+                build_fingerprint: "0.32.0".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(!eligible(&inventory));
+        inventory
+            .profiles
+            .push(capyctl_protocol::pb::RuntimeProfileStatus {
+                name: "local".into(),
+                build_fingerprint: "0.32.0".into(),
+                ..Default::default()
+            });
+        assert!(eligible(&inventory));
+    }
+
+    // T49 T33 (SPEC R01; ADR 0038): a peer's fingerprint authenticates its
+    // source, not its filtered approval. Live updates remain fenced and may
+    // add runnable profiles beside historical TRT without reapproving TRT.
+    #[test]
+    fn live_republication_fences_the_source_but_updates_filtered_approval() {
+        let lab = Hosts::new();
+        let host = &lab.hosts[0];
+        let mut original = document(json!({}));
+        let mut held = original["runtime_profiles"]["local"].clone();
+        held["engine"] = json!("tensorrt-llm");
+        held["security"]["deep_park"] = json!("disabled");
+        original["runtime_profiles"]["held"] = held;
+        let inventory = |document: &Value| ReportInventory {
+            approved_host_config_json: document.to_string(),
+            policy_fingerprint: capyctl_config::remote_resources::policy_fingerprint(document),
+            host_boot_id: "boot-a".into(),
+            ..Default::default()
+        };
+        let previous = inventory(&original);
+        {
+            let o = lab.state.lock().unwrap();
+            o.store()
+                .publish_host_configuration(&capyctl_store::host_publication::HostPublication {
+                    host_id: host.clone(),
+                    config_json: original.to_string(),
+                    boot_id: "boot-a".into(),
+                    fingerprint: previous.policy_fingerprint.clone(),
+                    received_at_ms: 1000,
+                })
+                .unwrap();
+        }
+        let mut updated = original.clone();
+        updated["runtime_profiles"]["other"] = original["runtime_profiles"]["local"].clone();
+        let next = inventory(&updated);
+        republish(&lab.state, host, &next, &previous).unwrap();
+        assert!(republish(&lab.state, host, &previous, &previous).is_err());
+        let o = lab.state.lock().unwrap();
+        let saved = o.store().host_publication(host).unwrap().unwrap();
+        let approved: Value = serde_json::from_str(&saved.config_json).unwrap();
+        assert!(approved["runtime_profiles"].get("held").is_none());
+        assert!(approved["runtime_profiles"].get("other").is_some());
+        assert_eq!(
+            saved.fingerprint,
+            capyctl_config::remote_resources::policy_fingerprint(&approved)
+        );
+        assert_eq!(
+            o.store()
+                .host_publication_source(host)
+                .unwrap()
+                .unwrap()
+                .fingerprint,
+            next.policy_fingerprint
+        );
     }
 
     fn identity(role: &str, pid: u32) -> ProcessIdentity {

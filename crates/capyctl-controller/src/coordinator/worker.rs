@@ -2838,6 +2838,13 @@ async fn drive(
     contended: &AtomicBool,
     trace: &crate::activation_trace::StepParent,
 ) -> Result<(), CoordinatorError> {
+    // SPEC R01/T49; ADR 0038 amendment: stored pre-holdout revisions still
+    // decode, but cannot launch locally or remotely. Refuse before probes,
+    // driver construction, reclamation or resource reservation.
+    capyctl_config::registration::check_release_availability(work.effective().profile.engine)
+        .map_err(|error| {
+            CoordinatorError::Service(RuntimeError::Refused(error.to_string()).to_string())
+        })?;
     // ADR 0037 §4: `capyctl.reserve` is the start's admission: the host's
     // fresh observation, reclaiming parked instances, and the armed
     // reservation. A step left by an early return ends failed.

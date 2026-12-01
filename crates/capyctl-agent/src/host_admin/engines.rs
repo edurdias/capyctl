@@ -123,6 +123,15 @@ fn check_builtin(
     toolchain: &Toolchain<'_>,
 ) -> Result<Checked, HostAdminError> {
     let resolved = resolve(&request.path).map_err(|e| error(e.code(), e.to_string()))?;
+    // SPEC R01/T49, ADR 0038 amendment: refuse the release holdout before
+    // version checks, fingerprints, probes, registration writes or publication.
+    if resolved.engine == Engine::TensorrtLlm {
+        return Err(error(
+            "engine_unavailable_in_release:tensorrt_llm",
+            "TensorRT-LLM is unavailable in CapyCTL 0.2.0; it returns in 0.2.x; \
+             nothing was written",
+        ));
+    }
     // ADR 0039 §1: the line is the installation's form, fixed by resolution.
     let native = resolved.engine == Engine::Tensorfold && resolved.line.is_native();
     let name = request

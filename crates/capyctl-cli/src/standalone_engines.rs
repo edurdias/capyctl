@@ -37,9 +37,12 @@ fn with_models(
 
 /// What the embedded host publishes, and how to rebuild it.
 pub struct EmbeddedHost {
-    /// The host document the management configuration source composes every
-    /// deployment against (`SharedConfigurationSource::new_shared`).
+    /// The runnable host document; management uses `publication` instead so
+    /// saved held-out profile names can still receive a precise refusal.
     document: Arc<RwLock<Value>>,
+    /// SPEC R01/T49, ADR 0038: held-out source profiles stay visible to
+    /// management diagnostics, separately from the runnable document.
+    publication: Arc<RwLock<Value>>,
     installations: Arc<EmbeddedInstallations>,
     named: RwLock<Vec<NamedInstallation>>,
     environment_fingerprint: String,
@@ -75,6 +78,7 @@ impl EmbeddedHost {
         engine_ports: (u16, u16),
         groups: capyctl_config::groups_policy::StatedGroups,
         stated_host: Value,
+        held_out_profiles: Map<String, Value>,
     ) -> Arc<Self> {
         let named = with_models(named, &models);
         let mut document = crate::standalone_config::host_policy(
@@ -93,6 +97,11 @@ impl EmbeddedHost {
             .expect("the stated memory limits were checked when the declared host was built");
         // ADR 0033 §9, §10: the stated `lmcache` and `retention`, published.
         capyctl_config::standalone::publish_host_settings(&mut document, &stated_host);
+        let mut publication = document.clone();
+        publication["runtime_profiles"]
+            .as_object_mut()
+            .expect("generated runtime profiles are a mapping")
+            .extend(held_out_profiles);
         let installations = EmbeddedInstallations::new();
         for n in &named {
             installations.register(
@@ -104,6 +113,7 @@ impl EmbeddedHost {
         }
         Arc::new(Self {
             document: Arc::new(RwLock::new(document)),
+            publication: Arc::new(RwLock::new(publication)),
             installations,
             named: RwLock::new(named),
             environment_fingerprint,
@@ -140,7 +150,7 @@ impl EmbeddedHost {
 
     /// The shared document, for the management configuration source.
     pub fn shared_document(&self) -> Arc<RwLock<Value>> {
-        self.document.clone()
+        self.publication.clone()
     }
 
     pub fn installations(&self) -> Arc<EmbeddedInstallations> {
@@ -173,9 +183,13 @@ impl EmbeddedHost {
 
     /// Swap in `named`: the installation registry first (so a launch on a new
     /// profile is measured), then the host document. Blocking.
-    pub fn replace(&self, named: Vec<NamedInstallation>) -> Result<(), String> {
+    fn replace(
+        &self,
+        named: Vec<NamedInstallation>,
+        document: Value,
+        publication: Value,
+    ) -> Result<(), String> {
         let named = with_models(named, &self.models);
-        let document = self.document_for(&named);
         for n in &named {
             self.installations.register(
                 &n.profile,
@@ -194,6 +208,10 @@ impl EmbeddedHost {
             .write()
             .map_err(|_| "host document lock poisoned")? = document;
         *self
+            .publication
+            .write()
+            .map_err(|_| "host publication lock poisoned")? = publication;
+        *self
             .named
             .write()
             .map_err(|_| "installation list lock poisoned")? = named;
@@ -209,6 +227,16 @@ fn custom_of(named: &NamedInstallation) -> Option<capyctl_config::custom::Custom
         .registered
         .as_ref()
         .and_then(capyctl_agent::installation::custom_profile)
+}
+
+/// SPEC R01/T49, ADR 0038: retain only recognized held-out source objects,
+/// not unknown engine kinds or runnable installations.
+pub(crate) fn held_out_profiles(file: &EnginesFile) -> Map<String, Value> {
+    file.profiles
+        .iter()
+        .filter(|(_, profile)| profile["engine"].as_str() == Some("tensorrt-llm"))
+        .map(|(name, profile)| (name.clone(), profile.clone()))
+        .collect()
 }
 
 /// The standalone role's control-socket handler.
@@ -232,9 +260,15 @@ fn refused(code: &str, message: impl Into<String>) -> Value {
 /// What `registered` plus the environment would publish, or the refusal.
 fn resolve(
     provider: &dyn EngineProvider,
-    registered: &Map<String, Value>,
+    file: &EnginesFile,
 ) -> Result<Vec<NamedInstallation>, Value> {
-    for (name, profile) in registered {
+    // SPEC R01/T49, ADR 0038: reload skips and names unavailable profiles,
+    // exactly as startup does, without changing the registration file.
+    let (registered, skipped) = file.runnable();
+    for profile in skipped {
+        crate::roles::role_warning(&profile.warning(&file.path));
+    }
+    for (name, profile) in &registered {
         check_profile(name, profile).map_err(|e| {
             refused(
                 "publish_rejected",
@@ -242,7 +276,7 @@ fn resolve(
             )
         })?;
     }
-    provider.installations(registered).map_err(|e| match e {
+    provider.installations(&registered).map_err(|e| match e {
         ProviderError::ProfileExists(name) => refused(
             "profile_exists",
             format!("{name} is already an environment profile; remove it and register it under another --name"),
@@ -305,15 +339,24 @@ fn reload(
     host_id: &str,
 ) -> Value {
     let registered = match EnginesFile::load_with_custom(engines) {
-        // ADR 0018 amendment A3: an unknown engine kind is skipped, as at start.
-        Ok(file) => file.runnable().0,
+        Ok(file) => file,
         Err(e) => return refused("invalid_config", format!("{}: {}", e.path, e.detail)),
     };
     let named = match resolve(provider, &registered) {
         Ok(named) => named,
         Err(reply) => return reply,
     };
-    if host.document_for(&named) == host.document() {
+    let document = host.document_for(&named);
+    let mut publication = document.clone();
+    publication["runtime_profiles"]
+        .as_object_mut()
+        .expect("generated runtime profiles are a mapping")
+        .extend(held_out_profiles(&registered));
+    if host
+        .publication
+        .read()
+        .is_ok_and(|current| *current == publication)
+    {
         return json!({"ok": true, "published": "unchanged"});
     }
     // ADR 0018 §4 (review decision I3): the server's rule. A published
@@ -332,7 +375,7 @@ fn reload(
         }
         _ => return refused("internal", "the embedded host's profiles could not be recorded"),
     }
-    match host.replace(named) {
+    match host.replace(named, document, publication) {
         Ok(()) => json!({"ok": true, "published": "published"}),
         Err(e) => refused("internal", e),
     }
@@ -382,12 +425,10 @@ impl StandaloneControl {
             profile.to_owned(),
         );
         tokio::task::spawn_blocking(move || {
-            let mut registered = EnginesFile::load_with_custom(&engines)
-                .map_err(|e| refused("invalid_config", format!("{}: {}", e.path, e.detail)))?
-                .runnable()
-                .0;
-            registered.remove(&name);
-            resolve(provider.as_ref(), &registered).map(|_| ())
+            let mut file = EnginesFile::load_with_custom(&engines)
+                .map_err(|e| refused("invalid_config", format!("{}: {}", e.path, e.detail)))?;
+            file.profiles.remove(&name);
+            resolve(provider.as_ref(), &file).map(|_| ())
         })
         .await
         .unwrap_or_else(|_| Err(refused("internal", "checking the engines failed")))

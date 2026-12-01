@@ -559,7 +559,7 @@ fn first_inventory(
         return startup;
     };
     let set = updates.profiles.accepted();
-    let mut inventory = set.inventory.clone();
+    let mut inventory = set.publication_inventory();
     if let Ok(reading) = crate::memory::read_host_memory() {
         let document = &set.config.document;
         let gpu = (!crate::device_domains::device_domains(document).is_empty())
@@ -840,7 +840,7 @@ async fn connect_once(
                             let _ = reply.send(PublishOutcome::SessionEnded);
                             continue;
                         };
-                        let mut inventory = set.inventory.clone();
+                        let mut inventory = set.publication_inventory();
                         inventory.envelope = Some(pb::Envelope { host_id: host.clone(), protocol_version: capyctl_protocol::PROTOCOL_VERSION.into(), ..Default::default() });
                         reports
                             .try_send(frame(agent_to_server::Msg::PublishProfiles(pb::PublishProfiles { request_id: request_id.clone(), inventory: Some(inventory) })))

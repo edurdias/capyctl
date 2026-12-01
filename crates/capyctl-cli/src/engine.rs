@@ -141,12 +141,15 @@ pub async fn execute_with(
             // ADR 0028 §2.1: refused before anything runs or is written.
             let (profile_env, approved_env) = engine_add_env(env_flags, approved_env, env)
                 .map_err(|r| error("invalid_config", r.code()))?;
-            let target = write_target(config, state_dir, env)?;
-            check_socket(&target)?;
+            // SPEC R01/T49, ADR 0038 amendment: refuse before write_target
+            // can migrate registration files, even on a first invocation.
             let path = match path {
                 Some(path) => path.clone(),
                 None => pick()?,
             };
+            refuse_release_holdout(&path)?;
+            let target = write_target(config, state_dir, env)?;
+            check_socket(&target)?;
             let request = BuiltinAdd {
                 host_id: CLI_HOST.to_owned(),
                 path,
@@ -189,6 +192,7 @@ pub async fn execute_with(
             // written.
             let (profile_env, approved_env) = engine_add_env(env_flags, approved_env, env)
                 .map_err(|r| error("invalid_config", r.code()))?;
+            refuse_release_holdout(executable)?;
             let target = write_target(config, state_dir, env)?;
             check_socket(&target)?;
             let request = CustomEngine {
@@ -211,6 +215,21 @@ pub async fn execute_with(
         }
         _ => Err(error("invalid_config", "not an engine command")),
     }
+}
+
+/// SPEC R01/T49, ADR 0038 amendment: recognize held-out built-ins without
+/// executing anything; custom executables still use their own resolver.
+fn refuse_release_holdout(path: &Path) -> Result<(), StructuredError> {
+    if capyctl_agent::engines::resolve(path)
+        .is_ok_and(|resolved| resolved.engine == Engine::TensorrtLlm)
+    {
+        return Err(error(
+            "engine_unavailable_in_release:tensorrt_llm",
+            "TensorRT-LLM is unavailable in CapyCTL 0.2.0; it returns in 0.2.x; \
+             nothing was written",
+        ));
+    }
+    Ok(())
 }
 
 fn write_target(
@@ -659,6 +678,45 @@ fn listed_lmcache(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // T49 T37, SPEC R01 / ADR 0038: the picker shares detection's candidate
+    // boundary and keeps an allowed co-installation visible.
+    #[test]
+    fn picker_candidates_omit_held_out_engines() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("venv");
+        let site = root.join("lib/python3.12/site-packages");
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::write(root.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+        for (package, version, entry) in [
+            ("tensorrt_llm", "1.4.0rc3", "trtllm-serve"),
+            ("vllm", "0.29.0", "vllm"),
+        ] {
+            let metadata = site.join(format!("{package}-{version}.dist-info"));
+            std::fs::create_dir_all(&metadata).unwrap();
+            std::fs::create_dir_all(site.join(package)).unwrap();
+            std::fs::write(
+                metadata.join("METADATA"),
+                format!("Name: {package}\nVersion: {version}\n"),
+            )
+            .unwrap();
+            std::fs::write(root.join("bin").join(entry), "").unwrap();
+        }
+        let found = host_admin::candidates(&ScanRoots {
+            extra: vec![root.clone()],
+            ..Default::default()
+        });
+        assert!(
+            found
+                .iter()
+                .any(|c| c.env == root && c.engine == Engine::Vllm),
+            "{found:?}"
+        );
+        assert!(
+            found.iter().all(|c| c.engine != Engine::TensorrtLlm),
+            "{found:?}"
+        );
+    }
 
     // T45 (ADR 0033 §§2, 9, 10): before any file is read, a profile is off
     // for the host's zero retention, then the host's `lmcache: off`, then

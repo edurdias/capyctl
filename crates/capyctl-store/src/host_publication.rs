@@ -86,6 +86,22 @@ pub(crate) fn clear_unlisted_confirmed(
     Ok(())
 }
 
+fn warn_skipped_profiles(
+    host: &str,
+    document: &serde_json::Value,
+    skipped: &[capyctl_config::registration::UnknownEngineProfile],
+) {
+    let engines = capyctl_config::registration::engines_path(std::path::Path::new(
+        document["state_dir"].as_str().unwrap_or_default(),
+    ));
+    for profile in skipped {
+        capyctl_domain::role_log::notice(
+            capyctl_domain::role_log::Level::Warning,
+            &format!("Host {host}: {}", profile.warning(&engines)),
+        );
+    }
+}
+
 impl Store {
     /// Caller authenticates transport; this transaction independently checks the
     /// retained enrolled identity/revocation before replacing its publication.
@@ -127,13 +143,18 @@ impl Store {
         {
             return Err(StoreError::Conflict);
         }
-        let config = capyctl_config::remote_roles::HostConfig::parse(&publication.config_json)
+        let mut config = capyctl_config::remote_roles::HostConfig::parse(&publication.config_json)
             .map_err(|_| StoreError::Conflict)?;
         if capyctl_config::remote_resources::policy_fingerprint(&config.document)
             != publication.fingerprint
         {
             return Err(StoreError::Conflict);
         }
+        // SPEC R01/T49; ADR 0038 amendment: authenticate the original document
+        // before filtering historical profiles; approve and fingerprint only
+        // the document this release can run.
+        let skipped = capyctl_config::registration::filter_runtime_profiles(&mut config.document);
+        let fingerprint = capyctl_config::remote_resources::policy_fingerprint(&config.document);
         let tx = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let enrolled: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM enrolled_hosts WHERE host_id=?1 AND revoked=0)",
@@ -143,7 +164,12 @@ impl Store {
         if !enrolled {
             return Err(StoreError::Conflict);
         }
-        tx.execute("INSERT INTO approved_host_publications VALUES(?1,?2,?3,?4,?5) ON CONFLICT(host_id) DO UPDATE SET config_json=excluded.config_json,boot_id=excluded.boot_id,fingerprint=excluded.fingerprint,received_at_ms=excluded.received_at_ms",params![publication.host_id,config.document.to_string(),publication.boot_id,publication.fingerprint,publication.received_at_ms])?;
+        tx.execute("INSERT INTO approved_host_publications VALUES(?1,?2,?3,?4,?5) ON CONFLICT(host_id) DO UPDATE SET config_json=excluded.config_json,boot_id=excluded.boot_id,fingerprint=excluded.fingerprint,received_at_ms=excluded.received_at_ms",params![publication.host_id,config.document.to_string(),publication.boot_id,fingerprint,publication.received_at_ms])?;
+        tx.execute(
+            "INSERT INTO raw_host_publications(host_id,config_json,fingerprint) VALUES(?1,?2,?3)
+             ON CONFLICT(host_id) DO UPDATE SET config_json=excluded.config_json,fingerprint=excluded.fingerprint",
+            params![publication.host_id, publication.config_json, publication.fingerprint],
+        )?;
         // ADR 0018 §4: any accepted publication, this startup one as well as
         // a live re-publication, clears the confirmed retirements of profiles
         // it no longer lists. A confirmed retirement of a profile still
@@ -171,11 +197,12 @@ impl Store {
             )?;
         }
         tx.commit()?;
+        warn_skipped_profiles(&publication.host_id, &config.document, &skipped);
         Ok(())
     }
     /// ADR 0018 §3, §4: replace the approved document of a connected host
     /// with a re-publication, in one transaction: the host is enrolled and
-    /// not revoked; the approved document is still `previous_fingerprint`;
+    /// not revoked; the authenticated source is still `previous_fingerprint`;
     /// only `runtime_profiles` differ; every dropped profile has a confirmed
     /// retirement, which is deleted here. Launch claims are unchanged. Any
     /// refusal rolls back, so the previous approved document stays.
@@ -196,13 +223,17 @@ impl Store {
         {
             return Err(RepublishRefusal::Invalid);
         }
-        let config = capyctl_config::remote_roles::HostConfig::parse(&publication.config_json)
+        let mut config = capyctl_config::remote_roles::HostConfig::parse(&publication.config_json)
             .map_err(|_| RepublishRefusal::Invalid)?;
         if capyctl_config::remote_resources::policy_fingerprint(&config.document)
             != publication.fingerprint
         {
             return Err(RepublishRefusal::Invalid);
         }
+        // SPEC R01/T49; ADR 0038: the sender authenticates its original
+        // document, while approval covers only release-available profiles.
+        let skipped = capyctl_config::registration::filter_runtime_profiles(&mut config.document);
+        let fingerprint = capyctl_config::remote_resources::policy_fingerprint(&config.document);
         let tx = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let enrolled: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM enrolled_hosts WHERE host_id=?1 AND revoked=0)",
@@ -214,7 +245,10 @@ impl Store {
         }
         let current: Option<(String, String)> = tx
             .query_row(
-                "SELECT config_json, fingerprint FROM approved_host_publications WHERE host_id=?1",
+                "SELECT p.config_json, COALESCE(r.fingerprint,p.fingerprint)
+                   FROM approved_host_publications p
+                   LEFT JOIN raw_host_publications r USING(host_id)
+                  WHERE p.host_id=?1",
                 [&publication.host_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -225,8 +259,9 @@ impl Store {
         if current_fingerprint != previous_fingerprint {
             return Err(RepublishRefusal::PublicationChanged);
         }
-        let old: serde_json::Value =
+        let mut old: serde_json::Value =
             serde_json::from_str(&current_json).map_err(|_| RepublishRefusal::Store)?;
+        capyctl_config::registration::filter_runtime_profiles(&mut old);
         if !capyctl_config::registration::only_profiles_differ(&old, &config.document) {
             return Err(RepublishRefusal::NotProfilesOnly);
         }
@@ -253,11 +288,17 @@ impl Store {
                 publication.host_id,
                 config.document.to_string(),
                 publication.boot_id,
-                publication.fingerprint,
+                fingerprint,
                 publication.received_at_ms
             ],
         )?;
+        tx.execute(
+            "INSERT INTO raw_host_publications(host_id,config_json,fingerprint) VALUES(?1,?2,?3)
+             ON CONFLICT(host_id) DO UPDATE SET config_json=excluded.config_json,fingerprint=excluded.fingerprint",
+            params![publication.host_id, publication.config_json, publication.fingerprint],
+        )?;
         tx.commit()?;
+        warn_skipped_profiles(&publication.host_id, &config.document, &skipped);
         Ok(())
     }
     /// SPEC §§3.1, 7.3: whether the host's latest publication advertised
@@ -303,6 +344,35 @@ impl Store {
             }
         }
         Ok(result)
+    }
+    /// SPEC R01/T49; ADR 0038: the authenticated source is diagnostic evidence,
+    /// not executable authority. Old stores have only the original approval.
+    pub fn host_publication_source(
+        &self,
+        selector: &str,
+    ) -> Result<Option<HostPublication>, StoreError> {
+        let Some(mut publication) = self.host_publication(selector)? else {
+            return Ok(None);
+        };
+        let raw: Option<(String, String)> = self
+            .conn
+            .query_row(
+                "SELECT config_json,fingerprint FROM raw_host_publications WHERE host_id=?1",
+                [&publication.host_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((document, fingerprint)) = raw {
+            let parsed = capyctl_config::remote_roles::HostConfig::parse(&document)
+                .map_err(|_| StoreError::Conflict)?;
+            if capyctl_config::remote_resources::policy_fingerprint(&parsed.document) != fingerprint
+            {
+                return Err(StoreError::Conflict);
+            }
+            publication.config_json = document;
+            publication.fingerprint = fingerprint;
+        }
+        Ok(Some(publication))
     }
     pub fn managed_configuration_source(
         &self,

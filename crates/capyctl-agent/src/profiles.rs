@@ -58,6 +58,20 @@ impl ProfileSet {
         }
     }
 
+    /// SPEC R01/T49, ADR 0038: authenticated source retains held-out profiles
+    /// for diagnostics, never as runnable installations. The approved inventory
+    /// and fingerprint remain unchanged for launch authorization and journaling.
+    pub fn publication_inventory(&self) -> pb::ReportInventory {
+        let mut inventory = self.inventory.clone();
+        if !self.config.held_out_profiles.is_empty() {
+            let document = self.config.publication_document();
+            inventory.approved_host_config_json = document.to_string();
+            inventory.policy_fingerprint =
+                capyctl_config::remote_resources::policy_fingerprint(&document);
+        }
+        inventory
+    }
+
     /// ADR 0018 §3: the host measures its profiles again and describes the
     /// new document; domains, boot id and launch claims are unchanged.
     pub fn measure(config: HostConfig, base: &pb::ReportInventory) -> Self {
@@ -173,6 +187,52 @@ mod tests {
             ..Default::default()
         };
         ProfileSet::new(config, inventory)
+    }
+
+    // T49, SPEC R01 / ADR 0038: custom-named saved TRT profiles survive
+    // publication and reload, but not runtime approval or measurements.
+    #[test]
+    fn publication_retains_held_out_source_without_runtime_installations() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = dir.path().join("host.yaml");
+        let engines = dir.path().join("engines.yaml");
+        std::fs::write(&host, HostConfig::template(dir.path())).unwrap();
+        let mut file = capyctl_config::registration::EnginesFile::load(&engines).unwrap();
+        let held = serde_json::json!({
+            "engine": "tensorrt-llm", "executable": "/missing/bin/trtllm-serve",
+            "build_fingerprint": "1.2.1",
+            "security": {"deep_park": "disabled", "trust_remote_code": false}
+        });
+        file.profiles
+            .insert("saved-custom-name".into(), held.clone());
+        std::fs::write(&engines, file.render(1)).unwrap();
+        let config = HostConfig::load_with_engines(&host, &engines).unwrap();
+        let set = ProfileSet::measure(config, &pb::ReportInventory::default());
+        assert!(!set.config.profiles.contains_key("saved-custom-name"));
+        assert!(set.inventory.profiles.is_empty());
+        let publication = set.publication_inventory();
+        let source: serde_json::Value =
+            serde_json::from_str(&publication.approved_host_config_json).unwrap();
+        assert_eq!(source["runtime_profiles"]["saved-custom-name"], held);
+        assert_eq!(
+            publication.policy_fingerprint,
+            capyctl_config::remote_resources::policy_fingerprint(&source)
+        );
+        assert_ne!(publication.policy_fingerprint, set.fingerprint);
+        assert_eq!(
+            set.fingerprint,
+            capyctl_config::remote_resources::policy_fingerprint(&set.config.document)
+        );
+        file.profiles.insert("reloaded-name".into(), held.clone());
+        std::fs::write(&engines, file.render(2)).unwrap();
+        let config = HostConfig::load_with_engines(&host, &engines).unwrap();
+        let reloaded = ProfileSet::measure(config, &set.inventory);
+        let publication = reloaded.publication_inventory();
+        let source: serde_json::Value =
+            serde_json::from_str(&publication.approved_host_config_json).unwrap();
+        assert_eq!(source["runtime_profiles"]["reloaded-name"], held);
+        assert_eq!(reloaded.fingerprint, set.fingerprint);
+        assert!(reloaded.inventory.profiles.is_empty());
     }
 
     // T34 (ADR 0018 §3): a plan is authorized against the accepted, pending

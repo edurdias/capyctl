@@ -316,6 +316,12 @@ pub struct HostConfig {
     pub runtime_dir_declared: bool,
     pub ingress: Option<HostIngress>,
     pub profiles: Map<String, Value>,
+    /// Direct document profiles skipped at load; callers emit their warnings
+    /// with the document path. Registered warnings come from `EnginesFile::runnable`.
+    pub skipped_profiles: Vec<crate::registration::UnknownEngineProfile>,
+    /// SPEC R01/T49, ADR 0038: historical TensorRT-LLM profiles retained only
+    /// for authenticated source publication, never runtime execution.
+    pub held_out_profiles: Map<String, Value>,
     /// The period of the agent's engine load reports (`load_report_interval`).
     pub load_report_interval: Duration,
     /// `shutdown.drain_timeout`: how long a signalled role lets admitted work finish.
@@ -807,6 +813,8 @@ impl HostConfig {
             runtime_dir_declared,
             ingress,
             profiles,
+            skipped_profiles: Vec::new(),
+            held_out_profiles: Map::new(),
             load_report_interval,
             drain_timeout: drain_timeout(&document)?,
             activation: host_activation(&document)?,
@@ -857,12 +865,56 @@ impl HostConfig {
     ) -> Result<Self, ConfigError> {
         let stated = crate::engine_settings::EngineOverrides::from_document(&self.document)?;
         let settings = crate::engine_settings::resolve(flags, env, &stated);
+        // SPEC R01/T49, ADR 0038 amendment: explicit local settings are an
+        // action gate, unlike historical profiles. Refuse before any probe
+        // or stated fingerprint can bypass the holdout.
+        if settings.tensorrt_llm.is_some() {
+            crate::registration::check_release_availability(
+                crate::engine_policy::Engine::TensorrtLlm,
+            )
+            .map_err(|mut error| {
+                let name = if settings.vllm.is_some()
+                    || settings.sglang.is_some()
+                    || settings.tensorfold.is_some()
+                    || settings.llamacpp.is_some()
+                {
+                    "local-tensorrt-llm"
+                } else {
+                    "local"
+                };
+                error.path = format!("runtime_profiles.{name}.engine");
+                error
+            })?;
+        }
         let overrides = self.overrides;
+        let skipped_profiles = self.skipped_profiles;
+        let held_out_profiles = self.held_out_profiles;
         let mut document = self.document;
         crate::engine_settings::apply_to_host(&mut document, &settings, probe)?;
         let mut config = Self::parse(&document.to_string())?;
         config.overrides = overrides;
+        config.skipped_profiles = skipped_profiles;
+        config.held_out_profiles = held_out_profiles;
         Ok(config)
+    }
+    /// SPEC R01/T49, ADR 0038: publish historical TensorRT-LLM profiles so a
+    /// deployment naming one receives the release refusal rather than a
+    /// missing-profile error. Runtime consumers filter this source document.
+    pub fn publication_document(&self) -> Value {
+        let mut document = self.document.clone();
+        if !self.held_out_profiles.is_empty() {
+            let profiles = document
+                .as_object_mut()
+                .expect("a parsed host is a mapping")
+                .entry("runtime_profiles")
+                .or_insert_with(|| Value::Object(Map::new()))
+                .as_object_mut()
+                .expect("a parsed host's runtime_profiles is a mapping");
+            for (name, profile) in &self.held_out_profiles {
+                profiles.insert(name.clone(), profile.clone());
+            }
+        }
+        document
     }
     pub fn template(root: &Path) -> String {
         serde_json::to_string_pretty(&json!({
@@ -912,11 +964,29 @@ impl HostConfig {
         })?;
         let document = crate::parse_document(&text)?;
         let mut document = overrides.apply_and_validate(document)?;
+        let mut held_out_profiles: Map<String, Value> = document
+            .get("runtime_profiles")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter(|(_, profile)| profile["engine"].as_str() == Some("tensorrt-llm"))
+            .map(|(name, profile)| (name.clone(), profile.clone()))
+            .collect();
+        let skipped_profiles = crate::registration::filter_runtime_profiles(&mut document);
         // ADR 0031 amendment A1: custom-engines.yaml beside it too.
         let engines = crate::registration::EnginesFile::load_with_custom(engines)?;
+        for (name, profile) in &engines.profiles {
+            if profile["engine"].as_str() == Some("tensorrt-llm") {
+                held_out_profiles
+                    .entry(name.clone())
+                    .or_insert_with(|| profile.clone());
+            }
+        }
         crate::registration::merge_into_host(&mut document, &engines)?;
         let mut config = Self::parse(&document.to_string()).map_err(|e| overrides.annotate(e))?;
         config.overrides = overrides.clone();
+        config.skipped_profiles = skipped_profiles;
+        config.held_out_profiles = held_out_profiles;
         Ok(config)
     }
 }

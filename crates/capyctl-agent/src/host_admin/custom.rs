@@ -182,6 +182,21 @@ struct Prepared {
     summary: String,
 }
 
+/// SPEC R01/T49, ADR 0038: neither a custom manifest nor deep park bypasses
+/// the release refusal; confirmation checks it before acquiring a write lock.
+fn refuse_release_holdout(executable: &Path) -> Result<(), HostAdminError> {
+    if crate::engines::resolve(executable)
+        .is_ok_and(|resolved| resolved.engine == Engine::TensorrtLlm)
+    {
+        return Err(error(
+            "engine_unavailable_in_release:tensorrt_llm",
+            "TensorRT-LLM is unavailable in CapyCTL 0.2.0; it returns in 0.2.x; \
+             nothing was written",
+        ));
+    }
+    Ok(())
+}
+
 /// ADR 0031 §1, §10: every refusal before anything is asked or written, then
 /// the installation measured from its files only (§3).
 async fn prepare(
@@ -418,6 +433,7 @@ pub async fn preview_custom(
     request: &CustomEngine,
     measurer: &Arc<InstallationMeasurer>,
 ) -> Result<CustomPreview, HostAdminError> {
+    refuse_release_holdout(&request.executable)?;
     let prepared = prepare(target, request, measurer).await?;
     validate_current(target, request)?;
     let revision = match request.operation {
@@ -448,6 +464,7 @@ pub async fn confirm_custom(
     measurer: &Arc<InstallationMeasurer>,
     channel: &impl RoleChannel,
 ) -> Result<Value, HostAdminError> {
+    refuse_release_holdout(&request.executable)?;
     if typed_name != request.name {
         return Err(stale_name(&request.name));
     }

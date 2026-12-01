@@ -315,6 +315,11 @@ option, and `--name=value` is refused because llama-server takes only
 
 ## TensorRT-LLM 1.2.1, 1.3.0rc29 and 1.4.0rc1
 
+TensorRT-LLM is unavailable in 0.2.0 and returns in 0.2.x (ADR 0038
+accepted amendment; SPEC R01, T49). Registration, configuration and launch
+refuse `engine_unavailable_in_release:tensorrt_llm`. The tables below
+document retained code, not an available engine or a release-gate bypass.
+
 The options of `trtllm-serve serve` and the fields of its LLM API
 configuration, read from three tags: v1.2.1, v1.3.0rc29 and v1.4.0rc1
 (`crates/capyctl-config/src/tensorrt_llm.rs`). An option or key
