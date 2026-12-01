@@ -254,7 +254,10 @@ impl EngineAdapter for TensorfoldAdapter {
         _req: &RequestRef,
         _ack: bool,
     ) -> Result<CancellationOutcome, AdapterError> {
-        // TensorFold cancels a request when its socket closes; it sends no ack.
+        // ADR 0039 amendment 2026-12-01: 1.3.7's cancel route uses the
+        // engine's response id, not this dispatch id, and acknowledges only
+        // the request to cancel. Disconnect plus work/stop evidence remains
+        // the contract; an acknowledgement alone never settles the charge.
         Ok(CancellationOutcome::Uncertain)
     }
 

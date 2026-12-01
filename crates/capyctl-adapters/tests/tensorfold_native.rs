@@ -66,6 +66,7 @@ fn all_releases_accept(argv: &[String]) {
         NativeRelease::V1_0_0,
         NativeRelease::V1_1_5,
         NativeRelease::V1_2_6,
+        NativeRelease::V1_3_7,
     ] {
         parse_serve(release, &argv[2..]).unwrap_or_else(|e| panic!("{release:?}: {e}"));
     }
@@ -338,6 +339,50 @@ fn the_closed_environment_holds_exactly_section_5s_names() {
     );
     assert!(!allowed.contains_key("DO_NOT_TRACK"));
     assert_eq!(allowed["TENSORFOLD_NO_UPDATE_CHECK"], "1");
+}
+
+// T41 T21 T37: ADR 0039 amendment 2026-12-01. Even a stale resolved
+// plan cannot approve a forbidden native environment name at launch.
+#[test]
+fn release_137_forbidden_environment_never_reaches_the_process() {
+    let mut plan = native_plan();
+    for (name, _) in capyctl_config::tensorfold_native::REFUSED_ENV {
+        plan.build_env.insert((*name).into(), "untrusted".into());
+    }
+    let cmd = render_command(&plan).unwrap();
+    let env = engine_environment(
+        &cmd.env,
+        &plan,
+        &|_| None,
+        &BTreeMap::new(),
+        EngineTelemetry::Off,
+    );
+    for (name, _) in capyctl_config::tensorfold_native::REFUSED_ENV {
+        assert!(!env.contains_key(*name), "{name}");
+    }
+}
+
+// T41 T08: 1.3.7's ordinary switches reach the exact-name parser unchanged.
+#[test]
+fn release_137_ordinary_options_render_and_parse() {
+    let mut plan = native_plan();
+    plan.extra_args = strings(&[
+        "--log-json",
+        "--cache-salt-per-key",
+        "--tool-think-close",
+        "--execution-witness",
+        "--request-voices",
+        "--vision-image-share=fixed",
+        "--max-connections",
+        "256",
+        "--max-connections-per-address",
+        "128",
+    ]);
+    let command = render_command(&plan).unwrap();
+    assert!(command.argv.ends_with(&plan.extra_args));
+    let parsed = parse_serve(NativeRelease::V1_3_7, &command.argv[2..]).unwrap();
+    assert_eq!(parsed.name, "nemotron");
+    assert_eq!(parsed.parallel, "8");
 }
 
 fn fixture() -> (Value, Value) {

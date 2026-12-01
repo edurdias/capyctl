@@ -368,12 +368,14 @@ with `engine:`:
 capyctl engine add ~/tensorfold-1.1.5 --name tensorfold-1-1-5
 ```
 
-Native 1.2.6 is also a compatibility target, not certified. Its x86_64
-archive includes sm_120 kernels for RTX PRO 6000; an aarch64 archive is
-also available. Follow the [1.2.6 archive recipe](install-engines.md#tensorfold-native-126-qualification-pending)
-and register the complete root. Its grammar library is fingerprinted;
-it does not require a separate CUDA capture tree. Live qualification
-remains owed (ADR 0039's accepted 2026-11-30 amendment).
+Native 1.3.7 is the current 0.2.0 compatibility target, not certified;
+1.2.6 remains compatible and uncertified. Follow the
+[1.3.7 archive recipe](install-engines.md#tensorfold-native-137-qualification-pending)
+for aarch64 or x86_64 and register the complete root, including the
+fingerprinted grammar library and any packaged CUDA captures.
+ADR 0039's accepted 2026-12-01 amendment records the source audit and the
+exact TF1–TF14 live evidence still owed; it changes no certification table.
+CPU and Fake-engine tests are not qualification.
 
 `capyctl engine detect` lists `tensorfold-native` binaries on `PATH`, in
 `~/*/bin`, `/opt/*/bin`, `/usr/local/bin` and every `--path`, with the
@@ -402,22 +404,22 @@ the native line is, and 0.6.6 stays the way for every other TensorFold model.
 **Deployments.** A native deployment states `resources` and
 `context_length` as a 0.6 one does, and `max_concurrent_requests` renders
 `--parallel` (8 when not set; `--parallel` in `extra_args` instead works, not
-both). The native engine reserves every stream at its full window when it
-starts, so `resources` must cover the weights plus `max_concurrent_requests`
-streams at `context_length`, plus scratch buffers, CUDA graphs and the CUDA
-context. For Nemotron 3.5 Lightning 4-bit the weights are 17.25 GiB and each
-stream at a 32768-token window about 0.29 GiB (2.3 GiB for 8), as computed
-from the engine's source; the live rows measure the rest, and the example's
-`{gpu: 30GiB, ram: 2GiB}` is the 0.6.6 figure until then. A start that does
-not fit is refused by the engine, and `capyctl status deployment` says to
-lower `max_concurrent_requests` or `context_length`, or raise `resources`;
-nothing grows past the start's admission later. CapyCTL starts it with
+both). The early 1.x full-window memory figures are not a measurement for
+1.3.7: newer families can use page pools and grow prompt caches inside
+their engine budget. Size `resources` for weights, admitted streams,
+prompt cache, scratch buffers, CUDA graphs and context. For the original
+Nemotron 3.5 Lightning 4-bit setup, weights are 17.25 GiB and each full
+32768-token stream was computed at about 0.29 GiB; its `{gpu: 30GiB,
+ram: 2GiB}` example remains the 0.6.6 figure until the live rows measure
+1.3.7. A start that does not fit is refused by the engine; lower concurrency
+or context, or raise the declaration, never remove the cap. CapyCTL starts it with
 `TENSORFOLD_CUDA_MEMORY_LIMIT_GB` set to the declared allocation and
 `TENSORFOLD_MEMORY_RESERVE_GIB=2`, so the engine's own reserve does not
 refuse a start CapyCTL's memory accounting admitted.
 
-Refused on the native line: `kv_cache_dtype` (its KV cache is BF16),
-`model.draft` and `--drafter` (it drafts with the checkpoint's own MTP head;
+Refused on the native line: typed `kv_cache_dtype` (CapyCTL has no native
+mapping, even though newer engines expose `--kv-cache`), `model.draft`
+and `--drafter` (CapyCTL uses the checkpoint's own MTP head;
 `--no-drafts` turns that off), a `topology` (one GPU, no group), `api:
 decisions`, and `residency: deep` or `host_backed`. Its option checks compare
 exact names, as the binary does ([Engine options](engine-flags.md#tensorfold-native-100-and-115));
@@ -426,9 +428,17 @@ exact names, as the binary does ([Engine options](engine-flags.md#tensorfold-nat
 refused under `retention: zero`, as are 1.1.5's `--record`, `--learn*` and
 `--recall*`, which write request state to disk
 ([Data retention](../operations/data-retention.md#zero-data-retention)).
-Native 1.2.6's `--unix-socket` is reserved because CapyCTL owns the listener.
-Its `--prompt-cache-disk` and `--spill-gib` options are ordinary except
-under `retention: zero`, where both are refused for writing request state.
+Native `--unix-socket` and 1.3.7's `--listen-fd` are reserved because
+CapyCTL owns the listener. `--config`, CORS/proxy/route-policy overrides,
+`--pp` and `--confidential` are reserved too: confidential mode refuses the
+memory-cap environment CapyCTL must set, so it cannot replace zero retention.
+`--prompt-cache-disk`, `--spill-gib`, folded-memory `--slide`/`--slide-graph`,
+`--fsr-route-trace` and `--manage-voices` remain ordinary only under standard
+retention. Request journals, reply logs, content traces, external model or
+library overrides and rank aliases cannot be restored by environment approval.
+Ordinary new controls include `--log-json`, connection limits,
+`--execution-witness`, `--tool-think-close`, `--cache-salt-per-key`,
+`--request-voices` and `--vision-image-share`.
 
 **Running.** The engine opens its port only once the model is loaded, so
 CapyCTL waits through refused connections, then needs `/health` to answer

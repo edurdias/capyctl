@@ -207,33 +207,61 @@ TensorFold's own guide: the
 [runbook](https://github.com/ashhart/TensorFold/blob/v0.6.6/RUNBOOK.md)
 at the release tag.
 
-## TensorFold native 1.2.6 (qualification pending)
+## TensorFold native 1.3.7 (qualification pending)
 
-Use the [native release archive](https://github.com/ashhart/TensorFold/releases/tag/v1.2.6),
-not pip. The x86_64 archive embeds sm_120 kernels for RTX PRO 6000;
-an aarch64 archive is also available. Plain-text CUDA workloads need
-glibc 2.28 or later and an NVIDIA R580+ driver exposing CUDA 13.0,
-not Python, PyTorch, Triton or a CUDA compiler.
+For 0.2.0, use the [compiled 1.3.7 release archive](https://github.com/ashhart/TensorFold/releases/tag/v1.3.7),
+not pip. Linux `aarch64` and `x86_64` are published, with baseline CPU
+features and glibc 2.28 or later. The runtime needs an NVIDIA driver
+exposing CUDA 13, not Python, PyTorch, Triton or a CUDA compiler. The
+published packaging requires sm_80, sm_86, sm_110, sm_120 and sm_121 kernels;
+Thor support is limited to the stated Qwen text paths, not every model.
+Actual archive contents and inference remain live checks.
 
-In a download directory, fetch and verify the archive:
+In a fresh download directory, select the machine's archive and verify it
+before extracting it:
 
 ```bash
-curl -fLO https://github.com/ashhart/TensorFold/releases/download/v1.2.6/tensorfold-1.2.6-linux-x86_64.tar.gz
-curl -fLO https://github.com/ashhart/TensorFold/releases/download/v1.2.6/tensorfold-1.2.6-linux-x86_64.tar.gz.sha256
-sha256sum -c tensorfold-1.2.6-linux-x86_64.tar.gz.sha256
-tar -xzf tensorfold-1.2.6-linux-x86_64.tar.gz
-cd tensorfold-1.2.6-linux-x86_64
+set -eu
+case "$(uname -m)" in
+  aarch64|x86_64) arch="$(uname -m)" ;;
+  *) echo "No supported TensorFold Linux archive for this architecture" >&2; exit 1 ;;
+esac
+archive="tensorfold-1.3.7-linux-${arch}.tar.gz"
+curl -fLO "https://github.com/ashhart/TensorFold/releases/download/v1.3.7/${archive}"
+curl -fLO "https://github.com/ashhart/TensorFold/releases/download/v1.3.7/${archive}.sha256"
+sha256sum -c "${archive}.sha256"
+tar -xzf "$archive"
+cd "tensorfold-1.3.7-linux-${arch}"
 sha256sum -c SHA256SUMS
 bin/tensorfold-native --version
-capyctl engine add "$PWD" --name tensorfold-1-2-6
+capyctl engine add "$PWD" --name tensorfold-1-3-7
 ```
 
-Keep the whole root, including `lib/libtfgrammar.so`. Configure local
-model storage and `restart_only` as in [TensorFold native](engines.md#tensorfold-native-1x).
-Optional vision, Drama, TP and PDF workloads need additional libraries
-listed in the [runtime requirements](https://github.com/ashhart/TensorFold/blob/v1.2.6/RUNTIME.md);
-CapyCTL still refuses native TP and decision deployments. CPU and
-Fake-engine tests are not qualification; native live checks remain owed.
+The published archive checksums are:
+
+| Architecture | SHA-256 |
+|---|---|
+| aarch64 | `9487e83d63cc5c12cf86994dffa72960ecdb2b3060516ac4926603a141f39ce3` |
+| x86_64 | `3693872fadf625d9ef4527e48b13dd279448f6292ae97e06dcd8407a853469af` |
+
+The release also publishes `.sha256.sig` companions. The recipe checks
+checksums, not publisher signatures; obtain any signing-key trust through
+an independent channel before treating a signature as authentication.
+
+Keep the complete root, including `lib/libtfgrammar.so`, `VERSION`,
+`SHA256SUMS` and any packaged `share` tree. Configure local model storage
+and `restart_only` as in [TensorFold native](engines.md#tensorfold-native-1x).
+The matching grammar library is loaded for structured requests; replacing
+it changes the installation fingerprint. Optional codecs and CUDA
+libraries are described in the [runtime requirements](https://github.com/ashhart/TensorFold/blob/v1.3.7/packaging/RUNTIME.md).
+CapyCTL refuses config-file indirection, Unix/inherited listeners,
+native TP/groups and decision deployments even when upstream serves them.
+The earlier 1.2.6 installation remains an uncertified compatibility setup.
+
+This audit read source and published checksum text, not the archive
+bytes. The actual 1.3.7 capabilities document and ADR 0039's TF1–TF14
+live evidence remain owed on aarch64 and x86_64. CPU and Fake-engine tests
+are not qualification.
 
 ## llama.cpp v1.1.0
 

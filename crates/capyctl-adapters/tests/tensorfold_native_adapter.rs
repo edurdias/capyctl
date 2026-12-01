@@ -103,7 +103,7 @@ fn launching(plan: PlanInputTensorfold, port: u16) -> (TensorfoldAdapter, Arc<Sc
 // needs `status: ok` with the served name in `model_ids` and `/v1/models`.
 #[tokio::test]
 async fn readiness_waits_through_refused_connections_and_503_bodies() {
-    let fake = FakeTensorfoldNative::new(NativeRelease::V1_2_6, SERVED, 8);
+    let fake = FakeTensorfoldNative::new(NativeRelease::V1_3_7, SERVED, 8);
     let adapter = reader(&fake, SERVED);
     let one = member();
     let ready = || adapter.check_readiness(&one);
@@ -329,4 +329,55 @@ async fn a_refused_connection_signals_at_once_and_unanswered_metrics_at_the_boun
         .await
     );
     assert!(started.elapsed() >= Duration::from_secs(1));
+}
+
+// T41 T37: ADR 0039 amendment 2026-12-01. Connections are not model
+// work, and parked scrapes cannot turn absent gauges into idle evidence.
+#[tokio::test]
+async fn release_137_parked_work_is_unknown_and_cancel_ack_is_not_settlement() {
+    use capyctl_adapters::traits::{CancellationOutcome, RequestRef, WorkObservation};
+
+    let fake = FakeTensorfoldNative::new(NativeRelease::V1_3_7, SERVED, 8);
+    fake.load().await;
+    let adapter = reader(&fake, SERVED);
+    let member = member();
+    // The fake reports seven open connections while both work gauges are 0.
+    assert_eq!(
+        adapter.observe_work(&member).await.unwrap(),
+        WorkObservation::Idle
+    );
+    fake.set_work(0, 1);
+    assert_eq!(
+        adapter.idle_before_signal(&member).await,
+        Some(EngineWork::Busy)
+    );
+    fake.set_health(NativeHealthMode::Parked);
+    assert_eq!(
+        adapter.check_readiness(&member).await.unwrap(),
+        Readiness::Initializing
+    );
+    assert_eq!(
+        adapter.idle_before_signal(&member).await,
+        Some(EngineWork::Unanswered)
+    );
+    assert_eq!(
+        adapter.observe_work(&member).await.unwrap(),
+        WorkObservation::Unknown
+    );
+    assert!(!adapter.engine_quiescent(&member, 0).await);
+    for acknowledged in [false, true] {
+        assert_eq!(
+            adapter
+                .cancel_work(
+                    &member,
+                    &RequestRef {
+                        id: "dispatch-id".into()
+                    },
+                    acknowledged
+                )
+                .await
+                .unwrap(),
+            CancellationOutcome::Uncertain,
+        );
+    }
 }

@@ -123,6 +123,13 @@ fn zero_retention_refuses_compaction_and_disk_options() {
         ),
         (&["--spill-gib", "1"], RETENTION_ZERO_ENGINE_DISK),
         (&["--spill-gib=1"], RETENTION_ZERO_ENGINE_DISK),
+        (&["--slide"], RETENTION_ZERO_ENGINE_DISK),
+        (&["--slide-graph=/srv/facts"], RETENTION_ZERO_ENGINE_DISK),
+        (
+            &["--fsr-route-trace=/srv/trace"],
+            RETENTION_ZERO_ENGINE_DISK,
+        ),
+        (&["--manage-voices"], RETENTION_ZERO_ENGINE_DISK),
     ] {
         let (mut deployment, host) = native();
         deployment["retention"] = "zero".into();
@@ -206,6 +213,96 @@ fn reserved_native_options_are_refused_by_exact_name() {
         &context(TensorfoldLine::Native, &none),
     )
     .expect("no 0.6 sensitive table");
+}
+
+// T41 T21 T37: ADR 0039 amendment 2026-12-01. Pin the audited names
+// independently of the policy tables: config and transport indirection
+// must not bypass ownership, including in host-fixed arguments.
+#[test]
+fn release_137_ownership_indirection_is_reserved() {
+    for name in [
+        "--config",
+        "--listen-fd",
+        "--unix-socket",
+        "--cors-origin",
+        "--trusted-proxy",
+        "--allowed-controls",
+        "--pp",
+        "--confidential",
+    ] {
+        for args in [json!([name, "x"]), json!([format!("{name}=x")])] {
+            let (mut deployment, host) = native();
+            deployment["engine_config"]["accept_extra_args"] = true.into();
+            deployment["engine_config"]["extra_args"] = args.clone();
+            let error = resolve_effective(&deployment, &host).unwrap_err();
+            assert!(error.detail.contains("reserved"), "{name}: {error}");
+            let (deployment, mut host) = native();
+            host["runtime_profiles"]["local"]["args"] = args;
+            let error = resolve_effective(&deployment, &host).unwrap_err();
+            assert!(error.detail.contains("reserved"), "{name}: {error}");
+        }
+    }
+}
+
+// T41 T08: the other new 1.3.7 switches remain ordinary. They neither
+// redirect a listener nor select another config, model or library.
+#[test]
+fn release_137_ordinary_options_resolve_without_certification() {
+    for args in [
+        &["--log-json"][..],
+        &["--cache-salt-per-key"],
+        &["--tool-think-close"],
+        &["--execution-witness"],
+        &["--request-voices"],
+        &["--vision-image-share", "fixed"],
+        &["--max-connections", "256"],
+        &["--max-connections-per-address", "128"],
+    ] {
+        let (mut deployment, mut host) = native();
+        host["runtime_profiles"]["local"]["build_fingerprint"] = "1.3.7".into();
+        deployment["retention"] = "zero".into();
+        with_extra(&mut deployment, args);
+        let effective = resolve_effective(&deployment, &host)
+            .unwrap_or_else(|error| panic!("{args:?}: {error}"));
+        assert!(deployment_notes(&effective, false)
+            .iter()
+            .any(|note| note.contains("1.3.7")));
+    }
+}
+
+// T41 T21 T37: no named or wildcard approval can restore these content
+// logs, identity overrides, external code paths or rank aliases.
+#[test]
+fn release_137_environment_escapes_are_refused_even_when_approved() {
+    for name in [
+        "TENSORFOLD_REQUEST_JOURNAL",
+        "TENSORFOLD_REQUEST_LOG_REPLIES",
+        "TENSORFOLD_TOOL_ID_KEY_FILE",
+        "TF_Q35_DFLASH_TRACE",
+        "TF_SLIDE_TRACE",
+        "TF_SLIDE_POCKET_DUMP",
+        "TF_INKLING2_EXL3_DIR",
+        "TF_FLASHNEXT_DUMP",
+        "TENSORFOLD_LIBPDFIUM",
+        "TENSORFOLD_LIBTURBOJPEG",
+        "TENSORFOLD_LIBWEBP",
+        "TF_GLM_WORLD",
+        "TF_MINIMAX_RANK",
+        "TF_NEMOTRON_WORLD",
+        "TF_Q27_IDLE_RELEASE",
+    ] {
+        let (mut deployment, mut host) = native();
+        host["runtime_profiles"]["local"]["security"]["approved_env"] =
+            json!(["TF_*", "TENSORFOLD_*"]);
+        deployment["engine_config"]["env"] = json!({name: "x"});
+        let error = resolve_effective(&deployment, &host).unwrap_err();
+        assert!(
+            error
+                .detail
+                .starts_with(&format!("engine_env_reserved:{name}:")),
+            "{name}: {error}"
+        );
+    }
 }
 
 // T41 T03 (ADR 0039 §6): the native refusals, each with its code.

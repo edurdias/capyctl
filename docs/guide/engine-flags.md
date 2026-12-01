@@ -241,9 +241,15 @@ engine refuses it, as it refuses any flag this release does not serve: the
 start fails and the launch failure names the flag). These refusals apply to
 every native version, certified or not.
 
+The [1.3.7 audit](../design/adr/0039-tensorfold-1.md#amendment-2026-12-01-native-137-compatibility-not-certification)
+extends these rules without certifying the compiled release. CPU and
+Fake-engine tests are not qualification.
+
 | Need | Option | Class | CapyCTL |
 |---|---|---|---|
-| Served name and listener | `--host`, `--port`, `--name`, `--alias` | reserved | CapyCTL renders the served name and the loopback listener. |
+| Served name and listener | `--host`, `--port`, `--name`, `--alias`, `--unix-socket`, `--listen-fd` | reserved | CapyCTL renders the served name and loopback TCP listener; no Unix or inherited listener. |
+| Native config (1.3.7) | `--config` | reserved | A TOML file can redirect models, keys, listeners and persistence outside the frozen plan. |
+| Confidential mode (1.3.7) | `--confidential` | reserved | It refuses the mandatory cap/reserve environment; use CapyCTL's retention setting. |
 | Backend | `--backend` | reserved | CapyCTL renders `cuda`. |
 | Context length | `--context` | reserved | `engine_config.context_length`. CapyCTL always renders it. |
 | Snapshots | `--snapshot-dir`, `--max-snapshots` | reserved | CapyCTL renders `--snapshot-dir none`. |
@@ -252,9 +258,9 @@ every native version, certified or not.
 | Authentication | `--api-key`, `--api-key-file`, `--metrics-open` | reserved | CapyCTL owns authentication. The `TENSORFOLD_API_KEY` variable is refused too. |
 | Two-Mac pairing and the dashboard | `--speed-up`, `--dashboard` | reserved | A topology CapyCTL does not run, and an extra page on the engine's port. |
 | Idle unloading (1.1.5) | `--idle-unload` | reserved | The idle policy is CapyCTL's (`ready_idle_timeout`); CapyCTL renders nothing and the engine's default `0` stays. |
-| Host and origin admission (1.1.5) | `--allowed-host`, `--allowed-origin` | reserved | CapyCTL is the engine's only client, at `127.0.0.1`. |
+| Host, origin and route admission | `--allowed-host`, `--allowed-origin`, `--cors-origin`, `--trusted-proxy`, `--allowed-controls` | reserved | CapyCTL is the engine's only client, at `127.0.0.1`; no proxy or control-policy override. |
 | Web search (1.1.5) | `--cortheon` | reserved | It makes web requests from the engine. `BRAVE_SEARCH_API_KEY` is refused too. |
-| Groups (1.1.5) | `--tp`, `--rank`, `--master`, `--master-port` | reserved | The native line serves no group; a `topology` is refused. |
+| Groups and pipeline parallelism | `--tp`, `--pp`, `--rank`, `--master`, `--master-port` | reserved | Upstream's newer TP/PP shapes do not change CapyCTL's single-GPU, no-group native policy. |
 | Draft model | `--drafter` | reserved | Refused `capability_missing`: the native engine drafts with the checkpoint's own MTP head, and CapyCTL renders no drafter. |
 | No drafts | `--no-drafts` | extra | |
 | Reasoning | `--thinking`, `--no-thinking` | typed | `engine_config.tensorfold.thinking` |
@@ -265,10 +271,21 @@ every native version, certified or not.
 | Loop guard | `--loop-guard` | extra | |
 | Prompt chunks a call | `--segments` | extra | The `TF_CUDA_SEGMENTS` variable is refused; use the option. |
 | Context compaction | `--compact-at`, `--compact-keep`, `--compact-memory` | extra | Refused `retention_zero:compaction` under `retention: zero`. |
-| Recording, learning and recall (1.1.5) | `--record`, `--learn`, `--learn-dir`, `--learn-conversations`, `--recall`, `--recall-dir` | extra | They write request state to disk: refused `retention_zero:engine_disk` under `retention: zero`, with every other `--learn-*` and `--recall-*` option. |
-| Metal only | `--keep-warm`, `--prompt-cache-gib`, `--prompt-cache-over-cap` | extra | They do nothing on CUDA. |
-| KV cache dtype | none | — | The native engine has no option; `engine_config.kv_cache_dtype` is refused (its KV cache is BF16). |
+| Recording, learning, recall and disk caches | `--record`, `--learn*`, `--recall*`, `--prompt-cache-disk`, `--spill-gib`, `--slide`, `--slide-graph`, `--fsr-route-trace`, `--manage-voices` | extra | Request-derived state, folded-memory journals, traces or voice catalogs: refused `retention_zero:engine_disk` under zero retention. |
+| In-memory cache | `--prompt-cache-gib`, `--prompt-cache-over-cap` | extra | Include its allocations in `resources`; newer CUDA families also use the prompt cache. |
+| Keep warm | `--keep-warm` | extra | Backend-dependent. It does not grant CapyCTL parking support. |
+| KV cache dtype | `--kv-cache` on newer releases | extra | The engine judges support. Typed `engine_config.kv_cache_dtype` remains refused: CapyCTL has no native mapping. |
+| New ordinary controls (1.3.7) | `--log-json`, `--cache-salt-per-key`, `--tool-think-close`, `--execution-witness`, `--request-voices`, `--vision-image-share`, `--max-connections`, `--max-connections-per-address` | extra | No extra listener or persisted request content. The engine checks values and feature availability. |
 | Memory limit | none | — | CapyCTL sets `TENSORFOLD_CUDA_MEMORY_LIMIT_GB` to the declared Ready memory and `TENSORFOLD_MEMORY_RESERVE_GIB` to 2. Neither can be changed. |
+
+The native environment refuses request journals and reply logs
+(`TENSORFOLD_REQUEST_JOURNAL`, `TENSORFOLD_REQUEST_LOG_REPLIES`), tool-id
+key-file overrides, content-bearing draft/learning traces, external
+library/capture/model paths, rank aliases and `TF_Q27_IDLE_RELEASE`, even
+with `TF_*` or `TENSORFOLD_*` approval. Non-path tuning remains approvable.
+The complete names and reasons are in
+`crates/capyctl-config/src/tensorfold_native.rs`; the native policy is
+separate from the Python-line ownership table.
 
 ## llama.cpp v0.6.0
 

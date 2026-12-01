@@ -215,13 +215,18 @@ only its weights in host memory. CapyCTL also starts llama.cpp with its host
 RAM prompt cache off. Zero data retention does not turn these caches off: they
 are written nowhere and die with the engine process.
 
-On TensorFold's native line (1.x), CapyCTL never passes the engine
-`TENSORFOLD_REQUEST_LOG` (which appends every request body to a file) and
-renders none of its compaction or disk options: `--compact-at`,
-`--compact-keep` and `--compact-memory`, and TensorFold 1.1.5's `--record`,
-`--learn*` and `--recall*` options, plus 1.2.6's `--prompt-cache-disk` and
-`--spill-gib`, run only when a deployment or the engine profile passes them,
-and never under zero data retention (below).
+On TensorFold's native line (1.x), CapyCTL never carries request logs,
+reply logs or journals (`TENSORFOLD_REQUEST_LOG`,
+`TENSORFOLD_REQUEST_LOG_REPLIES`, `TENSORFOLD_REQUEST_JOURNAL`) or
+content-bearing draft/learning traces, even when environment approval
+names them. Its compaction and disk options are never rendered by default:
+`--compact-at`, `--compact-keep`, `--compact-memory`, `--record`, `--learn*`,
+`--recall*`, `--prompt-cache-disk`, `--spill-gib`, `--slide`, `--slide-graph`,
+`--fsr-route-trace` and `--manage-voices` run only when explicitly requested,
+and never under zero retention. Folded memory can save weights and delta
+journals; managed voices can retain reference audio and transcripts.
+Native 1.3.7's `--confidential` is reserved, not a replacement for this
+contract: it refuses CapyCTL's mandatory memory-cap environment.
 
 To stop requests from different users sharing cached prefixes, send a
 `cache_salt` field with each request. CapyCTL does not send the salt itself:
@@ -291,8 +296,9 @@ it:
 - on TensorFold's native line, refuses a deployment whose own or engine
   arguments carry `--compact-at`, `--compact-keep` or `--compact-memory`
   (`retention_zero:compaction`), or an option that writes request state to
-  disk, `--record`, `--learn*`, `--recall*`, `--prompt-cache-disk` or
-  `--spill-gib` (`retention_zero:engine_disk`):
+  disk, `--record`, `--learn*`, `--recall*`, `--prompt-cache-disk`,
+  `--spill-gib`, `--slide`, `--slide-graph`, `--fsr-route-trace` or
+  `--manage-voices` (`retention_zero:engine_disk`):
   at deploy for the deployment's `retention: zero`, at placement for the
   host's. The option is refused, never silently dropped.
 

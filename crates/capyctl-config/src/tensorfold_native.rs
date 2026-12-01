@@ -94,6 +94,15 @@ pub const REQUIRED_ENV: &[&str] = &["TENSORFOLD_CUDA_MEMORY_LIMIT_GB"];
 pub const RESERVED_FLAGS: &[&str] = &[
     // ADR 0039 amendment 2026-11-30: every listener transport stays owned.
     "--unix-socket",
+    // ADR 0039 amendment 2026-12-01: no indirect config, inherited
+    // listener, proxy identity or route-policy override.
+    "--config",
+    "--listen-fd",
+    "--cors-origin",
+    "--trusted-proxy",
+    "--allowed-controls",
+    // Upstream confidential mode refuses the mandatory memory-cap env.
+    "--confidential",
     "--host",
     "--port",
     "--name",
@@ -123,6 +132,7 @@ pub const RESERVED_FLAGS: &[&str] = &[
     "--cortheon",
     // §13: no group and no tensor parallelism on the native line.
     "--tp",
+    "--pp",
     "--rank",
     "--master",
     "--master-port",
@@ -156,8 +166,8 @@ pub const KV_CACHE_DTYPE_REFUSAL: &str =
 /// options, ordinary except under `retention: zero`.
 pub const COMPACTION_OPTIONS: &[&str] = &["--compact-at", "--compact-keep", "--compact-memory"];
 
-/// ADR 0039 §4: options that write request state to disk, including 1.2.6's
-/// prompt cache and spill. `--learn`
+/// ADR 0039 §4 and amendment 2026-12-01: options that write request state
+/// to disk, including folded-memory journals and managed voice catalogs. `--learn`
 /// and `--recall` are refused with every option of their families
 /// (`--learn-dir`, `--learn-conversations`, `--recall-dir`, ...): the owner's
 /// decision names them `--learn*` and `--recall*`.
@@ -167,6 +177,10 @@ pub const ENGINE_DISK_OPTIONS: &[&str] = &[
     "--recall",
     "--prompt-cache-disk",
     "--spill-gib",
+    "--slide",
+    "--slide-graph",
+    "--fsr-route-trace",
+    "--manage-voices",
 ];
 const ENGINE_DISK_FAMILIES: &[&str] = &["--learn-", "--recall-"];
 
@@ -201,6 +215,106 @@ pub const REFUSED_ENV: &[(&str, &str)] = &[
         "BRAVE_SEARCH_API_KEY",
         "it is 1.1.5's web search, and `--cortheon` is reserved",
     ),
+    // ADR 0039 amendment 2026-12-01: source/interface audit through 1.3.7.
+    (
+        "TENSORFOLD_REQUEST_JOURNAL",
+        "it persists request and reply records",
+    ),
+    (
+        "TENSORFOLD_REQUEST_LOG_REPLIES",
+        "it writes completed replies to disk",
+    ),
+    (
+        "TENSORFOLD_TOOL_ID_KEY_FILE",
+        "CapyCTL keeps the process's key identity",
+    ),
+    ("GEMMA_DRAFT_TRACE", "it logs request-derived draft content"),
+    (
+        "TF_FLASHNEXT_LOGITS",
+        "it writes request-derived logits to disk",
+    ),
+    (
+        "TF_GLM_DFLASH2_LOG",
+        "it logs request-derived draft content",
+    ),
+    (
+        "TF_Q35_DFLASH_TRACE",
+        "it writes request-derived draft rounds to disk",
+    ),
+    ("TF_SLIDE_TRACE", "it logs taught text and cues"),
+    ("TF_SLIDE_POCKET_DUMP", "it writes lesson rows to disk"),
+    ("TF_LANE_TRACE", "it writes request activity to disk"),
+    (
+        "TENSORFOLD_LIBPDFIUM",
+        "it loads a library outside the measured installation",
+    ),
+    (
+        "TENSORFOLD_LIBTURBOJPEG",
+        "it loads a library outside the measured installation",
+    ),
+    (
+        "TENSORFOLD_LIBWEBP",
+        "it loads a library outside the measured installation",
+    ),
+    (
+        "TENSORFOLD_AOTRITON",
+        "it loads kernels outside the measured installation",
+    ),
+    (
+        "TF_FLASHNEXT_DUMP",
+        "it loads a capture outside the measured installation",
+    ),
+    (
+        "TF_INKLING2_EXL3_DIR",
+        "it replaces the registered checkpoint's expert weights",
+    ),
+    ("FZ_FEED", "it loads an external draft feed"),
+    (
+        "TF_TP_KERNEL_IMAGE",
+        "the native line serves no group or external peer kernels",
+    ),
+    (
+        "TF_FLASHNEXT_TP",
+        "the native line serves no paired Metal topology",
+    ),
+    ("TF_GLM_RANK", "the native line serves one GPU and no group"),
+    (
+        "TF_GLM_WORLD",
+        "the native line serves one GPU and no group",
+    ),
+    (
+        "TF_MINIMAX_RANK",
+        "the native line serves one GPU and no group",
+    ),
+    (
+        "TF_MINIMAX_WORLD",
+        "the native line serves one GPU and no group",
+    ),
+    (
+        "TF_NEMOTRON_RANK",
+        "the native line serves one GPU and no group",
+    ),
+    (
+        "TF_NEMOTRON_WORLD",
+        "the native line serves one GPU and no group",
+    ),
+    (
+        "TF_NCCL_LIB",
+        "the native line serves no collective topology",
+    ),
+    (
+        "MCDMA_RPC_LIBRARY",
+        "the native line serves no paired Metal topology",
+    ),
+    (
+        "MCDMA_RPCD_SOCKET",
+        "the native line serves no paired Metal topology",
+    ),
+    (
+        "MCDMA_RPC_BOX_DIR",
+        "it persists peer request data outside CapyCTL",
+    ),
+    ("TF_Q27_IDLE_RELEASE", "CapyCTL owns the idle policy"),
 ];
 
 /// Why `name` is never carried into a native engine's environment, or `None`.
