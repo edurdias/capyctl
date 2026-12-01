@@ -10,6 +10,7 @@ more than one, each in its own environment.
 | vLLM | 0.33.0 (audited; `CUSTOM yes` pending live qualification), 0.32.0, 0.31.0, 0.30.0, 0.29.0 | `~/venvs/vllm` |
 | SGLang | verified: 0.5.21, 0.5.20; recipe below: 0.5.23 (unverified) | `~/venvs/sglang` |
 | TensorFold | 0.6.6, 0.6.5, 0.6.3, 0.6.2, 0.6.1, 0.6.0 | `~/venvs/tensorfold` |
+| TensorFold native | 1.2.6 (compatibility target; not certified) | Complete release archive |
 | llama.cpp | v0.9.0 (newest known), v0.7.0, v0.6.0 (every build lists as `CUSTOM yes` for now) | `~/llama.cpp` (a build, no environment) |
 | TensorRT-LLM | Unavailable in 0.2.0; returns in 0.2.x | retained instructions below |
 
@@ -197,6 +198,34 @@ TensorFold's own guide: the
 [README](https://github.com/ashhart/TensorFold/blob/v0.6.6/README.md) and
 [runbook](https://github.com/ashhart/TensorFold/blob/v0.6.6/RUNBOOK.md)
 at the release tag.
+
+## TensorFold native 1.2.6 (qualification pending)
+
+Use the [native release archive](https://github.com/ashhart/TensorFold/releases/tag/v1.2.6),
+not pip. The x86_64 archive embeds sm_120 kernels for RTX PRO 6000;
+an aarch64 archive is also available. Plain-text CUDA workloads need
+glibc 2.28 or later and an NVIDIA R580+ driver exposing CUDA 13.0,
+not Python, PyTorch, Triton or a CUDA compiler.
+
+In a download directory, fetch and verify the archive:
+
+```bash
+curl -fLO https://github.com/ashhart/TensorFold/releases/download/v1.2.6/tensorfold-1.2.6-linux-x86_64.tar.gz
+curl -fLO https://github.com/ashhart/TensorFold/releases/download/v1.2.6/tensorfold-1.2.6-linux-x86_64.tar.gz.sha256
+sha256sum -c tensorfold-1.2.6-linux-x86_64.tar.gz.sha256
+tar -xzf tensorfold-1.2.6-linux-x86_64.tar.gz
+cd tensorfold-1.2.6-linux-x86_64
+sha256sum -c SHA256SUMS
+bin/tensorfold-native --version
+capyctl engine add "$PWD" --name tensorfold-1-2-6
+```
+
+Keep the whole root, including `lib/libtfgrammar.so`. Configure local
+model storage and `restart_only` as in [TensorFold native](engines.md#tensorfold-native-1x).
+Optional vision, Drama, TP and PDF workloads need additional libraries
+listed in the [runtime requirements](https://github.com/ashhart/TensorFold/blob/v1.2.6/RUNTIME.md);
+CapyCTL still refuses native TP and decision deployments. CPU and
+Fake-engine tests are not qualification; native live checks remain owed.
 
 ## llama.cpp v0.9.0
 

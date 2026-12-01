@@ -336,8 +336,8 @@ discrete GPU it runs, but no live check has passed there yet.
 
 TensorFold 1.0 and later is a native binary, `bin/tensorfold-native`, shipped
 as a release archive; `pip install` stops at 1.0 and the Python engine stays
-on 0.6. Unpack the archive and keep its `bin`, `lib` and `share` together;
-the directory it unpacks to is the installation:
+on 0.6. Unpack the archive and keep its complete release root together,
+including `bin`, `lib` and any `share` tree; that root is the installation:
 
 ```bash
 capyctl engine add ~/tensorfold-1.0.0
@@ -352,8 +352,8 @@ registers, and `engine list` says the publisher's list was absent), and reads
 memory cap variable and the model families the build reads. No compiler or
 CUDA toolkit is needed: nothing is built at run time, and the first start
 is an ordinary one. The fingerprint covers every file of the release,
-the CUDA kernel set under `share/tensorfold/cuda` included, so a replaced
-kernel is drift. The profile is written with `line: native`.
+including shared libraries and any CUDA kernel tree, so replacing one is
+drift. The profile is written with `line: native`.
 
 The profile is named `tensorfold` when no profile has that name. With a
 0.6 profile already named `tensorfold`, `engine add` writes nothing and asks
@@ -363,6 +363,13 @@ with `engine:`:
 ```bash
 capyctl engine add ~/tensorfold-1.1.5 --name tensorfold-1-1-5
 ```
+
+Native 1.2.6 is also a compatibility target, not certified. Its x86_64
+archive includes sm_120 kernels for RTX PRO 6000; an aarch64 archive is
+also available. Follow the [1.2.6 archive recipe](install-engines.md#tensorfold-native-126-qualification-pending)
+and register the complete root. Its grammar library is fingerprinted;
+it does not require a separate CUDA capture tree. Live qualification
+remains owed (ADR 0039's accepted 2026-11-30 amendment).
 
 `capyctl engine detect` lists `tensorfold-native` binaries on `PATH`, in
 `~/*/bin`, `/opt/*/bin`, `/usr/local/bin` and every `--path`, with the
@@ -415,6 +422,9 @@ exact names, as the binary does ([Engine options](engine-flags.md#tensorfold-nat
 refused under `retention: zero`, as are 1.1.5's `--record`, `--learn*` and
 `--recall*`, which write request state to disk
 ([Data retention](../operations/data-retention.md#zero-data-retention)).
+Native 1.2.6's `--unix-socket` is reserved because CapyCTL owns the listener.
+Its `--prompt-cache-disk` and `--spill-gib` options are ordinary except
+under `retention: zero`, where both are refused for writing request state.
 
 **Running.** The engine opens its port only once the model is loaded, so
 CapyCTL waits through refused connections, then needs `/health` to answer

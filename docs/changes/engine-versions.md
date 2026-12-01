@@ -71,7 +71,35 @@ Fake-engine tests are not qualification. Native CUDA loading/offload,
 readiness, chat and decision probes, streaming, cancellation and idle
 metrics remain owed on x86_64 and aarch64.
 
+## TensorFold native 1.2.6
+
+The base supports the native line but lacked 1.2.6's Unix-socket reservation,
+disk-option retention rules and capabilities fixture. This ports commits
+`fb1c62ab` and `80c0b9d7`: reserve `--unix-socket`, refuse
+`--prompt-cache-disk` and `--spill-gib` under zero retention, and cover the
+complete capabilities document, grammar-library drift, rendered commands,
+readiness metadata and omitted parked work gauges (T41/T14/T22/T37).
+The fixture's apostrophes require shell quoting in the test helper.
+Existing native and Python option reservations are retained.
+
+ADR 0039's old 2026-11-10 amendment was Proposed. The owner accepted this
+compatibility target on 2026-11-30 for 0.2.0, without certification. On
+both branches before and after, native certification entries remain
+1.0.0 (TF1–TF10, not passed) and 1.1.5 (TF11–TF14, not passed); 1.2.6
+has no passed entry. The Python verified set stays 0.6.0, 0.6.1, 0.6.2,
+0.6.3, 0.6.5 and 0.6.6.
+
+Before implementation, zero retention accepted the new prompt-cache disk
+option and the native registration regression failed because the
+capabilities shell script could not quote the document. The guide now
+gives checksum-verified archive installation and required runtime libraries.
+CPU and Fake-engine tests are not qualification. Native registration,
+CUDA loading, readiness, chat/streaming, cancellation, idle/stop, ownership,
+retention and memory-pressure checks remain owed on x86_64 and aarch64;
+the existing TF1–TF14 obligations are not replaced by compatibility fixtures.
+
 # Release note: Engines
 
 - **vLLM 0.33.0 keeps launch controls private.** Its sleep backend and watchdog configuration are reserved, including inverse boolean aliases. Installation instructions name 0.33.0; it remains `CUSTOM yes` pending live qualification.
 - **llama.cpp v0.9.0 compatibility.** Recognizes v0.7.0 and v0.9.0 tag builds, refuses tunnel and router controls, and documents v0.9.0 installation. MiniCPM OCR decisions remain unsupported; native qualification is pending.
+- **TensorFold native 1.2.6 compatibility.** Adds archive installation instructions, reserves the Unix-socket listener and refuses disk-cache and spill options under zero retention. Native qualification remains pending.
