@@ -261,11 +261,15 @@ impl Ingress {
         Self::build(Some(tracing))
     }
     fn build(tracing: Option<Tracing>) -> Result<Arc<Self>, IngressError> {
+        // SPEC §10, ADR 0036 §10: as on the router's hop, each inference
+        // request uses a fresh connection. Uncertain work is never replayed.
         Ok(Arc::new(Self {
             registry: Mutex::new(Registry::default()),
             client: reqwest::Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .pool_max_idle_per_host(0)
                 .connect_timeout(Duration::from_secs(5))
                 .build()
                 .map_err(|_| IngressError)?,

@@ -519,6 +519,9 @@ impl ChatHttp {
         key: Option<String>,
         cache_salt: CacheSalt,
     ) -> Self {
+        // SPEC §10, ADR 0036 §4: an idle peer can reset the next upload
+        // before reading it. Pay for a fresh connection rather than replay
+        // inference whose acceptance is uncertain.
         Self {
             endpoint: upstream(&base, "/v1/chat/completions").expect("a forwarded path"),
             decisions: upstream(&base, "/v1/systemone").expect("a forwarded path"),
@@ -530,6 +533,7 @@ impl ChatHttp {
             client: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .retry(reqwest::retry::never())
+                .pool_max_idle_per_host(0)
                 .no_proxy()
                 .connect_timeout(Duration::from_secs(10))
                 .build()
@@ -3770,6 +3774,37 @@ pub(crate) mod tests {
     }
 
     const EMBEDDING_ANSWER: &str = r#"{"id":"embd-9","object":"list","created":1,"model":"/srv/Qwen3-Embedding-4B","data":[{"index":0,"object":"embedding","embedding":[0.5,-0.25]},{"index":1,"object":"embedding","embedding":[1e-2,3]}],"usage":{"prompt_tokens":7,"total_tokens":7}}"#;
+    // T47 T17 (SPEC §10, ADR 0036 §4): an idle peer can expire a connection
+    // after the next upload begins but before its protocol reads those bytes.
+    // Use a fresh connection, never retry work whose acceptance is uncertain.
+    #[tokio::test]
+    async fn an_embeddings_upload_avoids_an_expired_keepalive_connection() {
+        use std::time::Duration;
+
+        let peer =
+            capyctl_testkit::held_engine::ExpiredKeepaliveEngine::start(EMBEDDING_ANSWER).await;
+        let forward = embedding_forwarder(format!("http://{}", peer.address()).parse().unwrap());
+        let first: InferenceRequest = json!({"model":"public","input":["a","b"]}).into();
+        forward
+            .forward_embedding(&first, &mut Relayed::default())
+            .await
+            .unwrap();
+        let large: InferenceRequest =
+            json!({"model":"public","input":["a".repeat(8 << 20),"b"]}).into();
+        let result = tokio::time::timeout(
+            Duration::from_secs(10),
+            forward.forward_embedding(&large, &mut Relayed::default()),
+        )
+        .await
+        .expect("the fresh upload completes");
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(
+            peer.counts(),
+            (2, 2, 0),
+            "two fresh requests, with no reset or replay of a reused upload"
+        );
+    }
+
 
     /// ADR 0036 §3-§4: the engine receives the served name; the client
     /// receives the answer as it streams, with the public name in `model`,
