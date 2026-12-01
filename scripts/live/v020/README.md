@@ -23,6 +23,12 @@ installation, environment change, rental or live-session approval.
   `--skip-setup --engines FILE`; supplied engine and model mappings are read-only.
   Host B additionally requires current owner release and `--host-b-freed`.
   A historic approval is not evidence that either host is free now.
+- `--local` runs the same bounded command/copy protocol on the current
+  machine without an SSH service. It cannot be combined with `--host` or
+  `--ssh`. Existing-environment runs still use `--skip-setup --engines FILE`;
+  local transport grants no installation or GPU-use approval. Session
+  ownership, private role registries and model sources, the unrelated-GPU
+  guard, and identity-verified process-group cleanup remain mandatory.
 - Preflight refuses existing GPU compute processes. A background ownership
   guard also aborts when unrelated compute appears later, including software
   that starts itself. Never end that software. Cleanup signals only recorded
