@@ -1,0 +1,9 @@
+# Status: LMCache through sleep compatibility guards — 2026-11-30 (branch `port/lmcache-through-sleep`)
+
+I ported the ADR 0034 destructive-sleep compatibility guard and corrected held-KV accounting. A known destructive vLLM sleep chain refuses required LMCache with `lmcache_unavailable:sleep_clears_cache`; automatic caching turns off without changing the parking residency. Engine-driven transfer reserves zero held engine KV, while LMCache-driven restart parking retains its existing reserve and release guards. I added T45 source-shape, admission and embedded/enrolled accounting regressions and browser refusal wording.
+
+I retain the recorded LC15 failure: every post-sleep lookup missed, 5 GiB of discarded GPU KV was incorrectly charged as held, and the parked host footprint exceeded its bound by 677 MB. These changes are compatibility guards, not version certification. CPU and Fake-engine tests are not qualification. I have not run live engines; LC13–LC16 still owe post-sleep hits, answer and salt isolation, store-race correctness, endurance, footprint and latency bounds, and the enrolled-host wake canary.
+
+# Release note: Fixes
+
+- **LMCache sleep safety.** An engine known to erase its external cache on sleep refuses required LMCache or disables automatic caching. Engine-driven caching no longer reserves GPU KV that the server never mapped.
