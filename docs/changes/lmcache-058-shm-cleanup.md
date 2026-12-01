@@ -19,6 +19,8 @@ preferably, LMCache entirely. No LMCache runtime hardening is added.
 CPU and Fake-engine tests are not qualification. Native-engine checks still
 owe normal-stop, restart and forced-stop artifact cleanup evidence, including
 preservation of another instance's resources; the audit adds no qualified row.
+The live harness identifies stack step 17 as a dependency of those cleanup arms;
+the dependency does not relax their native evidence or ownership requirements.
 
 # Release note: Fixes
 
