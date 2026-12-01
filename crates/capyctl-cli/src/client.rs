@@ -251,13 +251,50 @@ impl Management {
         body: Value,
         timeout: Option<Duration>,
     ) -> Result<Value, StructuredError> {
-        let (status, value) = self
-            .exchange_bounded(Method::POST, path, Some(("action", body)), timeout)
-            .await?;
-        if !status.is_success() {
-            return Err(refusal(status, &value));
+        // SPEC T54 / ADR 0019: a declared request can still be waiting for
+        // the host's size walk. Only a waiting start retries that refusal,
+        // with the exact journaled body and its original Initialize deadline.
+        let wait_for_size = self.wait_start && body["action"] == "start";
+        let deadline_ms = body["deadline_ms"].as_i64().unwrap_or(0);
+        let mut body = body;
+        let mut announced = false;
+        let mut backoff = FIRST_BACKOFF;
+        loop {
+            let (status, value) = self
+                .exchange_bounded(Method::POST, path, Some(("action", body)), timeout)
+                .await?;
+            if status.is_success() {
+                return Ok(value);
+            }
+            if !wait_for_size
+                || value["error"]["code"] != "checkpoint_digest_pending"
+                || value["error"]["retryable"] != true
+            {
+                return Err(refusal(status, &value));
+            }
+            let remaining_ms = deadline_ms.saturating_sub(capyctl_protocol::now_unix_ms());
+            if remaining_ms <= 0 {
+                return Err(refusal(status, &value));
+            }
+            if !announced {
+                eprintln!(
+                    "Waiting for the checkpoint weights to be sized (within the start deadline)"
+                );
+                announced = true;
+            }
+            tokio::time::sleep(backoff.min(Duration::from_millis(remaining_ms as u64))).await;
+            if capyctl_protocol::now_unix_ms() >= deadline_ms {
+                return Err(refusal(status, &value));
+            }
+            backoff = (backoff * 2).min(MAX_BACKOFF);
+            body = self
+                .journal
+                .as_ref()
+                .ok_or_else(|| error("internal", "Mutation has no request identity"))?
+                .saved("action")?
+                .ok_or_else(|| error("internal", "Missing saved start"))?
+                .body;
         }
-        Ok(value)
     }
 
     /// Owner decision 2026-09-25: `start deployment --wait` waits for every

@@ -13,7 +13,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 fn private_dir() -> tempfile::TempDir {
     // Role custody rejects group-writable ancestors such as a shared /tmp.
@@ -907,4 +907,116 @@ async fn start_wait_ends_at_once_on_a_checkpoint_that_cannot_be_measured() {
     );
     assert!(all.contains("first-model"), "{all}");
     assert_eq!(starts.load(Ordering::SeqCst), 0);
+}
+
+/// T54 / ADR 0019: a declared request is non-provisional, but its discrete
+/// loader still needs the host's stat-walk size before admission.
+async fn pending_size_management(
+    pending_refusals: usize,
+    retryable: bool,
+) -> (std::net::SocketAddr, Arc<Mutex<Vec<Value>>>) {
+    use axum::{extract::State, http::StatusCode, routing, Json, Router};
+    let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let app = Router::new()
+        .route(
+            "/management/v1/snapshot",
+            routing::get(move |State(requests): State<Arc<Mutex<Vec<Value>>>>| async move {
+                let ready = requests.lock().unwrap().len() > pending_refusals;
+                Json(json!({"operations": if ready {
+                    json!([{"id": START_ID, "state": "succeeded", "kind": "initialize"}])
+                } else { json!([]) }, "deployments": [{
+                    "id": DEPLOYMENT_ID, "name": "first-model", "revision": "1",
+                    "observed_state": if ready { "ready" } else { "stopped" },
+                    "timeouts": {"initialize_ms": 3_000, "request_deadline_ms": 600_000},
+                    "checkpoint_digest": {"state": "pending", "host_id": "h", "provisional": false},
+                }]}))
+            }),
+        )
+        .route(
+            &format!("/management/v1/deployments/{DEPLOYMENT_ID}/actions"),
+            routing::post(move |State(requests): State<Arc<Mutex<Vec<Value>>>>, Json(body): Json<Value>| async move {
+                let mut requests = requests.lock().unwrap();
+                requests.push(body);
+                if requests.len() <= pending_refusals {
+                    return (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        Json(json!({"api_version": "1", "error": {
+                            "code": "checkpoint_digest_pending", "message": "Still pending; retry shortly",
+                            "retryable": retryable, "operation_id": null, "details": {}
+                        }})),
+                    );
+                }
+                (
+                    StatusCode::ACCEPTED,
+                    Json(json!({"api_version": "1", "operation_id": START_ID,
+                        "deployment_id": DEPLOYMENT_ID})),
+                )
+            }),
+        )
+        .with_state(requests.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (address, requests)
+}
+
+// T54: --wait retries a non-provisional sizing refusal without changing the
+// journaled start body or extending its original Initialize deadline.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn start_wait_waits_for_a_nonprovisional_checkpoint_size() {
+    let root = private_dir();
+    let (address, requests) = pending_size_management(2, true).await;
+    let output = start(root.path(), address, &["--wait"]).await;
+    let all = text(&output);
+    assert_eq!(output.status.code(), Some(0), "{all}");
+    assert!(
+        all.contains("Waiting for the checkpoint weights to be sized"),
+        "{all}"
+    );
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[0]["deadline_ms"].as_i64().is_some());
+    assert!(requests.iter().all(|request| request == &requests[0]));
+}
+
+// T54: plain start remains asynchronous and returns the retryable refusal at
+// once rather than silently waiting for the host's size walk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn start_without_wait_returns_the_pending_checkpoint_size() {
+    let root = private_dir();
+    let (address, requests) = pending_size_management(usize::MAX, true).await;
+    let output = start(root.path(), address, &[]).await;
+    let all = text(&output);
+    assert_ne!(output.status.code(), Some(0), "{all}");
+    assert!(
+        all.contains("checkpoint_digest_pending: Still pending; retry shortly"),
+        "{all}"
+    );
+    assert!(!all.contains("Waiting for"), "{all}");
+    assert_eq!(requests.lock().unwrap().len(), 1);
+}
+
+// T54: an exhausted start deadline returns the same pending refusal, and a
+// non-retryable refusal is never treated as transient even with --wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn start_wait_preserves_terminal_pending_size_refusals() {
+    for retryable in [true, false] {
+        let root = private_dir();
+        let (address, requests) = pending_size_management(usize::MAX, retryable).await;
+        let output = start(root.path(), address, &["--wait"]).await;
+        let all = text(&output);
+        assert_ne!(output.status.code(), Some(0), "{all}");
+        assert!(
+            all.contains("checkpoint_digest_pending: Still pending; retry shortly"),
+            "{all}"
+        );
+        let requests = requests.lock().unwrap();
+        assert!(requests.iter().all(|request| request == &requests[0]));
+        if retryable {
+            assert!(requests.len() > 1);
+        } else {
+            assert_eq!(requests.len(), 1);
+            assert!(!all.contains("Waiting for"), "{all}");
+        }
+    }
 }
