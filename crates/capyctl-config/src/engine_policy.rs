@@ -143,6 +143,11 @@ pub const VLLM_RESERVED_FLAGS: &[&str] = &[
     // watchdog_config can write stack dumps. Dotted JSON remains owned too.
     "--sleep-mode-backend",
     "--watchdog-config",
+    // ADR 0018 amendment A5 / SPEC §8.2: 0.34.0 may otherwise dial a
+    // frontend, change owned KV allocation, or start parked for checkpointing.
+    "--headless-client-handshake-address",
+    "--enable-extensible-kv-cache",
+    "--checkpoint-prepare-on-startup",
     // ADR 0036 §2: CapyCTL renders `--runner pooling` on an embeddings
     // deployment and nothing on any other, so neither a chat deployment's
     // extra arguments nor an embeddings one's may choose the runner or the
@@ -532,6 +537,8 @@ pub const SPECULATIVE_CONFIG_KEYS: &[&str] = &[
     "prompt_lookup_min",
     "draft_sample_method",
     "moe_backend",
+    // ADR 0018 amendment A5 / #239: only the drafter head's fp8/nvfp4 kernels.
+    "draft_lm_head_quantization",
 ];
 
 /// ADR 0014 §5 amendment A6: the draft model directory a launch's arguments

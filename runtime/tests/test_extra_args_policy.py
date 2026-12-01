@@ -112,6 +112,12 @@ class CheckTests(unittest.TestCase):
         policy.check("vllm", {"speculative_config": '{"model": "/srv/models/d"}'}, ok, "/srv/models/m")
         policy.check("vllm", {"speculative_config": {"method": "mtp", "moe_backend": "triton"}}, ok,
                      "/srv/models/m")
+        # T21 / ADR 0018 amendment A5, #239: head kernels only; upstream
+        # 0.33/0.34 own the closed value/method validation.
+        for quantization in ("fp8", "nvfp4"):
+            policy.check("vllm", {"speculative_config": {
+                "method": "dflash", "model": "/srv/models/d",
+                "draft_lm_head_quantization": quantization}}, ok, "/srv/models/m")
         for value in ({"method": "mtp"},):
             with self.assertRaises(policy.Refused):
                 policy.check("vllm", {"speculative_config": value}, approvals(paths=["/srv/models"]),

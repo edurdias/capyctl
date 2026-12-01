@@ -612,6 +612,32 @@ fn sensitive_options_need_named_host_approval() {
     extra_args_error("vllm", json!(["--reasoning-parser-plug", "x"]));
 }
 
+// T14 T21 / ADR 0018 amendment A5: new 0.34 controls cannot redirect ownership;
+// scheduling and load order remain ordinary engine tuning.
+#[test]
+fn vllm_0340_options_keep_owned_controls_closed() {
+    for option in [
+        "--headless-client-handshake-address",
+        "--enable-extensible-kv-cache",
+        "--no-enable-extensible-kv-cache",
+        "--disable-extensible-kv-cache",
+        "--checkpoint-prepare-on-startup",
+        "--no-checkpoint-prepare-on-startup",
+    ] {
+        assert!(extra_args_error("vllm", json!([option, "true"])).contains("reserved"));
+    }
+    for args in [
+        json!(["--max-num-inflight-kv-loads", "4"]),
+        json!(["--cache-aware-admission-window", "8"]),
+        json!(["--cache-aware-admission-threshold", "0.5"]),
+        json!(["--shuffle-safetensors-files"]),
+        json!(["--no-shuffle-safetensors-files"]),
+    ] {
+        let (deployment, host) = with_extra_args("vllm", args);
+        resolve_effective(&deployment, &host).expect("ordinary engine tuning");
+    }
+}
+
 /// ADR 0037 §7 (owner decision 2026-10-27, question 7): the engines' tracing
 /// options are CapyCTL's; an approval that admitted `--otlp-traces-endpoint`
 /// before no longer does. Messages name the option, never the value.
@@ -665,6 +691,8 @@ fn speculative_config_is_admitted_key_by_key() {
         r#"{"method":"dflash","model":"/srv/models/draft","num_speculative_tokens":7}"#,
         r#"{"model":"/srv/models/draft","num_speculative_tokens":2}"#,
         r#"{"method":"mtp","num_speculative_tokens":3,"moe_backend":"triton"}"#,
+        r#"{"method":"dflash","model":"/srv/models/draft","draft_lm_head_quantization":"fp8"}"#,
+        r#"{"method":"eagle3","model":"/srv/models/draft","draft_lm_head_quantization":"nvfp4"}"#,
     ] {
         let (deployment, mut host) =
             with_extra_args("vllm", json!(["--speculative-config", config]));

@@ -173,6 +173,27 @@ def fake_parser_0330(drop=()):
     return parser
 
 
+def fake_parser_0340(drop=()):
+    """Source-only fixture of 0.34.0's added launch destinations."""
+    parser = fake_parser_0330(drop)
+    serve = next(action for action in parser._actions
+                 if isinstance(action, argparse._SubParsersAction)).choices["serve"]
+    serve.add_argument("--headless-client-handshake-address", default=None)
+    serve.add_argument("--enable-extensible-kv-cache",
+                       action=argparse.BooleanOptionalAction, default=None)
+    serve.add_argument("--disable-extensible-kv-cache",
+                       dest="enable_extensible_kv_cache", action="store_false",
+                       default=argparse.SUPPRESS)
+    serve.add_argument("--checkpoint-prepare-on-startup",
+                       action=argparse.BooleanOptionalAction, default=False)
+    serve.add_argument("--shuffle-safetensors-files",
+                       action=argparse.BooleanOptionalAction, default=False)
+    serve.add_argument("--max-num-inflight-kv-loads", type=int, default=None)
+    serve.add_argument("--cache-aware-admission-window", type=int, default=0)
+    serve.add_argument("--cache-aware-admission-threshold", type=float, default=0.5)
+    return parser
+
+
 RESERVED = ["serve", "/models/qwen", "--host", "127.0.0.1", "--served-model-name", "route",
             "--enable-per-request-metrics",
             "--no-enable-log-requests", "--no-enable-log-outputs",
@@ -589,6 +610,20 @@ class VersionSkewTests(unittest.TestCase):
         self.refused(["--disable-per-request"], fake_parser_0330())
         self.refused(["--enable-log-stats"], fake_parser_0330(),
                      rendered=["--disable-log-stats"])
+
+    # T14 T21 / ADR 0018 amendment A5: host-fixed and deployment arguments
+    # cannot redirect the frontend, KV allocator or startup lifecycle.
+    def test_the_0340_parser_reserves_new_owned_destinations(self):
+        self.resolve(parser=fake_parser_0340())
+        for user in (
+                ["--headless-client-handshake-address", "tcp://loopback:1"],
+                ["--enable-extensible-kv-cache"],
+                ["--no-enable-extensible-kv-cache"],
+                ["--disable-extensible-kv-cache"],
+                ["--checkpoint-prepare-on-startup"]):
+            with self.subTest(user=user):
+                self.refused(user, fake_parser_0340())
+                self.refused([entry.EXTRA_MARKER, *user], fake_parser_0340())
 
     # T21 / SPEC §13.3 (amended 2026-10-08; owner decision 2026-10-20): the
     # rendered block turns request and output logging off on every supported

@@ -83,7 +83,10 @@ RESERVED = (
 RESERVED_IF_PRESENT = ("nnodes", "node_rank", "master_addr", "master_port",
                        "enable_scale_out", "grpc_port",
                        "otlp_traces_endpoint", "collect_detailed_traces",
-                       "sleep_mode_backend", "watchdog_config")
+                       "sleep_mode_backend", "watchdog_config",
+                       # ADR 0018 amendment A5 / T21: vLLM 0.34.0 controls.
+                       "headless_client_handshake_address",
+                       "enable_extensible_kv_cache", "checkpoint_prepare_on_startup")
 # ADR 0017 §2 (version skew): vLLM 0.31.0 moved logging into the nested
 # `--logging-config` dotted config (vllm/config/logging.py, `LoggingConfig`:
 # log_level, configure_logging, pylogging_config_file). The serve parser

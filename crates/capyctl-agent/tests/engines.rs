@@ -277,7 +277,9 @@ fn detection_finds_the_documented_locations_and_runs_nothing() {
         .filter(|c| c.custom)
         .map(|c| c.version.clone())
         .collect();
-    assert!(custom.contains(&"0.5.22".to_string()) && custom.contains(&"0.30.1".to_string()));
+    // T22 / ADR 0018 amendment A5: 0.5.22 has recorded live evidence.
+    assert!(!custom.contains(&"0.5.22".to_string()));
+    assert!(custom.contains(&"0.30.1".to_string()));
     assert!(!marker.exists(), "detection executed an installation");
 }
 
