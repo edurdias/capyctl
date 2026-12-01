@@ -16,7 +16,7 @@
 //!   resolve `deep`, and `host_backed` is refused. llama.cpp and custom
 //!   engines resolve `restart_only` and refuse `deep`.
 //! - No parser (ADR 0024 applies to chat), checked by
-//!   `decisions::check_parsers`; LMCache off (`lmcache.rs`).
+//!   `decisions::check_parser_options`; LMCache off (`lmcache.rs`).
 
 use serde_json::Value;
 

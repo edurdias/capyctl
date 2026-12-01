@@ -1131,3 +1131,86 @@ fn validate_shows_the_auto_table() {
     assert_eq!(code, 2, "{raw}");
     assert!(raw.contains("topology_devices_mismatch"), "{raw}");
 }
+
+// T03 T52, SPEC §15.3 / ADR 0014 A25: offline host documents carry no
+// physical total. Neither an ordinary share nor a declared peak invents one.
+#[test]
+fn a_fixed_share_reports_unobserved_fit_without_hiding_invalid_options() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = examples().join("host.yaml");
+    for engine in ["vllm", "sglang"] {
+        for peak in ["", ", startup: 8GiB"] {
+            let text = format!(
+            "name: fixed\nengine: {engine}\nmodel: toy\nengine_config:\n  context_length: 4096\n  memory: {{share: 0.15{peak}}}\n"
+        );
+            let file = write(dir.path(), "fixed.yaml", &text);
+            let args = [
+                "--file",
+                file.to_str().unwrap(),
+                "--host",
+                host.to_str().unwrap(),
+            ];
+            let (code, value, raw) = validate(&args);
+            assert_eq!(code, 0, "{raw}");
+            assert_eq!(value["valid"], true, "{raw}");
+            assert_eq!(value["provisional"], true, "{raw}");
+            assert_eq!(
+                value["effective"]["memory_fit"], "not checked here: needs the host's memory total",
+                "{raw}"
+            );
+            assert!(raw.contains("cgroup"), "{raw}");
+            assert!(value["effective"]["resources"].is_null(), "{raw}");
+            let text_output = support::capyctl()
+                .args(["validate", "config"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(text_output.status.success());
+            let stdout = String::from_utf8_lossy(&text_output.stdout);
+            assert!(
+                stdout.contains("not checked here: needs the host's memory total"),
+                "{stdout}"
+            );
+            assert!(stdout.contains("at deploy:"), "{stdout}");
+            let option = if engine == "vllm" {
+                "block_size_tokens"
+            } else {
+                "tokenizer_workers"
+            };
+            for (bad, field) in [
+                (
+                    text.replace("context_length: 4096", "context_length: 0"),
+                    "context_length",
+                ),
+                (text.replace("share: 0.15", "share: 1.0"), "memory.share"),
+                (
+                    text.replace("share: 0.15", "share: 0.15, request: 1GiB"),
+                    "memory.share",
+                ),
+                (
+                    text.replace(
+                        "context_length: 4096",
+                        &format!("context_length: 4096\n  {engine}: {{{option}: 0}}"),
+                    ),
+                    option,
+                ),
+                (
+                    text.replace("name: fixed", "name: fixed\nrequest_deadline: 0s"),
+                    "request_deadline",
+                ),
+                (
+                    text.replace(
+                        &format!("memory: {{share: 0.15{peak}}}"),
+                        "memory: {share: 0.15, startup: 9999GiB}",
+                    ),
+                    "memory",
+                ),
+            ] {
+                std::fs::write(&file, bad).unwrap();
+                let (code, _, raw) = validate(&args);
+                assert_eq!(code, 2, "{raw}");
+                assert!(raw.contains(field), "{raw}");
+            }
+        }
+    }
+}

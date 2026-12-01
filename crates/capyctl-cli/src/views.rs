@@ -400,6 +400,7 @@ fn validate(value: &Value) -> String {
         "Resolved against",
         resolved_against(&value["resolved_against"]),
     );
+    detail = detail.row_opt("Memory fit", opt(&value["effective"]["memory_fit"]));
     // ADR 0039 §3, §7: the uncertified version and checkpoint notes.
     for note in value["notes"].as_array().into_iter().flatten() {
         detail = detail.note(s(note));
@@ -415,7 +416,7 @@ fn validate(value: &Value) -> String {
     }
     text.push_str(&topology(&value["effective"]["topology"]));
     // SPEC §15.3: without a host, say what was not checked.
-    if value["resolved_against"].is_null() {
+    if value["resolved_against"].is_null() || value["effective"]["memory_fit"].is_string() {
         if let Some(items) = value["requires_server"]
             .as_array()
             .filter(|items| !items.is_empty())

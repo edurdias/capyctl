@@ -393,6 +393,10 @@ impl RawEngineConfig {
         &self.env
     }
 
+    pub(super) fn quantization(&self) -> Option<&str> {
+        self.quantization.as_deref()
+    }
+
     /// The declared context (ADR 0031 §2: a custom engine's placeholder).
     pub(super) fn context_length(&self) -> Option<u32> {
         self.context_length
@@ -800,6 +804,7 @@ pub(super) struct EngineInputs<'a> {
     pub(super) domain_limit: Option<i64>,
     /// SPEC §8.2 / A25: policy ceiling, not free memory at startup.
     pub(super) domain_total: Option<i64>,
+    pub(super) observed_total_required: bool,
     /// ADR 0008 amendment 2026-10-08: the deployment declares its drafter's
     /// source (`model.draft`), which CapyCTL renders to the engine.
     pub(super) draft_declared: bool,
@@ -1850,6 +1855,23 @@ pub(super) fn normalize_engine_config(
         ),
         None => (None, None),
     };
+    if inputs.api != DeploymentApi::Chat {
+        let block = match engine {
+            Engine::Vllm => Some("vllm"),
+            Engine::Sglang => Some("sglang"),
+            Engine::TensorrtLlm => Some("tensorrt-llm"),
+            _ => None,
+        };
+        if let Some(block) = block {
+            crate::decisions::check_parser_options(
+                block,
+                tool_call_parser.is_some(),
+                reasoning_parser.is_some(),
+                &extra_args,
+                inputs.api,
+            )?;
+        }
+    }
     // ADR 0023 §5: drafts off and a named drafter contradict each other,
     // whether the host-fixed or the extra arguments say either. ADR 0039 §6:
     // the native line refuses `--drafter` itself, so there is nothing to
@@ -1928,6 +1950,33 @@ pub(super) fn normalize_engine_config(
             ),
         ));
     }
+    // SPEC §15.3 / T52: finish option checks before reporting that an offline
+    // fixed share needs an observation. Unknown capacity must not hide bad options.
+    positive(
+        "engine_config.vllm.block_size_tokens",
+        vllm.block_size_tokens,
+    )?;
+    positive(
+        "engine_config.vllm.max_num_batched_tokens",
+        vllm.max_num_batched_tokens,
+    )?;
+    positive(
+        "engine_config.sglang.max_total_tokens",
+        sglang.max_total_tokens,
+    )?;
+    positive(
+        "engine_config.sglang.tokenizer_workers",
+        sglang.tokenizer_workers,
+    )?;
+    if sglang
+        .chunked_prefill_size
+        .is_some_and(|size| size == 0 || size < -1)
+    {
+        return Err(invalid(
+            "engine_config.sglang.chunked_prefill_size",
+            "must be positive, or -1 to disable chunked prefill",
+        ));
+    }
     let raw_memory = raw.memory.clone().unwrap_or_default();
     // SPEC §8.2 / T52: fixed shares and byte grants have no silent precedence.
     let share = raw_memory.share.as_ref().map(|number| {
@@ -1953,8 +2002,31 @@ pub(super) fn normalize_engine_config(
             return Err(invalid(PATH,
                 "fixed shares require engine_config.context_length; native KV capacity is unknown until the engine sizes its pool"));
         }
-        let total_bytes = inputs.domain_total.filter(|bytes| *bytes > 0).ok_or_else(||
-            invalid(PATH, "a fixed share requires one physical memory domain with a positive total"))?;
+        let total_bytes = match inputs.domain_total.filter(|bytes| *bytes > 0) {
+            Some(total) => total,
+            None if inputs.observed_total_required && inputs.domain_total.is_none() => {
+                // A declared peak's managed-limit fit is knowable without
+                // physical capacity; do not defer this independent refusal.
+                if let Some(peak) = raw_memory.startup.as_deref().map(parse_bytes).transpose()? {
+                    if peak <= 0 {
+                        return Err(invalid("engine_config.memory.startup", "must be positive"));
+                    }
+                    let charge = peak.checked_add(ENGINE_DEVICE_OVERHEAD_PLACEHOLDER_BYTES)
+                        .ok_or_else(|| invalid(PATH, "memory arithmetic overflows"))?;
+                    if inputs.domain_limit.is_some_and(|limit| charge > limit) {
+                        return Err(invalid(PATH,
+                            "fixed share requires a startup charge above the managed memory limit; lower memory.startup or raise the managed limit"));
+                    }
+                }
+                return Err(ConfigError::new(
+                    ConfigErrorCode::NotMaterializable,
+                    PATH,
+                    "a fixed share requires one physical memory domain with a positive total; not checked here: needs the host's memory total",
+                ));
+            }
+            None => return Err(invalid(PATH,
+                "a fixed share requires one physical memory domain with a positive total")),
+        };
         Ok(capyctl_domain::launch::MemoryShare { units, total_bytes })
     }).transpose()?;
     let mut declared_startup = raw_memory.startup.as_deref().map(parse_bytes).transpose()?;
@@ -2326,14 +2398,6 @@ pub(super) fn normalize_engine_config(
     };
     let settings = match engine {
         Engine::Vllm => {
-            positive(
-                "engine_config.vllm.block_size_tokens",
-                vllm.block_size_tokens,
-            )?;
-            positive(
-                "engine_config.vllm.max_num_batched_tokens",
-                vllm.max_num_batched_tokens,
-            )?;
             provenance.insert("enable_sleep_mode".into(), SettingSource::Derived);
             if vllm_strategy_declared.is_none() && vllm_strategy_resolved.is_some() {
                 provenance.insert(
@@ -2358,23 +2422,6 @@ pub(super) fn normalize_engine_config(
             })
         }
         Engine::Sglang => {
-            positive(
-                "engine_config.sglang.max_total_tokens",
-                sglang.max_total_tokens,
-            )?;
-            positive(
-                "engine_config.sglang.tokenizer_workers",
-                sglang.tokenizer_workers,
-            )?;
-            if sglang
-                .chunked_prefill_size
-                .is_some_and(|size| size == 0 || size < -1)
-            {
-                return Err(invalid(
-                    "engine_config.sglang.chunked_prefill_size",
-                    "must be positive, or -1 to disable chunked prefill",
-                ));
-            }
             // SGLang takes its park strategy at launch: the memory saver and the
             // weights CPU backup cannot be added to a running engine, so the
             // declared tier reaches the launch settings (ADR 0010).

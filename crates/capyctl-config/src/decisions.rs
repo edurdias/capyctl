@@ -25,7 +25,6 @@
 
 use std::fmt;
 
-use capyctl_domain::launch::LaunchSettings;
 use serde_json::Value;
 
 use crate::effective::DeploymentApi;
@@ -246,18 +245,13 @@ pub fn check_document(deployment: &Value) -> Result<DeploymentApi, ConfigError> 
 /// configuration, or the parser options in its extra arguments. The
 /// installation's host-fixed arguments are the operator's, as for every
 /// deployment on it.
-pub fn check_parsers(settings: &LaunchSettings, api: DeploymentApi) -> Result<(), ConfigError> {
-    let (block, tool, reasoning) = match settings {
-        LaunchSettings::Vllm(s) => ("vllm", &s.tool_call_parser, &s.reasoning_parser),
-        LaunchSettings::Sglang(s) => ("sglang", &s.tool_call_parser, &s.reasoning_parser),
-        // ADR 0029 §12: llama-server has no parser setting.
-        LaunchSettings::Tensorfold(_) | LaunchSettings::Llamacpp(_) => return Ok(()),
-        LaunchSettings::TensorrtLlm(s) => {
-            ("tensorrt-llm", &s.tool_call_parser, &s.reasoning_parser)
-        }
-        // ADR 0031 §4: a custom engine's parsers are refused at resolution.
-        LaunchSettings::Custom(_) => return Ok(()),
-    };
+pub(crate) fn check_parser_options(
+    block: &str,
+    tool: bool,
+    reasoning: bool,
+    extra_args: &[String],
+    api: DeploymentApi,
+) -> Result<(), ConfigError> {
     let refused = |path: String, what: &str| {
         Err(invalid(
             &path,
@@ -269,7 +263,7 @@ pub fn check_parsers(settings: &LaunchSettings, api: DeploymentApi) -> Result<()
         ))
     };
     for (field, value) in [("tool_call_parser", tool), ("reasoning_parser", reasoning)] {
-        if value.is_some() {
+        if value {
             return refused(
                 format!("engine_config.{block}.{field}"),
                 &format!("`{field}`"),
@@ -280,7 +274,7 @@ pub fn check_parsers(settings: &LaunchSettings, api: DeploymentApi) -> Result<()
         crate::parsers::TOOL_CALL_OPTION,
         crate::parsers::REASONING_OPTION,
     ] {
-        if crate::parsers::args_set(settings.extra_args(), option) {
+        if crate::parsers::args_set(extra_args, option) {
             return refused(
                 "engine_config.extra_args".into(),
                 &format!("`{option}` from extra_args"),
