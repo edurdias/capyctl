@@ -1,7 +1,7 @@
 # Status: llama.cpp 1.0.0 and 1.1.0 source audit — 2026-12-01 (branch `audit/llamacpp-1.1.0`)
 
 The 0.2.0 engine-version decision targets llama.cpp v1.1.0 (`17152752`).
-[ADR 0029's amendment](../design/adr/0029-llamacpp-engine.md#amendment-of-2026-12-01-v100-and-v110-source-audit)
+[ADR 0029's amendment](../design/adr/0029-llamacpp-engine.md#amendment-a2-of-2026-12-01-v100-and-v110-source-audit)
 records the source-only comparison of v0.9.0 (`cd959ba`), v1.0.0
 (`b1b770d9`) and v1.1.0. Both new release commits and dev-tag builds are
 recognized, and hyphenated semantic prereleases parse numerically across

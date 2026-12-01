@@ -510,7 +510,7 @@ and port, rather than any localhost origin, and blocks
 private-address media URLs by default. CapyCTL already fixes its context,
 slots, host cache, UI and CORS settings. Version 1.1.0 replaces the built-in
 UI with Llama Chat, still disabled by CapyCTL. See the
-[option-by-option audit and live rows owed](../design/adr/0029-llamacpp-engine.md#amendment-of-2026-12-01-v100-and-v110-source-audit).
+[option-by-option audit and live rows owed](../design/adr/0029-llamacpp-engine.md#amendment-a2-of-2026-12-01-v100-and-v110-source-audit).
 Extra shards, private-URL and tool-authentication bypasses, browser agent
 mode and dynamic on-disk lookup caches are refused. `--moe-cache-cpu-share`,
 `--tts-lang` and `--tts-voice` remain ordinary engine arguments.
@@ -1275,7 +1275,7 @@ installation so the profile records its exact version and package digest.
 The audit retains the RAM-only configuration, salt isolation and sleep guards;
 it does not add a certified parking combination. CPU and Fake-engine tests are
 not qualification. See the
-[0.5.8 audit and outstanding LC13–LC17 evidence](../design/adr/0034-lmcache-by-default.md#amendment-of-2026-12-01-lmcache-058-source-audit).
+[0.5.8 audit and outstanding LC13–LC17 evidence](../design/adr/0034-lmcache-by-default.md#amendment-a4-of-2026-12-01-lmcache-058-source-audit).
 
 LMCache 0.5.8 requires Python 3.10–3.14.
 
@@ -1290,8 +1290,9 @@ preserve the engine's torch and dependency fingerprint throughout.
 
 There is **no normal dependency-resolved vLLM 0.34.0 / LMCache 0.5.8 recipe**:
 LMCache still caps `opentelemetry-api` at 1.40.0, while vLLM needs at least
-1.45.1. A separately approved test-only dependency exception must be recorded
-with any experiment; it is not supported installation guidance. LMCache also
+1.45.1. The owner's 2026-12-01 release decision qualifies vLLM 0.34.0
+without LMCache; LMCache 0.5.8 is paired only with vLLM 0.33.0 and SGLang
+0.5.23. No test-only dependency exception applies. LMCache also
 declares `opentelemetry-exporter-prometheus>=0.50b0,<=0.61b0` and
 `prometheus_client>=0.18.0,<=0.24.1`. Do not silently alter either package's
 declared bounds to make installation succeed.

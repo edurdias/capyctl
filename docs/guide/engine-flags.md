@@ -241,7 +241,7 @@ engine refuses it, as it refuses any flag this release does not serve: the
 start fails and the launch failure names the flag). These refusals apply to
 every native version, certified or not.
 
-The [1.3.7 audit](../design/adr/0039-tensorfold-1.md#amendment-2026-12-01-native-137-compatibility-not-certification)
+The [1.3.7 audit](../design/adr/0039-tensorfold-1.md#amendment-a2-2026-12-01-native-137-compatibility-not-certification)
 extends these rules without certifying the compiled release. CPU and
 Fake-engine tests are not qualification.
 
@@ -290,7 +290,7 @@ separate from the Python-line ownership table.
 ## llama.cpp v0.6.0
 
 The options of `llama-server` from v0.6.0 through the v1.1.0 source audit
-([ADR 0029](../design/adr/0029-llamacpp-engine.md#amendment-of-2026-12-01-v100-and-v110-source-audit)).
+([ADR 0029](../design/adr/0029-llamacpp-engine.md#amendment-a2-of-2026-12-01-v100-and-v110-source-audit)).
 The historical heading is retained for existing links. llama-server
 matches option names exactly, so CapyCTL does too: every long spelling of an
 option (its aliases, its `--no-` form and `_` in place of `-`) is the same

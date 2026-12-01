@@ -725,7 +725,7 @@ set: `lmcache: required` on a combination outside it, or on a model across sever
 runs uncertified instead of being refused (§3a, §6, §7); `lmcache: auto` keeps LMCache off
 there, and the refusals that describe the installation or a safety setting stay.
 
-## Amendment of 2026-11-10: sleep may clear the external cache
+## Amendment A1 of 2026-11-10: sleep may clear the external cache
 
 LC15 on the rented discrete GPU, vLLM 0.33.0 with LMCache 0.5.7, used the intended
 `host_backed` rendering: engine-driven transfer on both sides, loopback-only listeners,
@@ -777,7 +777,7 @@ not evidence of retained GPU KV. No live retest establishes a reduced host footp
 No sleep-based vLLM row is qualified by this investigation. CPU and Fake-engine tests
 are not qualification.
 
-## Amendment of 2026-11-11: preserve the external store where supported
+## Amendment A2 of 2026-11-11: preserve the external store where supported
 
 Owner decision, item 4 option A: sleep-based parking must keep LMCache's
 external store when the installed engine supports it. This supersedes the
@@ -831,7 +831,7 @@ latency protocols on vLLM 0.34.0rc1 and SGLang 0.5.23 with LMCache 0.5.7.
 The vLLM 0.33 row remains a guard check, never qualification.
 CPU and Fake-engine tests are not qualification.
 
-## Amendment of 2026-11-10: prompt enrolled-host refusal
+## Amendment A3 of 2026-11-10: prompt enrolled-host refusal
 
 I retain the LC15 required-LMCache failure: private-ingress provisioning rejected
 a typed admission refusal as an authentication failure, disconnected the enrolled
@@ -844,7 +844,7 @@ T45/T34 TLS-session and coordinator regressions cover the boundary and terminal
 operation reason; CPU tests are not qualification. The live LC15 refusal and
 post-refusal session-continuity checks remain owed.
 
-## Amendment of 2026-12-01: LMCache 0.5.8 source audit
+## Amendment A4 of 2026-12-01: LMCache 0.5.8 source audit
 
 This is a source audit, not a live result. CPU and Fake-engine tests are not
 qualification. No verified or certified row is added. The compared release tags
@@ -1042,11 +1042,11 @@ retain **`opentelemetry-api >=1.20.0, <=1.40.0`**,
 `opentelemetry-exporter-prometheus >=0.50b0, <=0.61b0`, and
 `prometheus_client >=0.18.0, <=0.24.1`. These are also 0.5.7's bounds.
 They conflict with vLLM 0.34.0's `opentelemetry-api >=1.45.1` requirement:
-a normal resolver cannot install that pair. The separately approved test-only
-dependency exception is still needed for that experiment; it is not an ordinary
-installation recipe or a qualified combination. Record the exception and complete
-environment fingerprint with any live row. Do not silently downgrade vLLM's
-dependencies or relax LMCache's metadata.
+a normal resolver cannot install that pair. Owner decision 2026-12-01:
+qualify vLLM 0.34.0 without LMCache, and pair LMCache 0.5.8 only with
+vLLM 0.33.0 and SGLang 0.5.23. The historical test-only dependency
+exception is not approved for these release targets. Do not downgrade
+vLLM's dependencies or relax LMCache's metadata.
 
 The [0.5.8 build declaration](https://github.com/LMCache/LMCache/blob/v0.5.8/pyproject.toml)
 pins **torch 2.14.0**, as does the inspected 0.5.7 tag; this corrects the
@@ -1093,8 +1093,11 @@ footprint within 1 GiB of off plus pool and measured server overhead; server GPU
 growth at most 256 MiB; every reading covered by the charge; wake and cold TTFT
 within 10% of off; first 32k post-wake TTFT at most one quarter of off.
 
-Run LC13–LC16 for vLLM 0.34.0 and SGLang 0.5.23 on the unified-memory and discrete
-`host_backed` machines, LC15 with enrollment, and LC17 for each engine. Record
-exact LMCache/engine/torch/build/dependency fingerprints and any test-only
-exception. LC18 remains separately required before the restart-only transfer
-cutover; no audit or CPU test changes that gate.
+Run preserving LC13–LC16 and LC17 with LMCache 0.5.8 on SGLang 0.5.23,
+on unified-memory and discrete `host_backed` machines, LC15 with enrollment.
+vLLM 0.33.0 retains its complete destructive-sleep guard/refusal protocol.
+The preserving vLLM arms remain blocked, not passed or substituted: 0.33.0
+clears the cache and 0.34.0 has incompatible dependencies. Qualify vLLM
+0.34.0 separately without LMCache. Record exact LMCache/engine/torch/build
+and dependency fingerprints. LC18 remains separately required before the
+restart-only transfer cutover; no audit or CPU test changes that gate.

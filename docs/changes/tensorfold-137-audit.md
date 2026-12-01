@@ -1,7 +1,7 @@
 # Status: TensorFold 1.3.7 source audit — 2026-12-01 (branch `audit/tensorfold-1.3.7`)
 
 The owner's 2026-12-01 decision targets the compiled TensorFold 1.3.7 release
-for 0.2.0. The accepted amendment to [ADR 0039](../design/adr/0039-tensorfold-1.md#amendment-2026-12-01-native-137-compatibility-not-certification)
+for 0.2.0. The accepted amendment to [ADR 0039](../design/adr/0039-tensorfold-1.md#amendment-a2-2026-12-01-native-137-compatibility-not-certification)
 compares the 1.2.6 and 1.3.7 tagged interfaces and reads the 1.3.0–1.3.7
 release notes. It records fifteen added serve options, unchanged schema 1
 capabilities, additive discovery and metrics, cancellation's upstream-id
