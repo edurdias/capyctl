@@ -16,6 +16,13 @@ regressions: before this fix the direct forward became uncertain and ingress
 returned 502. The tests require two connections, two parsed requests and zero
 reset attempts, so replay cannot disguise the failure.
 
+I also ported the explicit disabling of the HTTP client's implicit 30-second
+TCP user timeout, only on the two inference clients. A busy engine may stop
+reading an upload without losing the connection. Existing request, head and
+idle bounds still govern that wait. Both Linux backpressure regressions failed
+before the fix (direct uncertainty at 30.68 seconds, ingress 502 at 30.47
+seconds); they require success when the peer resumes reading after 35 seconds.
+
 CPU socket and Fake-engine tests are not native-engine qualification. I still
 need a live 17-request sequence with the same 10 MB bodies and idle gaps: every
 accepted request should arrive exactly once, use a fresh connection on each
@@ -30,3 +37,5 @@ port does not change that existing mismatch or claim that live row passed.
 - Inference requests use a new connection per request on both forwarding hops,
   avoiding expired idle sockets without replaying uncertain work. This adds
   connection setup cost on both hops; configured bounds remain unchanged.
+- Large inference uploads no longer hit an implicit 30-second TCP deadline
+  while an engine temporarily stops reading. Explicit bounds are unchanged.

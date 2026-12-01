@@ -263,16 +263,19 @@ impl Ingress {
     fn build(tracing: Option<Tracing>) -> Result<Arc<Self>, IngressError> {
         // SPEC §10, ADR 0036 §10: as on the router's hop, each inference
         // request uses a fresh connection. Uncertain work is never replayed.
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .pool_max_idle_per_host(0)
+            .connect_timeout(Duration::from_secs(5));
+        // SPEC §10, ADR 0036 §10: keep the response-head and router bounds,
+        // without a hidden TCP deadline while a busy engine stops reading.
+        #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
+        let client = client.tcp_user_timeout(None);
         Ok(Arc::new(Self {
             registry: Mutex::new(Registry::default()),
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .retry(reqwest::retry::never())
-                .pool_max_idle_per_host(0)
-                .connect_timeout(Duration::from_secs(5))
-                .build()
-                .map_err(|_| IngressError)?,
+            client: client.build().map_err(|_| IngressError)?,
             capacity: Arc::new(Semaphore::new(64)),
             tracing,
         }))
