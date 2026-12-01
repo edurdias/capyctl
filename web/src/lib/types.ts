@@ -443,6 +443,7 @@ export const EVENT_KINDS = [
   'lmcache_server_exited',
   'topology_auto_changed',
   'instance_restarted_for_held_requests',
+  'embedding_canary_checked',
 ] as const;
 
 export type EventKind = (typeof EVENT_KINDS)[number];

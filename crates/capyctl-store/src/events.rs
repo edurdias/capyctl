@@ -304,6 +304,25 @@ pub(crate) enum EventMetadata {
         generation: i64,
         count: usize,
     },
+    /// ADR 0036 §6, EM4: a restarted embedding launch compared its fixed
+    /// probe with the reference retained before stop, before dispatch opened.
+    #[serde(rename = "1")]
+    EmbeddingCanaryChecked {
+        deployment_id: String,
+        operation_id: String,
+        instance_index: u32,
+        generation: i64,
+        incarnation: String,
+        reference_generation: i64,
+        reference_incarnation: String,
+        probe_kind: String,
+        probe_version: u32,
+        reference_dimension: u32,
+        observed_dimension: u32,
+        relative_distance: Option<f64>,
+        tolerance: f64,
+        verdict: &'static str,
+    },
 }
 
 /// SPEC §10 (W10): what a request-driven switch recorded.
@@ -454,6 +473,7 @@ impl EventMetadata {
             Self::LmcachePoolShort { .. } => "lmcache_pool_short",
             Self::TopologyAutoChanged { .. } => "topology_auto_changed",
             Self::InstanceRestartedForHeldRequests { .. } => "instance_restarted_for_held_requests",
+            Self::EmbeddingCanaryChecked { .. } => "embedding_canary_checked",
         }
     }
 
@@ -511,6 +531,11 @@ impl EventMetadata {
             | Self::TopologyAutoChanged { deployment_id, .. } => {
                 (Some(deployment_id.as_str()), None)
             }
+            Self::EmbeddingCanaryChecked {
+                deployment_id,
+                operation_id,
+                ..
+            } => (Some(deployment_id.as_str()), Some(operation_id.as_str())),
             Self::InstanceRestartedForHeldRequests {
                 deployment_id,
                 operation_id,
@@ -983,6 +1008,58 @@ fn now_ms() -> i64 {
 
 #[cfg(test)]
 mod tests {
+    // T47 T37 EM4 (ADR 0036 §6): restart evidence is operation-scoped and
+    // stores only scalar measurements and identities, never a vector or input.
+    #[test]
+    fn embedding_canary_event_serializes_only_closed_measurements() {
+        for (verdict, distance, dimension) in [("pass", Some(0.001), 2), ("fail", None, 3)] {
+            let event = EventMetadata::EmbeddingCanaryChecked {
+                deployment_id: "01BX5ZZKBKACTAV9WEVGEMMVRZ".into(),
+                operation_id: "01BX5ZZKBKACTAV9WEVGEMMVS0".into(),
+                instance_index: 0,
+                generation: 3,
+                incarnation: "launch-current".into(),
+                reference_generation: 1,
+                reference_incarnation: "launch-reference".into(),
+                probe_kind: "embedding".into(),
+                probe_version: 1,
+                reference_dimension: 2,
+                observed_dimension: dimension,
+                relative_distance: distance,
+                tolerance: 0.02,
+                verdict,
+            };
+            assert_eq!(event.kind(), "embedding_canary_checked");
+            assert_eq!(
+                event.identifiers(),
+                (
+                    Some("01BX5ZZKBKACTAV9WEVGEMMVRZ"),
+                    Some("01BX5ZZKBKACTAV9WEVGEMMVS0")
+                )
+            );
+            assert_eq!(
+                serde_json::to_value(&event).unwrap(),
+                serde_json::json!({
+                    "version":"1",
+                    "deployment_id":"01BX5ZZKBKACTAV9WEVGEMMVRZ",
+                    "operation_id":"01BX5ZZKBKACTAV9WEVGEMMVS0",
+                    "instance_index":0,
+                    "generation":3,
+                    "incarnation":"launch-current",
+                    "reference_generation":1,
+                    "reference_incarnation":"launch-reference",
+                    "probe_kind":"embedding",
+                    "probe_version":1,
+                    "reference_dimension":2,
+                    "observed_dimension":dimension,
+                    "relative_distance":distance,
+                    "tolerance":0.02,
+                    "verdict":verdict
+                })
+            );
+        }
+    }
+
     #[test]
     fn ordinary_cleanup_writer_rejects_epoch_without_completion_and_missing_commit() {
         use super::*;

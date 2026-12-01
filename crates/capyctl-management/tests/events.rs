@@ -1254,6 +1254,16 @@ fn store_shaped(kind: &str) -> (serde_json::Value, Option<String>, Option<String
             "instance_index":0,"generation":3,"count":32}),
             ids.clone(),
         ),
+        // T47 T37 EM4 (ADR 0036 §6, SPEC §14): restart verdicts expose
+        // the measurement and baseline identity, never a vector or input.
+        "embedding_canary_checked" => (
+            serde_json::json!({"version":"1","deployment_id":DEP,"operation_id":OP,
+            "instance_index":0,"generation":3,"incarnation":"launch-current",
+            "reference_generation":1,"reference_incarnation":"launch-reference",
+            "probe_kind":"embedding","probe_version":1,"reference_dimension":2,
+            "observed_dimension":2,"relative_distance":0.001,"tolerance":0.02,"verdict":"pass"}),
+            ids.clone(),
+        ),
         // T46 T37 (ADR 0035 §1a): `auto` chose another N on these GPUs.
         "topology_auto_changed" => (
             serde_json::json!({"version":"1","deployment_id":DEP,"instance_index":0,
@@ -1325,6 +1335,97 @@ async fn every_store_event_kind_projects_through_the_events_stream() {
         assert_eq!(response.status(), 200, "{kind}");
         let text = next(&mut response.into_body().into_data_stream()).await;
         assert!(text.contains(&format!("event: {kind}\n")), "{kind}: {text}");
+    }
+}
+
+// T47 T37 EM4 (ADR 0036 §6, SPEC §14): pass and fail measurements replay
+// with closed fields. A dimension mismatch has no defined distance; malformed
+// measurements, unknown verdicts and vector/input/credential fields are refused.
+#[tokio::test]
+async fn embedding_canary_events_project_their_closed_measurements() {
+    for (changes, expected) in [
+        (serde_json::json!({}), 200),
+        (
+            serde_json::json!({"verdict":"fail","relative_distance":0.3}),
+            200,
+        ),
+        (
+            serde_json::json!({"verdict":"fail","relative_distance":null,"observed_dimension":3}),
+            200,
+        ),
+        (
+            serde_json::json!({"relative_distance":0.0,"tolerance":0.0}),
+            200,
+        ),
+        (serde_json::json!({"verdict":"unknown"}), 500),
+        (serde_json::json!({"relative_distance":-0.1}), 500),
+        (serde_json::json!({"relative_distance":"0.001"}), 500),
+        (serde_json::json!({"relative_distance":[]}), 500),
+        (serde_json::json!({"tolerance":-0.02}), 500),
+        (serde_json::json!({"tolerance":null}), 500),
+        (serde_json::json!({"tolerance":"0.02"}), 500),
+        (serde_json::json!({"engine_key":MANAGEMENT}), 500),
+        (serde_json::json!({"vector":[1.0,0.0]}), 500),
+        (serde_json::json!({"input":"private input"}), 500),
+    ] {
+        let (mut payload, deployment, operation) = store_shaped("embedding_canary_checked");
+        payload["generation"] = serde_json::json!(9_007_199_254_740_993_i64);
+        for (field, value) in changes.as_object().unwrap() {
+            payload[field.as_str()] = value.clone();
+        }
+        let expected_payload = payload.clone();
+        let source = fake(move |_, _| {
+            let mut e = event(1);
+            e.kind = "embedding_canary_checked".into();
+            e.payload_json = payload.to_string();
+            e.deployment_id = deployment.clone();
+            e.operation_id = operation.clone();
+            Ok(page(vec![e], 1))
+        });
+        let response = fake_app(source, options())
+            .oneshot(
+                request("/management/v1/events")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected, "{changes}");
+        let text = next(&mut response.into_body().into_data_stream()).await;
+        assert!(!text.contains(MANAGEMENT));
+        assert!(!text.contains("private input"));
+        if expected == 200 {
+            let data = text
+                .lines()
+                .find_map(|line| line.strip_prefix("data: "))
+                .unwrap();
+            let projected: serde_json::Value = serde_json::from_str(data).unwrap();
+            let payload = &projected["payload"];
+            assert_eq!(
+                projected["deployment_id"],
+                expected_payload["deployment_id"]
+            );
+            assert_eq!(projected["operation_id"], expected_payload["operation_id"]);
+            assert_eq!(payload["verdict"], expected_payload["verdict"]);
+            assert_eq!(
+                payload["relative_distance"],
+                expected_payload["relative_distance"]
+            );
+            assert_eq!(payload["tolerance"], expected_payload["tolerance"]);
+            assert_eq!(payload["generation"], "9007199254740993");
+            assert_eq!(payload["reference_generation"], "1");
+            assert_eq!(payload["reference_incarnation"], "launch-reference");
+            assert_eq!(payload["incarnation"], "launch-current");
+            assert_eq!(payload["probe_kind"], "embedding");
+            assert_eq!(payload["probe_version"], "1");
+            assert_eq!(payload["reference_dimension"], "2");
+            assert_eq!(
+                payload["observed_dimension"],
+                expected_payload["observed_dimension"].to_string()
+            );
+            assert!(payload.get("vector").is_none());
+            assert!(payload.get("input").is_none());
+        }
     }
 }
 

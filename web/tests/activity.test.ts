@@ -1,8 +1,10 @@
 // ADR 0040 (plan U13): Activity pages through the management event history.
 // Its own file: the live snapshot it starts from is module state.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { cursor, managementError, StreamMock } from './helpers';
+import { cursor, installFetch, managementError, StreamMock } from './helpers';
 import { button, deployment, DEPLOYMENT_ID, open, role, setUp, snapshotWith, tearDown, tick } from './fixtures';
+import { EVENT_KINDS } from '../src/lib/types';
+import { eventWord, readActivityPage } from '../src/lib/activity';
 
 beforeEach(setUp);
 afterEach(tearDown);
@@ -15,6 +17,25 @@ describe('Activity', () => {
       stream.event(cursor(sequence), 'ready_committed', DEPLOYMENT_ID);
     }
   }
+
+  // T47 T37 (ADR 0036 §6, SPEC R14): restart checks have an Activity label
+  // and do not prevent the following event from being read. Use the history
+  // reader directly so this test does not publish a snapshot into module state.
+  it('names embedding restart checks and reads through the following event', async () => {
+    expect(EVENT_KINDS).toContain('embedding_canary_checked');
+    installFetch((call) => {
+      const stream = new StreamMock(call.signal);
+      stream.event(cursor(1), 'embedding_canary_checked', DEPLOYMENT_ID);
+      stream.event(cursor(2), 'ready_committed', DEPLOYMENT_ID);
+      return stream.response;
+    });
+    const result = await readActivityPage(cursor(0).split(':')[0], 2, new AbortController().signal);
+    expect(result.events.map((event) => eventWord(event.kind))).toEqual([
+      'Embedding checked after restart',
+      'Ready',
+    ]);
+    expect(result.events.map((event) => event.cursor)).toEqual([cursor(1), cursor(2)]);
+  });
 
   // SPEC R14: docs/operations/data-retention.md.
   it('states that older events are not kept once it reaches the retention boundary', async () => {

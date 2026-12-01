@@ -33,7 +33,7 @@ Extraction deployments have LMCache off.
 | Engine logs | The engine's own output, with credentials removed | A file per launch, or memory only | `files`: never deleted by CapyCTL. `memory`: 60 seconds after the engine exits | `engine_logs: memory` or `retention: zero` |
 | Engine caches | Prefix and KV cache of recent requests | GPU memory of the running engine | While the engine runs; discarded when it parks or stops | Partition with `cache_salt`; not covered by `retention: zero` |
 | LMCache | KV of recent request prefixes, keyed by a digest of the deployment, its revision and the request's salt | Host RAM of the instance's private loopback LMCache server | While the model runs or is parked; gone when it stops | `lmcache: off` on the deployment or the host, or `retention: zero` |
-| Wake canary references | A fixed probe prompt and the engine's answer to it | Server or standalone database | Replaced by the next launch of the same instance | Cannot be turned off |
+| Wake canary references | A fixed probe prompt and the engine's answer to it | Server or standalone database | Replaced by the next launch of the same instance, except the original comparable embedding vector is retained across restarts | Cannot be turned off |
 | Web UI sessions and sign-in links | A SHA-256 digest of each session token and sign-in link token; a session's id, browser name (from its user agent), creation and last-use times | Server or standalone database | A sign-in link: works once, within 10 minutes; deleted when the next link is issued after that. A session: until signed out or revoked, or the admin token is replaced and the role restarted | Revoke sessions in the UI's Settings |
 
 ## Request records
@@ -60,6 +60,10 @@ The event log behind `capyctl events` and the management API keeps the last
 7 days, and within that at most 100,000 rows and 64 MiB of payload. Each write
 prunes everything outside those bounds, so the log never grows past them.
 Events describe operations and state changes, not requests.
+
+Embedding restart checks record a pass or fail verdict, dimensions, distance,
+tolerance and launch identifiers. These events contain neither the reference
+vector nor the fixed input text.
 
 ## Journal
 
@@ -314,8 +318,11 @@ When a launch first becomes ready, CapyCTL sends it a fixed probe (the prompt
 "Say ready." at temperature 0, or a fixed multiple-choice probe) and stores the
 prompt and the engine's answer as a reference. Each wake repeats the probe and
 compares the answer, to catch an engine that came back wrong. The reference
-contains no user data. Only the latest launch's reference is kept per instance;
-it is replaced when the instance launches again.
+contains no user data. Only the latest launch's reference is kept per instance.
+Chat, decision and extraction references are replaced when the instance launches
+again. Embedding restarts compare a fresh answer before becoming ready and carry
+the original comparable vector forward, rather than replacing it with the new
+answer. A changed probe version starts a new reference without comparing versions.
 
 ## Nothing reported off the host
 

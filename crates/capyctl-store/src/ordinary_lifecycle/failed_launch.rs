@@ -138,8 +138,8 @@ impl crate::Store {
     /// a launch on several GPUs fails `tp_rank_unobserved` or
     /// `engine_listener_exposed`; ADR 0038 §16, a TensorRT-LLM launch fails
     /// `kv_cache_short`, `engine_process_escaped` or
-    /// `engine_listener_exposed`. Any other code than these or
-    /// `launch_failed` is refused.
+    /// `engine_listener_exposed`; ADR 0036 §6, an embeddings restart fails
+    /// `wake_mismatch`. Any other code than these or `launch_failed` is refused.
     #[allow(clippy::too_many_arguments)]
     pub fn release_failed_launch_coded(
         &self,
@@ -223,8 +223,10 @@ pub(super) fn release_with_code(
     ]
     .contains(&error_code);
     let stopped = error_code == "stopped";
+    // ADR 0036 §6: a mismatch still owes verified termination.
     if error_code != "launch_failed"
         && !stopped
+        && error_code != crate::wake_canary::WAKE_MISMATCH
         && !lmcache_code
         && !local_tp_code
         && !tensorrt_llm_code

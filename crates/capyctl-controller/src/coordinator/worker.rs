@@ -3059,7 +3059,7 @@ async fn drive(
     // ADR 0035 §§5, 6: on several GPUs, the ranks are named and the
     // listeners checked before anything is recorded; a failure here is a
     // failed launch, stopped and settled on gone evidence.
-    let observation = tokio::select! {
+    let mut observation = tokio::select! {
         biased;
         _ = stop.changed() => return Err(CoordinatorError::Stopped("shutdown during Initialize".into())),
         _ = loading_stop(shared, work, &driver) => return Err(CoordinatorError::Stopped("administrative stop during Initialize".into())),
@@ -3080,6 +3080,19 @@ async fn drive(
                 .record_owned_launch(owner.session(), &step, &receipt, now)
         })
         .await?;
+    // ADR 0036 §§5–6, EM4: compare a retained embedding baseline before Ready.
+    // Extraction evidence stays on its independent, original-answer path below.
+    let embedding = work.effective().api == capyctl_config::effective::DeploymentApi::Embeddings;
+    if embedding {
+        let mut context = command.context.clone();
+        context.identities = capyctl_domain::completion::ExecutionIdentities::Retained(
+            observation.identities.clone(),
+        );
+        let answered =
+            embedding_readiness_check(shared, &driver, work.instance_index(), context).await?;
+        engine_processes_alive(&driver, &mut observation.identities).map_err(service)?;
+        observation.observed_at_ms = answered;
+    }
     // ADR 0041 §§4–5, SPEC §6.1: Ready and successful Initialize require
     // the original fixed extraction answer to be durable. Never ask a
     // second probe to reconstruct evidence that the launch discarded.
@@ -3221,8 +3234,8 @@ async fn drive(
     // by this task; none may outlive an accepted Stop of the launch.
     let follow_up = async {
         // Other APIs retain their existing best-effort readiness canary.
-        // Extractions already persisted the actual startup answer before Ready.
-        if !extraction_reference {
+        // Extractions and embeddings already persisted their answer before Ready.
+        if !extraction_reference && !embedding {
             record_wake_canary(shared, &driver, work.instance_index(), &command.context).await;
         }
         // Owner decision 2026-09-23: a peak measured while nothing else changed
@@ -4541,6 +4554,47 @@ fn service(error: impl std::fmt::Display) -> CoordinatorError {
     CoordinatorError::Service(error.to_string())
 }
 
+/// ADR 0036 §§5, 6: a complete embedding answer and its durable reference
+/// comparison are prerequisites of Ready, never best-effort after it.
+async fn embedding_readiness_check(
+    shared: &Arc<Shared>,
+    driver: &Arc<Driver>,
+    instance: u32,
+    context: capyctl_domain::completion::StepExecutionContext,
+) -> Result<i64, CoordinatorError> {
+    use crate::wake_canary::{CANARY_DEADLINE, CANARY_TOKENS};
+    let bound = remaining(shared, context.deadline_ms)?.min(CANARY_DEADLINE);
+    let answer = tokio::time::timeout(
+        bound,
+        driver.engine.wake_canary(&context, CANARY_TOKENS, bound),
+    )
+    .await
+    .map_err(|_| service("the embedding readiness canary timed out"))?
+    .map_err(service)?;
+    let capyctl_store::wake_canary::WakeCanaryReference::Embedding(reference) =
+        crate::wake_canary::reference(&answer.answer)
+    else {
+        return Err(service(
+            "the embedding readiness canary answered another probe kind",
+        ));
+    };
+    let now = (shared.clock)()?;
+    let outcome = shared
+        .with_owner(move |owner| {
+            owner
+                .store()
+                .record_embedding_readiness(owner.session(), &context, instance, reference, now)
+                .map_err(service)
+        })
+        .await?;
+    if outcome == capyctl_store::wake_canary::EmbeddingCanaryOutcome::Differs {
+        return Err(service(
+            "wake_mismatch: the restarted embedding differs from its reference",
+        ));
+    }
+    Ok(answer.observed_at_ms)
+}
+
 /// Owner decision 2026-10-09: record the launch `context` names' wake canary
 /// reference at its first readiness. Nothing is recorded when the engine has
 /// no canary or its probe fails.
@@ -4811,18 +4865,19 @@ fn engine_processes_alive(
     driver: &Driver,
     identities: &mut Vec<capyctl_domain::completion::ProcessIdentity>,
 ) -> Result<(), String> {
-    if driver.tools.is_none() {
+    // SPEC §6.1: use the immutable binding's process observer. Native
+    // tools check the recorded boot, PID and start time, as at launch.
+    let Some(tools) = driver.tools.as_ref() else {
         return Ok(());
-    }
+    };
     identities.retain(|identity| {
         !identity.is_helper()
-            || capyctl_launchers::process_absence::presence(identity)
-                == capyctl_domain::completion::Presence::Alive
+            || tools.present(identity) == capyctl_domain::completion::Presence::Alive
     });
-    match identities.iter().find(|identity| {
-        capyctl_launchers::process_absence::presence(identity)
-            != capyctl_domain::completion::Presence::Alive
-    }) {
+    match identities
+        .iter()
+        .find(|identity| tools.present(identity) != capyctl_domain::completion::Presence::Alive)
+    {
         Some(identity) => Err(format!(
             "recorded {} process {} is not the one alive",
             identity.role, identity.pid

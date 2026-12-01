@@ -51,6 +51,7 @@ export const EVENT_WORDS: Record<EventKind, string> = {
   lmcache_server_exited: 'KV cache offload server exited',
   topology_auto_changed: 'GPU layout changed automatically',
   instance_restarted_for_held_requests: 'Instance restarted to finish held requests',
+  embedding_canary_checked: 'Embedding checked after restart',
 };
 
 // A kind this build does not know reads as its code in words.
