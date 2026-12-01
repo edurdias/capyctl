@@ -547,7 +547,7 @@ mod tests {
         }
     }
 
-    /// llama.cpp v0.6.0 `server_slot_stats::to_json` as one answer carries it.
+    /// llama.cpp v0.9.0 `server_slot_stats::to_json` (unchanged since v0.6.0).
     fn llamacpp_timings(predicted_per_second: f64) -> Value {
         json!({"cache_n": 8, "prompt_n": 4, "prompt_ms": 12.5,
             "prompt_per_token_ms": 3.125, "prompt_per_second": 320.0,
@@ -578,7 +578,7 @@ mod tests {
         })
     }
 
-    // T40 T42, ADR 0029 §11: a llama-server v0.6.0 answer
+    // T40 T42, ADR 0029 §11: a llama-server v0.9.0 answer
     // (`to_json_oaicompat_chat`): `prefill_ms` from `timings.prompt_ms`, the
     // decode rate from `predicted_per_second`, cached tokens from `usage`, the
     // router's `ttft_ms` and no `queue_ms`.
@@ -587,7 +587,7 @@ mod tests {
         let engine = json!({
             "choices": [{"finish_reason": "stop", "index": 0,
                 "message": {"role": "assistant", "content": "hi"}}],
-            "created": 1, "model": "m", "system_fingerprint": "b1-abc",
+            "created": 1, "model": "m", "system_fingerprint": "b12110-cd959ba",
             "object": "chat.completion", "usage": llamacpp_usage(), "id": "chatcmpl-1",
             "timings": llamacpp_timings(60.0)
         });
@@ -630,11 +630,11 @@ mod tests {
 
     fn llamacpp_chunk(delta: Value, finish: Value) -> Value {
         json!({"choices": [{"finish_reason": finish, "index": 0, "delta": delta}],
-            "created": 1, "id": "chatcmpl-1", "model": "m", "system_fingerprint": "b1-abc",
+            "created": 1, "id": "chatcmpl-1", "model": "m", "system_fingerprint": "b12110-cd959ba",
             "object": "chat.completion.chunk"})
     }
 
-    // T40 T42, ADR 0029 §11: a llama-server v0.6.0 stream
+    // T40 T42, ADR 0029 §11: a llama-server v0.9.0 stream
     // (`to_json_oaicompat_chat_stream`) puts `timings` on its last chunk: the
     // empty-`choices` usage chunk with `include_usage`, else the finish chunk.
     // Both yield the same set; chunks with neither are not parsed.

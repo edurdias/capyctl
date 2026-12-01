@@ -50,6 +50,28 @@ owes rendered-flag compatibility, parked-request wake isolation,
 `reload_weights`, multi-turn hybrid DFlash2 prefix-cache comparison and
 8k/32k time-to-first-token comparisons against 0.32.0; then recipe remeasurement.
 
+## llama.cpp v0.9.0
+
+The base recognized only the v0.6.0 release commit and lacked the new
+tunnel/router reservations. This ports commit `63f91fc8` onto the existing
+exact-name policy (ADR 0029 §2 and §6): recognize v0.7.0 (`620d222`) and
+v0.9.0 (`cd959ba`), reserve `--connect`, `--connect-code` and
+`--models-memory-margin`, and retain all newer reservations and the typed
+`speculation: off` behavior of ADR 0042. The build helper receives the same
+one-line v0.9.0 pin as the qualification harness. The guide explains CUDA
+architecture selection and the unsupported MiniCPM OCR decision contract.
+
+T42/T14 coverage includes underscore and equals spellings, host-fixed
+arguments, final-vector injection and hidden environment inputs. T42/T43
+fixtures cover readiness metadata, native timings and concurrent
+multi-question decisions. The release-tag regression failed before the
+release-commit additions. `VERIFIED` remains empty for llama.cpp on both
+branches, before and after: recognition is not qualification. CPU and
+Fake-engine tests are not qualification. Native CUDA loading/offload,
+readiness, chat and decision probes, streaming, cancellation and idle
+metrics remain owed on x86_64 and aarch64.
+
 # Release note: Engines
 
 - **vLLM 0.33.0 keeps launch controls private.** Its sleep backend and watchdog configuration are reserved, including inverse boolean aliases. Installation instructions name 0.33.0; it remains `CUSTOM yes` pending live qualification.
+- **llama.cpp v0.9.0 compatibility.** Recognizes v0.7.0 and v0.9.0 tag builds, refuses tunnel and router controls, and documents v0.9.0 installation. MiniCPM OCR decisions remain unsupported; native qualification is pending.
