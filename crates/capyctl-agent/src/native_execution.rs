@@ -5349,7 +5349,11 @@ mod tests {
         let executor = executor.with_tracing(tracing);
         unsafe { libc::kill(api.pid as i32, libc::SIGKILL) };
         let gone_by = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while presence_of(&api) != Presence::Gone {
+        // ADR 0037 §4: start from complete reap, not a held exited leader;
+        // otherwise Terminate can correctly retain an uncertain presence read.
+        while presence_of(&api) != Presence::Gone
+            || std::path::Path::new(&format!("/proc/{}", api.pid)).exists()
+        {
             assert!(std::time::Instant::now() < gone_by, "the stand-in exits");
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
