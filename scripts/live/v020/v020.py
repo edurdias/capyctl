@@ -351,9 +351,9 @@ class Context:
 
     def register(self, engine, role='standalone'):
         key = engine.upper().replace('.', '').replace('-', '_')
-        aliases = {'VLLM033': 'VLLM_033', 'VLLM032': 'VLLM_032', 'SGLANG0522': 'SGLANG_0522',
-                   'SGLANG0523': 'SGLANG_0523', 'LLAMACPP090': 'LLAMACPP',
-                   'TENSORFOLD126': 'TENSORFOLD_126', 'TENSORFOLD115': 'TENSORFOLD_115'}
+        aliases = {'VLLM033': 'VLLM_033', 'VLLM034': 'VLLM_034', 'VLLM032': 'VLLM_032', 'SGLANG0522': 'SGLANG_0522',
+                   'SGLANG0523': 'SGLANG_0523', 'LLAMACPP110': 'LLAMACPP',
+                   'TENSORFOLD137': 'TENSORFOLD_137', 'TENSORFOLD115': 'TENSORFOLD_115'}
         key = aliases.get(key, key)
         path = self.installation(key)
         name = 'q-' + key.lower().replace('_', '-')
@@ -397,6 +397,11 @@ class Context:
                 else:
                     left[key] = value
         merge(config, extra or {})
+        # ADR0034 / owner 2026-12-01: no implicit LMCache on stable vLLM arms.
+        if engine.lower() in ('vllm034', 'vllm_034', 'vllm_034_tracing', 'em6_vllm'):
+            self.assertion(config.get('lmcache', 'off') == 'off',
+                           'vLLM 0.34.0 qualification requires LMCache off')
+            config['lmcache'] = 'off'
         path = self.root / (name + '.json')
         atomic_json(path, config)
         self.cli('deploy', 'model', '--file', str(path), role=role)

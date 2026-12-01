@@ -9,9 +9,6 @@ from .engines import document, passing_canary, stopped
 
 
 SKIPS = {
-    "OT11": "Needs isolated role/profile configuration refusal fixtures for non-loopback exporter and reserved tracing variables.",
-    "TF1": "Exact ADR row needs 1.0.0 and 0.6.6 side-by-side registration and collision refusal; 1.2.6 lifecycle is separately P3, not equivalent.",
-    "TF11": "Exact ADR row requires 1.1.5 beside 1.0.0 and 0.6.6 with archive/kernel checksum verification.",
     "TR1": "Needs wheel provenance, non-executing detection audit, CUDA/OpenMPI companion evidence and no-CUDA-context registration observation.",
     "TR2": "Needs direct version/readiness step evidence, rendered YAML and both tool-call/reasoning parser assertions; P3 chat is not equivalent.",
     "TR4": "Needs the single load-reader's burst/lull observations, not direct metrics polling that starts another reader.",
@@ -23,18 +20,16 @@ SKIPS = {
     "TR10": "Needs authorized unmanaged MPI baseline with process/session/listener inventory; managed throughput alone is insufficient.",
     "TR11": "Needs enrolled host ingress and TR5's cancellation settlement protocol.",
 }
-for implemented in ("TF1", "TF11", "OT11"):
-    SKIPS.pop(implemented)
 SKIPS = {key: "not implemented: " + reason for key, reason in SKIPS.items()}
 ROWS = [dict(id=key, priority=4, budget=1, criteria=reason) for key, reason in SKIPS.items()]
 ROWS += [dict(id=key, priority=4, budget=1200, criteria=criteria) for key, criteria in (
     ("EM2", "Full embedding input/encoding/dimension/error contract on vLLM, SGLang and llama.cpp."),
     ("EM4", "Restart each embeddings deployment and require a journaled passing reference canary."))]
 ROWS += [dict(id=key, priority=4, budget=budget, criteria=criteria) for key,budget,criteria in (
-    ("TF1",120,"TensorFold 1.2.6 registration, archive checksums and native capabilities."),
-    ("TF11",120,"TensorFold 1.1.5 registration beside 1.2.6, archive checksums and native capabilities."),
+    ("TF1",120,"Exact TensorFold 1.0.0 and current 1.3.7 registration, archive checksums and native capabilities beside 0.6.6, with explicit name collision refusal."),
+    ("TF11",120,"Exact TensorFold 1.1.5 registration beside 1.0.0 and 0.6.6, archive checksums and native capabilities."),
     ("OT11",300,"Non-loopback engine tracing and reserved profile argument/environment refusals."))]
-EMBEDDING_ENGINES = ("vllm033", "sglang0523", "llamacpp090")
+EMBEDDING_ENGINES = ("vllm034", "sglang0523", "llamacpp110")
 
 
 def vectors(ctx, response, name, count):
@@ -144,9 +139,14 @@ def run(ctx, row):
 def native_registration(ctx,row,evidence):
     import hashlib
     from pathlib import Path
-    for key,version in (("TENSORFOLD_126","1.2.6"),("TENSORFOLD_115","1.1.5")):
-        if row["id"]=="TF1" and key=="TENSORFOLD_115":
-            continue
+    # T41 / ADR0039: the stable target never substitutes for exact older rows.
+    legacy="tensorfold"
+    if ("standalone",legacy) not in ctx.registered:
+        ctx.cli("engine","add",ctx.installation("TENSORFOLD_066"),"--name",legacy)
+        ctx.registered.add(("standalone",legacy))
+    versions=(("TENSORFOLD_100","1.0.0"),)
+    versions += (("TENSORFOLD_137","1.3.7"),) if row["id"]=="TF1" else (("TENSORFOLD_115","1.1.5"),)
+    for key,version in versions:
         value=ctx.installation(key)
         binary=Path(value)
         if binary.is_dir():
@@ -173,11 +173,19 @@ def native_registration(ctx,row,evidence):
         ctx.assertion(capabilities and version in json.dumps(capabilities),"native capabilities/version mismatch")
         detected=ctx.cli("engine","detect","--path",str(root),"--json")
         ctx.assertion(version in detected.stdout,"engine detect omitted native version")
+        reported=ctx.command([binary,"--version"]).stdout
+        ctx.assertion(version in reported,"native binary version mismatch")
+        # ADR0039 TF1: default-name collision must ask for an explicit name.
+        collision=ctx.cli("engine","add",str(root),check=False)
+        ctx.assertion(collision.returncode!=0 and "name" in (collision.stdout+collision.stderr).lower(),
+                      "native default-name collision did not request an explicit name")
         profile=ctx.register(key)
         listing=json.loads(ctx.cli("engine","list","--json").stdout)
         profiles=[entry for entry in listing['engines'] if entry.get('profile')==profile]
         ctx.assertion(len(profiles)==1 and profiles[0].get('line')=='native' and profiles[0].get('version')==version,
                       "native profile absent from registration list or wrong line/version")
+        ctx.assertion(any(entry.get('profile')==legacy for entry in listing['engines']),
+                      "legacy Python TensorFold disappeared from engine list")
         evidence[key]=dict(version=version,checksummed_files=checked,capabilities=capabilities,registration=listing)
     return dict(verdict="pass",reason="Pinned native versions detected, checksummed and registered side by side",evidence=evidence)
 
@@ -191,9 +199,9 @@ def tracing_refusals(ctx,evidence):
     ctx.assertion(result.returncode!=0 and "loopback" in (result.stdout+result.stderr).lower(),"non-loopback engine tracing start not refused")
     evidence["non_loopback"]=dict(exit_code=result.returncode,reason="loopback")
     for key,flags,reason in (
-        ("VLLM_033",["--arg=--otlp-traces-endpoint","--arg=http://127.0.0.1:14318/v1/traces"],"reserved"),
+        ("VLLM_034",["--arg=--otlp-traces-endpoint","--arg=http://127.0.0.1:14318/v1/traces"],"reserved"),
         ("SGLANG_0523",["--arg=--enable-trace"],"not accepted here"),
-        ("VLLM_033",["--env=OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:14318"],"engine_env_reserved")):
+        ("VLLM_034",["--env=OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:14318"],"engine_env_reserved")):
         path=ctx.installation(key)
         result=ctx.cli("engine","add",path,"--name","ot11-refused",*flags,check=False)
         ctx.assertion(result.returncode!=0 and reason in (result.stdout+result.stderr),"reserved tracing profile setting accepted or wrong refusal")

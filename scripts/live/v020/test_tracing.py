@@ -48,7 +48,7 @@ class TracingTests(unittest.TestCase):
 
     def test_ot5_requires_engine_parent_and_sglang_id(self):
         entry = {'engine_spans': [{'parent': 'capyctl.forward', 'name': 'llm_request'}]}
-        tracing.engine_parent(Context(), entry, 'VLLM_033_TRACING')
+        tracing.engine_parent(Context(), entry, 'VLLM_034_TRACING')
         with self.assertRaises(AssertionError):
             tracing.engine_parent(Context(), entry, 'SGLANG_0523_TRACING')
         entry['engine_spans'][0]['gen_ai.request.id_equals_request_id'] = True
@@ -158,22 +158,25 @@ class TracingTests(unittest.TestCase):
 set -euo pipefail
 source "$1"
 declare -A V020_OVERRIDES=()
-export BIN=$2/bin
+export BIN=$2/bin V020=$2 EVIDENCE=$2 HERE=fixture
+mkdir -p "$V020/tools/bin"
+printf '#!/bin/sh\nprintf "fixture.whl\\n"\n' >"$V020/tools/bin/python"
+chmod +x "$V020/tools/bin/python"
 key=$3
 printf -v "$key" '%s' "$2/$key"
 v020_claim() { :; }
 v020_venv() { mkdir -p "$1/bin"; }
 v020_cmd() { printf '%s\n' "$*"; }
 v020_freeze() { printf 'FINGERPRINT\n'; }
-if [ "$key" = VLLM_033_TRACING ]; then
-  v020_install_vllm "$key" 0.33.0
-  v020_install_vllm "$key" 0.33.0
+if [ "$key" = VLLM_034_TRACING ]; then
+  v020_install_vllm "$key" 0.34.0
+  v020_install_vllm "$key" 0.34.0
 else
   v020_install_sglang "$key" 0.5.23
   v020_install_sglang "$key" 0.5.23
 fi
 '''
-        for key in ('VLLM_033_TRACING', 'SGLANG_0523_TRACING', 'SGLANG_0523_SDK_FREE'):
+        for key in ('VLLM_034_TRACING', 'SGLANG_0523_TRACING', 'SGLANG_0523_SDK_FREE'):
             with self.subTest(key=key), tempfile.TemporaryDirectory() as directory:
                 result = subprocess.run(['bash', '-c', script, 'fixture', str(setup), directory, key],
                                         capture_output=True, text=True, check=True)
@@ -184,9 +187,9 @@ fi
                     self.assertNotIn('sglang[tracing]', result.stdout)
                     self.assertNotIn('opentelemetry-sdk==', result.stdout)
                 else:
-                    self.assertIn('opentelemetry-api==1.39.1', result.stdout)
-                    self.assertIn('opentelemetry-sdk==1.39.1', result.stdout)
-                    self.assertIn('opentelemetry-exporter-otlp==1.39.1', result.stdout)
+                    version='1.45.1' if key=='VLLM_034_TRACING' else '1.39.1'
+                    for package in ('api','sdk','exporter-otlp'):
+                        self.assertIn('opentelemetry-'+package+'=='+version, result.stdout)
 
 
 if __name__ == '__main__':
