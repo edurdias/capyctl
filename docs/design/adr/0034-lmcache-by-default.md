@@ -843,3 +843,258 @@ promptly without provisioning ingress or replacing the authenticated session.
 T45/T34 TLS-session and coordinator regressions cover the boundary and terminal
 operation reason; CPU tests are not qualification. The live LC15 refusal and
 post-refusal session-continuity checks remain owed.
+
+## Amendment of 2026-12-01: LMCache 0.5.8 source audit
+
+This is a source audit, not a live result. CPU and Fake-engine tests are not
+qualification. No verified or certified row is added. The compared release tags
+are [0.5.6](https://github.com/LMCache/LMCache/tree/v0.5.6)
+(`3e11e10812b448142c6cdb177a3058652bd826fa`),
+[0.5.7](https://github.com/LMCache/LMCache/tree/v0.5.7)
+(`95656e5c3ae8bf8991bc558b92b2512701fa828c`) and
+[0.5.8](https://github.com/LMCache/LMCache/tree/v0.5.8)
+(`651617efcd556edf27387b646997869a2805fad2`). Source was read as data;
+no upstream package was installed, imported or executed.
+
+### Rendered envelope and configuration deltas
+
+The typed CapyCTL configuration remains `lmcache`, `lmcache_pool` and the
+host's retention, telemetry and memory policy. It is not an upstream configuration
+passthrough. The following owned upstream fields are unchanged in all three tags:
+
+| Surface | Owned keys and values |
+|---|---|
+| Server command | `server`; `--host`, `--port`, `--transport zmq`, `--http-host`, `--http-port`; loopback-only request and HTTP listeners |
+| DRAM pool | `--l1-size-gb`, `--no-l1-use-lazy`, `--eviction-policy LRU`, `--eviction-trigger-watermark 0.8`, `--eviction-ratio 0.2` |
+| Parking transfer | `--supported-transfer-mode engine_driven`; no `auto`, no `--shm-name`; restart-only retains the default LMCache-driven arm |
+| vLLM connector | `kv_connector: LMCacheMPConnector`, `kv_connector_module_path: lmcache.integration.vllm.lmcache_mp_connector`, `kv_role: kv_both`, `kv_connector_extra_config` containing `lmcache.mp.host`, `lmcache.mp.port`, `lmcache.mp.autostart: false`; parking adds `lmcache.mp.mp_transfer_mode: engine_driven` |
+| SGLang connector | `--enable-lmcache`, private `--lmcache-config-file` with `mp_host`, `mp_port`; parking adds `extra_config.lmcache.mp.mp_transfer_mode: engine_driven` |
+| Usage reporting | `LMCACHE_TRACK_USAGE=false` in server and connector-bearing engine; `DO_NOT_TRACK=1` additionally follows host `engine_telemetry: off` |
+
+The server and storage parser comparisons are
+[MP configuration](https://github.com/LMCache/LMCache/blob/v0.5.8/lmcache/v1/multiprocess/config.py),
+[storage configuration](https://github.com/LMCache/LMCache/blob/v0.5.8/lmcache/v1/distributed/config.py),
+and [observability](https://github.com/LMCache/LMCache/blob/v0.5.8/lmcache/v1/mp_observability/config.py).
+Every added, removed or renamed key in those MP-facing configuration classes is
+listed below. Unrendered keys stay unavailable: the fixed server argument vector,
+the closed engine configuration files, and the reserved `LMCACHE_*` environment
+prefix prevent enabling them through CapyCTL.
+
+| Change from 0.5.6 to 0.5.7 | Disposition in 0.5.8 |
+|---|---|
+| `MPServerConfig.enable` / `--enable` removed | No plugin-module selection is rendered; `server_modules` remains unrendered |
+| `api_key_files` added | No upstream authentication key files rendered; loopback controls and CapyCTL's key guard remain mandatory |
+| `grpc_server_mode` / `--grpc-server-mode` added, default `sync` | Becomes `auto` in 0.5.8; irrelevant to the rendered ZMQ transport, which does not select a gRPC server |
+| `kv_load_policy` / `--kv-load-policy` added, default `DEFAULT` | Unchanged; no override |
+| `L1MemoryManagerConfig.devdax_size_in_bytes` removed; `devdax_offset_in_bytes` / `--l1-devdax-offset-gb` added | No Device-DAX backend rendered |
+| `mlock` / `--l1-mlock` added, false | No override |
+| `StorageManagerConfig.prefetch_max_in_flight` removed; `prefetch_inflight_watermark` / `--l2-prefetch-inflight-watermark` added, 0.5 | No L2 backend rendered |
+| `StorageManagerConfig.write_policy` added, `default` | No override |
+| `L2AdapterConfigBase.affinity_tag` removed | No L2 configuration rendered |
+| `ObservabilityConfig.token_trace_enabled` / `--enable-token-trace` added, false | Never enabled; prompt-token traces remain off |
+| `MPClientConfig.mp_host`, `mp_port`, `extra_config` introduced as a separate client-only envelope | Same fields and loader behavior in 0.5.8; source moves from `v1/multiprocess/client_config.py` to `v1/client/client_config.py` |
+| `MPServerAutostartConfig.transport` added, `zmq` | Autostart is false; CapyCTL owns the server |
+
+| Change from 0.5.7 to 0.5.8 | Disposition |
+|---|---|
+| `enable_dedup_content` renamed `enable_dedup_content_fingerprint`; CLI adds `--enable-dedup-content-fingerprint` | Old CLI name and read-only property remain deprecated aliases; false, unrendered |
+| `enable_dedup_content_kv` / `--enable-dedup-content-kv` added, false | Blend-only; unrendered |
+| `rocm_host_event_wait` / `--rocm-host-event-wait` added, false | ROCm-only workaround; unrendered |
+| `separate_object_groups` / `--separate-object-groups` default changes false to true | Groups now split by cross-chunk retention semantics; no override or expanded model qualification |
+| `P2PConfig.rpc_port` / `--p2p-rpc-port` added, 0 | No P2P listener configured |
+| `enable_write` / `--enable-p2p-write`, `store_timeout` / `--p2p-store-timeout`, `write_l1_usage_threshold` / `--p2p-write-l1-usage-threshold` added, false / 30 seconds / 0.7 | No P2P writes configured |
+| `DevDaxL1ManagerConfig.shared` added | Nested `orchestrator`, `region_id`, `client_id`, `rpc_timeout_seconds` (5); requires `noop` eviction; no shared Device-DAX configured |
+| New `SHADOW` L1 type | Keys `type`, `tag`, `segment`, `read_ttl_seconds`, `write_ttl_seconds`; no owned memory, cannot be first; no shadow tier configured |
+| Prefetch `retain` becomes a deprecated alias of `default`; `default` keeps loaded keys in L1 | No L2 configured; pool sizing and eviction margins are unchanged |
+| vLLM `ExtraConfigDefault.hash_algorithm` removed | Not rendered; the server owns hashing |
+
+The optional backends were read, not enabled. Their additional 0.5.8 configuration
+keys are `Hf3fsL2AdapterConfig.shard_dirs` (false);
+`ValkeyL2AdapterConfig.transport` (`tcp`, with new `rdma` and `blob-tcp` choices),
+`rdma_provider` (`efa-direct`) and `rdma_interface` (optional, normalized to
+`rdma_interfaces`); and `P2PL2AdapterConfig.write_enabled`,
+`store_timeout_s`, `write_l1_usage_threshold` (false, 10 seconds, 0.7).
+Aerospike's empty `namespace` / `set_name` now fall through to their existing
+environment defaults; RESP `host` / `port` may come from their existing environment
+variables. Filesystem, raw-block, GDS, Device-DAX, network, peer and remote L2 tiers
+remain outside CapyCTL's RAM-only envelope. The in-process tree and its
+`lmcache_controller` console script were removed into a separate upstream package;
+CapyCTL does not use that tree, its legacy configuration keys or its connector.
+
+Environment reads were compared across the package, including names held in
+constants. From 0.5.6 to 0.5.7 the additions are `LMCACHE_MP_HOST`,
+`LMCACHE_MP_PORT`, `LMCACHE_EXTRA_CONFIG` (client overrides),
+`LMCACHE_API_KEY`, `LMCACHE_API_KEY_FILE` (request authentication),
+`GRPC_PYTHON_CENSUS_EXPORT_BATCH_INTERVAL_SECS` (gRPC metrics),
+`LMCACHE_JUDGE_API_KEY` (quality tooling), and `NEURON_RT_NUM_CORES`,
+`NEURON_RT_VISIBLE_CORES` (Neuron detection). None is passed by CapyCTL.
+From 0.5.7 to 0.5.8 the sole added environment read is
+`LMCACHE_ROCM_HOST_EVENT_WAIT` (also accepts true-like values); the removed reads
+are `LMCACHE_FORCE_SKIP_SAVE`, `LMCACHE_GPU_STAGING_BUFFER_BYTES`,
+`LMCACHE_OFFLOAD_RPC_PORT`, `MOONCAKE_CONFIG_PATH`, `MOONCAKE_STORAGE_ROOT_DIR`
+and `PROMETHEUS_MULTIPROC_DIR`, with the removed in-process functionality.
+`LMCACHE_CONFIG_FILE` remains supported by the MP client loader. No new override
+escapes the reserved prefix or the allowlisted child environment.
+
+### Identity, salt and source recognition
+
+0.5.8 retains 0.5.7's immutable `ObjectKeyIdentity`, flat construction and
+replacement semantics, and `ObjectKey.cache_salt` getter. It adds immutable,
+sorted `lmcache.tag.*` request matching dimensions, separate from the salt;
+CapyCTL does not supply them. Both `ipc_key_to_object_keys` and the grouped
+`ipc_key_to_grouped_object_keys` copy the IPC salt into every `ObjectKey`.
+The canonical `IPCCacheServerKey` and its salt-preserving `from_token_ids`
+factory move to
+[`v1/common/custom_types.py`](https://github.com/LMCache/LMCache/blob/v0.5.8/lmcache/v1/common/custom_types.py);
+the old `v1/multiprocess/custom_types.py` retains only `BlockAllocationRecord`.
+The checker follows the server's canonical import and validates that source,
+not the compatibility stub. The relocated 0.5.8 shape requires both conversions
+to be present and preserve the salt. A missing canonical file, a dropped factory salt,
+a broken identity getter or constructor, or a dropped grouped salt fails closed.
+
+The [vLLM MP connector](https://github.com/LMCache/LMCache/blob/v0.5.8/lmcache/integration/vllm/lmcache_mp_connector.py)
+and [metadata](https://github.com/LMCache/LMCache/blob/v0.5.8/lmcache/integration/vllm/lmcache_mp_metadata.py)
+still take `request.cache_salt`. SGLang's
+[unified connector](https://github.com/LMCache/LMCache/blob/v0.5.8/lmcache/integration/sglang/unified_lmcache_mp_connector.py)
+still passes `operation.cache_salt` through `from_token_ids`.
+`build_cache_salt` still returns the supplied salt without an extra key, or a
+SHA-256 of salt, NUL separator and extra key when one is present; this is not a
+new 0.5.8 salt path. Salt length and forbidden-character invariants are unchanged.
+The version gate remains the 0.5.6 security floor within 0.5.x, with explicit
+0.5.8 tests; registration still records the exact version and package digest.
+No drift or sleep guard is bypassed. Tagged-source fixtures cover 0.5.8 with both
+engines and transfer modes, canonical-file refusal and salt-loss mutations.
+
+### Sleep, storage lifetime and telemetry
+
+0.5.8 does not rescue vLLM 0.33.0 sleep. Its scheduler adapter's `reset_cache`
+still sends a non-forced `CLEAR` to each server, which clears idle external
+objects; preserving locked in-flight objects is not preserving the cache.
+`deep` and `host_backed` remain refused as `sleep_clears_cache`, while
+`restart_only` does not call sleep. Stable
+[vLLM 0.34.0](https://github.com/vllm-project/vllm/blob/v0.34.0/vllm/v1/engine/core.py)
+retains the recognized query-to-scheduler `reset_connector=false` chain and
+pending-store drain. SGLang 0.5.23 retains its recognized release/reset path:
+complete stores and loads, end sessions and reset local flow state, without
+calling `clear`. The 0.5.8 connector's `end_all_sessions` sends session-end RPCs,
+not `CLEAR`. Thus neither preserving arm changes. The unchanged-weight wake
+invariant, key guard, loopback checks and uncertified-table policy still apply.
+
+No named L1 transfer pool is rendered. The eager CUDA DRAM pool remains an
+anonymous pinned allocation in this mode. Optional named pools use
+`lmcache_l1_pool_`; CPU KV IPC wrappers still create
+`lmcache_kv_<pid>_<counter>` POSIX segments. Their normal lifetime uses
+finalizers plus `atexit` unmap/unlink; a killed process cannot run those handlers.
+0.5.8 moves POSIX helpers to
+[`v1/platform/posix_shm.py`](https://github.com/LMCache/LMCache/blob/v0.5.8/lmcache/v1/platform/posix_shm.py)
+and introduces a Linux FD channel for LMCache-driven transfer:
+[`lmcache_fd_<request-port>.sock`](https://github.com/LMCache/LMCache/blob/v0.5.8/lmcache/v1/platform/fd_channel.py)
+under `/dev/shm`, mode 0666, unlinked on normal close; it can remain after a
+forced stop. Stop qualification must inspect both segments and this socket.
+No broad name-prefix deletion is authorized: cleanup must retain proven process
+and instance ownership and must not delete a peer instance's resources.
+No disk KV, trace file, Device-DAX region or L2 storage is selected by the command.
+The private SGLang YAML and engine/server logs remain CapyCTL-owned files.
+
+0.5.8 keeps the typed MessagePack tensor envelope introduced in 0.5.7, including
+shape, dtype, tensor-count and byte-length checks; helpers move to
+`v1/client/transfer_context/tensor_wire.py`. Unlike 0.5.6's inline pickle path,
+this path does not unpickle arbitrary tensor payloads. This is not authentication
+or a safe multi-user boundary: a local caller can still read or clear KV and
+choose any salt. Disable LMCache on an untrusted multi-user machine.
+
+Usage reporting still honors exact `LMCACHE_TRACK_USAGE=false` and true-like
+`DO_NOT_TRACK`; URL and interval overrides are unchanged. CapyCTL always disables
+LMCache usage reporting in both processes. Local Prometheus `/metrics` is distinct
+from reporting; OTel tracing, token traces and binary operation traces are not
+enabled. `LMCACHE_REQUEST_TELEMETRY_TYPE` still defaults to `noop`; no endpoint
+override is inherited. Existing status, cache-capacity and metrics observations
+remain subject to live evidence; new matching tags and grouped rank accounting
+do not establish hit correctness.
+
+The consumed HTTP routes remain `GET /status` and `GET /metrics`; the former's
+implementation is unchanged. The consumed OTel instruments retain their names:
+`lmcache_mp.l1_memory_usage_bytes`, `lmcache_mp.l1_usage_ratio`,
+`lmcache_mp.inflight_load_memory_usage_bytes`, `lmcache_mp.l2_usage_bytes`,
+`lmcache_mp.l1_allocation_failure`, `lmcache_mp.lookup_requested` and
+`lmcache_mp.lookup_hit`. CapyCTL continues to accept the Prometheus-normalized
+names and known unit suffixes, summing labels without retaining them.
+`POST /metrics/reset` remains a compatibility no-op; qualification must compare
+counter deltas, not assume that endpoint reset cumulative instruments.
+The pinned CPU `_staging_pool` remains in `v1/client/async_engine_driven.py`:
+0.5.8 is not evidence that the earlier parked-host-RSS failure is fixed.
+
+### Dependency and installation conclusion
+
+The [published package metadata](https://pypi.org/pypi/lmcache/0.5.8/json)
+requires Python `>=3.10,<3.15` and confirms the dependency bounds below.
+The CUDA build profile is unchanged from 0.5.7: `BUILD_WITH_CUDA` selects it,
+`LMCACHE_CUDA_MAJOR` chooses 12 or 13 (default 13), `ENABLE_CXX11_ABI` selects
+the C++ ABI, and `MAX_JOBS`, `NVCC_THREADS` and `TORCH_CUDA_ARCH_LIST` control
+compilation. Match the installed torch ABI and GPU architecture; these are
+build-time controls, never inherited serving overrides. No new CUDA build
+environment variable is introduced by 0.5.8. Its optional MUSA, ROCm and SYCL
+profile changes do not make those engines or devices qualified here.
+
+[0.5.8 requirements](https://github.com/LMCache/LMCache/blob/v0.5.8/requirements/common.txt)
+retain **`opentelemetry-api >=1.20.0, <=1.40.0`**,
+`opentelemetry-sdk >=1.20.0`, `opentelemetry-exporter-otlp >=1.20.0`,
+`opentelemetry-exporter-prometheus >=0.50b0, <=0.61b0`, and
+`prometheus_client >=0.18.0, <=0.24.1`. These are also 0.5.7's bounds.
+They conflict with vLLM 0.34.0's `opentelemetry-api >=1.45.1` requirement:
+a normal resolver cannot install that pair. The separately approved test-only
+dependency exception is still needed for that experiment; it is not an ordinary
+installation recipe or a qualified combination. Record the exception and complete
+environment fingerprint with any live row. Do not silently downgrade vLLM's
+dependencies or relax LMCache's metadata.
+
+The [0.5.8 build declaration](https://github.com/LMCache/LMCache/blob/v0.5.8/pyproject.toml)
+pins **torch 2.14.0**, as does the inspected 0.5.7 tag; this corrects the
+2.13.0 statement in the earlier audit above. The 0.5.6 tag pins 2.13.0.
+Runtime `torch` remains unpinned, which does not promise C++ ABI compatibility.
+Stock CUDA wheels target CUDA 13.0 and C++11 ABI. Build separately against each
+engine's installed torch (vLLM 0.33.0: 2.14.0; SGLang 0.5.23: 2.14.1), never
+replace the engine's torch to suit a wheel. A source build without isolation needs
+the matching CUDA toolkit and host C++ compiler,
+`ninja`, `packaging >=24.2`, `setuptools >=77.0.3,<81.0.0`,
+`setuptools_scm >=8`, `grpcio==1.78.0`, `grpcio-tools==1.78.0` and `wheel`.
+Runtime also declares `grpcio>=1.78.0`, Linux `grpcio-observability==1.78.0`,
+`protobuf>=6.31.1,<7`, and numpy <=2.2.6 below Python 3.14 (uncapped above).
+No build or installation was performed by this audit.
+
+### Evidence still owed for 0.5.8
+
+- **LC13:** per engine and allowed model type, real 32k store, sleep/wake hit and
+  identical answer versus off; A/B/no-salt isolation; park-during-store race;
+  actual rendered preserving query or SGLang release path, unchanged checkpoint,
+  zero engine-driven held KV, listener and server identity checks, original
+  parked-memory and wake-time bounds. Verify `auto` without a table row reports
+  `park_unqualified` while `required` runs a preserving installation uncertified.
+  vLLM 0.33.0 is a prompt guard-refusal row, not a cache-preserving qualification row.
+- **LC14:** all 15 original alternating-prompt cycles, correct hits and answers,
+  stable GPU and resident memory, no held KV or unexplained charge increases,
+  and no leaked owned shared memory or FD sockets after stop, restart and forced
+  termination; another instance's resources survive cleanup.
+- **LC15:** enrolled-host LC13 park/wake/hit and wake canary, plus prompt
+  required-LMCache refusal and authenticated-session continuity for the refused
+  vLLM 0.33.0 combination.
+- **LC16:** cold, evicted and after-park TTFT at 8k/16k/32k versus off and the
+  earlier LMCache-driven baseline, both process footprints and all original
+  cost bounds; only if those fail, measure the explicitly sized SHM variant.
+- **LC17:** the original 8 GiB/32k and 4 GiB/8k derived pools, whole-context
+  retention with the intervening 4k prompt, 12 GiB cap and warning, raised
+  24 GiB host limit, 3 GiB remainder and no-room fallback, stated pool unchanged,
+  capacity/status agreement and correct eviction watermark/ratio behavior; a
+  15 GiB eager pool must answer `/status` within the start bound.
+
+The unchanged bounds are explicit: whole 256-token chunks hit after wake; no
+LMCache-attributable `wake_mismatch` or `wake_uncertain` in 15 cycles; parked
+footprint within 1 GiB of off plus pool and measured server overhead; server GPU
+growth at most 256 MiB; every reading covered by the charge; wake and cold TTFT
+within 10% of off; first 32k post-wake TTFT at most one quarter of off.
+
+Run LC13–LC16 for vLLM 0.34.0 and SGLang 0.5.23 on the unified-memory and discrete
+`host_backed` machines, LC15 with enrollment, and LC17 for each engine. Record
+exact LMCache/engine/torch/build/dependency fingerprints and any test-only
+exception. LC18 remains separately required before the restart-only transfer
+cutover; no audit or CPU test changes that gate.
