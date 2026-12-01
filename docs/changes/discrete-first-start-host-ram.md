@@ -6,6 +6,8 @@ The regression initially failed with 4,294,967,296 bytes charged instead of the 
 
 An unsized loader cannot freeze the old flat host charge merely because its card request was declared. It waits for the host's weight-size stat walk, not the full checkpoint hash. T54 covers that pending-digest path as well.
 
+The management replacement regression supplies the Fake checkpoint's stat-walk size for both revisions before starting them. It has no checkpoint measurement service, so waiting alone cannot make that prerequisite true. Its memory refusal, verified cleanup, replacement readiness and reservation assertions remain unchanged.
+
 CPU and Fake-engine tests are not qualification. On a discrete-GPU laptop, check validation's cold system estimate, the unchanged card charge, exclusion of another charged engine during a solo first start, the drop to steady host RAM at Ready, and a stopped deployment's next start using its measured peak. A peak above the system managed limit must name that limit and its setting. The reservation is not an OS memory cap; leave physical RAM headroom for the first load.
 
 # Release note: Memory
