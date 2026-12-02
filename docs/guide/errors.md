@@ -378,20 +378,14 @@ For embedding models:
   token IDs, an `encoding_format` other than `float` or `base64`). On
   llama.cpp, `dimensions must be <N>: llama.cpp returns full vectors of the
   model's native dimension` refuses a `dimensions` other than the model's own.
-- `engine_rejected` (400, 413 or 422): the engine supplied a client rejection,
-  for example vLLM or SGLang refusing over-long input or unsupported dimensions;
-  its status and message are preserved. Shorten over-long input.
+- `engine_rejected` (400, 413 or 422): the engine supplied a client rejection;
+  its status and message are preserved. The captured SGLang 0.5.23 example
+  refused 8193 tokens against an 8192-token context. Shorten over-long input.
 - `engine_error` (502): llama.cpp 1.1.0+1715275 reports input over its physical
   batch as HTTP 500, for example "input (513 tokens) is too large to process.
   increase the physical batch size (current batch size: 512)". CapyCTL returns
   its message with `retryable: false`; shorten the input rather than retry
   ([issue 350](https://github.com/edurdias/capyctl/issues/350)).
-- `invalid_config` at `engine_config.memory.kv_cache`: a derived KV remainder
-  is not positive. Embeddings still use chat sizing in 0.2.0. For a small
-  unified-memory model, the request must exceed its weights plus 8 GiB;
-  exactly 256 MiB of weights need at least 8.25 GiB plus one byte.
-  See [memory sizing](deploy.md#memory-for-an-embedding-model)
-  ([issue 349](https://github.com/edurdias/capyctl/issues/349)).
 
 ## Resource-control validation
 
@@ -539,6 +533,14 @@ release. The message is the one shown here:
   serves no embeddings without pooling; pick another pooling or leave it out
   (the model's own is used)"
   ([Embedding models on each engine](engines.md#embedding-models)).
+- `invalid_config` (exit 2) at `engine_config.memory.kv_cache`: a derived KV
+  remainder is not positive. Embeddings still use chat sizing in 0.2.0.
+  For a small unified-memory model, the request must exceed its weights
+  plus 8 GiB; exactly 256 MiB of weights need at least 8.25 GiB plus one
+  byte to pass this check. A near-zero remainder is not a usable cache;
+  llama.cpp also needs room for the fixed cache for its context and slots.
+  See [memory sizing](deploy.md#memory-for-an-embedding-model)
+  ([issue 349](https://github.com/edurdias/capyctl/issues/349)).
 
 ## Tracing
 

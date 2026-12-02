@@ -236,7 +236,7 @@ class EmbeddingProtocolTests(unittest.TestCase):
             count = len(inputs) if isinstance(inputs, list) else 1
             return dict(status=200, body=dict(model=name,
                 data=[dict(index=i, embedding=vector) for i in range(count)]))
-        # ADR 0036, owner amendment 2026-12-03: status needs no deployment qualification label.
+        # ADR 0036, owner amendment 2026-12-02: status needs no deployment qualification label.
         for invalid in (None, 'api', 'lmcache', 'charge'):
             with self.subTest(invalid=invalid):
                 status = dict(api='embeddings',

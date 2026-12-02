@@ -690,9 +690,9 @@ is woken: `stream`, `cache_salt`, and each engine's own extensions (vLLM's
 ```
 
 CapyCTL does not tokenize, truncate or normalize your inputs. The engine
-judges length and unsupported dimensions. vLLM and SGLang client rejections
-return as `engine_rejected` with the engine's status. SGLang 0.5.23, for
-example, answered HTTP 400 for 8193 tokens against an 8192-token context.
+judges length and unsupported dimensions. Client rejections return as
+`engine_rejected` with the engine's status. The captured SGLang 0.5.23
+example answered HTTP 400 for 8193 tokens against an 8192-token context.
 llama.cpp 1.1.0+1715275 instead answered HTTP 500 for 513 tokens against a
 512-token physical batch: "input (513 tokens) is too large to process.
 increase the physical batch size (current batch size: 512)". CapyCTL returns

@@ -1,6 +1,6 @@
-# Status: Embeddings deployment labels removed — 2026-12-03 (branch `fix/embeddings-no-certification-label`)
+# Status: Embeddings deployment labels removed — 2026-12-02 (branch `fix/embeddings-no-certification-label`)
 
-I applied the owner decision recorded in the 2026-12-03 amendment to ADR 0036: embeddings deployments have no certified or uncertified status for now. SPEC §15.1 and T47 no longer require the label. Status text shows `API     embeddings`; the `certification` JSON field is gone from effective configuration, status and the management API, with no compatibility shim. Repository consumers use the API kind rather than a version-derived label.
+I applied the owner decision recorded in the 2026-12-02 amendment to ADR 0036: embeddings deployments have no certified or uncertified status for now. SPEC §15.1 and T47 no longer require the label. Status text shows `API     embeddings`; the `certification` JSON field is gone from effective configuration, status and the management API, with no compatibility shim. Repository consumers use the API kind rather than a version-derived label.
 
 The guides name the embedding live-row engine versions and will name a model and engine pair once its rows pass; no model has passed all its rows yet. I documented the existing chat-style embeddings memory reservation pending issue 349, engine-specific over-long input errors (issue 350), and the observed llama.cpp 1.1.0+1715275 Korean and Hindi BERT tokenizer behavior (issue 351). No sizing, error mapping or engine behavior changed.
 

@@ -847,7 +847,7 @@ fn status(value: &Value, names: &HostNames) -> String {
         out.push_str(&line);
     }
     // ADR 0030 §1, ADR 0036 §1: non-chat deployments name their API.
-    // SPEC §15.1, T47 (owner decision 2026-12-03): embeddings has no
+    // SPEC §15.1, T47 (owner decision 2026-12-02): embeddings has no
     // certification label.
     if let Some(api) = d["api"].as_str() {
         if !(d["engine"].is_string() || d["installation"].is_object() || d["parsers"].is_object()) {
@@ -1876,7 +1876,7 @@ mod tests {
         assert!(api > engine && out[api..].contains("decisions"), "{out}");
     }
 
-    // T47 (SPEC §15.1, ADR 0036 §1, §2; owner decision 2026-12-03):
+    // T47 (SPEC §15.1, ADR 0036 §1, §2; owner decision 2026-12-02):
     // status names the embeddings API without a certification label, and
     // preserves the instance's LMCache off reason.
     #[test]
