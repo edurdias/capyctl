@@ -365,10 +365,8 @@ fn document_bound_diagnostics(scoped: bool) {
     use serde_json::json;
 
     let (context, controls) = fixture();
-    let mut document: serde_json::Value = serde_json::from_str(&HostConfig::template(
-        std::path::Path::new("/home/me/host"),
-    ))
-    .unwrap();
+    let mut document: serde_json::Value =
+        serde_json::from_str(&HostConfig::template(std::path::Path::new("/home/me/host"))).unwrap();
     document["hardware_fingerprint"] = json!("hardware");
     document["environment_fingerprint"] = json!("environment");
     document["resource_policy"] = compose_resource_policy(&controls, &context);
