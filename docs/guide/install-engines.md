@@ -7,10 +7,11 @@ more than one, each in its own environment.
 
 | Engine | Versions this release knows | Environment used below |
 |---|---|---|
-| vLLM | 0.32.0, 0.31.0, 0.30.0, 0.29.0 | `~/venvs/vllm` |
+| vLLM | 0.33.0 (audited; `CUSTOM yes` pending live qualification), 0.32.0, 0.31.0, 0.30.0, 0.29.0 | `~/venvs/vllm` |
 | SGLang | verified: 0.5.21, 0.5.20; recipe below: 0.5.23 (unverified) | `~/venvs/sglang` |
 | TensorFold | 0.6.6, 0.6.5, 0.6.3, 0.6.2, 0.6.1, 0.6.0 | `~/venvs/tensorfold` |
-| llama.cpp | v0.6.0 (every build lists as `CUSTOM yes` for now) | `~/llama.cpp` (a build, no environment) |
+| TensorFold native | 1.2.6 (compatibility target; not certified) | Complete release archive |
+| llama.cpp | v0.9.0 (newest known), v0.7.0, v0.6.0 (every build lists as `CUSTOM yes` for now) | `~/llama.cpp` (a build, no environment) |
 | TensorRT-LLM | Unavailable in 0.2.0; returns in 0.2.x | retained instructions below |
 
 Another version still runs, but `capyctl engine detect` shows it as
@@ -55,7 +56,7 @@ shown to get one CapyCTL knows.
    as a DGX Spark. vLLM, SGLang's kernels and PyTorch 2.13.0 publish wheels
    for both, and so does the PyTorch CUDA 13.0 index.
 
-## vLLM 0.32.0, 0.31.0, 0.30.0 or 0.29.0
+## vLLM 0.33.0, 0.32.0, 0.31.0, 0.30.0 or 0.29.0
 
 1. Create the environment:
 
@@ -64,15 +65,15 @@ shown to get one CapyCTL knows.
    ```
 
 2. Install vLLM with PyTorch built for CUDA 13.0 (for an earlier version,
-   write `vllm==0.31.0`, `vllm==0.30.0` or `vllm==0.29.0`):
+   write `vllm==0.32.0`, `vllm==0.31.0`, `vllm==0.30.0` or `vllm==0.29.0`):
 
    ```bash
-   uv pip install --python ~/venvs/vllm/bin/python vllm==0.32.0 --torch-backend=cu130
+   uv pip install --python ~/venvs/vllm/bin/python vllm==0.33.0 --torch-backend=cu130
    ```
 
-   All four releases use PyTorch 2.13.0. `--torch-backend=cu130` makes `uv` take
-   PyTorch from its CUDA 13.0 index; `--torch-backend=auto` picks the index
-   from your driver instead.
+   vLLM 0.33.0 uses PyTorch 2.14.0; the earlier releases listed here use
+   PyTorch 2.13.0. `--torch-backend=cu130` makes `uv` take PyTorch from its
+   CUDA 13.0 index; `--torch-backend=auto` picks the index from your driver.
 
 3. Check it:
 
@@ -80,11 +81,13 @@ shown to get one CapyCTL knows.
    ~/venvs/vllm/bin/vllm --version
    ```
 
-   It prints the version, for example `0.32.0`. CapyCTL runs vLLM for chat;
-   [decision models](deploy.md#decision-models) need SGLang or llama.cpp.
+   It prints the version, for example `0.33.0`. This release is audited but
+   not yet live-qualified; it still shows `CUSTOM yes`. CapyCTL runs vLLM
+   for chat, embeddings and decision models; readiness checks the endpoint
+   for the deployment's API.
 
 vLLM's own guide:
-[GPU installation](https://docs.vllm.ai/en/v0.32.0/getting_started/installation/gpu/).
+[GPU installation](https://docs.vllm.ai/en/v0.33.0/getting_started/installation/gpu/).
 
 ## SGLang 0.5.23
 
@@ -196,7 +199,35 @@ TensorFold's own guide: the
 [runbook](https://github.com/ashhart/TensorFold/blob/v0.6.6/RUNBOOK.md)
 at the release tag.
 
-## llama.cpp v0.6.0
+## TensorFold native 1.2.6 (qualification pending)
+
+Use the [native release archive](https://github.com/ashhart/TensorFold/releases/tag/v1.2.6),
+not pip. The x86_64 archive embeds sm_120 kernels for RTX PRO 6000;
+an aarch64 archive is also available. Plain-text CUDA workloads need
+glibc 2.28 or later and an NVIDIA R580+ driver exposing CUDA 13.0,
+not Python, PyTorch, Triton or a CUDA compiler.
+
+In a download directory, fetch and verify the archive:
+
+```bash
+curl -fLO https://github.com/ashhart/TensorFold/releases/download/v1.2.6/tensorfold-1.2.6-linux-x86_64.tar.gz
+curl -fLO https://github.com/ashhart/TensorFold/releases/download/v1.2.6/tensorfold-1.2.6-linux-x86_64.tar.gz.sha256
+sha256sum -c tensorfold-1.2.6-linux-x86_64.tar.gz.sha256
+tar -xzf tensorfold-1.2.6-linux-x86_64.tar.gz
+cd tensorfold-1.2.6-linux-x86_64
+sha256sum -c SHA256SUMS
+bin/tensorfold-native --version
+capyctl engine add "$PWD" --name tensorfold-1-2-6
+```
+
+Keep the whole root, including `lib/libtfgrammar.so`. Configure local
+model storage and `restart_only` as in [TensorFold native](engines.md#tensorfold-native-1x).
+Optional vision, Drama, TP and PDF workloads need additional libraries
+listed in the [runtime requirements](https://github.com/ashhart/TensorFold/blob/v1.2.6/RUNTIME.md);
+CapyCTL still refuses native TP and decision deployments. CPU and
+Fake-engine tests are not qualification; native live checks remain owed.
+
+## llama.cpp v0.9.0
 
 llama.cpp is a C++ program: CapyCTL runs its `llama-server` binary, built from
 the release tag. The build needs `git`, `cmake`, a C++ compiler and a CUDA
@@ -205,13 +236,13 @@ toolkit with `nvcc` (`ls /usr/local/cuda/bin/nvcc` to check).
 1. Get the release tag:
 
    ```bash
-   git clone --branch v0.6.0 --depth 1 https://github.com/ggml-org/llama.cpp ~/llama.cpp
+   git clone --branch v0.9.0 --depth 1 https://github.com/ggml-org/llama.cpp ~/llama.cpp
    ```
 
 2. Build `llama-server` with CUDA. `-DLLAMA_BUILD_IS_DEV=OFF` makes the binary
-   report `0.6.0` rather than `0.6.0-dev`; `CMAKE_CUDA_ARCHITECTURES` limits
-   the kernels to your GPU (`89` for RTX 40 series; leave it out to build for
-   every architecture, which takes much longer):
+   report `0.9.0` rather than `0.9.0-dev`; `CMAKE_CUDA_ARCHITECTURES` limits
+   the kernels to your GPU (`89` for RTX 40 series, `120a-real` for RTX PRO
+   6000, `121a-real` for GB10; leave it out to build for every architecture):
 
    ```bash
    cd ~/llama.cpp
@@ -230,7 +261,7 @@ toolkit with `nvcc` (`ls /usr/local/cuda/bin/nvcc` to check).
    ~/llama.cpp/build/bin/llama-server --version
    ```
 
-   It prints `version: 0.6.0 (build 1, commit d81235049)` on standard error.
+   It prints a line such as `version: 0.9.0 (build 1, commit cd959bae9)` on standard error.
 
 4. Get a model as a GGUF file, in a directory of its own under `~/models`,
    for example:
@@ -243,7 +274,7 @@ Do not create `/etc/llama.cpp/config.ini`: llama-server reads it as options, so
 CapyCTL refuses to register or start llama.cpp on a machine that has it.
 
 llama.cpp's own guide: the
-[server README](https://github.com/ggml-org/llama.cpp/blob/v0.6.0/tools/server/README.md)
+[server README](https://github.com/ggml-org/llama.cpp/blob/v0.9.0/tools/server/README.md)
 at the release tag.
 
 ## TensorRT-LLM 1.2.1, 1.3 pre-release or 1.4.0rc1

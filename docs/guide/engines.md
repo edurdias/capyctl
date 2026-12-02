@@ -83,7 +83,11 @@ these fixes do not add it to the verified version list.
 TensorFold 0.6.0 to 0.6.3, 0.6.5 and 0.6.6, the versions this release of CapyCTL knows; every
 llama.cpp build shows `yes` for now ([llama.cpp](#llamacpp)). CapyCTL still runs it. A custom build is
 not a [custom engine](#custom-engines): CapyCTL still knows its options. Give it its own
-name so it does not replace your main one:
+name so it does not replace your main one.
+
+vLLM 0.33.0's launch interfaces have been audited, but it still shows
+`CUSTOM yes` pending live qualification (ADR 0018 §1). CPU tests do not
+qualify an engine.
 
 ```bash
 capyctl engine add ~/venvs/vllm-nightly --name vllm-nightly
@@ -332,8 +336,8 @@ discrete GPU it runs, but no live check has passed there yet.
 
 TensorFold 1.0 and later is a native binary, `bin/tensorfold-native`, shipped
 as a release archive; `pip install` stops at 1.0 and the Python engine stays
-on 0.6. Unpack the archive and keep its `bin`, `lib` and `share` together;
-the directory it unpacks to is the installation:
+on 0.6. Unpack the archive and keep its complete release root together,
+including `bin`, `lib` and any `share` tree; that root is the installation:
 
 ```bash
 capyctl engine add ~/tensorfold-1.0.0
@@ -348,8 +352,8 @@ registers, and `engine list` says the publisher's list was absent), and reads
 memory cap variable and the model families the build reads. No compiler or
 CUDA toolkit is needed: nothing is built at run time, and the first start
 is an ordinary one. The fingerprint covers every file of the release,
-the CUDA kernel set under `share/tensorfold/cuda` included, so a replaced
-kernel is drift. The profile is written with `line: native`.
+including shared libraries and any CUDA kernel tree, so replacing one is
+drift. The profile is written with `line: native`.
 
 The profile is named `tensorfold` when no profile has that name. With a
 0.6 profile already named `tensorfold`, `engine add` writes nothing and asks
@@ -359,6 +363,13 @@ with `engine:`:
 ```bash
 capyctl engine add ~/tensorfold-1.1.5 --name tensorfold-1-1-5
 ```
+
+Native 1.2.6 is also a compatibility target, not certified. Its x86_64
+archive includes sm_120 kernels for RTX PRO 6000; an aarch64 archive is
+also available. Follow the [1.2.6 archive recipe](install-engines.md#tensorfold-native-126-qualification-pending)
+and register the complete root. Its grammar library is fingerprinted;
+it does not require a separate CUDA capture tree. Live qualification
+remains owed (ADR 0039's accepted 2026-11-30 amendment).
 
 `capyctl engine detect` lists `tensorfold-native` binaries on `PATH`, in
 `~/*/bin`, `/opt/*/bin`, `/usr/local/bin` and every `--path`, with the
@@ -411,6 +422,9 @@ exact names, as the binary does ([Engine options](engine-flags.md#tensorfold-nat
 refused under `retention: zero`, as are 1.1.5's `--record`, `--learn*` and
 `--recall*`, which write request state to disk
 ([Data retention](../operations/data-retention.md#zero-data-retention)).
+Native 1.2.6's `--unix-socket` is reserved because CapyCTL owns the listener.
+Its `--prompt-cache-disk` and `--spill-gib` options are ordinary except
+under `retention: zero`, where both are refused for writing request state.
 
 **Running.** The engine opens its port only once the model is loaded, so
 CapyCTL waits through refused connections, then needs `/health` to answer
@@ -426,9 +440,10 @@ are the restart. LMCache is off, as on 0.6.
 
 ## llama.cpp
 
-CapyCTL runs llama.cpp's `llama-server` from v0.6.0, one GGUF model per
-deployment. llama.cpp is a single binary, not a Python environment: build it
-([Install an engine](install-engines.md#llamacpp-v060)) and name the binary, or
+CapyCTL runs llama.cpp's `llama-server` from v0.6.0 through the newest known
+release, v0.9.0, one GGUF model per deployment. llama.cpp is a single binary,
+not a Python environment: build it
+([Install an engine](install-engines.md#llamacpp-v090)) and name the binary, or
 the directory that holds it:
 
 ```bash
@@ -462,6 +477,15 @@ the engine's configuration directory at an empty one of its own.
 
 Every llama.cpp build lists as `CUSTOM yes` for now. A build of v0.6.0 runs;
 `custom` only says this release has not finished checking llama.cpp.
+The newest known release is v0.9.0 (`cd959ba`); v0.7.0 (`620d222`) is also
+recognized. Recognition and CPU tests do not qualify a build.
+
+For `api: decisions`, llama.cpp v0.7.0 or newer is required. MiniCPM OCR
+decision models are unsupported: their two-image binary OCR contract does
+not match CapyCTL's fixed text readiness and wake probe. Ordinary choice
+models retain that probe and still need live qualification. Tunnel options
+`--connect` and `--connect-code`, and router option
+`--models-memory-margin`, are refused.
 
 ### A llama.cpp deployment
 

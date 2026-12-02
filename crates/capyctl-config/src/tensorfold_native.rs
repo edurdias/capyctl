@@ -92,6 +92,8 @@ pub const REQUIRED_ENV: &[&str] = &["TENSORFOLD_CUDA_MEMORY_LIMIT_GB"];
 /// the Python line does not apply. Safety and ownership refusals: they apply
 /// to every native version, certified or not.
 pub const RESERVED_FLAGS: &[&str] = &[
+    // ADR 0039 amendment 2026-11-30: every listener transport stays owned.
+    "--unix-socket",
     "--host",
     "--port",
     "--name",
@@ -154,11 +156,18 @@ pub const KV_CACHE_DTYPE_REFUSAL: &str =
 /// options, ordinary except under `retention: zero`.
 pub const COMPACTION_OPTIONS: &[&str] = &["--compact-at", "--compact-keep", "--compact-memory"];
 
-/// ADR 0039 §4: 1.1.5's options that write request state to disk. `--learn`
+/// ADR 0039 §4: options that write request state to disk, including 1.2.6's
+/// prompt cache and spill. `--learn`
 /// and `--recall` are refused with every option of their families
 /// (`--learn-dir`, `--learn-conversations`, `--recall-dir`, ...): the owner's
 /// decision names them `--learn*` and `--recall*`.
-pub const ENGINE_DISK_OPTIONS: &[&str] = &["--record", "--learn", "--recall"];
+pub const ENGINE_DISK_OPTIONS: &[&str] = &[
+    "--record",
+    "--learn",
+    "--recall",
+    "--prompt-cache-disk",
+    "--spill-gib",
+];
 const ENGINE_DISK_FAMILIES: &[&str] = &["--learn-", "--recall-"];
 
 /// ADR 0039 §16: the zero-retention refusals (exit 5).
@@ -285,7 +294,8 @@ pub const PARALLEL_AUTO: u32 = 8;
 /// zero`, the first option of `args` that compaction or a disk write needs,
 /// as `(code, option)`: `retention_zero:compaction` for `--compact-at`,
 /// `--compact-keep` and `--compact-memory`, `retention_zero:engine_disk` for
-/// `--record`, `--learn*` and `--recall*`. `None` when `args` has neither;
+/// `--record`, `--learn*`, `--recall*`, `--prompt-cache-disk` and `--spill-gib`.
+/// `None` when `args` has neither;
 /// a malformed vector is left to the argument checks.
 pub fn retention_zero_refusal(args: &[String]) -> Option<(&'static str, String)> {
     parse_options(args).ok()?.into_iter().find_map(|option| {

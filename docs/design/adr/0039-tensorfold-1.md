@@ -10,6 +10,27 @@ data retention (§4), and the default profile name is `tensorfold` (§2). Implem
 the live rows TF1 to TF14 have not run, so neither 1.0.0 nor 1.1.5 is in the certified
 set yet (each joins once its rows pass, §3) and the native line is not yet the documented
 path for Nemotron 3.5 Lightning on a GB10 (owner decision 7).
+
+**Amendment (2026-11-30), Accepted:** the owner brings native 1.2.6
+compatibility into 0.2.0 alongside the existing releases. The older
+2026-11-10 amendment was Proposed, not Accepted. This decision accepts
+compatibility work, not certification: no live row is marked passed and
+the certified set is unchanged. CPU and Fake-engine tests are not
+qualification; native live checks remain owed on x86_64 and aarch64.
+
+The source audit at [v1.2.6](https://github.com/ashhart/TensorFold/tree/v1.2.6),
+commit `6e9af930261a88bb28ac0bfb157ce8e57e9eea07`, found schema 1
+capabilities retaining the required flags and memory cap with additional
+discovery metadata. Upstream publishes x86_64 archives including sm_120
+kernels and aarch64 archives. The root includes `lib/libtfgrammar.so` and
+embedded CUDA kernels; no adjacent `share/` capture tree is required.
+Reserve `--unix-socket` as listener ownership (§4), and refuse
+`--prompt-cache-disk` and `--spill-gib` under zero retention (§16).
+Parked metrics omit work gauges: missing work stays unknown, never zero
+or idle (§11). The [release](https://github.com/ashhart/TensorFold/releases/tag/v1.2.6)
+and [runtime requirements](https://github.com/ashhart/TensorFold/blob/v1.2.6/RUNTIME.md)
+are installation evidence, not CapyCTL live qualification.
+
 **Amends (with the implementation):** `SPEC.md` §9.3 (a second TensorFold line), §10 (the
 idle reading of a native TensorFold engine), §20 (T41); ADR 0023 §1 to §8 (each gains the
 native line beside the Python one); ADR 0018 §1 (a third installation form: a release
