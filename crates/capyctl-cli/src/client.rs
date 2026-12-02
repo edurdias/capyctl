@@ -759,9 +759,10 @@ fn failure_message(snapshot: &Value, operation: &str) -> String {
         .and_then(|ops| ops.iter().find(|op| op["id"] == operation))
         .and_then(|op| op["error_code"].as_str());
     let reason = latest.and_then(|op| op["reason"].as_str());
-    let hint = latest
-        .and_then(|op| op["hint"].as_str())
-        .or_else(|| code.and_then(capyctl_domain::diagnostics::operator_hint));
+    let hint = latest.and_then(|op| op["hint"].as_str()).or_else(|| {
+        capyctl_domain::diagnostics::classify(code, reason.unwrap_or_default())
+            .and_then(capyctl_domain::diagnostics::operator_hint)
+    });
     let mut message = match (reason, code) {
         (Some(reason), _) => format!("Operation {operation} failed: {reason}"),
         (None, Some(code)) => format!("Operation {operation} failed: {code}"),
@@ -1999,6 +2000,32 @@ mod tests {
             failure_message(&snapshot, "silent"),
             "Operation silent failed; inspect deployment status"
         );
+    }
+
+    // T22: both old snapshots without hints and code-only failures stay actionable.
+    #[test]
+    fn placement_failures_print_specific_hints() {
+        for code in [
+            "placement_inventory_changed",
+            "placement_mapping_missing",
+            "placement_digest_mismatch",
+            "placement_observation_failed",
+            "placement_mismatch",
+        ] {
+            let snapshot = json!({
+                "deployments": [{"latest_operation": {
+                    "id": "op", "reason": format!("engine exited before readiness; {code}")
+                }}],
+                "operations": [{"id": "op", "error_code": "launch_failed"},
+                               {"id": "bare", "error_code": code}]
+            });
+            for operation in ["op", "bare"] {
+                let message = failure_message(&snapshot, operation);
+                assert!(message.contains(code), "{message}");
+                assert!(message.contains(capyctl_domain::diagnostics::operator_hint(code).unwrap()));
+                assert_eq!(failure_code(&message), "operation_failed");
+            }
+        }
     }
 
     /// SPEC §6.4: `--wait` observes its operation through transient status

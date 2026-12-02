@@ -1834,3 +1834,317 @@ async fn an_embedded_sglang_restart_park_is_proven_quiescent_on_the_engines_gaug
     w.shutdown().await.unwrap();
     drop(processes);
 }
+
+// T22 T33: a real retained reconstruction and ownership transfer, followed by the
+/// production Restore builder up to its protected launch boundary. No engine
+/// is started; the captured descriptor is the permission the entry receives.
+#[tokio::test]
+async fn an_adopted_restart_parked_sglang_wake_asserts_the_current_publication() {
+    adopted_restart_parked_wake(false).await;
+}
+
+// T22 T33 / ADR 0019: a role restart must not drop device-domain sizing.
+#[tokio::test]
+async fn an_adopted_restart_parked_sglang_wake_is_sized_against_its_device() {
+    adopted_restart_parked_wake(true).await;
+}
+
+async fn adopted_restart_parked_wake(discrete: bool) {
+    use crate::engine_bindings::ProfileBindings;
+    use capyctl_adapters::resolve::AdapterSpec;
+    use capyctl_store::secrets::SecretRole;
+    use std::os::unix::fs::PermissionsExt;
+
+    let ports = capyctl_testkit::ports::free_ports(8, true);
+    let configure = |deployment: &mut Value, host: &mut Value| {
+        lab_host(host);
+        host["resource_policy"]["endpoint_port_range"] = json!({
+            "start": ports[0], "end": ports[7]
+        });
+        if discrete {
+            // The parked server retains the 4 GiB KV plus its device overhead
+            // (ADR 0033 A5), so its parked GPU budget must cover both.
+            host["resource_policy"]["domains"] = json!({
+                "system": {"memory": "distinct", "managed_limit": "32GiB",
+                           "free_reserve": "12GiB", "parked_limit": "8GiB",
+                           "host_kv_limit": "8GiB"},
+                "gpu0": {"memory": "device", "device": "gpu0",
+                         "managed_limit": "14848MiB", "free_reserve": "1536MiB",
+                         "parked_limit": "8GiB"}
+            });
+            host["resource_policy"]["devices"]["gpu0"]["domain"] = json!("gpu0");
+            // Exercise restart parking even though this synthetic device is
+            // not in the live-qualified auto-parking table (ADR 0034).
+            deployment["lmcache"] = json!("required");
+            deployment.as_object_mut().unwrap().remove("resources");
+            deployment["engine_config"]["memory"] = json!({"request": "12GiB", "kv_cache": "4GiB"});
+        }
+        host["runtime_profiles"]["local"]["engine"] = json!("sglang");
+        host["runtime_profiles"]["local"]["build_fingerprint"] = json!("0.5.22");
+        host["runtime_profiles"]["local"]["args"] = json!([]);
+        host["runtime_profiles"]["local"]["security"]["admin_credential_ref"] =
+            json!("secret://sglang-admin");
+        host["device_inventory_digest"] = json!("a".repeat(64));
+    };
+    let f = fixture::fixture_with(|deployment, host| configure(deployment, host));
+    let fence = fixture::managed_edit(&f, "cached", |deployment, host| {
+        configure(deployment, host);
+        deployment["residency"] = json!("restart_only");
+        deployment["lmcache_pool"] = json!("1GiB");
+    });
+    if discrete {
+        // Automatic device sizing needs checkpoint evidence, not the fixture's
+        // unmeasured model label. No weights are read or engine started here.
+        f.store
+            .record_checkpoint_digest(
+                &f.session,
+                &fence.deployment_id,
+                fence.revision,
+                "lab",
+                "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+                0,
+                1700,
+            )
+            .unwrap();
+    }
+    let dir = tempfile::tempdir_in(std::env::var_os("HOME").unwrap()).unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    f.sql
+        .execute(
+            "VACUUM INTO ?1",
+            [dir.path().join("srv.sqlite3").to_str().unwrap()],
+        )
+        .unwrap();
+    std::fs::set_permissions(
+        dir.path().join("srv.sqlite3"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    let owner = Arc::new(Mutex::new(
+        crate::ownership::OwnedCoordinatorState::open(dir.path()).unwrap(),
+    ));
+    let host = CacheHost::new(Report::Adapter, owner.clone());
+    let processes: Vec<_> = (0..3)
+        .map(|_| {
+            Process(
+                std::process::Command::new("sleep")
+                    .arg("120")
+                    .spawn()
+                    .unwrap(),
+            )
+        })
+        .collect();
+    let live = |role, index: usize| capyctl_testkit::live_identity(role, processes[index].0.id());
+    let server = live(LMCACHE_ROLE, 2);
+    *host.live_launch.lock().unwrap() = Some((
+        vec![live("api", 0), live("worker-0", 1)],
+        vec![server.clone()],
+    ));
+    let w = worker(owner.clone(), f.observations.clone(), host.clone());
+    ready(&w, &fence).await;
+    assert_eq!(
+        host.plans(),
+        vec![None],
+        "the fixture needs a retained cache server"
+    );
+    drop(host);
+    let park = w
+        .commands()
+        .park(
+            "operator",
+            &fence.deployment_id,
+            fence.revision,
+            "park-before-restart",
+            100_000,
+        )
+        .unwrap();
+    until("restart parked", || {
+        instance(&dir, &fence.deployment_id).0 == "parked"
+    })
+    .await;
+    assert_eq!(operation(&owner, &park.operation_id).0, "succeeded");
+    w.shutdown().await.unwrap();
+    drop(owner);
+
+    let restarted = Arc::new(Mutex::new(
+        crate::ownership::OwnedCoordinatorState::open(dir.path()).unwrap(),
+    ));
+    let work = {
+        let o = restarted.lock().unwrap();
+        let launches = o.store().retired_local_launches(o.session()).unwrap();
+        assert_eq!(launches.len(), 1);
+        let work = launches.into_iter().next().unwrap().work;
+        for role in [SecretRole::Inference, SecretRole::Admin] {
+            o.store()
+                .store_engine_key(
+                    work.binding_id(),
+                    work.incarnation(),
+                    &capyctl_store::secrets::new_engine_key(),
+                    role,
+                )
+                .unwrap();
+        }
+        work
+    };
+    let mut publication = work.effective().host.clone();
+    publication.device_inventory_digest = Some("b".repeat(64));
+    let runtime = dir.path().join("runtime");
+    std::fs::create_dir(&runtime).unwrap();
+    std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(
+        runtime.join("sglang_entry.py"),
+        b"# captured, never executed\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        runtime.join("sglang_entry.py"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    let lmcache_root = dir.path().join("lmcache");
+    std::fs::create_dir(&lmcache_root).unwrap();
+    std::fs::set_permissions(&lmcache_root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let bindings = Arc::new(
+        ProfileBindings::new(dir.path().join("logs"), runtime)
+            .with_device_totals(std::collections::BTreeMap::from([(0, 16 * GIB)]))
+            .with_placement_inventory(Some(publication))
+            .with_lmcache_root(lmcache_root),
+    );
+    let AdapterSpec::Sglang {
+        lmcache: Some(state),
+        ..
+    } = bindings.spec_retained(&work).unwrap()
+    else {
+        panic!("the retained SGLang launch must have its cache server plan");
+    };
+    let Some(capyctl_adapters::lmcache::LmcacheLaunch::Start(plan)) = state.launch() else {
+        panic!("retained reconstruction must provide the recorded server plan");
+    };
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", plan.http_port))
+        .await
+        .unwrap();
+    let status_task = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            axum::Router::new().route("/status", axum::routing::get(|| async { "ok" })),
+        )
+        .await
+        .unwrap();
+    });
+    let capture = Arc::new(AdoptedWakeDescriptor {
+        server: server.clone(),
+        descriptor: Mutex::new(None),
+    });
+    let tools = capture.clone();
+    let factory = super::local_adoption::factory(
+        restarted.clone(),
+        bindings,
+        Arc::new(move |_, _| tools.clone()),
+        Arc::new(|| Ok(capyctl_protocol::now_unix_ms())),
+        Duration::from_secs(1),
+    );
+    let driver = factory(&work)
+        .expect("reconstruct retained launch without comparing its historical digest");
+    {
+        let o = restarted.lock().unwrap();
+        o.store()
+            .adopt_retired_local_launch(o.session(), work.step_id())
+            .unwrap();
+        assert!(o
+            .store()
+            .retired_local_launches(o.session())
+            .unwrap()
+            .is_empty());
+    }
+    let now = capyctl_protocol::now_unix_ms();
+    let command = RuntimeCommand {
+        action: RuntimeAction::Restore,
+        context: StepExecutionContext {
+            token: capyctl_domain::completion::TransitionToken {
+                deployment_id: fence.deployment_id,
+                revision: fence.revision,
+                generation: fence.generation,
+                operation_id: "01K00000000000000000000004".into(),
+                step_id: "01K00000000000000000000005".into(),
+            },
+            binding_id: work.binding_id().into(),
+            incarnation: work.incarnation().into(),
+            issued_at_ms: now - 1,
+            deadline_ms: now + 30_000,
+            identities: ExecutionIdentities::Retained(vec![server]),
+            completion_target: None,
+            grant_id: None,
+            launch_settings: None,
+        },
+    };
+    assert!(matches!(
+        driver.engine.execute_persisted(&command).await,
+        Err(RuntimeError::Unsupported)
+    ));
+    let descriptor = capture
+        .descriptor
+        .lock()
+        .unwrap()
+        .take()
+        .expect("adopted Restore reached protected wake spawn");
+    assert_eq!(descriptor["placement_digest"], "b".repeat(64));
+    if discrete {
+        assert_eq!(
+            descriptor["public_settings"]["settings"]["memory"]["device_total_bytes"],
+            16 * GIB
+        );
+    } else {
+        assert!(descriptor["public_settings"]["settings"]["memory"]
+            .get("device_total_bytes")
+            .is_none());
+    }
+    assert_eq!(
+        work.effective().host.device_inventory_digest.as_deref(),
+        Some("a".repeat(64).as_str())
+    );
+    status_task.abort();
+}
+
+struct AdoptedWakeDescriptor {
+    server: ProcessIdentity,
+    descriptor: Mutex<Option<Value>>,
+}
+
+impl OwnedProcessLaunch for AdoptedWakeDescriptor {
+    fn spawn_durable(&self, _: &str, _: &RenderedCommand) -> Result<ProcessIdentity, RuntimeError> {
+        panic!("adoption never initializes another engine")
+    }
+    fn spawn_durable_wake(
+        &self,
+        _: &str,
+        _: &str,
+        _: &RenderedCommand,
+        descriptors: Option<&capyctl_adapters::protected::ProtectedLaunchDescriptors>,
+    ) -> Result<ProcessIdentity, RuntimeError> {
+        use std::io::{Read, Seek};
+        let fd = descriptors.unwrap().numbers()[0];
+        let mut file = std::fs::File::open(format!("/proc/self/fd/{fd}")).unwrap();
+        let mut bytes = String::new();
+        file.read_to_string(&mut bytes).unwrap();
+        file.rewind().unwrap();
+        *self.descriptor.lock().unwrap() = Some(serde_json::from_str(&bytes).unwrap());
+        Err(RuntimeError::Unsupported)
+    }
+    fn present(&self, identity: &ProcessIdentity) -> capyctl_domain::completion::Presence {
+        assert_eq!(identity, &self.server);
+        capyctl_domain::completion::Presence::Alive
+    }
+    fn observe_group(&self, _: &ProcessIdentity) -> Result<Vec<ProcessIdentity>, RuntimeError> {
+        panic!("restart-parked engine is gone")
+    }
+    fn observe_lmcache_group(
+        &self,
+        leader: &ProcessIdentity,
+    ) -> Result<Vec<ProcessIdentity>, RuntimeError> {
+        assert_eq!(leader, &self.server);
+        Ok(vec![self.server.clone()])
+    }
+    fn terminate_owned(&self, _: &[ProcessIdentity], _: Duration) -> Result<(), RuntimeError> {
+        panic!("descriptor capture starts no engine")
+    }
+}

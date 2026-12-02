@@ -530,6 +530,13 @@ impl EngineBindings for InstalledBindings {
         self.inner.spec(work)
     }
 
+    fn spec_retained(
+        &self,
+        work: &InitializeWork,
+    ) -> Result<capyctl_adapters::resolve::AdapterSpec, CoordinatorError> {
+        self.inner.spec_retained(work)
+    }
+
     fn checkpoint_verifier(&self) -> Option<Arc<capyctl_agent::checkpoint::CheckpointVerifier>> {
         self.inner.checkpoint_verifier()
     }

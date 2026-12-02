@@ -1286,21 +1286,6 @@ impl EngineProvider for EnvEngineProvider {
         Ok(all)
     }
 
-    fn bindings(
-        &self,
-        clock: ServiceClock,
-        log_dir: PathBuf,
-        runtime_dir: PathBuf,
-    ) -> Arc<dyn EngineBindings> {
-        self.bindings_for_host(
-            clock,
-            log_dir,
-            runtime_dir,
-            Default::default(),
-            crate::host_observation::proc_meminfo(),
-        )
-    }
-
     fn bindings_for_host(
         &self,
         _clock: ServiceClock,
@@ -1308,6 +1293,7 @@ impl EngineProvider for EnvEngineProvider {
         runtime_dir: PathBuf,
         device_totals: std::collections::BTreeMap<u32, i64>,
         memory: crate::host_observation::MemoryReader,
+        placement_inventory: Option<capyctl_config::effective::HostPolicy>,
     ) -> Arc<dyn EngineBindings> {
         // ADR 0014 §7, Q9: the checkpoint stat cache is private host state,
         // kept beside the logs in the standalone state directory.
@@ -1318,6 +1304,7 @@ impl EngineProvider for EnvEngineProvider {
         let bindings = ProfileBindings::new(log_dir.clone(), runtime_dir)
             .with_device_totals(device_totals)
             .with_memory_reader(memory)
+            .with_placement_inventory(placement_inventory)
             .with_checkpoint_cache(cache)
             .with_rendezvous_root(log_dir.with_file_name(RENDEZVOUS_DIR))
             // ADR 0033 §4 (lifecycle design §1.8): each launch's private
@@ -2366,6 +2353,7 @@ async fn start_standalone_in(
                 role.runtime_dir.clone(),
                 device_totals(&gpu_shape),
                 memory.clone(),
+                Some(declared_host.clone()),
             ),
             embedded.installations(),
         ),
@@ -2984,3 +2972,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod inventory_tests;

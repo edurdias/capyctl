@@ -31,6 +31,42 @@ const COLLECTOR: &str = "import runpy, sys, types\n\
     sys.modules['runtime'] = runtime\n\
     runpy.run_module('runtime.sglang_device', run_name='__main__')";
 
+/// Closed boot diagnostics; never retain subprocess output or exception values.
+#[derive(Clone, Copy)]
+enum CollectionFailure {
+    MissingInterpreter,
+    UntrustedRuntime,
+    Timeout,
+    HostnameRefused,
+    ArchitectureRefused,
+    NoDevices,
+    MalformedOutput,
+    CollectorError,
+}
+
+impl CollectionFailure {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::MissingInterpreter => "missing_interpreter",
+            Self::UntrustedRuntime => "untrusted_runtime",
+            Self::Timeout => "timeout",
+            Self::HostnameRefused => "hostname_refused",
+            Self::ArchitectureRefused => "architecture_refused",
+            Self::NoDevices => "no_devices",
+            Self::MalformedOutput => "malformed_output",
+            Self::CollectorError => "collector_error",
+        }
+    }
+
+    fn from_io(error: std::io::Error) -> Self {
+        match error.kind() {
+            std::io::ErrorKind::NotFound => Self::MissingInterpreter,
+            std::io::ErrorKind::TimedOut => Self::Timeout,
+            _ => Self::CollectorError,
+        }
+    }
+}
+
 /// What a boot publishes about the host's NVIDIA devices.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InventoryPublication {
@@ -58,8 +94,8 @@ pub struct InventoryPublication {
 }
 
 /// Run the collector from the verified `runtime_dir` with isolated Python
-/// imports. Every failure is closed and silent — unsafe paths, no output, a
-/// non-zero exit, malformed output, or timeout all publish nothing.
+/// imports. Every failure publishes nothing and emits one role warning with a
+/// closed reason class, never raw paths, host identities or exception values.
 ///
 /// `sample` is the boot's one `nvidia-smi` sample, which the device UUIDs are
 /// corroborated against and keyed by (see
@@ -72,7 +108,7 @@ pub fn collect(runtime_dir: &Path, sample: Option<&GpuSample>) -> Option<Invento
     if capyctl_agent::gpu_memory::gpu_pinned() {
         return None;
     }
-    collect_with(runtime_dir, sample, &run_collector)
+    finish_collection(run_collector(runtime_dir), sample)
 }
 
 /// The seam a test stubs instead of running Python.
@@ -81,19 +117,47 @@ pub fn collect_with(
     sample: Option<&GpuSample>,
     run: &dyn Fn(&Path) -> std::io::Result<String>,
 ) -> Option<InventoryPublication> {
-    publication(&run(runtime_dir).ok()?, sample)
+    finish_collection(run(runtime_dir).map_err(CollectionFailure::from_io), sample)
+}
+
+fn finish_collection(
+    collected: Result<String, CollectionFailure>,
+    sample: Option<&GpuSample>,
+) -> Option<InventoryPublication> {
+    let result = collected
+        .and_then(|raw| publication(&raw, sample).ok_or(CollectionFailure::MalformedOutput));
+    match result {
+        Ok(publication) => Some(publication),
+        // A host without NVIDIA devices is a supported shape, not a fault:
+        // it gets a notice, and nothing for the operator to resolve.
+        Err(CollectionFailure::NoDevices) => {
+            capyctl_domain::role_log::notice(
+                capyctl_domain::role_log::Level::Notice,
+                "no NVIDIA devices were found on this host, so no device inventory is published",
+            );
+            None
+        }
+        Err(failure) => {
+            crate::roles::role_warning(&format!(
+                "NVIDIA device inventory was not published (reason={}); \
+                 resolve the collection failure and restart the role",
+                failure.reason()
+            ));
+            None
+        }
+    }
 }
 
 /// Runs the collector and returns its stdout, bounded.
-fn run_collector(runtime_dir: &Path) -> std::io::Result<String> {
+fn run_collector(runtime_dir: &Path) -> Result<String, CollectionFailure> {
     // SPEC §13.3 / T21 T37: check the tree and its ancestors before any Python
     // executes, using the same trust rules as native launch admission.
     capyctl_adapters::sglang::SglangLaunch::validate_wrapper_path(
         &runtime_dir.join("sglang_device.py"),
     )
-    .map_err(std::io::Error::other)?;
+    .map_err(|_| CollectionFailure::UntrustedRuntime)?;
     capyctl_agent::runtime_integrity::verify(runtime_dir, &["sglang_device.py"])
-        .map_err(std::io::Error::other)?;
+        .map_err(|_| CollectionFailure::UntrustedRuntime)?;
     // Ignore Python environment/site hooks and never create cached bytecode.
     let mut child = Command::new("python3")
         .arg("-I")
@@ -105,11 +169,15 @@ fn run_collector(runtime_dir: &Path) -> std::io::Result<String> {
         .current_dir(runtime_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(CollectionFailure::from_io)?;
     let deadline = Instant::now() + BOUND;
     let status = loop {
-        match child.try_wait()? {
+        match child
+            .try_wait()
+            .map_err(|_| CollectionFailure::CollectorError)?
+        {
             Some(status) => break status,
             None if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(25));
@@ -117,22 +185,29 @@ fn run_collector(runtime_dir: &Path) -> std::io::Result<String> {
             None => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    "the device inventory bound was reached",
-                ));
+                return Err(CollectionFailure::Timeout);
             }
         }
     };
+    if !status.success() {
+        let mut reason = [0; 64];
+        let read = match child.stderr.take() {
+            Some(mut stderr) => std::io::Read::read(&mut stderr, &mut reason)
+                .map_err(|_| CollectionFailure::CollectorError)?,
+            None => 0,
+        };
+        return Err(match &reason[..read] {
+            b"device_inventory_hostname_refused\n" => CollectionFailure::HostnameRefused,
+            b"device_inventory_architecture_refused\n" => CollectionFailure::ArchitectureRefused,
+            b"device_inventory_no_devices\n" => CollectionFailure::NoDevices,
+            _ => CollectionFailure::CollectorError,
+        });
+    }
     let mut printed = String::new();
     if let Some(mut stdout) = child.stdout.take() {
         // The child has exited, so this reads what it left in the pipe.
-        std::io::Read::read_to_string(&mut stdout, &mut printed)?;
-    }
-    if !status.success() {
-        return Err(std::io::Error::other(
-            "the device collector refused to observe this host",
-        ));
+        std::io::Read::read_to_string(&mut stdout, &mut printed)
+            .map_err(|_| CollectionFailure::MalformedOutput)?;
     }
     Ok(printed)
 }
@@ -161,8 +236,8 @@ pub fn publication(raw: &str, sample: Option<&GpuSample>) -> Option<InventoryPub
         return None;
     }
     let devices = document["devices"].as_array()?;
-    // The collector refuses an empty inventory (a non-zero exit with no
-    // output), so an empty list here is a malformed document, not a host fact.
+    // The collector refuses an empty inventory with a closed stderr reason,
+    // so an empty list here is a malformed document, not a host fact.
     if devices.is_empty() {
         return None;
     }

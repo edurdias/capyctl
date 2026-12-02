@@ -23,15 +23,17 @@ import (engine_capabilities.py), refusing only the dependent feature.
 from dataclasses import dataclass, field
 import time
 
+from . import sglang_device as _device
 from . import sglang_observation_server as _server
 from . import sglang_saver_binding as _saver
-from .sglang_device import observe_placement
 from .sglang_server_args import _validated_public
 from .sglang_startup_guards import enforce_closed_plugins
 
 
 _CODES = frozenset({
-    "invalid_launch_spec", "plugin_closure_failed", "placement_failed",
+    "invalid_launch_spec", "plugin_closure_failed",
+    "placement_mapping_missing", "placement_digest_mismatch",
+    "placement_observation_failed",
     "observation_attach_failed",
 })
 _SOCKET_LEAF = "observe.sock"
@@ -156,12 +158,18 @@ def _placement(spec, trusted_mapping, digest):
     if digest is None:
         # Mandatory gate, unasserted by the caller: carry the fact, never fake it.
         return None, None
-    if trusted_mapping is None or trusted_mapping.inventory_digest != digest:
-        raise NativeCompositionError("placement_failed") from None
+    # SPEC §3, §9.2 / T22 T33: distinguish absent authority from stale evidence
+    # and failed observation, without disclosing mapping or inventory values.
+    if type(trusted_mapping) is not _device.TrustedDeviceMapping:
+        raise NativeCompositionError("placement_mapping_missing") from None
+    if trusted_mapping.inventory_digest != digest:
+        raise NativeCompositionError("placement_digest_mismatch") from None
     try:
-        return observe_placement(spec, trusted_mapping), digest
+        return _device.observe_placement(spec, trusted_mapping), digest
+    except _device.DeviceInventoryDigestMismatch:
+        raise NativeCompositionError("placement_digest_mismatch") from None
     except Exception:
-        raise NativeCompositionError("placement_failed") from None
+        raise NativeCompositionError("placement_observation_failed") from None
 
 
 def _identity(spec):

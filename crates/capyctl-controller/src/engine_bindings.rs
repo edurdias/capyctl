@@ -47,6 +47,9 @@ pub struct ProfileBindings {
     /// (`<state>/lmcache/<incarnation>`, SGLang's connector configuration).
     /// Without one a launch the store planned with a server is refused.
     lmcache: Option<capyctl_agent::rendezvous::RendezvousRoot>,
+    /// SPEC §3.2 / T22: this role boot's published placement constraint.
+    /// A kept revision's inventory digest is historical, not launch authority.
+    placement_inventory: Option<capyctl_config::effective::HostPolicy>,
 }
 
 impl ProfileBindings {
@@ -55,8 +58,8 @@ impl ProfileBindings {
     /// effective configuration, because both are properties of this installation
     /// rather than of the deployment that was admitted.
     ///
-    /// Nothing else is taken: every other input to a launch comes from the frozen
-    /// profile the deployment was admitted against.
+    /// Deployment settings come from the frozen profile. Boot-scoped placement
+    /// evidence must additionally be supplied with `with_placement_inventory`.
     pub fn new(log_dir: PathBuf, runtime_dir: PathBuf) -> Self {
         Self {
             log_dir,
@@ -72,6 +75,7 @@ impl ProfileBindings {
                 capyctl_adapters::host_memory::read_host_memory().map_err(|error| error.to_string())
             }),
             lmcache: None,
+            placement_inventory: None,
         }
     }
 
@@ -80,6 +84,16 @@ impl ProfileBindings {
     /// sized against the wrong memory.
     pub fn with_device_totals(mut self, totals: std::collections::BTreeMap<u32, i64>) -> Self {
         self.device_totals = totals;
+        self
+    }
+
+    /// SPEC §3.2: supplied only after this boot's inventory publication. An
+    /// absent publication never falls back to a kept revision's digest.
+    pub fn with_placement_inventory(
+        mut self,
+        host: Option<capyctl_config::effective::HostPolicy>,
+    ) -> Self {
+        self.placement_inventory = host;
         self
     }
 
@@ -546,8 +560,40 @@ impl EngineBindings for ProfileBindings {
     ) -> Option<std::sync::Arc<capyctl_agent::checkpoint::CheckpointVerifier>> {
         Some(self.checkpoints.clone())
     }
-
     fn spec(&self, work: &InitializeWork) -> Result<AdapterSpec, CoordinatorError> {
+        // T22 / SPEC §3.2: compare the actual placed devices, not the canonical
+        // revision row. Missing publication keeps the existing native refusal.
+        let effective = work.effective();
+        if effective.profile.engine == Engine::Sglang {
+            if let Some(host) = self
+                .placement_inventory
+                .as_ref()
+                .filter(|host| host.device_inventory_digest.is_some())
+            {
+                for selected in &effective.selected_devices {
+                    let accepted = effective.host.devices.get(&selected.id);
+                    let published = host.devices.get(&selected.id);
+                    if accepted.and_then(|device| device.physical_gpu_uuid.as_ref())
+                        != published.and_then(|device| device.physical_gpu_uuid.as_ref())
+                        || published.is_none()
+                    {
+                        return Err(CoordinatorError::PlacementInventoryChanged);
+                    }
+                }
+            }
+        }
+        self.build_spec(work)
+    }
+
+    fn spec_retained(&self, work: &InitializeWork) -> Result<AdapterSpec, CoordinatorError> {
+        // T22 T33: adoption keeps observation and cleanup available. A
+        // restart-parked wake relaunches with the current digest and native gate.
+        self.build_spec(work)
+    }
+}
+
+impl ProfileBindings {
+    fn build_spec(&self, work: &InitializeWork) -> Result<AdapterSpec, CoordinatorError> {
         let effective = work.effective();
         let profile = &effective.profile;
         match profile.engine {
@@ -629,10 +675,17 @@ impl EngineBindings for ProfileBindings {
                 let served_name = effective.routes.first().cloned().ok_or_else(|| {
                     CoordinatorError::Service("the deployment serves no route".into())
                 })?;
-                // Discrete GPU design §6: sized against the card's total.
+                // Discrete GPU design §6: retained wakes are sized as new launches.
+                let mut launch_effective = self.sized(work)?;
+                // T22: the accepted snapshot stays historical; no publication
+                // means no digest, never a fallback to that snapshot's digest.
+                launch_effective.host.device_inventory_digest = self
+                    .placement_inventory
+                    .as_ref()
+                    .and_then(|host| host.device_inventory_digest.clone());
                 let frozen = Box::new(crate::native_launch::frozen_for_launch(
                     work,
-                    &self.sized(work)?,
+                    &launch_effective,
                     served_name,
                     inference_ref.clone(),
                     admin_ref.clone(),

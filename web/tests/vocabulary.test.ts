@@ -186,6 +186,16 @@ describe('refusal vocabulary', () => {
   });
 });
 
+// T22: launch failures use the operation hint supplied by the server.
+describe('placement vocabulary', () => {
+  it.each([
+    'placement_inventory_changed', 'placement_mapping_missing',
+    'placement_digest_mismatch', 'placement_observation_failed', 'placement_mismatch',
+  ])('does not duplicate server operation hints for %s', (code) => {
+    expect(Object.hasOwn(MANAGEMENT_REFUSALS, code)).toBe(false);
+  });
+});
+
 describe('state words', () => {
   it('uses the guide words for every snapshot state', () => {
     const expected: Record<ObservedState, string> = {

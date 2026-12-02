@@ -74,6 +74,9 @@ pub enum CoordinatorError {
     Busy,
     #[error("caller observation deadline elapsed")]
     CallerTimeout,
+    /// T22: the embedded launch no longer names its accepted physical card.
+    #[error("placement_inventory_changed: a selected GPU's identity differs from this boot's inventory, or this boot could not corroborate it")]
+    PlacementInventoryChanged,
     #[error("coordinator service failed: {0}")]
     Service(String),
     #[error("invalid coordinator options")]
@@ -1467,6 +1470,15 @@ pub trait EngineBindings: Send + Sync {
         work: &InitializeWork,
     ) -> Result<capyctl_adapters::resolve::AdapterSpec, CoordinatorError>;
 
+    /// Reconstruct an owned runtime for observation and cleanup. Ordinary
+    /// Initialize is fenced, but a restart-parked runtime may relaunch on wake.
+    fn spec_retained(
+        &self,
+        work: &InitializeWork,
+    ) -> Result<capyctl_adapters::resolve::AdapterSpec, CoordinatorError> {
+        self.spec(work)
+    }
+
     /// The adapter one frozen binding is driven through.
     ///
     /// Resolution is the whole of it in production: the spec is built against the
@@ -2808,6 +2820,7 @@ pub(super) fn step_code(error: &CoordinatorError) -> &'static str {
         CoordinatorError::Paused(_) => "paused",
         CoordinatorError::Busy => "busy",
         CoordinatorError::CallerTimeout => "caller_timeout",
+        CoordinatorError::PlacementInventoryChanged => "placement_inventory_changed",
         CoordinatorError::Service(reason)
             if reason.starts_with("fixed_share_memory_total_changed:") =>
         {

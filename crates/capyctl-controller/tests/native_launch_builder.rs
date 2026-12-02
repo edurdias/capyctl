@@ -3,7 +3,7 @@
 //! `NativeLaunchHandoff::arm` built inline before the extraction.
 
 use capyctl_controller::coordinator::CoordinatorError;
-use capyctl_controller::native_launch::{frozen_from_work, private_descriptor};
+use capyctl_controller::native_launch::{frozen_for_launch, private_descriptor};
 use capyctl_domain::completion::{ExecutionIdentities, StepExecutionContext, TransitionToken};
 use capyctl_domain::launch::LaunchSettings;
 use capyctl_store::ordinary_lifecycle::worker::InitializeWork;
@@ -91,8 +91,9 @@ fn builder_produces_expected_metadata_for_the_golden_sglang_config() {
     fitted.common.context_length = Some(capyctl_config::context_fit::FALLBACK_CONTEXT);
     let settings = &fitted;
     let expected_digest = hex::encode(Sha256::digest(serde_json::to_vec(settings).unwrap()));
-    let launch = frozen_from_work(
+    let launch = frozen_for_launch(
         work,
+        work.effective(),
         // The route the golden deployment serves; the served name is the route
         // name, never a derived binding artifact.
         "ordinary".into(),
@@ -197,8 +198,9 @@ fn builder_threads_the_host_inventory_digest_into_metadata_and_descriptor() {
         host["device_inventory_digest"] = json!(DIGEST);
     });
     let work = &fixture.work;
-    let launch = frozen_from_work(
+    let launch = frozen_for_launch(
         work,
+        work.effective(),
         "ordinary".into(),
         "secret://engine-key".into(),
         "secret://admin-key".into(),
@@ -250,8 +252,9 @@ fn builder_threads_the_host_inventory_digest_into_metadata_and_descriptor() {
 #[test]
 fn builder_refuses_a_vllm_profile() {
     let fixture = accepted_work(VLLM_GOLDEN, |_, _| {});
-    let error = match frozen_from_work(
+    let error = match frozen_for_launch(
         &fixture.work,
+        fixture.work.effective(),
         "ordinary".into(),
         "secret://engine-key".into(),
         "secret://admin-key".into(),
@@ -271,8 +274,9 @@ fn builder_refuses_work_with_no_selected_device() {
             deployment["resources"][phase]["devices"] = json!([]);
         }
     });
-    let error = match frozen_from_work(
+    let error = match frozen_for_launch(
         &fixture.work,
+        fixture.work.effective(),
         "ordinary".into(),
         "secret://engine-key".into(),
         "secret://admin-key".into(),

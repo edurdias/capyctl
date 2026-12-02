@@ -1273,21 +1273,6 @@ impl EngineProvider for Provider {
         Ok(installation)
     }
 
-    fn bindings(
-        &self,
-        clock: capyctl_controller::coordinator::ServiceClock,
-        log_dir: std::path::PathBuf,
-        runtime_dir: std::path::PathBuf,
-    ) -> Arc<dyn capyctl_controller::coordinator::EngineBindings> {
-        self.bindings_for_host(
-            clock,
-            log_dir,
-            runtime_dir,
-            Default::default(),
-            support::test_memory(),
-        )
-    }
-
     fn bindings_for_host(
         &self,
         clock: capyctl_controller::coordinator::ServiceClock,
@@ -1295,6 +1280,7 @@ impl EngineProvider for Provider {
         runtime_dir: std::path::PathBuf,
         totals: std::collections::BTreeMap<u32, i64>,
         memory: capyctl_cli::host_observation::MemoryReader,
+        placement_inventory: Option<capyctl_config::effective::HostPolicy>,
     ) -> Arc<dyn capyctl_controller::coordinator::EngineBindings> {
         assert!(
             totals.is_empty(),
@@ -1303,7 +1289,8 @@ impl EngineProvider for Provider {
         Arc::new(Bindings {
             profile: capyctl_controller::ProfileBindings::new(log_dir.clone(), runtime_dir.clone())
                 .with_device_totals(totals)
-                .with_memory_reader(memory),
+                .with_memory_reader(memory)
+                .with_placement_inventory(placement_inventory),
             fake: capyctl_testkit::fake_bindings(clock, log_dir, runtime_dir),
         })
     }

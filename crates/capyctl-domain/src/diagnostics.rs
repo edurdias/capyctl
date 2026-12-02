@@ -67,6 +67,26 @@ const HINTS: &[(&str, &str)] = &[
         "SGLang could not be imported from its environment's site-packages; check that the environment's python3 can import sglang.srt.entrypoints.http_server, repair what it names, and start again",
     ),
     (
+        "placement_inventory_changed",
+        "on the embedded standalone host, a selected GPU's identity differs from the deployment's saved inventory, or this boot could not corroborate it; if the cards changed, apply the deployment again so it records the current devices, then start again; if this boot could not confirm a device's identity, fix the disagreement between the driver's inventory and the GPU sample and restart the role (applying again does not help in that case)",
+    ),
+    (
+        "placement_mapping_missing",
+        "the launch has no trusted logical-to-physical GPU mapping; on the affected host, check the selected GPU identities and inventory publication, then reapply the deployment if its saved mapping is missing and start again",
+    ),
+    (
+        "placement_digest_mismatch",
+        "the launch's GPU inventory digest differs from fresh inventory; in the authenticated web UI, open the affected host page's Host configuration view and check device_inventory_digest; correct an outdated pin if present, then stop the deployment, restart the role on that host to collect fresh inventory, and start again",
+    ),
+    (
+        "placement_observation_failed",
+        "CapyCTL could not observe the selected GPUs on the affected host; check its NVIDIA driver, device visibility and selected GPU identities, then start again",
+    ),
+    (
+        "placement_mismatch",
+        "GPU placement could not be established; if the launch has no inventory digest, the role on the affected host published no GPU inventory at its current boot; check that role's boot inventory warning, Python interpreter, runtime trust check, collection timeout, host identity and device visibility, then restart the affected role and start again",
+    ),
+    (
         "checkpoint_mismatch",
         "the checkpoint's digest is not the one declared or recorded for this revision. A declared model.content_fingerprint of the form sha256:<64 hex> is CapyCTL's checkpoint digest over every file under the model directory, not a file hash: `capyctl status deployment <name>` shows the measured one; set the field to it, or leave it out and CapyCTL measures it. Otherwise the checkpoint changed on the host: restore it, or deploy a new revision so it is measured again",
     ),
@@ -377,6 +397,74 @@ mod tests {
         assert!(operator_hint("engine_import_failed")
             .unwrap()
             .contains("sglang.srt.entrypoints.http_server"));
+    }
+
+    // T22: placement refusals retain distinct operator actions.
+    #[test]
+    fn placement_startup_failures_have_specific_hints() {
+        for code in [
+            "placement_inventory_changed",
+            "placement_mapping_missing",
+            "placement_digest_mismatch",
+            "placement_observation_failed",
+            "placement_mismatch",
+        ] {
+            let reason = format!("the engine exited before readiness; {code}");
+            assert_eq!(classify(Some("launch_failed"), &reason), Some(code));
+            assert_eq!(classify(Some(code), ""), Some(code));
+            assert!(operator_hint(code).is_some());
+        }
+    }
+
+    // Old journals keep only their safe first line. A code in an old log
+    // tail is not evidence that status can classify or display.
+    #[test]
+    fn legacy_placement_log_tails_remain_generic_engine_failures() {
+        let evidence = "deployment 01ABC: engine exited before readiness; log tail:\n\
+                        sglang_startup_failed: placement_failed";
+        let reason = public_text(evidence).unwrap();
+        assert_eq!(reason, "engine exited before readiness");
+        assert_eq!(
+            classify(Some("launch_failed"), &reason),
+            Some("engine_exited")
+        );
+        assert!(operator_hint("placement_failed").is_none());
+    }
+
+    #[test]
+    fn inventory_digest_hint_names_operator_views_and_role_recovery() {
+        let hint = operator_hint("placement_digest_mismatch").unwrap();
+        assert!(hint.contains("host page"));
+        assert!(hint.contains("authenticated web UI"));
+        assert!(hint.contains("Host configuration"));
+        assert!(hint.contains("device_inventory_digest"));
+        assert!(hint.contains("stop the deployment"));
+        assert!(hint.contains("restart the role on that host"));
+        assert!(!hint.contains("GET /") && !hint.contains("host role"));
+    }
+
+    #[test]
+    fn missing_and_changed_inventory_require_distinct_recovery() {
+        let missing = operator_hint("placement_mismatch").unwrap();
+        assert!(missing.contains("role on the affected host published no GPU inventory"));
+        assert!(missing.contains("at its current boot"));
+        for check in [
+            "boot inventory warning",
+            "Python interpreter",
+            "runtime trust check",
+            "collection timeout",
+            "host identity",
+            "device visibility",
+            "restart the affected role",
+        ] {
+            assert!(missing.contains(check), "{missing}");
+        }
+        let changed = operator_hint("placement_inventory_changed").unwrap();
+        assert!(changed.contains("embedded standalone host"));
+        assert!(changed.contains("apply the deployment again"));
+        assert!(changed.contains("restart the role"));
+        assert!(changed.contains("applying again does not help"));
+        assert!(!changed.contains("enrolled"));
     }
 
     // T16 (found live 2026-10-03; SPEC §13.3 amended 2026-10-08): every

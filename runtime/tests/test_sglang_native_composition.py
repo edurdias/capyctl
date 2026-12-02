@@ -48,8 +48,10 @@ class GatePatch:
         self._patches = None
 
     def __enter__(self):
-        self._patches = [mock.patch.object(composition, name, value)
-                         for name, value in self.calls.items()]
+        self._patches = [
+            mock.patch.object(device if name == "observe_placement" else composition,
+                              name, value)
+            for name, value in self.calls.items()]
         for patch in self._patches:
             patch.start()
         return self
@@ -69,6 +71,7 @@ class CompositionTests(LaunchFixture, unittest.TestCase):
         values.update(changes)
         return composition.compose(self.spec, **values)
 
+    # T22 T33: a failed fresh observation remains fail-closed after plugin closure.
     def test_failing_placement_keeps_gate_order(self):
         def failing_placement(spec, trusted):
             gates.order.append("placement")
@@ -77,9 +80,10 @@ class CompositionTests(LaunchFixture, unittest.TestCase):
         with GatePatch(observe_placement=failing_placement) as gates:
             with self.assertRaises(composition.NativeCompositionError) as caught:
                 self.compose(trusted_mapping=mapping(), placement_digest=DIGEST)
-        self.assertEqual(caught.exception.code, "placement_failed")
+        self.assertEqual(caught.exception.code, "placement_observation_failed")
         self.assertEqual(gates.order, ["plugins", "placement"])
 
+    # T22 T33: only closed categories cross the composition exception boundary.
     def test_every_gate_failure_maps_to_its_closed_code_only(self):
         def plugin_failure():
             raise guards.StartupGuardError("external_plugins_present")
@@ -87,27 +91,45 @@ class CompositionTests(LaunchFixture, unittest.TestCase):
         def placement_failure(spec, trusted):
             raise device.DeviceObservationError()
 
-        cases = (("plugin_closure_failed", {"enforce_closed_plugins": plugin_failure}),
-                 ("placement_failed", {"observe_placement": placement_failure}))
+        def digest_mismatch(spec, trusted):
+            raise device.DeviceInventoryDigestMismatch()
+
+        def unexpected_failure(spec, trusted):
+            raise RuntimeError(self.root + UUID + DIGEST)
+
+        cases = (
+            ("plugin_closure_failed", {"enforce_closed_plugins": plugin_failure}),
+            ("placement_observation_failed", {"observe_placement": placement_failure}),
+            ("placement_digest_mismatch", {"observe_placement": digest_mismatch}),
+            ("placement_observation_failed", {"observe_placement": unexpected_failure}),
+        )
         for expected, overrides in cases:
             with self.subTest(expected=expected), GatePatch(**overrides):
                 with self.assertRaises(composition.NativeCompositionError) as caught:
                     self.compose(trusted_mapping=mapping(), placement_digest=DIGEST)
             self.assertEqual(caught.exception.code, expected)
             self.assertEqual(str(caught.exception), expected)
+            self.assertEqual(caught.exception.args, (expected,))
+            self.assertTrue(caught.exception.__suppress_context__)
+            for private in (self.root, UUID, DIGEST):
+                self.assertNotIn(private, repr(caught.exception))
 
-    def test_asserted_digest_without_trusted_mapping_or_mismatched_is_placement_failure(self):
-        with GatePatch() as gates:
-            with self.assertRaises(composition.NativeCompositionError) as caught:
-                self.compose(trusted_mapping=None, placement_digest=DIGEST)
-            self.assertEqual(caught.exception.code, "placement_failed")
-            self.assertEqual(gates.order, ["plugins"])
-        with GatePatch() as gates:
-            with self.assertRaises(composition.NativeCompositionError) as caught:
-                self.compose(trusted_mapping=mapping(), placement_digest="b" * 64)
-            self.assertEqual(caught.exception.code, "placement_failed")
-            self.assertEqual(gates.order, ["plugins"])
+    # T22 T33: missing authority and an inconsistent frozen claim are distinct;
+    # neither is repaired by collecting a replacement mapping or inventory.
+    def test_missing_mapping_and_frozen_digest_mismatch_have_distinct_codes(self):
+        cases = (
+            (None, DIGEST, "placement_mapping_missing"),
+            (object(), DIGEST, "placement_mapping_missing"),
+            (mapping(), "b" * 64, "placement_digest_mismatch"),
+        )
+        for trusted, digest, expected in cases:
+            with self.subTest(expected=expected), GatePatch() as gates:
+                with self.assertRaises(composition.NativeCompositionError) as caught:
+                    self.compose(trusted_mapping=trusted, placement_digest=digest)
+                self.assertEqual(str(caught.exception), expected)
+                self.assertEqual(gates.order, ["plugins"])
 
+    # T22 T33: an absent digest remains explicitly unasserted, never authorized.
     def test_success_contract_records_all_facts_and_explicit_unasserted_placement(self):
         # ADR 0014 §7: no checkpoint gate remains here; the host agent's
         # digest check (WE3) owns checkpoint identity. ADR 0008: no source
@@ -138,6 +160,7 @@ class CompositionTests(LaunchFixture, unittest.TestCase):
             self.assertIsNone(importlib.util.find_spec(retired))
         self.assertNotIn("source_revalidation_failed", composition._CODES)
 
+    # T22 T33: the authorized digest is carried privately with the observation.
     def test_asserted_placement_carries_authorized_digest_and_observation(self):
         placement = server_args.ObservedPlacement(
             binding_id=self.public["binding_id"], incarnation=self.public["incarnation"],
@@ -153,6 +176,7 @@ class CompositionTests(LaunchFixture, unittest.TestCase):
         self.assertEqual(contract.placement_digest, DIGEST)
         self.assertIs(contract.placement, placement)
         self.assertNotIn(UUID, repr(contract))
+        self.assertNotIn(DIGEST, repr(contract))
 
     def test_compose_never_imports_native_modules(self):
         original = builtins.__import__

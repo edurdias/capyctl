@@ -180,6 +180,13 @@ fn bindings() -> ProfileBindings {
         PathBuf::from("/tmp/capyctl-test-runtime"),
     )
     .with_memory_reader(memory(128 << 30, 128 << 30))
+    .with_placement_inventory(Some(publication("b")))
+}
+
+fn publication(digest: &str) -> capyctl_config::effective::HostPolicy {
+    let mut host = sglang_work().effective().host.clone();
+    host.device_inventory_digest = Some(digest.repeat(64));
+    host
 }
 
 fn memory(physical: i64, ceiling: i64) -> capyctl_adapters::host_memory::MemoryReader {
@@ -384,6 +391,109 @@ fn an_sglang_spec_builds_the_native_launch_with_both_credential_references() {
     );
 }
 
+// T22 T33: missing publication must not restore the historical digest. The
+// runtime's unasserted-placement regression pins the native no-engine refusal.
+#[test]
+fn new_and_retained_sglang_specs_use_only_the_boot_publication() {
+    let source: Value = serde_json::from_str(include_str!(
+        "../../../capyctl-config/tests/fixtures/effective-sglang-golden.json"
+    ))
+    .unwrap();
+    let mut host = source["input"]["host"].clone();
+    host["device_inventory_digest"] = json!("a".repeat(64));
+    let work = admit(&source["input"]["deployment"], &host);
+    for published in [None, Some(publication("b"))] {
+        let binding = bindings().with_placement_inventory(published.clone());
+        for spec in [binding.spec(&work), binding.spec_retained(&work)] {
+            let AdapterSpec::Sglang { frozen, .. } = spec.unwrap() else {
+                panic!("the fixture profile declares SGLang");
+            };
+            assert_eq!(
+                frozen.metadata().placement_digest,
+                published
+                    .as_ref()
+                    .and_then(|host| host.device_inventory_digest.clone())
+            );
+        }
+        assert_eq!(
+            work.effective().host.device_inventory_digest,
+            Some("a".repeat(64)),
+            "the accepted snapshot stays historical"
+        );
+    }
+}
+
+// T22 T33 / ADR 0019, ADR 0035: replaced or removed cards cannot inherit
+// the selected physical pin's accounting domain.
+#[test]
+fn published_selected_gpu_identity_must_match_the_accepted_pin() {
+    let source: Value = serde_json::from_str(include_str!(
+        "../../../capyctl-config/tests/fixtures/effective-sglang-golden.json"
+    ))
+    .unwrap();
+    let mut host = source["input"]["host"].clone();
+    host["resource_policy"]["devices"]["gpu0"]["physical_gpu_uuid"] =
+        json!("GPU-09631200-fdff-a345-295f-a1a6f84b2f84");
+    let work = admit(&source["input"]["deployment"], &host);
+    let mut published = work.effective().host.clone();
+    published.device_inventory_digest = Some("b".repeat(64));
+    let binding = bindings().with_placement_inventory(Some(published.clone()));
+    let AdapterSpec::Sglang { frozen, .. } = binding.spec(&work).unwrap() else {
+        panic!("SGLang fixture");
+    };
+    assert_eq!(
+        frozen.metadata().placement_digest,
+        published.device_inventory_digest
+    );
+    for uuid in [
+        None,
+        Some("GPU-19631200-fdff-a345-295f-a1a6f84b2f84".into()),
+    ] {
+        published.devices.get_mut("gpu0").unwrap().physical_gpu_uuid = uuid;
+        let binding = bindings().with_placement_inventory(Some(published.clone()));
+        assert!(matches!(
+            binding.spec(&work),
+            Err(CoordinatorError::PlacementInventoryChanged)
+        ));
+    }
+    published.devices.remove("gpu0");
+    assert!(matches!(
+        bindings()
+            .with_placement_inventory(Some(published))
+            .spec(&work),
+        Err(CoordinatorError::PlacementInventoryChanged)
+    ));
+}
+
+// T22: an accepted snapshot that recorded no UUID for the selected device,
+// against a publication that names one, is refused as changed.
+#[test]
+fn a_snapshot_without_a_uuid_is_refused_against_a_published_uuid() {
+    let source: Value = serde_json::from_str(include_str!(
+        "../../../capyctl-config/tests/fixtures/effective-sglang-golden.json"
+    ))
+    .unwrap();
+    let host = source["input"]["host"].clone();
+    let work = admit(&source["input"]["deployment"], &host);
+    assert_eq!(
+        work.effective().host.devices["gpu0"].physical_gpu_uuid,
+        None,
+        "the fixture snapshot records no UUID"
+    );
+    let mut published = work.effective().host.clone();
+    published.device_inventory_digest = Some("b".repeat(64));
+    published.devices.get_mut("gpu0").unwrap().physical_gpu_uuid =
+        Some("GPU-19631200-fdff-a345-295f-a1a6f84b2f84".into());
+    let result = bindings()
+        .with_placement_inventory(Some(published))
+        .spec(&work);
+    let error = result.err().expect("the snapshot recorded no identity");
+    assert!(matches!(error, CoordinatorError::PlacementInventoryChanged));
+    assert!(error
+        .to_string()
+        .starts_with("placement_inventory_changed:"));
+}
+
 /// SPEC §§6.2, 9.2: restart-only is a first-class tier for every backend. An
 /// SGLang `restart_only` deployment builds its native launch, and the rendered
 /// public settings carry no memory saver and no weight backup, so the engine it
@@ -421,8 +531,14 @@ fn a_restart_only_sglang_deployment_launches_without_the_memory_saver() {
 fn the_native_builder_refuses_another_family() {
     let work = vllm_work(None);
     assert!(
-        crate::native_launch::frozen_from_work(&work, "toy".into(), "i-ref".into(), "a-ref".into())
-            .is_err(),
+        crate::native_launch::frozen_for_launch(
+            &work,
+            work.effective(),
+            "toy".into(),
+            "i-ref".into(),
+            "a-ref".into()
+        )
+        .is_err(),
         "a vLLM profile must not build an SGLang launch"
     );
 }

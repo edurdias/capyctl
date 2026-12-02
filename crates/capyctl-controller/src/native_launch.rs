@@ -16,25 +16,6 @@ use capyctl_store::ordinary_lifecycle::worker::InitializeWork;
 /// The served name is the deployment's own route name, which the caller takes
 /// from `work.effective().routes.first()` and refuses to omit. Anything else
 /// is refused closed rather than adapted.
-pub fn frozen_from_work(
-    work: &InitializeWork,
-    served_name: String,
-    inference_ref: String,
-    admin_ref: String,
-) -> Result<NativeLaunch, CoordinatorError> {
-    frozen_for_launch(
-        work,
-        work.effective(),
-        served_name,
-        inference_ref,
-        admin_ref,
-    )
-}
-
-/// [`frozen_from_work`] with the launch's own copy of the frozen effective
-/// configuration: on a discrete device it states the card's total (discrete
-/// GPU design §6), which is a property of the host launching it, never of the
-/// revision.
 pub fn frozen_for_launch(
     work: &InitializeWork,
     effective: &capyctl_config::effective::EffectiveDeployment,
