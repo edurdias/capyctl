@@ -86,6 +86,13 @@ pub fn parse_strict_value(kind: ConfigKind, mut root: Value) -> Result<Value, Co
     check_schema_version(obj)?;
     check_required(obj, sch.required)?;
     check_object(obj, sch.fields, "")?;
+    // SPEC §7.2 / T26: refuse known split intent before checkpoint side effects.
+    // Named installations are checked once their engine family is resolved.
+    if kind == ConfigKind::Deployment
+        && root.get("runtime_profile").and_then(Value::as_str) == Some("llamacpp")
+    {
+        crate::llamacpp::check_split_memory(&root, crate::engine_policy::Engine::Llamacpp, &[])?;
+    }
     Ok(root)
 }
 

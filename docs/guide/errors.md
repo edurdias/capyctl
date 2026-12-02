@@ -14,6 +14,7 @@ warning rather than stopping unrelated profiles.
 | Exit | Code | What it means | What to do |
 |---|---|---|---|
 | 2 | `invalid_config` | A document or command argument is invalid. | Run `capyctl validate config --file <file>` and fix what it reports. |
+| 2 | `llamacpp_split_memory_unsupported` (in `invalid_config` details) | A built-in llama.cpp deployment explicitly moves weights or KV cache to CPU/system RAM. Built-in sizing accounts for the whole model on the GPU and cannot account for the system-RAM part separately, even with declared `gpu` and `ram`. The message names the setting found in the deployment or engine profile. | Register the binary with `capyctl engine add --custom` and declare measured `resources.gpu` and `resources.ram` ([llama.cpp CPU-offload example](engines.md#example-llamacpp-cpu-offload)). A positive numeric GPU-layer count only warns about a possible split; if whole-model GPU sizing later fails, its error gives the same remedy. |
 | 2 | `not_found` | The deployment, instance or host named does not exist. | Check the name with `capyctl list deployments` or `capyctl list hosts`. |
 | 2 | `device_policy_mismatch` | A host's file describes a card that does not match the GPU it found. | Fix the `gpuN` entries of `resource_policy` to match `nvidia-smi -L`. |
 | 2 | `missing_system_allocation` | A deployment that lists its own `resources` on a discrete card leaves out host RAM (`system`). | Add the `system` entry, or leave `resources` out and let CapyCTL size it. |

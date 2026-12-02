@@ -284,6 +284,17 @@ where
 /// completed with the defaults.
 pub async fn prepare(text: &str, home: Option<&Path>, hub: &Hub) -> Result<Value, PrepareError> {
     let mut document = crate::parse_document(text).map_err(PrepareError::Config)?;
+    // SPEC §7.2 / T26, #337: known split intent must fail before Hub pinning,
+    // not merely before the host hashes or downloads the checkpoint.
+    if document
+        .get("engine")
+        .or_else(|| document.get("runtime_profile"))
+        .and_then(Value::as_str)
+        == Some("llamacpp")
+    {
+        crate::llamacpp::check_split_memory(&document, crate::engine_policy::Engine::Llamacpp, &[])
+            .map_err(PrepareError::Config)?;
+    }
     expand_home(&mut document, home);
     pin_references(&mut document, |field, repo, reference| async move {
         hub.pin(&field, &repo, &reference).await

@@ -183,6 +183,19 @@ describe('refusal vocabulary', () => {
     expect(text.details).toBe(message);
   });
 
+  // T14 T44 / issue #337: the established invalid_config envelope keeps the
+  // typed refusal, detected flag and custom-engine remedy in visible details.
+  it('preserves llama.cpp split refusal details under invalid_config', () => {
+    const message = 'llamacpp_split_memory_unsupported: --cpu-moe: built-in llama.cpp uses whole-model GPU accounting and cannot account for the system-RAM part; register with capyctl engine add --custom and declare resources.gpu and resources.ram; see docs/guide/engines.md#example-llamacpp-cpu-offload';
+    const text = describeRefusal(parseError(400, {
+      api_version: '1',
+      error: { code: 'invalid_config', message, retryable: false, operation_id: null, details: {} },
+    }));
+    expect(text.reason).toBe('The model’s configuration is not valid.');
+    expect(text.action).toBe('Fix the field named in the details and try again.');
+    expect(text.details).toBe(message);
+  });
+
   it('does not promise that retrying a timed-out host change is safe', () => {
     const { reason, action } = MANAGEMENT_REFUSALS.deadline_exceeded;
     expect(reason).toContain('did not answer');

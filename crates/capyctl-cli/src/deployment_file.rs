@@ -155,6 +155,45 @@ fn document_endpoint(state_dir: &Path, config: Option<&Path>) -> Option<String> 
 mod tests {
     use super::*;
 
+    // T14 T26 / SPEC §7.2, issue #337: a known unsupported split is refused
+    // before even pinning a remote model or drafter, not after network work.
+    #[tokio::test]
+    async fn llamacpp_split_is_refused_before_contacting_the_model_hub() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counted = requests.clone();
+        let app = axum::Router::new().fallback(axum::routing::get(move || {
+            let counted = counted.clone();
+            async move {
+                counted.fetch_add(1, Ordering::SeqCst);
+                axum::Json(serde_json::json!({"sha": "0123456789abcdef0123456789abcdef01234567"}))
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint =
+            reqwest::Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        for engine in ["engine: llamacpp", "runtime_profile: llamacpp"] {
+            let error = prepare(
+                &format!(
+                    "name: split\n{engine}\nmodel: {{hf: example/model, draft: {{hf: example/draft}}}}\n\
+                     engine_config:\n  accept_extra_args: true\n  extra_args: [--cpu-moe]\n"
+                ),
+                &endpoint,
+            ).await.unwrap_err();
+            assert!(
+                error.message.contains("llamacpp_split_memory_unsupported"),
+                "{error:?}"
+            );
+            assert!(error.message.contains("--cpu-moe"), "{error:?}");
+        }
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
+        server.abort();
+    }
+
     // T14 (ADR 0008 amendment 2026-10-08): a drafter's `hf:` reference is
     // pinned to the commit it names now, beside the model's own, so the
     // server only ever stores pinned sources.

@@ -634,6 +634,86 @@ fn store_with_checkpoint(weights: u64) -> tempfile::TempDir {
     store
 }
 
+// T14 T26 / SPEC §7.2, issue #337: App::deploy has a synchronous size
+// walk before controller admission. A split must fail even before that walk,
+// so a missing checkpoint reports the flag, not a filesystem/sizing error.
+#[tokio::test]
+async fn standalone_refuses_llamacpp_split_before_reading_missing_checkpoint() {
+    struct SplitProvider {
+        root: std::path::PathBuf,
+        ports: (u16, u16),
+        profile_flag: bool,
+    }
+    impl EngineProvider for SplitProvider {
+        fn installation(
+            &self,
+        ) -> Result<capyctl_controller::EngineInstallation, capyctl_controller::ProviderError>
+        {
+            let mut installation = capyctl_testkit::fake_installation();
+            installation.engine = Engine::Llamacpp;
+            installation.engine_ports = self.ports;
+            installation.models_root = self.root.clone();
+            installation.deep_park = false;
+            if self.profile_flag {
+                installation.args = vec!["--cpu-moe".into()];
+            } else {
+                installation.engine_config = serde_json::json!({"llamacpp": {"n_gpu_layers": 0}});
+            }
+            Ok(installation)
+        }
+
+        fn bindings_for_host(
+            &self,
+            clock: capyctl_controller::coordinator::ServiceClock,
+            log_dir: std::path::PathBuf,
+            runtime_dir: std::path::PathBuf,
+            _: std::collections::BTreeMap<u32, i64>,
+            _: capyctl_cli::host_observation::MemoryReader,
+            _: Option<capyctl_config::effective::HostPolicy>,
+        ) -> Arc<dyn capyctl_controller::coordinator::EngineBindings> {
+            capyctl_testkit::fake_bindings(clock, log_dir, runtime_dir)
+        }
+
+        fn tools_factory(&self) -> capyctl_controller::coordinator::ToolsFactory {
+            capyctl_testkit::fake_tools_factory()
+        }
+    }
+    for profile_flag in [false, true] {
+        let dir = safe_state_dir();
+        let models = safe_state_dir();
+        let app = capyctl_cli::roles::start_standalone_with_gpu(
+            dir.path(),
+            Arc::new(SplitProvider {
+                root: models.path().to_path_buf(),
+                ports: support::engine_ports(),
+                profile_flag,
+            }),
+            support::test_memory(),
+            Arc::new(discrete_card),
+        )
+        .await
+        .expect("the host itself can register an installation");
+        let error = app
+            .deploy(
+                "missing",
+                ModelSource::Local {
+                    path: "missing".into(),
+                },
+            )
+            .expect_err("unsupported split must precede missing-checkpoint sizing");
+        let error = error.to_string();
+        assert!(
+            error.contains("llamacpp_split_memory_unsupported"),
+            "{error}"
+        );
+        assert!(!error.contains("could not be sized"), "{error}");
+        assert_eq!(app.store.deployment_count().unwrap(), 0);
+        assert!(app.store.pending_checkpoint_digests().unwrap().is_empty());
+        assert!(!models.path().join("missing").exists());
+        let _ = app.shutdown().await;
+    }
+}
+
 /// Design §3, spec §5 (owner decision 2): on a discrete host the generated
 /// deployment states a device request sized from the checkpoint's weights,
 /// derives its phases on the GPU the picker chooses, and parks to host RAM

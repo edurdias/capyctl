@@ -219,6 +219,18 @@ pub fn validate_deployment_value(
             {
                 out["resources"] = phases;
             }
+            // SPEC §7.2 / T26: numeric GPU-layer counts are only a possible
+            // split until metadata is known; warn without refusing them.
+            if let Some(engine) = deployment["runtime_profile"]
+                .as_str()
+                .and_then(capyctl_config::engine_policy::Engine::from_name)
+            {
+                if let Some(note) =
+                    capyctl_config::llamacpp::split_memory_warning(deployment, engine, &[])
+                {
+                    out["notes"] = json!([note]);
+                }
+            }
             Ok(out)
         }
         ([host_file], None) => {
@@ -434,7 +446,16 @@ fn resolve_on_host(
     // ADR 0039 §3, §7: a native TensorFold deployment that is not the
     // certified version and checkpoint runs as an uncertified setup, said
     // here as notes, never as a refusal.
-    let notes = capyctl_config::tensorfold_native::deployment_notes(&effective, true);
+    let mut notes = capyctl_config::tensorfold_native::deployment_notes(&effective, true);
+    // SPEC §7.2 / T26, issue #337: a positive layer count might cover the
+    // entire model. Preserve acceptance and the existing conservative charge.
+    if let Some(note) = capyctl_config::llamacpp::split_memory_warning(
+        deployment,
+        effective.profile.engine,
+        &effective.profile.args,
+    ) {
+        notes.push(note);
+    }
     if !notes.is_empty() {
         out["notes"] = json!(notes);
     }
@@ -813,6 +834,8 @@ fn error_name(code: ConfigErrorCode) -> &'static str {
         ConfigErrorCode::UnsupportedCombination => "unsupported_combination",
         // SPEC R01/T49, ADR 0038 amendment: stable release refusal.
         ConfigErrorCode::EngineUnavailableInRelease => "engine_unavailable_in_release:tensorrt_llm",
+        // SPEC §7.2 / T26, issue #337: the stable split-accounting refusal.
+        ConfigErrorCode::LlamacppSplitMemoryUnsupported => "llamacpp_split_memory_unsupported",
         ConfigErrorCode::ConflictingArgs => "conflicting_args",
         ConfigErrorCode::InvalidCacheRef => "invalid_cache_ref",
         ConfigErrorCode::ContradictoryConnection => "contradictory_connection",

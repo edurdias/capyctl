@@ -87,6 +87,91 @@ fn hold_out_profile(host: &mut Value, version: &str) {
     profile["env"] = json!({});
     profile["security"]["deep_park"] = json!("disabled");
 }
+// T14 T26 / SPEC §7.2, issue #337: explicit splits fail before admission
+// creates any work for either source downloads or checkpoint measurements.
+#[tokio::test]
+async fn llamacpp_cpu_offload_starts_no_checkpoint_hash_or_download() {
+    use capyctl_controller::checkpoint_digests::{CheckpointDigests, DigestSource, MeasureFuture};
+    struct NoCheckpointWork;
+    impl DigestSource for NoCheckpointWork {
+        fn reachable(&self, _: &str) -> bool {
+            panic!("a refused deployment must never reach checkpoint work")
+        }
+        fn measure(&self, _: capyctl_store::checkpoint_digests::PendingDigest) -> MeasureFuture {
+            panic!("a refused deployment must never start hashing")
+        }
+    }
+    for remote in [false, true] {
+        for location in ["typed", "deployment_args", "profile_args"] {
+            let (directory, state, mut config, mut host) = fixture();
+            let profile = &mut host["runtime_profiles"]["local"];
+            profile["engine"] = json!("llamacpp");
+            profile["executable"] = json!("/opt/llama.cpp/bin/llama-server");
+            profile["build_fingerprint"] = json!("1.1.0+17152752");
+            profile["args"] = json!([]);
+            profile["security"]["deep_park"] = json!("disabled");
+            config["residency"] = json!("restart_only");
+            config["engine_config"] = json!({"memory": {"kv_cache": "4GiB"}});
+            let missing = directory.path().join("checkpoint-must-not-be-read");
+            config["model"]["path"] = json!(missing);
+            if remote {
+                let model = config["model"].as_object_mut().unwrap();
+                model.remove("path");
+                model.insert(
+                    "source".into(),
+                    json!({"huggingface": {
+                        "repo": "example/model",
+                        "revision": "0123456789abcdef0123456789abcdef01234567"
+                    }}),
+                );
+            }
+            match location {
+                "typed" => config["engine_config"]["llamacpp"] = json!({"n_gpu_layers": 0}),
+                "deployment_args" => {
+                    config["engine_config"]["accept_extra_args"] = json!(true);
+                    config["engine_config"]["extra_args"] = json!(["--cpu-moe"]);
+                }
+                "profile_args" => profile["args"] = json!(["--cpu-moe"]),
+                _ => unreachable!(),
+            }
+            let response = app(state.clone(), host)
+                .oneshot(request(
+                    "POST",
+                    "/management/v1/deployments",
+                    "split",
+                    json!({"config": config, "activate": false}),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 400, "{location}, remote={remote}");
+            let body = json_response(response).await;
+            assert!(
+                body["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("llamacpp_split_memory_unsupported"),
+                "{body}"
+            );
+            assert!(body["error"]["operation_id"].is_null(), "{body}");
+            assert!(!missing.exists());
+            {
+                let owner = state.lock().unwrap();
+                assert_eq!(owner.store().deployment_count().unwrap(), 0);
+                assert!(owner
+                    .store()
+                    .pending_checkpoint_digests()
+                    .unwrap()
+                    .is_empty());
+                assert!(owner.store().pending_model_sources().unwrap().is_empty());
+                assert!(owner.store().resource_snapshot().unwrap().owners.is_empty());
+            }
+            // Exercise the actual supervisor entry point after rejection;
+            // an empty durable queue is what prevents asynchronous hashing.
+            let digests = CheckpointDigests::new(state, Arc::new(NoCheckpointWork));
+            assert!(digests.pass().is_empty());
+        }
+    }
+}
 
 // T49 T07 (SPEC R01; ADR 0038 amendment): explicit held-out profiles are
 // refused before a create or replacement can admit durable runtime work.

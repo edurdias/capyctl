@@ -132,6 +132,77 @@ fn a_custom_deployment_resolves_from_its_declared_resources() {
     );
 }
 
+// T03 T14 T44 / issue #337; ADR 0031 §§2, 4: the guide's exact manifest
+// and deployment use the existing custom-engine path, retaining both budgets
+// even when the checkpoint is larger than the GPU allocation.
+#[test]
+fn the_llamacpp_split_guide_example_resolves_as_a_custom_engine() {
+    let guide = include_str!("../../../docs/guide/engines.md");
+    let section = guide
+        .split_once("### Example: llama.cpp CPU offload")
+        .expect("split-model guide section")
+        .1
+        .split("\n### ")
+        .next()
+        .unwrap();
+    let examples: Vec<_> = section
+        .split("```yaml\n")
+        .skip(1)
+        .map(|block| block.split_once("```").expect("closed YAML fence").0)
+        .collect();
+    assert_eq!(examples.len(), 2, "manifest and deployment examples");
+    let manifest = CustomManifest::parse(examples[0]).expect("guide custom manifest");
+    let deployment =
+        capyctl_config::parse_strict(capyctl_config::ConfigKind::Deployment, examples[1])
+            .expect("guide deployment");
+    let (_, mut host) = fixture("chat");
+    host["runtime_profiles"] = json!({
+        "llamacpp-split": profile(manifest.clone(), &[], &[])
+    });
+    host["resource_policy"]["domains"] = json!({
+        "system": {
+            "memory": "distinct", "managed_limit": "16GiB",
+            "free_reserve": "2GiB", "parked_limit": "8GiB"
+        },
+        "gpu0": {
+            "memory": "device", "device": "gpu0", "managed_limit": "8GiB",
+            "free_reserve": "1GiB", "parked_limit": "4GiB"
+        }
+    });
+    host["resource_policy"]["devices"] = json!({"gpu0": {"domain": "gpu0", "sharing": "shared"}});
+    let effective = resolve_effective_with_checkpoint(
+        &deployment,
+        &host,
+        CheckpointFacts {
+            weights_bytes: Some(17 * GIB),
+            ..CheckpointFacts::default()
+        },
+    )
+    .expect("custom split budgets are not whole-model GPU sizing");
+    assert_eq!(effective.residency, Residency::RestartOnly);
+    assert!(matches!(effective.engine_config, LaunchSettings::Custom(_)));
+    assert_eq!(effective.profile.custom, Some(CustomProfile::new(manifest)));
+    for phase in [
+        &effective.resources.cold,
+        &effective.resources.ready,
+        &effective.resources.parking,
+        &effective.resources.wake,
+    ] {
+        for (domain, bytes) in [("gpu0", 7 * GIB), ("system", 12 * GIB)] {
+            assert_eq!(
+                phase
+                    .allocations
+                    .iter()
+                    .find(|a| a.domain == domain)
+                    .unwrap()
+                    .bytes,
+                bytes,
+                "{domain} budget"
+            );
+        }
+    }
+}
+
 // T44 (ADR 0031 §4): CapyCTL derives nothing for a program it does not know;
 // the deployment states its resources.
 #[test]

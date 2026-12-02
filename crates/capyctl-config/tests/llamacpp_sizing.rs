@@ -752,12 +752,10 @@ fn refused(error: &capyctl_config::ConfigError) {
     );
 }
 
-// T42 (ADR 0029 §9): a sliding-window, recurrent, hybrid or MLA header,
-// `--spec-type draft-mtp` (or a draft model), `n_gpu_layers: 20`,
-// `--override-tensor`, `--cpu-moe`, `--n-cpu-moe`, `--n-cpu-ffn`,
-// `--no-kv-offload` and an `mlock` load mode each refuse derivation and name
-// `memory.kv_cache` or `resources`; a declared KV cache or a declared
-// `resources` short form then resolves, the latter unchanged.
+// T42 T26 (ADR 0029 §9, SPEC §7.2): a sliding-window, recurrent, hybrid or
+// MLA header, draft context, numeric layer count and `mlock` retain their
+// existing derivation refusals. Explicit CPU split options instead fail early
+// with their typed refusal, even beside a declared KV cache.
 #[test]
 fn derivation_is_refused_where_the_cache_is_not_derivable() {
     use GgufKvRefusal::*;
@@ -799,15 +797,29 @@ fn derivation_is_refused_where_the_cache_is_not_derivable() {
         json!(["--spec-type", "ngram-mod,draft-mtp"]),
         json!(["--spec-type", "draft-simple"]),
         json!(["--model-draft", "/srv/drafts/d.gguf"]),
+        json!(["--load-mode", "mlock"]),
+        json!(["--load-mode", "mmap+mlock"]),
+    ] {
+        refused(&extra(args.clone()).unwrap_err());
+    }
+    for args in [
         json!(["--override-tensor", "exps=CPU"]),
         json!(["--cpu-moe"]),
         json!(["--n-cpu-moe", "4"]),
         json!(["--n_cpu_ffn", "4"]),
         json!(["--no-kv-offload"]),
-        json!(["--load-mode", "mlock"]),
-        json!(["--load-mode", "mmap+mlock"]),
     ] {
-        refused(&extra(args.clone()).unwrap_err());
+        for memory in [None, Some(json!({"kv_cache": "6GiB"}))] {
+            let mut config = json!({
+                "context_length": 8192, "accept_extra_args": true, "extra_args": args
+            });
+            if let Some(memory) = memory {
+                config["memory"] = memory;
+            }
+            let error = with(config).unwrap_err();
+            assert_eq!(error.code, ConfigErrorCode::LlamacppSplitMemoryUnsupported);
+            assert_eq!(error.path, "engine_config.extra_args");
+        }
     }
     refused(&with(json!({"context_length": 8192, "llamacpp": {"n_gpu_layers": 20}})).unwrap_err());
     // Weight-free speculation, the default load mode and every layer derive.
@@ -923,15 +935,21 @@ fn a_declared_budget_holds_the_calculable_cache() {
                    "llamacpp": {"n_gpu_layers": 20}}),
             dense(),
         ),
-        (
-            json!({"context_length": 8192, "memory": small,
-                   "accept_extra_args": true, "extra_args": ["--no-kv-offload"]}),
-            dense(),
-        ),
     ] {
         let effective = with(engine_config, None, kv).unwrap();
         assert_eq!(memory(&effective).kv_cache_bytes, GIB);
     }
+    // The formerly accepted CPU-KV case now has the explicit early-refusal
+    // contract; keeping the same small declared budget cannot bypass it.
+    let error = with(
+        json!({"context_length": 8192, "memory": {"kv_cache": "1GiB"},
+               "accept_extra_args": true, "extra_args": ["--no-kv-offload"]}),
+        None,
+        dense(),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, ConfigErrorCode::LlamacppSplitMemoryUnsupported);
+    assert_eq!(error.path, "engine_config.extra_args");
 }
 
 // T42 T26 (ADR 0029 §8, §9, ADR 0014 amendment A6; found by review): the draft

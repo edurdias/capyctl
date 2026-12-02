@@ -8,6 +8,9 @@ pub enum ConfigErrorCode {
     /// SPEC R01/T49, ADR 0038 amendment: held out pending readiness qualification.
     #[error("engine_unavailable_in_release:tensorrt_llm")]
     EngineUnavailableInRelease,
+    /// SPEC §7.2 / T26: built-in accounting cannot represent CPU/GPU splits.
+    #[error("llamacpp_split_memory_unsupported")]
+    LlamacppSplitMemoryUnsupported,
     #[error("unknown field")]
     UnknownField,
     #[error("duplicate key")]

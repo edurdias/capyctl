@@ -1717,10 +1717,48 @@ pub fn resolve_effective_with_checkpoint(
         if names_native_profile(&document, host) {
             return Err(native_topology_refusal(false));
         }
-        return multi_gpu::resolve_auto(&document, host, facts);
+        return multi_gpu::resolve_auto(&document, host, facts)
+            .map_err(|error| with_split_memory_hint(error, &document, host));
     }
-    resolve_with(deployment, host, facts, Limits::Enforce)
-        .map_err(|error| multi_gpu::with_fit_hint(error, &document, host, facts))
+    resolve_with(deployment, host, facts, Limits::Enforce).map_err(|error| {
+        let error = multi_gpu::with_fit_hint(error, &document, host, facts);
+        with_split_memory_hint(error, &document, host)
+    })
+}
+
+// SPEC §7.2 / T26, #337: a positive GPU-layer count is not proof of a
+// partial split. Keep the existing capacity refusal and accounting intact,
+// but explain the custom-engine alternative when whole-model sizing fails.
+fn with_split_memory_hint(
+    mut error: ConfigError,
+    document: &serde_json::Value,
+    host: &serde_json::Value,
+) -> ConfigError {
+    if !error.detail.starts_with("insufficient_device_memory")
+        && !error.detail.contains("derived_kv_cache_bytes=")
+        && !error
+            .detail
+            .contains("weights fill the declared Ready allocation")
+    {
+        return error;
+    }
+    let Ok(completed) = crate::deployment_defaults::for_host(document, host) else {
+        return error;
+    };
+    let engine = completed
+        .get("runtime_profile")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|name| host.get("runtime_profiles")?.get(name))
+        .and_then(|profile| profile.get("engine"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(Engine::from_name);
+    if let Some(warning) =
+        engine.and_then(|engine| crate::llamacpp::split_memory_warning(&completed, engine, &[]))
+    {
+        error.detail.push_str("; ");
+        error.detail.push_str(&warning);
+    }
+    error
 }
 
 /// One resolution of an explicit deployment (no `auto`); with
@@ -1781,6 +1819,9 @@ fn resolve_with(
         .get(&d.runtime_profile)
         .ok_or_else(|| invalid("runtime_profile", "unknown runtime profile"))?
         .clone();
+    // SPEC §7.2 / T26, #337: neither declared memory nor resources make the
+    // built-in engine's split system-RAM portion accountable.
+    crate::llamacpp::check_split_memory(deployment, raw_profile.engine, &raw_profile.args)?;
     d.engine_config
         .check_memory_share_engine(raw_profile.engine)?;
     // ADR 0039 §4, beside `lmcache_declaration` above: the deployment's

@@ -63,6 +63,87 @@ fn listing(root: &Path) -> Vec<PathBuf> {
     entries
 }
 
+// T03 T26 / SPEC §7.2, issue #337: known splits fail offline, even when
+// neither a checkpoint nor a host is available to inspect.
+#[test]
+fn validation_refuses_llamacpp_cpu_offload_before_reading_a_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    for options in [
+        "llamacpp: {n_gpu_layers: 0}",
+        "accept_extra_args: true\n  extra_args: [--cpu-moe]",
+        "accept_extra_args: true\n  extra_args: [--override-tensor, '.*=CPU']",
+    ] {
+        let file = write(
+            dir.path(),
+            "split.yaml",
+            &format!(
+                "name: split\nengine: llamacpp\nmodel: /missing/checkpoint\n\
+                 resources: {{gpu: 7GiB, ram: 12GiB}}\nengine_config:\n  {options}\n"
+            ),
+        );
+        let before = listing(dir.path());
+        let (code, value, raw) = validate(&["--file", file.to_str().unwrap()]);
+        assert_eq!(code, 2, "{raw}");
+        assert_eq!(value["code"], "invalid_config", "{raw}");
+        assert!(raw.contains("llamacpp_split_memory_unsupported"), "{raw}");
+        assert!(raw.contains("whole-model GPU"), "{raw}");
+        assert!(raw.contains("system RAM"), "{raw}");
+        assert!(raw.contains("capyctl engine add --custom"), "{raw}");
+        assert!(
+            raw.contains("resources.gpu") && raw.contains("resources.ram"),
+            "{raw}"
+        );
+        assert_eq!(listing(dir.path()), before);
+    }
+}
+
+// T03 T26 / SPEC §7.2: a positive layer count may cover every model layer.
+// Without metadata it is a warning, never a new refusal.
+#[test]
+fn validation_warns_about_uncertain_llamacpp_gpu_layers() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = write(
+        dir.path(),
+        "numeric.yaml",
+        "name: numeric\nengine: llamacpp\nmodel: /missing/checkpoint\n\
+         resources: {gpu: 7GiB, ram: 12GiB}\nengine_config:\n  llamacpp: {n_gpu_layers: 20}\n",
+    );
+    let (code, value, raw) = validate(&["--file", file.to_str().unwrap()]);
+    assert_eq!(code, 0, "{raw}");
+    assert_eq!(value["valid"], true, "{raw}");
+    let notes = value["notes"].to_string();
+    assert!(notes.contains("may request a CPU/GPU split"), "{raw}");
+    assert!(notes.contains("capyctl engine add --custom"), "{raw}");
+}
+
+// T03 T26 / SPEC §7.2: an arbitrary profile name and host-fixed arguments
+// are checked by the same pre-checkpoint effective resolution as deploy.
+#[test]
+fn validation_checks_llamacpp_offload_in_a_named_host_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = host_document(dir.path());
+    let profile = &mut host["runtime_profiles"]["local"];
+    profile["engine"] = json!("llamacpp");
+    profile["executable"] = json!("/opt/llama.cpp/bin/llama-server");
+    profile["build_fingerprint"] = json!("1.1.0+17152752");
+    profile["args"] = json!(["--cpu-moe"]);
+    profile["security"]["deep_park"] = json!("disabled");
+    let host = write(dir.path(), "host.yaml", &host.to_string());
+    let mut deployment = deployment_document();
+    deployment["residency"] = json!("restart_only");
+    deployment["model"]["path"] = json!("/missing/checkpoint");
+    let file = write(dir.path(), "deployment.yaml", &deployment.to_string());
+    let (code, _, raw) = validate(&[
+        "--file",
+        file.to_str().unwrap(),
+        "--host",
+        host.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 2, "{raw}");
+    assert!(raw.contains("llamacpp_split_memory_unsupported"), "{raw}");
+    assert!(raw.contains("--cpu-moe"), "{raw}");
+}
+
 // T03
 #[test]
 fn a_valid_host_document_is_reported_valid_without_side_effects() {

@@ -535,3 +535,158 @@ pub fn checkpoint_file(value: &str) -> Result<PathBuf, String> {
     }
     Ok(path.to_path_buf())
 }
+
+/// SPEC §7.2, ADR 0031: a split needs an explicitly accounted custom engine,
+/// not the built-in whole-model GPU memory contract.
+pub const SPLIT_MEMORY_REMEDY: &str =
+    "For CPU/GPU offload, register a custom engine with `capyctl engine add --custom`, \
+     then declare both `resources.gpu` and `resources.ram`; see \
+     docs/guide/engines.md#example-llamacpp-cpu-offload";
+
+fn split_option(name: &str, value: Option<&str>) -> bool {
+    match name {
+        "--cpu-moe" | "--no-kv-offload" | "-cmoe" | "-nkvo" => true,
+        "--n-cpu-moe" | "--n-cpu-ffn" | "-ncmoe" | "-ncffn" => {
+            value.is_some_and(|value| value.parse::<u32>().is_ok_and(|count| count > 0))
+        }
+        "--override-tensor" | "-ot" => value.is_some_and(|value| {
+            value.split(',').any(|entry| {
+                entry
+                    .rsplit_once('=')
+                    .is_some_and(|(_, device)| device == "CPU")
+            })
+        }),
+        "--gpu-layers" | "--n-gpu-layers" | "-ngl" => {
+            value.is_some_and(|value| value.parse::<i64>() == Ok(0))
+        }
+        _ => false,
+    }
+}
+
+fn short_options(args: &[String]) -> impl Iterator<Item = (&str, Option<&str>)> {
+    args.iter().enumerate().filter_map(|(index, token)| {
+        let (name, inline) = token
+            .split_once('=')
+            .map_or((token.as_str(), None), |(name, value)| (name, Some(value)));
+        if matches!(
+            name,
+            "-ot" | "-cmoe" | "-ncmoe" | "-ncffn" | "-nkvo" | "-ngl"
+        ) {
+            let value = inline.or_else(|| args.get(index + 1).map(String::as_str));
+            Some((name, value))
+        } else {
+            None
+        }
+    })
+}
+
+fn split_args(args: &[String], path: &str) -> Option<crate::ConfigError> {
+    // SPEC §7.2 / T26, #337: identify split intent in native short aliases
+    // before the policy parser rejects short syntax. This changes the remedy,
+    // not which argument syntax the built-in engine accepts.
+    if let Some((name, _)) = short_options(args).find(|(name, value)| split_option(name, *value)) {
+        return Some(split_refusal(path, name));
+    }
+    // ADR 0029 §6: reuse the policy parser's exact, normalized long names.
+    // Invalid argument syntax remains the argument validator's responsibility.
+    crate::engine_policy::parse_options(args)
+        .ok()?
+        .into_iter()
+        .find(|option| split_option(&option.name, option.value.as_deref()))
+        .map(|option| split_refusal(path, &option.name))
+}
+
+fn split_refusal(path: &str, option: &str) -> crate::ConfigError {
+    crate::ConfigError::new(
+        crate::ConfigErrorCode::LlamacppSplitMemoryUnsupported,
+        path,
+        format!(
+            "`{option}` requests a CPU/GPU memory split. The built-in llama.cpp engine \
+             uses whole-model GPU accounting and cannot account for the system RAM \
+             part of this split. {SPLIT_MEMORY_REMEDY}"
+        ),
+    )
+}
+
+fn document_args(document: &serde_json::Value) -> Vec<String> {
+    document
+        .pointer("/engine_config/extra_args")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// SPEC §7.2 / T26, issue #337: reject explicit CPU/GPU splits before
+/// checkpoint work. Host-fixed arguments and deployment arguments are both
+/// checked; custom engines retain their explicit GPU and RAM contract.
+/// Positive layer counts may cover every layer, so are never refused here.
+pub fn check_split_memory(
+    document: &serde_json::Value,
+    engine: crate::engine_policy::Engine,
+    profile_args: &[String],
+) -> Result<(), crate::ConfigError> {
+    if engine != crate::engine_policy::Engine::Llamacpp {
+        return Ok(());
+    }
+    if document
+        .pointer("/engine_config/llamacpp/n_gpu_layers")
+        .and_then(serde_json::Value::as_u64)
+        == Some(0)
+    {
+        return Err(split_refusal(
+            "engine_config.llamacpp.n_gpu_layers",
+            "engine_config.llamacpp.n_gpu_layers: 0 (--gpu-layers 0)",
+        ));
+    }
+    if let Some(error) = split_args(profile_args, "runtime_profile.args")
+        .or_else(|| split_args(&document_args(document), "engine_config.extra_args"))
+    {
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// SPEC §7.2 / T26: numeric GPU-layer counts cannot prove a partial split
+/// before model metadata is known. Warn without changing sizing or admission.
+pub fn split_memory_warning(
+    document: &serde_json::Value,
+    engine: crate::engine_policy::Engine,
+    profile_args: &[String],
+) -> Option<String> {
+    if engine != crate::engine_policy::Engine::Llamacpp {
+        return None;
+    }
+    let typed = document
+        .pointer("/engine_config/llamacpp/n_gpu_layers")
+        .and_then(serde_json::Value::as_u64)
+        .is_some_and(|count| count > 0);
+    let numeric = |args: &[String]| {
+        if short_options(args).any(|(name, value)| {
+            name == "-ngl"
+                && value.is_some_and(|value| value.parse::<u32>().is_ok_and(|count| count > 0))
+        }) {
+            return true;
+        }
+        crate::engine_policy::parse_options(args).is_ok_and(|options| {
+            options.iter().any(|option| {
+                matches!(option.name.as_str(), "--gpu-layers" | "--n-gpu-layers")
+                    && option
+                        .value
+                        .as_deref()
+                        .is_some_and(|value| value.parse::<u32>().is_ok_and(|count| count > 0))
+            })
+        })
+    };
+    (typed || numeric(profile_args) || numeric(&document_args(document))).then(|| {
+        format!(
+            "Numeric `engine_config.llamacpp.n_gpu_layers` (`--gpu-layers` / \
+             `--n-gpu-layers`) may request a CPU/GPU split if it is below the model's \
+             layer count. The built-in llama.cpp engine still uses whole-model GPU \
+             accounting and cannot account for the system RAM part of a split. \
+             {SPLIT_MEMORY_REMEDY}"
+        )
+    })
+}

@@ -1220,3 +1220,251 @@ fn audited_environment_inputs_have_deliberate_ownership() {
         }
     }
 }
+
+// T42 T14 T26 (SPEC §7.2, #337): explicit split intent is rejected before
+// checkpoint measurement, independently of a declared memory budget.
+#[test]
+fn explicit_split_options_name_the_flag_and_custom_engine_remedy() {
+    use capyctl_config::llamacpp::check_split_memory;
+    for list in [
+        &["--cpu-moe"][..],
+        &["--CPU_MOE"],
+        &["--n-cpu-moe", "4"],
+        &["--n_cpu_moe", "1"],
+        &["--n-cpu-ffn", "4"],
+        &["--N_CPU_FFN", "1"],
+        &["--no-kv-offload"],
+        &["--no_kv_offload"],
+        &["--override-tensor", "exps=CPU"],
+        &["--override_tensor", "a=CUDA0,b=CPU"],
+        &["--gpu-layers", "0"],
+        &["--n_gpu_layers", "0"],
+        &["--gpu_layers", "+0"],
+        &["--n-gpu-layers", "00"],
+        &["--gpu-layers", "-0"],
+        &["--cpu-moe=true"],
+        &["--n-cpu-moe=4"],
+        &["--n-cpu-ffn=4"],
+        &["--no-kv-offload=true"],
+        &["--override-tensor=exps=CPU"],
+        &["--gpu-layers=0"],
+        &["-cmoe"],
+        &["-ncmoe", "4"],
+        &["-ncffn", "4"],
+        &["-nkvo"],
+        &["-ot", "exps=CPU"],
+        &["-ot", "a=CUDA0,b=CPU"],
+        &["-ngl", "0"],
+        &["-ngl", "+0"],
+        &["-ngl", "00"],
+        &["-ngl", "-0"],
+        &["-ncmoe=4"],
+        &["-ncffn=4"],
+        &["-ot=exps=CPU"],
+        &["-ngl=0"],
+    ] {
+        let document = json!({"engine_config": {"extra_args": list}});
+        for (document, fixed, path) in [
+            (&document, vec![], "engine_config.extra_args"),
+            (&json!({}), args(list), "runtime_profile.args"),
+        ] {
+            let error = check_split_memory(document, Engine::Llamacpp, &fixed).unwrap_err();
+            assert_eq!(error.code, ConfigErrorCode::LlamacppSplitMemoryUnsupported);
+            assert_eq!(error.code.to_string(), "llamacpp_split_memory_unsupported");
+            assert_eq!(error.path, path);
+            for part in [
+                &list[0]
+                    .split('=')
+                    .next()
+                    .unwrap()
+                    .to_ascii_lowercase()
+                    .replace('_', "-"),
+                "whole-model GPU accounting",
+                "system RAM",
+                "capyctl engine add --custom",
+                "resources.gpu",
+                "resources.ram",
+                "docs/guide/engines.md#example-llamacpp-cpu-offload",
+            ] {
+                assert!(error.detail.contains(part), "{list:?}: {error}");
+            }
+            check_split_memory(document, Engine::Custom, &fixed).unwrap();
+            check_split_memory(document, Engine::Vllm, &fixed).unwrap();
+        }
+    }
+    let (mut deployment, mut host) = fixture();
+    deployment["engine_config"] = json!({
+        "context_length": 8192, "accept_extra_args": true,
+        "extra_args": ["--cpu-moe"], "memory": {"kv_cache": "1GiB"}
+    });
+    let error = resolve_effective(&deployment, &host).unwrap_err();
+    assert_eq!(error.code, ConfigErrorCode::LlamacppSplitMemoryUnsupported);
+    deployment["engine_config"] = json!({"context_length": 8192});
+    host["runtime_profiles"]["local"]["args"] = json!(["--no-kv-offload"]);
+    let error = resolve_effective(&deployment, &host).unwrap_err();
+    assert_eq!(error.code, ConfigErrorCode::LlamacppSplitMemoryUnsupported);
+}
+
+// T42 T14 T26: exact names and values matter; CPU-count zero and GPU tensor
+// overrides do not request a CPU/GPU split, nor do unrelated tuning options.
+#[test]
+fn nonsplit_options_and_uncertain_gpu_layer_values_are_not_refused() {
+    use capyctl_config::llamacpp::{check_split_memory, split_memory_warning};
+    for list in [
+        &[][..],
+        &["--n-cpu-moe", "0"],
+        &["--n_cpu_ffn", "0"],
+        &["--override-tensor", "exps=CUDA0"],
+        &["--override-tensor", "CPU_pattern=CUDA1"],
+        &["--override-tensor", "exps=CPU_FAKE"],
+        &["--cache-reuse", "256"],
+        &["--spec-type", "ngram-mod"],
+        &["--cpu-moe-draft"],
+        &["--cpu-moe-extra"],
+        &["--gpu-layers", "all"],
+        &["--n-gpu-layers", "auto"],
+        &["--gpu-layers", "-1"],
+        &["-ncmoe", "0"],
+        &["-ncffn", "0"],
+        &["-ot", "exps=CUDA0"],
+        &["-ngl", "all"],
+        &["-ngl", "auto"],
+        &["-ngl", "-1"],
+    ] {
+        let document = json!({"engine_config": {"extra_args": list}});
+        check_split_memory(&document, Engine::Llamacpp, &[]).unwrap();
+        check_split_memory(&json!({}), Engine::Llamacpp, &args(list)).unwrap();
+        assert!(split_memory_warning(&document, Engine::Llamacpp, &[]).is_none());
+    }
+    for value in [
+        json!(20),
+        json!(32),
+        json!(999),
+        json!("all"),
+        json!("auto"),
+        json!(-1),
+    ] {
+        let document = json!({"engine_config": {"llamacpp": {"n_gpu_layers": value}}});
+        check_split_memory(&document, Engine::Llamacpp, &[]).unwrap();
+        assert_eq!(
+            split_memory_warning(&document, Engine::Llamacpp, &[]).is_some(),
+            value.as_u64().is_some()
+        );
+    }
+    for name in ["--gpu-layers", "--n-gpu-layers", "--n_gpu_layers", "-ngl"] {
+        let document = json!({"engine_config": {"extra_args": [name, "999"]}});
+        check_split_memory(&document, Engine::Llamacpp, &[]).unwrap();
+        let warning = split_memory_warning(&document, Engine::Llamacpp, &[]).unwrap();
+        assert!(warning.contains("may request a CPU/GPU split"), "{warning}");
+        assert!(warning.contains("whole-model GPU accounting"), "{warning}");
+        assert!(split_memory_warning(&document, Engine::Custom, &[]).is_none());
+    }
+    // Detection is not a parser extension: the typed field still accepts only
+    // `all` or a nonnegative integer; llama.cpp short and equals forms remain
+    // invalid pass-through arguments.
+    for value in [json!("all"), json!(0), json!(999)] {
+        serde_json::from_value::<LlamacppGpuLayers>(value).unwrap();
+    }
+    for value in [json!("auto"), json!(-1), json!("20")] {
+        assert!(serde_json::from_value::<LlamacppGpuLayers>(value).is_err());
+    }
+    for list in [
+        &["-cmoe"][..],
+        &["--cpu-moe=true"],
+        &["-ngl", "0"],
+        &["-ngl", "all"],
+        &["-ngl", "auto"],
+        &["-ngl", "-1"],
+        &["-ngl", "999"],
+        &["-ot", "exps=CUDA0"],
+        &["--n-cpu-moe=0"],
+        &["--override-tensor=exps=CUDA0"],
+    ] {
+        assert!(extra(list, &[], &[], &[]).is_err());
+    }
+}
+
+// T03 T42 T26: known-family documents fail in offline validation, including
+// typed zero layers; a numeric count that could cover all layers only warns.
+#[test]
+fn offline_document_validation_rejects_explicit_splits_only() {
+    use capyctl_config::{parse_strict_value, ConfigKind};
+    for config in [
+        json!({"extra_args": ["--cpu-moe"]}),
+        json!({"llamacpp": {"n_gpu_layers": 0}}),
+    ] {
+        let document = json!({
+            "name": "split-test", "engine": "llamacpp",
+            "model": "/srv/models/model", "engine_config": config
+        });
+        let error = parse_strict_value(ConfigKind::Deployment, document).unwrap_err();
+        assert_eq!(error.code, ConfigErrorCode::LlamacppSplitMemoryUnsupported);
+    }
+    for value in [json!(20), json!(999), json!("all")] {
+        let document = json!({
+            "name": "full-test", "engine": "llamacpp", "model": "/srv/models/model",
+            "engine_config": {"llamacpp": {"n_gpu_layers": value}}
+        });
+        parse_strict_value(ConfigKind::Deployment, document).unwrap();
+    }
+}
+
+// T42 T26: uncertain numeric layers retain the same whole-model refusal,
+// with the supported custom-engine remedy, rather than invented split sizing.
+#[test]
+fn uncertain_layers_augment_later_memory_refusals_without_changing_sizing() {
+    let (mut deployment, host) = fixture();
+    deployment["resources"] = json!({"gpu": "1GiB", "ram": "1GiB"});
+    let baseline =
+        resolve_effective_with_checkpoint(&deployment, &host, measured(5 * GIB)).unwrap_err();
+    deployment["engine_config"]["llamacpp"] = json!({"n_gpu_layers": 20});
+    let error =
+        resolve_effective_with_checkpoint(&deployment, &host, measured(5 * GIB)).unwrap_err();
+    assert_eq!(error.code, baseline.code);
+    assert_eq!(error.path, baseline.path);
+    assert!(error.detail.starts_with(&baseline.detail), "{error}");
+    assert!(
+        error.detail.contains("may request a CPU/GPU split"),
+        "{error}"
+    );
+    assert!(
+        error.detail.contains("capyctl engine add --custom"),
+        "{error}"
+    );
+}
+
+// T03 T14 T42 T26: every published built-in llama.cpp example still parses
+// and resolves with the same declared launch options; files are not rewritten.
+#[test]
+fn published_llamacpp_examples_keep_their_full_gpu_contract() {
+    use capyctl_config::{parse_document, parse_strict_value, ConfigKind};
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/examples");
+    let (_, host) = fixture();
+    let mut checked = 0;
+    for entry in std::fs::read_dir(examples).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|extension| extension != "yaml") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let raw = parse_document(&text).unwrap();
+        let engine = raw.get("engine").or_else(|| raw.get("runtime_profile"));
+        if engine.and_then(Value::as_str) != Some("llamacpp") {
+            continue;
+        }
+        let document = parse_strict_value(ConfigKind::Deployment, raw)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let effective = resolve_effective_with_checkpoint(&document, &host, measured(2 * GIB))
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        assert_eq!(llamacpp(&effective).n_gpu_layers, LlamacppGpuLayers::All);
+        assert!(
+            capyctl_config::llamacpp::split_memory_warning(&document, Engine::Llamacpp, &[])
+                .is_none()
+        );
+        checked += 1;
+    }
+    assert!(
+        checked > 0,
+        "the published llama.cpp examples must be exercised"
+    );
+}
