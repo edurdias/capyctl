@@ -114,14 +114,31 @@ fn vllm_reserved_names_match_the_protected_entry() {
 #[test]
 fn sglang_reserved_names_match_the_argument_mapper() {
     let source = runtime_source("sglang_server_args.py");
-    let mut python = dict_keys(&source, "_RESERVED_CONSTANT = {");
-    // ADR 0017 §2: names pinned only by engine layouts that declare them.
-    python.extend(dict_keys(&source, "_RESERVED_VERSIONED = {"));
-    python.extend(quoted_block(&source, "_RESERVED_BOUND = (", ")"));
-    // SPEC §8.2, T21: the dump destinations, on both sides too.
-    python.extend(quoted_block(&source, "_RESERVED_DUMP = (", ")"));
-    // ADR 0037 §7: the tracing fields, on both sides too.
-    python.extend(quoted_block(&source, "_RESERVED_TRACING = (", ")"));
+    let start = "_FORBIDDEN_EXTRA = frozenset({";
+    let rest = source.split_once(start).expect("forbidden destinations").1;
+    let block = rest.split_once("})").expect("forbidden destinations end").0;
+    let mut python = quoted_block(&source, start, "})");
+    // Configuration files have their own deploy-time validator, outside the
+    // reserved field table. Every other literal destination participates.
+    python.remove("config");
+    // Follow the mapper's actual expansions, not a fixed list of collection
+    // names: a new reserved tuple or dictionary must participate automatically.
+    for name in block
+        .split(',')
+        .filter_map(|entry| entry.trim().strip_prefix('*'))
+    {
+        let declaration = format!("{name} = ");
+        let value = source
+            .split_once(&declaration)
+            .unwrap_or_else(|| panic!("no declaration for `{name}`"))
+            .1;
+        if value.starts_with('{') {
+            python.extend(dict_keys(&source, &format!("{declaration}{{")));
+        } else {
+            assert!(value.starts_with('('), "unsupported collection `{name}`");
+            python.extend(quoted_block(&source, &format!("{declaration}("), ")"));
+        }
+    }
     let python_families = quoted_block(&source, "_RESERVED_FAMILIES = (", ")");
     let rust: BTreeSet<String> = reserved_options(Engine::Sglang, false)
         .iter()

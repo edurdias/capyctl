@@ -91,6 +91,9 @@ class SyntheticArgs(SimpleNamespace):
         parser.add_argument("--enable-http-worker-reuseport", action="store_true")
         parser.add_argument("--weight-cache-mode")
         parser.add_argument("--weight-cache-socket")
+        parser.add_argument("--enable-unified-cache-external-linker", action="store_true")
+        parser.add_argument("--unified-cache-external-linker-backend", default="mooncake")
+        parser.add_argument("--unified-cache-external-linker-config", default=None)
 
 
 SyntheticArgs.__struct_fields__ = tuple(mapping._RESERVED_CONSTANT) + (
@@ -104,6 +107,15 @@ SyntheticArgs.__struct_fields__ = tuple(mapping._RESERVED_CONSTANT) + (
     "msprobe_dump_config", "export_metrics_to_file", "export_metrics_to_file_dir",
     "spec_trace_dir", "enable_trace", "otlp_traces_endpoint", "otlp_service_name",
     "trace_modules")
+
+
+class NewLayoutArgs(SyntheticArgs):
+    """ADR 0017 §2: replacement fields, without removed constructor names."""
+
+    __struct_fields__ = tuple(
+        name for name in SyntheticArgs.__struct_fields__
+        if name not in ("enable_dp_attention", "smg_grpc_mode",
+                        "smg_http_sidecar_port")) + ("attn_dp_size",)
 
 
 def synthetic_constructor(**kwargs):
@@ -290,7 +302,6 @@ class MappingTests(LaunchFixture, unittest.TestCase):
             "nnodes": 1, "node_rank": 0, "gpu_id_step": 1,
             "mem_fraction_static": 0.0625, "enable_memory_saver": True,
             "enable_weights_cpu_backup": False, "enable_draft_weights_cpu_backup": False,
-            "is_embedding": False,
             "cpu_offload_gb": 0, "disaggregation_mode": "null",
             "enable_hierarchical_cache": False, "enable_lmcache": False,
             "enable_flexkv": False, "grpc_port": None, "grpc_mode": False,
@@ -418,8 +429,43 @@ class MappingTests(LaunchFixture, unittest.TestCase):
                               self.placement(), constructor)
                 self.assertEqual(caught.exception.code, "effective_args_mismatch")
 
-    # T47 T14 (ADR 0036 §2): capyctl renders `is_embedding` for an embeddings
-    # deployment; no extra argument may set it, chat or embeddings.
+    # T21 / ADR 0033 §11: parser destinations own caches, not spelling or
+    # approval. Optional linker destinations are not required record fields.
+    def test_external_linker_is_reserved_without_requiring_new_fields(self):
+        from runtime import extra_args_policy as policy
+        approved = policy.parse_approvals(
+            '{"options": ["--enable-unified-cache-external-linker",'
+            '"--unified-cache-external-linker-backend",'
+            '"--unified-cache-external-linker-config"], "paths": [],'
+            '"trust_remote_code": false}')
+        for layout in (SyntheticArgs, NewLayoutArgs):
+            for extra in (["--enable-unified-cache-external-linker"],
+                          ["--enable-unified-cache-ext"],
+                          ["--unified-cache-external-linker-backend=dynamic"],
+                          ["--unified-cache-external-linker-b=dynamic"],
+                          ["--unified-cache-external-linker-config={}"],
+                          ["--unified-cache-external-linker-c={}"]):
+                with self.subTest(layout=layout.__name__, extra=extra):
+                    with self.assertRaises(mapping.ServerArgsError) as caught:
+                        mapping.construct_server_args(
+                            self.spec_with(extra_args=extra), self.placement(),
+                            layout, AVAILABLE, approvals=approved)
+                    self.assertEqual(caught.exception.code, "effective_args_mismatch")
+            self.public["settings"]["extra_args"] = []
+            construct(self.build(), self.placement(), layout).revalidate()
+
+    # T14 T22 / ADR 0017 §2: a removed extra is a closed parser refusal,
+    # not a constructor failure, in both supported argument layouts.
+    def test_removed_speculative_skip_argument_is_rejected_cleanly(self):
+        for layout in (SyntheticArgs, NewLayoutArgs):
+            with self.subTest(layout=layout.__name__), self.assertRaises(
+                    mapping.ServerArgsError) as caught:
+                construct(self.spec_with(extra_args=["--speculative-skip-dp-mlp-sync"]),
+                          self.placement(), layout)
+            self.assertEqual(caught.exception.code, "invalid_extra_args")
+
+    # T47 T14 (ADR 0036 §2): capyctl renders `is_embedding` only for an
+    # embeddings deployment; no extra argument may set it on any API.
     def test_is_embedding_is_rendered_by_capyctl_only(self):
         constructor = mock.Mock(side_effect=AssertionError("constructed"))
         constructor.add_cli_args = SyntheticArgs.add_cli_args
@@ -436,11 +482,40 @@ class MappingTests(LaunchFixture, unittest.TestCase):
         kwargs = self.seen(self.spec_with(is_embedding=True))
         self.assertIs(kwargs["is_embedding"], True)
         kwargs = self.seen(self.build_without("is_embedding"))
-        self.assertIs(kwargs["is_embedding"], False)
+        self.assertNotIn("is_embedding", kwargs)
         # The descriptor carries the setting only as `true`.
         with self.assertRaises(entry.LaunchError) as caught:
             self.spec_with(is_embedding=False)
         self.assertEqual(caught.exception.code, "invalid_descriptor")
+
+    # T43 T47 T22 / ADR 0030 §6, ADR 0036 §2: decision heads choose their
+    # native prefill-only execution mode without changing the deployment API.
+    def test_decision_head_may_resolve_to_embedding_mode(self):
+        for layout in (SyntheticArgs, NewLayoutArgs):
+            class DecisionHead(layout):
+                def resolve_once(self):
+                    super().resolve_once()
+                    self.is_embedding = True
+                    self.disable_radix_cache = True
+                    self.chunked_prefill_size = -1
+
+            with self.subTest(layout=layout.__name__):
+                checked = construct(self.build(), self.placement(), DecisionHead)
+                checked.revalidate()
+                self.assertIs(checked._native.resolved_dict()["is_embedding"], True)
+
+    # T47 T22: explicit embeddings still pin their mode in either layout.
+    def test_an_embeddings_launch_cannot_resolve_out_of_embedding_mode(self):
+        for layout in (SyntheticArgs, NewLayoutArgs):
+            class NotEmbedding(layout):
+                def resolve_once(self):
+                    super().resolve_once()
+                    self.is_embedding = False
+
+            with self.subTest(layout=layout.__name__), self.assertRaises(
+                    mapping.ServerArgsError) as caught:
+                construct(self.spec_with(is_embedding=True), self.placement(), NotEmbedding)
+            self.assertEqual(caught.exception.code, "effective_args_mismatch")
 
     # T14: ADR 0008 amendment 2026-10-08. A declared drafter's directory,
     # which capyctl materialized, reaches the constructor as the draft model
