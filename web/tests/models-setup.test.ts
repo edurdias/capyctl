@@ -191,6 +191,7 @@ describe('add a model', () => {
     [{ verdict: 'needs_room' }, 'starting it will switch other models out to make room'],
     [{ verdict: 'unknown', reason: 'weights_unknown' }, 'The model’s size is not known until it is measured on the host'],
     [{ verdict: 'unknown', reason: 'no_observations' }, 'The host has not reported its memory yet'],
+    [{ verdict: 'unknown', reason: 'llamacpp_launch_weights_unknown' }, 'The GGUF files llama.cpp will load have not been measured yet'],
   ] as const)('shows the %o wording and keeps Add enabled', async (fit, wording) => {
     role({ snapshots: [snapshotWith([])], route: (call) => (call.url === CHECK ? checkWith(fit)(call) : undefined) });
     await open('/models/new');

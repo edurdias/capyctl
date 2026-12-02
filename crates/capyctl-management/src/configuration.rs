@@ -41,6 +41,10 @@ pub enum ConfigurationFailure {
         path: String,
         reason: String,
     },
+    LlamacppSplitMemoryUnsupported {
+        path: String,
+        reason: String,
+    },
     BodyTooLarge,
     QueueFull,
     DeadlineExceeded,
@@ -112,12 +116,19 @@ impl ConfigurationFailure {
         if let HostAdmin(failure) = self {
             return failure.response();
         }
-        if let InvalidConfigReason { path, reason } = &self {
+        if let InvalidConfigReason { path, reason }
+        | LlamacppSplitMemoryUnsupported { path, reason } = &self
+        {
+            let code = if matches!(self, LlamacppSplitMemoryUnsupported { .. }) {
+                "llamacpp_split_memory_unsupported"
+            } else {
+                "invalid_config"
+            };
             let message = format!("Invalid deployment configuration: {reason}");
             return (
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({"api_version":"1","error":{
-                    "code":"invalid_config","message":message,"retryable":false,
+                    "code":code,"message":message,"retryable":false,
                     "operation_id":null,"details":{"path":path}}})),
             )
                 .into_response();
@@ -205,6 +216,7 @@ impl ConfigurationFailure {
         }
         let (status, code, message, retryable) = match self {
             InvalidConfigReason { .. }
+            | LlamacppSplitMemoryUnsupported { .. }
             | CapacityBlockedBecause(_)
             | HostIneligible(_)
             | CheckpointUnusable(_)
@@ -402,9 +414,12 @@ impl From<ManagedConfigurationError> for ConfigurationFailure {
 
 impl From<capyctl_config::ConfigError> for ConfigurationFailure {
     fn from(error: capyctl_config::ConfigError) -> Self {
-        Self::InvalidConfigReason {
-            path: error.path.clone(),
-            reason: error.to_string(),
+        let path = error.path.clone();
+        let reason = error.to_string();
+        if error.code == capyctl_config::ConfigErrorCode::LlamacppSplitMemoryUnsupported {
+            Self::LlamacppSplitMemoryUnsupported { path, reason }
+        } else {
+            Self::InvalidConfigReason { path, reason }
         }
     }
 }
@@ -435,6 +450,17 @@ pub trait ConfigurationSource: Send + Sync + 'static {
         key: &str,
         command: ConfigurationCommand,
     ) -> Result<ManagedConfigurationReceipt, ConfigurationFailure>;
+
+    /// In-process generated-policy migration only. No caller-supplied source
+    /// can use the accepted-revision rules of this resize.
+    fn resize_for_policy(
+        &self,
+        _key: &str,
+        _deployment_id: &str,
+        _expected_revision: i64,
+    ) -> Result<ManagedConfigurationReceipt, ConfigurationFailure> {
+        Err(ConfigurationFailure::Unsupported)
+    }
 
     /// T52: collect host evidence without holding the store lock or starting
     /// a transaction. Sources without observations fail closed for fixed shares.
@@ -600,6 +626,47 @@ impl EventSource for SharedConfigurationSource {
     }
 }
 impl ConfigurationSource for SharedConfigurationSource {
+    fn resize_for_policy(
+        &self,
+        key: &str,
+        deployment_id: &str,
+        expected_revision: i64,
+    ) -> Result<ManagedConfigurationReceipt, ConfigurationFailure> {
+        if !matches!(self.host, HostSource::Embedded { .. }) {
+            return Err(ConfigurationFailure::Unsupported);
+        }
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| ConfigurationFailure::Internal)?;
+        let store = state.store();
+        let Some((_, revision, source)) = store.deployment_source(deployment_id)? else {
+            return Err(ConfigurationFailure::NotFound);
+        };
+        if revision != expected_revision {
+            return Err(ConfigurationFailure::RevisionConflict);
+        }
+        let (targets, _) = self.targets(store, &source.to_string(), false)?;
+        let now_ms = i64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| ConfigurationFailure::Internal)?
+                .as_millis(),
+        )
+        .map_err(|_| ConfigurationFailure::Internal)?;
+        store
+            .resize_managed_configuration_for_policy(
+                state.session(),
+                &self.principal,
+                key,
+                deployment_id,
+                expected_revision,
+                &targets,
+                now_ms,
+            )
+            .map_err(Into::into)
+    }
+
     fn deployment_source(&self, deployment: &str) -> Result<Option<Value>, ConfigurationFailure> {
         let state = self
             .state

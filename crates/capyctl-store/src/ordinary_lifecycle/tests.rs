@@ -277,3 +277,970 @@ fn canonical_members_accept_rank_processes() {
     assert!(canonical_members(&[api.clone(), w0.clone(), identity("rank-", 15)]).is_err());
     assert!(canonical_members(&[api, w0, identity("rank-64", 15)]).is_err());
 }
+
+fn llamacpp_placement_settings() -> Vec<(&'static str, Value)> {
+    vec![
+        ("cpu-moe", json!({"extra_args": ["--cpu-moe"]})),
+        ("no-kv-offload", json!({"extra_args": ["--no-kv-offload"]})),
+        (
+            "cpu-tensor",
+            json!({"extra_args": ["--override-tensor", "blk\\..*=CPU"]}),
+        ),
+        ("n-cpu-moe", json!({"extra_args": ["--n-cpu-moe", "2"]})),
+        ("n-cpu-ffn", json!({"extra_args": ["--n-cpu-ffn", "2"]})),
+        ("gpu-layers-zero", json!({"llamacpp": {"n_gpu_layers": 0}})),
+        (
+            "gpu-layers-positive",
+            json!({"llamacpp": {"n_gpu_layers": 20}}),
+        ),
+    ]
+}
+
+fn llamacpp_stored_fixture() -> (Value, Value) {
+    let (mut config, mut host) = fixture();
+    config["residency"] = json!("restart_only");
+    config["engine_config"]["context_length"] = json!(8192);
+    let profile = &mut host["runtime_profiles"]["local"];
+    profile["engine"] = json!("llamacpp");
+    profile["build_fingerprint"] = json!("0.6.0+d812350");
+    profile["args"] = json!([]);
+    profile["security"]["deep_park"] = json!("disabled");
+    (config, host)
+}
+
+fn llamacpp_stored_observations() -> Vec<MemoryObservation> {
+    vec![MemoryObservation {
+        outside_processes: None,
+        domain: "unified".into(),
+        capacity_bytes: 64 << 30,
+        available_bytes: 60 << 30,
+        sampled_at_ms: 100,
+    }]
+}
+
+fn llamacpp_stored_gguf() -> capyctl_domain::gguf::GgufFacts {
+    use capyctl_domain::gguf::{GgufFacts, GgufKv, GgufKvShape};
+
+    GgufFacts {
+        weights_bytes: 0,
+        training_context: Some(32768),
+        kv: GgufKv::Attention(GgufKvShape {
+            layers: 32,
+            k_values: 32 * 8 * 128,
+            v_values: 32 * 8 * 128,
+            v_values_padded: 32 * 8 * 128,
+        }),
+    }
+}
+
+fn measure_stored_llamacpp(
+    store: &Store,
+    session: &CoordinatorSession,
+    deployment: &str,
+    revision: i64,
+    now: i64,
+) {
+    let digest = format!("sha256:{}", "a".repeat(64));
+    assert!(matches!(
+        store
+            .record_checkpoint_measurement(
+                session,
+                deployment,
+                revision,
+                "lab",
+                &digest,
+                0,
+                None,
+                None,
+                capyctl_config::effective::DigestProvenance::Measured,
+                None,
+                Some(llamacpp_stored_gguf()),
+                None,
+                None,
+                now,
+            )
+            .unwrap(),
+        crate::checkpoint_digests::RecordOutcome::Recorded { .. }
+    ));
+}
+
+/// ADR 0014 §7: reproduce state accepted before the upgrade without using
+/// today's new-candidate parser to construct the historical placement.
+fn freeze_accepted_llamacpp(
+    store: &Store,
+    session: &CoordinatorSession,
+    host: &Value,
+    name: &str,
+    placement: &Value,
+) -> (DeploymentFence, Value, EffectiveDeployment) {
+    use capyctl_config::effective::{resolve_effective_with_checkpoint, CheckpointFacts};
+
+    let (mut config, _) = llamacpp_stored_fixture();
+    config["name"] = json!(name);
+    config["routes"] = json!([name]);
+    let receipt = store
+        .create_stopped_managed_configuration(
+            session,
+            "principal",
+            name,
+            &json!({"config": config}).to_string(),
+            host,
+            100,
+        )
+        .unwrap();
+    measure_stored_llamacpp(
+        store,
+        session,
+        &receipt.deployment_id,
+        receipt.revision,
+        100,
+    );
+    for (key, value) in placement.as_object().unwrap() {
+        config["engine_config"][key] = value.clone();
+    }
+    if placement.get("extra_args").is_some() {
+        config["engine_config"]["accept_extra_args"] = json!(true);
+    }
+    let effective = resolve_effective_with_checkpoint(
+        &config,
+        host,
+        CheckpointFacts {
+            weights_bytes: Some(0),
+            gguf: Some(llamacpp_stored_gguf()),
+            accepted_revision: true,
+            ..CheckpointFacts::default()
+        },
+    )
+    .unwrap();
+    let frozen = serde_json::to_string(&effective).unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE effective_revisions SET effective_json=?2,fingerprint=?3 WHERE deployment_id=?1",
+            params![receipt.deployment_id, frozen, effective.recipe_fingerprint],
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .conn
+            .execute(
+                "UPDATE host_effective_revisions SET effective_json=?2,fingerprint=?3,source_json=?4 WHERE deployment_id=?1",
+                params![receipt.deployment_id, frozen, effective.recipe_fingerprint, config.to_string()],
+            )
+            .unwrap(),
+        1
+    );
+    store
+        .conn
+        .execute(
+            "UPDATE managed_configuration_sources SET config_json=?2 WHERE deployment_id=?1",
+            params![receipt.deployment_id, config.to_string()],
+        )
+        .unwrap();
+    let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate).unwrap();
+    crate::managed_configuration::reseal_migrated_receipt(
+        &tx,
+        &receipt.deployment_id,
+        receipt.revision,
+        &frozen,
+        Some(&config),
+        None,
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    (
+        DeploymentFence {
+            deployment_id: receipt.deployment_id,
+            revision: receipt.revision,
+            generation: receipt.generation,
+        },
+        config,
+        effective,
+    )
+}
+
+// T42 T14 T10 T15 T24 T32 T33: ADR 0029 §9 and ADR 0014 §7 keep accepted
+// placement with declared budgets readable, launchable and replaceable. SPEC
+// §13.2 still requires verified cleanup; restart-only park stays Unsupported.
+#[test]
+fn accepted_llamacpp_placements_keep_source_start_stop_cleanup_and_replace() {
+    use capyctl_domain::completion::CleanupEvidence;
+
+    for (name, placement) in llamacpp_placement_settings() {
+        let (_, host) = llamacpp_stored_fixture();
+        let policy = capyctl_config::effective::normalize_host_policy(&host).unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let session = store.begin_coordinator_session().unwrap();
+        let observations = llamacpp_stored_observations();
+        store
+            .import_resource_policy(&session, &policy, &observations, 100)
+            .unwrap();
+        let (fence, mut config, frozen) =
+            freeze_accepted_llamacpp(&store, &session, &host, name, &placement);
+        let id = &fence.deployment_id;
+        // ADR 0019 §7: exercise the stored per-device source as well as
+        // canonical and per-host sources, not launch's fallback branch.
+        store
+            .conn
+            .execute(
+                "INSERT INTO host_device_effective_revisions(deployment_id,revision,host_id,device,effective_json,fingerprint,source_json)
+                 SELECT deployment_id,revision,host_id,'gpu0',effective_json,fingerprint,source_json
+                   FROM host_effective_revisions WHERE deployment_id=?1",
+                [id],
+            )
+            .unwrap();
+        for source in [
+            store.managed_configuration_source(id, 1),
+            store.host_configuration_source(id, 1, "lab"),
+            store.launch_configuration_source(id, 1, "lab", Some("gpu0")),
+        ] {
+            assert_eq!(source.unwrap().unwrap(), config, "{name}");
+        }
+        let accepted = store
+            .accept_scoped_start_command(
+                &session,
+                "principal",
+                id,
+                placement::StartScope::OnDemand,
+                1,
+                "start",
+                100,
+                100_100,
+                None,
+            )
+            .unwrap();
+        let work = store.next_initialize(&session).unwrap().unwrap();
+        assert_eq!(work.effective(), &frozen, "{name}");
+        assert_eq!(work.step_id(), accepted.step_id());
+        let policy = store.resource_policy("lab").unwrap().unwrap();
+        let limits: Vec<_> = policy
+            .controls
+            .domains
+            .iter()
+            .map(|(domain, d)| MemoryLimit {
+                domain: domain.clone(),
+                managed_bytes: d.managed_limit,
+                free_reserve_bytes: d.free_reserve,
+                reserve_absorbs_unmanaged: d.memory
+                    == capyctl_config::effective::DomainMemory::Device,
+                host_kv_bytes: d.host_kv_limit,
+                parked_bytes: d.parked_limit,
+            })
+            .collect();
+        store
+            .arm_step(
+                &session,
+                accepted.step_id(),
+                AdmissionContext::new(&observations, &limits, 100, 2_000, 16),
+            )
+            .unwrap();
+        let execution = store
+            .initialize_execution(&session, accepted.step_id())
+            .unwrap();
+        let identities = vec![identity("api", 10)];
+        store
+            .record_owned_launch(
+                &session,
+                accepted.step_id(),
+                &OwnedLaunchReceipt {
+                    binding_id: execution.binding_id.clone(),
+                    incarnation: execution.incarnation.clone(),
+                    identities: identities.clone(),
+                    observed_at_ms: 100,
+                    receipt: "scripted llama.cpp ready".into(),
+                },
+                100,
+            )
+            .unwrap();
+        store
+            .complete_step(
+                &session,
+                accepted.step_id(),
+                &CompletionEvidence {
+                    token: execution.token.clone(),
+                    identities: identities.clone(),
+                    observed_at_ms: 100,
+                    control_receipt: Some("scripted llama.cpp ready".into()),
+                    milestones: park::ResidencyKind::Restore.facts().to_vec(),
+                },
+                100,
+                2_000,
+            )
+            .unwrap();
+        assert!(matches!(
+            store.accept_park_command(&session, "principal", id, 1, "park", 101, 60_101),
+            Err(LifecycleError::Unsupported)
+        ));
+        assert_eq!(store.instance_stop_window_ms(id, 0).unwrap(), Some(300_000));
+        let stop = store
+            .accept_administrative_stop_command(&session, "principal", id, 1, "stop", 102, 50_102)
+            .unwrap();
+        let (_, cleanup) = store
+            .arm_ordinary_cleanup_with_context(&session, &stop.step_id, 103)
+            .unwrap();
+        assert_eq!(cleanup.unwrap().identities, identities, "{name}");
+        store
+            .complete_cleanup(
+                &session,
+                &stop.step_id,
+                &CleanupEvidence {
+                    binding_id: execution.binding_id,
+                    incarnation: execution.incarnation,
+                    identities,
+                    observed_at_ms: 104,
+                    receipt: "every recorded process gone".into(),
+                },
+                104,
+                2_000,
+            )
+            .unwrap();
+        assert!(
+            store.resource_snapshot().unwrap().owners.is_empty(),
+            "{name}"
+        );
+
+        // B1: changing only the context must not invalidate a prior placement.
+        config["engine_config"]["context_length"] = json!(4096);
+        let replacement = store
+            .replace_stopped_managed_configuration(
+                &session,
+                "principal",
+                "replace",
+                id,
+                &json!({"config": config, "expected_revision": 1}).to_string(),
+                &host,
+                105,
+            )
+            .unwrap();
+        assert_eq!(replacement.revision, 2, "{name}");
+        assert_eq!(
+            store.managed_configuration_source(id, 2).unwrap().unwrap(),
+            config,
+            "{name}"
+        );
+        measure_stored_llamacpp(&store, &session, id, 2, 106);
+        store
+            .accept_scoped_start_command(
+                &session,
+                "principal",
+                id,
+                placement::StartScope::OnDemand,
+                2,
+                "replacement-start",
+                107,
+                100_107,
+                None,
+            )
+            .unwrap();
+        let historical: String = store
+            .conn
+            .query_row(
+                "SELECT effective_json FROM effective_revisions WHERE deployment_id=?1 AND revision=1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            decode_effective_snapshot(&historical).unwrap(),
+            frozen,
+            "{name}"
+        );
+    }
+}
+
+// T42 T26 T33: ADR 0019's generated-policy boot migration scans every
+// non-deleted snapshot. One historical placement must not prevent standalone
+// startup, resizing its source, or keeping an unrelated deployment usable.
+#[test]
+fn accepted_llamacpp_placements_do_not_block_standalone_policy_migration() {
+    use crate::resource_policy::GeneratedPolicyMigration;
+
+    let (_, mut host) = llamacpp_stored_fixture();
+    let store = Store::open_in_memory().unwrap();
+    let session = store.begin_coordinator_session().unwrap();
+    let policy = capyctl_config::effective::normalize_host_policy(&host).unwrap();
+    let mut observations = llamacpp_stored_observations();
+    store
+        .import_resource_policy(&session, &policy, &observations, 100)
+        .unwrap();
+    let (unrelated, source, _) =
+        freeze_accepted_llamacpp(&store, &session, &host, "unrelated", &json!({}));
+    for (name, placement) in llamacpp_placement_settings() {
+        freeze_accepted_llamacpp(&store, &session, &host, name, &placement);
+    }
+    let before = store.resource_snapshot().unwrap();
+    assert_eq!(
+        store
+            .migrate_generated_resource_policy(&session, &policy, &observations, 100)
+            .unwrap(),
+        GeneratedPolicyMigration::NotNeeded
+    );
+    // Standalone runs this scan even when the generated shape is unchanged.
+    assert!(store
+        .deployments_resolved_elsewhere("lab")
+        .unwrap()
+        .is_empty());
+    assert_eq!(store.resource_snapshot().unwrap(), before);
+
+    host["resource_policy"]["domains"]["system"] =
+        json!({"memory": "distinct", "managed_limit": "24GiB", "free_reserve": "8GiB"});
+    let next = capyctl_config::effective::normalize_host_policy(&host).unwrap();
+    observations.push(MemoryObservation {
+        domain: "system".into(),
+        ..observations[0].clone()
+    });
+    assert!(matches!(
+        store
+            .migrate_generated_resource_policy(&session, &next, &observations, 100)
+            .unwrap(),
+        GeneratedPolicyMigration::Migrated { revision: 2, .. }
+    ));
+    let stale = store.deployments_resolved_elsewhere("lab").unwrap();
+    assert_eq!(stale.len(), 8);
+    let targets = [crate::managed_configuration::HostTarget {
+        host_id: "lab".into(),
+        host_name: "lab".into(),
+        scoped: false,
+        trusted_host: host.clone(),
+        observations: observations.clone(),
+    }];
+    for stale in stale {
+        store
+            .resize_managed_configuration_for_policy(
+                &session,
+                "principal",
+                &format!("resize-{}", stale.name),
+                &stale.deployment_id,
+                stale.revision,
+                &targets,
+                101,
+            )
+            .unwrap();
+        measure_stored_llamacpp(&store, &session, &stale.deployment_id, 2, 101);
+    }
+    assert!(store
+        .deployments_resolved_elsewhere("lab")
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        store
+            .managed_configuration_source(&unrelated.deployment_id, 2)
+            .unwrap()
+            .unwrap(),
+        source
+    );
+    assert!(store.resource_snapshot().unwrap().owners.is_empty());
+    store
+        .accept_scoped_start_command(
+            &session,
+            "principal",
+            &unrelated.deployment_id,
+            placement::StartScope::OnDemand,
+            2,
+            "unrelated-start",
+            102,
+            100_102,
+            None,
+        )
+        .unwrap();
+}
+
+// T42 T14 T10 T26 T33: ADR 0014 §7 retains a provisional snapshot after a
+// failed measurement. ADR 0019's standalone boot scan must still read it, and
+// SPEC §6.3 permits stopping it without inventing launch or cleanup evidence.
+#[test]
+fn accepted_llamacpp_placements_pending_without_a_budget_keep_migration_and_stop() {
+    use capyctl_config::effective::{resolve_effective_with_checkpoint, CheckpointFacts};
+    use capyctl_domain::gguf::GgufFacts;
+
+    for failed_measurement in [false, true] {
+        let (mut config, mut host) = llamacpp_stored_fixture();
+        config.as_object_mut().unwrap().remove("resources");
+        config["engine_config"]
+            .as_object_mut()
+            .unwrap()
+            .remove("memory");
+        let store = Store::open_in_memory().unwrap();
+        let session = store.begin_coordinator_session().unwrap();
+        let policy = capyctl_config::effective::normalize_host_policy(&host).unwrap();
+        let mut observations = llamacpp_stored_observations();
+        store
+            .import_resource_policy(&session, &policy, &observations, 100)
+            .unwrap();
+        // Accept the ordinary pending-header fixture, then freeze the
+        // placement its previous server accepted under the old rules.
+        let receipt = store
+            .create_stopped_managed_configuration(
+                &session,
+                "principal",
+                "provisional",
+                &json!({"config": config}).to_string(),
+                &host,
+                100,
+            )
+            .unwrap();
+        config["engine_config"]["extra_args"] = json!(["--no-kv-offload"]);
+        config["engine_config"]["accept_extra_args"] = json!(true);
+        let frozen = resolve_effective_with_checkpoint(
+            &config,
+            &host,
+            CheckpointFacts {
+                weights_bytes: Some(0),
+                gguf: Some(GgufFacts::PENDING),
+                accepted_revision: true,
+                ..CheckpointFacts::default()
+            },
+        )
+        .unwrap();
+        let raw = serde_json::to_string(&frozen).unwrap();
+        let id = &receipt.deployment_id;
+        store
+            .conn
+            .execute(
+                "UPDATE effective_revisions SET effective_json=?2,fingerprint=?3 WHERE deployment_id=?1",
+                params![id, raw, frozen.recipe_fingerprint],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE host_effective_revisions SET effective_json=?2,fingerprint=?3,source_json=?4 WHERE deployment_id=?1",
+                params![id, raw, frozen.recipe_fingerprint, config.to_string()],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE managed_configuration_sources SET config_json=?2 WHERE deployment_id=?1",
+                params![id, config.to_string()],
+            )
+            .unwrap();
+        let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate).unwrap();
+        crate::managed_configuration::reseal_migrated_receipt(
+            &tx,
+            id,
+            1,
+            &raw,
+            Some(&config),
+            None,
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        if failed_measurement {
+            // The old no-budget placement can fail sizing without making
+            // its still-current pending-header snapshot corrupt.
+            assert_eq!(
+                store
+                    .record_checkpoint_measurement(
+                        &session,
+                        id,
+                        1,
+                        "lab",
+                        &format!("sha256:{}", "a".repeat(64)),
+                        0,
+                        None,
+                        None,
+                        capyctl_config::effective::DigestProvenance::Measured,
+                        None,
+                        Some(llamacpp_stored_gguf()),
+                        None,
+                        None,
+                        101,
+                    )
+                    .unwrap(),
+                crate::checkpoint_digests::RecordOutcome::Unusable
+            );
+            assert!(matches!(
+                store.check_start_materialization(id, 1),
+                Err(LifecycleError::CheckpointUnusableConfig(_))
+            ));
+        } else {
+            assert!(matches!(
+                store.check_start_materialization(id, 1),
+                Err(LifecycleError::CheckpointDigestPending)
+            ));
+        }
+        let activation = store.accept_scoped_start_command(
+            &session,
+            "principal",
+            id,
+            placement::StartScope::OnDemand,
+            1,
+            "provisional-start",
+            102,
+            100_102,
+            None,
+        );
+        if failed_measurement {
+            assert!(matches!(
+                activation,
+                Err(LifecycleError::CheckpointUnusableConfig(_))
+            ));
+        } else {
+            assert!(matches!(
+                activation,
+                Err(LifecycleError::CheckpointDigestPending)
+            ));
+        }
+        for source in [
+            store.managed_configuration_source(id, 1),
+            store.host_configuration_source(id, 1, "lab"),
+        ] {
+            assert_eq!(source.unwrap().unwrap(), config);
+        }
+        assert_eq!(
+            store
+                .migrate_generated_resource_policy(&session, &policy, &observations, 102)
+                .unwrap(),
+            crate::resource_policy::GeneratedPolicyMigration::NotNeeded
+        );
+        assert!(store
+            .deployments_resolved_elsewhere("lab")
+            .unwrap()
+            .is_empty());
+        host["resource_policy"]["domains"]["system"] =
+            json!({"memory": "distinct", "managed_limit": "24GiB", "free_reserve": "8GiB"});
+        let changed = capyctl_config::effective::normalize_host_policy(&host).unwrap();
+        observations.push(MemoryObservation {
+            domain: "system".into(),
+            ..observations[0].clone()
+        });
+        assert!(matches!(
+            store
+                .migrate_generated_resource_policy(&session, &changed, &observations, 102)
+                .unwrap(),
+            crate::resource_policy::GeneratedPolicyMigration::Migrated { revision: 2, .. }
+        ));
+        let stale = store.deployments_resolved_elsewhere("lab").unwrap();
+        assert_eq!(stale.len(), 1);
+        assert_eq!(stale[0].deployment_id, *id);
+        assert_eq!(stale[0].config.as_ref(), Some(&config));
+        // Policy migration is trusted accepted-state maintenance, not a
+        // blanket exemption for an ordinary user replacement.
+        assert!(matches!(
+            store.replace_stopped_managed_configuration(
+                &session,
+                "principal",
+                "ordinary-replace",
+                id,
+                &json!({"config": config, "expected_revision": 1}).to_string(),
+                &host,
+                103,
+            ),
+            Err(crate::managed_configuration::ManagedConfigurationError::Rejected(error))
+                if error.code == capyctl_config::ConfigErrorCode::LlamacppSplitMemoryUnsupported
+        ));
+        store
+            .accept_administrative_stop_command(&session, "principal", id, 1, "stop", 103, 50_103)
+            .unwrap();
+        let state: (String, bool) = store
+            .conn
+            .query_row(
+                "SELECT desired_state,admin_stopped FROM deployments WHERE id=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(state, ("stopped".into(), true));
+        assert!(store.resource_snapshot().unwrap().owners.is_empty());
+        let retained: String = store
+            .conn
+            .query_row(
+                "SELECT effective_json FROM effective_revisions WHERE deployment_id=?1 AND revision=1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(retained, raw);
+        assert_eq!(decode_effective_snapshot(&retained).unwrap(), frozen);
+        let targets = [crate::managed_configuration::HostTarget {
+            host_id: "lab".into(),
+            host_name: "lab".into(),
+            scoped: false,
+            trusted_host: host.clone(),
+            observations: observations.clone(),
+        }];
+        let resized = store
+            .resize_managed_configuration_for_policy(
+                &session,
+                "principal",
+                "policy-resize",
+                id,
+                1,
+                &targets,
+                104,
+            )
+            .unwrap();
+        assert_eq!(resized.revision, 2);
+        assert_eq!(
+            store.managed_configuration_source(id, 2).unwrap().as_ref(),
+            Some(&config)
+        );
+        assert!(store
+            .deployments_resolved_elsewhere("lab")
+            .unwrap()
+            .is_empty());
+        let checkpoint = store.checkpoint_digest(id, 2).unwrap().unwrap();
+        assert_eq!(
+            checkpoint.state,
+            crate::checkpoint_digests::DigestState::Pending
+        );
+        assert!(checkpoint.provisional);
+        assert!(matches!(
+            store.accept_scoped_start_command(
+                &session,
+                "principal",
+                id,
+                placement::StartScope::OnDemand,
+                2,
+                "resized-provisional-start",
+                105,
+                100_105,
+                None,
+            ),
+            Err(LifecycleError::CheckpointDigestPending)
+        ));
+        assert!(store.resource_snapshot().unwrap().owners.is_empty());
+    }
+}
+
+// T42 T14 T26: SPEC §7.2 and ADR 0029 §9 keep the whole-model discrete
+// bound. First measurement of an accepted provisional split retains Unusable,
+// but names the typed refusal and custom-engine remedy rather than "raise it".
+#[test]
+fn accepted_llamacpp_placements_with_declared_budget_keep_measurement_refusal_code() {
+    const GIB: i64 = 1 << 30;
+
+    for (name, placement, kv_only) in [
+        (
+            "cpu-tensor",
+            json!({"extra_args": ["--override-tensor", "blk\\..*=CPU"], "accept_extra_args": true}),
+            false,
+        ),
+        (
+            "gpu-layers-positive",
+            json!({"llamacpp": {"n_gpu_layers": 20}}),
+            false,
+        ),
+        (
+            "gpu-layers-kv-only",
+            json!({"llamacpp": {"n_gpu_layers": 20}}),
+            true,
+        ),
+    ] {
+        let (mut config, mut host) = llamacpp_stored_fixture();
+        host["resource_policy"]["domains"] = json!({
+            "system": {"memory": "distinct", "managed_limit": "32GiB", "free_reserve": "8GiB"},
+            "gpu0": {"memory": "device", "device": "gpu0", "managed_limit": "7GiB", "free_reserve": "1GiB"}
+        });
+        host["resource_policy"]["devices"]["gpu0"]["domain"] = json!("gpu0");
+        config["resources"] = json!({"gpu": "7GiB", "ram": "12GiB"});
+        config["engine_config"] = json!({"context_length": 8192});
+        for (key, value) in placement.as_object().unwrap() {
+            config["engine_config"][key] = value.clone();
+        }
+        if kv_only {
+            config.as_object_mut().unwrap().remove("resources");
+            config["engine_config"]["memory"] = json!({"kv_cache": "4GiB"});
+        }
+        let policy = capyctl_config::effective::normalize_host_policy(&host).unwrap();
+        let observations = [
+            MemoryObservation {
+                outside_processes: None,
+                domain: "system".into(),
+                capacity_bytes: 64 * GIB,
+                available_bytes: 60 * GIB,
+                sampled_at_ms: 100,
+            },
+            MemoryObservation {
+                outside_processes: None,
+                domain: "gpu0".into(),
+                capacity_bytes: 8 * GIB,
+                available_bytes: 8 * GIB,
+                sampled_at_ms: 100,
+            },
+        ];
+        let store = Store::open_in_memory().unwrap();
+        let session = store.begin_coordinator_session().unwrap();
+        store
+            .import_resource_policy(&session, &policy, &observations, 100)
+            .unwrap();
+        let receipt = store
+            .create_stopped_managed_configuration(
+                &session,
+                "principal",
+                name,
+                &json!({"config": config}).to_string(),
+                &host,
+                100,
+            )
+            .unwrap();
+        let id = &receipt.deployment_id;
+        assert!(store.checkpoint_digest(id, 1).unwrap().unwrap().provisional);
+        let mut gguf = llamacpp_stored_gguf();
+        gguf.weights_bytes = 17 * GIB;
+        assert_eq!(
+            store
+                .record_checkpoint_measurement(
+                    &session,
+                    id,
+                    1,
+                    "lab",
+                    &format!("sha256:{}", "a".repeat(64)),
+                    17 * GIB,
+                    None,
+                    None,
+                    capyctl_config::effective::DigestProvenance::Measured,
+                    None,
+                    Some(gguf),
+                    None,
+                    None,
+                    101,
+                )
+                .unwrap(),
+            crate::checkpoint_digests::RecordOutcome::Unusable,
+            "{name}"
+        );
+        let record = store.checkpoint_digest(id, 1).unwrap().unwrap();
+        assert_eq!(
+            record.state,
+            crate::checkpoint_digests::DigestState::Unusable
+        );
+        let diagnostic = record.diagnostic.unwrap();
+        for expected in [
+            "llamacpp_split_memory_unsupported",
+            "whole model",
+            "capyctl engine add --custom",
+            "resources.gpu",
+            "resources.ram",
+        ] {
+            assert!(diagnostic.contains(expected), "{name}: {diagnostic}");
+        }
+        match store.accept_scoped_start_command(
+            &session,
+            "principal",
+            id,
+            placement::StartScope::OnDemand,
+            1,
+            "start-unusable",
+            102,
+            100_102,
+            None,
+        ) {
+            Err(LifecycleError::CheckpointUnusableConfig(reason)) => {
+                assert_eq!(reason, diagnostic, "{name}");
+            }
+            other => panic!("{name}: expected measured configuration refusal, got {other:?}"),
+        }
+        assert!(store.resource_snapshot().unwrap().owners.is_empty());
+    }
+}
+
+// T42 T26 T27 T33: SPEC §7.3 still validates a newly written policy revision.
+// Preserving an accepted placement is not permission to copy a stronger Ready
+// device claim into the ledger than Cold's admission checked.
+#[test]
+fn accepted_llamacpp_placements_policy_resize_keeps_new_device_coverage_rule() {
+    use capyctl_config::effective::{resolve_effective_with_checkpoint, CheckpointFacts};
+
+    let (_, mut host) = llamacpp_stored_fixture();
+    let store = Store::open_in_memory().unwrap();
+    let session = store.begin_coordinator_session().unwrap();
+    let policy = capyctl_config::effective::normalize_host_policy(&host).unwrap();
+    let mut observations = llamacpp_stored_observations();
+    store
+        .import_resource_policy(&session, &policy, &observations, 100)
+        .unwrap();
+    let (fence, mut config, _) = freeze_accepted_llamacpp(
+        &store,
+        &session,
+        &host,
+        "legacy-device-coverage",
+        &json!({"extra_args": ["--no-kv-offload"]}),
+    );
+    // This revision predates the device-coverage rule: Ready still claims
+    // gpu0, but Cold does not. Accepted snapshot decoding must retain it.
+    config["resources"]["cold"]["devices"] = json!([]);
+    let historical = resolve_effective_with_checkpoint(
+        &config,
+        &host,
+        CheckpointFacts {
+            weights_bytes: Some(0),
+            gguf: Some(llamacpp_stored_gguf()),
+            accepted_revision: true,
+            ..CheckpointFacts::default()
+        },
+    )
+    .unwrap();
+    let raw = serde_json::to_string(&historical).unwrap();
+    let id = &fence.deployment_id;
+    let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate).unwrap();
+    tx.execute(
+        "UPDATE effective_revisions SET effective_json=?2,fingerprint=?3 WHERE deployment_id=?1",
+        params![id, raw, historical.recipe_fingerprint],
+    )
+    .unwrap();
+    tx.execute(
+        "UPDATE host_effective_revisions SET effective_json=?2,fingerprint=?3,source_json=?4 WHERE deployment_id=?1",
+        params![id, raw, historical.recipe_fingerprint, config.to_string()],
+    )
+    .unwrap();
+    tx.execute(
+        "UPDATE managed_configuration_sources SET config_json=?2 WHERE deployment_id=?1",
+        params![id, config.to_string()],
+    )
+    .unwrap();
+    crate::managed_configuration::reseal_migrated_receipt(&tx, id, 1, &raw, Some(&config), None)
+        .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(decode_effective_snapshot(&raw).unwrap(), historical);
+
+    host["resource_policy"]["domains"]["system"] =
+        json!({"memory": "distinct", "managed_limit": "24GiB", "free_reserve": "8GiB"});
+    let changed = capyctl_config::effective::normalize_host_policy(&host).unwrap();
+    observations.push(MemoryObservation {
+        domain: "system".into(),
+        ..observations[0].clone()
+    });
+    assert!(matches!(
+        store
+            .migrate_generated_resource_policy(&session, &changed, &observations, 101)
+            .unwrap(),
+        crate::resource_policy::GeneratedPolicyMigration::Migrated { revision: 2, .. }
+    ));
+    let targets = [crate::managed_configuration::HostTarget {
+        host_id: "lab".into(),
+        host_name: "lab".into(),
+        scoped: false,
+        trusted_host: host,
+        observations,
+    }];
+    match store.resize_managed_configuration_for_policy(
+        &session,
+        "principal",
+        "policy-resize",
+        id,
+        1,
+        &targets,
+        102,
+    ) {
+        Err(crate::managed_configuration::ManagedConfigurationError::Rejected(error)) => {
+            assert_eq!(
+                error.code,
+                capyctl_config::ConfigErrorCode::UnsupportedCombination
+            );
+            assert_eq!(error.path, "resources.devices");
+            assert!(
+                error.detail.contains("does not claim as strongly"),
+                "{error}"
+            );
+        }
+        other => panic!("expected new revision device-coverage refusal, got {other:?}"),
+    }
+    assert_eq!(store.current_revision(id).unwrap(), Some(1));
+    assert_eq!(
+        store.deployments_resolved_elsewhere("lab").unwrap().len(),
+        1
+    );
+    assert!(store.resource_snapshot().unwrap().owners.is_empty());
+}

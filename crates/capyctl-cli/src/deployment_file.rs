@@ -80,16 +80,57 @@ pub fn with_home_expanded(text: &str) -> String {
 /// ADR 0008 amendment 2026-10-08, its drafter's) pinned, strictly parsed and
 /// completed with the defaults. ADR 0040 §9: the pinning is shared with a
 /// role's deployment check (`capyctl_config::deployment_pin`).
-pub async fn prepare(text: &str, endpoint: &reqwest::Url) -> Result<Value, StructuredError> {
+pub async fn prepare(
+    text: &str,
+    endpoint: &reqwest::Url,
+    host: Option<&Value>,
+) -> Result<Value, StructuredError> {
     // Owner rule 2026-09-25: a private repository is pinned with the token
     // in `CAPYCTL_HF_TOKEN` (else `HF_TOKEN`); a secret is never a flag.
     let token = capyctl_agent::sources::HF_TOKEN_VARIABLES
         .iter()
         .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()));
     let hub = Hub::new(endpoint.clone(), token, CLI_TOKEN_HINT);
-    deployment_pin::prepare(text, home().as_deref(), &hub)
-        .await
-        .map_err(|error| invalid(error.to_string()))
+    let home = home();
+    let result = match host {
+        Some(host) => deployment_pin::prepare_with_host(text, home.as_deref(), &hub, host).await,
+        None => deployment_pin::prepare(text, home.as_deref(), &hub).await,
+    };
+    result.map_err(|error| invalid(error.to_string()))
+}
+
+/// The selected standalone role's profiles, without probing or migrating its
+/// registry. Server deployments leave named profiles to per-host acceptance.
+pub(crate) fn preparation_host(state_dir: &Path, config: Option<&Path>) -> Option<Value> {
+    let target = crate::local_role::resolve(state_dir, config).ok()?;
+    if target.role != "standalone" {
+        return None;
+    }
+    let role_document = crate::engine::named_role_document(config, &|key| std::env::var(key).ok())
+        .unwrap_or_else(|| {
+            crate::local_role::role_document(&target.journal_root, crate::grammar::Role::Standalone)
+        });
+    let mut host = if role_document.exists() {
+        let text = std::fs::read_to_string(&role_document).ok()?;
+        let document = capyctl_config::parse_document(&text).ok()?;
+        document
+            .get("host")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}))
+    } else {
+        serde_json::json!({})
+    };
+    let current_engines = capyctl_config::registration::engines_path(&target.journal_root);
+    let engines = if current_engines.exists() {
+        current_engines
+    } else {
+        capyctl_config::registration::legacy_engines_path(Some(&role_document), None)
+            .filter(|path| path.exists())
+            .unwrap_or(current_engines)
+    };
+    let registered = capyctl_config::registration::EnginesFile::load_with_custom(&engines).ok()?;
+    capyctl_config::registration::merge_into_host(&mut host, &registered).ok()?;
+    Some(host)
 }
 
 /// The endpoint the pin is asked of (owner rule 2026-09-25): `flag`
@@ -183,6 +224,7 @@ mod tests {
                      engine_config:\n  accept_extra_args: true\n  extra_args: [--cpu-moe]\n"
                 ),
                 &endpoint,
+                None,
             ).await.unwrap_err();
             assert!(
                 error.message.contains("llamacpp_split_memory_unsupported"),
@@ -190,7 +232,167 @@ mod tests {
             );
             assert!(error.message.contains("--cpu-moe"), "{error:?}");
         }
+        for (options, args) in [
+            (
+                serde_json::json!({"llamacpp": {"n_gpu_layers": 20}}),
+                serde_json::json!([]),
+            ),
+            (serde_json::json!({}), serde_json::json!(["--cpu-moe"])),
+        ] {
+            let host = serde_json::json!({"runtime_profiles": {
+                "local-llamacpp": {"engine": "llamacpp", "args": args}
+            }});
+            let document = serde_json::json!({
+                "name": "split", "runtime_profile": "local-llamacpp",
+                "model": {"hf": "example/model"}, "engine_config": options,
+            });
+            let error = prepare(&document.to_string(), &endpoint, Some(&host))
+                .await
+                .unwrap_err();
+            assert!(
+                error.message.contains("llamacpp_split_memory_unsupported"),
+                "{error:?}"
+            );
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../capyctl-config/tests/fixtures/effective-vllm-golden.json"
+        ))
+        .unwrap();
+        let mut host = fixture["input"]["host"].clone();
+        host["state_dir"] = serde_json::json!(directory.path().join("host"));
+        host["identity_dir"] = serde_json::json!(directory.path().join("host/identity"));
+        let profile = &mut host["runtime_profiles"]["local"];
+        profile["engine"] = serde_json::json!("llamacpp");
+        profile["executable"] = serde_json::json!("/opt/llama.cpp/bin/llama-server");
+        profile["build_fingerprint"] = serde_json::json!("1.1.0+17152752");
+        profile["security"]["deep_park"] = serde_json::json!("disabled");
+        profile["args"] = serde_json::json!(["--cpu-moe"]);
+        let role = directory.path().join("standalone.yaml");
+        std::fs::create_dir_all(directory.path().join("identity")).unwrap();
+        std::fs::write(
+            directory.path().join("identity/credentials"),
+            "admin_token: fixture-token\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &role,
+            serde_json::json!({
+                "kind": "standalone", "host": {"runtime_profiles": host["runtime_profiles"]}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let known_host = preparation_host(directory.path(), Some(&role)).unwrap();
+        let error = prepare(
+            "name: installed\nruntime_profile: local\nmodel: {hf: example/model}\n",
+            &endpoint,
+            Some(&known_host),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.message.contains("llamacpp_split_memory_unsupported"),
+            "{error:?}"
+        );
+        // Registered profiles also resolve when standalone declares no host block.
+        std::fs::write(&role, "kind: standalone\n").unwrap();
+        let engines = capyctl_config::registration::engines_path(directory.path());
+        std::fs::create_dir_all(engines.parent().unwrap()).unwrap();
+        std::fs::write(
+            &engines,
+            serde_json::json!({
+                "schema_version": 1, "kind": "engines", "runtime_profiles": host["runtime_profiles"]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let known_host = preparation_host(directory.path(), Some(&role)).unwrap();
+        let error = prepare(
+            "name: registered\nruntime_profile: local\nmodel: {hf: example/model}\n",
+            &endpoint,
+            Some(&known_host),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.message.contains("llamacpp_split_memory_unsupported"),
+            "{error:?}"
+        );
         assert_eq!(requests.load(Ordering::SeqCst), 0);
+        // A named custom profile takes precedence over the literal family.
+        // Its manifest arguments are not built-in placement settings.
+        let host = serde_json::json!({"runtime_profiles": {
+            "llamacpp": {"engine": "custom", "args": ["--cpu-moe"]}
+        }});
+        let document = prepare(
+            "name: custom\nengine: llamacpp\nmodel: {hf: example/model}\n",
+            &endpoint,
+            Some(&host),
+        )
+        .await
+        .unwrap();
+        assert_eq!(document["runtime_profile"], "llamacpp");
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        // A server target must not borrow a co-located host or stale standalone profile.
+        let server_state = tempfile::Builder::new()
+            .prefix("capyctl-deploy-preparation-")
+            .tempdir_in(std::env::var_os("HOME").expect("HOME"))
+            .unwrap();
+        std::fs::create_dir_all(server_state.path().join("identity")).unwrap();
+        std::fs::create_dir_all(server_state.path().join("config")).unwrap();
+        let credentials = server_state.path().join("identity/server-credentials.json");
+        std::fs::write(
+            &credentials,
+            serde_json::json!({
+                "version": 1, "admin_token": "server-token-0123456789-abcdefghijklmn",
+                "api_key": "server-api-key-0123456789-abcdefghijklmn"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(server_state.path(), std::fs::Permissions::from_mode(0o700))
+            .unwrap();
+        std::fs::set_permissions(
+            server_state.path().join("identity"),
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        std::fs::set_permissions(&credentials, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let mut unrelated_host = fixture["input"]["host"].clone();
+        let profile = &mut unrelated_host["runtime_profiles"]["local"];
+        profile["engine"] = serde_json::json!("llamacpp");
+        profile["executable"] = serde_json::json!("/opt/llama.cpp/bin/llama-server");
+        profile["build_fingerprint"] = serde_json::json!("1.1.0+17152752");
+        profile["security"]["deep_park"] = serde_json::json!("disabled");
+        profile["args"] = serde_json::json!(["--cpu-moe"]);
+        std::fs::write(
+            server_state.path().join("config/host.yaml"),
+            unrelated_host.to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            server_state.path().join("config/standalone.yaml"),
+            serde_json::json!({"kind":"standalone","host":unrelated_host}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            crate::local_role::resolve(server_state.path(), None)
+                .unwrap()
+                .role,
+            "server"
+        );
+        let unknown_host = preparation_host(server_state.path(), None);
+        assert!(unknown_host.is_none());
+        prepare(
+            "name: remote\nruntime_profile: local\nmodel: {hf: example/model}\n",
+            &endpoint,
+            unknown_host.as_ref(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
         server.abort();
     }
 
@@ -217,6 +419,7 @@ mod tests {
         let document = prepare(
             "name: m\nengine: sglang\nmodel: {hf: org/model, draft: {hf: acme/draft@v2}}\n",
             &endpoint,
+            None,
         )
         .await
         .unwrap();
@@ -232,6 +435,7 @@ mod tests {
         let error = prepare(
             &format!("name: m\nengine: sglang\nmodel: {{hf: org/model@{MODEL}, draft: {{hf: acme/x}}}}\n"),
             &endpoint,
+            None,
         )
         .await
         .unwrap_err();

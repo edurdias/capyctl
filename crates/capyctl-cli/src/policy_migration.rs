@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use capyctl_config::effective::HostPolicy;
 use capyctl_controller::coordinator::{CoordinatorCommands, ServiceObservation};
-use capyctl_management::configuration::{ConfigurationCommand, ConfigurationSource};
+use capyctl_management::configuration::ConfigurationSource;
 use capyctl_store::resource_policy::GeneratedPolicyMigration;
 
 /// How often the migration re-reads the ledger while the Stops run.
@@ -209,22 +209,16 @@ fn resize(
     for deployment in stale {
         // Re-review: a revision without a stored document cannot be accepted
         // again; it is named, never passed over silently.
-        let Some(config) = deployment.config else {
+        if deployment.config.is_none() {
             skipped.push(deployment.name);
             continue;
-        };
+        }
         let key = format!(
             "policy-migration-resize-{}-{}",
             deployment.deployment_id, deployment.revision
         );
-        match configuration.accept(
-            &key,
-            ConfigurationCommand::Replace {
-                deployment_id: deployment.deployment_id.clone(),
-                expected_revision: deployment.revision,
-                config_json: config.to_string(),
-            },
-        ) {
+        match configuration.resize_for_policy(&key, &deployment.deployment_id, deployment.revision)
+        {
             Ok(_) => resized.push(deployment.name),
             Err(failure) => refused.push(format!("{} ({failure:?})", deployment.name)),
         }

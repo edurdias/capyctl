@@ -691,7 +691,13 @@ pub(super) fn resolve_auto(
             } => (tensor_parallel, sets.into_iter().next().unwrap_or_default()),
             AutoChoice::Unmeasured => (1, vec![gpus[0].id.clone()]),
             AutoChoice::NoFit => {
-                return Err(invalid(
+                let placement = if !facts.accepted_revision || facts.provisional_measurement {
+                    crate::llamacpp::placement_reason_on_host(document, host)
+                        .map(|(reason, _)| reason)
+                } else {
+                    None
+                };
+                return Err(crate::llamacpp::whole_model_refusal(
                     "topology",
                     format!(
                         "insufficient_device_memory: no tensor-parallel size of `topology: \
@@ -699,7 +705,8 @@ pub(super) fn resolve_auto(
                         policy.name,
                         fit_hint(&table, &gpus)
                     ),
-                ))
+                    placement.as_deref(),
+                ));
             }
         }
     };
@@ -915,6 +922,7 @@ mod tests {
                 communication: communication_allowance(2),
             },
             Limits::Enforce,
+            None,
         )
         .unwrap();
         let overhead = 4 * GIB + 3 * GIB;
@@ -966,6 +974,7 @@ mod tests {
                     communication: communication_allowance(2),
                 },
                 limits,
+                None,
             )
         };
         assert!(large(Limits::Ignore).is_ok());

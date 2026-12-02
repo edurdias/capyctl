@@ -634,11 +634,10 @@ fn store_with_checkpoint(weights: u64) -> tempfile::TempDir {
     store
 }
 
-// T14 T26 / SPEC §7.2, issue #337: App::deploy has a synchronous size
-// walk before controller admission. A split must fail even before that walk,
-// so a missing checkpoint reports the flag, not a filesystem/sizing error.
+// T14 T26: model-name deployment still sizes its generated declared budget.
+// Placement settings must not introduce a special refusal before that walk.
 #[tokio::test]
-async fn standalone_refuses_llamacpp_split_before_reading_missing_checkpoint() {
+async fn standalone_llamacpp_placement_preserves_checkpoint_sizing() {
     struct SplitProvider {
         root: std::path::PathBuf,
         ports: (u16, u16),
@@ -700,13 +699,13 @@ async fn standalone_refuses_llamacpp_split_before_reading_missing_checkpoint() {
                     path: "missing".into(),
                 },
             )
-            .expect_err("unsupported split must precede missing-checkpoint sizing");
+            .expect_err("the missing checkpoint must still fail ordinary sizing");
         let error = error.to_string();
         assert!(
-            error.contains("llamacpp_split_memory_unsupported"),
+            !error.contains("llamacpp_split_memory_unsupported"),
             "{error}"
         );
-        assert!(!error.contains("could not be sized"), "{error}");
+        assert!(error.contains("could not be sized"), "{error}");
         assert_eq!(app.store.deployment_count().unwrap(), 0);
         assert!(app.store.pending_checkpoint_digests().unwrap().is_empty());
         assert!(!models.path().join("missing").exists());

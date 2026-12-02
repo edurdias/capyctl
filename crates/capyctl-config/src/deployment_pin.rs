@@ -283,10 +283,31 @@ where
 /// Hugging Face reference pinned through `hub`, strictly parsed and
 /// completed with the defaults.
 pub async fn prepare(text: &str, home: Option<&Path>, hub: &Hub) -> Result<Value, PrepareError> {
+    prepare_for_host(text, home, hub, None).await
+}
+
+/// Prepare with the selected host's installation family and fixed arguments,
+/// so a named profile has the same pre-pinning placement check as a family.
+pub async fn prepare_with_host(
+    text: &str,
+    home: Option<&Path>,
+    hub: &Hub,
+    host: &Value,
+) -> Result<Value, PrepareError> {
+    prepare_for_host(text, home, hub, Some(host)).await
+}
+
+async fn prepare_for_host(
+    text: &str,
+    home: Option<&Path>,
+    hub: &Hub,
+    host: Option<&Value>,
+) -> Result<Value, PrepareError> {
     let mut document = crate::parse_document(text).map_err(PrepareError::Config)?;
-    // SPEC §7.2 / T26, #337: known split intent must fail before Hub pinning,
-    // not merely before the host hashes or downloads the checkpoint.
-    if document
+    if let Some(host) = host {
+        crate::llamacpp::check_split_memory_on_host(&document, host)
+            .map_err(PrepareError::Config)?;
+    } else if document
         .get("engine")
         .or_else(|| document.get("runtime_profile"))
         .and_then(Value::as_str)

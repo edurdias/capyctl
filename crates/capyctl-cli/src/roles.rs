@@ -730,16 +730,6 @@ impl App {
                         .into(),
                 )
             })?;
-        // SPEC §7.2 / T26, issue #337: explicit CPU/GPU splits cannot use
-        // built-in whole-model GPU accounting. Refuse before even the local
-        // checkpoint size walk, not only when the generated recipe resolves.
-        if first.installation.engine == Engine::Llamacpp {
-            capyctl_config::llamacpp::check_split_memory(
-                &serde_json::json!({"engine_config": first.installation.engine_config}),
-                first.installation.engine,
-                &first.installation.args,
-            )?;
-        }
         // Design §3: a discrete host sizes the deployment from the checkpoint's
         // weights; a unified host from its observed capacity, as before.
         let memory = match &self.gpu_shape {

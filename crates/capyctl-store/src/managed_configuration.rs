@@ -227,6 +227,7 @@ impl crate::Store {
             request_json,
             &[embedded_target(trusted_host)?],
             &[],
+            false,
             now_ms,
         )
     }
@@ -254,6 +255,7 @@ impl crate::Store {
             request_json,
             targets,
             refused,
+            false,
             now_ms,
         )
     }
@@ -285,6 +287,7 @@ impl crate::Store {
             request_json,
             targets,
             refused,
+            false,
             now_ms,
         )
     }
@@ -315,6 +318,51 @@ impl crate::Store {
             request_json,
             &[embedded_target(trusted_host)?],
             &[],
+            false,
+            now_ms,
+        )
+    }
+
+    /// Trusted policy-only resize: the source is loaded from the current
+    /// revision, never supplied by a create/replace request. The transaction
+    /// also requires that its accepted policy context has actually changed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn resize_managed_configuration_for_policy(
+        &self,
+        session: &CoordinatorSession,
+        principal: &str,
+        key: &str,
+        deployment_id: &str,
+        expected_revision: i64,
+        targets: &[HostTarget],
+        now_ms: i64,
+    ) -> Result<ManagedConfigurationReceipt> {
+        if targets.len() != 1 {
+            return Err(ManagedConfigurationError::Invalid);
+        }
+        let Some((id, revision, mut source)) = self.deployment_source(deployment_id)? else {
+            return Err(ManagedConfigurationError::Invalid);
+        };
+        if id != deployment_id || revision != expected_revision {
+            return Err(ManagedConfigurationError::RevisionConflict);
+        }
+        let instances: Option<i64> = self.conn.query_row(
+            "SELECT instances FROM deployment_revision_instances WHERE deployment_id=?1 AND revision=?2",
+            params![deployment_id, revision],
+            |row| row.get(0),
+        ).optional()?;
+        if let Some(count) = instances.filter(|count| *count > 1) {
+            source["instances"] = count.into();
+        }
+        self.accept_stopped_configuration(
+            session,
+            principal,
+            key,
+            Some(deployment_id),
+            &json!({"config":source,"expected_revision":revision}).to_string(),
+            targets,
+            &[],
+            true,
             now_ms,
         )
     }
@@ -348,6 +396,7 @@ impl crate::Store {
         request_json: &str,
         targets: &[HostTarget],
         refused: &[HostRefusal],
+        accepted_policy_resize: bool,
         now_ms: i64,
     ) -> Result<ManagedConfigurationReceipt> {
         if targets.is_empty() && refused.is_empty() {
@@ -396,6 +445,45 @@ impl crate::Store {
         )? {
             return Ok(receipt);
         }
+        if accepted_policy_resize {
+            let id = target.ok_or(ManagedConfigurationError::Invalid)?;
+            let (revision, previous, stored_source): (i64, String, String) = tx.query_row(
+                "SELECT d.revision,e.effective_json,s.config_json FROM deployments d
+                 JOIN effective_revisions e ON e.deployment_id=d.id AND e.revision=d.revision
+                 JOIN managed_configuration_sources s ON s.deployment_id=d.id AND s.revision=d.revision
+                 WHERE d.id=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            if Some(revision) != expected_revision || targets.len() != 1 {
+                return Err(ManagedConfigurationError::RevisionConflict);
+            }
+            let mut stored_source = capyctl_config::parse_strict(
+                capyctl_config::ConfigKind::Deployment,
+                &stored_source,
+            )
+            .map_err(|_| ManagedConfigurationError::CorruptStoredData)?;
+            let mut requested_source = config.clone();
+            for source in [&mut stored_source, &mut requested_source] {
+                source
+                    .as_object_mut()
+                    .ok_or(ManagedConfigurationError::CorruptStoredData)?
+                    .remove("instances");
+            }
+            if requested_source != stored_source {
+                return Err(ManagedConfigurationError::Invalid);
+            }
+            let previous = capyctl_config::effective::decode_effective_snapshot(&previous)
+                .map_err(|_| ManagedConfigurationError::CorruptStoredData)?;
+            let policy = read_selected_policy(&tx, &targets[0].host_id)
+                .map_err(|_| ManagedConfigurationError::PolicyConflict)?
+                .ok_or(ManagedConfigurationError::PolicyConflict)?;
+            if previous.host.name != targets[0].host_id
+                || ResourceContext::from_host(&previous.host) == policy.context
+            {
+                return Err(ManagedConfigurationError::PolicyConflict);
+            }
+        }
         // ADR 0013 §2: the deployment's instance count and placement constraints.
         let instance_spec = capyctl_config::instances::parse_instance_spec(&config)
             .map_err(ManagedConfigurationError::Rejected)?;
@@ -421,6 +509,13 @@ impl crate::Store {
         let mut refusals = refused.to_vec();
         let mut resolved: Vec<Resolved> = Vec::new();
         let mut single_error = None;
+        let resolve =
+            |source: &Value,
+             host: &Value,
+             mut facts: capyctl_config::effective::CheckpointFacts| {
+                facts.policy_resize_llamacpp_placement = accepted_policy_resize;
+                resolve_for_acceptance(source, host, facts)
+            };
         for host in &ordered {
             let attempt = resolve_on_host(
                 &tx,
@@ -429,7 +524,7 @@ impl crate::Store {
                 &instance_spec,
                 &host.observations,
                 now_ms,
-                &resolve_for_acceptance,
+                &resolve,
             );
             match attempt {
                 Ok(host_resolution) => resolved.push(host_resolution),
@@ -677,6 +772,7 @@ fn resolve_for_acceptance(
                 trusted_host,
                 capyctl_config::effective::CheckpointFacts {
                     unified_total_bytes: facts.unified_total_bytes,
+                    policy_resize_llamacpp_placement: facts.policy_resize_llamacpp_placement,
                     ..capyctl_config::effective::CheckpointFacts::provisional()
                 },
             )
@@ -999,6 +1095,35 @@ impl crate::Store {
                     if error.detail.starts_with("fixed_share_capacity_unobserved:") =>
                 {
                     HostFit::Unknown("no_observations")
+                }
+                Err(ManagedConfigurationError::Rejected(error))
+                    if error.code
+                        == capyctl_config::ConfigErrorCode::LlamacppSplitMemoryUnsupported
+                        && weights_bytes.is_some() =>
+                {
+                    // Only an aggregate-dependent failure is uncertain.
+                    // A declared request can exceed the card without any
+                    // checkpoint bytes, so preserve that definite refusal.
+                    match resolve_on_host(
+                        &tx,
+                        host,
+                        config,
+                        &instance_spec,
+                        observations,
+                        now_ms,
+                        &resolve_for_acceptance,
+                    ) {
+                        Ok(_) => HostFit::Unknown("llamacpp_launch_weights_unknown"),
+                        Err(ManagedConfigurationError::Sql(error)) => {
+                            return Err(ManagedConfigurationError::Sql(error));
+                        }
+                        Err(ManagedConfigurationError::Rejected(error))
+                            if error.detail.starts_with("insufficient_device_memory") =>
+                        {
+                            HostFit::DoesNotFit(error.detail)
+                        }
+                        Err(error) => HostFit::Refused(error.to_string()),
+                    }
                 }
                 // SPEC §7.2: the deploy's own refusal of a model the device
                 // domain can never hold names the limit.

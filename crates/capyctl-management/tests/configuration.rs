@@ -87,8 +87,8 @@ fn hold_out_profile(host: &mut Value, version: &str) {
     profile["env"] = json!({});
     profile["security"]["deep_park"] = json!("disabled");
 }
-// T14 T26 / SPEC §7.2, issue #337: explicit splits fail before admission
-// creates any work for either source downloads or checkpoint measurements.
+// T14 T26 / SPEC §7.2: placement without a budget fails before admission
+// creates any source download or checkpoint measurement work.
 #[tokio::test]
 async fn llamacpp_cpu_offload_starts_no_checkpoint_hash_or_download() {
     use capyctl_controller::checkpoint_digests::{CheckpointDigests, DigestSource, MeasureFuture};
@@ -111,7 +111,8 @@ async fn llamacpp_cpu_offload_starts_no_checkpoint_hash_or_download() {
             profile["args"] = json!([]);
             profile["security"]["deep_park"] = json!("disabled");
             config["residency"] = json!("restart_only");
-            config["engine_config"] = json!({"memory": {"kv_cache": "4GiB"}});
+            config["engine_config"] = json!({"context_length": 1024});
+            config.as_object_mut().unwrap().remove("resources");
             let missing = directory.path().join("checkpoint-must-not-be-read");
             config["model"]["path"] = json!(missing);
             if remote {
@@ -145,6 +146,10 @@ async fn llamacpp_cpu_offload_starts_no_checkpoint_hash_or_download() {
                 .unwrap();
             assert_eq!(response.status(), 400, "{location}, remote={remote}");
             let body = json_response(response).await;
+            assert_eq!(
+                body["error"]["code"], "llamacpp_split_memory_unsupported",
+                "{body}"
+            );
             assert!(
                 body["error"]["message"]
                     .as_str()
@@ -171,6 +176,230 @@ async fn llamacpp_cpu_offload_starts_no_checkpoint_hash_or_download() {
             assert!(digests.pass().is_empty());
         }
     }
+}
+
+// Unified declared budgets keep the pre-existing create/replace contract,
+// even when the checkpoint has not yet been hashed or materialized.
+#[tokio::test]
+async fn declared_llamacpp_placement_is_accepted_before_checkpoint_hashing() {
+    for budget in ["resources", "request", "kv_cache"] {
+        for profile_args in [false, true] {
+            let (directory, state, mut config, mut host) = fixture();
+            let profile = &mut host["runtime_profiles"]["local"];
+            profile["engine"] = json!("llamacpp");
+            profile["executable"] = json!("/opt/llama.cpp/bin/llama-server");
+            profile["build_fingerprint"] = json!("1.1.0+17152752");
+            profile["args"] = if profile_args {
+                json!(["--cpu-moe"])
+            } else {
+                json!([])
+            };
+            profile["security"]["deep_park"] = json!("disabled");
+            config["residency"] = json!("restart_only");
+            config["engine_config"] = if profile_args {
+                json!({})
+            } else {
+                json!({"llamacpp": {"n_gpu_layers": 0}})
+            };
+            config["engine_config"]["context_length"] = json!(1024);
+            if budget != "resources" {
+                config.as_object_mut().unwrap().remove("resources");
+                config["engine_config"]["memory"] = match budget {
+                    "request" => json!({"request": "16GiB"}),
+                    "kv_cache" => json!({"kv_cache": "4GiB"}),
+                    _ => unreachable!(),
+                };
+            }
+            let missing = directory.path().join("not-yet-materialized");
+            config["model"]["path"] = json!(missing);
+            let router = app(state.clone(), host);
+            let response = router
+                .clone()
+                .oneshot(request(
+                    "POST",
+                    "/management/v1/deployments",
+                    "declared",
+                    json!({"config":config,"activate":false}),
+                ))
+                .await
+                .unwrap();
+            let status = response.status();
+            let created = json_response(response).await;
+            assert_eq!(
+                status, 202,
+                "{budget}, profile_args={profile_args}: {created}"
+            );
+            let id = created["deployment_id"].as_str().unwrap();
+            config["routes"] = json!(["replacement"]);
+            let response = router
+                .oneshot(request(
+                    "PUT",
+                    &format!("/management/v1/deployments/{id}"),
+                    "replace",
+                    json!({"config":config,"expected_revision":1}),
+                ))
+                .await
+                .unwrap();
+            let status = response.status();
+            let replaced = json_response(response).await;
+            assert_eq!(
+                status, 202,
+                "{budget}, profile_args={profile_args}: {replaced}"
+            );
+            assert_eq!(replaced["revision"], "2", "{replaced}");
+            assert!(!missing.exists());
+            let owner = state.lock().unwrap();
+            assert!(!owner
+                .store()
+                .pending_checkpoint_digests()
+                .unwrap()
+                .is_empty());
+            assert!(owner.store().resource_snapshot().unwrap().owners.is_empty());
+        }
+    }
+}
+
+// A fixed placement argument on one host cannot hide a usable host that
+// publishes the same profile name with a different engine family.
+#[tokio::test]
+async fn mixed_profile_check_skips_only_the_no_budget_llama_candidate() {
+    let (_directory, state, _, _) = fixture();
+    let blocked = publish_host(&state, "host-llama", 'e', json!({}));
+    let available = publish_host(&state, "host-vllm", 'f', json!({}));
+    {
+        let owner = state.lock().unwrap();
+        for id in [&blocked, &available] {
+            owner
+                .store()
+                .record_host_version(
+                    id,
+                    &capyctl_store::host_versions::HostVersion {
+                        binary_version: "0.2.0".into(),
+                        compatibility: "supported".into(),
+                        reason: String::new(),
+                        capabilities: vec!["heartbeats".into(), "engine_groups".into()],
+                        recorded_at_ms: 1000,
+                    },
+                )
+                .unwrap();
+        }
+        let mut host: Value = serde_json::from_str(
+            &owner
+                .store()
+                .host_publication(&blocked)
+                .unwrap()
+                .unwrap()
+                .config_json,
+        )
+        .unwrap();
+        let profile = &mut host["runtime_profiles"]["local"];
+        profile["engine"] = json!("llamacpp");
+        profile["executable"] = json!("/opt/llama.cpp/bin/llama-server");
+        profile["build_fingerprint"] = json!("1.1.0+17152752");
+        profile["security"]["deep_park"] = json!("disabled");
+        profile["args"] = json!(["--cpu-moe"]);
+        owner
+            .store()
+            .publish_host_configuration(&capyctl_store::host_publication::HostPublication {
+                host_id: blocked.clone(),
+                config_json: host.to_string(),
+                boot_id: "boot-a".into(),
+                fingerprint: capyctl_config::remote_resources::policy_fingerprint(&host),
+                received_at_ms: 1001,
+            })
+            .unwrap();
+    }
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = calls.clone();
+    let allowed = available.clone();
+    let sources = move |target: &capyctl_store::managed_configuration::HostTarget,
+                        sources: Vec<String>|
+          -> capyctl_management::check::PinFuture {
+        assert_eq!(
+            target.host_id, allowed,
+            "the refused host must never pin or size"
+        );
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            Ok(sources
+                .into_iter()
+                .map(|source| capyctl_protocol::pb::PinnedSource {
+                    pinned: "example/model@0123456789abcdef0123456789abcdef01234567".into(),
+                    source,
+                    weight_bytes: Some(1 << 30),
+                    ..Default::default()
+                })
+                .collect())
+        })
+    };
+    let configuration =
+        Arc::new(SharedConfigurationSource::from_registry(state.clone(), "owner").unwrap());
+    let router = capyctl_management::check::router(configuration, Arc::new(sources), None).layer(
+        axum::Extension(capyctl_management::ui_sessions::Principal::Admin),
+    );
+    let mut config = json!({"name":"mixed","runtime_profile":"local","model":{"hf":"example/model"},
+        "residency":"restart_only","placement":{"hosts":["host-llama","host-vllm"]}});
+    let response = router
+        .clone()
+        .oneshot(
+            Request::post("/management/v1/deployments/check")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"config":config}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = json_response(response).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body["error"].is_null(), "{body}");
+    assert_eq!(
+        body["config"]["model"]["source"]["revision"], "0123456789abcdef0123456789abcdef01234567",
+        "{body}"
+    );
+    assert!(
+        !body["yaml"].as_str().unwrap().contains(&"0".repeat(40)),
+        "{body}"
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let blocked_host = body["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|host| host["host_id"] == blocked)
+        .unwrap();
+    assert!(blocked_host["config"].is_null(), "{body}");
+    assert_eq!(
+        blocked_host["code"], "llamacpp_split_memory_unsupported",
+        "{body}"
+    );
+    assert!(body["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|host| host["host_id"] == available));
+    config["topology"] = json!({"tensor_parallel":2});
+    let response = router
+        .oneshot(
+            Request::post("/management/v1/deployments/check")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"config":config}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = json_response(response).await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(
+        body["error"]["code"], "llamacpp_split_memory_unsupported",
+        "{body}"
+    );
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "a group must refuse before contacting any member's source provider"
+    );
 }
 
 // T49 T07 (SPEC R01; ADR 0038 amendment): explicit held-out profiles are

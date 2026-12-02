@@ -203,7 +203,7 @@ pub fn validate_deployment_value(
     match (hosts, instances.group.as_ref()) {
         ([], _) => {
             let mut unchecked = vec![
-                "resolution against a host: pass --host <host.yaml> to check the runtime profile, placement, the host's devices and capacity, and timeouts, and to see the host's defaults; a TensorFold profile under another name than tensorfold is recognised only there",
+                "resolution against a host: pass --host <host.yaml> to check the runtime profile, placement, the host's devices and capacity, and timeouts, and to see the host's defaults; named profiles (including their engine family and fixed arguments) are recognised only there",
             ];
             unchecked.extend_from_slice(REQUIRES_SERVER);
             let mut out = json!({
@@ -219,12 +219,14 @@ pub fn validate_deployment_value(
             {
                 out["resources"] = phases;
             }
-            // SPEC §7.2 / T26: numeric GPU-layer counts are only a possible
-            // split until metadata is known; warn without refusing them.
+            // Without a host only a literal engine family is known. Named
+            // profiles and their fixed arguments require --host.
             if let Some(engine) = deployment["runtime_profile"]
                 .as_str()
                 .and_then(capyctl_config::engine_policy::Engine::from_name)
             {
+                capyctl_config::llamacpp::check_split_memory(deployment, engine, &[])
+                    .map_err(|e| named(file, Some(kind), &e))?;
                 if let Some(note) =
                     capyctl_config::llamacpp::split_memory_warning(deployment, engine, &[])
                 {
@@ -342,6 +344,8 @@ fn resolve_on_host(
             ),
         });
     }
+    capyctl_config::llamacpp::check_split_memory_on_host(deployment, host_document)
+        .map_err(refused)?;
     // Unnamed device claims take this host's devices, and the per-host recipe
     // carries no deployment-level field. ADR 0028 §2: a group member's recipe
     // keeps its rank-ordered host list, so it resolves as the group it is (as
@@ -447,8 +451,8 @@ fn resolve_on_host(
     // certified version and checkpoint runs as an uncertified setup, said
     // here as notes, never as a refusal.
     let mut notes = capyctl_config::tensorfold_native::deployment_notes(&effective, true);
-    // SPEC §7.2 / T26, issue #337: a positive layer count might cover the
-    // entire model. Preserve acceptance and the existing conservative charge.
+    // SPEC §7.2 / T26: declaring a budget preserves acceptance, with a note
+    // explaining the built-in engine's unchanged whole-model accounting.
     if let Some(note) = capyctl_config::llamacpp::split_memory_warning(
         deployment,
         effective.profile.engine,

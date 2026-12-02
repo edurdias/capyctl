@@ -1717,48 +1717,10 @@ pub fn resolve_effective_with_checkpoint(
         if names_native_profile(&document, host) {
             return Err(native_topology_refusal(false));
         }
-        return multi_gpu::resolve_auto(&document, host, facts)
-            .map_err(|error| with_split_memory_hint(error, &document, host));
+        return multi_gpu::resolve_auto(&document, host, facts);
     }
-    resolve_with(deployment, host, facts, Limits::Enforce).map_err(|error| {
-        let error = multi_gpu::with_fit_hint(error, &document, host, facts);
-        with_split_memory_hint(error, &document, host)
-    })
-}
-
-// SPEC §7.2 / T26, #337: a positive GPU-layer count is not proof of a
-// partial split. Keep the existing capacity refusal and accounting intact,
-// but explain the custom-engine alternative when whole-model sizing fails.
-fn with_split_memory_hint(
-    mut error: ConfigError,
-    document: &serde_json::Value,
-    host: &serde_json::Value,
-) -> ConfigError {
-    if !error.detail.starts_with("insufficient_device_memory")
-        && !error.detail.contains("derived_kv_cache_bytes=")
-        && !error
-            .detail
-            .contains("weights fill the declared Ready allocation")
-    {
-        return error;
-    }
-    let Ok(completed) = crate::deployment_defaults::for_host(document, host) else {
-        return error;
-    };
-    let engine = completed
-        .get("runtime_profile")
-        .and_then(serde_json::Value::as_str)
-        .and_then(|name| host.get("runtime_profiles")?.get(name))
-        .and_then(|profile| profile.get("engine"))
-        .and_then(serde_json::Value::as_str)
-        .and_then(Engine::from_name);
-    if let Some(warning) =
-        engine.and_then(|engine| crate::llamacpp::split_memory_warning(&completed, engine, &[]))
-    {
-        error.detail.push_str("; ");
-        error.detail.push_str(&warning);
-    }
-    error
+    resolve_with(deployment, host, facts, Limits::Enforce)
+        .map_err(|error| multi_gpu::with_fit_hint(error, &document, host, facts))
 }
 
 /// One resolution of an explicit deployment (no `auto`); with
@@ -1819,9 +1781,6 @@ fn resolve_with(
         .get(&d.runtime_profile)
         .ok_or_else(|| invalid("runtime_profile", "unknown runtime profile"))?
         .clone();
-    // SPEC §7.2 / T26, #337: neither declared memory nor resources make the
-    // built-in engine's split system-RAM portion accountable.
-    crate::llamacpp::check_split_memory(deployment, raw_profile.engine, &raw_profile.args)?;
     d.engine_config
         .check_memory_share_engine(raw_profile.engine)?;
     // ADR 0039 §4, beside `lmcache_declaration` above: the deployment's
@@ -2288,19 +2247,23 @@ fn resolve_with(
     // device allocation alone: the request sizes the engine on the card (vLLM's
     // utilization, SGLang's static fraction), and the system allocation beside
     // it is the engine process's host RAM, which the card does not hold.
-    let declared_ready_total = declared_resources.as_ref().map(|resources| {
-        let on_device = |domain: &str| {
-            host.domains
-                .get(domain)
-                .is_some_and(|policy| policy.memory == DomainMemory::Device)
-        };
-        let ready = &resources.ready.allocations;
-        let discrete = ready.iter().any(|a| on_device(&a.domain));
-        ready
-            .iter()
-            .filter(|a| !discrete || on_device(&a.domain))
-            .fold(0_i64, |total, a| total.saturating_add(a.bytes))
-    });
+    let (declared_ready_total, on_device) = match &declared_resources {
+        Some(resources) => {
+            let on_device = |domain: &str| {
+                host.domains
+                    .get(domain)
+                    .is_some_and(|policy| policy.memory == DomainMemory::Device)
+            };
+            let ready = &resources.ready.allocations;
+            let discrete = ready.iter().any(|a| on_device(&a.domain));
+            let total = ready
+                .iter()
+                .filter(|a| !discrete || on_device(&a.domain))
+                .fold(0_i64, |total, a| total.saturating_add(a.bytes));
+            (Some(total), discrete)
+        }
+        None => (None, device_sizing.is_some()),
+    };
     // ADR 0033 §9, §14: `lmcache: required` is refused here when the
     // deployment and its profile alone keep LMCache off; what the host
     // decides (its settings, its capabilities, the GPU) is placement's.
@@ -2376,6 +2339,17 @@ fn resolve_with(
             return Err(invalid("residency", reason));
         }
     }
+    // New revisions and their first provisional measurement use the current
+    // whole-model failure remedy. Measured revisions keep their accepted rules.
+    let placement = if (!facts.accepted_revision || facts.provisional_measurement)
+        && on_device
+        && (declared_ready_total.is_some() || d.engine_config.states_memory())
+    {
+        crate::llamacpp::placement_reason(deployment, profile.engine, &profile.args)
+            .map(|(reason, _)| reason)
+    } else {
+        None
+    };
     let mut engine_config = engine_config::normalize_engine_config(
         d.engine_config,
         engine_config::EngineInputs {
@@ -2405,6 +2379,7 @@ fn resolve_with(
             observed_total_required: core::single_domain(&devices, &host)
                 .is_some_and(|domain| domain.memory == DomainMemory::Unified),
             draft_declared: model.draft.is_some(),
+            llamacpp_placement: placement.as_deref(),
         },
     )?;
     if let Some(topology) = member_of {
@@ -2467,6 +2442,7 @@ fn resolve_with(
                     communication: multi_gpu::communication_allowance(ranks),
                 },
                 limits,
+                placement.as_deref(),
             )?;
             // ADR 0019 amendment 2026-11-30 / T54: only a changed cold
             // host charge records the new derivation. mmap GGUF and ordinary

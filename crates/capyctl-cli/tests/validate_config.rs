@@ -63,13 +63,14 @@ fn listing(root: &Path) -> Vec<PathBuf> {
     entries
 }
 
-// T03 T26 / SPEC §7.2, issue #337: known splits fail offline, even when
-// neither a checkpoint nor a host is available to inspect.
+// T03 T26 / SPEC §7.2: placement without a budget fails offline,
+// before either a checkpoint or host is needed.
 #[test]
 fn validation_refuses_llamacpp_cpu_offload_before_reading_a_checkpoint() {
     let dir = tempfile::tempdir().unwrap();
     for options in [
         "llamacpp: {n_gpu_layers: 0}",
+        "llamacpp: {n_gpu_layers: 20}",
         "accept_extra_args: true\n  extra_args: [--cpu-moe]",
         "accept_extra_args: true\n  extra_args: [--override-tensor, '.*=CPU']",
     ] {
@@ -78,7 +79,7 @@ fn validation_refuses_llamacpp_cpu_offload_before_reading_a_checkpoint() {
             "split.yaml",
             &format!(
                 "name: split\nengine: llamacpp\nmodel: /missing/checkpoint\n\
-                 resources: {{gpu: 7GiB, ram: 12GiB}}\nengine_config:\n  {options}\n"
+                 engine_config:\n  {options}\n"
             ),
         );
         let before = listing(dir.path());
@@ -86,21 +87,16 @@ fn validation_refuses_llamacpp_cpu_offload_before_reading_a_checkpoint() {
         assert_eq!(code, 2, "{raw}");
         assert_eq!(value["code"], "invalid_config", "{raw}");
         assert!(raw.contains("llamacpp_split_memory_unsupported"), "{raw}");
-        assert!(raw.contains("whole-model GPU"), "{raw}");
-        assert!(raw.contains("system RAM"), "{raw}");
         assert!(raw.contains("capyctl engine add --custom"), "{raw}");
-        assert!(
-            raw.contains("resources.gpu") && raw.contains("resources.ram"),
-            "{raw}"
-        );
+        assert!(raw.contains("engine_config.memory.request"), "{raw}");
         assert_eq!(listing(dir.path()), before);
     }
 }
 
-// T03 T26 / SPEC §7.2: a positive layer count may cover every model layer.
-// Without metadata it is a warning, never a new refusal.
+// T03 T26: a declared budget preserves acceptance and explains whole-model
+// accounting rather than promising CPU/GPU split accounting.
 #[test]
-fn validation_warns_about_uncertain_llamacpp_gpu_layers() {
+fn validation_notes_llamacpp_whole_model_accounting() {
     let dir = tempfile::tempdir().unwrap();
     let file = write(
         dir.path(),
@@ -112,7 +108,10 @@ fn validation_warns_about_uncertain_llamacpp_gpu_layers() {
     assert_eq!(code, 0, "{raw}");
     assert_eq!(value["valid"], true, "{raw}");
     let notes = value["notes"].to_string();
-    assert!(notes.contains("may request a CPU/GPU split"), "{raw}");
+    assert!(
+        notes.contains("reserves GPU memory for the whole model"),
+        "{raw}"
+    );
     assert!(notes.contains("capyctl engine add --custom"), "{raw}");
 }
 
@@ -130,9 +129,19 @@ fn validation_checks_llamacpp_offload_in_a_named_host_profile() {
     profile["security"]["deep_park"] = json!("disabled");
     let host = write(dir.path(), "host.yaml", &host.to_string());
     let mut deployment = deployment_document();
+    deployment["engine_config"] = json!({});
+    deployment.as_object_mut().unwrap().remove("resources");
     deployment["residency"] = json!("restart_only");
     deployment["model"]["path"] = json!("/missing/checkpoint");
     let file = write(dir.path(), "deployment.yaml", &deployment.to_string());
+    let (code, value, raw) = validate(&["--file", file.to_str().unwrap()]);
+    assert_eq!(code, 0, "{raw}");
+    assert!(
+        value["requires_server"]
+            .to_string()
+            .contains("named profiles"),
+        "{raw}"
+    );
     let (code, _, raw) = validate(&[
         "--file",
         file.to_str().unwrap(),
@@ -142,6 +151,53 @@ fn validation_checks_llamacpp_offload_in_a_named_host_profile() {
     assert_eq!(code, 2, "{raw}");
     assert!(raw.contains("llamacpp_split_memory_unsupported"), "{raw}");
     assert!(raw.contains("--cpu-moe"), "{raw}");
+}
+
+#[test]
+fn validation_accepts_declared_llamacpp_placement_budgets_offline() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = host_document(dir.path());
+    let profile = &mut host["runtime_profiles"]["local"];
+    profile["engine"] = json!("llamacpp");
+    profile["executable"] = json!("/opt/llama.cpp/bin/llama-server");
+    profile["build_fingerprint"] = json!("1.1.0+17152752");
+    profile["security"]["deep_park"] = json!("disabled");
+    let host_file = write(dir.path(), "host.yaml", &host.to_string());
+    for budget in [
+        json!({"resources": {"gpu": "7GiB", "ram": "12GiB"}}),
+        json!({"engine_config": {"memory": {"request": "16GiB"}}}),
+        json!({"engine_config": {"memory": {"kv_cache": "4GiB"}}}),
+    ] {
+        for option in [
+            json!({"llamacpp": {"n_gpu_layers": 0}}),
+            json!({"llamacpp": {"n_gpu_layers": 20}}),
+            json!({"accept_extra_args": true, "extra_args": ["--cpu-moe"]}),
+        ] {
+            let mut document = json!({
+                "name": "declared", "engine": "llamacpp", "model": "/missing/checkpoint",
+                "residency": "restart_only",
+                "engine_config": option,
+            });
+            document["engine_config"]["context_length"] = json!(1024);
+            if let Some(resources) = budget.get("resources") {
+                document["resources"] = resources.clone();
+            } else {
+                document["engine_config"]["memory"] = budget["engine_config"]["memory"].clone();
+            }
+            let file = write(dir.path(), "declared.yaml", &document.to_string());
+            let (code, value, raw) = validate(&["--file", file.to_str().unwrap()]);
+            assert_eq!(code, 0, "{raw}");
+            assert_eq!(value["valid"], true, "{raw}");
+            let (code, value, raw) = validate(&[
+                "--file",
+                file.to_str().unwrap(),
+                "--host",
+                host_file.to_str().unwrap(),
+            ]);
+            assert_eq!(code, 0, "{raw}");
+            assert_eq!(value["valid"], true, "{raw}");
+        }
+    }
 }
 
 // T03

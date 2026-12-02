@@ -316,6 +316,14 @@ pub struct CheckpointFacts {
     /// (`resources::validate_device_coverage`, added 2026-10-20) is checked
     /// only when a revision is written. Never set for a new resolution.
     pub accepted_revision: bool,
+    /// First measurement of a provisional revision that has never run.
+    /// Only selects the llama.cpp whole-model failure remedy; it does not
+    /// enable new acceptance rules on a stored revision. Never persisted.
+    pub provisional_measurement: bool,
+    /// A source-preserving policy resize of an accepted llama.cpp revision.
+    /// Only preserves its no-budget placement's provisional acceptance; all
+    /// other new-revision rules still apply. Never persisted.
+    pub policy_resize_llamacpp_placement: bool,
 }
 
 impl CheckpointFacts {
@@ -612,6 +620,7 @@ fn llamacpp_kv_cache(
     raw: &RawEngineConfig,
     inputs: &EngineInputs<'_>,
     extra_args: &[String],
+    refusal: Option<&crate::context_fit::llamacpp::DerivationRefusal>,
 ) -> Result<i64, ConfigError> {
     use capyctl_domain::gguf::GgufKv;
     const PATH: &str = "engine_config.memory.kv_cache";
@@ -644,20 +653,15 @@ fn llamacpp_kv_cache(
         GgufKv::Refused(refusal) => return Err(declare(refusal.reason())),
         GgufKv::Attention(shape) => shape,
     };
+    if let Some(reason) = refusal {
+        return Err(declare(reason.reason()));
+    }
     let args: Vec<String> = inputs
         .profile_args
         .iter()
         .chain(extra_args)
         .cloned()
         .collect();
-    let n_gpu_layers = raw
-        .llamacpp
-        .as_ref()
-        .and_then(|llamacpp| llamacpp.n_gpu_layers)
-        .unwrap_or_default();
-    if let Some(reason) = crate::context_fit::llamacpp::derivation_refusal(n_gpu_layers, &args) {
-        return Err(declare(&reason));
-    }
     crate::context_fit::llamacpp::kv_cache_bytes(
         &shape,
         context_length,
@@ -736,6 +740,7 @@ fn device_request_from_weights(
     weights: Option<i64>,
     kv_cache: Option<i64>,
     legacy_floor: bool,
+    placement: Option<&str>,
 ) -> Result<Option<i64>, ConfigError> {
     let Some(kv) = kv_cache else {
         return Ok(None);
@@ -771,7 +776,7 @@ fn device_request_from_weights(
         } else {
             ", and the engine's CUDA context and graphs"
         };
-        return Err(invalid(
+        return Err(crate::llamacpp::whole_model_refusal(
             "engine_config.memory.request",
             format!(
                 "insufficient_device_memory: the deployment needs {charged} bytes of device \
@@ -780,6 +785,7 @@ fn device_request_from_weights(
                  smaller or quantized checkpoint",
                 device.managed_limit
             ),
+            placement,
         ));
     }
     Ok(Some(request))
@@ -811,6 +817,8 @@ pub(super) struct EngineInputs<'a> {
     /// ADR 0008 amendment 2026-10-08: the deployment declares its drafter's
     /// source (`model.draft`), which CapyCTL renders to the engine.
     pub(super) draft_declared: bool,
+    /// New-revision CPU placement on a discrete domain; never affects sizing.
+    pub(super) llamacpp_placement: Option<&'a str>,
 }
 
 /// ADR 0014 §5 (P2) inputs, all in bytes.
@@ -835,6 +843,13 @@ pub type ResolvedMemory = (MemoryRequest, Vec<(&'static str, SettingSource)>);
 /// required: an engine's own default takes all free memory (SPEC §7.1).
 /// Returns the request and which fields were derived.
 pub fn resolve_memory(inputs: MemoryInputs) -> Result<ResolvedMemory, ConfigError> {
+    resolve_memory_with_placement(inputs, None)
+}
+
+fn resolve_memory_with_placement(
+    inputs: MemoryInputs,
+    placement: Option<&str>,
+) -> Result<ResolvedMemory, ConfigError> {
     const PATH: &str = "engine_config.memory";
     let overflow = || invalid(PATH, "memory arithmetic overflows");
     if inputs.request.is_none()
@@ -912,7 +927,7 @@ pub fn resolve_memory(inputs: MemoryInputs) -> Result<ResolvedMemory, ConfigErro
                 .and_then(|rest| rest.checked_sub(inputs.margin))
                 .ok_or_else(overflow)?;
             if kv <= 0 {
-                return Err(invalid(
+                return Err(crate::llamacpp::whole_model_refusal(
                     "engine_config.memory.kv_cache",
                     format!(
                         "the derived KV cache (request_bytes={request} minus \
@@ -920,6 +935,7 @@ pub fn resolve_memory(inputs: MemoryInputs) -> Result<ResolvedMemory, ConfigErro
                          (derived_kv_cache_bytes={kv})",
                         inputs.margin
                     ),
+                    placement,
                 ));
             }
             derived.push(("memory.kv_cache", SettingSource::Derived));
@@ -938,9 +954,10 @@ pub fn resolve_memory(inputs: MemoryInputs) -> Result<ResolvedMemory, ConfigErro
     }
     if let Some(weights) = inputs.weights {
         if weights.checked_add(kv_cache).ok_or_else(overflow)? > request {
-            return Err(invalid(
+            return Err(crate::llamacpp::whole_model_refusal(
                 PATH,
                 "the checkpoint's weights plus the KV cache exceed the memory request",
+                placement,
             ));
         }
     }
@@ -1054,6 +1071,7 @@ pub(super) fn derive_resources(
     weights_bytes: Option<i64>,
     overheads: Overheads,
     limits: Limits,
+    placement: Option<&str>,
 ) -> Result<RecipeFootprints, ConfigError> {
     let overhead = overheads.device;
     let mut domains = BTreeSet::new();
@@ -1083,6 +1101,7 @@ pub(super) fn derive_resources(
             weights_bytes,
             overheads,
             limits,
+            placement,
         });
     }
     let domain =
@@ -1110,6 +1129,7 @@ pub(super) fn derive_resources(
             weights_bytes,
             overheads,
             limits,
+            placement,
         });
     }
     // Re-review (parity rule): the engine's CUDA context and graphs sit
@@ -1161,6 +1181,7 @@ struct DiscreteInputs<'a> {
     weights_bytes: Option<i64>,
     overheads: Overheads,
     limits: Limits,
+    placement: Option<&'a str>,
 }
 
 /// Discrete GPU design §3 (ADR 0019): VRAM in the device domain, the engine's host
@@ -1184,6 +1205,7 @@ fn derive_discrete(inputs: DiscreteInputs<'_>) -> Result<RecipeFootprints, Confi
         weights_bytes,
         overheads,
         limits,
+        placement,
     } = inputs;
     let ranks = u32::try_from(device_domains.len()).unwrap_or(u32::MAX);
     let systems: Vec<&String> = host
@@ -1245,7 +1267,7 @@ fn derive_discrete(inputs: DiscreteInputs<'_>) -> Result<RecipeFootprints, Confi
             .map(|domain| domain.managed_limit)
             .filter(|limit| active > *limit)
         {
-            return Err(invalid(
+            return Err(crate::llamacpp::whole_model_refusal(
                 "engine_config.memory.request",
                 if ranks > 1 {
                     format!(
@@ -1262,6 +1284,7 @@ fn derive_discrete(inputs: DiscreteInputs<'_>) -> Result<RecipeFootprints, Confi
                          context and graphs), above the {limit} bytes the device domain manages"
                     )
                 },
+                placement,
             ));
         }
     }
@@ -1921,6 +1944,33 @@ pub(super) fn normalize_engine_config(
             .map_err(|reason| invalid("model.draft", reason))?;
     }
 
+    // Placement already prevents automatic sizing. Refuse it before missing
+    // facts, but leave mlock and draft-cache refusals after a pending header.
+    let llamacpp_refusal = if engine == Engine::Llamacpp
+        && !raw.states_memory()
+        && inputs.declared_ready_total.is_none()
+    {
+        let layers = raw
+            .llamacpp
+            .as_ref()
+            .and_then(|llamacpp| llamacpp.n_gpu_layers)
+            .unwrap_or_default();
+        crate::context_fit::llamacpp::launch_derivation_refusal(
+            layers,
+            inputs.profile_args,
+            &extra_args,
+        )
+    } else {
+        None
+    };
+    if !inputs.facts.accepted_revision && !inputs.facts.policy_resize_llamacpp_placement {
+        if let Some((crate::context_fit::llamacpp::DerivationRefusal::Placement(reason), path)) =
+            &llamacpp_refusal
+        {
+            return Err(crate::llamacpp::missing_placement_budget(path, reason));
+        }
+    }
+
     // ADR 0029 §5, §9 (ADR 0014 §7): a llama.cpp window is checked and its
     // request sized against the GGUF the host reads beside the weights, so
     // until a host measured the checkpoint the revision is provisional,
@@ -2120,7 +2170,12 @@ pub(super) fn normalize_engine_config(
         && declared_request.is_none()
         && inputs.declared_ready_total.is_none();
     let kv_cache = if kv_derived {
-        Some(llamacpp_kv_cache(&raw, &inputs, &extra_args)?)
+        Some(llamacpp_kv_cache(
+            &raw,
+            &inputs,
+            &extra_args,
+            llamacpp_refusal.as_ref().map(|(reason, _)| reason),
+        )?)
     } else {
         kv_cache
     };
@@ -2147,9 +2202,14 @@ pub(super) fn normalize_engine_config(
         (true, Engine::Llamacpp) => match (inputs.declared_ready_total, inputs.facts.weights_bytes)
         {
             (Some(total), Some(weights)) if weights >= total => {
-                return Err(invalid(
+                return Err(crate::llamacpp::whole_model_refusal(
                     "resources",
-                    "the checkpoint's weights fill the declared Ready allocation; raise it",
+                    if inputs.llamacpp_placement.is_some() {
+                        "the checkpoint's weights fill the declared Ready allocation"
+                    } else {
+                        "the checkpoint's weights fill the declared Ready allocation; raise it"
+                    },
+                    inputs.llamacpp_placement,
                 ));
             }
             (Some(total), weights) => Some(total - weights.unwrap_or(0)),
@@ -2180,6 +2240,7 @@ pub(super) fn normalize_engine_config(
                 .map(|weights| weights.saturating_add(state_reserve.unwrap_or(0))),
             kv_cache,
             engine == Engine::Vllm && inputs.facts.legacy_vllm_device_floor,
+            inputs.llamacpp_placement,
         )?,
         _ => None,
     };
@@ -2231,13 +2292,16 @@ pub(super) fn normalize_engine_config(
             Vec::new(),
         )
     } else {
-        resolve_memory(MemoryInputs {
-            request: device_request.or(declared_request),
-            kv_cache,
-            declared_ready_total: inputs.declared_ready_total,
-            weights: bounding_weights,
-            margin,
-        })?
+        resolve_memory_with_placement(
+            MemoryInputs {
+                request: device_request.or(declared_request),
+                kv_cache,
+                declared_ready_total: inputs.declared_ready_total,
+                weights: bounding_weights,
+                margin,
+            },
+            inputs.llamacpp_placement,
+        )?
     };
     memory.weights_bytes = inputs.facts.weights_bytes;
     memory.share = share;

@@ -422,44 +422,94 @@ const OFFLOADING: &[&str] = &[
     "--no-kv-offload",
 ];
 
+/// Why automatic sizing is unavailable; placement failures also explain the
+/// built-in engine's whole-model reservation on a discrete GPU.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DerivationRefusal {
+    Placement(String),
+    Other(String),
+}
+
+impl DerivationRefusal {
+    pub fn reason(&self) -> &str {
+        match self {
+            Self::Placement(reason) | Self::Other(reason) => reason,
+        }
+    }
+}
+
 /// ADR 0029 §9: why the arguments (installation's, then deployment's) or the
 /// layer count keep the KV cache from being derived, if they do: weights or
 /// cache off the GPU, an `mlock` load mode, or a draft context (a draft
 /// model or a `draft-*` speculative type) whose own cache is not derived.
-pub fn derivation_refusal(n_gpu_layers: LlamacppGpuLayers, args: &[String]) -> Option<String> {
+pub fn derivation_refusal(
+    n_gpu_layers: LlamacppGpuLayers,
+    args: &[String],
+) -> Option<DerivationRefusal> {
     if let LlamacppGpuLayers::Count(layers) = n_gpu_layers {
-        return Some(format!(
-            "engine_config.llamacpp.n_gpu_layers {layers} keeps layers off the GPU"
-        ));
+        return Some(DerivationRefusal::Placement(if layers == 0 {
+            "engine_config.llamacpp.n_gpu_layers 0 requests CPU-only execution".to_owned()
+        } else {
+            format!("engine_config.llamacpp.n_gpu_layers {layers} sets GPU layer placement")
+        }));
     }
     let options = parse_options(args).ok()?;
+    if let Some(option) = options
+        .iter()
+        .find(|option| OFFLOADING.contains(&option.name.as_str()))
+    {
+        return Some(DerivationRefusal::Placement(format!(
+            "`{}` sets weight or KV-cache placement",
+            option.name
+        )));
+    }
     for option in &options {
         let name = option.name.as_str();
         let value = option.value.as_deref().unwrap_or_default();
-        if OFFLOADING.contains(&name) {
-            return Some(format!(
-                "`{name}` keeps weights or the KV cache off the GPU"
-            ));
-        }
         if name == "--load-mode" && value.split('+').any(|mode| mode == "mlock") {
-            return Some(format!(
+            return Some(DerivationRefusal::Other(format!(
                 "`--load-mode {value}` locks a host copy of the weights"
-            ));
+            )));
         }
         if DRAFT_MODEL.contains(&name) {
-            return Some(format!(
+            return Some(DerivationRefusal::Other(format!(
                 "`{name}` loads a draft model whose own context keeps a KV cache"
-            ));
+            )));
         }
         if name == "--spec-type" {
             if let Some(kind) = value.split(',').find(|kind| kind.starts_with("draft-")) {
-                return Some(format!(
+                return Some(DerivationRefusal::Other(format!(
                     "`--spec-type {kind}` keeps a draft context whose KV cache is not measured"
-                ));
+                )));
             }
         }
     }
     None
+}
+
+/// Classify installation and deployment arguments without copying them,
+/// retaining the source of placement and preferring it over cache-layout reasons.
+pub(crate) fn launch_derivation_refusal(
+    layers: LlamacppGpuLayers,
+    profile_args: &[String],
+    extra_args: &[String],
+) -> Option<(DerivationRefusal, &'static str)> {
+    let profile = derivation_refusal(layers, profile_args);
+    if matches!(profile, Some(DerivationRefusal::Placement(_))) {
+        let path = if matches!(layers, LlamacppGpuLayers::Count(_)) {
+            "engine_config.llamacpp.n_gpu_layers"
+        } else {
+            "runtime_profile.args"
+        };
+        return profile.map(|reason| (reason, path));
+    }
+    let extra = derivation_refusal(LlamacppGpuLayers::All, extra_args);
+    if matches!(extra, Some(DerivationRefusal::Placement(_))) {
+        return extra.map(|reason| (reason, "engine_config.extra_args"));
+    }
+    profile
+        .map(|reason| (reason, "runtime_profile.args"))
+        .or_else(|| extra.map(|reason| (reason, "engine_config.extra_args")))
 }
 
 /// ADR 0029 §9: whether the layer count or the arguments keep KV cache layers

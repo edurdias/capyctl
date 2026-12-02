@@ -998,6 +998,9 @@ impl crate::Store {
                 layout,
                 disk_tables: tables,
                 gguf,
+                // T42 / ADR 0029 §9: classify the existing bound's failure on
+                // first measurement without changing stored revision rules.
+                provisional_measurement: true,
                 ..Default::default()
             };
             // Final review I7 (design §7): each GPU of a multi-GPU host is
@@ -1151,7 +1154,10 @@ impl crate::Store {
                     // and numbers so a start is refused with it. ADR 0014 §7:
                     // any other reason is kept as the resolution's own text
                     // (its code, field and detail) so the operator learns why.
-                    let reason = if closed_refusal(&error.detail) {
+                    let reason = if error.code
+                        != capyctl_config::ConfigErrorCode::LlamacppSplitMemoryUnsupported
+                        && closed_refusal(&error.detail)
+                    {
                         error.detail.clone()
                     } else {
                         error.to_string()

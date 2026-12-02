@@ -172,6 +172,11 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     reason: 'The model’s memory needs, measured from its files, do not fit this configuration.',
     action: 'Open the details for file-selection guidance, or change the memory limits or placement and save again.',
   },
+  // T14 T44 / ADR 0029 §9: placement cannot bypass whole-model GPU sizing.
+  llamacpp_split_memory_unsupported: {
+    reason: 'This llama.cpp placement needs an explicit budget that meets built-in whole-model sizing.',
+    action: 'Declare a memory budget for built-in sizing, or use a custom engine with measured GPU and RAM resources for a real split on a discrete card.',
+  },
   // SPEC §8.2 / ADR 0014 A25: a fixed share keeps its admitted denominator.
   fixed_share_memory_total_changed: {
     reason: 'The host’s memory capacity changed since this model was deployed.',
@@ -418,4 +423,5 @@ export const UNKNOWN_FIT_REASONS: Record<string, string> = {
   host_offline: 'The host is not connected, so CapyCTL cannot tell whether the model fits.',
   no_observations: 'The host has not reported its memory yet, so CapyCTL cannot tell whether the model fits.',
   weights_unknown: 'The model’s size is not known until it is measured on the host, so CapyCTL cannot tell whether it fits.',
+  llamacpp_launch_weights_unknown: 'The GGUF files llama.cpp will load have not been measured yet, so CapyCTL cannot tell whether the model fits.',
 };

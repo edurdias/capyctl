@@ -570,30 +570,51 @@ missing, is refused.
 
 ### CPU-offloaded weights and cache
 
-The built-in llama.cpp integration accounts for the whole model in its GPU
-allocation; it cannot account separately for the system-RAM part of a split
-model. Declaring `resources: {gpu: 7GiB, ram: 12GiB}` does not change that
-accounting. Use a [custom engine with measured GPU and RAM resources](#example-llamacpp-cpu-offload)
-for CPU-offloaded weights or cache.
+For a new built-in llama.cpp deployment, placement settings require a
+declared budget: `engine_config.memory.request`,
+`engine_config.memory.kv_cache`, or `resources`. If none is present,
+CapyCTL refuses before checkpoint hashing, downloading or engine start with
+`llamacpp_split_memory_unsupported`, naming the setting. This covers any
+numeric `engine_config.llamacpp.n_gpu_layers` (including zero),
+`--override-tensor`, `--cpu-moe`, `--n-cpu-moe`, `--n-cpu-ffn` and
+`--no-kv-offload`, whether in deployment arguments or fixed engine-profile
+arguments. These settings prevent automatic sizing even when a particular
+value or model would not actually move memory to the CPU.
 
-Explicit split settings are refused early with
-`llamacpp_split_memory_unsupported`, before checkpoint hashing, downloading
-or starting an engine: `--cpu-moe` (`-cmoe`), a positive `--n-cpu-moe`
-(`-ncmoe`) or `--n-cpu-ffn` (`-ncffn`), `--override-tensor` (`-ot`) with
-CPU placement, `--no-kv-offload` (`-nkvo`), and
-`engine_config.llamacpp.n_gpu_layers: 0` (also `-ngl 0` or `-ngl=0` in raw
-arguments). The message names the setting found, whether it came from the
-deployment or the engine profile. Value-taking short forms are recognized
-with a separate value or `=value`. Recognizing these forms for early refusal
-does not make short options generally accepted by the built-in integration;
-other short-option uses still receive the existing argument-validation refusal.
+Declare any one of those budgets to pass this offline check; the usual
+host and checkpoint sizing checks still apply. A numeric GPU-layer count
+needs a budget even if it may cover every layer. It is never converted into
+a percentage of weight bytes. `n_gpu_layers: 0` is CPU-only, not a CPU/GPU
+split; it follows the same budget rule and still claims a device. Leave
+`n_gpu_layers` at `all` for automatic all-GPU sizing.
 
-A positive numeric `n_gpu_layers` is different: without the model's layer
-count it may mean some layers or all of them, so it warns about a possible
-split instead of refusing it. The existing sizing checks still apply; if the
-whole-model GPU bound later fails, the error also points to the custom-engine
-remedy. A numeric count is never converted into a percentage of weight bytes.
-Leave `n_gpu_layers` at `all` for the built-in all-GPU path.
+On unified memory, GPU and CPU allocations share one pool.
+`resources: {gpu: 7GiB, ram: 12GiB}` reserves their sum, 19 GiB, in that
+pool. A placement setting with a declared budget is accepted as before,
+subject to the existing sizing bounds.
+
+On a discrete GPU, the declared GPU and RAM figures charge separate
+domains, but the built-in sizing bound still requires the GPU allocation
+to hold the whole model. CPU-placement settings with a budget remain
+accepted with a note: the card is reserved for the whole model, and host
+memory for the CPU part is counted only through `resources.ram`, not
+through `engine_config.memory.*` alone. This also applies to CPU-only
+`n_gpu_layers: 0`. If the existing whole-model bound fails,
+`llamacpp_split_memory_unsupported` explains the limitation rather than
+suggesting a larger GPU budget as the only remedy. With a declared budget,
+this failure is reported before hashing only where the exact loaded model
+size is already known. Unknown local files may still finish checkpoint
+measurement before the corrected typed refusal is reported; declaring a
+budget does not promise a pre-hash check.
+The web fit preview does not substitute repository totals or previously
+recorded whole-checkpoint bytes for the selected GGUF files' loaded size.
+Without those exact facts, it reports the fit as unknown.
+
+The two remedies are to declare a budget for built-in sizing, or, for a
+real CPU/GPU split on a discrete card, use a
+[custom engine with measured GPU and RAM resources](#example-llamacpp-cpu-offload).
+Existing accepted revisions retain their accepted rules; these early checks
+do not make stored deployments unreadable.
 
 llama.cpp has no way to free its memory while it runs, so a llama.cpp model
 does not park, as TensorFold does not: `capyctl park deployment` refuses it,
@@ -1089,11 +1110,11 @@ users and has keys removed.
 
 ### Example: llama.cpp CPU offload
 
-Register the same `llama-server` binary as a custom engine so CapyCTL uses
-your measured split instead of built-in whole-model GPU sizing. This example
-keeps MoE experts in system RAM and the remaining layers on the GPU. The
-model directory must contain `model.gguf`; change that filename in the
-manifest if needed.
+For a real CPU/GPU split on a discrete card, register the same `llama-server`
+binary as a custom engine so CapyCTL uses your measured split instead of
+built-in whole-model GPU sizing. This example keeps MoE experts in system
+RAM and the remaining layers on the GPU. The model directory must contain
+`model.gguf`; change that filename in the manifest if needed.
 
 Save this as `llamacpp-split.yaml`:
 
