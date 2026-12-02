@@ -156,6 +156,73 @@ the standalone document under the state root. A loopback `http://` mirror is
 accepted there; a host downloads over `https://` only. `allowed_hosts` is a
 list, which has no flag or variable form: state it in the document.
 
+### Selecting model source files
+
+`model.source.huggingface.files` is an optional list of allow patterns for
+downloads, not a memory-sizing override. Patterns match whole
+repository-relative file paths, case-sensitively. `*` matches any run of
+characters, including `/`; `?` matches one character. Character classes are
+not supported. At most 256 patterns are allowed, each at most 256 bytes.
+A directory name alone, such as `original`, does not recursively select its
+contents. Metadata is not automatically included. Omitting `files`, or using
+an empty list, downloads the whole repository. The `hf:` shorthand cannot carry
+`files`; use the explicit `model.source.huggingface` form below. Changing the
+patterns changes the source-store directory and requires a fresh download.
+
+For example, a loader that needs these root files could use:
+
+```yaml
+model:
+  source:
+    huggingface:
+      repo: org/model
+      revision: <40-character commit>
+      files:
+        - config.json
+        - generation_config.json
+        - special_tokens_map.json
+        - tokenizer*
+        - chat_template.jinja
+        - model*.safetensors
+        - model.safetensors.index.json
+        - mtp.safetensors
+```
+
+This is illustrative, not a universal loader file list. Check the repository
+and loader before filtering: include all required configuration, tokenizer,
+template and weight files, including MTP weights when required. The
+`model*.safetensors` pattern also matches paths beginning with `model` that
+contain `/`; it is not a root-only glob. Add other required files explicitly.
+Checkpoint identity and source-store disk accounting cover every materialized
+file. All recognized weight files remain counted, regardless of whether a
+root safetensors index names them.
+
+When a valid root `model.safetensors.index.json` of at most 32 MiB names safe
+relative shard paths, transient diagnostics can summarize other recognized
+weight files by their total count and bytes and list at most the three largest.
+These files are not necessarily duplicates or unused by the engine. Listed
+paths are relative, limited to 256 bytes and contain only ASCII letters,
+digits and `._-/+=@`; other names are counted but not listed. The serialized
+diagnostic is limited to 4096 bytes. Missing, empty, malformed, oversized or
+unsafe indexes produce no outside-index diagnostic. Missing referenced shards
+do not prevent describing files outside the named set. Diagnostics never change
+measured weights, and malformed diagnostics do not reject a measurement.
+Diagnostics are computed only for control-plane sizing and digest measurement,
+not during launch, wake or park verification.
+
+If the derived KV cache is not positive, the refusal names the actual
+`request_bytes`, `weight_bytes`, `margin_bytes` and
+`derived_kv_cache_bytes`, all in bytes. `weight_bytes` means the weights this
+instance is sized with, not necessarily the whole checkpoint's weight total.
+Its stored diagnostic remains visible in refusal status. For a Hugging Face
+source, consider selecting files only after checking everything the loader
+needs. For any source, adjust memory
+limits or placement as needed, then reapply the deployment document for fresh
+sizing. Existing recorded revisions are not rewritten.
+`checkpoint_unusable` remains the checkpoint refusal code.
+
+### Speculative draft sources
+
 A deployment may declare its speculative drafter's weights as a source of
 their own, `model.draft`, in the deployment document only (deployment fields
 are YAML-only, as every other deployment field). It takes every spelling
@@ -181,6 +248,7 @@ model:
   source: {huggingface: {repo: org/model, revision: <40-character commit>}}
   draft: {http: {url: https://example.com/draft.tar, sha256: <64 hex>, archive: tar}}
 ```
+
 
 `speculation: off` is an optional deployment-only field. It declares real
 no-speculation intent, including built-in MTP: a `model.draft` or enabling

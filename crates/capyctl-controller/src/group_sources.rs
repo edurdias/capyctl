@@ -42,6 +42,8 @@ pub struct Materialized {
     pub provenance: capyctl_config::effective::DigestProvenance,
     /// ADR 0014 amendment A20: the tables read beside them.
     pub tables: Option<capyctl_domain::disk_tables::CheckpointTables>,
+
+    pub other_weight_files_json: String,
 }
 
 /// Why one host has no verified copy.
@@ -275,6 +277,8 @@ impl SourceDriver for RemoteGroupSources {
             layout: measured.layout,
             provenance: measured.provenance,
             tables: measured.tables,
+
+            other_weight_files_json: measured.other_weight_files_json,
         })
     }
 }
@@ -339,6 +343,8 @@ mod tests {
             layout: None,
             provenance: Default::default(),
             tables: None,
+
+            other_weight_files_json: String::new(),
         }
     }
 

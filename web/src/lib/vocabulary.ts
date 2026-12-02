@@ -159,9 +159,10 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     reason: 'The model’s files do not match the ones recorded for it.',
     action: 'Check the model files on the host, or deploy a new version of the model.',
   },
+  // weight_bytes is the weights this instance is sized with, not the source total.
   checkpoint_unusable: {
     reason: 'The model’s memory needs, measured from its files, do not fit this configuration.',
-    action: 'Change the memory limits or placement and save the model again.',
+    action: 'Open the details for file-selection guidance, or change the memory limits or placement and save again.',
   },
   // SPEC §8.2 / ADR 0014 A25: a fixed share keeps its admitted denominator.
   fixed_share_memory_total_changed: {

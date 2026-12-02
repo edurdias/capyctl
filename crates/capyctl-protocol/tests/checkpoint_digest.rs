@@ -138,6 +138,7 @@ fn evidence(state: &str, digest: &str) -> pb::CheckpointDigestEvidence {
         model_type: String::new(),
         kv_bytes_per_token: 0,
         pool_context_tokens: 0,
+        other_weight_files_json: String::new(),
     }
 }
 
@@ -259,6 +260,32 @@ fn a_launch_plan_carries_the_recorded_checkpoint_additively() {
         let mut plan = launch_plan();
         edit(&mut plan);
         assert!(decode(pb::execute_member::Action::LaunchSingle(plan)).is_err());
+    }
+}
+
+// Transient diagnostics must never invalidate authenticated measurement facts.
+#[test]
+fn checkpoint_results_ignore_malformed_other_weight_file_evidence() {
+    let command = digest_command("");
+    let mut measured = evidence("computed", DIGEST);
+
+    measured.other_weight_files_json =
+        r#"{"file_count":1,"total_bytes":9,"files":[{"path":"original.safetensors","bytes":9}]}"#
+            .into();
+    validate_result(&command, &result(&command, measured.clone())).unwrap();
+    measured.other_weight_files_json.clear();
+    validate_result(&command, &result(&command, measured.clone())).unwrap();
+    for invalid in [
+        "{}",
+        r#"{"file_count":1,"total_bytes":9,"files":[{"path":"","bytes":9}]}"#,
+        r#"{"file_count":1,"total_bytes":9,"files":[{"path":"../other.bin","bytes":9}]}"#,
+        "not json",
+    ] {
+        measured.other_weight_files_json = invalid.into();
+        assert!(
+            validate_result(&command, &result(&command, measured.clone())).is_ok(),
+            "{invalid}"
+        );
     }
 }
 

@@ -148,6 +148,7 @@ async fn the_supervisor_records_measurements_and_backs_off_after_refusals() {
     let measuring = Arc::new(Scripted {
         reachable: true,
         answer: Ok(Measured {
+            other_weight_files_json: String::new(),
             digest: digest.clone(),
             weights_bytes: 7,
             state_slot_bytes: None,
@@ -180,6 +181,7 @@ async fn a_recorded_digest_keeps_where_it_came_from() {
     let claiming = Arc::new(Scripted {
         reachable: true,
         answer: Ok(Measured {
+            other_weight_files_json: String::new(),
             digest: digest.clone(),
             weights_bytes: 7,
             state_slot_bytes: None,
@@ -201,6 +203,7 @@ async fn a_recorded_digest_keeps_where_it_came_from() {
     let fetched = Arc::new(Scripted {
         reachable: true,
         answer: Ok(Measured {
+            other_weight_files_json: String::new(),
             digest: digest.clone(),
             weights_bytes: 7,
             state_slot_bytes: None,
@@ -284,6 +287,50 @@ async fn the_embedded_source_measures_the_local_checkpoint() {
     assert_eq!(record.state, DigestState::Recorded);
     assert_eq!(record.digest, Some(expected.digest));
     assert_eq!(record.weights_bytes, Some(expected.weights_bytes));
+}
+
+// T14/T16: embedded sizing keeps no evidence; full measurement carries it.
+#[tokio::test]
+async fn embedded_measurement_preserves_other_weight_file_evidence() {
+    let f = fixture_on(|_, _, models| {
+        let model = models.join("toy");
+        std::fs::write(
+            model.join("model.safetensors.index.json"),
+            r#"{"weight_map":{"weight":"model.safetensors"}}"#,
+        )
+        .unwrap();
+        std::fs::write(model.join("original.safetensors"), "originals").unwrap();
+    });
+    let pending = f
+        .owner
+        .lock()
+        .unwrap()
+        .store()
+        .pending_checkpoint_digests()
+        .unwrap()
+        .remove(0);
+    let local = LocalDigests::new(Arc::new(CheckpointVerifier::in_memory()));
+    let sized = local.size(pending.clone()).await.unwrap();
+    let raw = measure_locally(
+        Arc::new(CheckpointVerifier::in_memory()),
+        &pending.effective,
+    )
+    .await
+    .unwrap();
+    assert_eq!(raw.1, 16);
+    assert!(
+        raw.7.is_empty(),
+        "the launch gate does not request diagnostics"
+    );
+    let measured = local.measure(pending).await.unwrap();
+    assert_eq!(sized.weights_bytes, 16);
+    assert_eq!(measured.weights_bytes, 16);
+
+    let files: Value = serde_json::from_str(&measured.other_weight_files_json).unwrap();
+    assert_eq!(
+        files,
+        json!({"file_count":1,"total_bytes":9,"files":[{"path":"original.safetensors","bytes":9}]})
+    );
 }
 
 // ADR 0014 §5 amendment A6 (found live 2026-10-02): the embedded host counts
@@ -855,6 +902,7 @@ async fn a_legacy_wake_measures_and_records_the_digest_first() {
         let digest = digest.clone();
         async move {
             Ok(Measured {
+                other_weight_files_json: String::new(),
                 digest,
                 weights_bytes: 7,
                 state_slot_bytes: None,
@@ -922,6 +970,7 @@ async fn a_legacy_wake_is_refused_on_mismatch_or_without_a_measurement() {
         "lab",
         || async {
             Ok(Measured {
+                other_weight_files_json: String::new(),
                 digest: format!("sha256:{}", "2".repeat(64)),
                 weights_bytes: 7,
                 state_slot_bytes: None,
@@ -958,6 +1007,7 @@ async fn a_first_placement_mismatch_is_refused_as_checkpoint_mismatch() {
         "lab",
         || async {
             Ok(Measured {
+                other_weight_files_json: String::new(),
                 digest: format!("sha256:{}", "2".repeat(64)),
                 weights_bytes: 7,
                 state_slot_bytes: None,
@@ -1003,6 +1053,7 @@ async fn a_first_placement_mismatch_is_refused_as_checkpoint_mismatch() {
             let digest = digest.clone();
             async move {
                 Ok(Measured {
+                    other_weight_files_json: String::new(),
                     digest,
                     weights_bytes: 7,
                     state_slot_bytes: None,
@@ -1144,6 +1195,12 @@ fn remote_evidence_carries_the_pool_basis_it_names() {
             provenance: "measured".into(),
             kv_bytes_per_token: bytes,
             pool_context_tokens: tokens,
+
+            other_weight_files_json: if state == "sized" {
+                String::new()
+            } else {
+                r#"{"file_count":1,"total_bytes":9,"files":[{"path":"original.safetensors","bytes":9}]}"#.into()
+            },
             ..Default::default()
         }),
         ..Default::default()
@@ -1152,9 +1209,81 @@ fn remote_evidence_carries_the_pool_basis_it_names() {
     assert_eq!(measured.pool_basis, Some(basis));
     let sized = sized_from(&result("sized", 147_456, 32_768)).unwrap();
     assert_eq!(sized.pool_basis, Some(basis));
+    assert!(measured
+        .other_weight_files_json
+        .contains("original.safetensors"));
     assert_eq!(
         measured_from(&result("computed", 0, 0)).unwrap().pool_basis,
         None
     );
     assert_eq!(sized_from(&result("sized", 0, 0)).unwrap().pool_basis, None);
+}
+
+#[test]
+fn oversized_remote_diagnostic_does_not_discard_the_measurement() {
+    let result = pb::MemberExecutionResult {
+        checkpoint: Some(pb::CheckpointDigestEvidence {
+            state: "computed".into(),
+            digest: format!("sha256:{}", "1".repeat(64)),
+            weights_bytes: 7,
+            provenance: "measured".into(),
+            other_weight_files_json: " ".repeat(4097),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let measured = measured_from(&result).unwrap();
+    assert_eq!(measured.weights_bytes, 7);
+    assert!(measured.other_weight_files_json.is_empty());
+}
+
+#[test]
+fn recording_an_unusable_measurement_preserves_the_source_aware_hint() {
+    let f = fixture(|deployment| {
+        deployment.as_object_mut().unwrap().remove("resources");
+        deployment["engine_config"] = json!({"memory":{"request":"10GiB"}});
+    });
+    let measured = Measured {
+        digest: format!("sha256:{}", "1".repeat(64)),
+        weights_bytes: 4 << 30,
+        state_slot_bytes: None,
+        layout: None,
+        provenance: DigestProvenance::Measured,
+        tables: None,
+        gguf: None,
+        model_type: None,
+        pool_basis: None,
+        other_weight_files_json:
+            r#"{"file_count":1,"total_bytes":900,"files":[{"path":"original.bin","bytes":900}]}"#
+                .into(),
+    };
+    assert_eq!(
+        record(
+            &f.owner,
+            &f.fence.deployment_id,
+            f.fence.revision,
+            "lab",
+            &measured,
+        )
+        .unwrap(),
+        RecordOutcome::Unusable
+    );
+    let reason = record_of(&f).diagnostic.unwrap();
+    assert!(reason.contains("weight_bytes=4294967296"), "{reason}");
+    assert!(
+        reason.contains("across the whole source (1 files, 900 bytes)"),
+        "{reason}"
+    );
+    assert!(
+        reason.contains("largest: original.bin (900 bytes)"),
+        "{reason}"
+    );
+    assert!(
+        reason.contains("Remove the copies the engine does not load"),
+        "{reason}"
+    );
+    assert!(
+        !reason.contains("model.source.huggingface.files"),
+        "{reason}"
+    );
 }

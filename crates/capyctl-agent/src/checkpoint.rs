@@ -297,6 +297,39 @@ pub(crate) fn is_weight(path: &str) -> bool {
     WEIGHT_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
 }
 
+/// SPEC §8.2 (#332): bounded, optional diagnostics; never an admission input.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct OtherWeightFiles {
+    pub file_count: u64,
+    pub total_bytes: u64,
+    pub files: Vec<OtherWeightFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OtherWeightFile {
+    pub path: String,
+    pub bytes: u64,
+}
+
+/// Log only when sizing evidence is produced, not when a launch is verified.
+pub fn log_weight_sizing(deployment: &str, weights_bytes: i64, files: &OtherWeightFiles) {
+    capyctl_domain::role_log::notice(
+        capyctl_domain::role_log::Level::Notice,
+        &weight_sizing_notice(deployment, weights_bytes, files),
+    );
+}
+
+fn weight_sizing_notice(deployment: &str, weights_bytes: i64, files: &OtherWeightFiles) -> String {
+    if files.file_count == 0 {
+        format!("Checkpoint sizing for {deployment}: {weights_bytes} counted checkpoint/drafter weight bytes")
+    } else {
+        format!(
+            "Checkpoint sizing for {deployment}: {weights_bytes} counted checkpoint/drafter weight bytes; whole source outside root index: {} files ({} bytes)",
+            files.file_count, files.total_bytes,
+        )
+    }
+}
+
 /// A checkpoint sized without hashing (`CheckpointVerifier::size`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CheckpointSize {
@@ -455,6 +488,19 @@ impl CheckpointVerifier {
         checkpoint: &Path,
     ) -> Result<CheckpointSize, CheckpointError> {
         self.size_within(model_store, checkpoint, Confinement::OwnRootOutside)
+            .map(|(size, _)| size)
+    }
+
+    /// Optional diagnostics for a sizing notice; ordinary `size` never reads
+    /// the index, including source previews and launch preparation.
+    pub fn size_with_diagnostics(
+        &self,
+        model_store: &Path,
+        checkpoint: &Path,
+    ) -> Result<(CheckpointSize, OtherWeightFiles), CheckpointError> {
+        let (size, walked) =
+            self.size_within(model_store, checkpoint, Confinement::OwnRootOutside)?;
+        Ok((size, weight_diagnostics(&walked)))
     }
 
     fn size_within(
@@ -462,7 +508,7 @@ impl CheckpointVerifier {
         model_store: &Path,
         checkpoint: &Path,
         confinement: Confinement,
-    ) -> Result<CheckpointSize, CheckpointError> {
+    ) -> Result<(CheckpointSize, Vec<Walked>), CheckpointError> {
         let opened = open_checkpoint(model_store, checkpoint, confinement)?;
         let walked = walk(&opened)?;
         let mut size = CheckpointSize {
@@ -482,7 +528,7 @@ impl CheckpointVerifier {
                     .ok_or(CheckpointError::TooLarge)?;
             }
         }
-        Ok(size)
+        Ok((size, walked))
     }
 
     /// ADR 0014 §5 amendment A6 (found live 2026-10-02): the weight bytes of the
@@ -505,7 +551,7 @@ impl CheckpointVerifier {
                 Confinement::Store
             };
             self.size_within(&drafter.root, &drafter.path, confinement)
-                .map(|size| size.weights_bytes)
+                .map(|(size, _)| size.weights_bytes)
         })
     }
 
@@ -542,6 +588,28 @@ impl CheckpointVerifier {
         checkpoint: &Path,
         declared: Option<&str>,
     ) -> Result<Verification, CheckpointError> {
+        self.measure_all(model_store, checkpoint, declared)
+            .map(|(verified, _)| verified)
+    }
+
+    /// Read the optional index only while producing control-plane sizing
+    /// evidence. Launch, wake and park verification use `measure_declared`.
+    pub fn measure_declared_with_diagnostics(
+        &self,
+        model_store: &Path,
+        checkpoint: &Path,
+        declared: Option<&str>,
+    ) -> Result<(Verification, OtherWeightFiles), CheckpointError> {
+        let (verified, walked) = self.measure_all(model_store, checkpoint, declared)?;
+        Ok((verified, weight_diagnostics(&walked)))
+    }
+
+    fn measure_all(
+        &self,
+        model_store: &Path,
+        checkpoint: &Path,
+        declared: Option<&str>,
+    ) -> Result<(Verification, Vec<Walked>), CheckpointError> {
         let opened = open_checkpoint(model_store, checkpoint, Confinement::OwnRootOutside)?;
         let key = opened.checkpoint.to_string_lossy().into_owned();
         let lock = {
@@ -565,14 +633,15 @@ impl CheckpointVerifier {
                 self.small_file_limit,
                 &self.hashed,
             )? {
-                return Ok(verification);
+                return Ok((verification, walked));
             }
         }
         if let Some(verification) = self.adopt_fetched(&opened, &key, &walked)? {
-            return Ok(verification);
+            return Ok((verification, walked));
         }
         if let (None, Some(declared)) = (&cached, trusted) {
-            return self.trust_declaration(&opened, &key, &walked, declared);
+            let verification = self.trust_declaration(&opened, &key, &walked, declared)?;
+            return Ok((verification, walked));
         }
         let files: Vec<&Walked> = walked.iter().collect();
         let hashes = hash_files(&files, &self.hashed)?;
@@ -595,11 +664,14 @@ impl CheckpointVerifier {
         };
         let manifest = CheckpointManifest::from_entries(entries(&record))?;
         self.remember(&key, record);
-        Ok(Verification {
-            manifest,
-            full_rehash: true,
-            provenance: DigestProvenance::Measured,
-        })
+        Ok((
+            Verification {
+                manifest,
+                full_rehash: true,
+                provenance: DigestProvenance::Measured,
+            },
+            walked,
+        ))
     }
 
     /// ADR 0014 §7 (amendment of 2026-10-08): the manifest of a checkpoint
@@ -1456,6 +1528,147 @@ fn hash_files(files: &[&Walked], hashed: &AtomicU64) -> Result<Vec<[u8; 32]>, Ch
         .into_iter()
         .map(|slot| slot.into_inner().ok().flatten().ok_or(CheckpointError::Io))
         .collect()
+}
+
+/// Diagnostic reads are confined like hashing, bounded and best-effort. An
+/// unreadable, malformed or unsafe index cannot fail checkpoint measurement.
+const MAX_INDEX_BYTES: u64 = 32 << 20;
+const MAX_DIAGNOSTIC_PATH_BYTES: usize = 256;
+const MAX_DIAGNOSTIC_FILES: usize = 3;
+
+/// Keep only unique shard values: tensor keys and repeated shard strings must
+/// not add allocations proportional to the index's tensor count.
+struct ShardNames(std::collections::BTreeSet<String>);
+
+impl<'de> Deserialize<'de> for ShardNames {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct NamesVisitor;
+        struct NameSeed<'a>(&'a mut std::collections::BTreeSet<String>);
+        struct NameVisitor<'a>(&'a mut std::collections::BTreeSet<String>);
+        impl<'de> serde::de::Visitor<'de> for NameVisitor<'_> {
+            type Value = ();
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a relative safetensors shard name")
+            }
+            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<(), E> {
+                if !encodable(name) || name.contains('\\') || !name.ends_with(".safetensors") {
+                    return Err(E::custom("unsafe shard name"));
+                }
+                if !self.0.contains(name) {
+                    if self.0.len() >= MAX_FILES {
+                        return Err(E::custom("too many shard names"));
+                    }
+                    self.0.insert(name.to_owned());
+                }
+                Ok(())
+            }
+        }
+        impl<'de> serde::de::DeserializeSeed<'de> for NameSeed<'_> {
+            type Value = ();
+            fn deserialize<D: serde::Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<(), D::Error> {
+                deserializer.deserialize_str(NameVisitor(self.0))
+            }
+        }
+        impl<'de> serde::de::Visitor<'de> for NamesVisitor {
+            type Value = ShardNames;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a tensor-to-shard map")
+            }
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                mut map: M,
+            ) -> Result<ShardNames, M::Error> {
+                let mut names = std::collections::BTreeSet::new();
+                while map.next_key::<serde::de::IgnoredAny>()?.is_some() {
+                    map.next_value_seed(NameSeed(&mut names))?;
+                }
+                Ok(ShardNames(names))
+            }
+        }
+        deserializer.deserialize_map(NamesVisitor)
+    }
+}
+fn indexed_shards(files: &[Walked]) -> Option<std::collections::BTreeSet<String>> {
+    #[derive(Deserialize)]
+    struct Index {
+        weight_map: ShardNames,
+    }
+    let index = files
+        .iter()
+        .find(|file| file.path == "model.safetensors.index.json")?;
+    if index.identity.size > MAX_INDEX_BYTES {
+        return None;
+    }
+    let fd = open_at(
+        index.parent.as_raw_fd(),
+        &index.name,
+        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+    )
+    .ok()?;
+    if FileIdentity::of(&fstat(fd.as_raw_fd()).ok()?) != index.identity {
+        return None;
+    }
+    let mut reader = std::fs::File::from(fd);
+    let mut bytes = Vec::with_capacity(index.identity.size as usize);
+    (&mut reader)
+        .take(index.identity.size)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 != index.identity.size
+        || FileIdentity::of(&fstat(reader.as_raw_fd()).ok()?) != index.identity
+    {
+        return None;
+    }
+    let index: Index = serde_json::from_slice(&bytes).ok()?;
+    let names = index.weight_map.0;
+    if names.is_empty() {
+        return None;
+    }
+    Some(names)
+}
+
+fn weight_diagnostics(files: &[Walked]) -> OtherWeightFiles {
+    let Some(named) = indexed_shards(files) else {
+        return OtherWeightFiles::default();
+    };
+    let mut report = OtherWeightFiles::default();
+    for file in files {
+        if !is_weight(&file.path) || named.contains(&file.path) {
+            continue;
+        }
+        report.file_count = report.file_count.saturating_add(1);
+        report.total_bytes = report.total_bytes.saturating_add(file.identity.size);
+        if file.path.len() > MAX_DIAGNOSTIC_PATH_BYTES
+            || !file
+                .path
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-/+=@".contains(&byte))
+            || (report.files.len() == MAX_DIAGNOSTIC_FILES
+                && report
+                    .files
+                    .last()
+                    .is_some_and(|last| last.bytes >= file.identity.size))
+        {
+            continue;
+        }
+        let position = report
+            .files
+            .partition_point(|entry| entry.bytes >= file.identity.size);
+        if report.files.len() == MAX_DIAGNOSTIC_FILES {
+            report.files.pop();
+        }
+        report.files.insert(
+            position,
+            OtherWeightFile {
+                path: file.path.clone(),
+                bytes: file.identity.size,
+            },
+        );
+    }
+    report
 }
 
 fn hash_one(file: &Walked, hashed: &AtomicU64) -> Result<[u8; 32], CheckpointError> {

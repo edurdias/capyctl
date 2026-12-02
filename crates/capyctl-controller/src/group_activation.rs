@@ -715,7 +715,8 @@ async fn activate(
     // already recorded or declared refuses the start.
     let measured = &materialized[&head_host];
     let recorded = locked(ctx, |o| {
-        o.store()
+        let outcome = o
+            .store()
             .record_checkpoint_measurement(
                 o.session(),
                 &fence.deployment_id,
@@ -735,7 +736,21 @@ async fn activate(
                 None,
                 capyctl_protocol::now_unix_ms(),
             )
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        if matches!(
+            &outcome,
+            capyctl_store::checkpoint_digests::RecordOutcome::Unusable
+        ) {
+            let _ = o.store().note_checkpoint_other_weights(
+                o.session(),
+                &fence.deployment_id,
+                fence.revision,
+                &head_host,
+                &digest,
+                &measured.other_weight_files_json,
+            );
+        }
+        Ok(outcome)
     })?;
     match recorded {
         capyctl_store::checkpoint_digests::RecordOutcome::Recorded { digest: d, .. }

@@ -1025,3 +1025,279 @@ fn a_trusted_declaration_still_catches_a_changed_file() {
         measured_in_full(&store, &checkpoint)
     );
 }
+
+const INDEXED_FILES: &[(&str, u64)] = &[
+    ("model-00000-of-00002.safetensors", 4_792_272_488),
+    ("model-00001-of-00002.safetensors", 4_798_702_184),
+    ("model-00002-of-00002.safetensors", 4_170_342_232),
+    ("metal/model.bin", 13_750_886_400),
+    ("original/model.safetensors", 13_761_300_984),
+];
+
+fn index_fixture(store: &Store, sparse: bool) -> PathBuf {
+    let checkpoint = store.checkpoint("indexed", &[]);
+    let mut map = serde_json::Map::new();
+    for (i, (path, bytes)) in INDEXED_FILES.iter().enumerate() {
+        let target = checkpoint.join(path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        let file = std::fs::File::create(target).unwrap();
+        file.set_len(if sparse { *bytes } else { i as u64 + 1 })
+            .unwrap();
+        if !path.contains('/') {
+            map.insert(format!("tensor.{i}"), serde_json::json!(path));
+        }
+    }
+    std::fs::write(
+        checkpoint.join("model.safetensors.index.json"),
+        serde_json::to_vec(&serde_json::json!({"weight_map": map})).unwrap(),
+    )
+    .unwrap();
+    checkpoint
+}
+
+// T14/T16 (#332): diagnostics describe the issue's layout, while every weight
+// byte remains counted exactly as before this fix.
+#[test]
+fn indexed_alternative_formats_are_diagnostic_only() {
+    let store = Store::new();
+    let checkpoint = index_fixture(&store, true);
+    let (size, report) = CheckpointVerifier::in_memory()
+        .size_with_diagnostics(&store.root, &checkpoint)
+        .unwrap();
+    assert_eq!(size.weights_bytes, 41_273_504_288);
+    assert_eq!(
+        report,
+        OtherWeightFiles {
+            file_count: 2,
+            total_bytes: 27_512_187_384,
+            files: vec![
+                OtherWeightFile {
+                    path: "original/model.safetensors".into(),
+                    bytes: 13_761_300_984
+                },
+                OtherWeightFile {
+                    path: "metal/model.bin".into(),
+                    bytes: 13_750_886_400
+                },
+            ],
+        }
+    );
+    assert_eq!(size.file_count, 6);
+    assert!(size.total_bytes > 41_273_504_288);
+}
+
+// T14/T16 (#332): no diagnostic index may change sizing or fail measurement.
+#[test]
+fn absent_missing_huge_and_unsafe_indexes_never_change_accounting() {
+    let store = Store::new();
+    let checkpoint = index_fixture(&store, false);
+    let verifier = CheckpointVerifier::in_memory();
+    let index = checkpoint.join("model.safetensors.index.json");
+    for name in [
+        "../model.safetensors",
+        "/model.safetensors",
+        "nested/../model.safetensors",
+        r"..\model.safetensors",
+    ] {
+        std::fs::write(
+            &index,
+            serde_json::json!({"weight_map":{"tensor":name}}).to_string(),
+        )
+        .unwrap();
+        let (measured, report) = verifier
+            .measure_declared_with_diagnostics(&store.root, &checkpoint, None)
+            .unwrap();
+        assert_eq!(measured.manifest.weights_bytes, 15);
+        assert_eq!(report, OtherWeightFiles::default());
+    }
+    std::fs::write(&index, r#"{"weight_map":{"tensor":"missing.safetensors"}}"#).unwrap();
+    let (missing, missing_report) = verifier
+        .size_with_diagnostics(&store.root, &checkpoint)
+        .unwrap();
+    assert_eq!(missing.weights_bytes, 15);
+    assert_eq!(missing_report.file_count, 5);
+    std::fs::File::create(&index)
+        .unwrap()
+        .set_len(MAX_INDEX_BYTES + 1)
+        .unwrap();
+    let (huge, huge_report) = verifier
+        .size_with_diagnostics(&store.root, &checkpoint)
+        .unwrap();
+    assert_eq!(huge.weights_bytes, 15);
+    assert_eq!(huge_report, OtherWeightFiles::default());
+    std::fs::remove_file(&index).unwrap();
+    let (absent, absent_report) = verifier
+        .measure_declared_with_diagnostics(&store.root, &checkpoint, None)
+        .unwrap();
+    assert_eq!(absent.manifest.weights_bytes, 15);
+    assert_eq!(absent_report, OtherWeightFiles::default());
+}
+
+// T14/T34 (#332): auxiliary, consolidated and drafter weights are never
+// excluded, and the digest still covers the whole tree.
+#[test]
+fn diagnostic_index_does_not_change_manifest_or_drafter_weights() {
+    let store = Store::new();
+    let checkpoint = index_fixture(&store, false);
+    std::fs::write(checkpoint.join("mtp.safetensors"), b"mtp").unwrap();
+    std::fs::write(checkpoint.join("consolidated.safetensors"), b"other").unwrap();
+    let verifier = CheckpointVerifier::in_memory();
+    let (first, report) = verifier
+        .measure_declared_with_diagnostics(&store.root, &checkpoint, None)
+        .unwrap();
+    assert_eq!(first.manifest.weights_bytes, 23);
+    assert_eq!(report.file_count, 4);
+    assert_eq!(
+        CheckpointManifest::from_entries(first.manifest.entries.clone())
+            .unwrap()
+            .digest,
+        first.manifest.digest
+    );
+    let again = verifier.measure(&store.root, &checkpoint).unwrap();
+    assert_eq!(again.manifest, first.manifest);
+    let drafter = capyctl_config::effective::DrafterLocation {
+        root: store.root.clone(),
+        path: checkpoint,
+        outside_root_allowed: false,
+    };
+    assert_eq!(verifier.drafter_weights(Some(&drafter)).unwrap(), 23);
+}
+
+// T14/T16 (#332): large lists and unsafe display names cannot make diagnostic
+// evidence unbounded or reject an otherwise valid checkpoint.
+#[test]
+fn outside_index_summary_keeps_three_largest_safe_relative_paths() {
+    let store = Store::new();
+    let checkpoint = store.checkpoint(
+        "bounded",
+        &[
+            ("model.safetensors", b"root"),
+            (
+                "model.safetensors.index.json",
+                br#"{"weight_map":{"tensor":"model.safetensors"}}"#,
+            ),
+        ],
+    );
+    for i in 1..=8 {
+        std::fs::write(checkpoint.join(format!("copy{i}.bin")), vec![0; i]).unwrap();
+    }
+    std::fs::write(checkpoint.join("control\t.bin"), b"tab").unwrap();
+    std::fs::write(checkpoint.join("override\u{202e}.bin"), b"bad").unwrap();
+    std::fs::write(checkpoint.join(r"back\slash.bin"), b"bad").unwrap();
+    let long = checkpoint
+        .join("a".repeat(128))
+        .join(format!("{}.bin", "b".repeat(128)));
+    std::fs::create_dir_all(long.parent().unwrap()).unwrap();
+    std::fs::write(long, b"bad").unwrap();
+    let (measured, report) = CheckpointVerifier::in_memory()
+        .measure_declared_with_diagnostics(&store.root, &checkpoint, None)
+        .unwrap();
+    assert_eq!(measured.manifest.weights_bytes, 52);
+    assert_eq!(report.file_count, 12);
+    assert_eq!(report.total_bytes, 48);
+    assert_eq!(
+        report
+            .files
+            .iter()
+            .map(|file| file.bytes)
+            .collect::<Vec<_>>(),
+        vec![8, 7, 6]
+    );
+    assert!(report.files.iter().all(
+        |file| !Path::new(&file.path).is_absolute() && !file.path.chars().any(char::is_control)
+    ));
+    assert!(serde_json::to_string(&report).unwrap().len() <= 4096);
+}
+
+// T14/T16 (#332): malformed values do not reject sizing.
+#[test]
+fn malformed_indexes_do_not_reject_sizing() {
+    let store = Store::new();
+    let checkpoint = index_fixture(&store, false);
+    for invalid in [
+        "not json",
+        r#"{"weight_map":{}}"#,
+        r#"{"weight_map":{"tensor":1}}"#,
+        r#"{"weight_map":{"tensor":"not-weights.txt"}}"#,
+    ] {
+        std::fs::write(checkpoint.join("model.safetensors.index.json"), invalid).unwrap();
+        let (size, report) = CheckpointVerifier::in_memory()
+            .size_with_diagnostics(&store.root, &checkpoint)
+            .unwrap();
+        assert_eq!(size.weights_bytes, 15);
+        assert_eq!(report, OtherWeightFiles::default());
+    }
+}
+
+// T14/T16 (#332): large tensor maps retain unique values, not tensor keys.
+#[test]
+fn indexes_larger_than_one_mib_keep_only_unique_shard_names() {
+    use std::io::Write;
+    let store = Store::new();
+    let checkpoint = index_fixture(&store, false);
+    let index = checkpoint.join("model.safetensors.index.json");
+    let mut writer = std::io::BufWriter::new(std::fs::File::create(&index).unwrap());
+    writer
+        .write_all(br#"{"weight_map":{"first":"model-00000-of-00002.safetensors""#)
+        .unwrap();
+    let suffix = "x".repeat(512);
+    for i in 0..4096 {
+        write!(
+            writer,
+            r#","tensor{i}{suffix}":"model-00000-of-00002.safetensors""#
+        )
+        .unwrap();
+    }
+    writer.write_all(b"}}").unwrap();
+    writer.flush().unwrap();
+    assert!(std::fs::metadata(index).unwrap().len() > 1 << 20);
+    let opened = open_checkpoint(&store.root, &checkpoint, Confinement::OwnRootOutside).unwrap();
+    let walked = walk(&opened).unwrap();
+    assert_eq!(indexed_shards(&walked).unwrap().len(), 1);
+    assert_eq!(
+        CheckpointVerifier::in_memory()
+            .size(&store.root, &checkpoint)
+            .unwrap()
+            .weights_bytes,
+        15
+    );
+}
+
+// T14/T16 (#332): a linked index is read only through its confined target.
+#[test]
+fn a_confined_linked_index_produces_optional_diagnostics() {
+    let store = Store::new();
+    let checkpoint = store.checkpoint(
+        "linked",
+        &[("model.safetensors", b"root"), ("copy.bin", b"copy")],
+    );
+    std::fs::write(
+        store.root.join("index.json"),
+        br#"{"weight_map":{"tensor":"model.safetensors"}}"#,
+    )
+    .unwrap();
+    symlink(
+        "../index.json",
+        checkpoint.join("model.safetensors.index.json"),
+    )
+    .unwrap();
+    let (size, report) = CheckpointVerifier::in_memory()
+        .size_with_diagnostics(&store.root, &checkpoint)
+        .unwrap();
+    assert_eq!(size.weights_bytes, 8);
+    assert_eq!(report.file_count, 1);
+}
+
+// T14/T16 (#332): notices identify their deployment and whole-source scope.
+#[test]
+fn sizing_notice_labels_the_whole_source_and_deployment() {
+    let report = OtherWeightFiles {
+        file_count: 2,
+        total_bytes: 40,
+        files: Vec::new(),
+    };
+    let line = weight_sizing_notice("example", 90, &report);
+    assert_eq!(line, "Checkpoint sizing for example: 90 counted checkpoint/drafter weight bytes; whole source outside root index: 2 files (40 bytes)");
+    assert!(!line.contains('\n'));
+    assert!(line.len() < 256);
+}

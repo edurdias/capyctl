@@ -485,6 +485,36 @@ Preserve the original engine's supported arguments where possible. Do not place 
 
 A deployment's `engine_config` carries typed common parameters per engine family and, only when the deployment sets `accept_extra_args: true` and host policy allows it, ordinary engine arguments passed through unchanged. Reserved settings are refused at deployment and verified again after the engine's own parser resolves them. Code-loading, path, listener and egress options require the host installation to approve them by name. *Amended by ADR 0014 Amendment A3 (owner decision 2026-09-25):* vLLM `--speculative-config` is approved by name and then admitted key by key: a closed key list, scalar values, and a draft model inside the approved paths. A checkpoint is identified by a content digest recorded when the deployment is accepted and re-verified before every launch and wake (ADR 0014).
 
+<a id="checkpoint-sizing-diagnostics"></a>
+*Amended by [PR 333](https://github.com/edurdias/capyctl/pull/333)
+(Refs [#332](https://github.com/edurdias/capyctl/issues/332)):*
+Checkpoint weight sizing remains whole-tree recognized-weight counting;
+an index does not exclude any weight file or change the checkpoint digest.
+Transient evidence may describe recognized weight files outside the safe
+root shard names in a valid `model.safetensors.index.json` of at most 32 MiB.
+It MUST summarize all such files by count and total bytes, with at most the
+three largest files listed. Listed paths MUST be relative, at most 256 bytes,
+contain only ASCII letters, digits and `._-/+=@`, and contain no traversal
+components; other names remain counted but unlisted. The serialized evidence
+MUST not exceed 4096 bytes. Missing, empty, malformed, oversized or unsafe
+indexes produce no outside-index evidence. Missing referenced shards do not
+prevent describing files outside the named set. Evidence MUST NOT change sizing,
+checkpoint identity or source-store disk accounting, and malformed evidence
+MUST NOT reject a measurement. Diagnostics MUST run only for control-plane
+sizing and digest measurement, never launch, wake or park verification.
+
+A non-positive derived KV refusal MUST show the actual `request_bytes`,
+`weight_bytes`, `margin_bytes` and `derived_kv_cache_bytes`, plus
+bounded guidance in the existing stored diagnostic, visible through refusal
+status. `weight_bytes` means the weights this instance is sized with, not
+necessarily the whole checkpoint's weight total.
+Outside-index files are not necessarily redundant or unused by the
+engine. For a Hugging Face source, guidance may recommend explicit source
+file selection only after checking every file the loader needs; otherwise
+the operator can adjust memory limits or placement and reapply the deployment.
+The existing `checkpoint_unusable` refusal code MUST remain unchanged.
+
+
 *Amended 2026-10-21 by [ADR 0031](design/adr/0031-custom-engines.md) §4 (owner decision 2026-10-20):* a custom engine (a runtime profile of kind `custom`, registered from a host-approved manifest) is a custom/fixed recipe in §8.1's sense: the manifest is the whole argument vector after the executable, executed without a shell, and its placeholders (`{host}`, always `127.0.0.1`, the leased `{port}`, `{model_dir}`, and optionally `{served_name}`, `{context_length}` and the per-launch `{api_key}`) are the only substitutions. CapyCTL does not know the program's options, so it does not validate its flags: it cannot refuse a conflicting or reserved one, read a hidden configuration file, or verify rendered values after the engine's parser. A deployment cannot add to the command: `accept_extra_args`, `extra_args`, parsers, `memory` and every typed engine field are refused `custom_field_unsupported:<field>`, and `engine_config` takes only `context_length` and `env`. The option that matters most is verified after the fact: once readiness passes, a launch whose owned processes hold a TCP listener off loopback is stopped and fails `custom_listener_exposed`.
 
 *Amended 2026-10-22 by [ADR 0033](design/adr/0033-lmcache.md) §11 (owner decision 2026-10-21):* the LMCache connector settings are reserved: SGLang's `--enable-lmcache` and every `--lmcache-*` option are owned and rendered by CapyCTL; a vLLM `--kv-transfer-config` naming an LMCache connector (`LMCacheConnectorV1`, `LMCacheMPConnector`, a `kv_connector_module_path` under `lmcache.`, or either inside a `MultiConnector`) is refused from `extra_args` in every spelling (`invalid_config`), while another connector stays an approval option and turns LMCache off for the deployment; `LMCACHE_*` is reserved in every engine's environment (`engine_env_reserved:<name>`).
@@ -1421,7 +1451,7 @@ Every requirement below needs an automated test where feasible; real-engine and 
 | T11 | Attached service | Routing works; no implicit sleep/kill/restart/adoption. |
 | T12 | Patched foreground wrapper | Native arguments preserved; signals/exit status and owned descendants handled. |
 | T13 | Detached or hidden remote launch | Invalid ownership rejected or managed by an explicit supported launcher. |
-| T14 | Reserved flags/profile change | Conflicts fail; effective config shows provenance; a superseded binding identity is not reused. |
+| T14 | Reserved flags/profile change; [checkpoint sizing diagnostics](#checkpoint-sizing-diagnostics) | Conflicts fail; effective config shows provenance; a superseded binding identity is not reused. Checkpoint weight counting, draft accounting, identity, layout/table facts and source disk accounting stay unchanged. Non-positive derived KV refusals show request, instance weight, margin and result bytes. Optional root-index diagnostics summarize weight files outside its named shards, list at most three bounded relative paths with sizes, and conditionally explain `model.source.huggingface.files` with a configuration-guide link. No-index, malformed, missing-shard, oversized and traversal cases never change accounting or fail measurement; optional diagnostic evidence and the final refusal text are bounded. The sizing log names the deployment and shows counted bytes and, when present, outside-index count/bytes; launch, wake and park verification do not compute diagnostics. The guide's source-selection and draft examples parse through the deployment parser. |
 | T15 | Simultaneous activation requests | Single activation operation and one group; no duplicate processes. |
 | T16 | A -> B -> A | Correct generations, model readiness, release evidence, and resource retention. |
 | T17 | Active streaming during swap | Drain honors completion/cancellation; a client hang-up closes the engine connection and stays charged until engine quiescence, as does an engine's complete error answer; a client that disconnects from a non-streamed request (a collected chat request or a decision) closes the engine connection too, directly and through a host's ingress, while an answer observed whole before the disconnect still closes the lease completed; a request cancelled before the engine answered it (no output event read, a collected request or decision cut before its answer) stays charged through every idle reading and settles only on the instance's verified stop, and drains do not wait for it; a completed answer may reach the client before its lease close is committed, which still ends the lease completed (a client leaving after its answer does not stop it; a crash before it leaves the lease charged); on an SGLang engine with the capability (ADR 0032) a chat request carries CapyCTL's request ID as `rid` (never the caller's; directly and through a host's ingress), a cut one is aborted by that ID while the router keeps reading and settles on its own final output read whole within the stream idle bound from the abort, and anything else falls back to the rules above; when requests held until the next stop alone fill a deployment's limit, its instances restart and the verified exit settles them, never with an uncertain request open and never one request below the limit; no premature park or response replay. |

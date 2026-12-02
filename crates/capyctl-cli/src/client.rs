@@ -1930,7 +1930,8 @@ mod tests {
         use crate::output::ExitCode;
         use reqwest::StatusCode;
         let reason = "unsupported combination at `engine_config.memory.kv_cache`: the derived KV \
-                      cache (request minus weights minus margin) is not positive";
+                      cache (request_bytes=21474836480 minus weight_bytes=17179869184 minus \
+                      margin_bytes=8589934592) is not positive (derived_kv_cache_bytes=-4294967296)";
         let message = format!(
             "The checkpoint measured to its digest, but this revision's memory does not resolve with the measured weights: {reason}. Deploy a corrected configuration (a new revision); `capyctl status deployment <name>` shows the reason"
         );

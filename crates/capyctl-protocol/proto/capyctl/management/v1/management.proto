@@ -1032,6 +1032,12 @@ message CheckpointDigestEvidence {
   // and from an older host.
   uint64 kv_bytes_per_token = 14;
   uint64 pool_context_tokens = 15;
+  // Transient files outside valid root index names; never changes weights_bytes.
+  // Computed and mismatch only; size-only results carry no diagnostic evidence.
+  // JSON <=4096 bytes: {file_count:uint64,total_bytes:uint64,files:[{path,bytes}]}.
+  // At most three largest files; relative paths <=256 bytes, ASCII letters,
+  // digits and ._-/+=@ only. Malformed diagnostics never refuse a measurement.
+  string other_weight_files_json = 16;
 }
 message ResidencyEvidence {
   string state = 1;                      // parked | restored | unchanged | unknown

@@ -4,7 +4,7 @@
 
 use capyctl_config::effective::{
     decode_effective_snapshot, deployment_command_fingerprint, resolve_effective,
-    resolve_effective_with_checkpoint, resolve_memory, CheckpointFacts, MemoryInputs,
+    resolve_effective_with_checkpoint, resolve_memory, CheckpointFacts, MemoryInputs, ModelSource,
     PARKED_RESIDUAL_PLACEHOLDER_BYTES, VLLM_OVERHEAD_MARGIN_BYTES,
 };
 use capyctl_config::{parse_strict, ConfigErrorCode, ConfigKind};
@@ -17,6 +17,51 @@ fn fixture() -> (Value, Value) {
     let all: Value =
         serde_json::from_str(include_str!("fixtures/f2-deployment.json")).expect("fixture JSON");
     (all["deployment"].clone(), all["host"].clone())
+}
+
+// T14: validate the guide's source-selection and draft examples as written,
+// supplying only the deployment envelope and deterministic placeholder values.
+#[test]
+fn configuration_guide_source_examples_parse() {
+    let guide = include_str!("../../../docs/operations/configuration.md");
+    let mut examples = 0;
+    for heading in [
+        "### Selecting model source files",
+        "### Speculative draft sources",
+    ] {
+        let section = guide.split_once(heading).expect("guide section").1;
+        let end = section
+            .find("\n### ")
+            .into_iter()
+            .chain(section.find("\n## "))
+            .min()
+            .unwrap_or(section.len());
+        let section = &section[..end];
+        for block in section.split("```yaml\n").skip(1) {
+            let yaml = block.split_once("```").expect("closed YAML fence").0;
+            let yaml = yaml
+                .replace("<40-character commit>", &"a".repeat(40))
+                .replace("<64 hex>", &"b".repeat(64));
+            assert!(!yaml.contains('<'), "unhandled guide placeholder: {yaml}");
+            let document = format!("name: guide-example\nengine: vllm\n{yaml}");
+            let parsed = parse_strict(ConfigKind::Deployment, &document)
+                .unwrap_or_else(|error| panic!("{heading}: {error}\n{document}"));
+            for field in ["source", "draft"] {
+                if let Some(value) = parsed["model"].get(field) {
+                    let source: ModelSource = serde_json::from_value(value.clone())
+                        .unwrap_or_else(|error| panic!("{heading} model.{field}: {error}"));
+                    source
+                        .validate()
+                        .unwrap_or_else(|error| panic!("{heading} model.{field}: {error}"));
+                }
+            }
+            examples += 1;
+        }
+    }
+    assert_eq!(
+        examples, 2,
+        "validate every source example touched by PR 333"
+    );
 }
 
 fn sglang_profile(host: &mut Value) {
@@ -965,6 +1010,34 @@ fn memory_request_is_declared_or_derived() {
         },
     ] {
         assert!(resolve_memory(inputs).is_err(), "{inputs:?}");
+    }
+}
+
+/// Non-positive derived KV diagnostics expose the actual byte operands.
+/// `weight_bytes` is the weights this instance is sized with, not the source total.
+// T14
+#[test]
+fn non_positive_derived_kv_names_request_weights_and_margin() {
+    for request in [20 * GIB, 24 * GIB] {
+        let error = resolve_memory(MemoryInputs {
+            request: Some(request),
+            kv_cache: None,
+            declared_ready_total: None,
+            weights: Some(16 * GIB),
+            margin: 8 * GIB,
+        })
+        .unwrap_err();
+        assert_eq!(error.path, "engine_config.memory.kv_cache");
+        assert_eq!(error.code, ConfigErrorCode::UnsupportedCombination);
+        assert!(
+            error.to_string().contains(&format!(
+                "the derived KV cache (request_bytes={request} minus \
+                 weight_bytes=17179869184 minus margin_bytes=8589934592) is not positive \
+                 (derived_kv_cache_bytes={})",
+                request - 24 * GIB
+            )),
+            "{error}"
+        );
     }
 }
 

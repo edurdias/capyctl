@@ -2201,8 +2201,9 @@ mod tests {
     // measured" and not a mismatch.
     #[test]
     fn status_explains_an_unusable_checkpoint() {
-        let reason = "unsupported combination at `engine_config.memory.kv_cache`: the derived \
-                      KV cache (request minus weights minus margin) is not positive";
+        let reason = "unsupported combination at `engine_config.memory.kv_cache`: the derived KV \
+                      cache (request_bytes=21474836480 minus weight_bytes=17179869184 minus \
+                      margin_bytes=8589934592) is not positive (derived_kv_cache_bytes=-4294967296)";
         let out = render(
             View::Status,
             &json!({"name": "fv", "kind": "model", "desired_state": "running",
