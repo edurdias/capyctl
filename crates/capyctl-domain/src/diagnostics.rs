@@ -68,7 +68,15 @@ const HINTS: &[(&str, &str)] = &[
     ),
     (
         "placement_inventory_unpublished",
-        "the host's GPU inventory has not been published during this role boot; wait for inventory publication, or resolve the inventory collection failure and restart the host role",
+        "the host's GPU inventory has not been published during its current boot; wait for inventory publication, or resolve the inventory collection failure and restart the role on that host",
+    ),
+    (
+        "placement_inventory_unavailable",
+        "the role could not collect its GPU inventory at startup; restore NVIDIA device visibility or recover the driver, then restart the role on that host and start the deployment again",
+    ),
+    (
+        "placement_inventory_changed",
+        "the selected GPU identities differ from the current inventory; reconcile the host's device and memory-domain configuration with its physical GPUs, then reapply the deployment before starting again; do not remap a selected GPU silently",
     ),
     (
         "placement_mapping_missing",
@@ -76,15 +84,15 @@ const HINTS: &[(&str, &str)] = &[
     ),
     (
         "placement_digest_mismatch",
-        "the launch's GPU inventory digest differs from fresh inventory; read this boot's publication with authenticated GET /management/v1/hosts/<host>/config (settings path device_inventory_digest), check an outdated pin, then restart the host role. No CLI/API view exposes the launch-frozen digest",
+        "the launch's GPU inventory digest differs from fresh inventory; check device_inventory_digest in the host page's configuration or authenticated host configuration publication, correct an outdated pin if present, then stop the deployment, restart the role on that host to collect fresh inventory, and start again",
     ),
     (
         "placement_observation_failed",
         "CapyCTL could not observe the selected GPUs; check the host's NVIDIA inventory, device visibility and GPU identities before starting again",
     ),
     (
-        "placement_failed",
-        "the launch's GPU placement could not be verified; check the host's NVIDIA inventory, selected GPUs and device_inventory_digest pin before starting again",
+        "placement_mismatch",
+        "the selected GPUs do not match the launch's trusted GPU mapping or inventory; check the host's inventory publication, selected GPU identities and device visibility before starting again",
     ),
     (
         "checkpoint_mismatch",
@@ -399,21 +407,60 @@ mod tests {
             .contains("sglang.srt.entrypoints.http_server"));
     }
 
-    // T22: placement refusals retain distinct operator actions, including old hosts.
+    // T22: placement refusals retain distinct operator actions.
     #[test]
     fn placement_startup_failures_have_specific_hints() {
         for code in [
             "placement_inventory_unpublished",
+            "placement_inventory_unavailable",
+            "placement_inventory_changed",
             "placement_mapping_missing",
             "placement_digest_mismatch",
             "placement_observation_failed",
-            "placement_failed",
+            "placement_mismatch",
         ] {
             let reason = format!("the engine exited before readiness; {code}");
             assert_eq!(classify(Some("launch_failed"), &reason), Some(code));
             assert_eq!(classify(Some(code), ""), Some(code));
             assert!(operator_hint(code).is_some());
         }
+    }
+
+    // Old journals keep only their safe first line. A code in an old log
+    // tail is not evidence that status can classify or display.
+    #[test]
+    fn legacy_placement_log_tails_remain_generic_engine_failures() {
+        let evidence = "deployment 01ABC: engine exited before readiness; log tail:\n\
+                        sglang_startup_failed: placement_failed";
+        let reason = public_text(evidence).unwrap();
+        assert_eq!(reason, "engine exited before readiness");
+        assert_eq!(
+            classify(Some("launch_failed"), &reason),
+            Some("engine_exited")
+        );
+        assert!(operator_hint("placement_failed").is_none());
+    }
+
+    #[test]
+    fn inventory_digest_hint_names_operator_views_and_role_recovery() {
+        let hint = operator_hint("placement_digest_mismatch").unwrap();
+        assert!(hint.contains("host page"));
+        assert!(hint.contains("authenticated host configuration publication"));
+        assert!(hint.contains("stop the deployment"));
+        assert!(hint.contains("restart the role on that host"));
+        assert!(!hint.contains("GET /") && !hint.contains("host role"));
+    }
+
+    #[test]
+    fn unavailable_and_changed_inventory_require_distinct_recovery() {
+        let unavailable = operator_hint("placement_inventory_unavailable").unwrap();
+        assert!(unavailable.contains("NVIDIA device visibility"));
+        assert!(unavailable.contains("recover the driver"));
+        assert!(unavailable.contains("restart the role on that host"));
+        let changed = operator_hint("placement_inventory_changed").unwrap();
+        assert!(changed.contains("device and memory-domain configuration"));
+        assert!(changed.contains("reapply the deployment"));
+        assert!(changed.contains("do not remap a selected GPU silently"));
     }
 
     // T16 (found live 2026-10-03; SPEC §13.3 amended 2026-10-08): every

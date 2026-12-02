@@ -70,7 +70,6 @@ _CODES = frozenset({"invalid_descriptor", "invalid_credentials", "descriptor_io"
                     "invalid_launch_spec", "plugin_closure_failed",
                     "placement_mapping_missing", "placement_digest_mismatch",
                     "placement_observation_failed",
-                    "placement_failed",  # Compatibility classification only.
                     # ADR 0008: a capability this launch depends on is missing
                     # from the installation (engine_capabilities.py).
                     "capability_missing:core", "capability_missing:deep_park",

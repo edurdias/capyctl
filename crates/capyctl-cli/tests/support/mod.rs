@@ -535,11 +535,14 @@ impl capyctl_controller::EngineProvider for PortedProvider {
         Ok(installation)
     }
 
-    fn bindings(
+    fn bindings_for_host(
         &self,
         clock: capyctl_controller::coordinator::ServiceClock,
         log_dir: std::path::PathBuf,
         runtime_dir: std::path::PathBuf,
+        _device_totals: std::collections::BTreeMap<u32, i64>,
+        _memory: capyctl_cli::host_observation::MemoryReader,
+        _placement_inventory: Option<capyctl_config::effective::HostPolicy>,
     ) -> Arc<dyn capyctl_controller::coordinator::EngineBindings> {
         match &self.members {
             Some(members) => capyctl_testkit::fake_bindings_with_members(

@@ -149,6 +149,11 @@ async fn launch(
     (mut launch, tools, credentials): super::adapter::LaunchParts,
     spawn: Spawn,
 ) -> Result<EffectObservation, RuntimeError> {
+    // SPEC §3.2 / T22: adoption must remain observable and stoppable, but a
+    // restart-parked wake launches a new engine and needs current placement.
+    if let Some(code) = launch.frozen.placement_refusal() {
+        return Err(RuntimeError::LaunchFailed(code.to_owned()));
+    }
     let context = &command.context;
     let wrapper = adapter.wrapper_path()?.to_path_buf();
     let session = adapter.session()?;

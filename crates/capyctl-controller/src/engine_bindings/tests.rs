@@ -180,7 +180,13 @@ fn bindings() -> ProfileBindings {
         PathBuf::from("/tmp/capyctl-test-runtime"),
     )
     .with_memory_reader(memory(128 << 30, 128 << 30))
-    .with_placement_inventory(Some("b".repeat(64)))
+    .with_placement_inventory(Some(publication("b")))
+}
+
+fn publication(digest: &str) -> capyctl_config::effective::HostPolicy {
+    let mut host = sglang_work().effective().host.clone();
+    host.device_inventory_digest = Some(digest.repeat(64));
+    host
 }
 
 fn memory(physical: i64, ceiling: i64) -> capyctl_adapters::host_memory::MemoryReader {
@@ -388,7 +394,7 @@ fn an_sglang_spec_builds_the_native_launch_with_both_credential_references() {
 // T22 T33 / SPEC §3.2: no new SGLang launch may use an old snapshot as a
 // substitute for this boot's missing publication.
 #[test]
-fn a_kept_sglang_launch_without_a_boot_publication_is_refused_retryably() {
+fn a_kept_sglang_launch_without_a_boot_publication_is_refused() {
     let work = sglang_work();
     let error = bindings()
         .with_placement_inventory(None)
@@ -397,18 +403,18 @@ fn a_kept_sglang_launch_without_a_boot_publication_is_refused_retryably() {
         .expect("no publication, no launch");
     assert!(matches!(
         error,
-        CoordinatorError::PlacementInventoryUnpublished
+        CoordinatorError::PlacementInventoryUnavailable
     ));
     assert_eq!(
         capyctl_domain::diagnostics::classify(None, &error.to_string()),
-        Some("placement_inventory_unpublished")
+        Some("placement_inventory_unavailable")
     );
 }
 
-// T22 T33 / SPEC §§3.2, 13.2: historical inventory can reconstruct an owned
-// runtime, but never authorizes another launch, even after a fresh publication.
+// T22 T33: retained reconstruction remains possible without publication, but
+// relaunching wakes use only this boot's publication.
 #[test]
-fn retained_sglang_specs_keep_the_accepted_inventory_without_authorizing_a_launch() {
+fn retained_sglang_specs_overlay_the_current_publication_or_refuse_wake() {
     let source: Value = serde_json::from_str(include_str!(
         "../../../capyctl-config/tests/fixtures/effective-sglang-golden.json"
     ))
@@ -417,7 +423,7 @@ fn retained_sglang_specs_keep_the_accepted_inventory_without_authorizing_a_launc
     let accepted = "a".repeat(64);
     host["device_inventory_digest"] = json!(accepted);
     let work = admit(&source["input"]["deployment"], &host);
-    for published in [None, Some("b".repeat(64))] {
+    for published in [None, Some(publication("b"))] {
         let bindings = bindings().with_placement_inventory(published.clone());
         let AdapterSpec::Sglang { frozen, .. } = bindings
             .spec_retained(&work)
@@ -426,20 +432,30 @@ fn retained_sglang_specs_keep_the_accepted_inventory_without_authorizing_a_launc
             panic!("the fixture profile declares sglang");
         };
         assert_eq!(
-            frozen.metadata().placement_digest.as_deref(),
-            Some(accepted.as_str()),
-            "reconstruction must keep the accepted placement"
+            frozen.metadata().placement_digest,
+            published
+                .as_ref()
+                .and_then(|host| host.device_inventory_digest.clone())
+        );
+        assert_eq!(
+            frozen.placement_refusal(),
+            published
+                .is_none()
+                .then_some("placement_inventory_unpublished")
         );
         match published {
             None => assert!(matches!(
                 bindings.spec(&work),
-                Err(CoordinatorError::PlacementInventoryUnpublished)
+                Err(CoordinatorError::PlacementInventoryUnavailable)
             )),
             Some(digest) => {
                 let AdapterSpec::Sglang { frozen, .. } = bindings.spec(&work).unwrap() else {
                     panic!("the fixture profile declares sglang");
                 };
-                assert_eq!(frozen.metadata().placement_digest, Some(digest));
+                assert_eq!(
+                    frozen.metadata().placement_digest,
+                    digest.device_inventory_digest
+                );
             }
         }
         assert_eq!(
@@ -448,6 +464,57 @@ fn retained_sglang_specs_keep_the_accepted_inventory_without_authorizing_a_launc
             "neither path changes the accepted snapshot"
         );
     }
+}
+
+// T22 T33 / ADR 0019, ADR 0035: replaced or removed cards cannot inherit
+// the selected physical pin's accounting domain.
+#[test]
+fn published_selected_gpu_identity_must_match_the_accepted_pin() {
+    let source: Value = serde_json::from_str(include_str!(
+        "../../../capyctl-config/tests/fixtures/effective-sglang-golden.json"
+    ))
+    .unwrap();
+    let mut host = source["input"]["host"].clone();
+    host["resource_policy"]["devices"]["gpu0"]["physical_gpu_uuid"] =
+        json!("GPU-09631200-fdff-a345-295f-a1a6f84b2f84");
+    let work = admit(&source["input"]["deployment"], &host);
+    let mut published = work.effective().host.clone();
+    published.device_inventory_digest = Some("b".repeat(64));
+    let binding = bindings().with_placement_inventory(Some(published.clone()));
+    let AdapterSpec::Sglang { frozen, .. } = binding.spec(&work).unwrap() else {
+        panic!("SGLang fixture");
+    };
+    assert_eq!(
+        frozen.metadata().placement_digest,
+        published.device_inventory_digest
+    );
+    assert_eq!(frozen.placement_refusal(), None);
+    for uuid in [
+        None,
+        Some("GPU-19631200-fdff-a345-295f-a1a6f84b2f84".into()),
+    ] {
+        published.devices.get_mut("gpu0").unwrap().physical_gpu_uuid = uuid;
+        let binding = bindings().with_placement_inventory(Some(published.clone()));
+        assert!(matches!(
+            binding.spec(&work),
+            Err(CoordinatorError::PlacementInventoryChanged)
+        ));
+        let AdapterSpec::Sglang { frozen, .. } = binding.spec_retained(&work).unwrap() else {
+            panic!("SGLang fixture");
+        };
+        assert_eq!(
+            frozen.placement_refusal(),
+            Some("placement_inventory_changed")
+        );
+        assert_eq!(frozen.metadata().placement_digest, None);
+    }
+    published.devices.remove("gpu0");
+    assert!(matches!(
+        bindings()
+            .with_placement_inventory(Some(published))
+            .spec(&work),
+        Err(CoordinatorError::PlacementInventoryChanged)
+    ));
 }
 
 /// SPEC §§6.2, 9.2: restart-only is a first-class tier for every backend. An
@@ -487,8 +554,14 @@ fn a_restart_only_sglang_deployment_launches_without_the_memory_saver() {
 fn the_native_builder_refuses_another_family() {
     let work = vllm_work(None);
     assert!(
-        crate::native_launch::frozen_from_work(&work, "toy".into(), "i-ref".into(), "a-ref".into())
-            .is_err(),
+        crate::native_launch::frozen_for_launch(
+            &work,
+            work.effective(),
+            "toy".into(),
+            "i-ref".into(),
+            "a-ref".into()
+        )
+        .is_err(),
         "a vLLM profile must not build an SGLang launch"
     );
 }

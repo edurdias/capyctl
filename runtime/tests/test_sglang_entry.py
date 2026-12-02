@@ -1036,11 +1036,10 @@ class StartupTests(LaunchFixture, unittest.TestCase):
                 self.assertEqual((result, error.getvalue()), expected)
                 self.assertEqual(launch.called, expected[0] == 0)
 
-    # T22 T33: all placement categories remain closed through the entry,
-    # including the legacy category accepted for compatibility only.
+    # T22 T33: every emitted composition placement category remains closed.
     def test_composition_denial_categories_render_from_main(self):
         for code in ("placement_mapping_missing", "placement_digest_mismatch",
-                     "placement_observation_failed", "placement_failed"):
+                     "placement_observation_failed"):
             with self.subTest(code=code):
                 error = io.StringIO()
                 with mock.patch.object(composition, "compose",

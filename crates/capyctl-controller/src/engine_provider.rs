@@ -194,28 +194,18 @@ pub trait EngineProvider: Send + Sync {
         Ok(all)
     }
 
-    /// How a frozen binding becomes an adapter spec. `log_dir` is where each
-    /// engine's own output is written and `runtime_dir` holds the guard middleware.
-    fn bindings(
-        &self,
-        clock: ServiceClock,
-        log_dir: PathBuf,
-        runtime_dir: PathBuf,
-    ) -> Arc<dyn EngineBindings>;
-
-    /// [`Self::bindings`] with the host's injected memory observation and the
-    /// discrete GPU totals sampled at boot (discrete GPU design §6).
+    /// Builds bindings with the boot host publication and its memory observations.
+    /// Implementations must consume the publication rather than fall back to an
+    /// unasserted launch.
     fn bindings_for_host(
         &self,
         clock: ServiceClock,
         log_dir: PathBuf,
         runtime_dir: PathBuf,
-        _device_totals: std::collections::BTreeMap<u32, i64>,
-        _memory: capyctl_adapters::host_memory::MemoryReader,
-        _placement_inventory_digest: Option<String>,
-    ) -> Arc<dyn EngineBindings> {
-        self.bindings(clock, log_dir, runtime_dir)
-    }
+        device_totals: std::collections::BTreeMap<u32, i64>,
+        memory: capyctl_adapters::host_memory::MemoryReader,
+        placement_inventory: Option<capyctl_config::effective::HostPolicy>,
+    ) -> Arc<dyn EngineBindings>;
 
     /// The process tools a launch is given, built per launch around the
     /// association that records its API identity (Spec §3).

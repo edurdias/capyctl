@@ -912,15 +912,17 @@ fn scripted(names: &[&str]) -> (FakeGroup, Vec<Arc<GroupHost>>) {
 /// How one group park or wake of a deployment concluded.
 type ResidencyOutcome = (String, ResidencyKind, Result<(), GroupResidencyError>);
 
+type HostPublication = (Option<IpAddr>, String, bool);
+
 /// ADR 0028 §8: the coordinator's transport to the world's scripted hosts:
 /// every command goes to [`GroupHost::execute`], whose errors become the
 /// transport's "no answer".
 struct WorldHosts {
     hosts: Vec<Arc<GroupHost>>,
     owner: SharedCoordinatorState,
-    /// What each host publishes: its peer address (`None` without one) and
-    /// its policy fingerprint.
-    published: Mutex<BTreeMap<String, (Option<IpAddr>, String)>>,
+    /// What each host publishes: its peer address (`None` without one),
+    /// policy fingerprint and presence of a GPU inventory digest.
+    published: Mutex<BTreeMap<String, HostPublication>>,
     concluded: Mutex<BTreeMap<String, Result<GroupActivation, GroupActivationError>>>,
     ready: Mutex<Vec<(String, String)>>,
     /// How each group park or wake concluded, per deployment, in order.
@@ -953,12 +955,13 @@ impl crate::group_activation::GroupHosts for WorldHosts {
 
     fn host(&self, host_id: &str) -> Result<crate::group_activation::MemberHost, String> {
         let published = self.published.lock().unwrap();
-        let (peer, fingerprint) = published
+        let (peer, fingerprint, inventory_published) = published
             .get(host_id)
             .cloned()
             .ok_or_else(|| format!("{host_id} publishes nothing"))?;
         Ok(crate::group_activation::MemberHost {
             policy_fingerprint: fingerprint,
+            inventory_published,
             groups: GroupsPolicy {
                 peer_address: peer,
                 ..GroupsPolicy::default()
@@ -1227,6 +1230,7 @@ pub(super) struct GroupWorld {
     approved: BTreeMap<String, Vec<String>>,
     builds: BTreeMap<String, String>,
     without_peer: BTreeSet<String>,
+    without_inventory: BTreeSet<String>,
     model_stores: BTreeMap<String, String>,
     /// `recovery` of every group this world deploys.
     recovery: String,
@@ -1352,6 +1356,7 @@ impl GroupWorld {
             approved: BTreeMap::new(),
             builds: BTreeMap::new(),
             without_peer: BTreeSet::new(),
+            without_inventory: BTreeSet::new(),
             model_stores: BTreeMap::new(),
             // Nothing relaunches unless a test asks for `reconcile`.
             recovery: "cold_restart".into(),
@@ -1690,6 +1695,9 @@ impl GroupWorld {
         if let Some(build) = self.builds.get(&host.name) {
             profile["build_fingerprint"] = serde_json::json!(build);
         }
+        if self.engine == "sglang" && !self.without_inventory.contains(&host.name) {
+            document["device_inventory_digest"] = serde_json::json!("a".repeat(64));
+        }
         if let Some(store) = self.model_stores.get(&host.name) {
             document["model_store"]["path"] = serde_json::json!(store);
         }
@@ -1739,6 +1747,7 @@ impl GroupWorld {
                 (
                     (!self.without_peer.contains(&host.name)).then_some(host.peer),
                     capyctl_config::remote_resources::policy_fingerprint(&document),
+                    document["device_inventory_digest"].as_str().is_some(),
                 ),
             );
         }
@@ -3040,6 +3049,28 @@ async fn readiness_probe_goes_through_the_head_only() {
     assert_eq!(world.probe_calls(), 1);
     assert_eq!(world.last_probe_max_tokens(), 1);
     assert_eq!(world.probes_sent_to("host-b"), 0);
+}
+
+// T22 T37: one unpublished member refuses the whole SGLang group before
+// source materialization, reservation or launch, whether head or worker.
+#[tokio::test]
+async fn sglang_group_requires_inventory_publication_on_every_member() {
+    for host in ["host-a", "host-b"] {
+        let mut world = GroupWorld::hosts(&["host-a", "host-b"]).with_engine("sglang");
+        world.without_inventory.insert(host.into());
+        let error = world
+            .try_deploy_group("g", &["host-a", "host-b"])
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "placement_inventory_unpublished");
+        assert!(world.group_plan("g").is_none());
+        let id = world.id("g");
+        assert_eq!(
+            world.wait_settled(&id).await.last_error(),
+            "placement_inventory_unpublished"
+        );
+        assert_eq!(world.launches(), 0);
+    }
 }
 
 // T14 (decided 2026-10-06; ADR 0028 note of 2026-10-16): a deep SGLang group whose member

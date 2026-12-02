@@ -2007,10 +2007,12 @@ mod tests {
     fn placement_failures_print_specific_hints() {
         for code in [
             "placement_inventory_unpublished",
+            "placement_inventory_unavailable",
+            "placement_inventory_changed",
             "placement_mapping_missing",
             "placement_digest_mismatch",
             "placement_observation_failed",
-            "placement_failed",
+            "placement_mismatch",
         ] {
             let snapshot = json!({
                 "deployments": [{"latest_operation": {

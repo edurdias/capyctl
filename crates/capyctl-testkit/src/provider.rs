@@ -89,10 +89,8 @@ pub fn fake_bindings(
     runtime_dir: PathBuf,
 ) -> Arc<dyn EngineBindings> {
     Arc::new(FakeBindings {
-        profile: ProfileBindings::new(log_dir, runtime_dir)
-            .with_device_totals(fake_cards())
-            // T22: a synthetic boot publication; the Fake observes no real GPU.
-            .with_placement_inventory(Some("a".repeat(64))),
+        log_dir,
+        runtime_dir,
         clock,
         members: None,
     })
@@ -119,9 +117,8 @@ pub fn fake_bindings_with_members(
     members: Vec<capyctl_domain::completion::ProcessIdentity>,
 ) -> Arc<dyn EngineBindings> {
     Arc::new(FakeBindings {
-        profile: ProfileBindings::new(log_dir, runtime_dir)
-            .with_device_totals(fake_cards())
-            .with_placement_inventory(Some("a".repeat(64))),
+        log_dir,
+        runtime_dir,
         clock,
         members: Some(members),
     })
@@ -202,11 +199,14 @@ impl EngineProvider for FakeProvider {
         Ok(fake_installation())
     }
 
-    fn bindings(
+    fn bindings_for_host(
         &self,
         clock: ServiceClock,
         log_dir: PathBuf,
         runtime_dir: PathBuf,
+        _device_totals: std::collections::BTreeMap<u32, i64>,
+        _memory: capyctl_adapters::host_memory::MemoryReader,
+        _placement_inventory: Option<capyctl_config::effective::HostPolicy>,
     ) -> Arc<dyn EngineBindings> {
         fake_bindings(clock, log_dir, runtime_dir)
     }
@@ -221,7 +221,8 @@ impl EngineProvider for FakeProvider {
 }
 
 struct FakeBindings {
-    profile: ProfileBindings,
+    log_dir: PathBuf,
+    runtime_dir: PathBuf,
     clock: ServiceClock,
     members: Option<Vec<capyctl_domain::completion::ProcessIdentity>>,
 }
@@ -231,7 +232,14 @@ impl EngineBindings for FakeBindings {
     /// point: a test deployment that could not produce a real launch plan would
     /// pass here and refuse on the host.
     fn spec(&self, work: &InitializeWork) -> Result<AdapterSpec, CoordinatorError> {
-        self.profile.spec(work)
+        // T22: a Fake has no collector or physical GPU. Its synthetic boot
+        // publication models the selected host, never real placement evidence.
+        let mut host = work.effective().host.clone();
+        host.device_inventory_digest = Some("a".repeat(64));
+        ProfileBindings::new(self.log_dir.clone(), self.runtime_dir.clone())
+            .with_device_totals(fake_cards())
+            .with_placement_inventory(Some(host))
+            .spec(work)
     }
 
     /// Substitute the Fake while preserving the frozen deployment's API.

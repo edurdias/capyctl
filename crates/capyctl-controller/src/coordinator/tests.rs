@@ -3945,7 +3945,11 @@ mod native {
                     log_dir.path().to_path_buf(),
                     runtime_dir.path().to_path_buf(),
                 )
-                .with_placement_inventory(Some("a".repeat(64))),
+                .with_placement_inventory(Some({
+                    let mut publication = work.effective().host.clone();
+                    publication.device_inventory_digest = Some("a".repeat(64));
+                    publication
+                })),
             ),
             Arc::new(move |association, _policy| {
                 *factory_tool.association.lock().unwrap() = Some(association);
@@ -4210,7 +4214,12 @@ mod native {
                     log_dir.path().to_path_buf(),
                     runtime_dir.path().to_path_buf(),
                 )
-                .with_placement_inventory(Some("a".repeat(64))),
+                .with_placement_inventory(Some({
+                    let mut publication =
+                        capyctl_config::effective::normalize_host_policy(&host).unwrap();
+                    publication.device_inventory_digest = Some("a".repeat(64));
+                    publication
+                })),
             ),
             Arc::new(move |_, _| factory_tool.clone() as Arc<dyn OwnedProcessLaunch>),
         )
@@ -4492,7 +4501,7 @@ async fn an_adopted_sglang_runtime_without_boot_inventory_still_cleans_up_but_ca
     ));
     assert!(matches!(
         bindings.spec(&work),
-        Err(CoordinatorError::PlacementInventoryUnpublished)
+        Err(CoordinatorError::PlacementInventoryUnavailable)
     ));
     assert!(bindings.checkpoint_verifier().is_some());
 
@@ -4541,6 +4550,86 @@ async fn an_adopted_sglang_runtime_without_boot_inventory_still_cleans_up_but_ca
     assert_eq!(tools.terminations(), vec![vec![identity]]);
     assert!(matches!(
         bindings.spec(&work),
-        Err(CoordinatorError::PlacementInventoryUnpublished)
+        Err(CoordinatorError::PlacementInventoryUnavailable)
     ));
+}
+
+// T22 T33: a missing standalone boot publication refuses acceptance, without
+// creating an attempt, closing admission, or consuming an idempotency key.
+#[tokio::test]
+async fn standalone_missing_inventory_refuses_start_before_queueing() {
+    use crate::engine_bindings::ProfileBindings;
+    use crate::installation_gate::{EmbeddedInstallations, InstalledBindings};
+    use serde_json::{json, Value};
+
+    let (dir, owner, _, observations) = setup().await;
+    let source: Value = serde_json::from_str(include_str!(
+        "../../../capyctl-config/tests/fixtures/effective-sglang-golden.json"
+    ))
+    .unwrap();
+    let receipt = {
+        let o = owner.lock().unwrap();
+        o.store()
+            .create_stopped_managed_configuration(
+                o.session(),
+                "owner",
+                "unpublished",
+                &json!({"config": source["input"]["deployment"]}).to_string(),
+                &source["input"]["host"],
+                1700,
+            )
+            .unwrap()
+    };
+    let sql = rusqlite::Connection::open(dir.path().join("srv.sqlite3")).unwrap();
+    let state = || {
+        sql.query_row(
+            "SELECT (SELECT COUNT(*) FROM command_receipts), \
+         (SELECT COUNT(*) FROM operations), (SELECT COUNT(*) FROM lifecycle_steps), \
+         admission_enabled, current_generation FROM deployments WHERE id=?1",
+            [&receipt.deployment_id],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(4)?,
+                ))
+            },
+        )
+        .unwrap()
+    };
+    let before = state();
+    let worker = OwnedCoordinator::spawn_resolved(
+        owner.clone(),
+        Arc::new(Observations(observations)),
+        Arc::new(|| Ok(1900)),
+        CoordinatorOptions::default(),
+        Arc::new(InstalledBindings::new(
+            Arc::new(ProfileBindings::new(
+                dir.path().join("logs"),
+                dir.path().join("runtime"),
+            )),
+            EmbeddedInstallations::new(),
+        )),
+        Arc::new(|_, _| panic!("refused acceptance must not construct process tools")),
+    )
+    .unwrap();
+    for _ in 0..4 {
+        assert!(matches!(
+            worker.commands().start(
+                "owner",
+                &receipt.deployment_id,
+                receipt.revision,
+                "same-key",
+                10_000
+            ),
+            Err(CoordinatorCommandError::Coordinator(
+                CoordinatorError::PlacementInventoryUnavailable
+            ))
+        ));
+        assert_eq!(state(), before, "no queued attempt or given-up state");
+        tokio::task::yield_now().await;
+    }
+    worker.shutdown().await.unwrap();
 }

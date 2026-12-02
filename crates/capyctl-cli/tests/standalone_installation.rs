@@ -59,11 +59,14 @@ impl EngineProvider for Provider {
         Ok(installation)
     }
 
-    fn bindings(
+    fn bindings_for_host(
         &self,
         clock: ServiceClock,
         log_dir: PathBuf,
         runtime_dir: PathBuf,
+        _device_totals: std::collections::BTreeMap<u32, i64>,
+        _memory: capyctl_cli::host_observation::MemoryReader,
+        _placement_inventory: Option<capyctl_config::effective::HostPolicy>,
     ) -> Arc<dyn EngineBindings> {
         capyctl_testkit::fake_bindings(clock, log_dir, runtime_dir)
     }

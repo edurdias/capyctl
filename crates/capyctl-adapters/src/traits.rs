@@ -65,11 +65,6 @@ fn refusal_hint(reason: &str) -> String {
         | "installation_drift"
         | "installation_unsupported:editable"
         | "nccl_library_missing"
-        | "placement_inventory_unpublished"
-        | "placement_mapping_missing"
-        | "placement_digest_mismatch"
-        | "placement_observation_failed"
-        | "placement_failed"
         | "engine_config_file" => capyctl_domain::diagnostics::operator_hint(reason)
             .map(|hint| format!(" ({hint})"))
             .unwrap_or_default(),

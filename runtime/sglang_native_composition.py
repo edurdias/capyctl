@@ -34,7 +34,6 @@ _CODES = frozenset({
     "invalid_launch_spec", "plugin_closure_failed",
     "placement_mapping_missing", "placement_digest_mismatch",
     "placement_observation_failed",
-    "placement_failed",  # Compatibility classification only; no new refusals.
     "observation_attach_failed",
 })
 _SOCKET_LEAF = "observe.sock"

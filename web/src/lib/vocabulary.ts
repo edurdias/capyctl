@@ -293,24 +293,16 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     action: 'Request a new preview, review it, and confirm again.',
   },
   placement_inventory_unpublished: {
-    reason: 'The host’s GPU inventory has not been published during this role boot.',
-    action: 'Wait for inventory publication, or resolve the inventory collection failure and restart the host role.',
+    reason: 'The host’s GPU inventory has not been published during its current boot.',
+    action: 'Wait for inventory publication, or resolve the inventory collection failure and restart the role on that host.',
   },
-  placement_mapping_missing: {
-    reason: 'The launch has no trusted logical-to-physical GPU mapping.',
-    action: 'Check the host’s inventory publication and selected GPU identities before starting again.',
+  placement_inventory_unavailable: {
+    reason: 'The role could not collect its GPU inventory at startup.',
+    action: 'Restore NVIDIA device visibility or recover the driver, then restart the role on that host and start the deployment again.',
   },
-  placement_digest_mismatch: {
-    reason: 'The launch’s GPU inventory digest differs from the host’s fresh inventory.',
-    action: 'Read this boot’s publication with authenticated GET /management/v1/hosts/<host>/config (settings path device_inventory_digest), check an outdated pin, then restart the host role. No CLI/API view exposes the launch-frozen digest.',
-  },
-  placement_observation_failed: {
-    reason: 'CapyCTL could not observe the selected GPUs.',
-    action: 'Check the host’s NVIDIA inventory, device visibility and GPU identities before starting again.',
-  },
-  placement_failed: {
-    reason: 'The launch’s GPU placement could not be verified.',
-    action: 'Check the host’s NVIDIA inventory, selected GPUs and device_inventory_digest pin before starting again.',
+  placement_inventory_changed: {
+    reason: 'The selected GPU identities differ from the host’s current inventory.',
+    action: 'Reconcile the host’s device and memory-domain configuration with its physical GPUs, then reapply the deployment before starting again. Do not remap a selected GPU silently.',
   },
   agent_unreachable: {
     reason: 'CapyCTL could not reach the role on the host, so the outcome is unknown.',

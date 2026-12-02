@@ -186,21 +186,30 @@ describe('refusal vocabulary', () => {
   });
 });
 
-// T22: placement startup failures have fixed, distinct reasons and recovery actions.
-describe('placement startup vocabulary', () => {
-  it.each([
-    ['placement_inventory_unpublished', 'has not been published', 'Wait for inventory publication'],
-    ['placement_mapping_missing', 'logical-to-physical GPU mapping', 'inventory publication'],
-    ['placement_digest_mismatch', 'differs from the host’s fresh inventory', 'authenticated GET /management/v1/hosts/<host>/config'],
-    ['placement_observation_failed', 'could not observe the selected GPUs', 'device visibility'],
-    ['placement_failed', 'could not be verified', 'device_inventory_digest pin'],
-  ])('%s explains the failure without engine details', (code, reason, action) => {
+// T22: start-acceptance refusals belong in management vocabulary.
+describe('placement vocabulary', () => {
+  it('explains the inventory publication prerequisite', () => {
     const text = describeRefusal({
-      code, message: 'secret exception /private/path digest=abc', envelope: 'management',
+      code: 'placement_inventory_unpublished', message: '', envelope: 'management',
     });
+    expect(text.reason).toContain('has not been published');
+    expect(text.action).toContain('restart the role on that host');
+  });
+
+  it.each([
+    ['placement_inventory_unavailable', 'could not collect', 'restart the role on that host'],
+    ['placement_inventory_changed', 'selected GPU identities differ', 'reapply the deployment'],
+  ])('%s explains recovery before another start', (code, reason, action) => {
+    const text = describeRefusal({ code, message: '', envelope: 'management' });
     expect(text.reason).toContain(reason);
     expect(text.action).toContain(action);
-    expect(`${text.reason} ${text.action}`).not.toMatch(/secret|private|digest=abc/);
+  });
+
+  it.each([
+    'placement_mapping_missing', 'placement_digest_mismatch',
+    'placement_observation_failed', 'placement_mismatch', 'placement_failed',
+  ])('does not duplicate server operation hints for %s', (code) => {
+    expect(Object.hasOwn(MANAGEMENT_REFUSALS, code)).toBe(false);
   });
 });
 

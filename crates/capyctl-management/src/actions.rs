@@ -832,6 +832,12 @@ fn command_failure(error: CoordinatorCommandError) -> ConfigurationFailure {
         CoordinatorCommandError::Coordinator(CoordinatorError::PlacementInventoryUnpublished) => {
             F::PlacementInventoryUnpublished
         }
+        CoordinatorCommandError::Coordinator(CoordinatorError::PlacementInventoryUnavailable) => {
+            F::PlacementInventoryUnavailable
+        }
+        CoordinatorCommandError::Coordinator(CoordinatorError::PlacementInventoryChanged) => {
+            F::PlacementInventoryChanged
+        }
         CoordinatorCommandError::Coordinator(_) => F::Internal,
         CoordinatorCommandError::Lifecycle(error) => match error {
             LifecycleError::Invalid => F::InvalidRequest,

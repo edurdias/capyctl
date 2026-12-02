@@ -1260,6 +1260,7 @@ struct RestartTool {
     rendezvous: std::path::PathBuf,
     stopped: Mutex<Vec<Vec<ProcessIdentity>>>,
     wakes: Mutex<Vec<(String, bool, Option<String>)>>,
+    descriptors: Mutex<Vec<Vec<Vec<u8>>>>,
 }
 
 impl OwnedProcessLaunch for RestartTool {
@@ -1271,8 +1272,11 @@ impl OwnedProcessLaunch for RestartTool {
         _: &str,
         wake: &str,
         cmd: &RenderedCommand,
-        _: Option<&ProtectedLaunchDescriptors>,
+        descriptors: Option<&ProtectedLaunchDescriptors>,
     ) -> Result<ProcessIdentity, RuntimeError> {
+        self.descriptors.lock().unwrap().push(descriptor_contents(
+            descriptors.expect("wake has protected descriptors"),
+        ));
         self.wakes.lock().unwrap().push((
             wake.into(),
             self.rendezvous.exists(),
@@ -1325,6 +1329,22 @@ fn restart_step(
 // T45 T21 T10
 #[tokio::test]
 async fn an_sglang_restart_park_retires_the_rendezvous_so_the_wake_starts() {
+    restart_park_wake(None).await;
+}
+
+// T22 T33: retained reconstruction remains stoppable, but its wake cannot
+// launch with missing publication or a changed physical device identity.
+#[tokio::test]
+async fn a_retained_restart_wake_refuses_closed_placement_without_spawning() {
+    for code in [
+        "placement_inventory_unpublished",
+        "placement_inventory_changed",
+    ] {
+        restart_park_wake(Some(code)).await;
+    }
+}
+
+async fn restart_park_wake(refusal: Option<&'static str>) {
     use capyctl_adapters::lmcache::{LmcacheState, ServerPlan};
     let log = launch_log();
     std::fs::write(&log, "").unwrap();
@@ -1383,10 +1403,13 @@ async fn an_sglang_restart_park_retires_the_rendezvous_so_the_wake_starts() {
         rendezvous: rendezvous.clone(),
         stopped: Mutex::new(Vec::new()),
         wakes: Mutex::new(Vec::new()),
+        descriptors: Mutex::new(Vec::new()),
     });
     // `restart_only`: no memory saver, LMCache on.
+    let mut metadata = frozen_launch(port).metadata().clone();
+    metadata.placement_digest = Some("b".repeat(64));
     let launch = NativeLaunch::from_frozen_store(
-        frozen_launch(port).metadata().clone(),
+        metadata,
         CHECKPOINT.into(),
         "/opt/sglang/bin/python3".into(),
         format!("sglang-inference-{BINDING}"),
@@ -1395,7 +1418,8 @@ async fn an_sglang_restart_park_retires_the_rendezvous_so_the_wake_starts() {
             memory_saver: false,
             ..settings()
         },
-    );
+    )
+    .with_placement_refusal(refusal);
     let adapter = SglangAdapter::from_frozen(&launch, None)
         .unwrap()
         .with_credentials(INFERENCE.into(), ADMIN.into())
@@ -1428,14 +1452,24 @@ async fn an_sglang_restart_park_retires_the_rendezvous_so_the_wake_starts() {
         "only the launch's own directory goes"
     );
 
-    let woken = adapter
+    let result = adapter
         .execute_persisted(&restart_step(
             RuntimeAction::Restore,
             "01K00000000000000000000008",
             server.clone(),
         ))
-        .await
-        .unwrap();
+        .await;
+    if let Some(code) = refusal {
+        assert!(matches!(&result, Err(RuntimeError::LaunchFailed(reason)) if reason == code));
+        assert!(tool.wakes.lock().unwrap().is_empty());
+        assert!(tool.descriptors.lock().unwrap().is_empty());
+        std::fs::remove_file(&log).ok();
+        return;
+    }
+    let woken = result.unwrap();
+    let descriptors = tool.descriptors.lock().unwrap();
+    let private: serde_json::Value = serde_json::from_slice(&descriptors[0][0]).unwrap();
+    assert_eq!(private["placement_digest"], "b".repeat(64));
     assert!(woken.identities.iter().any(|p| p.role == "api"));
     assert_eq!(
         *tool.wakes.lock().unwrap(),

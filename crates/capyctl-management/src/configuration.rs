@@ -88,6 +88,9 @@ pub enum ConfigurationFailure {
     CheckpointDigestPending,
     /// SPEC §3.2 / T22: no current boot inventory, so no launch was built.
     PlacementInventoryUnpublished,
+    /// Standalone inventory cannot be republished without restarting the role.
+    PlacementInventoryUnavailable,
+    PlacementInventoryChanged,
     /// ADR 0014 §7: the checkpoint is not the declared or recorded one.
     CheckpointMismatch,
     /// ADR 0014 §7: the checkpoint measured to its digest, but the revision's
@@ -342,8 +345,20 @@ impl ConfigurationFailure {
             PlacementInventoryUnpublished => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "placement_inventory_unpublished",
-                "This role boot has not published its GPU inventory; nothing was started. Retry after inventory publication, or resolve the inventory collection failure and restart the host role",
+                "No eligible host has published its GPU inventory; nothing was started. Retry after the host publishes inventory",
                 true,
+            ),
+            PlacementInventoryUnavailable => (
+                StatusCode::CONFLICT,
+                "placement_inventory_unavailable",
+                "GPU inventory is unavailable; nothing was started. Once NVIDIA inventory is readable (including after restoring GPU visibility or recovering the driver), restart the standalone role",
+                false,
+            ),
+            PlacementInventoryChanged => (
+                StatusCode::CONFLICT,
+                "placement_inventory_changed",
+                "Selected GPU identities differ from the current inventory; nothing was started. Reconcile the host device/domain configuration and reapply the deployment",
+                false,
             ),
             StartupRequiresEmptyHost => (
                 StatusCode::CONFLICT,

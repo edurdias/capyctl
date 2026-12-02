@@ -82,6 +82,155 @@ async fn setup_with_observations(
     (dir, owner, worker, source.fence.deployment_id.clone(), app)
 }
 
+// T22 T33: exercise the real route, coordinator admission and production
+// bindings, not just the error-to-response mapping.
+#[tokio::test]
+async fn standalone_start_route_refuses_unavailable_inventory_without_recording_work() {
+    start_route_missing_inventory(false).await;
+}
+
+#[tokio::test]
+async fn enrolled_start_route_refuses_unpublished_inventory_retryably_without_recording_work() {
+    start_route_missing_inventory(true).await;
+}
+
+async fn start_route_missing_inventory(enrolled: bool) {
+    use capyctl_controller::engine_bindings::ProfileBindings;
+    use capyctl_controller::installation_gate::{EmbeddedInstallations, InstalledBindings};
+
+    let dir = tempfile::tempdir_in(std::env::var_os("HOME").unwrap()).unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let owner = Arc::new(Mutex::new(OwnedCoordinatorState::open(dir.path()).unwrap()));
+    let golden: Value = serde_json::from_str(include_str!(
+        "../../capyctl-config/tests/fixtures/effective-sglang-golden.json"
+    ))
+    .unwrap();
+    let host = golden["input"]["host"].clone();
+    let receipt = {
+        let o = owner.lock().unwrap();
+        let effective =
+            capyctl_config::effective::resolve_effective(&golden["input"]["deployment"], &host)
+                .unwrap();
+        let observations: Vec<_> = effective
+            .host
+            .domains
+            .keys()
+            .map(|domain| MemoryObservation {
+                domain: domain.clone(),
+                capacity_bytes: 1_i64 << 50,
+                available_bytes: 1_i64 << 50,
+                sampled_at_ms: 1000,
+                outside_processes: None,
+            })
+            .collect();
+        o.store()
+            .import_resource_policy(o.session(), &effective.host, &observations, 1000)
+            .unwrap();
+        o.store()
+            .create_stopped_managed_configuration(
+                o.session(),
+                "owner",
+                "create",
+                &json!({"config": golden["input"]["deployment"]}).to_string(),
+                &host,
+                1700,
+            )
+            .unwrap()
+    };
+    let worker = if enrolled {
+        let authority = Arc::new(capyctl_controller::enrollment::EnrollmentAuthority::new(
+            owner.clone(),
+            capyctl_agent::identity::CertificateAuthority::generate(100).unwrap(),
+        ));
+        OwnedCoordinator::spawn_with_execution_bindings(
+            owner.clone(),
+            Arc::new(Observations(Vec::new())),
+            Arc::new(|| Ok(1900)),
+            CoordinatorOptions::default(),
+            capyctl_controller::remote_execution::RemoteProfileBindings::new(
+                owner.clone(),
+                capyctl_controller::agent_sessions::AgentSessions::new(authority),
+                "controller".into(),
+            ),
+        )
+    } else {
+        OwnedCoordinator::spawn_resolved(
+            owner.clone(),
+            Arc::new(Observations(Vec::new())),
+            Arc::new(|| Ok(1900)),
+            CoordinatorOptions::default(),
+            Arc::new(InstalledBindings::new(
+                Arc::new(ProfileBindings::new(
+                    dir.path().join("logs"),
+                    dir.path().join("runtime"),
+                )),
+                EmbeddedInstallations::new(),
+            )),
+            Arc::new(|_, _| panic!("a refused start must never construct process tools")),
+        )
+    }
+    .unwrap();
+    let configuration =
+        Arc::new(SharedConfigurationSource::new(owner.clone(), host, "owner").unwrap());
+    let app = support::composed(
+        ManagementCredentials::from_trusted_resolver(MANAGEMENT, INFERENCE).unwrap(),
+        lifecycle_router(Arc::new(
+            OwnedActionSource::new(configuration, worker.commands()).unwrap(),
+        )),
+    );
+    let sql = rusqlite::Connection::open(dir.path().join("srv.sqlite3")).unwrap();
+    let counts = || {
+        sql.query_row(
+            "SELECT (SELECT COUNT(*) FROM command_receipts), \
+         (SELECT COUNT(*) FROM operations), (SELECT COUNT(*) FROM lifecycle_steps)",
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
+        )
+        .unwrap()
+    };
+    let before = counts();
+    for _ in 0..4 {
+        let response = app
+            .clone()
+            .oneshot(request(&receipt.deployment_id, "retry", "start"))
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            if enrolled {
+                axum::http::StatusCode::SERVICE_UNAVAILABLE
+            } else {
+                axum::http::StatusCode::CONFLICT
+            }
+        );
+        let body = value(response).await;
+        assert_eq!(
+            body["error"]["code"],
+            if enrolled {
+                "placement_inventory_unpublished"
+            } else {
+                "placement_inventory_unavailable"
+            }
+        );
+        assert_eq!(body["error"]["retryable"], enrolled);
+        assert!(body["error"]["operation_id"].is_null());
+        if !enrolled {
+            assert!(body["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("restart the standalone role"));
+        }
+        assert_eq!(counts(), before);
+    }
+    worker.shutdown().await.unwrap();
+}
+
 // T08 T16 T30: a memory-refused queued Initialize is superseded through verified
 // cleanup before its smaller replacement starts.
 #[tokio::test]

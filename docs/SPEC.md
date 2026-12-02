@@ -109,21 +109,38 @@ The controller decides what should run. The agent may reject an unsafe or unauth
 
 **Remote:** `capyctl start server` runs the server; `capyctl start host` runs one agent per managed host. The server may be GPU-less. An agent establishes an authenticated connection to the server and controls engines locally.
 
-For NVIDIA placement, each role boot MUST collect and publish its own inventory
-before a new SGLang launch can be built, including a launch of a kept deployment.
-The launch MUST freeze this boot's publication, not the inventory digest retained
-in the deployment's effective snapshot. That snapshot remains a record of the
-host facts at revision acceptance, not authority for another boot. If publication
-is unavailable, launch MUST remain closed with the retryable category
-`placement_inventory_unpublished`. An explicit operator `device_inventory_digest`
-pin remains a constraint, never silently replaced by an observation; it still has
-to match fresh inventory. Enrolled hosts publish their current preparation before
-they become eligible for a new launch.
-This new-launch prerequisite MUST NOT prevent reconstruction of an already-owned
-runtime for observation, Stop or verified cleanup; retained-only reconstruction
-grants no permission to launch a process.
-
 **Mixed:** the server may manage an embedded local host plus remote hosts. Client-only machines need the executable and credentials, not a running agent.
+
+*Amended 2026-12-02 (issue #302):* For NVIDIA placement, each role boot MUST
+collect and publish its own inventory before a new SGLang launch can be built,
+including a launch of a kept deployment. The launch MUST freeze that publication,
+not the inventory digest retained in the deployment's effective snapshot. The
+snapshot remains historical evidence of revision acceptance.
+
+An ordinary Start with no publication MUST be refused at acceptance: nothing is queued and
+no worker retry is scheduled. On standalone this is terminal HTTP 409
+`placement_inventory_unavailable`: restart the role after GPU inventory can be
+read (no visible NVIDIA devices or a wedged driver can prevent collection).
+For an enrolled host this is retryable HTTP 503
+`placement_inventory_unpublished`: the caller retries after a new host session
+publishes inventory. An explicit operator
+`device_inventory_digest` pin remains a constraint and MUST match fresh inventory.
+Group member activation MUST check publication during preflight, before sources,
+reservation or launch; it does not grant an unpublished member permission to launch.
+
+Accounting MUST remain attached to the physical GPU. A selected device's stable
+UUID MUST agree between the accepted revision and this boot's host publication;
+a missing device or changed UUID at its domain key MUST refuse closed with
+`placement_inventory_changed`, including
+a swapped pair of driver indices. Launch mappings use the current publication.
+Automatic UUID-based domain remapping is not part of this amendment.
+Historical documents without a physical UUID still require the native gate to
+establish a trusted mapping; absence of identity is not permission to guess one.
+
+Missing publication MUST NOT prevent reconstruction of an already-owned runtime
+for observation, Stop or verified cleanup. Retained reconstruction overlays a
+current publication when available. A restart-parked deployment may relaunch on
+wake (ADR 0033 §7); that wake MUST refuse before launch if publication is missing.
 
 ```text
 Management: CLI -> server -> host-agent control contract -> engine/launcher
@@ -585,15 +602,17 @@ SGLang documents memory-saver startup support, release/resume APIs, no ongoing r
 
 Use the same controller, launcher, resource contracts, queues, and conformance tests. SGLang is not postponed behind a dashboard, plugin marketplace, or a general cluster scheduler. Restart-only support is valid when the declared tier is `restart_only`. A build whose launch-time probe lacks the memory saver hooks or the release, resume and reload routes still serves `restart_only`; a `deep` launch or a Park on it is refused with `capability_missing:deep_park` and the launch left unchanged (§8.1).
 
-Placement remains asserted against fresh NVIDIA inventory at the native gate.
-Native startup refusals use closed categories, never exception text or input
-values: `placement_mapping_missing` for a missing trusted device mapping,
-`placement_digest_mismatch` for disagreement with the launch's published digest,
-and `placement_observation_failed` when the observation cannot be completed.
-Although inventory digests are not credentials, this code-only channel does not
-disclose either digest; the authenticated host and effective-configuration views
-remain the places to inspect published facts. The legacy `placement_failed`
-category remains readable for older runtime logs.
+*Amended 2026-12-02 (issue #302):* Placement remains asserted against fresh
+NVIDIA inventory at the native gate. Native startup refusals use closed
+categories, never exception text or input values: `placement_mapping_missing`
+for a missing trusted mapping, `placement_digest_mismatch` for disagreement with
+the launch's published digest, `placement_observation_failed` when observation
+cannot complete, and `placement_mismatch` when placement cannot be established.
+The decision is to keep the launch error channel code-only, although issue #302
+requested digest values. Neither digest is disclosed there. The web UI's host
+page or authenticated host configuration shows the host's published digest;
+the effective deployment configuration is the acceptance snapshot, not the
+launch-frozen value.
 
 *Amended 2026-10-22 by [ADR 0033](design/adr/0033-lmcache.md) §7 (owner decision 2026-10-21):* with LMCache (ADR 0033), a parking residency uses LMCache only on an engine version, model type and GPU combination qualified live for it; on any other combination the deployment keeps its residency and runs without LMCache. A `restart_only` deployment uses LMCache, and its LMCache server survives the restart.
 
@@ -1410,7 +1429,7 @@ Every requirement below needs an automated test where feasible; real-engine and 
 | T19 | Fairness and queue bounds | Busy A cannot reset the window forever; byte/count limits and deadlines enforced. |
 | T20 | Park/reload timeout or partial failure | No blind repeated collective; reconcile, quarantine, or verified restart. |
 | T21 | vLLM experimental-controls policy | Development controls enabled by default for deep parking and refused when the host opts out (`security.deep_park: disabled`; standalone `CAPYCTL_DEEP_PARK=off`); omitted policy enables; controls reachable only on loopback with the per-launch key; no public admin passthrough; status shows the experimental-controls surface (ADR 0012). |
-| T22 | SGLang conformance | Same domain/controller tests pass; no assumption of vLLM sleep semantics. A custom build that keeps the probed shapes launches `restart_only` and `deep`; one missing the saver hooks refuses `deep` and Park with `capability_missing:deep_park` and serves `restart_only`; installation drift is flagged, refused only under `installation_drift: refuse` (§8.1). A role restarted over kept state with a different boot inventory builds the first kept-deployment launch with this boot's published digest, without reapplying the deployment; absent publication refuses retryably before launch. Enrolled-host reattachment uses the new publication; explicit operator pins remain constraints. The fresh native gate distinguishes missing mapping, digest mismatch and failed observation using only closed codes (§§3.2, 9.2). |
+| T22 | SGLang conformance | Same domain/controller tests pass; no assumption of vLLM sleep semantics. A custom build that keeps the probed shapes launches `restart_only` and `deep`; one missing the saver hooks refuses `deep` and Park with `capability_missing:deep_park` and serves `restart_only`; installation drift is flagged, refused only under `installation_drift: refuse` (§8.1). Kept-deployment launches and adopted restart-parked wakes freeze the current publication without reapplying the deployment. Missing publication refuses Start at acceptance without queueing or worker retries: terminal on standalone (restart after inventory recovery), retryable HTTP 503 for an enrolled host (caller retries after publication). Missing publication refuses a relaunching wake before launch, without preventing Stop or cleanup. Selected physical UUIDs must match the current publication: unchanged cards launch; swapped or removed cards refuse closed. Group members require publication too. Explicit pins remain constraints. Native placement errors remain closed, code-only and actionable. |
 | T23 | Peak activation versus steady state | Candidate blocked when transient demand exceeds the available budget. |
 | T24 | Retained private host caches: 9 + 8 > 16 GiB | Admission blocked until supported reclamation is verified. |
 | T25 | Shared cache ownership | Physical service counted once; clients subject to their quotas; one client cannot stop all users. |

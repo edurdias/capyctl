@@ -1533,6 +1533,58 @@ impl RemoteProfileBindings {
     }
 }
 impl crate::coordinator::ExecutionBindings for RemoteProfileBindings {
+    fn validate_start_prerequisites(
+        &self,
+        store: &capyctl_store::Store,
+        configuration: &capyctl_store::deployments::EffectiveConfiguration,
+        eligible: &mut Option<std::collections::BTreeSet<String>>,
+    ) -> Result<(), CoordinatorError> {
+        let effective = capyctl_config::effective::decode_effective_snapshot(
+            &configuration.effective.to_string(),
+        )
+        .map_err(|_| CoordinatorError::Service("invalid frozen configuration".into()))?;
+        if effective.profile.engine != capyctl_config::engine_policy::Engine::Sglang {
+            return Ok(());
+        }
+        let mut candidates: std::collections::BTreeSet<String> = configuration
+            .hosts
+            .iter()
+            .filter(|host| host.outcome == "resolved")
+            .filter(|host| {
+                eligible
+                    .as_ref()
+                    .is_none_or(|set| set.contains(&host.host_id))
+            })
+            .map(|host| host.host_id.clone())
+            .collect();
+        let mut unpublished = false;
+        for host in &configuration.hosts {
+            if host.outcome != "resolved" || !candidates.contains(&host.host_id) {
+                continue;
+            }
+            let published = store
+                .host_publication(&host.host_id)
+                .map_err(|error| CoordinatorError::Service(error.to_string()))?
+                .and_then(|publication| {
+                    capyctl_config::remote_roles::HostConfig::parse(&publication.config_json).ok()
+                })
+                .is_some_and(|config| {
+                    config.document["device_inventory_digest"]
+                        .as_str()
+                        .is_some()
+                });
+            if !published {
+                unpublished = true;
+                candidates.remove(&host.host_id);
+            }
+        }
+        if candidates.is_empty() && unpublished {
+            return Err(CoordinatorError::PlacementInventoryUnpublished);
+        }
+        *eligible = Some(candidates);
+        Ok(())
+    }
+
     fn resolve(
         &self,
         work: &capyctl_store::ordinary_lifecycle::worker::InitializeWork,
@@ -1890,6 +1942,9 @@ impl crate::group_activation::GroupHosts for AgentGroupHosts {
             .map_err(|e| e.to_string())?;
         Ok(crate::group_activation::MemberHost {
             policy_fingerprint: publication.fingerprint,
+            inventory_published: config.document["device_inventory_digest"]
+                .as_str()
+                .is_some(),
             groups,
         })
     }
@@ -2464,10 +2519,10 @@ mod tests {
         );
     }
 
-    // T14 T22 T34 T37: the kept revision records its old host facts, but the
-    // first launch after another boot names that boot's accepted publication.
+    // T14 T22 T34 T37 characterization: remote agents already resolve a kept
+    // revision against their current approved host document.
     #[test]
-    fn a_kept_remote_sglang_revision_launches_against_the_new_boot_inventory() {
+    fn remote_agent_resolution_uses_the_current_approved_inventory() {
         use capyctl_agent::profiles::{HostProfiles, ProfileSet};
         use capyctl_config::effective::{resolve_effective_with_checkpoint, CheckpointFacts};
         use serde_json::json;
@@ -2673,6 +2728,100 @@ mod tests {
                 "a kept digest cannot authorize a launch without current boot publication"
             );
         }
+    }
+
+    // T22 T33: retrying a refused enrolled start never creates worker attempts,
+    // a given-up deployment, or a stored answer for the caller's key.
+    #[tokio::test]
+    async fn enrolled_missing_publication_refuses_acceptance_before_queueing() {
+        use crate::coordinator::{CoordinatorCommandError, CoordinatorOptions, OwnedCoordinator};
+        use serde_json::json;
+        struct Eligible(String);
+        impl crate::coordinator::ServiceObservation for Eligible {
+            fn eligible_hosts(&self) -> Option<std::collections::BTreeSet<String>> {
+                Some([self.0.clone()].into_iter().collect())
+            }
+            fn observe(&self, _: String) -> crate::coordinator::ObservationFuture {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+        }
+        let mut golden: serde_json::Value = serde_json::from_str(include_str!(
+            "../../capyctl-config/tests/fixtures/effective-sglang-golden.json"
+        ))
+        .unwrap();
+        golden["input"]["host"]["device_inventory_digest"] = json!("a".repeat(64));
+        let (dir, owned, host, work) =
+            remote_work_from_input(None, layout(), json!({"kv_cache": "4GiB"}), None, golden);
+        {
+            let owner = owned.lock().unwrap();
+            let mut publication = owner.store().host_publication(&host).unwrap().unwrap();
+            let mut document: serde_json::Value =
+                serde_json::from_str(&publication.config_json).unwrap();
+            document
+                .as_object_mut()
+                .unwrap()
+                .remove("device_inventory_digest");
+            publication.config_json = document.to_string();
+            publication.fingerprint =
+                capyctl_config::remote_resources::policy_fingerprint(&document);
+            owner
+                .store()
+                .publish_host_configuration(&publication)
+                .unwrap();
+        }
+        let authority = Arc::new(crate::enrollment::EnrollmentAuthority::new(
+            owned.clone(),
+            capyctl_agent::identity::CertificateAuthority::generate(100).unwrap(),
+        ));
+        let bindings = RemoteProfileBindings::new(
+            owned.clone(),
+            AgentSessions::new(authority),
+            "controller".into(),
+        );
+        let sql = rusqlite::Connection::open(dir.path().join("srv.sqlite3")).unwrap();
+        let state = || {
+            sql.query_row(
+                "SELECT (SELECT COUNT(*) FROM command_receipts), \
+             (SELECT COUNT(*) FROM operations), (SELECT COUNT(*) FROM lifecycle_steps), \
+             admission_enabled, current_generation FROM deployments WHERE id=?1",
+                [&work.fence().deployment_id],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, i64>(4)?,
+                    ))
+                },
+            )
+            .unwrap()
+        };
+        let before = state();
+        let worker = OwnedCoordinator::spawn_with_execution_bindings(
+            owned,
+            Arc::new(Eligible(host)),
+            Arc::new(|| Ok(1100)),
+            CoordinatorOptions::default(),
+            bindings,
+        )
+        .unwrap();
+        for _ in 0..4 {
+            assert!(matches!(
+                worker.commands().start(
+                    "owner",
+                    &work.fence().deployment_id,
+                    work.fence().revision,
+                    "refused-start",
+                    100_000
+                ),
+                Err(CoordinatorCommandError::Coordinator(
+                    CoordinatorError::PlacementInventoryUnpublished
+                ))
+            ));
+            assert_eq!(state(), before, "no attempt or given-up state was recorded");
+        }
+        worker.shutdown().await.unwrap();
     }
 
     // T22 T33: failed current inventory collection closes new launches, not

@@ -74,9 +74,14 @@ pub enum CoordinatorError {
     Busy,
     #[error("caller observation deadline elapsed")]
     CallerTimeout,
-    /// SPEC §3.2 / T22: retryable, before a launch can have any effect.
-    #[error("placement_inventory_unpublished: this role boot has not published its GPU inventory; retry after inventory publication")]
+    /// The enrolled host can publish inventory before the caller retries.
+    #[error("placement_inventory_unpublished: no eligible host has published its GPU inventory; retry after inventory publication")]
     PlacementInventoryUnpublished,
+    /// Standalone publication is fixed for the lifetime of this role.
+    #[error("placement_inventory_unavailable: GPU inventory is unavailable; once NVIDIA inventory is readable, restart the standalone role")]
+    PlacementInventoryUnavailable,
+    #[error("placement_inventory_changed: selected GPU identities differ from the current inventory; deploy a new revision against the current devices")]
+    PlacementInventoryChanged,
     #[error("coordinator service failed: {0}")]
     Service(String),
     #[error("invalid coordinator options")]
@@ -245,6 +250,7 @@ struct Shared {
     clock: ServiceClock,
     /// The service observation source, also the placement eligibility source.
     observations: Arc<dyn ServiceObservation>,
+    start_prerequisites: StartPrerequisites,
     wake: Notify,
     changed: Notify,
     accepting: AtomicBool,
@@ -1040,7 +1046,7 @@ impl CoordinatorCommands {
             _ => None,
         };
         // Read before the owner lock: the source keeps its own state.
-        let eligible = self.shared.observations.eligible_hosts();
+        let mut eligible = self.shared.observations.eligible_hosts();
         // Synchronous admission holds one existing observer slot only until the
         // receipt returns. There is no task or unbounded queue per command.
         let _permit = self
@@ -1085,6 +1091,16 @@ impl CoordinatorCommands {
                 .shared
                 .not_initializing("worker is not admitting Initialize")
                 .into());
+        }
+        if let Some(configuration) = owner
+            .store()
+            .effective_configuration(deployment_id)
+            .map_err(|error| CoordinatorError::Service(error.to_string()))?
+        {
+            if configuration.revision != expected_revision {
+                return Err(LifecycleError::RevisionConflict.into());
+            }
+            (self.shared.start_prerequisites)(owner.store(), &configuration, &mut eligible)?;
         }
         let receipt = owner
             .store()
@@ -1318,6 +1334,16 @@ pub struct SettlementContext {
 /// answer, retains everything (SPEC §6.1).
 pub type SettlementExecutor = Arc<dyn Fn(SettlementContext) -> CleanupFuture + Send + Sync>;
 pub trait ExecutionBindings: Send + Sync {
+    /// Check current host publications before any start is recorded. The caller
+    /// holds the owner lock; implementations must use this store, not lock it.
+    fn validate_start_prerequisites(
+        &self,
+        _store: &capyctl_store::Store,
+        _configuration: &capyctl_store::deployments::EffectiveConfiguration,
+        _eligible: &mut Option<std::collections::BTreeSet<String>>,
+    ) -> Result<(), CoordinatorError> {
+        Ok(())
+    }
     fn resolve(&self, work: &InitializeWork) -> Result<ExecutionBinding, CoordinatorError>;
     /// SPEC §13.2 / T33: rebuild only an already-owned runtime for observation
     /// and cleanup. Never authorizes Initialize or a fresh process launch.
@@ -1473,14 +1499,22 @@ pub(super) fn spec_lmcache(
 /// launch plan a binding was admitted against. Implemented by the application,
 /// which owns credential storage.
 pub trait EngineBindings: Send + Sync {
+    /// Check boot-scoped launch evidence without constructing a launch or
+    /// resolving credentials. Refusal leaves the start entirely unrecorded.
+    fn validate_launch_prerequisites(
+        &self,
+        _effective: &capyctl_config::effective::EffectiveDeployment,
+    ) -> Result<(), CoordinatorError> {
+        Ok(())
+    }
     fn spec(
         &self,
         work: &InitializeWork,
     ) -> Result<capyctl_adapters::resolve::AdapterSpec, CoordinatorError>;
 
-    /// SPEC §13.2 / T33: reconstruct an already-owned runtime, even when a
-    /// new launch prerequisite is unavailable. Its launcher is fenced by
-    /// `local_adoption::NoLaunch`; never use this spec to start a process.
+    /// Reconstruct an already-owned runtime even without new-launch evidence.
+    /// `local_adoption::NoLaunch` fences ordinary Initialize, but an adopted
+    /// restart-parked runtime may relaunch on wake and needs current placement.
     fn spec_retained(
         &self,
         work: &InitializeWork,
@@ -1611,6 +1645,16 @@ fn terminate_then_prove_gone(
 type DriverFactory =
     Arc<dyn Fn(&InitializeWork) -> Result<Arc<Driver>, CoordinatorError> + Send + Sync>;
 
+type StartPrerequisites = Arc<
+    dyn Fn(
+            &capyctl_store::Store,
+            &capyctl_store::deployments::EffectiveConfiguration,
+            &mut Option<std::collections::BTreeSet<String>>,
+        ) -> Result<(), CoordinatorError>
+        + Send
+        + Sync,
+>;
+
 impl OwnedCoordinator {
     pub fn commands(&self) -> CoordinatorCommands {
         CoordinatorCommands {
@@ -1628,6 +1672,7 @@ impl OwnedCoordinator {
         bindings: Arc<dyn ExecutionBindings>,
     ) -> Result<Self, CoordinatorError> {
         let groups = bindings.groups();
+        let prerequisites = bindings.clone();
         let factory = |retained: bool| -> DriverFactory {
             let bindings = bindings.clone();
             Arc::new(move |work| {
@@ -1655,6 +1700,9 @@ impl OwnedCoordinator {
             Some(factory(true)),
             None,
             groups,
+            Arc::new(move |store, configuration, eligible| {
+                prerequisites.validate_start_prerequisites(store, configuration, eligible)
+            }),
         )
     }
 
@@ -1681,6 +1729,7 @@ impl OwnedCoordinator {
         let cleanup_clock = clock.clone();
         let grace = options.terminate_grace;
         let factory_owner = owner.clone();
+        let prerequisites = bindings.clone();
         let adoption = local_adoption::factory(
             owner.clone(),
             bindings.clone(),
@@ -1913,6 +1962,13 @@ impl OwnedCoordinator {
             None,
             Some(adoption),
             None,
+            Arc::new(move |_, configuration, _| {
+                let effective = capyctl_config::effective::decode_effective_snapshot(
+                    &configuration.effective.to_string(),
+                )
+                .map_err(|_| CoordinatorError::Service("invalid frozen configuration".into()))?;
+                prerequisites.validate_launch_prerequisites(&effective)
+            }),
         )
     }
 
@@ -1934,6 +1990,7 @@ impl OwnedCoordinator {
             None,
             None,
             None,
+            Arc::new(|_, _, _| Ok(())),
         )
     }
 
@@ -1952,6 +2009,7 @@ impl OwnedCoordinator {
         remote_adoption: Option<DriverFactory>,
         local_adoption: Option<DriverFactory>,
         groups: Option<Arc<dyn crate::group_activation::GroupHosts>>,
+        start_prerequisites: StartPrerequisites,
     ) -> Result<Self, CoordinatorError> {
         if options.poll_interval.is_zero()
             || options.poll_interval > Duration::from_secs(1)
@@ -1999,6 +2057,7 @@ impl OwnedCoordinator {
         let shared = Arc::new(Shared {
             owner,
             observations: observations.clone(),
+            start_prerequisites,
             clock,
             wake: Notify::new(),
             changed: Notify::new(),
@@ -2059,6 +2118,7 @@ impl OwnedCoordinator {
         fence: &DeploymentFence,
         deadline_ms: i64,
     ) -> Result<InitializeObserver, CoordinatorError> {
+        let mut eligible = self.shared.observations.eligible_hosts();
         let permit = self
             .shared
             .observers
@@ -2074,6 +2134,13 @@ impl OwnedCoordinator {
             || !self.shared.initializing.load(Ordering::Acquire)
         {
             return Err(CoordinatorError::Stopped(format!("{:?}", self.status())));
+        }
+        if let Some(configuration) = owner
+            .store()
+            .effective_configuration(&fence.deployment_id)
+            .map_err(|error| CoordinatorError::Service(error.to_string()))?
+        {
+            (self.shared.start_prerequisites)(owner.store(), &configuration, &mut eligible)?;
         }
         let accepted = owner
             .store()
@@ -2838,6 +2905,8 @@ pub(super) fn step_code(error: &CoordinatorError) -> &'static str {
         CoordinatorError::Busy => "busy",
         CoordinatorError::CallerTimeout => "caller_timeout",
         CoordinatorError::PlacementInventoryUnpublished => "placement_inventory_unpublished",
+        CoordinatorError::PlacementInventoryUnavailable => "placement_inventory_unavailable",
+        CoordinatorError::PlacementInventoryChanged => "placement_inventory_changed",
         CoordinatorError::Service(reason)
             if reason.starts_with("fixed_share_memory_total_changed:") =>
         {

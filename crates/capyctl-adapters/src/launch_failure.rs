@@ -199,7 +199,7 @@ pub fn summary(engine_output: &str, exit: Option<EngineExit>) -> String {
         "placement_mapping_missing",
         "placement_digest_mismatch",
         "placement_observation_failed",
-        "placement_failed",
+        "placement_mismatch",
     ] {
         if engine_output.lines().any(|line| {
             line.trim()
@@ -461,7 +461,7 @@ mod tests {
             "placement_mapping_missing",
             "placement_digest_mismatch",
             "placement_observation_failed",
-            "placement_failed",
+            "placement_mismatch",
         ] {
             let output = format!("sglang_startup_failed: {code}: secret /private/path digest=abc");
             let text = summary(&output, Some(EngineExit::Code(1)));

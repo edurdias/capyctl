@@ -1273,22 +1273,6 @@ impl EngineProvider for Provider {
         Ok(installation)
     }
 
-    fn bindings(
-        &self,
-        clock: capyctl_controller::coordinator::ServiceClock,
-        log_dir: std::path::PathBuf,
-        runtime_dir: std::path::PathBuf,
-    ) -> Arc<dyn capyctl_controller::coordinator::EngineBindings> {
-        self.bindings_for_host(
-            clock,
-            log_dir,
-            runtime_dir,
-            Default::default(),
-            support::test_memory(),
-            None,
-        )
-    }
-
     fn bindings_for_host(
         &self,
         clock: capyctl_controller::coordinator::ServiceClock,
@@ -1296,18 +1280,24 @@ impl EngineProvider for Provider {
         runtime_dir: std::path::PathBuf,
         totals: std::collections::BTreeMap<u32, i64>,
         memory: capyctl_cli::host_observation::MemoryReader,
-        _placement_inventory_digest: Option<String>,
+        placement_inventory: Option<capyctl_config::effective::HostPolicy>,
     ) -> Arc<dyn capyctl_controller::coordinator::EngineBindings> {
         assert!(
             totals.is_empty(),
             "an integrated GPU has no device memory counter"
         );
+        // T52: this Fake provider has no GPU collector. Supply synthetic boot
+        // evidence for its plan construction, preserving any explicit pin.
+        let placement_inventory = placement_inventory.map(|mut host| {
+            host.device_inventory_digest
+                .get_or_insert_with(|| "a".repeat(64));
+            host
+        });
         Arc::new(Bindings {
             profile: capyctl_controller::ProfileBindings::new(log_dir.clone(), runtime_dir.clone())
                 .with_device_totals(totals)
                 .with_memory_reader(memory)
-                // T52: this Fake installation supplies a synthetic publication.
-                .with_placement_inventory(Some("a".repeat(64))),
+                .with_placement_inventory(placement_inventory),
             fake: capyctl_testkit::fake_bindings(clock, log_dir, runtime_dir),
         })
     }
