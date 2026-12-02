@@ -311,7 +311,7 @@ def ot1(ctx, evidence):
     from .engines import stopped
     from .lmcache import live_identities
     with Collector(ctx, 'ot1') as collector, isolated_role(ctx, 'ot1') as info:
-        for engine in ('vllm033', 'sglang0523', 'llamacpp090'):
+        for engine in ('vllm034', 'sglang0523', 'llamacpp110'):
             name = 'ot1-' + engine
             ctx.deploy(name, engine, extra={'lmcache': 'off'})
             records = []
@@ -379,10 +379,10 @@ def ot5(ctx, evidence):
     from .measurements import isolated_role
     from .engines import stopped
     with Collector(ctx, 'ot5') as collector, isolated_role(ctx, 'ot5', settings(True)):
-        for engine in ('VLLM_033_TRACING', 'SGLANG_0523_TRACING', 'llamacpp090'):
+        for engine in ('VLLM_034_TRACING', 'SGLANG_0523_TRACING', 'llamacpp110'):
             name = 'ot5-' + engine.lower().replace('_', '-')
             ctx.deploy(name, engine, extra={'lmcache': 'off', 'engine_config': {'context_length': 8192}})
-            status = engine_status(ctx, name, 'engine_unsupported' if engine == 'llamacpp090' else None)
+            status = engine_status(ctx, name, 'engine_unsupported' if engine == 'llamacpp110' else None)
             records = []
             with HeaderCapture(ports(ctx, name)) as headers:
                 for stream in (False, True):
@@ -392,11 +392,11 @@ def ot5(ctx, evidence):
             evidence[engine]['summary'] = summary
             ctx.assertion(headers, 'engine-bound headers were not observed')
             for entry in summary['requests']:
-                if engine == 'llamacpp090':
+                if engine == 'llamacpp110':
                     ctx.assertion(not entry['engine_spans'], 'unsupported engine exported spans')
                 else:
                     engine_parent(ctx, entry, engine)
-            ctx.assertion(all(item['traceparent'] == (engine != 'llamacpp090') for item in headers), 'engine trace header suppression/propagation incorrect')
+            ctx.assertion(all(item['traceparent'] == (engine != 'llamacpp110') for item in headers), 'engine trace header suppression/propagation incorrect')
             stopped(ctx, name)
 
 
@@ -404,7 +404,7 @@ def ot9(ctx, evidence):
     from .measurements import isolated_role
     from .engines import stopped
     with Collector(ctx, 'ot9') as collector, isolated_role(ctx, 'ot9', settings(True)):
-        for engine in ('VLLM_033_TRACING', 'SGLANG_0523_TRACING'):
+        for engine in ('VLLM_034_TRACING', 'SGLANG_0523_TRACING'):
             name = 'ot9-' + engine.lower().replace('_', '-')
             ctx.deploy(name, engine, extra={'retention': 'zero', 'lmcache': 'off'})
             status = engine_status(ctx, name, 'retention_zero')
@@ -424,7 +424,7 @@ def ot10(ctx, evidence):
     python = Path(ctx.installation('SGLANG_0523_SDK_FREE')) / 'bin/python'
     result = ctx.command([python, '-c', 'import importlib.metadata as m,json; names={d.metadata["Name"].lower().replace("_","-") for d in m.distributions()}; print(json.dumps({name:name in names for name in ("opentelemetry-sdk","opentelemetry-exporter-otlp","opentelemetry-exporter-otlp-proto-http","opentelemetry-exporter-otlp-proto-grpc")}))'])
     evidence['packages'] = json.loads(result.stdout)
-    evidence['sdk_free_engine_choice'] = 'SGLang 0.5.23 without tracing extra; vLLM 0.33.0 common requirements mandate API/SDK/OTLP exporter >=1.27.0.'
+    evidence['sdk_free_engine_choice'] = 'SGLang 0.5.23 without tracing extra; vLLM 0.34.0 common requirements mandate API/SDK/OTLP exporter >=1.45.1.'
     ctx.assertion(not any(evidence['packages'].values()), 'OT10 environment is not SDK/exporter-free')
     with Collector(ctx, 'ot10') as collector, isolated_role(ctx, 'ot10', settings(True)):
         name = 'ot10-sdk-free'
@@ -445,7 +445,7 @@ def ot3(ctx, evidence):
     evidence['engine_errors'] = engine_errors
     with Collector(ctx, 'ot3') as collector, isolated_role(ctx, 'ot3', settings(True)):
         request(ctx, sentinels['model'], records, 'unknown-model', expected=404)
-        for engine in ('VLLM_033_TRACING', 'SGLANG_0523_TRACING'):
+        for engine in ('VLLM_034_TRACING', 'SGLANG_0523_TRACING'):
             name = 'ot3-' + engine.lower().replace('_', '-')
             ctx.deploy(name, engine, extra={'lmcache': 'off'})
             engine_status(ctx, name)
@@ -522,7 +522,7 @@ def ot4(ctx, evidence):
     evidence['request_per_deployment'] = memory
     records = []
     with Collector(ctx, 'ot4') as collector, isolated_role(ctx, 'ot4', settings() + limits):
-        deferred(ctx, 'ot4-v', 'vllm033', memory)
+        deferred(ctx, 'ot4-v', 'vllm034', memory)
         request(ctx, 'ot4-v', records, 'cold', stream=True)
         ctx.lifecycle('park', 'ot4-v')
         request(ctx, 'ot4-v', records, 'wake', stream=True)
@@ -585,7 +585,7 @@ def ot6(ctx, evidence):
         host_tracing(ctx, info['host_config'], True)
         restart(ctx, info, True, 'ot6-host-traced')
         try:
-            for engine in ('VLLM_033_TRACING', 'SGLANG_0523_TRACING'):
+            for engine in ('VLLM_034_TRACING', 'SGLANG_0523_TRACING'):
                 name = 'ot6-' + engine.lower().replace('_', '-')
                 ctx.deploy(name, engine, role=role, residency='deep', extra={'lmcache': 'off'})
                 status = engine_status(ctx, name, role=role)
@@ -642,7 +642,7 @@ def ot7(ctx, evidence):
         from v020 import UnavailableEngine
         raise UnavailableEngine('OT7 prerequisite OT8 skipped: ' + receipt.get('reason', 'unavailable'))
     ctx.assertion(receipt.get('verdict') == 'pass', 'OT8 baseline did not pass')
-    arms = receipt['evidence']['vllm033']
+    arms = receipt['evidence']['vllm034']
     off = arms['off']['requests']
     sampled = arms['sampled']['requests']
     phase_names = ('selection_ms', 'lease_grant_ms', 'pre_forward_ms')
@@ -652,7 +652,7 @@ def ot7(ctx, evidence):
     try:
         with isolated_role(ctx, 'ot7', settings()):
             name = 'ot7-chat'
-            ctx.deploy(name, 'vllm033', extra={'lmcache': 'off'})
+            ctx.deploy(name, 'vllm034', extra={'lmcache': 'off'})
             load_chat(ctx, name, n=8, concurrency=4, headers={'traceparent': SAMPLED})
             evidence['up'] = load_chat(ctx, name, n=60, concurrency=4, headers={'traceparent': SAMPLED})
             collector.spans()

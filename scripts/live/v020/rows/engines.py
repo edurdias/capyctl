@@ -1,15 +1,14 @@
 """P3 native-engine lifecycle and Clef decisions (not version certification)."""
 import json
-import re
 
 
-ENGINES = ("vllm033", "sglang0522", "sglang0523", "llamacpp090", "tensorfold126", "TENSORRT_LLM_121", "TENSORRT_LLM_140RC3")
+ENGINES = ("vllm033", "vllm034", "sglang0522", "sglang0523", "llamacpp110", "tensorfold137", "TENSORRT_LLM_121", "TENSORRT_LLM_140RC3")
 ROWS = [dict(id="P3-" + engine, priority=3, budget=600,
              criteria="Register, ready, collected and SSE chat, verified stop; deep park/wake on vLLM/SGLang.",
              engine=engine) for engine in ENGINES]
 ROWS += [dict(id="P3-decisions-" + engine, priority=3, budget=600,
               criteria="Clef-Flash becomes ready and answers /v1/systemone, then stops with verified exit.",
-              engine=engine, decisions=True) for engine in ("sglang0523", "llamacpp090")]
+              engine=engine, decisions=True) for engine in ("sglang0523", "llamacpp110")]
 
 
 def document(response):
@@ -62,18 +61,21 @@ def run(ctx, row):
     evidence = {"engine": engine, "requests": []}
     try:
         profile = ctx.register(engine)
-        model = "clef" if decisions else ("tensorfold" if engine == "tensorfold126" else "chat")
-        extra = {"engine_config": {"context_length": 8192, "max_concurrent_requests": 2}} if engine == "llamacpp090" and not decisions else None
+        model = "clef" if decisions else ("tensorfold" if engine == "tensorfold137" else "chat")
+        extra = {"engine_config": {"context_length": 8192, "max_concurrent_requests": 2}} if engine == "llamacpp110" and not decisions else None
+        # ADR0034 / owner 2026-12-01: stable vLLM qualifies without LMCache.
+        if engine == "vllm034":
+            extra = {"lmcache": "off"}
         ctx.deploy(name, engine, model=model, api="decisions" if decisions else "chat", residency=residency, extra=extra)
         listing = ctx.cli("engine", "list", "--json")
         evidence["registration"] = json.loads(listing.stdout)
         profiles = [entry for entry in evidence["registration"]["engines"] if entry.get("profile") == profile]
         ctx.assertion(len(profiles) == 1, "registered profile absent or duplicated in engine list")
-        expected = {"vllm033": "0.33.0", "sglang0522": "0.5.22", "sglang0523": "0.5.23",
-                    "llamacpp090": "0.9.0", "tensorfold126": "1.2.6"}.get(engine)
+        expected = {"vllm033": "0.33.0", "vllm034": "0.34.0", "sglang0522": "0.5.22", "sglang0523": "0.5.23",
+                    "llamacpp110": "1.1.0", "tensorfold137": "1.3.7"}.get(engine)
         if expected:
-            ctx.assertion(re.search(r"(?<![0-9])" + re.escape(expected) + r"(?![0-9])", profiles[0].get("version", "")),
-                          "registered engine list missing required version " + expected)
+            ctx.assertion(profiles[0].get("version", "").split("+", 1)[0] == expected,
+                          "registered engine list missing required stable version " + expected)
         evidence["ready"] = ctx.status(name)
         evidence["rendered"] = ctx.engine_args(name)
         ctx.assertion(bool(ctx.owned(name)), "ready deployment has no owned process evidence")

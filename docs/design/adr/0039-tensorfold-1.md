@@ -11,7 +11,7 @@ the live rows TF1 to TF14 have not run, so neither 1.0.0 nor 1.1.5 is in the cer
 set yet (each joins once its rows pass, §3) and the native line is not yet the documented
 path for Nemotron 3.5 Lightning on a GB10 (owner decision 7).
 
-**Amendment (2026-11-30), Accepted:** the owner brings native 1.2.6
+**Amendment A1 (2026-11-30), Accepted:** the owner brings native 1.2.6
 compatibility into 0.2.0 alongside the existing releases. The older
 2026-11-10 amendment was Proposed, not Accepted. This decision accepts
 compatibility work, not certification: no live row is marked passed and
@@ -31,7 +31,7 @@ or idle (§11). The [release](https://github.com/ashhart/TensorFold/releases/tag
 and [runtime requirements](https://github.com/ashhart/TensorFold/blob/v1.2.6/RUNTIME.md)
 are installation evidence, not CapyCTL live qualification.
 
-### Amendment (2026-12-01): native 1.3.7 compatibility, not certification
+### Amendment A2 (2026-12-01): native 1.3.7 compatibility, not certification
 
 **Accepted:** the owner's 2026-12-01 decision targets the compiled stable
 release 1.3.7 for 0.2.0. This supersedes 1.2.6 as the current compatibility

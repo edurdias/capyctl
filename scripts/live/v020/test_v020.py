@@ -278,11 +278,11 @@ class HelperTests(unittest.TestCase):
             if not condition:
                 raise AssertionError(reason)
         for key, package, version, cache_version, accepted in [
-                ('LMCACHE_VLLM_034', 'vllm', '0.34.0rc1', '0.5.7', True),
-                ('LMCACHE_SGLANG', 'sglang', '0.5.23', '0.5.7', True),
-                ('LMCACHE', 'vllm', '0.33.0', '0.5.7', True),
-                ('LMCACHE_SGLANG', 'sglang', '0.5.23', '0.5.6', False),
-                ('LMCACHE_VLLM_034', 'vllm', '0.33.0', '0.5.7', False)]:
+                ('LMCACHE_VLLM_034', 'vllm', '0.34.0', '0.5.8', False),
+                ('LMCACHE_SGLANG', 'sglang', '0.5.23', '0.5.8', True),
+                ('LMCACHE', 'vllm', '0.33.0', '0.5.8', True),
+                ('LMCACHE_SGLANG', 'sglang', '0.5.23', '0.5.7', False),
+                ('LMCACHE_VLLM_034', 'vllm', '0.33.0', '0.5.8', False)]:
             with self.subTest(key=key, version=version, cache_version=cache_version):
                 calls = []
                 environment = self.root / key
@@ -299,15 +299,15 @@ class HelperTests(unittest.TestCase):
                     self.assertEqual(calls[0][0], environment / 'bin/python')
                     self.assertEqual(calls[0][-1], package)
                 else:
-                    with self.assertRaisesRegex(AssertionError, 'approved installation'):
+                    with self.assertRaises((AssertionError, ValueError)):
                         fixtures(ctx, [], key)
 
     def test_aarch64_setup_requires_selected_engine_override_before_tools(self):
         import subprocess
         mapping = self.root / 'lab.env'
         names = ('VLLM_032 VLLM_033 VLLM_034 SGLANG_0522 SGLANG_0523 SGLANG_EDITABLE '
-                 'VLLM_033_TRACING SGLANG_0523_TRACING SGLANG_0523_SDK_FREE '
-                 'LMCACHE LMCACHE_VLLM_034 LMCACHE_SGLANG LLAMACPP TENSORFOLD_126 TENSORFOLD_115 '
+                 'VLLM_034_TRACING SGLANG_0523_TRACING SGLANG_0523_SDK_FREE '
+                 'LMCACHE LMCACHE_SGLANG LLAMACPP TENSORFOLD_137 TENSORFOLD_115 '
                  'TENSORFOLD_066 TENSORRT_LLM_121 TENSORRT_LLM_140RC3 CUDA_HOME').split()
         script = '''
 source "$1"
@@ -546,14 +546,18 @@ printf '%s\\n' "${NVCC_CCBIN:-unset}"
         ctx.register = lambda engine, role: 'profile'
         ctx.cli = lambda *args, **kwargs: None
         ctx.status = lambda *args: {}
-        ctx.deploy('embedding', 'llamacpp090', model='embedding', api='embeddings')
+        ctx.deploy('embedding', 'llamacpp110', model='embedding', api='embeddings')
         config = json.loads((self.root / 'embedding.json').read_text())
         self.assertEqual(config['engine_config']['context_length'], 32768)
         self.assertEqual(config['engine_config']['max_concurrent_requests'], 8)
         self.assertNotIn('memory', config['engine_config'])
-        ctx.deploy('python-embedding', 'vllm033', model='embedding', api='embeddings')
+        ctx.deploy('python-embedding', 'vllm034', model='embedding', api='embeddings')
         config = json.loads((self.root / 'python-embedding.json').read_text())
         self.assertEqual(config['engine_config']['memory']['kv_cache'], '5GiB')
+        # T45 / owner 2026-12-01: no cache integration on any stable vLLM fixture.
+        self.assertEqual(config['lmcache'], 'off')
+        with self.assertRaisesRegex(AssertionError, 'LMCache off'):
+            ctx.deploy('incompatible', 'VLLM_034', extra={'lmcache':'required'})
 
     def test_old_server_defaults_to_old_host_but_accepts_explicit_generation_override(self):
         from types import SimpleNamespace
@@ -671,10 +675,35 @@ printf '%s\\n' "${NVCC_CCBIN:-unset}"
         run(ctx, dict(id='P3-decisions-sglang0523', engine='sglang0523', decisions=True))
         self.assertEqual(captured['residency'], 'restart_only')
         captured.clear()
-        run(ctx, dict(id='P3-llamacpp090', engine='llamacpp090'))
+        run(ctx, dict(id='P3-llamacpp110', engine='llamacpp110'))
         settings = captured['extra']['engine_config']
         self.assertEqual(settings['context_length'], 8192)
         self.assertEqual(settings['max_concurrent_requests'], 2)
+        # T21/T45: stable qualification is never silently paired with LMCache.
+        captured.clear()
+        run(ctx, dict(id='P3-vllm034', engine='vllm034'))
+        self.assertEqual(captured['extra'], {'lmcache': 'off'})
+
+    # T21/T41: old versions and candidates cannot satisfy stable P3 rows.
+    def test_stable_p3_rows_refuse_older_registered_versions(self):
+        from rows.engines import run
+        from types import SimpleNamespace
+        def require(condition,reason):
+            if not condition:
+                raise AssertionError(reason)
+        for engine,version in (('vllm034','0.34.0rc1'),
+                               ('llamacpp110','0.9.0+older'),
+                               ('tensorfold137','1.2.6')):
+            with self.subTest(engine=engine):
+                ctx=SimpleNamespace(
+                    register=lambda engine:'selected',
+                    deploy=lambda *args,**kwargs:None,
+                    cli=lambda *args:SimpleNamespace(stdout=json.dumps({
+                        'engines':[{'profile':'selected','version':version}]})),
+                    assertion=require)
+                result=run(ctx,dict(id='P3-'+engine,engine=engine))
+                self.assertEqual(result['verdict'],'fail')
+                self.assertIn('required stable version',result['reason'])
 
     def test_row_summary_does_not_hash_the_private_install_tree(self):
         from unittest import mock
@@ -743,14 +772,10 @@ printf '%s\\n' "${NVCC_CCBIN:-unset}"
             self.assertTrue(any('requested-token' in failure or 'not retrieved' in failure
                                 for failure in p.failures))
 
-    # T45 / ADR0034: the owner-approved override arm runs the full protocol.
-    def test_cache_rows_run_both_preserving_arms_with_recorded_override(self):
+    # T45 / ADR0034: incompatible vLLM remains blocked; allowed arms keep full work.
+    def test_cache_rows_block_vllm_preservation_but_run_guard_and_sglang(self):
         from unittest import mock
         from rows import lmcache
-        override = dict(reason="owner-approved test-only cap override",
-                        installed_packages={"opentelemetry-api": "1.45.1"})
-        (self.root / "evidence").mkdir()
-        (self.root / "evidence" / "LMCACHE_VLLM_034.dependency-override.json").write_text(json.dumps(override))
         for row_id, full in [('LC13', 'correctness'), ('LC14', 'endurance'),
                              ('LC15', 'correctness'), ('LC16', 'costs')]:
             for unified in (False, True):
@@ -769,16 +794,15 @@ printf '%s\\n' "${NVCC_CCBIN:-unset}"
                          mock.patch.object(lmcache, 'fixtures', return_value=dict(versions={}, fixtures={})), \
                          mock.patch.object(lmcache, full, side_effect=protocol):
                         result = lmcache.run(ctx, dict(id=ctx.row_id))
-                    self.assertEqual(result['verdict'], 'pass')
-                    self.assertEqual(selected, [('LMCACHE_VLLM_034', row_id == 'LC15'),
-                                                ('LMCACHE_SGLANG', row_id == 'LC15')])
+                    self.assertEqual(result['verdict'], 'blocked')
+                    self.assertEqual(selected, [('LMCACHE_SGLANG', row_id == 'LC15')])
                     self.assertEqual(guarded, [
                         ('LMCACHE', False, 'server' if row_id == 'LC15' else 'standalone'),
-                        ('LMCACHE_VLLM_034', True, 'server' if row_id == 'LC15' else 'standalone'),
                         ('LMCACHE_SGLANG', True, 'server' if row_id == 'LC15' else 'standalone')])
                     records = [record for record in result['evidence'] if record['engine'] == 'LMCACHE_VLLM_034']
                     self.assertTrue(records)
-                    self.assertTrue(all(record['dependency_override'] == override for record in records))
+                    self.assertTrue(all(record['verdict'] == 'blocked' for record in records))
+                    self.assertIn('superseded', result['reason'])
 
     # T45 / ADR0034 amendment: a preserving version with clearing source is not qualified.
     def test_cache_row_does_not_replace_full_protocol_with_a_source_refusal(self):
@@ -841,13 +865,24 @@ printf '%s\\n' "${NVCC_CCBIN:-unset}"
                 self.assertEqual(p.records[-1]['connector']['config_matches'], valid)
                 self.assertNotIn(str(config), json.dumps(p.records))
 
-    def test_setup_installs_owner_approved_preserving_cache_environment(self):
+    # T21/T45 / owner 2026-12-01: stable qualification and permitted cache pairs
+    # are independent prerequisites, including mixed embedding/sleep selections.
+    def test_setup_selects_stable_vllm_separately_from_permitted_cache_pairs(self):
         from setup_selection import dependencies
-        for selection in ('all', 'lc13', 'LC16U', 'EM1,LC15', 'EM1'):
-            with self.subTest(selection=selection):
-                needed = dependencies(selection, unified=selection == 'LC16U')
-                for key in ('VLLM_034', 'LMCACHE_VLLM_034'):
-                    self.assertEqual(key in needed, selection != 'EM1')
+        keys={'VLLM_034','LMCACHE_VLLM_034','VLLM_033','LMCACHE',
+              'SGLANG_0523','LMCACHE_SGLANG'}
+        cache={'VLLM_033','LMCACHE','SGLANG_0523','LMCACHE_SGLANG'}
+        for selection,unified,expected in (
+                ('all',False,cache|{'VLLM_034'}),
+                ('lc13',False,cache),
+                ('LC16U',True,cache),
+                ('EM1,LC15',False,cache|{'VLLM_034'}),
+                ('EM1',False,{'VLLM_034','SGLANG_0523'}),
+                ('P3-vllm034',False,{'VLLM_034'})):
+            with self.subTest(selection=selection,unified=unified):
+                needed=dependencies(selection,unified=unified)
+                self.assertEqual(needed&keys,expected)
+                self.assertNotIn('LMCACHE_VLLM_034',needed)
 
     def test_native_sglang_embedding_setting_does_not_require_cli_argv(self):
         from rows.measurements import argv_settings

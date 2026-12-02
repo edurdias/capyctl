@@ -411,7 +411,7 @@ park refusal and the metrics mapping. They are not qualification. Live rows LC1โ
 (plan slice L6) on a maintainer's discrete-GPU machine qualify it, and a GB10 row
 after the owner approves a lab-host build.
 
-## Amendment of 2026-10-25: a layer split across GPUs of one host (ADR 0035)
+## Amendment A1 of 2026-10-25: a layer split across GPUs of one host (ADR 0035)
 
 Owner decision 5 of 2026-10-25 ([ADR 0035](0035-multi-gpu-one-host.md) ยง4).
 
@@ -423,7 +423,7 @@ loopback. `--split-mode row` and `tensor`, and `--device`, stay reserved and are
 rendered. A single-GPU launch renders none of them, as before. llama.cpp stays
 `restart_only`.
 
-## Amendment of 2026-12-01: v1.0.0 and v1.1.0 source audit
+## Amendment A2 of 2026-12-01: v1.0.0 and v1.1.0 source audit
 
 Owner decision for 0.2.0: target the newest stable release, v1.1.0, and audit
 the intervening major release. This compares the actual release commits:

@@ -2,10 +2,10 @@
 import argparse
 import v020
 
-ALIASES = {'vllm032': 'VLLM_032', 'vllm033': 'VLLM_033', 'sglang0522': 'SGLANG_0522',
-           'sglang0523': 'SGLANG_0523', 'llamacpp090': 'LLAMACPP', 'tensorfold126': 'TENSORFOLD_126'}
-EMBED = {'VLLM_033', 'SGLANG_0523', 'LLAMACPP'}
-TRACE = {'VLLM_033_TRACING', 'SGLANG_0523_TRACING'}
+ALIASES = {'vllm032': 'VLLM_032', 'vllm033': 'VLLM_033', 'vllm034': 'VLLM_034', 'sglang0522': 'SGLANG_0522',
+           'sglang0523': 'SGLANG_0523', 'llamacpp110': 'LLAMACPP', 'tensorfold137': 'TENSORFOLD_137'}
+EMBED = {'VLLM_034', 'SGLANG_0523', 'LLAMACPP'}
+TRACE = {'VLLM_034_TRACING', 'SGLANG_0523_TRACING'}
 
 
 def dependencies(selection='all', unified=False):
@@ -20,11 +20,9 @@ def dependencies(selection='all', unified=False):
         engines, models = set(), set()
         if row['module'] == 'engines':
             engines.add(ALIASES.get(row['engine'], row['engine']))
-            models.add('CLEF' if row.get('decisions') else ('TENSORFOLD' if row['engine'] == 'tensorfold126' else 'CHAT'))
+            models.add('CLEF' if row.get('decisions') else ('TENSORFOLD' if row['engine'] == 'tensorfold137' else 'CHAT'))
         elif key.startswith('LC'):
             engines = {'LMCACHE', 'LMCACHE_SGLANG'}
-            if key in {'LC13', 'LC14', 'LC15', 'LC16', 'LC13U', 'LC14U', 'LC15U', 'LC16U'}:
-                engines.add('LMCACHE_VLLM_034')
             models.add('CHAT')
             if key in {'LC18', 'LC12'}:
                 needed.add('CAPYCTL_' + key)
@@ -39,7 +37,7 @@ def dependencies(selection='all', unified=False):
                 models.add('EMBED8')
         elif key.startswith('OT'):
             if key == 'OT11':
-                engines = {'VLLM_033', 'SGLANG_0523'}
+                engines = {'VLLM_034', 'SGLANG_0523'}
             elif key == 'OT10':
                 engines = {'SGLANG_0523_SDK_FREE', 'SGLANG_0523_TRACING'}
             elif key == 'OT2':
@@ -47,9 +45,9 @@ def dependencies(selection='all', unified=False):
             elif key == 'OT1':
                 engines = EMBED | {'SGLANG_0523_TRACING'}
             elif key == 'OT4':
-                engines = {'VLLM_033', 'SGLANG_0523', 'SGLANG_0523_TRACING'}
+                engines = {'VLLM_034', 'SGLANG_0523', 'SGLANG_0523_TRACING'}
             elif key == 'OT7':
-                engines = {'VLLM_033', 'SGLANG_0523_TRACING'}
+                engines = {'VLLM_034', 'SGLANG_0523_TRACING'}
             else:
                 engines = TRACE.copy()
                 if key == 'OT8':
@@ -62,9 +60,11 @@ def dependencies(selection='all', unified=False):
                 models.add('CLEF')
         elif key.startswith('TF'):
             number = int(key[2:])
-            engines = {'TENSORFOLD_126'} if number <= 3 else {'TENSORFOLD_100' if number < 11 else 'TENSORFOLD_115'}
-            if number == 11:
-                engines.add('TENSORFOLD_126')
+            engines = {'TENSORFOLD_137'} if number in {2, 3} else {'TENSORFOLD_100' if number < 11 else 'TENSORFOLD_115'}
+            if number in {1, 2, 3}:
+                engines |= {'TENSORFOLD_100', 'TENSORFOLD_137'}
+            if number in {1, 11}:
+                engines |= {'TENSORFOLD_100', 'TENSORFOLD_066'}
             if number in {3, 9, 12}:
                 engines.add('TENSORFOLD_066')
             if number in {4, 8}:
@@ -87,8 +87,6 @@ def dependencies(selection='all', unified=False):
             engines.add('VLLM_033')
         if 'LMCACHE_SGLANG' in engines:
             engines.add('SGLANG_0523')
-        if 'LMCACHE_VLLM_034' in engines:
-            engines.add('VLLM_034')
         needed |= engines
         for model in models:
             if engines != {'LLAMACPP'}:

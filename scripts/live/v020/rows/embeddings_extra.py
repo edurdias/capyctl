@@ -114,7 +114,7 @@ def em3(ctx, evidence):
         cross[engine] = probe(ctx, name, sentences)
         stopped(ctx, name)
     evidence['cross_engine'] = {}
-    for left, right in (('vllm033', 'sglang0523'), ('llamacpp090', 'vllm033'), ('llamacpp090', 'sglang0523')):
+    for left, right in (('vllm034', 'sglang0523'), ('llamacpp110', 'vllm034'), ('llamacpp110', 'sglang0523')):
         values = [dict(index=index, **similarity(a, b)) for index, (a, b) in enumerate(zip(cross[left], cross[right]))]
         evidence['cross_engine'][left+'-vs-'+right] = dict(required=False, observations=values,
             largest_relative_distance=max(item['relative_distance'] for item in values),
@@ -263,7 +263,7 @@ def enrolled_canary(ctx, name, role):
 def em9(ctx, evidence):
     role = 'em9-server'
     ctx.role(role)
-    for engine in ('vllm033', 'sglang0523'):
+    for engine in ('vllm034', 'sglang0523'):
         name = 'em9-'+engine
         ctx.deploy(name, engine, model='embedding', api='embeddings', residency='deep', role=role)
         baseline = reference(ctx, name, role)['vector']

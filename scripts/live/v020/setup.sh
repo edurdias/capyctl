@@ -29,27 +29,27 @@ Setup (rented x86_64 VM only; approximately 60 minutes, downloads/installations 
   6. In parallel, install vLLM 0.32.0 and 0.33.0 with CUDA 13 torch;
      SGLang[tracing] 0.5.22 and 0.5.23 with torch-memory-saver==0.0.10;
      and a separate editable SGLang 0.5.23 checkout/environment for #235.
-     EM6 alone also gets a fresh vLLM 0.33.0 observational environment with a
+     EM6 alone also gets a fresh vLLM 0.34.0 observational environment with a
      hashed ASGI header-name/byte-count hook; existing environments stay unchanged.
-     vLLM 0.34.0rc1, when needed alone, uses official architecture-specific wheels
-     pinned to tag commit 52aeb580658571613f8ab28a075a06fa30279beb and SHA256.
+     Stable vLLM 0.34.0 uses architecture-specific PyPI wheels with published SHA256
+     pins from https://pypi.org/pypi/vllm/0.34.0/json; it runs WITHOUT LMCache.
   7. Recreate separate vLLM 0.33 (clearing guard) and SGLang 0.5.23 environments;
-     source-build LMCache ${LMCACHE_VERSION:-0.5.7} against their exact torch.
-     Also source-build LMCache 0.5.7 for vLLM 0.34 with the owner-approved,
-     test-only uv override: OTel 1.45.1 and Prometheus exporter 0.66b1.
-     Verify import and bounded loopback MP startup/metrics; record the exception.
-     Tracing fixtures additionally create separate vLLM 0.33.0 and SGLang 0.5.23
-     environments with API/SDK/OTLP exporter 1.39.1 (within engine declarations),
-     and a separate SGLang 0.5.23 without its tracing extra for OT10.
+     source-build LMCache 0.5.8 against their exact torch from audited commit
+     651617efcd556edf27387b646997869a2805fad2; check the tag before building.
+     Refuse vLLM 0.34/LMCache: OTel API >=1.45.1 conflicts with <=1.40.0.
+     The owner decision 2026-12-01 supersedes the November 12 test-only override.
+     Verify import and bounded loopback MP startup/metrics, not qualification.
+     Tracing copies use vLLM 0.34.0 with OTel 1.45.1 and SGLang 0.5.23 with
+     OTel 1.39.1; OT10 also uses a separate SDK-free SGLang 0.5.23.
      Use no build isolation, the GPU's own CUDA arch and CUDA major 13; preserve engine
      constraints and disable built-wheel reuse across the different torch builds.
      Never copy a venv's absolute shebangs. Source recognition, not version alone,
      decides whether sleep preserves the external cache (ADR0034 amendment).
-  8. Build llama.cpp v0.9.0, commit cd959bae99ff4bed22bef2604f45241c09bbb8c8
-     (pin source: scripts/live/llamacpp-build.sh at 63f91fc8), for the GPU's arch;
+  8. Build llama.cpp v1.1.0, commit 171527522610996f5f0acf12334e185156ca8f44
+     (ADR0029 source audit), for the GPU's arch;
      CUDA ON, Release, IS_DEV/CONNECT/BUILD_UI/USE_PREBUILT_UI OFF; llama-server -j nproc.
-  9. Download native TensorFold 1.2.6 and 1.1.5 x86_64 archives; verify SHA256:
-     1.2.6 a8abf9b8d6b1109e716996eba18d5c5ce1dbe013a7808b603f81f218e0bcff3d
+  9. Download native TensorFold 1.3.7 and exact 1.1.5 x86_64 archives; verify SHA256:
+     1.3.7 3693872fadf625d9ef4527e48b13dd279448f6292ae97e06dcd8407a853469af
      1.1.5 71ee0d792b94bbe5419332e75a4c2e3975c863235d1f66ae736938e7c1d91e8a
      Verify each archive's internal SHA256SUMS as well.
      Install Python TensorFold v0.6.6 in its own environment (torch 2.13.0
@@ -304,34 +304,34 @@ PY
 v020_install_vllm() {
   local key=$1 version=$2 path=${!1} reuse=0
   local -a tracing=()
-  if [ "$key" = VLLM_033_TRACING ]; then
-    tracing=(opentelemetry-api==1.39.1 opentelemetry-sdk==1.39.1 opentelemetry-exporter-otlp==1.39.1)
+  if [ "$key" = VLLM_034_TRACING ]; then
+    tracing=(opentelemetry-api==1.45.1 opentelemetry-sdk==1.45.1 opentelemetry-exporter-otlp==1.45.1)
   fi
   [ -n "$path" ] || return 0
-  if [ "$key" = VLLM_033_TRACING ] && [ -e "$path" ] && [ -z "${V020_OVERRIDES[$key]:-}" ]; then
+  if [ "$key" = VLLM_034_TRACING ] && [ -e "$path" ] && [ -z "${V020_OVERRIDES[$key]:-}" ]; then
     v020_claim "$path"
     reuse=1  # Immutable after creation, including a resumed setup.
   fi
   if [ -z "${V020_OVERRIDES[$key]:-}" ] && [ "$reuse" = 0 ]; then
     v020_venv "$path"
-    if [ "$version" = 0.34.0rc1 ]; then
+    if [ "$version" = 0.34.0 ]; then
       local wheel
       wheel=$("$V020/tools/bin/python" "$HERE/release_pins.py" --arch "$(uname -m)" --destination "$V020/downloads")
       v020_cmd "$BIN/uv" pip install --python "$path/bin/python" --prerelease=allow --torch-backend=cu130 "$wheel" "${tracing[@]}"
-      printf '%s\n' 52aeb580658571613f8ab28a075a06fa30279beb >"$EVIDENCE/$key.source-commit.txt"
+      printf '%s\n' 62d4bc3c >"$EVIDENCE/$key.audited-source-commit-prefix.txt"
     else
       v020_cmd "$BIN/uv" pip install --python "$path/bin/python" "vllm==$version" --torch-backend=cu130 "${tracing[@]}"
     fi
   fi
-  if [ "$key" = VLLM_033_TRACING ]; then
-    v020_cmd "$path/bin/python" -c 'import importlib.metadata as m; assert m.version("vllm")=="0.33.0"; assert all(m.version(n) for n in ("opentelemetry-api","opentelemetry-sdk","opentelemetry-exporter-otlp"))'
+  if [ "$key" = VLLM_034_TRACING ]; then
+    v020_cmd "$path/bin/python" -c 'import importlib.metadata as m; assert m.version("vllm")=="0.34.0"; assert all(m.version(n)=="1.45.1" for n in ("opentelemetry-api","opentelemetry-sdk","opentelemetry-exporter-otlp"))'
   fi
   v020_freeze "$path" "$key"
 }
 
 v020_install_em6_observer() {
   [ -n "$EM6_VLLM" ] || return 0
-  v020_install_vllm EM6_VLLM 0.33.0
+  v020_install_vllm EM6_VLLM 0.34.0
   if [ -n "${V020_OVERRIDES[EM6_VLLM]:-}" ]; then
     return 0 # Supplied installations are always read-only.
   fi
@@ -398,41 +398,39 @@ v020_install_sglang() {
 }
 
 v020_prepare_lmcache_source() {
-  local version=${LMCACHE_VERSION:-0.5.7}
-  [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { v020_setup_error 'invalid LMCache version'; return 1; }
+  local version=${LMCACHE_VERSION:-0.5.8}
+  [ "$version" = 0.5.8 ] || { v020_setup_error 'qualification requires LMCache 0.5.8'; return 1; }
   local needed=0 key
-  for key in LMCACHE LMCACHE_VLLM_034 LMCACHE_SGLANG; do
+  for key in LMCACHE LMCACHE_SGLANG; do
     if [ -n "${!key}" ] && [ -z "${V020_OVERRIDES[$key]:-}" ]; then needed=1; fi
   done
   [ "$needed" = 1 ] || return 0
-  v020_fetch "https://github.com/LMCache/LMCache/archive/refs/tags/v$version.tar.gz" "$V020/downloads/lmcache-$version.tar.gz"
-  "$V020/tools/bin/python" - "$V020/downloads/lmcache-$version.tar.gz" "$EVIDENCE/lmcache-source.fingerprint.json" "$version" <<'PY'
-import hashlib,json,pathlib,sys
-archive=pathlib.Path(sys.argv[1])
-pathlib.Path(sys.argv[2]).write_text(json.dumps({"version":sys.argv[3],"archive_sha256":hashlib.file_digest(archive.open("rb"),"sha256").hexdigest()},sort_keys=True)+"\n")
-PY
+  local source=$V020/engines/lmcache-0.5.8-source commit=651617efcd556edf27387b646997869a2805fad2
+  v020_claim "$source"
+  [ -d "$source/.git" ] || v020_cmd git clone --depth 1 --branch v0.5.8 https://github.com/LMCache/LMCache.git "$source"
+  [ "$(git -C "$source" rev-parse HEAD)" = "$commit" ] || { v020_setup_error 'LMCache tag commit mismatch'; return 1; }
+  git -C "$source" diff --quiet HEAD -- || { v020_setup_error 'LMCache source differs from audited commit'; return 1; }
+  # A local archive of the checked commit gives each torch build pristine input.
+  git -C "$source" archive --format=tar.gz --prefix="lmcache-$version/" HEAD >"$V020/downloads/lmcache-$version.tar.gz"
+  printf '%s\n' "{\"version\":\"$version\",\"commit\":\"$commit\"}" >"$EVIDENCE/lmcache-source.fingerprint.json"
 }
 
 v020_install_lmcache() {
   local key=$1 base_key=$2 engine=$3 destination=${!1} baseline=${!2}
   [ -n "$destination" ] || return 0
-  if [ "$base_key" = VLLM_034 ] && [ "${LMCACHE_VERSION:-0.5.7}" != 0.5.7 ]; then
-    v020_setup_error 'vLLM 0.34 test-only override requires LMCache 0.5.7'
-    return 1
+  # ADR0034 / owner 2026-12-01: refuse before any writes, including supplied copies.
+  case "$base_key:$engine" in
+    VLLM_033:vllm|SGLANG_0523:sglang) ;;
+    *) v020_setup_error 'LMCache 0.5.8 permits only vLLM 0.33.0 or SGLang 0.5.23; November 12 override superseded'; return 1 ;;
+  esac
+  [ "${LMCACHE_VERSION:-0.5.8}" = 0.5.8 ] || { v020_setup_error 'qualification requires LMCache 0.5.8'; return 1; }
+  if [ -n "${V020_OVERRIDES[$key]:-}" ]; then
+    v020_freeze "$destination" "$key"
+    v020_validate_lmcache "$key"
+    return
   fi
-  [ -z "${V020_OVERRIDES[$key]:-}" ] || { v020_freeze "$destination" "$key"; return; }
   [ -n "$baseline" ] || { v020_setup_error 'LMCache recreation requires its baseline engine'; return 1; }
-  local version=${LMCACHE_VERSION:-0.5.7} constraints=$V020/downloads/$key-engine-constraints.txt
-  local -a overrides=()
-  if [ "$base_key" = VLLM_034 ]; then
-    local override_file=$EVIDENCE/$key.uv-overrides.txt
-    PYTHONPATH="$HERE" "$V020/tools/bin/python" - "$override_file" <<'PY'
-import pathlib,sys
-from release_pins import LMCACHE_034_OVERRIDES
-pathlib.Path(sys.argv[1]).write_text("".join(f"{name}=={version}\n" for name,version in LMCACHE_034_OVERRIDES.items()))
-PY
-    overrides=(--override "$override_file")
-  fi
+  local version=0.5.8 constraints=$V020/downloads/$key-engine-constraints.txt
   v020_venv "$destination"
   # Reinstall instead of cp -a: copied console scripts retain old absolute shebangs.
   v020_cmd "$BIN/uv" pip install --python "$destination/bin/python" --prerelease=allow --torch-backend=cu130 \
@@ -456,7 +454,7 @@ PY
   v020_cmd env TORCH_CUDA_ARCH_LIST="$(v020_cuda_arch torch)" BUILD_WITH_CUDA=1 LMCACHE_CUDA_MAJOR=13 \
     SETUPTOOLS_SCM_PRETEND_VERSION="$version" "$BIN/uv" --no-cache pip install \
     --python "$destination/bin/python" --prerelease=allow --torch-backend=cu130 \
-    --no-build-isolation --constraint "$constraints" "${overrides[@]}" \
+    --no-build-isolation --constraint "$constraints" \
     "$V020/downloads/lmcache-$version.tar.gz"
   v020_freeze "$destination" "$key"
   "$V020/tools/bin/python" - "$EVIDENCE/$key.before.fingerprint.json" \
@@ -478,22 +476,18 @@ diff={
 }
 pathlib.Path(sys.argv[3]).write_text(json.dumps(diff,sort_keys=True,indent=2)+"\n")
 PY
-  if [ "$base_key" = VLLM_034 ]; then
-    PYTHONPATH="$HERE" "$V020/tools/bin/python" - "$EVIDENCE" "$key" <<'PY'
+  v020_validate_lmcache "$key"
+  v020_cmd env PYTHONPATH="$HERE" "$V020/tools/bin/python" -c \
+    'from pathlib import Path; import sys; from release_pins import verify_lmcache_startup; verify_lmcache_startup(Path(sys.argv[1]),Path(sys.argv[2]),sys.argv[3])' \
+    "$destination" "$EVIDENCE" "$key"
+}
+
+v020_validate_lmcache() {
+  PYTHONPATH="$HERE" "$V020/tools/bin/python" - "$EVIDENCE/$1.fingerprint.json" <<'PY'
 import json,pathlib,sys
-from release_pins import lmcache_034_provenance
-evidence=pathlib.Path(sys.argv[1]); key=sys.argv[2]
-packages=json.loads((evidence/f"{key}.fingerprint.json").read_text())["packages"]
-source=json.loads((evidence/"lmcache-source.fingerprint.json").read_text())
-provenance=lmcache_034_provenance(packages,source)
-provenance.update(fingerprint=f"{key}.fingerprint.json",freeze_diff=f"{key}.freeze-diff.json",
-                  overrides_file=f"{key}.uv-overrides.txt",startup=f"{key}.startup.json")
-(evidence/f"{key}.dependency-override.json").write_text(json.dumps(provenance,sort_keys=True,indent=2)+"\n")
+from release_pins import validate_lmcache_packages
+validate_lmcache_packages(json.loads(pathlib.Path(sys.argv[1]).read_text())["packages"])
 PY
-    v020_cmd env PYTHONPATH="$HERE" "$V020/tools/bin/python" -c \
-      'from pathlib import Path; import sys; from release_pins import verify_lmcache_startup; verify_lmcache_startup(Path(sys.argv[1]),Path(sys.argv[2]),sys.argv[3])' \
-      "$destination" "$EVIDENCE" "$key"
-  fi
 }
 
 v020_tensorfold_baseline() {
@@ -550,12 +544,12 @@ v020_cuda_arch() {
 v020_build_llamacpp() {
   [ -z "${V020_OVERRIDES[LLAMACPP]:-}" ] || return 0
   [ -n "$LLAMACPP" ] || return 0
-  # Pin source: the v0.9.0 commit table in llamacpp-build.sh at 63f91fc8.
-  local source=$V020/engines/llamacpp-v0.9.0 head
+  # ADR0029 audit/v1.1.0 tag commit, not a mutable release branch.
+  local source=$V020/engines/llamacpp-v1.1.0 head
   v020_claim "$source"
-  [ -d "$source/.git" ] || v020_cmd git clone --branch v0.9.0 --depth 1 https://github.com/ggml-org/llama.cpp "$source"
+  [ -d "$source/.git" ] || v020_cmd git clone --branch v1.1.0 --depth 1 https://github.com/ggml-org/llama.cpp "$source"
   head=$(git -C "$source" rev-parse HEAD)
-  [ "$head" = cd959bae99ff4bed22bef2604f45241c09bbb8c8 ] || { v020_setup_error 'llama.cpp tag commit mismatch'; return 1; }
+  [ "$head" = 171527522610996f5f0acf12334e185156ca8f44 ] || { v020_setup_error 'llama.cpp tag commit mismatch'; return 1; }
   v020_cmd cmake -S "$source" -B "$source/build" \
     -DGGML_CUDA=ON "-DCMAKE_CUDA_ARCHITECTURES=$(v020_cuda_arch cmake)" -DCMAKE_BUILD_TYPE=Release \
     -DLLAMA_BUILD_IS_DEV=OFF -DLLAMA_CONNECT=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF \
@@ -752,15 +746,15 @@ setup() (
   local -A V020_PATHS=(
     [VLLM_032]="$V020/engines/vllm-0.32.0-venv" [VLLM_033]="$V020/engines/vllm-0.33.0-venv"
     [EM6_VLLM]=''
-    [VLLM_034]='' [LMCACHE_VLLM_034]=''
+    [VLLM_034]="$V020/engines/vllm-0.34.0-venv"
     [SGLANG_0522]="$V020/engines/sglang-0.5.22-venv" [SGLANG_0523]="$V020/engines/sglang-0.5.23-venv"
-    [VLLM_033_TRACING]="$V020/engines/vllm-0.33.0-tracing-venv"
+    [VLLM_034_TRACING]="$V020/engines/vllm-0.34.0-tracing-venv"
     [SGLANG_0523_TRACING]="$V020/engines/sglang-0.5.23-tracing-venv"
     [SGLANG_0523_SDK_FREE]="$V020/engines/sglang-0.5.23-sdk-free-venv"
     [SGLANG_EDITABLE]="$V020/engines/sglang-0.5.23-editable-venv" [LMCACHE]="$V020/engines/vllm-0.33.0-lmcache-venv"
     [LMCACHE_SGLANG]="$V020/engines/sglang-0.5.23-lmcache-venv"
-    [LLAMACPP]="$V020/engines/llamacpp-v0.9.0/build/bin/llama-server"
-    [TENSORFOLD_126]="$V020/engines/tensorfold-1.2.6" [TENSORFOLD_115]="$V020/engines/tensorfold-1.1.5"
+    [LLAMACPP]="$V020/engines/llamacpp-v1.1.0/build/bin/llama-server"
+    [TENSORFOLD_137]="$V020/engines/tensorfold-1.3.7" [TENSORFOLD_115]="$V020/engines/tensorfold-1.1.5"
     [TENSORFOLD_066]="$V020/engines/tensorfold-0.6.6-venv" [TENSORFOLD_100]=''
     [STRACE]="$V020/tools/strace-6.3"
     [TENSORRT_LLM]='' [TRT_LLM]='' [TENSORRT_LLM_121]='' [TENSORRT_LLM_140RC3]=''
@@ -772,12 +766,7 @@ setup() (
   )
   local requested_rows=${ONLY:-all}
   case ",${requested_rows^^}," in
-    *,ALL,*|*,EM6,*) V020_PATHS[EM6_VLLM]=$V020/engines/vllm-0.33.0-em6-observer-venv ;;
-  esac
-  case ",${requested_rows^^}," in
-    *,ALL,*|*,LC13,*|*,LC14,*|*,LC15,*|*,LC16,*|*,LC13U,*|*,LC14U,*|*,LC15U,*|*,LC16U,*)
-      V020_PATHS[VLLM_034]=$V020/engines/vllm-0.34.0rc1-venv
-      V020_PATHS[LMCACHE_VLLM_034]=$V020/engines/vllm-0.34.0rc1-lmcache057-venv ;;
+    *,ALL,*|*,EM6,*) V020_PATHS[EM6_VLLM]=$V020/engines/vllm-0.34.0-em6-observer-venv ;;
   esac
   local -A V020_NEEDED=()
   local -a selection_flags=()
@@ -859,7 +848,7 @@ PY
     fi
   done
   local needs_compiler=0
-  for key in LMCACHE LMCACHE_SGLANG LMCACHE_VLLM_034 LLAMACPP; do
+  for key in LMCACHE LMCACHE_SGLANG LLAMACPP; do
     if [ -n "${!key}" ] && [ -z "${V020_OVERRIDES[$key]:-}" ]; then needs_compiler=1; fi
   done
   if [ "$needs_compiler" = 1 ] || [ -n "${V020_NEEDED[CAPYCTL_LC12]:-}${V020_NEEDED[CAPYCTL_LC18]:-}" ]; then
@@ -870,7 +859,7 @@ PY
   v020_preflight_protoc
   v020_setup_tools
   local needs_cuda=0
-  for key in LMCACHE LMCACHE_VLLM_034 LMCACHE_SGLANG LLAMACPP; do
+  for key in LMCACHE LMCACHE_SGLANG LLAMACPP; do
     if [ -n "${!key}" ] && [ -z "${V020_OVERRIDES[$key]:-}" ]; then needs_cuda=1; fi
   done
   [ "$needs_cuda" = 0 ] || v020_setup_cuda
@@ -888,15 +877,15 @@ PY
   (v020_install_vllm VLLM_032 0.32.0) & pids+=("$!"); labels+=(VLLM_032)
   (v020_install_vllm VLLM_033 0.33.0; v020_install_lmcache LMCACHE VLLM_033 vllm) & pids+=("$!"); labels+=(VLLM_033_LMCACHE)
   (v020_install_em6_observer) & pids+=("$!"); labels+=(EM6_VLLM)
-  (v020_install_vllm VLLM_034 0.34.0rc1; v020_install_lmcache LMCACHE_VLLM_034 VLLM_034 vllm) & pids+=("$!"); labels+=(VLLM_034_LMCACHE)
+  (v020_install_vllm VLLM_034 0.34.0) & pids+=("$!"); labels+=(VLLM_034)
   (v020_install_sglang SGLANG_0522 0.5.22) & pids+=("$!"); labels+=(SGLANG_0522)
   (v020_install_sglang SGLANG_0523 0.5.23; v020_install_lmcache LMCACHE_SGLANG SGLANG_0523 sglang) & pids+=("$!"); labels+=(SGLANG_0523_LMCACHE)
   (v020_install_sglang SGLANG_EDITABLE 0.5.23) & pids+=("$!"); labels+=(SGLANG_EDITABLE)
-  (v020_install_vllm VLLM_033_TRACING 0.33.0) & pids+=("$!"); labels+=(VLLM_033_TRACING)
+  (v020_install_vllm VLLM_034_TRACING 0.34.0) & pids+=("$!"); labels+=(VLLM_034_TRACING)
   (v020_install_sglang SGLANG_0523_TRACING 0.5.23) & pids+=("$!"); labels+=(SGLANG_0523_TRACING)
   (v020_install_sglang SGLANG_0523_SDK_FREE 0.5.23) & pids+=("$!"); labels+=(SGLANG_0523_SDK_FREE)
   (v020_build_llamacpp) & pids+=("$!"); labels+=(LLAMACPP)
-  (v020_native_tensorfold TENSORFOLD_126 1.2.6 a8abf9b8d6b1109e716996eba18d5c5ce1dbe013a7808b603f81f218e0bcff3d;
+  (v020_native_tensorfold TENSORFOLD_137 1.3.7 3693872fadf625d9ef4527e48b13dd279448f6292ae97e06dcd8407a853469af;
    v020_native_tensorfold TENSORFOLD_115 1.1.5 71ee0d792b94bbe5419332e75a4c2e3975c863235d1f66ae736938e7c1d91e8a) & pids+=("$!"); labels+=(TENSORFOLD)
   (v020_tensorfold_baseline) & pids+=("$!"); labels+=(TENSORFOLD_066)
   (v020_signal_observer) & pids+=("$!"); labels+=(STRACE)
@@ -915,8 +904,7 @@ PY
     v020_trt_availability "$key" false 'TensorRT-LLM is held out of 0.2.0 (ADR 0038 owner decision 2026-11-11)'
   done
   printf '%s\n' 'TensorRT-LLM is held out of 0.2.0 (ADR 0038 owner decision 2026-11-11)' >"$EVIDENCE/tensorrt-availability.txt"
-  # Artifact checks only below; the LMCache override's model-free MP smoke
-  # above does not run an inference engine or establish qualification.
+  # Artifact checks only; import/startup smokes never establish qualification.
   for key in "${!V020_PATHS[@]}"; do
     value=${!key}
     if [ -n "$value" ] && [ ! -e "$value" ]; then
@@ -931,7 +919,7 @@ PY
 import hashlib,json,os,pathlib,sys
 fingerprints={}
 paths=[pathlib.Path(name) for name in sys.argv[2:] if name]
-for key in ("TENSORFOLD_126","TENSORFOLD_115","TENSORFOLD_100"):
+for key in ("TENSORFOLD_137","TENSORFOLD_115","TENSORFOLD_100"):
     if os.environ[key]:
         path=pathlib.Path(os.environ[key])
         paths.append(path/"bin/tensorfold-native" if path.is_dir() else path)
@@ -946,7 +934,7 @@ for path in paths:
 pathlib.Path(sys.argv[1]).write_text(json.dumps(fingerprints,indent=2,sort_keys=True)+"\n")
 PY
   {
-    for key in VLLM_032 VLLM_033 EM6_VLLM VLLM_034 SGLANG_0522 SGLANG_0523 VLLM_033_TRACING SGLANG_0523_TRACING SGLANG_0523_SDK_FREE SGLANG_EDITABLE LMCACHE LMCACHE_VLLM_034 LMCACHE_SGLANG LLAMACPP TENSORFOLD_126 TENSORFOLD_115 TENSORFOLD_066 TENSORFOLD_100 \
+    for key in VLLM_032 VLLM_033 EM6_VLLM VLLM_034 SGLANG_0522 SGLANG_0523 VLLM_034_TRACING SGLANG_0523_TRACING SGLANG_0523_SDK_FREE SGLANG_EDITABLE LMCACHE LMCACHE_SGLANG LLAMACPP TENSORFOLD_137 TENSORFOLD_115 TENSORFOLD_066 TENSORFOLD_100 \
       TENSORRT_LLM TRT_LLM TENSORRT_LLM_121 TENSORRT_LLM_140RC3 STRACE \
       MODEL_CHAT MODEL_CHAT_GGUF MODEL_EMBED MODEL_EMBED_GGUF MODEL_EMBED8 MODEL_CLEF MODEL_CLEF_GGUF MODEL_TENSORFOLD \
       CUDA_HOME CUDA_HOME_TRT121 CUDA_HOME_TRT140RC3; do

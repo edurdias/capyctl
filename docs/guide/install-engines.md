@@ -79,9 +79,10 @@ shown to get one CapyCTL knows.
    huggingface-hub >= 2.0.0, tokenizers >= 0.23.3 and filelock >= 4.2.4.
    Its OpenTelemetry API, SDK and OTLP exporter require >= 1.45.1.
    LMCache 0.5.8 requires opentelemetry-api <= 1.40.0: the intersection is
-   empty. There is no ordinary dependency-resolver recipe combining these
-   releases. Do not downgrade OpenTelemetry or bypass the resolver silently;
-   any test-only dependency exception needs separate approval and live evidence.
+   empty. The owner's 2026-12-01 release decision qualifies vLLM 0.34.0
+   without LMCache and pairs LMCache 0.5.8 only with vLLM 0.33.0 and
+   SGLang 0.5.23. Do not downgrade OpenTelemetry or bypass the resolver;
+   no test-only dependency exception applies to these release targets.
 
 3. Check it:
 
@@ -321,7 +322,7 @@ supports your GPU's architecture; the helper does not install or change it.
 Recognition is not qualification: neither 1.x version is in a verified or
 certified table. CPU and Fake-engine tests are not qualification. The exact
 aarch64 and x86_64 evidence still required is listed in
-[ADR 0029's release audit](../design/adr/0029-llamacpp-engine.md#amendment-of-2026-12-01-v100-and-v110-source-audit).
+[ADR 0029's release audit](../design/adr/0029-llamacpp-engine.md#amendment-a2-of-2026-12-01-v100-and-v110-source-audit).
 
 When upgrading from 0.9.0, remove `--defrag-thold` (a deprecated no-op that
 1.0.0 removed). Extra shards (`--ple`/`--shard`), tool-authentication bypasses,

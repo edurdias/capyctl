@@ -394,8 +394,10 @@ tokenizers to >= 0.23.3, filelock to >= 4.2.4, mistral-common to >= 1.13.0;
 transformers is >= 5.16.1 and < 5.23.0. Connector extras require NIXL 1.5.2
 and Mooncake >= 0.3.14. LMCache 0.5.8 caps opentelemetry-api at 1.40.0,
 so its API requirement has no intersection with vLLM 0.34.0's >= 1.45.1.
-No ordinary resolver recipe can combine them. A test-only dependency exception
-needs separate approval; silent downgrades or resolver bypasses are refused.
+Owner decision 2026-12-01: qualify vLLM 0.34.0 without LMCache. LMCache
+0.5.8 is paired only with vLLM 0.33.0 and SGLang 0.5.23; the historical
+test-only dependency exception does not apply to these release targets.
+Silent downgrades or resolver bypasses are refused.
 
 ### Verified evidence and remaining live gate
 

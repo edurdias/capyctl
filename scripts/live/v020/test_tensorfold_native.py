@@ -177,30 +177,45 @@ class NativeContracts(unittest.TestCase):
             self.assertEqual([args[index + 1] for index, item in enumerate(args) if item == '--env'],
                              ['TENSORFOLD_MEMORY_RESERVE_GIB', 'CUDA_VISIBLE_DEVICES', 'CUDA_DEVICE_ORDER'])
 
+    # T41 / ADR0039: version, line and side-by-side identities must all agree.
     def test_native_registration_matches_profile_line_and_version_together(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / 'bin').mkdir()
-            binary = root / 'bin/tensorfold-native'
-            binary.write_bytes(b'checksum fixture; never executed')
-            (root / 'VERSION').write_text('1.2.6\n')
-            (root / 'SHA256SUMS').write_text(hashlib.sha256(binary.read_bytes()).hexdigest() + '  bin/tensorfold-native\n')
-            ctx = SimpleNamespace(
-                installation=lambda key: root,
-                command=lambda args: SimpleNamespace(stdout='{"version":"1.2.6"}'),
-                register=lambda key: 'selected',
-                assertion=lambda condition, message: self.assertTrue(condition, message))
-            for line, version in (('native', '1.2.6'), ('python', '1.2.6'), ('native', '1.1.5')):
-                listing = dict(engines=[dict(profile='other', line='native', version='1.2.6'),
-                                        dict(profile='selected', line=line, version=version)])
-                ctx.cli = lambda *args, **kwargs: SimpleNamespace(
-                    stdout=json.dumps(listing) if args[1] == 'list' else '{"version":"1.2.6"}')
-                with self.subTest(line=line, version=version):
-                    if (line, version) == ('native', '1.2.6'):
-                        self.assertEqual(functional.native_registration(ctx, dict(id='TF1'), {})['verdict'], 'pass')
-                    else:
-                        with self.assertRaisesRegex(AssertionError, 'wrong line/version'):
-                            functional.native_registration(ctx, dict(id='TF1'), {})
+            roots={}
+            versions={'TENSORFOLD_100':'1.0.0','TENSORFOLD_137':'1.3.7','TENSORFOLD_115':'1.1.5'}
+            for key,version in versions.items():
+                root=Path(directory)/version
+                (root/'bin').mkdir(parents=True)
+                binary=root/'bin/tensorfold-native'
+                binary.write_bytes(b'checksum fixture; never executed')
+                (root/'VERSION').write_text(version+'\n')
+                (root/'SHA256SUMS').write_text(hashlib.sha256(binary.read_bytes()).hexdigest()+'  bin/tensorfold-native\n')
+                roots[key]=root
+            ctx=SimpleNamespace(installation=lambda key: roots.get(key,Path(directory)/'python'),register=lambda key: key,
+                registered=set(),
+                command=lambda args: SimpleNamespace(stdout=json.dumps({'version':Path(args[0]).parent.parent.name})),
+                assertion=lambda condition,message: self.assertTrue(condition,message))
+            for row in ('TF1','TF11'):
+                for line,version in (('native','1.0.0'),('python','1.0.0'),('native','1.1.5')):
+                    listing=dict(engines=[dict(profile=key,line='native',version=value) for key,value in versions.items()])
+                    listing['engines'][0].update(line=line,version=version)
+                    listing['engines'].append(dict(profile='tensorfold',line='python',version='0.6.6'))
+                    def cli(*args,**kwargs):
+                        if args[1]=='list':
+                            return SimpleNamespace(stdout=json.dumps(listing))
+                        if args[1]=='add':
+                            return SimpleNamespace(returncode=0 if '--name' in args else 1,
+                                                   stdout='',stderr='choose an explicit --name')
+                        return SimpleNamespace(stdout=json.dumps({'version':Path(args[3]).name}))
+                    ctx.cli=cli
+                    with self.subTest(row=row,line=line,version=version):
+                        if (line,version)==('native','1.0.0'):
+                            evidence={}
+                            self.assertEqual(functional.native_registration(ctx,dict(id=row),evidence)['verdict'],'pass')
+                            self.assertIn('TENSORFOLD_100',evidence)
+                            self.assertIn('TENSORFOLD_137' if row=='TF1' else 'TENSORFOLD_115',evidence)
+                        else:
+                            with self.assertRaisesRegex(AssertionError,'wrong line/version'):
+                                functional.native_registration(ctx,dict(id=row),{})
 
     def test_busy_stop_reads_latest_lifecycle_run_without_stale_uncertainty(self):
         with contextlib.closing(sqlite3.connect(':memory:')) as database:

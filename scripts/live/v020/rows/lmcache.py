@@ -11,6 +11,8 @@ import statistics
 import threading
 import time
 
+from release_pins import LMCACHE_VLLM_034_REFUSAL, validate_lmcache_packages
+
 
 ROWS = [
     dict(id="LC13", priority=1, budget=2300, discrete=True,
@@ -22,7 +24,7 @@ ROWS = [
     dict(id="LC16", priority=1, budget=2100, discrete=True, measurement=True,
          criteria="ADR0034 §2: five cold/engine-evicted/post-park trials at 8k/16k/32k; wake <=1.1x off, cold TTFT <=1.1x off, 32k post-wake TTFT <=0.25x off.")]
 for row in ROWS:
-    row["criteria"] += " Full protocol on source-recognized vLLM 0.34.0rc1 and SGLang 0.5.23 with LMCache 0.5.7; vLLM 0.33 retains required-refusal/auto-off guard only (ADR0034 amendment)."
+    row["criteria"] += " Full original preservation protocols remain required for vLLM and SGLang. LMCache 0.5.8 permits vLLM 0.33.0 guard and SGLang 0.5.23 preserving arms only; vLLM 0.34.0 preserving arm is blocked by incompatible OTel bounds (owner 2026-12-01), never substituted by its guard."
 ROWS += [dict(row, id=row["id"] + "U", priority=4, discrete=False, unified=True,
               measurement=row["id"] == "LC16",
               criteria=row["criteria"].replace("host_backed", "deep") + " GB10 deep-parking counterpart.")
@@ -75,15 +77,13 @@ def fixtures(ctx, specs, engine_key="LMCACHE"):
     data = json.loads(result.stdout)
     # T45 / ADR0034: these pins identify the measured recipe. The launch-time
     # source-shape gate, exercised by sleep_guard, determines sleep safety.
+    validate_lmcache_packages(data["versions"])
     approved = {
-        "LMCACHE": {("0.33.0", "0.5.7")},
-        "LMCACHE_VLLM_034": {("0.34.0rc1", "0.5.7")},
-        "LMCACHE_SGLANG": {("0.5.23", "0.5.7")},
-    }[engine_key]
-    if ctx.unified and engine_key == "LMCACHE":
-        approved.add(("0.32.0", "0.5.6"))
+        "LMCACHE": ("0.33.0", "0.5.8"),
+        "LMCACHE_SGLANG": ("0.5.23", "0.5.8"),
+    }
     actual = (data["versions"][package], data["versions"]["lmcache"])
-    ctx.assertion(actual in approved,
+    ctx.assertion(actual == approved.get(engine_key),
                   "qualification engine/LMCache tuple does not match an approved installation")
     return data
 
@@ -221,12 +221,9 @@ class Protocol:
         self.first_server_gpu = None
         self.server_identity = None
         self.journal_start = 0
-        self.dependency_override = None
 
     def record(self, kind, **fields):
         value = dict(kind=kind, engine=self.engine, **fields)
-        if self.dependency_override is not None:
-            value["dependency_override"] = self.dependency_override
         self.records.append(value)
         self.ctx.save(self.engine.lower() + "-record-" + str(len(self.records)).zfill(5), value)
         return value
@@ -747,18 +744,15 @@ def run(ctx, row):
     row_id = row["id"].removesuffix("U")
     role = "server" if row_id == "LC15" else "standalone"
     results = []
-    # T45 / ADR0034 amendment: run both preservation recipes in full, and retain
-    # the old clearing-source guard separately. No version bypasses the source gate.
-    for engine in ("LMCACHE", "LMCACHE_VLLM_034", "LMCACHE_SGLANG"):
+    # T45 / ADR0034: retain the owed vLLM preservation arm as explicit non-pass.
+    # Run the clearing guard and permitted SGLang full protocol, never an override.
+    results.append(dict(verdict="blocked", reason=LMCACHE_VLLM_034_REFUSAL,
+                        evidence=[dict(engine="LMCACHE_VLLM_034", verdict="blocked",
+                                       reason=LMCACHE_VLLM_034_REFUSAL)]))
+    for engine in ("LMCACHE", "LMCACHE_SGLANG"):
         p = Protocol(ctx, row, role=role, engine=engine)
         guard_only = engine == "LMCACHE"
         try:
-            if engine == "LMCACHE_VLLM_034":
-                receipt = ctx.root / "evidence" / "LMCACHE_VLLM_034.dependency-override.json"
-                p.dependency_override = json.loads(receipt.read_text())
-                ctx.assertion(bool(p.dependency_override.get("reason")),
-                              "missing test-only dependency override provenance")
-                p.record("test-environment-override")
             guarded = sleep_guard(p, qualification=not guard_only)
             if guard_only:
                 p.check(guarded, "vLLM 0.33 clearing-source guard unexpectedly enabled sleep LMCache")
@@ -803,7 +797,8 @@ def run(ctx, row):
             for name in p.names[:]:
                 p.retire(name)
     verdict = "fail" if any(result["verdict"] == "fail" for result in results) else (
-        "skip" if any(result["verdict"] == "skip" for result in results) else "pass")
+        "blocked" if any(result["verdict"] == "blocked" for result in results) else (
+            "skip" if any(result["verdict"] == "skip" for result in results) else "pass"))
     return dict(verdict=verdict,
                 reason="; ".join(result["reason"] for result in results),
                 evidence=[record for result in results for record in result["evidence"]])

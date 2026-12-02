@@ -1,21 +1,12 @@
 #!/usr/bin/env python3
-"""Download checksum-pinned vLLM release-candidate wheels using only stdlib.
+"""Checksum-pinned stable vLLM wheels and LMCache installation policy.
 
-Provenance: https://github.com/vllm-project/vllm/commit/
-52aeb580658571613f8ab28a075a06fa30279beb. Both complete wheels were downloaded
-and SHA256-hashed on 2026-11-12; their embedded _version.py identifies g52aeb5806.
-Their METADATA declares Python >=3.11,<3.15, torch==2.14.0,
-torchaudio==2.11.0, torchvision==0.29.0, flashinfer-python==0.7.3, and CUDA-13
-extras on nvidia-cutlass-dsl and humming-kernels. Select torch's cu130 backend
-when installing; downloading this wheel does not install its dependencies.
-
-The owner approved a test-only LMCache 0.5.7 dependency override on 2026-11-12.
-Its API <=1.40.0 and Prometheus exporter <=0.61b0 bounds conflict with vLLM's
-API >=1.45.1. Keep the vLLM requirement and use the matching OTel 1.45.1 /
-Prometheus exporter 0.66b1 family, with uv --override (never --no-deps).
-Sources: https://github.com/LMCache/LMCache/blob/v0.5.7/requirements/common.txt
-and https://pypi.org/pypi/opentelemetry-exporter-prometheus/0.66b1/json
-(requires opentelemetry-sdk~=1.45.1). This exception is not qualification.
+Wheel URLs and SHA256s: https://pypi.org/pypi/vllm/0.34.0/json,
+read 2026-12-01. These are published digests, not locally qualified bytes.
+ADR 0018 A5 audits stable vLLM source at 62d4bc3c.
+ADR 0034 and the owner's 2026-12-01 decision permit LMCache 0.5.8
+only with vLLM 0.33.0 or SGLang 0.5.23. The November 12
+test-only dependency override is superseded, never a resolver option.
 """
 import argparse
 from dataclasses import dataclass
@@ -34,47 +25,37 @@ import urllib.error
 import urllib.request
 
 
-VLLM_VERSION = "0.34.0rc1"
-VLLM_COMMIT = "52aeb580658571613f8ab28a075a06fa30279beb"
+VLLM_VERSION = "0.34.0"
+VLLM_COMMIT = "62d4bc3c"
 VLLM_SHA256 = {
-    "x86_64": "3c816985a80f66cd333788ed107a25bd296e1ac3b81b601d4b9423eab567a042",
-    "aarch64": "8227604f93957842acf163f71b15baf7396edd391ef00a00cbb83f9bc9264b3b",
+    "x86_64": "79ca4b3cd74aec08c4bf476bdf0cb15735b605ae5368526a2faae1e30f044ca2",
+    "aarch64": "7d96231fc141ad4b3a441292b77362b285b335ca7d1b0e2ab441d4ebde82f405",
 }
-CHUNK_SIZE = 1024 * 1024
-LMCACHE_034_OVERRIDES = {
-    "opentelemetry-api": "1.45.1",
-    "opentelemetry-sdk": "1.45.1",
-    "opentelemetry-exporter-otlp": "1.45.1",
-    "opentelemetry-exporter-prometheus": "0.66b1",
+VLLM_WHEEL_ROOTS = {
+    "x86_64": "https://files.pythonhosted.org/packages/0b/2c/55f3b76ceadbfc6d515f16b1c17e2e69136c8e54d47be2a94b9f7326f9bb",
+    "aarch64": "https://files.pythonhosted.org/packages/04/30/b5c10a1270ef4ed02375c20f0a07dfd4c5e908acde90f63b24e87bb097cd",
 }
-LMCACHE_034_OVERRIDE_REASON = (
-    "Owner-approved test-only exception (2026-11-12): LMCache 0.5.7's "
-    "opentelemetry-api<=1.40.0 and prometheus exporter<=0.61b0 bounds "
-    "conflict with vLLM 0.34.0rc1's opentelemetry-api>=1.45.1. "
-    "Keep vLLM's requirement with OTel 1.45.1 and its matching exporter 0.66b1."
+LMCACHE_VERSION = "0.5.8"
+LMCACHE_COMMIT = "651617efcd556edf27387b646997869a2805fad2"
+LMCACHE_VLLM_034_REFUSAL = (
+    "Owner decision 2026-12-01: vLLM 0.34.0 requires opentelemetry-api>=1.45.1; "
+    "LMCache 0.5.8 caps it at 1.40.0. The November 12 test-only exception "
+    "is superseded; no permitted preserving vLLM/LMCache combination exists."
 )
+CHUNK_SIZE = 1024 * 1024
 
 
-def lmcache_034_provenance(packages: dict, source: dict) -> dict:
-    """Record the exception without implying native qualification."""
+def validate_lmcache_packages(packages: dict) -> None:
+    """Refuse incompatible supplied environments as well as fresh installations."""
     installed = {name.lower().replace("_", "-"): version
                  for name, version in packages.items()}
-    if source.get("version") != "0.5.7" or installed.get("lmcache") != "0.5.7":
-        raise ValueError("the owner-approved override requires LMCache 0.5.7")
-    if installed.get("vllm") != VLLM_VERSION:
-        raise ValueError("the owner-approved override requires vLLM 0.34.0rc1")
-    for name, version in LMCACHE_034_OVERRIDES.items():
-        if installed.get(name) != version:
-            raise ValueError(f"LMCache override version mismatch: {name}")
-    return {
-        "test_only": True, "qualified": False,
-        "reason": LMCACHE_034_OVERRIDE_REASON,
-        "resolver": "uv --override", "build_isolation": False,
-        "build_torch": installed["torch"], "source": source,
-        "overrides": LMCACHE_034_OVERRIDES, "packages": installed,
-        "exporter_compatibility": "0.66b1 requires opentelemetry-sdk~=1.45.1",
-        "vllm_commit": VLLM_COMMIT,
-    }
+    if installed.get("lmcache") != LMCACHE_VERSION:
+        raise ValueError("qualification requires LMCache 0.5.8")
+    if "vllm" in installed:
+        if installed["vllm"] != "0.33.0":
+            raise ValueError(LMCACHE_VLLM_034_REFUSAL)
+    elif installed.get("sglang") != "0.5.23":
+        raise ValueError("LMCache 0.5.8 requires vLLM 0.33.0 or SGLang 0.5.23")
 
 
 def verify_lmcache_startup(environment: Path, evidence: Path, key: str) -> None:
@@ -90,7 +71,7 @@ def verify_lmcache_startup(environment: Path, evidence: Path, key: str) -> None:
               "required_row_counter_families": [
                   "lookup_hit_tokens", "lookup_requested_tokens", "num_chunks_loaded"],
               "row_metrics_reason": (
-                  "LMCache 0.5.7 lookup.py records hit/requested only on "
+                  "LMCache lookup.py records hit/requested only on "
                   "MP_LOOKUP_PREFETCH_END; engine.py records loaded only on "
                   "MP_RETRIEVE_END with retrieved_count>0. Rows must check "
                   "hit/requested after lookup and loaded after positive retrieval.")}
@@ -137,7 +118,7 @@ def verify_lmcache_startup(environment: Path, evidence: Path, key: str) -> None:
                                                text, re.MULTILINE)))
                 # Native observable counter from EventBusSelfMetricsSubscriber:
                 # unlike request counters, it reports real bus state before traffic.
-                # Source: LMCache v0.5.7 subscribers/metrics/event_bus.py.
+                # Source: LMCache subscribers/metrics/event_bus.py (ADR0034).
                 native_names = [name for name in names if re.fullmatch(
                     r"lmcache_mp_event_bus_dropped_events(?:_total)?", name)]
                 if not native_names:
@@ -190,8 +171,7 @@ def vllm_wheel(arch: str) -> WheelPin:
     if arch not in VLLM_SHA256:
         raise ValueError(f"unsupported architecture: {arch}")
     filename = f"vllm-{VLLM_VERSION}-cp38-abi3-manylinux_2_28_{arch}.whl"
-    return WheelPin(f"https://wheels.vllm.ai/{VLLM_COMMIT}/{filename}",
-                    VLLM_SHA256[arch])
+    return WheelPin(f"{VLLM_WHEEL_ROOTS[arch]}/{filename}", VLLM_SHA256[arch])
 
 
 def _check_sha256(path: Path, expected: str) -> None:

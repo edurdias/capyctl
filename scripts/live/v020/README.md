@@ -98,12 +98,16 @@ the stated environments remain required.
 | Rows | Product change required | Included stack step |
 |---|---|---|
 | EM4 | Retained embedding restart-reference comparison and durable `embedding_canary_checked` verdict/projection. A fresh reference is insufficient. | 07, embedding restart reference |
-| LC13–LC16 and LC13U–LC16U | Destructive-sleep required-refusal/auto-off guard, zero held engine KV, prompt enrolled-host refusal propagation, source-recognized preserving sleep and LMCache 0.5.7 identity-backed salts/source compatibility. | 08, LMCache through sleep |
+| LC13–LC16 and LC13U–LC16U | Destructive-sleep required-refusal/auto-off guard, zero held engine KV, prompt enrolled-host refusal propagation, source-recognized preserving sleep and the original 0.5.7 identity-backed salts/source compatibility. The 0.5.8 update is step 16 below. | 08, LMCache through sleep |
 | EM8 | Fresh inference connections, disabled implicit TCP-user timeout at both inference hops, and safe `inference_forward_failed` diagnostics. These fixes do not remove issue #301. | 06, inference transport |
 | SGLang 0.5.23 P3/decision, embedding and tracing arms | The external-linker/protected-argument audit, native decision-mode fix and selected CUDA toolkit propagation in capability probes. Main's newer old/new ServerArgs layout and log-scrubber fixes remain. Printable editable display-fingerprint registration is also included, but ISSUE235's normalized fixture does not certify it. | 09, SGLang live fixes |
 | P3-vllm033 and every 0.33 arm | vLLM 0.33 protected sleep/watchdog/Boolean-alias audit; an existing functional launch is not a VERIFIED entry or full qualification. | 10, engine versions |
-| llama.cpp 0.9 arms | Tag-commit recognition, protected tunnel/router options and 0.9 compatibility, retaining main's typed `speculation: off`. | 10, engine versions |
-| Native TensorFold 1.2.6 arms | 1.2.6 capabilities/library/metrics compatibility and zero-retention/reserved-option protections. Registration fixtures do not certify the release. | 10, engine versions |
+| Earlier llama.cpp 0.9 integration | Tag-commit recognition, protected tunnel/router options and 0.9 compatibility, retaining main's typed `speculation: off`. Superseded as the current target by step 14. | 10, engine versions |
+| Earlier native TensorFold 1.2.6 integration | Capabilities/library/metrics compatibility and zero-retention/reserved-option protections. Superseded as the current target by step 15. | 10, engine versions |
+| P3-vllm034, embedding/tracing/EM6 arms | Stable vLLM 0.34.0 protected controls and source compatibility (ADR 0018 A5); qualification uses no LMCache. Earlier 0.32/0.33 regression arms stay exact. | 13, vllm |
+| llama.cpp 1.1.0 chat/decision/embedding arms | Stable tag recognition, 1.x version handling, protected UI/proxy/media controls and dynamic-cache retention refusal (ADR 0029). | 14, llamacpp |
+| Native TensorFold 1.3.7 main/P3 arms | Current native ownership/capability/library/metrics audit (ADR 0039), without replacing exact 1.0.0/1.1.5 rows. | 15, tensorfold |
+| LMCache 0.5.8 arms | Relocated canonical IPC key, grouped/identity-backed salts and source recognition (ADR 0034). Owner 2026-12-01 permits only vLLM 0.33.0 and SGLang 0.5.23; the preserving vLLM arm remains blocked. | 16, lmcache |
 
 EM6 follows the owner decision: successful qualification is vLLM only, using
 its separate observational environment. It records ASGI header names, byte
@@ -133,6 +137,14 @@ declared qualified by this stack.
   provision nothing, build nothing and cannot use a supplied old receipt to
   bypass the blocker. Regenerate against the final integrated source and
   verify zero fuzz before enabling them; do not loosen patch application.
+- **vLLM preserving sleep with LMCache: blocked.** Owner decision 2026-12-01
+  supersedes the November 12 test-only dependency exception. LMCache 0.5.8
+  caps OTel API at 1.40.0; stable vLLM 0.34.0 requires at least 1.45.1.
+  Setup never provisions their combination or a resolver override. LC13–16/U
+  retain an explicit blocked vLLM preserving arm, execute the complete
+  required-refusal/auto-off/park/wake guard on vLLM 0.33.0, and execute every
+  original preserving correctness, endurance, enrollment and cost check on
+  SGLang 0.5.23. Successful allowed arms cannot make the row pass.
 - **EM8 through an enrolled host: blocked on issue #301 for affected cells.**
   The host ingress has an 8 MiB body limit while this server router admits
   64 MiB. Requests above ingress's bound and inside router's bound are
@@ -158,11 +170,11 @@ selected held-out or patch-blocked rows have no prerequisites.
 
 | Group | Required environment |
 |---|---|
-| Embeddings | Qwen3 Embedding 4B/8B, matching GGUFs and chat model; vLLM 0.33, SGLang 0.5.23, llama.cpp 0.9; EM6 additionally `EM6_VLLM` observer. Full EM8 needs pinned retrieval input. |
-| Tracing | Separate `VLLM_033_TRACING`, `SGLANG_0523_TRACING`, `SGLANG_0523_SDK_FREE`; OTel API/SDK/exporter 1.39.1 in tracing copies, real `opentelemetry-proto`, loopback receiver, existing CAP_NET_RAW for header-name capture. OT7 requires same-session successful OT8 noise baseline. |
-| Sleep LMCache | Separate 0.5.7 source builds against each engine's own torch: `LMCACHE` vLLM 0.33 guard only, `LMCACHE_VLLM_034` preserving 0.34.0rc1 and `LMCACHE_SGLANG` SGLang 0.5.23; corresponding base environments and chat model. Discrete LC13–16 and unified LC13U–16U are different hardware gates. LC15/U enrolls a co-resident host, not a second machine. |
-| TensorFold | Native `TENSORFOLD_126`; exact 1.0.0 on unified memory for TF4–10 (`TENSORFOLD_100`, no x86 archive), exact 1.1.5 for TF11–14, optional Python 0.6.6 baseline for TF3/9/12, pinned Nemotron checkpoint; TF5/13 require pre-existing ptrace permission and private strace 6.3. |
-| Regressions/P3 | Approved 0.32/0.33 vLLM, 0.5.22/0.5.23 SGLang, editable 0.5.23 refusal fixture, pinned old 0.1.12 binary, llama.cpp 0.9, native TensorFold 1.2.6, chat/Clef/GGUF models as selected. ISSUE235's official-image laptop check remains a separate owner-required live check, not certified by the editable fixture. |
+| Embeddings | Qwen3 Embedding 4B/8B, matching GGUFs and chat model; vLLM 0.34.0 without LMCache, SGLang 0.5.23, llama.cpp 1.1.0; EM6 additionally `EM6_VLLM` stable observer. Full EM8 needs pinned retrieval input. |
+| Tracing | Separate `VLLM_034_TRACING` (OTel API/SDK/exporter 1.45.1), `SGLANG_0523_TRACING` (1.39.1), `SGLANG_0523_SDK_FREE`; real `opentelemetry-proto`, loopback receiver, existing CAP_NET_RAW for header-name capture. OT7 requires same-session successful OT8 noise baseline. Stable vLLM remains LMCache off. |
+| Sleep LMCache | Separate 0.5.8 source builds against each engine's own torch: `LMCACHE` vLLM 0.33.0 guard only and `LMCACHE_SGLANG` SGLang 0.5.23 full preserving protocol; corresponding base environments and chat model. No permitted vLLM preserving environment exists: that arm stays blocked. Discrete LC13–16 and unified LC13U–16U remain distinct hardware gates. LC15/U enrolls a co-resident host, not a second machine. |
+| TensorFold | Native `TENSORFOLD_137` 1.3.7 for P3 and main registration/measurement arms; exact `TENSORFOLD_100` 1.0.0 for TF1–10 and TF11 coexistence, exact `TENSORFOLD_115` 1.1.5 for TF11–14, Python `TENSORFOLD_066` 0.6.6 for TF1/3/9/11/12. The 1.0.0 archive has no pinned x86 provisioner; supply an approved read-only installation or retain non-pass. Pinned Nemotron checkpoint; TF5/13 require pre-existing ptrace permission and private strace 6.3. |
+| Regressions/P3 | Exact 0.32/0.33 vLLM and 0.5.22/0.5.23 SGLang regression arms; new `P3-vllm034` uses stable 0.34.0 without LMCache. Editable 0.5.23 refusal fixture, pinned old 0.1.12 binary, llama.cpp 1.1.0, native TensorFold 1.3.7, chat/Clef/GGUF models as selected. ISSUE235's official-image laptop check remains a separate owner-required live check. |
 | Two-host TensorFold serving | Existing matrix Python TensorFold 0.6.6 environments, identical checkpoints/build fingerprints, direct-link peer configuration, owner-freed host A and host B, and the matrix's existing tuning/permissions. Native TensorFold refuses this topology. |
 
 Unified hosts use only owner-approved existing engines and a read-only
@@ -173,20 +185,28 @@ compute even with `--functional-only`; it is not a GPU-less control-role tool.
 Fresh setup is only for a separately approved disposable session. All writable
 tools/models/engines live below its private root with a created-path ledger.
 No system installation is allowed. Setup provisions only selected runnable
-dependencies. Pins include llama.cpp v0.9.0 at
-`cd959bae99ff4bed22bef2604f45241c09bbb8c8`, native TensorFold archives and
-vLLM 0.34.0rc1 official architecture-specific wheels at
-`52aeb580658571613f8ab28a075a06fa30279beb` with SHA256 receipts.
+dependencies. llama.cpp v1.1.0 is pinned to
+`171527522610996f5f0acf12334e185156ca8f44` (ADR 0029).
+LMCache 0.5.8 source is pinned to audited tag commit
+`651617efcd556edf27387b646997869a2805fad2` (ADR 0034), checked before
+independent no-build-isolation builds against each engine's installed torch.
+Native TensorFold 1.3.7 x86 archive SHA256 is
+`3693872fadf625d9ef4527e48b13dd279448f6292ae97e06dcd8407a853469af`
+([audited release installation evidence](../../../docs/guide/install-engines.md#tensorfold-native-137-qualification-pending)).
+Every native archive also requires its internal `SHA256SUMS`.
+Stable vLLM wheel URLs and published SHA256s are pinned from
+[PyPI 0.34.0 metadata](https://pypi.org/pypi/vllm/0.34.0/json):
+x86_64 `79ca4b3cd74aec08c4bf476bdf0cb15735b605ae5368526a2faae1e30f044ca2`,
+aarch64 `7d96231fc141ad4b3a441292b77362b285b335ca7d1b0e2ab441d4ebde82f405`.
+No rc wheel hash is relabelled as stable. Missing pin evidence remains a
+refusal, never a fabricated digest. Supplied environments remain read-only.
 Model revisions resolve once into `models.lock.json`.
 
-The preserving vLLM/LMCache tuple requires the bounded November 12 test-only
-dependency exception: OTel API/SDK/OTLP 1.45.1 and Prometheus exporter 0.66b1
-override LMCache's conflicting caps, while engine/torch/kernel constraints stay
-exact. It uses normal dependency resolution, not `--no-deps`, and never
-modifies supplied environments. Import and model-free loopback health/metrics
-smokes record `row_metrics_verified: false`. They establish no hits, retrieval,
-sleep survival, timing or qualification. vLLM 0.33 guard evidence cannot
-substitute for the preserving arms' full protocols.
+There is no dependency exception or `--no-deps` fallback. Import and
+model-free loopback health/metrics smokes of allowed LMCache builds record
+`row_metrics_verified: false`; they establish no hits, retrieval, sleep
+survival, timing or qualification. vLLM 0.33 guard evidence cannot substitute
+for a preserving arm's full protocol.
 
 ## Commands
 
@@ -284,10 +304,10 @@ Budgets are maximum seconds per row, not elapsed-time promises.
 | Row | Priority | Budget (s) | Pass criterion / explicit unimplemented protocol |
 |---|---:|---:|---|
 | ISSUE225 | P1 | 1500 | vLLM 0.32.0 and 0.33.0 each serve two co-resident models, each rendered utilization <0.75, with positive explicit KV bytes |
-| LC13 | P1 | 2300 | ADR0034 §2: 32k park/wake correctness, whole-chunk hits, salts, store race, footprint and wake bounds; uncertified required versus auto. Full protocol on source-recognized vLLM 0.34.0rc1 and SGLang 0.5.23 with LMCache 0.5.7; vLLM 0.33 retains required-refusal/auto-off guard only (ADR0034 amendment). |
-| LC14 | P1 | 2500 | ADR0034 §2: 15 alternating-prompt park/wake cycles, off-reference answers, no held KV or server stops, covered charges and <=256MiB server GPU growth. Full protocol on source-recognized vLLM 0.34.0rc1 and SGLang 0.5.23 with LMCache 0.5.7; vLLM 0.33 retains required-refusal/auto-off guard only (ADR0034 amendment). |
-| LC15 | P1 | 1500 | ADR0034 §2: enrolled host through the control server, 32k park/wake/hit and passing wake canary. Full protocol on source-recognized vLLM 0.34.0rc1 and SGLang 0.5.23 with LMCache 0.5.7; vLLM 0.33 retains required-refusal/auto-off guard only (ADR0034 amendment). |
-| LC16 | P1 | 2100 | ADR0034 §2: five cold/engine-evicted/post-park trials at 8k/16k/32k; wake <=1.1x off, cold TTFT <=1.1x off, 32k post-wake TTFT <=0.25x off. Full protocol on source-recognized vLLM 0.34.0rc1 and SGLang 0.5.23 with LMCache 0.5.7; vLLM 0.33 retains required-refusal/auto-off guard only (ADR0034 amendment). |
+| LC13 | P1 | 2300 | ADR0034 §2: 32k park/wake correctness, whole-chunk hits, salts, store race, footprint and wake bounds; uncertified required versus auto. Full original preservation protocols remain required for vLLM and SGLang. LMCache 0.5.8 permits vLLM 0.33.0 guard and SGLang 0.5.23 preserving arms only; vLLM 0.34.0 preserving arm is blocked by incompatible OTel bounds (owner 2026-12-01), never substituted by its guard. |
+| LC14 | P1 | 2500 | ADR0034 §2: 15 alternating-prompt park/wake cycles, off-reference answers, no held KV or server stops, covered charges and <=256MiB server GPU growth. Full original preservation protocols remain required for vLLM and SGLang. LMCache 0.5.8 permits vLLM 0.33.0 guard and SGLang 0.5.23 preserving arms only; vLLM 0.34.0 preserving arm is blocked by incompatible OTel bounds (owner 2026-12-01), never substituted by its guard. |
+| LC15 | P1 | 1500 | ADR0034 §2: enrolled host through the control server, 32k park/wake/hit and passing wake canary. Full original preservation protocols remain required for vLLM and SGLang. LMCache 0.5.8 permits vLLM 0.33.0 guard and SGLang 0.5.23 preserving arms only; vLLM 0.34.0 preserving arm is blocked by incompatible OTel bounds (owner 2026-12-01), never substituted by its guard. |
+| LC16 | P1 | 2100 | ADR0034 §2: five cold/engine-evicted/post-park trials at 8k/16k/32k; wake <=1.1x off, cold TTFT <=1.1x off, 32k post-wake TTFT <=0.25x off. Full original preservation protocols remain required for vLLM and SGLang. LMCache 0.5.8 permits vLLM 0.33.0 guard and SGLang 0.5.23 preserving arms only; vLLM 0.34.0 preserving arm is blocked by incompatible OTel bounds (owner 2026-12-01), never substituted by its guard. |
 | ISSUE236 | P1 | 1200 | SGLang 0.5.22 and 0.5.23 answer with prefill disabled and decode native in the managed native ServerArgs settings |
 | ISSUE235 | P1 | 1500 | current server/current host refuse editable SGLang before launch; a 0.1.12 server refuses a 0.2.0 host with host_version_newer_than_server (ADR 0017 §2) |
 | ISSUE240 | P1 | 1800 | 48 durable in-flight leases coexist on a managed engine; traffic survives server-first then host upgrade from 0.1.12 to 0.2.0 |
@@ -299,18 +319,19 @@ Budgets are maximum seconds per row, not elapsed-time promises.
 | TR3 | P2 | 3000 | TensorRT-LLM is held out of 0.2.0 (ADR 0038 owner decision 2026-11-11) |
 | TR3-140RC3 | P2 | 3000 | TensorRT-LLM is held out of 0.2.0 (ADR 0038 owner decision 2026-11-11) |
 | P3-vllm033 | P3 | 600 | Register, ready, collected and SSE chat, verified stop; deep park/wake on vLLM/SGLang. |
+| P3-vllm034 | P3 | 600 | Register stable vLLM 0.34.0 without LMCache; ready, collected/SSE chat, deep park/wake and canary, verified stop. |
 | P3-sglang0522 | P3 | 600 | Register, ready, collected and SSE chat, verified stop; deep park/wake on vLLM/SGLang. |
 | P3-sglang0523 | P3 | 600 | Register, ready, collected and SSE chat, verified stop; deep park/wake on vLLM/SGLang. |
-| P3-llamacpp090 | P3 | 600 | Register, ready, collected and SSE chat, verified stop; deep park/wake on vLLM/SGLang. |
-| P3-tensorfold126 | P3 | 600 | Register, ready, collected and SSE chat, verified stop; deep park/wake on vLLM/SGLang. |
+| P3-llamacpp110 | P3 | 600 | Register, ready, collected and SSE chat, verified stop; deep park/wake on vLLM/SGLang. |
+| P3-tensorfold137 | P3 | 600 | Register, ready, collected and SSE chat, verified stop; deep park/wake on vLLM/SGLang. |
 | P3-TENSORRT_LLM_121 | P3 | 600 | TensorRT-LLM is held out of 0.2.0 (ADR 0038 owner decision 2026-11-11) |
 | P3-TENSORRT_LLM_140RC3 | P3 | 600 | TensorRT-LLM is held out of 0.2.0 (ADR 0038 owner decision 2026-11-11) |
 | P3-decisions-sglang0523 | P3 | 600 | Clef-Flash becomes ready and answers /v1/systemone, then stops with verified exit. |
-| P3-decisions-llamacpp090 | P3 | 600 | Clef-Flash becomes ready and answers /v1/systemone, then stops with verified exit. |
-| LC13U | P4 | 2300 | ADR0034 §2: 32k park/wake correctness, whole-chunk hits, salts, store race, footprint and wake bounds; uncertified required versus auto. Full protocol on source-recognized vLLM 0.34.0rc1 and SGLang 0.5.23 with LMCache 0.5.7; vLLM 0.33 retains required-refusal/auto-off guard only (ADR0034 amendment). GB10 deep-parking counterpart. |
-| LC14U | P4 | 2500 | ADR0034 §2: 15 alternating-prompt park/wake cycles, off-reference answers, no held KV or server stops, covered charges and <=256MiB server GPU growth. Full protocol on source-recognized vLLM 0.34.0rc1 and SGLang 0.5.23 with LMCache 0.5.7; vLLM 0.33 retains required-refusal/auto-off guard only (ADR0034 amendment). GB10 deep-parking counterpart. |
-| LC15U | P4 | 1500 | ADR0034 §2: enrolled host through the control server, 32k park/wake/hit and passing wake canary. Full protocol on source-recognized vLLM 0.34.0rc1 and SGLang 0.5.23 with LMCache 0.5.7; vLLM 0.33 retains required-refusal/auto-off guard only (ADR0034 amendment). GB10 deep-parking counterpart. |
-| LC16U | P4 | 2100 | ADR0034 §2: five cold/engine-evicted/post-park trials at 8k/16k/32k; wake <=1.1x off, cold TTFT <=1.1x off, 32k post-wake TTFT <=0.25x off. Full protocol on source-recognized vLLM 0.34.0rc1 and SGLang 0.5.23 with LMCache 0.5.7; vLLM 0.33 retains required-refusal/auto-off guard only (ADR0034 amendment). GB10 deep-parking counterpart. |
+| P3-decisions-llamacpp110 | P3 | 600 | Clef-Flash becomes ready and answers /v1/systemone, then stops with verified exit. |
+| LC13U | P4 | 2300 | ADR0034 §2: 32k park/wake correctness, whole-chunk hits, salts, store race, footprint and wake bounds; uncertified required versus auto. Full original preservation protocols remain required for vLLM and SGLang. LMCache 0.5.8 permits vLLM 0.33.0 guard and SGLang 0.5.23 preserving arms only; vLLM 0.34.0 preserving arm is blocked by incompatible OTel bounds (owner 2026-12-01), never substituted by its guard. GB10 deep-parking counterpart. |
+| LC14U | P4 | 2500 | ADR0034 §2: 15 alternating-prompt park/wake cycles, off-reference answers, no held KV or server stops, covered charges and <=256MiB server GPU growth. Full original preservation protocols remain required for vLLM and SGLang. LMCache 0.5.8 permits vLLM 0.33.0 guard and SGLang 0.5.23 preserving arms only; vLLM 0.34.0 preserving arm is blocked by incompatible OTel bounds (owner 2026-12-01), never substituted by its guard. GB10 deep-parking counterpart. |
+| LC15U | P4 | 1500 | ADR0034 §2: enrolled host through the control server, 32k park/wake/hit and passing wake canary. Full original preservation protocols remain required for vLLM and SGLang. LMCache 0.5.8 permits vLLM 0.33.0 guard and SGLang 0.5.23 preserving arms only; vLLM 0.34.0 preserving arm is blocked by incompatible OTel bounds (owner 2026-12-01), never substituted by its guard. GB10 deep-parking counterpart. |
+| LC16U | P4 | 2100 | ADR0034 §2: five cold/engine-evicted/post-park trials at 8k/16k/32k; wake <=1.1x off, cold TTFT <=1.1x off, 32k post-wake TTFT <=0.25x off. Full original preservation protocols remain required for vLLM and SGLang. LMCache 0.5.8 permits vLLM 0.33.0 guard and SGLang 0.5.23 preserving arms only; vLLM 0.34.0 preserving arm is blocked by incompatible OTel bounds (owner 2026-12-01), never substituted by its guard. GB10 deep-parking counterpart. |
 | LC12 | P4 | 7200 | ADR0034 LC12: per-engine historical qualified lmcache_driven deep launch, registration fallback or park/hit comparison, read-only GB10 fabric-handle support; qualifies nothing. |
 | LC17 | P4 | 14400 | ADR0034 LC17: auto pool basis, 32k retention with 4k interference, derived/raised caps, second-pool room exhaustion, stated pool and 15GiB server start bound. |
 | LC18 | P4 | 14400 | ADR0034 LC18: both engines, engine-driven restart_only, 15 alternating cycles with off answers, whole-prompt hits, stable covered GPU charge, no held KV or stops. |
@@ -326,8 +347,8 @@ Budgets are maximum seconds per row, not elapsed-time promises.
 | TR11 | P4 | 1 | TensorRT-LLM is held out of 0.2.0 (ADR 0038 owner decision 2026-11-11) |
 | EM2 | P4 | 1200 | Full embedding input/encoding/dimension/error contract on vLLM, SGLang and llama.cpp. |
 | EM4 | P4 | 1200 | Restart each embeddings deployment and require a journaled passing reference canary. |
-| TF1 | P4 | 120 | TensorFold 1.2.6 registration, archive checksums and native capabilities. |
-| TF11 | P4 | 120 | TensorFold 1.1.5 registration beside 1.2.6, archive checksums and native capabilities. |
+| TF1 | P4 | 120 | Exact TensorFold 1.0.0 and current 1.3.7 registration, archive checksums and native capabilities beside 0.6.6, with explicit name collision refusal. |
+| TF11 | P4 | 120 | Exact TensorFold 1.1.5 registration beside 1.0.0 and 0.6.6, archive checksums and native capabilities. |
 | OT11 | P4 | 300 | Non-loopback engine tracing and reserved profile argument/environment refusals. |
 | EM3 | P4 | 2400 | ADR0036: 20 start/restart/wake probes and 20 64-input batches at eight clients; measured tolerance plus margin <=0.02; 100 pinned cross-engine sentences. |
 | EM5 | P4 | 3600 | ADR0036: 2048-input running gauges, hangup/deadline engine connections and cancelling leases, 32 answer settlements without restart, killed-answer verified-stop settlement. |

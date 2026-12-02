@@ -132,7 +132,7 @@ def advertises_embeddings(response, name):
 
 
 def em1(ctx, evidence):
-    for engine in ('vllm033', 'sglang0523', 'llamacpp090'):
+    for engine in ('vllm034', 'sglang0523', 'llamacpp110'):
         name = 'em1-' + engine
         start = time.monotonic()
         with sampling(ctx) as samples:
@@ -169,7 +169,7 @@ def em1(ctx, evidence):
                               for allocation in footprints[0]['allocations'])
                       and any(allocation[1] > 0 for allocation in footprints[0]['allocations']),
                       'ready memory charge evidence missing')
-        if engine == 'llamacpp090':
+        if engine == 'llamacpp110':
             ctx.assertion(settings.get('embeddings') and settings.get('batch-size') == settings.get('ubatch-size') and str(settings.get('batch-size', '')).isdigit(), 'llama.cpp rendered embedding batch sizes missing/mismatched')
         elif engine.startswith('vllm'):
             ctx.assertion(settings.get('runner') == 'pooling', 'vLLM pooling runner not rendered')
@@ -225,7 +225,7 @@ def em8(ctx, evidence):
         router_body_bound_bytes=ENROLLED_ROUTER_BODY_BYTES, host_ingress_body_bound_bytes=HOST_INGRESS_BODY_BYTES,
         bounds_source='capyctl-cli remote_roles.rs QueueLimits; capyctl-agent ingress.rs to_bytes')
     blocked = evidence['blocked_cells'] = []
-    for engine in ('vllm033', 'sglang0523', 'llamacpp090'):
+    for engine in ('vllm034', 'sglang0523', 'llamacpp110'):
         name = 'em8-' + engine
         ctx.deploy(name, engine, model='embedding', api='embeddings', role=role,
                    extra={'engine_config': {'max_concurrent_requests': 16}})
@@ -267,7 +267,7 @@ def em8(ctx, evidence):
         ctx.stop(name,role=role)
         ctx.assertion(not ctx.owned(name,role), 'EM8 embedding stop retained owned processes')
     name = 'em8-large'
-    ctx.deploy(name,'vllm033',model='embedding8b',api='embeddings',role=role)
+    ctx.deploy(name,'vllm034',model='embedding8b',api='embeddings',role=role)
     for encoding in ('float','base64'):
         before = ctx.sample()
         with sampling(ctx) as samples:
@@ -286,14 +286,14 @@ def em8(ctx, evidence):
     ctx.assertion(not ctx.owned(name,role), 'EM8 large-answer stop retained owned processes')
 
 
-def tf2(ctx,evidence):
-    name='tf2-native'
+def tf2(ctx,evidence,engine='TENSORFOLD_100'):
+    name='tf2-'+engine.lower()
     for kind in ('cold','warm'):
         baseline=ctx.sample()
         start=time.monotonic()
         with sampling(ctx) as samples:
             if kind=='cold':
-                ctx.deploy(name,'tensorfold126',model='tensorfold')
+                ctx.deploy(name,engine,model='tensorfold')
             else:
                 ctx.lifecycle('start',name)
             ready_s=time.monotonic()-start
@@ -322,15 +322,15 @@ def tf2(ctx,evidence):
         stopped(ctx,name)
 
 
-def tf3(ctx,evidence):
+def tf3(ctx,evidence,native='TENSORFOLD_100'):
     ctx.assertion(ctx.engines.get('TENSORFOLD_066'),'required TensorFold 0.6.6 comparison environment unavailable: TENSORFOLD_066')
     hashes={}
-    arms=(('tensorfold126',True,False),('tensorfold126',True,True),
-          ('tensorfold126',False,False),('TENSORFOLD_066',True,False))
+    arms=((native,True,False),(native,True,True),
+          (native,False,False),('TENSORFOLD_066',True,False))
     for engine,drafts,thinking in arms:
         baseline=engine=='TENSORFOLD_066'
         label='baseline' if baseline else ('drafted' if drafts else 'no-drafts')
-        name='tf3-'+label+('-thinking' if thinking else '')
+        name='tf3-'+native.lower()+'-'+label+('-thinking' if thinking else '')
         config={'tensorfold':{'thinking':thinking}}
         if not drafts:
             config.update(accept_extra_args=True,extra_args=['--no-drafts'])
@@ -369,6 +369,11 @@ def run(ctx,row):
             if failure:
                 return failure
             tr3(ctx,evidence,engine='TENSORRT_LLM_140RC3')
+        elif row['id'] in ('TF2','TF3'):
+            # T41 / ADR0039: stable evidence never replaces exact 1.0.0 evidence.
+            for engine in ('TENSORFOLD_100','TENSORFOLD_137'):
+                evidence[engine]={}
+                {'TF2':tf2,'TF3':tf3}[row['id']](ctx,evidence[engine],engine)
         else:
             {'EM1':em1,'EM8':em8,'OT8':ot8,'TF2':tf2,'TF3':tf3,'TR3':tr3}[row['id']](ctx,evidence)
         if evidence.get('blocked_cells'):
@@ -501,11 +506,11 @@ def ot8(ctx,evidence):
     from .tracing import Collector, engine_status
     import uuid
     with Collector(ctx, 'ot8') as collector:
-        for engine in ('vllm033','sglang0523','llamacpp090'):
+        for engine in ('vllm034','sglang0523','llamacpp110'):
             arms={}
             evidence[engine]=arms
             for arm in ('off','sampled','unsampled','engines'):
-                if arm=='engines' and engine=='llamacpp090':
+                if arm=='engines' and engine=='llamacpp110':
                     continue
                 settings=['server.observability.timing_header=true']
                 if arm!='off':
@@ -513,7 +518,7 @@ def ot8(ctx,evidence):
                 if arm=='engines':
                     settings.append('host.observability.tracing.engines=on')
                 label='ot8-'+engine+'-'+arm
-                selected = ({'vllm033':'VLLM_033_TRACING', 'sglang0523':'SGLANG_0523_TRACING'}.get(engine,engine)
+                selected = ({'vllm034':'VLLM_034_TRACING', 'sglang0523':'SGLANG_0523_TRACING'}.get(engine,engine)
                             if arm=='engines' else engine)
                 with isolated_role(ctx,label,settings):
                     ctx.deploy(label,selected,extra={'lmcache':'off'})
@@ -533,7 +538,7 @@ def ot8(ctx,evidence):
                 arms['direct']=sglang_levels(ctx)
         spans=collector.spans()
         ctx.assertion(any(item['name']=='capyctl.request' for item in spans),'collector has no CapyCTL request spans')
-        for engine, marker in (('vllm033','llm_request'),('sglang0523',None)):
+        for engine, marker in (('vllm034','llm_request'),('sglang0523',None)):
             engine_spans=[item for item in spans if item['trace']==evidence[engine]['engines']['trace_id']
                           and not item['name'].startswith('capyctl.')
                           and (marker is None or item['name']==marker)]

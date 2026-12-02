@@ -1,6 +1,6 @@
 //! T45 (ADR 0033 §1): LMCache measured for `engine add` and checked by shape
 //! at launch, against fake environments built from excerpts of the real
-//! LMCache 0.5.6/0.5.7, vLLM 0.32.0/0.33.0/0.34.0rc1 and SGLang 0.5.22/0.5.23 sources
+//! LMCache 0.5.6/0.5.7/0.5.8, vLLM 0.32.0/0.33.0/0.34.0rc1/0.34.0 and SGLang 0.5.22/0.5.23 sources
 //! (`tests/fixtures/lmcache`). CPU tests only; they are not qualification.
 
 use capyctl_agent::installation::InstallationMeasurer;
@@ -82,7 +82,14 @@ impl Env {
         // T45: compose the existing connector excerpts with the real
         // versioned sleep/reset shape, rather than inventing a safe reset.
         match engine {
-            Engine::Vllm => copy_tree(&Path::new(FIXTURES).join("vllm-0.34.0rc1"), &site),
+            Engine::Vllm => copy_tree(
+                &Path::new(FIXTURES).join(if version == "0.5.8" {
+                    "vllm-0.34.0"
+                } else {
+                    "vllm-0.34.0rc1"
+                }),
+                &site,
+            ),
             Engine::Sglang => {
                 let relative =
                     "sglang/srt/mem_cache/storage/lmcache/lmcache_unified_radix_cache.py";
@@ -275,7 +282,7 @@ fn lmcache_check_passes_on_sglang_0522_with_lmcache_056() {
 // isolation for both engines and both transfer modes, without executing Python.
 #[test]
 fn lmcache_versioned_source_fixtures_preserve_salt() {
-    for version in ["0.5.6", "0.5.7"] {
+    for version in ["0.5.6", "0.5.7", "0.5.8"] {
         for engine in [Engine::Vllm, Engine::Sglang] {
             let env = Env::with_lmcache(engine, version);
             let registration = env.register();
@@ -287,6 +294,113 @@ fn lmcache_versioned_source_fixtures_preserve_salt() {
                 assert!(!install.drifted);
             }
         }
+    }
+}
+
+// T45 (ADR 0034, 2026-12-01): the relocated key, identity and both server
+// conversions must preserve salt. The old compatibility stub cannot stand in
+// for a missing or damaged canonical class.
+#[test]
+fn lmcache_058_refuses_dropped_salt_in_relocated_and_grouped_paths() {
+    const API: &str = "lmcache/v1/distributed/api.py";
+    const IPC: &str = "lmcache/v1/common/custom_types.py";
+    const CONNECTOR: &str = "lmcache/integration/sglang/unified_lmcache_mp_connector.py";
+    for (file, from, to) in [
+        (IPC, "    cache_salt: str = \"\"\n", ""),
+        (
+            IPC,
+            "            cache_salt=cache_salt,\n",
+            "            cache_salt=\"\",\n",
+        ),
+        (API, "return self.identity.cache_salt", "return \"\""),
+        (
+            API,
+            "cache_salt=cache_salt if cache_salt is not None else \"\",",
+            "cache_salt=\"\",",
+        ),
+        (
+            API,
+            "                cache_salt=cache_salt,\n",
+            "                cache_salt=\"\",\n",
+        ),
+        (
+            API,
+            "                            cache_salt=ipc_key.cache_salt,\n",
+            "                            cache_salt=\"\",\n",
+        ),
+        (
+            API,
+            "def ipc_key_to_grouped_object_keys(",
+            "def unrecognized_grouped_object_keys(",
+        ),
+        (
+            CONNECTOR,
+            "            cache_salt=operation.cache_salt,\n",
+            "            cache_salt=\"\",\n",
+        ),
+    ] {
+        for engine in [Engine::Vllm, Engine::Sglang] {
+            if engine == Engine::Vllm
+                && (file == CONNECTOR || (file == IPC && from.contains("cache_salt=cache_salt")))
+            {
+                continue;
+            }
+            for transfer in BOTH_MODES {
+                let env = Env::with_lmcache(engine, "0.5.8");
+                env.edit(file, from, to);
+                let detail = check_failed_as(&env, transfer);
+                assert!(detail.contains("no cache_salt support"), "{file}: {detail}");
+            }
+        }
+    }
+    for engine in [Engine::Vllm, Engine::Sglang] {
+        let env = Env::with_lmcache(engine, "0.5.8");
+        env.remove(IPC);
+        let detail = check_failed(&env);
+        assert!(detail.contains(IPC), "{detail}");
+    }
+}
+
+// T45 (ADR 0034): upgrading only LMCache does not turn vLLM 0.33 sleep
+// into a preserving API. Stable vLLM 0.34 and SGLang 0.5.23 retain their
+// recognized preserving arms; missing engine hops still fail closed.
+#[test]
+fn lmcache_058_retains_the_engine_sleep_guards() {
+    for engine in [Engine::Vllm, Engine::Sglang] {
+        let env = Env::with_lmcache(engine, "0.5.8");
+        let registration = env.register();
+        for residency in [Residency::Deep, Residency::HostBacked] {
+            let install = check_lmcache(
+                &env.measurer,
+                engine,
+                &env.executable(),
+                Some(&registration),
+                residency,
+            )
+            .unwrap();
+            assert_eq!(install.vllm_preserves_lmcache, engine == Engine::Vllm);
+        }
+        if engine == Engine::Vllm {
+            copy_tree(&Path::new(FIXTURES).join("vllm-0.33.0"), &env.site);
+        } else {
+            env.edit(
+                "sglang/srt/mem_cache/storage/lmcache/lmcache_unified_radix_cache.py",
+                "connector.end_all_sessions()",
+                "connector.clear()",
+            );
+        }
+        for residency in [Residency::Deep, Residency::HostBacked] {
+            let failure = check_lmcache(
+                &env.measurer,
+                engine,
+                &env.executable(),
+                Some(&registration),
+                residency,
+            )
+            .unwrap_err();
+            assert_eq!(failure.reason, LmcacheOffReason::SleepClearsCache);
+        }
+        env.check(Some(&registration)).unwrap();
     }
 }
 

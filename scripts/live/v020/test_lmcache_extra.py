@@ -80,7 +80,7 @@ class CacheExtraTests(unittest.TestCase):
     def test_sglang_uses_its_own_offline_version_fingerprint(self):
         ctx=SimpleNamespace(engines={'LMCACHE':'/engine','MODEL_CHAT':'/model'},save=Mock())
         ctx.command=Mock(return_value=SimpleNamespace(stdout=json.dumps(dict(
-            fixtures={},versions={'sglang':'0.5.23','lmcache':'0.5.7','transformers':'5'}))))
+            fixtures={},versions={'sglang':'0.5.23','lmcache':'0.5.8','transformers':'5'}))))
         ctx.assertion=lambda condition,reason: self.assertTrue(condition,reason)
         extra.fixtures(ctx,[],'sglang')
         script=ctx.command.call_args.args[0][2]

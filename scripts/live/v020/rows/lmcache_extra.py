@@ -13,6 +13,7 @@ from .lmcache import (Protocol, GIB, TOKENIZER, cache_ledger, cache_http,
                       endurance, is_cache, live_identities, listening_sockets)
 from .measurements import isolated_role
 from lmcache_builds import REGENERATION_REQUIRED
+from release_pins import validate_lmcache_packages
 
 ROWS = [
     dict(id='LC12', priority=4, budget=7200, unified=True, blocked=REGENERATION_REQUIRED,
@@ -33,8 +34,9 @@ def fixtures(ctx, specs, engine):
     data = json.loads(ctx.command([python, '-c', script, ctx.engines['MODEL_CHAT'], json.dumps(specs), package],
         env={**os.environ, 'HF_HUB_OFFLINE':'1', 'TRANSFORMERS_OFFLINE':'1', 'TOKENIZERS_PARALLELISM':'false'}).stdout)
     versions = data['versions']
-    approved = {'vllm': {'0.32.0','0.33.0','0.34.0rc1'}, 'sglang': {'0.5.22','0.5.23'}}
-    ctx.assertion(versions[package] in approved[package] and versions['lmcache'] in {'0.5.6','0.5.7'},
+    validate_lmcache_packages(versions)
+    approved = {'vllm': '0.33.0', 'sglang': '0.5.23'}
+    ctx.assertion(versions[package] == approved[package],
                   'unapproved engine/LMCache installation')
     ctx.save('fixtures-' + engine, data)
     return data

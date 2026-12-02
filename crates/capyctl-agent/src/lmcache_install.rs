@@ -408,21 +408,35 @@ impl Shape<'_> {
         }
     }
 
+    /// ADR 0034, 2026-12-01: 0.5.8 moves IPC keys into `common`.
+    /// Follow the server's import, not an unrelated class at another path.
+    fn ipc_key_source(&mut self, importer: &str) -> Option<(&'static str, String)> {
+        const COMMON: &str = "lmcache/v1/common/custom_types.py";
+        const LEGACY: &str = "lmcache/v1/multiprocess/custom_types.py";
+        let common = imported_modules(importer)
+            .iter()
+            .any(|module| module == "lmcache.v1.common.custom_types.IPCCacheServerKey");
+        let path = if common { COMMON } else { LEGACY };
+        self.required(self.lmcache, path).map(|text| (path, text))
+    }
+
     /// ADR 0033 §5: LMCache keys its objects by the salt: the IPC key the
     /// connectors send carries `cache_salt`, the object key declares it, and
     /// the server copies one into the other.
     fn salt_in_lmcache(&mut self) {
         let site = self.lmcache;
-        const CUSTOM_TYPES: &str = "lmcache/v1/multiprocess/custom_types.py";
-        if let Some(text) = self.required(site, CUSTOM_TYPES) {
-            if !class_declares_field(&text, "IPCCacheServerKey", "cache_salt") {
-                self.note(format!(
-                    "no cache_salt support: {CUSTOM_TYPES} declares no cache_salt field on IPCCacheServerKey"
-                ));
-            }
-        }
         const API: &str = "lmcache/v1/distributed/api.py";
         if let Some(text) = self.required(site, API) {
+            let require_grouped = if let Some((path, key)) = self.ipc_key_source(&text) {
+                if !class_declares_field(&key, "IPCCacheServerKey", "cache_salt") {
+                    self.note(format!(
+                        "no cache_salt support: {path} declares no cache_salt field on IPCCacheServerKey"
+                    ));
+                }
+                path == "lmcache/v1/common/custom_types.py"
+            } else {
+                false
+            };
             if !class_declares_field(&text, "ObjectKey", "cache_salt")
                 && !identity_backed_salt(&text)
             {
@@ -430,29 +444,39 @@ impl Shape<'_> {
                     "no cache_salt support: {API} declares no cache_salt field on ObjectKey"
                 ));
             }
-            let copies = function_body(&text, "ipc_key_to_object_keys").is_some_and(|body| {
-                body.lines().any(|line| {
-                    let Some((name, source)) =
-                        line.split('#').next().unwrap_or_default().split_once('=')
-                    else {
-                        return false;
-                    };
-                    let name = name.trim();
-                    source.trim() == "ipc_key.cache_salt"
-                        && !name.is_empty()
-                        && name.chars().all(is_identifier)
-                        && call_has_argument_value(body, "ObjectKey", "cache_salt", Some(name))
-                }) || call_has_argument_value(
-                    body,
-                    "ObjectKey",
-                    "cache_salt",
-                    Some("ipc_key.cache_salt"),
-                )
-            });
-            if !copies {
-                self.note(format!(
-                    "no cache_salt support: {API} does not copy ipc_key.cache_salt into ObjectKey in ipc_key_to_object_keys"
-                ));
+            for function in ["ipc_key_to_object_keys", "ipc_key_to_grouped_object_keys"] {
+                let body = function_body(&text, function);
+                // The relocated 0.5.8 shape requires both conversion paths.
+                if function == "ipc_key_to_grouped_object_keys"
+                    && !require_grouped
+                    && body.is_none()
+                {
+                    continue;
+                }
+                let copies = body.is_some_and(|body| {
+                    body.lines().any(|line| {
+                        let Some((name, source)) =
+                            line.split('#').next().unwrap_or_default().split_once('=')
+                        else {
+                            return false;
+                        };
+                        let name = name.trim();
+                        source.trim() == "ipc_key.cache_salt"
+                            && !name.is_empty()
+                            && name.chars().all(is_identifier)
+                            && call_has_argument_value(body, "ObjectKey", "cache_salt", Some(name))
+                    }) || call_has_argument_value(
+                        body,
+                        "ObjectKey",
+                        "cache_salt",
+                        Some("ipc_key.cache_salt"),
+                    )
+                });
+                if !copies {
+                    self.note(format!(
+                        "no cache_salt support: {API} does not copy ipc_key.cache_salt into ObjectKey in {function}"
+                    ));
+                }
             }
         }
     }
@@ -510,8 +534,8 @@ impl Shape<'_> {
                 "cache_salt",
                 Some("operation.cache_salt"),
             ) && self
-                .optional(site, "lmcache/v1/multiprocess/custom_types.py")
-                .and_then(|source| {
+                .ipc_key_source(&text)
+                .and_then(|(_, source)| {
                     let class = class_body(&source, "IPCCacheServerKey")?;
                     let method = block_body(class, "    def from_token_ids")?;
                     Some(call_has_argument_value(

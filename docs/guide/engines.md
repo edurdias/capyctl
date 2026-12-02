@@ -510,7 +510,7 @@ and port, rather than any localhost origin, and blocks
 private-address media URLs by default. CapyCTL already fixes its context,
 slots, host cache, UI and CORS settings. Version 1.1.0 replaces the built-in
 UI with Llama Chat, still disabled by CapyCTL. See the
-[option-by-option audit and live rows owed](../design/adr/0029-llamacpp-engine.md#amendment-of-2026-12-01-v100-and-v110-source-audit).
+[option-by-option audit and live rows owed](../design/adr/0029-llamacpp-engine.md#amendment-a2-of-2026-12-01-v100-and-v110-source-audit).
 Extra shards, private-URL and tool-authentication bypasses, browser agent
 mode and dynamic on-disk lookup caches are refused. `--moe-cache-cpu-share`,
 `--tts-lang` and `--tts-voice` remain ordinary engine arguments.
@@ -1270,6 +1270,33 @@ own fails its first start with LMCache and starts again without it (below).
 capyctl engine add ~/vllm-0.32.0-venv --name vllm032
 ```
 
+**LMCache 0.5.8 is source-audited, not qualified.** Register it again after
+installation so the profile records its exact version and package digest.
+The audit retains the RAM-only configuration, salt isolation and sleep guards;
+it does not add a certified parking combination. CPU and Fake-engine tests are
+not qualification. See the
+[0.5.8 audit and outstanding LC13–LC17 evidence](../design/adr/0034-lmcache-by-default.md#amendment-a4-of-2026-12-01-lmcache-058-source-audit).
+
+LMCache 0.5.8 requires Python 3.10–3.14.
+
+Do not reuse a wheel built for another torch ABI or replace an engine's torch.
+The 0.5.8 tag builds stock CUDA wheels against torch 2.14.0 and CUDA 13.0;
+SGLang 0.5.23 uses torch 2.14.1, so build the tag separately against that
+environment's installed torch, without build isolation and with engine
+dependency constraints. First supply the matching CUDA toolkit and C++ compiler,
+`ninja`, `packaging>=24.2`, `setuptools>=77.0.3,<81.0.0`,
+`setuptools_scm>=8`, `grpcio==1.78.0`, `grpcio-tools==1.78.0` and `wheel`;
+preserve the engine's torch and dependency fingerprint throughout.
+
+There is **no normal dependency-resolved vLLM 0.34.0 / LMCache 0.5.8 recipe**:
+LMCache still caps `opentelemetry-api` at 1.40.0, while vLLM needs at least
+1.45.1. The owner's 2026-12-01 release decision qualifies vLLM 0.34.0
+without LMCache; LMCache 0.5.8 is paired only with vLLM 0.33.0 and SGLang
+0.5.23. No test-only dependency exception applies. LMCache also
+declares `opentelemetry-exporter-prometheus>=0.50b0,<=0.61b0` and
+`prometheus_client>=0.18.0,<=0.24.1`. Do not silently alter either package's
+declared bounds to make installation succeed.
+
 LMCache 0.5.6 is the oldest release CapyCTL accepts (it fixes
 CVE-2026-105192); a later 0.5.x is accepted. `engine add` records LMCache's
 version and a digest of its files on the profile, and every launch measures it
@@ -1293,9 +1320,13 @@ unified connector, which puts it in the cache key, and SGLang does not use
 LMCache's older SGLang adapter (which dropped the salt, LMCache issue 4825).
 A release without that path fails the check, and its deployments run without
 LMCache until a release has it. A failed check names what was missing.
+LMCache 0.5.8 moves its IPC key to `v1/common/custom_types.py`; the check
+follows the server's import and validates the canonical salt field and factory,
+the identity-backed salt, and both server key conversions. An old compatibility
+stub or a damaged new salt path cannot make it pass.
 For `deep` and `host_backed` parking it also checks that the engine preserves
 the external store. A recognized vLLM preserving path (introduced in
-0.34.0rc1) accepts and forwards the sleep query parameter
+0.34.0rc1 and retained in stable 0.34.0) accepts and forwards the sleep query parameter
 `reset_connector=false`, drains pending stores and skips the external
 connector reset; CapyCTL sends that parameter only with active LMCache.
 SGLang's recognized non-clearing reset (0.5.23) ends sessions without
@@ -1421,12 +1452,12 @@ with a new, empty server (`lmcache_server_exited`).
 **Local reach.** Any process on the machine can reach the server's loopback
 ports, as it can reach a llama.cpp engine: read its configuration, list or
 clear its cache, and store or look up KV under any salt. A parking model's
-server also accepts engine-driven transfer, whose chunks arrive pickled on
-the request port, and LMCache unpickles them: any local process that reaches
-that port can make the server run code as the role's service user (CapyCTL
-passes no shared-memory segment, so this is the path every chunk takes). A
-request to LMCache for a payload format that is not pickle is drafted, not
-yet filed. On a machine with untrusted local users, set the host's
+server also accepts engine-driven transfer. LMCache 0.5.6 unpickles inline
+tensor payloads, so reaching that request port can execute code as the service
+user. LMCache 0.5.7 and 0.5.8 instead validate a typed MessagePack tensor
+envelope; this removes that particular inline-pickle path, not the local
+caller's ability to read, replace or clear KV. No shared secret protects these
+ports. On a machine with untrusted local users, set the host's
 `lmcache: off` (or `retention: zero`), or the deployment's `lmcache: off`.
 
 **Options.** CapyCTL renders the LMCache options itself: SGLang's
@@ -1435,6 +1466,13 @@ vLLM `--kv-transfer-config` naming an LMCache connector, and `LMCACHE_*`
 variables are reserved. A deployment that passes another KV connector runs
 without LMCache (`kv_transfer_config_set`)
 ([engine options](engine-flags.md)).
+LMCache 0.5.8's new Blend, P2P, shared Device-DAX, shadow-L1 and optional
+storage-backend settings are not exposed. Its client configuration keeps the
+same `mp_host`, `mp_port` and `extra_config` keys; no inherited `LMCACHE_*`
+override is accepted. Usage reporting remains off in both the server and engine.
+Normal shutdown should remove owned shared memory; forced-stop qualification
+must also check the new LMCache-driven FD-channel socket under `/dev/shm`,
+without touching another instance's resources.
 
 ## Engine tracing
 

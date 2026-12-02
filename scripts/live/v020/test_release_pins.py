@@ -11,36 +11,20 @@ import release_pins
 
 
 class ReleasePinsTests(unittest.TestCase):
-    def override_packages(self):
-        return {
-            "vllm": "0.34.0rc1", "lmcache": "0.5.7", "torch": "2.14.0+cu130",
-            "opentelemetry-api": "1.45.1", "opentelemetry-sdk": "1.45.1",
-            "opentelemetry-exporter-otlp": "1.45.1",
-            "opentelemetry-exporter-prometheus": "0.66b1",
-        }
+    # T45 / ADR0034: no test-only dependency bypass survives the owner decision.
+    def test_lmcache_accepts_only_permitted_stable_pairs(self):
+        for engine, version in (("vllm", "0.33.0"), ("sglang", "0.5.23")):
+            with self.subTest(engine=engine):
+                release_pins.validate_lmcache_packages({engine: version, "LMCache": "0.5.8"})
 
-    def test_lmcache_override_records_installed_versions_and_owner_reason(self):
-        source = {"version": "0.5.7", "archive_sha256": "a" * 64}
-        receipt = release_pins.lmcache_034_provenance(self.override_packages(), source)
-        self.assertTrue(receipt["test_only"])
-        self.assertFalse(receipt["qualified"])
-        self.assertIn("Owner-approved", receipt["reason"])
-        self.assertIn("opentelemetry-api>=1.45.1", receipt["reason"])
-        self.assertEqual(receipt["build_torch"], "2.14.0+cu130")
-        self.assertEqual(receipt["source"], source)
-        self.assertEqual(receipt["resolver"], "uv --override")
-        self.assertFalse(receipt["build_isolation"])
-        self.assertEqual(receipt["packages"], self.override_packages())
-
-    def test_lmcache_override_rejects_wrong_installed_family(self):
-        for name, version in (("opentelemetry-api", "1.40.0"),
-                              ("opentelemetry-exporter-prometheus", "0.61b0"),
-                              ("lmcache", "0.5.6"), ("vllm", "0.33.0")):
-            with self.subTest(name=name):
-                packages = self.override_packages()
-                packages[name] = version
-                with self.assertRaises(ValueError):
-                    release_pins.lmcache_034_provenance(packages, {"version": "0.5.7"})
+    def test_lmcache_refuses_stable_vllm_even_with_old_override_versions(self):
+        with self.assertRaisesRegex(ValueError, "November 12.*superseded"):
+            release_pins.validate_lmcache_packages({
+                "vllm": "0.34.0", "lmcache": "0.5.8", "opentelemetry-api": "1.45.1"})
+        for packages in ({"vllm": "0.33.0", "lmcache": "0.5.7"},
+                         {"sglang": "0.5.22", "lmcache": "0.5.8"}):
+            with self.subTest(packages=packages), self.assertRaises(ValueError):
+                release_pins.validate_lmcache_packages(packages)
 
     def response(self, content):
         response = io.BytesIO(content)
@@ -165,9 +149,13 @@ class ReleasePinsTests(unittest.TestCase):
         for arch, alias in (("x86_64", "amd64"), ("aarch64", "arm64")):
             pin = release_pins.vllm_wheel(arch)
             self.assertEqual(pin, release_pins.vllm_wheel(alias))
-            self.assertIn("/52aeb580658571613f8ab28a075a06fa30279beb/", pin.url)
+            self.assertTrue(pin.url.startswith("https://files.pythonhosted.org/packages/"))
+            self.assertTrue(pin.filename.startswith("vllm-0.34.0-"))
             self.assertTrue(pin.filename.endswith(f"manylinux_2_28_{arch}.whl"))
-            self.assertEqual(len(pin.sha256), 64)
+            self.assertEqual(pin.sha256, {
+                "x86_64": "79ca4b3cd74aec08c4bf476bdf0cb15735b605ae5368526a2faae1e30f044ca2",
+                "aarch64": "7d96231fc141ad4b3a441292b77362b285b335ca7d1b0e2ab441d4ebde82f405",
+            }[arch])
         self.assertNotEqual(release_pins.vllm_wheel("x86_64").sha256,
                             release_pins.vllm_wheel("aarch64").sha256)
         with self.assertRaisesRegex(ValueError, "unsupported architecture"):

@@ -42,7 +42,7 @@ class EmbeddingProtocolTests(unittest.TestCase):
              mock.patch.object(em.time, 'sleep'), \
              mock.patch.object(em, 'process_memory', side_effect=RuntimeError('sample accepted')):
             with self.assertRaisesRegex(RuntimeError, 'sample accepted'):
-                em.parked_proof(ctx, 'embed', 'vllm033', 'server')
+                em.parked_proof(ctx, 'embed', 'vllm034', 'server')
         self.assertEqual(ctx.sql.call_count, 3)
 
     def test_t47_em7_reads_stored_policy_for_both_memory_topologies(self):
@@ -58,7 +58,7 @@ class EmbeddingProtocolTests(unittest.TestCase):
 
     def test_t47_em5_uses_supported_deadline(self):
         ctx = SimpleNamespace(deploy=mock.Mock(), save=mock.Mock())
-        with mock.patch.object(em, 'EMBEDDING_ENGINES', ['vllm033']), \
+        with mock.patch.object(em, 'EMBEDDING_ENGINES', ['vllm034']), \
              mock.patch.object(em, 'isolated_role'), mock.patch.object(em, 'cut_batch'), \
              mock.patch.object(em, 'stopped'):
             em.em5(ctx, {})
@@ -185,13 +185,13 @@ class EmbeddingProtocolTests(unittest.TestCase):
                      mock.patch.object(em, 'wait_for', side_effect=lambda ctx, predicate, *args, **kwargs: predicate()), \
                      mock.patch.object(em.time, 'sleep'):
                     if has_receipt:
-                        result = em.cut_batch(ctx, 'embed', 'vllm033', 'hangup', 0)
+                        result = em.cut_batch(ctx, 'embed', 'vllm034', 'hangup', 0)
                         self.assertEqual(result['lease_id'], 'lease')
                         self.assertEqual(result['held_while_engine_stopped'], cancelling)
                         self.assertEqual(result['settlement'], receipt)
                     else:
                         with self.assertRaisesRegex(AssertionError, 'complete-answer settlement receipt'):
-                            em.cut_batch(ctx, 'embed', 'vllm033', 'hangup', 0)
+                            em.cut_batch(ctx, 'embed', 'vllm034', 'hangup', 0)
                     self.assertEqual([call.args[2] for call in signals.call_args_list],
                                      [em.signal.SIGSTOP, em.signal.SIGCONT])
 
@@ -390,11 +390,11 @@ class EmbeddingProtocolTests(unittest.TestCase):
 
     def test_em8_body_size_matches_context_json(self):
         from rows import measurements
-        for name in ('em8-vllm033', 'embedding-\u00e9'):
+        for name in ('em8-vllm034', 'embedding-\u00e9'):
             for batch, length in ((1, 1), (16, 32), (256, 512)):
                 actual = json.dumps(dict(input=[[100]*length for _ in range(batch)], model=name)).encode()
                 self.assertEqual(measurements.embedding_body_bytes(name, batch, length), len(actual))
-        largest = measurements.embedding_body_bytes('em8-vllm033', 256, 8192)
+        largest = measurements.embedding_body_bytes('em8-vllm034', 256, 8192)
         self.assertGreater(largest, measurements.HOST_INGRESS_BODY_BYTES)
         self.assertLess(largest, measurements.ENROLLED_ROUTER_BODY_BYTES)
 
@@ -446,7 +446,7 @@ class EmbeddingProtocolTests(unittest.TestCase):
         self.assertEqual(len(evidence['blocked_cells']), 9)
         self.assertEqual(len(load.call_args_list), 72)
         self.assertEqual(evidence['transport']['role'], 'em8-server')
-        for engine in ('vllm033', 'sglang0523', 'llamacpp090'):
+        for engine in ('vllm034', 'sglang0523', 'llamacpp110'):
             matrix = evidence[engine]['matrix']
             self.assertEqual(len(matrix), 27)
             self.assertEqual(sum(cell['verdict'] == 'pass' for cell in matrix), 24)

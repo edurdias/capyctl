@@ -1895,6 +1895,9 @@ mod tests {
     fn lmcache_versions() {
         assert!(lmcache_version_supported("0.5.6"));
         assert!(lmcache_version_supported("0.5.7"));
+        // T45 (ADR 0034, 2026-12-01): audited, still subject to source guards.
+        assert!(lmcache_version_supported("0.5.8"));
+        assert!(lmcache_version_supported("0.5.8+cu130"));
         assert!(lmcache_version_supported("0.5.10.post1"));
         assert!(!lmcache_version_supported("0.5.5"));
         assert!(!lmcache_version_supported("0.6.0"));
