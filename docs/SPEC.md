@@ -382,6 +382,13 @@ A host-wide managed ceiling includes weights, active KV, private offload buffers
 
 Track system/agent/router overhead and external workloads through the configured safety reserve and live pressure measurements. Available-memory counters and RSS can overlap or include reclaimable page cache; do not invent precise free capacity from incompatible measurements. Unknown topology or unreconciled usage closes unsafe admission.
 
+The host-memory `memory_source` (`meminfo` or a cgroup-v2 path) is an optional
+status description, not an input to capacity or admission. Invalid source text
+is discarded before retaining session inventory or exposing status and MUST NOT
+be logged, persisted or cause a session refusal. Valid capacity, availability
+and freshness evidence remains required; discarding a label never repairs
+invalid numbers or authorizes admission.
+
 > **Amended by [ADR 0019](design/adr/0019-discrete-gpu-and-network-endpoint.md)** (owner decision 2026-09-25).
 
 On a discrete-GPU host each GPU's memory is a `device` domain observed from the device; host RAM is a `distinct` system domain. A deployment's derived budget charges both. A device domain without a fresh observation closes admission on that domain (`device_unobserved`) and keeps every reservation charged. One GPU serves one model; CapyCTL picks the GPU unless the deployment pins one.

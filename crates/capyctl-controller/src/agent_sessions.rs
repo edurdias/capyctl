@@ -582,6 +582,16 @@ fn pinned_drifts(
         })
         .collect()
 }
+/// SPEC §7.2: the source is optional display text, never numeric authority.
+/// Clear it before either a store hook or the retained session inventory sees it.
+fn clear_invalid_memory_sources(inventory: &mut pb::ReportInventory) {
+    for domain in &mut inventory.domains {
+        if !memory_source_valid(&domain.memory_source) {
+            domain.memory_source.clear();
+        }
+    }
+}
+
 /// SPEC §§4.2, 13: the bounds every published inventory meets (startup and
 /// ADR 0018 live re-publication alike).
 fn inventory_shape_valid(inventory: &pb::ReportInventory, host: &str) -> bool {
@@ -1804,7 +1814,8 @@ impl AgentSessions {
                             let s = sessions.get_mut(&host).ok_or_else(denied)?;
                             if s.view.session_id != id { return Err(denied()); }
                             match message.msg {
-                                Some(agent_to_server::Msg::ReportInventory(inventory)) if !s.view.reconciled && s.inventory.is_none() => {
+                                Some(agent_to_server::Msg::ReportInventory(mut inventory)) if !s.view.reconciled && s.inventory.is_none() => {
+                                    clear_invalid_memory_sources(&mut inventory);
                                     if !inventory_shape_valid(&inventory, &host) { return Err(denied()); }
                                     // ADR 0017 / 0019: a device domain is reported only by a
                                     // host that declared `device_memory_domains`.
@@ -1814,7 +1825,8 @@ impl AgentSessions {
                                     after = After::Publish(Box::new(inventory));
                                     false
                                 }
-                                Some(agent_to_server::Msg::ReportInventory(inventory)) if s.view.reconciled => {
+                                Some(agent_to_server::Msg::ReportInventory(mut inventory)) if s.view.reconciled => {
+                                    clear_invalid_memory_sources(&mut inventory);
                                     let old = s.inventory.as_ref().ok_or_else(denied)?;
                                     if inventory.approved_host_config_json != old.approved_host_config_json
                                         || inventory.policy_fingerprint != old.policy_fingerprint
@@ -1858,7 +1870,8 @@ impl AgentSessions {
                                 Some(agent_to_server::Msg::PublishProfiles(request))
                                     if s.view.reconciled && s.capabilities.contains(capabilities::LIVE_PROFILE_UPDATE) =>
                                 {
-                                    let inventory = request.inventory.ok_or_else(denied)?;
+                                    let mut inventory = request.inventory.ok_or_else(denied)?;
+                                    clear_invalid_memory_sources(&mut inventory);
                                     let previous = s.inventory.clone().ok_or_else(denied)?;
                                     if request.request_id.is_empty()
                                         || request.request_id.len() > capabilities::MAX_REQUEST_ID
@@ -3163,7 +3176,9 @@ mod memory_source_tests {
     #[test]
     fn the_memory_source_is_kept_for_status_and_bounded() {
         for source in ["", "meminfo", "cgroup_v2:/system.slice/docker-1.scope"] {
-            let report = inventory(source);
+            let mut report = inventory(source);
+            clear_invalid_memory_sources(&mut report);
+            assert_eq!(report.domains[0].memory_source, source);
             assert!(inventory_shape_valid(&report, "host-a"), "{source}");
             let view = serde_json::to_value(&DomainView::all(&report.domains)[0]).unwrap();
             assert_eq!(
@@ -3172,8 +3187,12 @@ mod memory_source_tests {
             );
         }
         for source in ["cgroup v2 with spaces", &"x".repeat(MAX_MEMORY_SOURCE + 1)] {
-            let report = inventory(source);
+            let mut report = inventory(source);
             assert!(inventory_shape_valid(&report, "host-a"));
+            clear_invalid_memory_sources(&mut report);
+            assert!(report.domains[0].memory_source.is_empty());
+            assert_eq!(report.domains[0].capacity_bytes, 16 << 30);
+            assert_eq!(report.domains[0].available_bytes, 8 << 30);
             assert!(DomainView::all(&report.domains)[0].memory_source.is_empty());
         }
     }
