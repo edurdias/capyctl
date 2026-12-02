@@ -382,6 +382,15 @@ fn document_bound_diagnostics(scoped: bool) {
     validate(&document).expect("valid host document");
 
     for (field, invalid, repaired) in [
+        ("domains.system.managed_limit", json!("1.5B"), json!("1B")),
+        ("domains.system.free_reserve", json!("1.5B"), json!("0B")),
+        ("domains.system.host_kv_limit", json!("1.5B"), json!("0B")),
+        ("domains.system.parked_limit", json!("1.5B"), json!("0B")),
+        ("observation_ttl", json!("1.5ms"), json!("10000ms")),
+        ("queue.max_buffered_bytes_total", json!("1.5B"), json!("1B")),
+        ("queue.request_deadline", json!("1.5ms"), json!("3600000ms")),
+        ("queue.admission_window", json!("1.5ms"), json!("1ms")),
+        ("queue.stream_idle_timeout", json!("1.5ms"), json!("1000ms")),
         ("domains.system.managed_limit", json!("0B"), json!("1B")),
         ("domains.system.free_reserve", json!("-1B"), json!("0B")),
         ("domains.system.host_kv_limit", json!("-1B"), json!("0B")),

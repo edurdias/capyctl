@@ -2872,12 +2872,15 @@ fn normalize_standalone_host_policy(
     host: &serde_json::Value,
 ) -> Result<capyctl_config::effective::HostPolicy, capyctl_config::ConfigError> {
     capyctl_config::effective::normalize_host_policy(host).map_err(|mut error| {
-        if !error.path.starts_with("host.") {
+        if error.path.starts_with("resource_policy.") {
             error.path.insert_str(0, "host.");
+            error.detail = error
+                .detail
+                .split("host.resource_policy.")
+                .map(|part| part.replace("resource_policy.", "host.resource_policy."))
+                .collect::<Vec<_>>()
+                .join("host.resource_policy.");
         }
-        error.detail = error
-            .detail
-            .replace("resource_policy.", "host.resource_policy.");
         error
     })
 }
@@ -2889,6 +2892,22 @@ pub fn dispatch(command: &CliCommand) -> Result<Infallible, StructuredError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standalone_preserves_non_resource_error_paths() {
+        let mut host = crate::standalone_config::host_policy(
+            &[],
+            "environment",
+            32 << 30,
+            None,
+            &capyctl_agent::gpu_memory::HostShape::NoGpu,
+            (20_000, 20_100),
+        );
+        host["kind"] = serde_json::json!("invalid");
+        host["model_store"] = serde_json::json!({"path": "/models"});
+        let error = normalize_standalone_host_policy(&host).unwrap_err();
+        assert_eq!(error.path, "host");
+    }
 
     // T03 T19 T47: every editable diagnostic points into the source document.
     #[test]
@@ -2945,6 +2964,8 @@ mod tests {
         });
         validate(&document).unwrap();
         for (field, invalid, repaired) in [
+            ("queue.max_buffered_bytes_total", json!("1.5B"), json!("1B")),
+            ("queue.request_deadline", json!("1.5ms"), json!("3600000ms")),
             ("queue.max_pending_per_deployment", json!(4097), json!(4096)),
             ("queue.max_pending_total", json!(0), json!(1)),
             (
@@ -2972,6 +2993,7 @@ mod tests {
             let error = validate(&refused).unwrap_err();
             assert_eq!(error.path, path, "{error}");
             assert!(error.to_string().contains(&format!("`{path}`")));
+            assert!(!error.detail.contains("host.host."), "{error}");
             *refused.pointer_mut(&pointer).expect("printed path exists") = repaired;
             validate(&refused).unwrap_or_else(|error| panic!("{path}: {error}"));
         }

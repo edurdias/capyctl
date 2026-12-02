@@ -461,11 +461,26 @@ pub(super) fn normalize_host(h: HostInput) -> Result<HostPolicy, ConfigError> {
     }
     let mut domains = BTreeMap::new();
     for (name, raw) in h.resource_policy.domains {
+        let parse_domain_bytes = |field: &str, value: &str| {
+            parse_bytes(value).map_err(|mut error| {
+                let name = capyctl_domain::resources::local_domain(&name);
+                error.path = format!("resource_policy.domains.{name}.{field}");
+                error
+            })
+        };
         let value = DomainPolicy {
-            managed_limit: parse_bytes(&raw.managed_limit)?,
-            free_reserve: parse_bytes(&raw.free_reserve)?,
-            host_kv_limit: raw.host_kv_limit.as_deref().map(parse_bytes).transpose()?,
-            parked_limit: raw.parked_limit.as_deref().map(parse_bytes).transpose()?,
+            managed_limit: parse_domain_bytes("managed_limit", &raw.managed_limit)?,
+            free_reserve: parse_domain_bytes("free_reserve", &raw.free_reserve)?,
+            host_kv_limit: raw
+                .host_kv_limit
+                .as_deref()
+                .map(|value| parse_domain_bytes("host_kv_limit", value))
+                .transpose()?,
+            parked_limit: raw
+                .parked_limit
+                .as_deref()
+                .map(|value| parse_domain_bytes("parked_limit", value))
+                .transpose()?,
             memory: raw.memory,
             device: raw.device,
         };
@@ -488,25 +503,41 @@ pub(super) fn normalize_host(h: HostInput) -> Result<HostPolicy, ConfigError> {
             .max_buffered_bytes_total
             .as_deref()
             .map(parse_bytes)
-            .transpose()?
+            .transpose()
+            .map_err(|mut error| {
+                error.path = "resource_policy.queue.max_buffered_bytes_total".into();
+                error
+            })?
             .unwrap_or(DEFAULT_QUEUED_BYTES),
         request_deadline_ms: raw_queue
             .request_deadline
             .as_deref()
             .map(parse_duration_ms)
-            .transpose()?
+            .transpose()
+            .map_err(|mut error| {
+                error.path = "resource_policy.queue.request_deadline".into();
+                error
+            })?
             .unwrap_or(DEFAULT_REQUEST_DEADLINE_MS),
         admission_window_ms: raw_queue
             .admission_window
             .as_deref()
             .map(parse_duration_ms)
-            .transpose()?
+            .transpose()
+            .map_err(|mut error| {
+                error.path = "resource_policy.queue.admission_window".into();
+                error
+            })?
             .unwrap_or(DEFAULT_ADMISSION_WINDOW_MS),
         stream_idle_ms: raw_queue
             .stream_idle_timeout
             .as_deref()
             .map(parse_duration_ms)
-            .transpose()?
+            .transpose()
+            .map_err(|mut error| {
+                error.path = "resource_policy.queue.stream_idle_timeout".into();
+                error
+            })?
             .unwrap_or(DEFAULT_STREAM_IDLE_MS),
     };
     let max_parked = h.resource_policy.max_parked.unwrap_or(DEFAULT_MAX_PARKED);
@@ -515,7 +546,11 @@ pub(super) fn normalize_host(h: HostInput) -> Result<HostPolicy, ConfigError> {
         .observation_ttl
         .as_deref()
         .map(parse_duration_ms)
-        .transpose()?
+        .transpose()
+        .map_err(|mut error| {
+            error.path = "resource_policy.observation_ttl".into();
+            error
+        })?
         .unwrap_or(DEFAULT_OBSERVATION_TTL_MS);
     let planner_max_states = h
         .resource_policy

@@ -365,7 +365,7 @@ allowed inclusive range. Durations are shown in milliseconds and memory in
 bytes. For example, `resource_policy.queue.request_deadline: 43200s` reports:
 
 ```text
-unsupported combination at `resource_policy.queue.request_deadline`: given 43200000; allowed range: 1..=3600000 ms
+unsupported combination at `resource_policy.queue.request_deadline`: given 43200000 ms; allowed range: 1 to 3600000 ms
 ```
 
 When two controls disagree, the message names the related field and its value:

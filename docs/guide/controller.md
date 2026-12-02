@@ -444,6 +444,8 @@ retried ([Request deadlines](requests.md#when-a-request-is-cut-short)).
 | 409 | `revision_conflict` | Read the snapshot and decide again ([Revisions](#revisions)). |
 | 409 | `idempotency_conflict` | A key was reused for a different change; use a new key. |
 | 409 | `route_conflict` | The name is taken. |
+| 409 | `deployment_already_running` | The targeted instances are recorded as running; inspect status. |
+| 409 | `failed_deployment_name_held` | An earlier failed deployment still holds the name; retry, replace or delete that object. |
 | 409 | `runtime_retained`, `lifecycle_conflict` | The deployment is not in a state that allows the action; read the snapshot. |
 | 409 | `delete_requires_cleanup` | Stop it, wait for `stopped`, then delete. |
 | 409 | `profile_not_published`, `checkpoint_mismatch`, `checkpoint_unusable`, `model_source_failed`, `startup_requires_empty_host` | Fix the deployment or the machine as the message says; [Exit codes and errors](errors.md) has the same causes for the `capyctl` command. |

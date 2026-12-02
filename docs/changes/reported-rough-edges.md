@@ -16,3 +16,5 @@ Regression coverage includes small memory quantities and unchanged numeric outpu
 - **Retained-name recovery:** a name held by an earlier failed deployment is identified with commands to retry, replace or delete the existing deployment; reported by a user (#344).
 
 Follow-up: extend retained-name recovery guidance to a failed deployment that holds only a route, not the requested name. Stop-wait rejection remains a CLI usage error (including under `--json`), consistent with other unsupported usage; it does not submit an operation.
+
+Follow-up from the second review: distinguish whole host-RAM reserve from remaining device reserve, align near-unit CLI/web precision, document suspended-deployment hint changes and the instance-hint prerequisite, remove the unused remove-command consent field, drain terminal-test output concurrently, and refine pending-restart and deploy-activation wording. These do not change inference admission or retained-work accounting.

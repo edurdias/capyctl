@@ -1044,7 +1044,7 @@ async fn a_failed_deployment_keeps_its_name_with_actionable_recovery() {
         assert!(message.contains(needle), "{needle}: {message}");
     }
     assert_eq!(body["error"]["details"]["deployment_id"], id);
-    assert_eq!(body["error"]["details"]["revision"], 1);
+    assert_eq!(body["error"]["details"]["revision"], "1");
     assert_eq!(body["error"]["retryable"], false);
     assert_eq!(state.lock().unwrap().store().deployment_count().unwrap(), 1);
     // A launch which gave up before its Initialize deadline is reported as

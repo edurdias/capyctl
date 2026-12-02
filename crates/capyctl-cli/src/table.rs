@@ -1608,7 +1608,7 @@ mod tests {
         };
         const WARNING: &str = "system memory has 118.2 GiB available, less than its 110.0 GiB \
              managed limit plus its 11.0 GiB remaining reserve (121.0 GiB): a deployment near the \
-             limit cannot be admitted until 2.8 GiB more is free; lower the managed limit to at most 109772MiB at this snapshot";
+             limit cannot be admitted until 2.8 GiB more is free; lower the host's resource_policy.domains.system.managed_limit to at most 109772MiB at this snapshot";
         let out = host(json!([WARNING]));
         assert!(
             out.ends_with(&format!("\nwarning: gpu-a: {WARNING}\n")),

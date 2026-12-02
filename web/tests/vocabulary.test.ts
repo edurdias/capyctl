@@ -216,7 +216,7 @@ describe('refusal vocabulary', () => {
   // T14: the server's exact field/value/range and decimal-quantity hint stay
   // visible rather than being replaced by generic invalid-config wording.
   it.each([
-    'resource_policy.queue.request_deadline: given 43200000; allowed range: 1..=3600000 ms',
+    'resource_policy.queue.request_deadline: given 43200000 ms; allowed range: 1 to 3600000 ms',
     'resources.gpu: quantity is not an integral base unit; use 7782MiB instead',
   ])('preserves configuration diagnostic details: %s', (message) => {
     const text = describeRefusal(parseError(400, {

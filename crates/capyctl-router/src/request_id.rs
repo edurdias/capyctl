@@ -116,7 +116,8 @@ impl RequestIds {
                 status: Some(status),
                 outcome: crate::trace::outcome_of(status, code),
                 code,
-                cause: None,
+                cause: (status == 504 && code == Some("deadline_exceeded"))
+                    .then_some(capyctl_trace::CancelCause::Deadline),
             },
         );
     }
@@ -199,6 +200,33 @@ impl RequestIds {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // T48 T47: embeddings end through the response path, with the same
+    // deadline cause as the lanes that explicitly cut their spans.
+    #[tokio::test]
+    async fn a_deadline_answer_records_its_cancel_cause() {
+        let (tracing, capture) = capyctl_trace::testing::capture(
+            1.0,
+            capyctl_trace::CallerMode::Parent,
+            capyctl_trace::Service::Server,
+        );
+        let ids = RequestIds::untracked();
+        ids.begin_trace(
+            &tracing,
+            &HeaderMap::new(),
+            crate::endpoint::Endpoint::Embeddings,
+        );
+        ids.end_trace(&Err(crate::chat::deadline_exceeded()));
+        for _ in 0..200 {
+            if let Some(span) = capture.named("capyctl.request").first() {
+                assert_eq!(span.attr("capyctl.outcome"), Some("cancelling"));
+                assert_eq!(span.attr("capyctl.cancel_cause"), Some("deadline"));
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("deadline request span was not exported");
+    }
 
     fn read(values: &[&[u8]]) -> RequestIds {
         let mut headers = HeaderMap::new();

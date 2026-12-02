@@ -1200,7 +1200,9 @@ impl crate::Store {
                     }
                 }
                 Prepared::Running => {
-                    if !already_running(tx, deployment_id, instance)? {
+                    if scope != StartScope::OnDemand
+                        && !already_running(tx, deployment_id, instance)?
+                    {
                         all_running = false;
                         refusal.get_or_insert(LifecycleError::RuntimeRetained);
                     }

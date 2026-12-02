@@ -904,9 +904,8 @@ Operator messages use MiB below 1 GiB and KiB or bytes below 1 MiB; JSON
 byte fields are unchanged. A headroom warning's remaining reserve is what
 is still required after unmanaged use absorbs the configured reserve.
 A numeric managed-limit suggestion is shown only when current observations
-prove it admissible, rounded down to integral MiB; otherwise the message
-asks the operator to inspect charges and unmanaged use without proposing
-an unsafe number. Standalone GPU limits are derived, not settable.
+prove it admissible, rounded down to integral MiB; otherwise no numeric
+suggestion is appended. Standalone GPU limits are derived, not settable.
 This does not promise future admission or change the distinction between
 structural capacity validation and current free-memory admission.
 

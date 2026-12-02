@@ -144,7 +144,7 @@ impl ConfigurationFailure {
                     StatusCode::CONFLICT,
                     Json(serde_json::json!({"api_version":"1","error":{
                         "code":"failed_deployment_name_held","message":message,"retryable":false,
-                        "operation_id":null,"details":{"deployment_id":deployment_id,"name":name,"revision":revision}}})),
+                        "operation_id":null,"details":{"deployment_id":deployment_id,"name":name,"revision":revision.to_string()}}})),
                 ).into_response();
             }
             CapacityBlockedBecause(reason) => {
