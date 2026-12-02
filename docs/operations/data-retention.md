@@ -104,6 +104,15 @@ changes, errors. They do not log request or response bodies. Where those logs
 end up, and for how long, is up to your log system (journald under the
 packaged systemd units).
 
+Failed inference sends record an `inference_forward_failed` role-log event:
+the fixed inference endpoint path, a closed failure category, observed phase,
+timings, supplied request-body length and received-body byte count. Embeddings
+also record answer-transfer and validation failures. These events never include
+headers, upstream URLs, error messages or request/response content. Sent bytes
+and socket reuse are unknown, not inferred from the body length. These
+diagnostics are not written to the management event store or journal, are
+excluded from the web event stream, and remain content-free under zero retention.
+
 ## Traces
 
 With an `observability.tracing.endpoint`

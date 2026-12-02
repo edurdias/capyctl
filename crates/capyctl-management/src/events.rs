@@ -543,6 +543,10 @@ fn project(event: &ManagementEvent) -> Result<String, Failure> {
         )
     });
     let fields: &[(&str, Field)] = match event.kind.as_str() {
+        // SPEC §§10, 13.3, ADR 0040: transport diagnostics are role-log
+        // events, not durable management events or part of the web vocabulary.
+        // Fail closed if one is ever supplied by an event source.
+        "inference_forward_failed" => return Err(Failure::Internal),
         _ if step.is_some() => STEP_FIELDS,
         _ if switch_phase.is_some() => &[
             ("phase", Phase),
