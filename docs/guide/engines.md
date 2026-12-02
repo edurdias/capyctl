@@ -86,7 +86,7 @@ not a [custom engine](#custom-engines): CapyCTL still knows its options. Give it
 name so it does not replace your main one.
 
 vLLM 0.33.0 and 0.34.0 have source-audited launch interfaces, but still show
-`CUSTOM yes` pending live qualification (ADR 0018 amendment A5). The
+`CUSTOM yes` pending live qualification. The
 `draft_lm_head_quantization` speculative-config key is admitted with named
 approval; upstream 0.33.0 and 0.34.0 accept it, while 0.32.0 does not.
 SGLang 0.5.22's recorded chat, deep-parking and decision runs justify its
@@ -373,8 +373,8 @@ Native 1.3.7 is the current 0.2.0 compatibility target, not certified;
 [1.3.7 archive recipe](install-engines.md#tensorfold-native-137-qualification-pending)
 for aarch64 or x86_64 and register the complete root, including the
 fingerprinted grammar library and any packaged CUDA captures.
-ADR 0039's accepted 2026-12-01 amendment records the source audit and the
-exact TF1–TF14 live evidence still owed; it changes no certification table.
+The [source audit](../design/adr/0039-tensorfold-1.md#amendment-a2-2026-12-01-native-137-compatibility-not-certification)
+records the exact TF1–TF14 live evidence still owed; it changes no certification table.
 CPU and Fake-engine tests are not qualification.
 
 `capyctl engine detect` lists `tensorfold-native` binaries on `PATH`, in
@@ -624,8 +624,7 @@ llama.cpp has run on a discrete NVIDIA GPU so far; a GB10 has not run it yet.
 
 ## TensorRT-LLM
 
-TensorRT-LLM is **unavailable in CapyCTL 0.2.0** and returns in 0.2.x
-(ADR 0038, accepted owner amendment of 2026-11-11, confirmed 2026-11-30).
+TensorRT-LLM is **unavailable in CapyCTL 0.2.0** and returns in 0.2.x.
 CapyCTL requires its single-process mode, which leaves `/metrics` iteration
 statistics empty in 1.2.1 and 1.4.0rc3, so the KV pool cannot be proven.
 
@@ -2068,7 +2067,7 @@ Removed vllm-nightly
 
 Removal is direct and needs no confirmation, with or without a terminal.
 It accepts `--yes` as a no-op for scripts. Custom-engine registration still
-requires ADR 0031's confirmation (or `--yes`); ordinary engine add needs no
+requires confirmation before running a custom program (or `--yes`); ordinary engine add needs no
 custom-program consent.
 
 Add `--json` for the JSON result, for example `"published":"published"` in

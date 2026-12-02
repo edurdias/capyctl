@@ -260,8 +260,8 @@ native TP/groups and decision deployments even when upstream serves them.
 The earlier 1.2.6 installation remains an uncertified compatibility setup.
 
 This audit read source and published checksum text, not the archive
-bytes. The actual 1.3.7 capabilities document and ADR 0039's TF1–TF14
-live evidence remain owed on aarch64 and x86_64. CPU and Fake-engine tests
+bytes. The actual 1.3.7 capabilities document and the [TF1–TF14 live checks](../design/adr/0039-tensorfold-1.md#amendment-a2-2026-12-01-native-137-compatibility-not-certification)
+remain owed on aarch64 and x86_64. CPU and Fake-engine tests
 are not qualification.
 
 ## llama.cpp v1.1.0
@@ -322,7 +322,7 @@ supports your GPU's architecture; the helper does not install or change it.
 Recognition is not qualification: neither 1.x version is in a verified or
 certified table. CPU and Fake-engine tests are not qualification. The exact
 aarch64 and x86_64 evidence still required is listed in
-[ADR 0029's release audit](../design/adr/0029-llamacpp-engine.md#amendment-a2-of-2026-12-01-v100-and-v110-source-audit).
+[the release audit](../design/adr/0029-llamacpp-engine.md#amendment-a2-of-2026-12-01-v100-and-v110-source-audit).
 
 When upgrading from 0.9.0, remove `--defrag-thold` (a deprecated no-op that
 1.0.0 removed). Extra shards (`--ple`/`--shard`), tool-authentication bypasses,
@@ -335,8 +335,8 @@ source audit.
 
 ## TensorRT-LLM 1.2.1, 1.3 pre-release or 1.4.0rc1
 
-TensorRT-LLM is **unavailable in 0.2.0** and returns in 0.2.x (ADR 0038
-accepted amendment; SPEC R01, T49). CapyCTL requires single-process mode,
+TensorRT-LLM is **unavailable in 0.2.0** and returns in 0.2.x.
+CapyCTL requires single-process mode,
 which leaves `/metrics` iteration statistics empty in 1.2.1 and 1.4.0rc3,
 so the KV pool cannot be proven. Registration, local configuration,
 deployment admission and launch refuse

@@ -255,13 +255,13 @@ no-speculation intent, including built-in MTP: a `model.draft` or enabling
 engine argument in either the deployment or the runtime profile is a conflict,
 not silently overridden. Only `off` is accepted. Omission preserves existing
 behavior and revision identity. llama.cpp renders `--spec-type none` for this
-explicit choice; all other `--spec-type` choices remain operator-owned
-(ADR 0029 §8). TensorFold renders `--no-drafts`. A fixed TensorFold
+explicit choice; all other `--spec-type` choices remain operator-owned.
+TensorFold renders `--no-drafts`. A fixed TensorFold
 `--drafter none` conflicts with off because it does not disable checkpoint MTP.
 When the field is absent, the Python line still renders `--drafter none` only
-when neither `--drafter` nor `--no-drafts` is supplied (ADR 0023 §5); the native
+when neither `--drafter` nor `--no-drafts` is supplied; the native
 line renders no draft option and leaves checkpoint MTP enabled unless explicitly
-disabled, and refuses `--drafter` (ADR 0039 §§4, 6).
+disabled, and refuses `--drafter`.
 Unsupported engine paths refuse the guarantee.
 
 An advisory `drafters.yaml` in the recipes repository can record compatible
@@ -299,8 +299,8 @@ block.
 | Engine port range (loopback) | `resource_policy.endpoint_port_range` (`start`, `end`) | `--engine-ports <start-end>` | `CAPYCTL_ENGINE_PORTS` (`CAPYCTL_STANDALONE_ENGINE_PORTS` still read, with a warning) | `8100-8199` | host, standalone |
 | CUDA toolkit for engine kernel builds (vLLM's FlashInfer, TensorFold's first start) | `local_engine.cuda_home` | `--cuda-home <dir>` | `CAPYCTL_CUDA_HOME` | none (the engine PATH stays minimal) | host, standalone |
 
-TensorRT-LLM is held out of 0.2.0 and returns in 0.2.x (ADR 0038 amendment;
-SPEC R01, T49). Explicit flags, environment variables and `local_engine`
+TensorRT-LLM is held out of 0.2.0 and returns in 0.2.x.
+Explicit flags, environment variables and `local_engine`
 document settings refuse `engine_unavailable_in_release:tensorrt_llm`
 before probing or fingerprinting. CapyCTL requires its single-process mode,
 which leaves `/metrics` iteration statistics empty in 1.2.1 and 1.4.0rc3;
@@ -351,7 +351,7 @@ distinguishes 24 weight layers from 48 cache visits, eight global and forty
 local caches, convolution state and the draft's caches. Unknown shapes or
 precision refuse. With a fixed share, actual native pool capacity stays
 unknown until reported; a declared context is not a fit guarantee. See
-[ADR 0014 A26](../design/adr/0014-deployment-engine-configuration.md#amendment-a26-inkling2-looped-visit-caches-262)
+[the looped-cache memory analysis](../design/adr/0014-deployment-engine-configuration.md#amendment-a26-inkling2-looped-visit-caches-262)
 for formulas, measured sizes, registration and live gates.
 
 Engine tuning such as vLLM's loader under deep parking
@@ -389,15 +389,15 @@ durable queue policies; there is no separate router setting. Values above
 512 MiB are invalid (the previous configuration ceiling was 1 GiB).
 The effective bound limits one original request and the aggregate original
 request bodies buffered by a host across all inference kinds and deployments,
-with at most 64 concurrent host requests (SPEC §10, ADR 0036 §10, ADR 0041 §3).
-The host reserves bytes before reading and retains reservations through forwarding.
+with at most 64 concurrent host requests.
+The host sets aside bytes before reading and keeps them charged through forwarding.
 If the bound is B, raw-body exposure is at most B + 256 KiB, not 64 times B:
 authenticated forwarding may add at most 4 KiB per request for wire rewriting.
 Without the original-byte header, wire bytes are charged; an unknown declared
 length reserves B. The hard maximum is 512 MiB + 256 KiB, preserving the former
 64 times 8 MiB raw-body budget plus that bounded allowance. JSON parsing and
 serialization add O(B) working memory; this is not a total-RSS limit.
-On a shrink, existing reservations remain charged; new reads must fit the new
+On a shrink, existing buffered bodies remain charged; new reads must fit the new
 budget as existing requests drain. Nothing new is retained about request content.
 
 When both peers advertise `inference_body_limits`, the existing authenticated
@@ -437,7 +437,7 @@ The raw flags remain refused in `extra_args`.
 with `share`. Other engine families refuse the field. An explicit
 `engine_config.context_length` is required: CapyCTL reports it as requested,
 with actual native KV/state capacity unknown until startup. It derives no
-pool caps from this reservation ceiling.
+pool caps from this memory ceiling.
 
 **Declare a measured peak; CapyCTL holds you to it.** Set `memory.startup`
 alongside `share` to state the engine's measured peak. Cold and Ready then both
@@ -445,7 +445,7 @@ charge that number plus the fixed 1.25 GiB device allowance and any communicatio
 allowance, with no derived request, unified margin or loader placeholder.
 A declaration below the old steady estimate is allowed. On unified memory it
 covers the shared pool; on a discrete card it covers only the card, while host
-RAM keeps its own overhead and residency-dependent weights-copy reservation.
+RAM keeps its own overhead and residency-dependent weights-copy charge.
 CapyCTL refuses a peak below the checkpoint's measured weights with
 `fixed_share_startup_below_weights`, or above domain/card capacity with
 `fixed_share_startup_exceeds_capacity`. A sampled peak above the charge fails
@@ -478,7 +478,7 @@ startup peaks.
 With an older server that cannot decode the new reason, the host still refuses:
 the server shows `unauthorized`, and the host log names
 `fixed_share_memory_total_changed` with redeployment and server-upgrade guidance.
-See [ADR 0014 A25](../design/adr/0014-deployment-engine-configuration.md#amendment-a25-a-fixed-engine-memory-share-264)
+See the [fixed-share memory analysis](../design/adr/0014-deployment-engine-configuration.md#amendment-a25-a-fixed-engine-memory-share-264)
 for engine-source semantics and the qualification boundary.
 
 
@@ -528,7 +528,7 @@ steady system charge fits, reserving the whole system limit until Ready
 (`host_provenance: whole_host` in status). No engine may remain charged on
 another card either. Current free RAM and the system free reserve still
 have to pass admission. This is not an OS cap: the first measured peak may
-exceed the reservation. A later measured peak above the limit is refused,
+exceed the memory set aside. A later measured peak above the limit is refused,
 naming the peak, limit and setting to raise
 (`host.resource_policy.memory.system.managed_limit` on standalone).
 Ordinary declared `memory.startup` and explicit resources retain precedence;

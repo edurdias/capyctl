@@ -691,7 +691,7 @@ activation, including when the engine is still loading. Once CapyCTL has a
 recorded process identity and verifies that it still owns the process group,
 it starts the usual graceful stop and escalation without waiting for the
 model to answer. The initialization must not become ready after that stop.
-Memory reservations and runtime ownership stay charged until CapyCTL verifies
+Memory charges and runtime ownership stay in place until CapyCTL verifies
 that the owned workers and their descendants have exited.
 
 If the process identity is not recorded yet, or ownership cannot be verified,

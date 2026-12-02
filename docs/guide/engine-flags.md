@@ -290,7 +290,7 @@ separate from the Python-line ownership table.
 ## llama.cpp v0.6.0
 
 The options of `llama-server` from v0.6.0 through the v1.1.0 source audit
-([ADR 0029](../design/adr/0029-llamacpp-engine.md#amendment-a2-of-2026-12-01-v100-and-v110-source-audit)).
+([source audit](../design/adr/0029-llamacpp-engine.md#amendment-a2-of-2026-12-01-v100-and-v110-source-audit)).
 The historical heading is retained for existing links. llama-server
 matches option names exactly, so CapyCTL does too: every long spelling of an
 option (its aliases, its `--no-` form and `_` in place of `-`) is the same
@@ -345,12 +345,12 @@ and HTTP proxy overrides, router child commands, backend library/device
 and cache-path overrides, and `GGML_OPENVINO_*`. An `approved_env` entry
 cannot admit them. Ordinary kernel/scheduling tuning still needs host
 approval. The source decision fixture and full name-by-name comparison are
-recorded in ADR 0029's amendment.
+recorded in the [source audit](../design/adr/0029-llamacpp-engine.md#amendment-a2-of-2026-12-01-v100-and-v110-source-audit).
 
 ## TensorRT-LLM 1.2.1, 1.3.0rc29 and 1.4.0rc1
 
-TensorRT-LLM is unavailable in 0.2.0 and returns in 0.2.x (ADR 0038
-accepted amendment; SPEC R01, T49). Registration, configuration and launch
+TensorRT-LLM is unavailable in 0.2.0 and returns in 0.2.x.
+Registration, configuration and launch
 refuse `engine_unavailable_in_release:tensorrt_llm`. The tables below
 document retained code, not an available engine or a release-gate bypass.
 
@@ -552,7 +552,7 @@ Source checked in SGLang
 and the pinned
 [`92e894ef` build](https://github.com/sgl-project/sglang/blob/92e894ef904bfdb5c0cf2f2a541cbd4eec023573/python/sglang/srt/mem_cache/kv_cache_configurator.py#L3286-L3357):
 pool memory is available after load minus available before load times
-`(1 − share)`, minus other reservations. [INFERENCE] Static memory is about
+`(1 − share)`, minus memory set aside for other uses. [INFERENCE] Static memory is about
 `share × available_before_load`, at most `share × physical_total` unless
 other memory is released between samples. A release during loading can let
 the engine take **more than the charge**. vLLM's budget against total is
@@ -576,6 +576,6 @@ Release/profiling coordination is tracked in
 The source inspection establishes these formulas, not native qualification
 of either build or a checkpoint.
 
-See [ADR 0014 A25](../design/adr/0014-deployment-engine-configuration.md#amendment-a25-a-fixed-engine-memory-share-264)
+See the [fixed-share memory analysis](../design/adr/0014-deployment-engine-configuration.md#amendment-a25-a-fixed-engine-memory-share-264)
 for the inspected engine-source statements, accounting assumptions and live
 checks still required. CPU and Fake-engine tests are not qualification.

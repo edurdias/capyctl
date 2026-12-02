@@ -4,13 +4,10 @@ Rust controller for managing inference-engine deployments on hardware that canno
 keep all model weights resident. The primary audience is home users and prosumers
 running models on GPU machines they own.
 
-Current phase: 0.2.0-rc.2, prepared from `main`. The 0.2.0 work carries the
-web UI, embeddings, typed extraction, tracing, LMCache sleep support,
-fixed memory shares, looped-model sizing and engine compatibility audits,
-with memory, lifecycle and transport fixes. CPU checks and the full local
-suite passed; the new features and fixes still owe their live qualification
-gates. TensorRT-LLM is held out of 0.2.0. Only the owner publishes releases;
-release candidates are pre-releases.
+Current phase: 0.2.0 on `main` carries the web UI, embeddings, typed extraction,
+tracing, LMCache sleep support, fixed memory shares, and lifecycle and memory
+fixes. Live qualification is still pending; CPU and Fake-engine tests are not
+qualification. TensorRT-LLM is held out of 0.2.0. Only the owner publishes releases.
 
 This file is the working agreement for every contributor, human or coding agent.
 
@@ -140,7 +137,7 @@ never push to `main` directly. Never publish a GitHub release; the owner publish
   may start by itself, so every live run keeps a guard against GPU processes it
   did not start. A live run isolates its model-source store as well as its state.
 - Do not change engine environments, drivers, or reboot hosts. The engine virtual
-  environments and historical approvals (list updated 2026-12-01):
+  environments and historical approvals (list updated 2026-12-02):
   - both hosts: SGLang 0.5.21, SGLang 0.5.22 (approved 2026-10-17, for decision
     models), vLLM 0.30.0, TensorFold 0.6.5 and TensorFold 0.6.6
     (on host B, each TensorFold venv is a byte-identical copy of host A's, made with
@@ -219,6 +216,18 @@ never push to `main` directly. Never publish a GitHub release; the owner publish
     ~/vllm-0.34.0-lmcache058-venv. LMCache 0.5.8 caps opentelemetry-api at
     1.40.0 while vLLM 0.34.0 requires 1.45.1 or newer; no override was
     approved for this pair;
+  - host A, approved 2026-12-01: ~/embed-reference-venv, CPU-only trusted
+    embedding reference vectors, not an engine; also used unmodified for the
+    llama.cpp v1.1.0 conversion script for five embeddings models;
+  - host A, approved 2026-12-02: ~/llamacpp-v1.1.0-convert-venv, CPU-only,
+    using llama.cpp v1.1.0's own conversion requirements for BGE-M3 and
+    multilingual E5. sentencepiece 0.2.1 is pinned within the allowed range
+    because 0.2.3 requires newer protobuf than those requirements allow.
+    Conversion only, not an engine;
+  - host A, approved 2026-12-01, not yet made: ~/clairic-venv, a fresh
+    environment for certifying Clairic extraction models as custom engines.
+    Runtime dependencies may be adjusted as needed to load the runtime, with
+    every change recorded;
   - owner decisions 2026-12-01, for 0.2.0: target the newest stable release
     of each engine (llama.cpp v1.1.0, vLLM 0.34.0, SGLang 0.5.23,
     TensorFold 1.3.7, LMCache 0.5.8), each audited and then qualified

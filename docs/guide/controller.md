@@ -297,7 +297,7 @@ reports `command_rejected` and exits 2, in text and JSON alike. It creates no
 new operation. Ready siblings do not prevent starting a stopped sibling;
 parked instances wake in place. For groups, an active plan is normal while
 every member is running; uncertain member ownership is not "already running."
-This is ledger evidence, not a new liveness probe of the host. An instance
+This is recorded ownership evidence, not a new liveness probe of the host. An instance
 start describes only the targeted instance, not its siblings.
 
 Stop is asynchronous; `capyctl stop deployment <name>` takes no `--wait`
