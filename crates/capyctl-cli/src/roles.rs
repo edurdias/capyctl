@@ -1065,6 +1065,10 @@ impl EnvEngineProvider {
         fingerprint: Option<&str>,
         deep_park: Option<bool>,
     ) -> Result<EngineInstallation, ProviderError> {
+        // SPEC R01/T49, ADR 0038 amendment: refuse before fingerprints,
+        // runtime preparation or anything executed from the installation.
+        capyctl_config::registration::check_release_availability(engine)
+            .map_err(|error| no_installation(error.to_string()))?;
         // Owner rule 2026-09-25: every setting below is resolved flag >
         // environment > `host:` block > default (`engine_settings`); a
         // malformed value in any layer is refused, even when a registered
@@ -1168,7 +1172,16 @@ impl EngineProvider for EnvEngineProvider {
     /// set this is the vLLM one; [`Self::installations`] publishes both.
     fn installation(&self) -> Result<EngineInstallation, ProviderError> {
         let settings = self.settings()?;
-        match settings.installations().into_iter().next() {
+        let installations = settings.installations();
+        for (profile, engine, _) in &installations {
+            capyctl_config::registration::check_release_availability(*engine).map_err(
+                |mut error| {
+                    error.path = format!("runtime_profiles.{profile}.engine");
+                    no_installation(error.to_string())
+                },
+            )?;
+        }
+        match installations.into_iter().next() {
             Some((_, engine, executable)) => self.role_installation(engine, executable),
             None => Err(no_installation(format!(
                 "this host declares no engine: set {ENGINE_BIN} (or {SGLANG_BIN} \
@@ -1236,7 +1249,18 @@ impl EngineProvider for EnvEngineProvider {
         // Owner rule 2026-09-25: the same names a host gives its
         // `local_engine` profiles (`engine_settings::EngineSettings::installations`).
         let mut all = Vec::new();
-        for (profile, engine, executable) in self.settings()?.installations() {
+        let installations = self.settings()?.installations();
+        // SPEC R01/T49, ADR 0038 amendment: check every explicit setting
+        // before probing another engine in the same invocation.
+        for (profile, engine, _) in &installations {
+            capyctl_config::registration::check_release_availability(*engine).map_err(
+                |mut error| {
+                    error.path = format!("runtime_profiles.{profile}.engine");
+                    no_installation(error.to_string())
+                },
+            )?;
+        }
+        for (profile, engine, executable) in installations {
             all.push(named(profile, self.role_installation(engine, executable)?));
         }
         for (name, profile) in registered {
@@ -2138,16 +2162,17 @@ async fn start_standalone_in(
     )?);
     // ADR 0018 amendment A3: a profile for an engine kind this release does
     // not know (a newer release wrote it) is skipped with a warning.
-    let registered = match &engines {
+    let (registered, held_out_profiles) = match &engines {
         Some(path) => {
-            let (runnable, skipped) =
-                capyctl_config::registration::EnginesFile::load_with_custom(path)?.runnable();
+            let file = capyctl_config::registration::EnginesFile::load_with_custom(path)?;
+            let held_out_profiles = crate::standalone_engines::held_out_profiles(&file);
+            let (runnable, skipped) = file.runnable();
             for unknown in skipped {
                 role_warning(&unknown.warning(path));
             }
-            runnable
+            (runnable, held_out_profiles)
         }
-        None => serde_json::Map::new(),
+        None => (serde_json::Map::new(), serde_json::Map::new()),
     };
     for (name, profile) in &registered {
         capyctl_config::registration::check_profile(name, profile)?;
@@ -2325,6 +2350,7 @@ async fn start_standalone_in(
                 engine_ports,
                 groups,
                 stated,
+                held_out_profiles,
             )
         })
         .await

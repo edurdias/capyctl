@@ -523,6 +523,16 @@ fn refused_session(status: tonic::Status) -> SessionEnd {
             "the controller refused this host's version ({message}); upgrade the server first"
         )));
     }
+    // SPEC §4.2 / T03: publication refusals carry only an operator-safe code
+    // and field. Reflect this closed, bounded prefix, never arbitrary RPC text.
+    if status.code() == tonic::Code::FailedPrecondition
+        && (message == "host inventory publication refused"
+            || message.starts_with("host inventory publication refused: "))
+        && message.len() <= 512
+        && message.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+    {
+        return SessionEnd::Ended(std::borrow::Cow::Owned(message.to_owned()));
+    }
     SessionEnd::fixed("controller refused the session")
 }
 fn end<E>(reason: &'static str) -> impl FnOnce(E) -> SessionEnd {
@@ -559,7 +569,7 @@ fn first_inventory(
         return startup;
     };
     let set = updates.profiles.accepted();
-    let mut inventory = set.inventory.clone();
+    let mut inventory = set.publication_inventory();
     if let Ok(reading) = crate::memory::read_host_memory() {
         let document = &set.config.document;
         let gpu = (!crate::device_domains::device_domains(document).is_empty())
@@ -840,7 +850,7 @@ async fn connect_once(
                             let _ = reply.send(PublishOutcome::SessionEnded);
                             continue;
                         };
-                        let mut inventory = set.inventory.clone();
+                        let mut inventory = set.publication_inventory();
                         inventory.envelope = Some(pb::Envelope { host_id: host.clone(), protocol_version: capyctl_protocol::PROTOCOL_VERSION.into(), ..Default::default() });
                         reports
                             .try_send(frame(agent_to_server::Msg::PublishProfiles(pb::PublishProfiles { request_id: request_id.clone(), inventory: Some(inventory) })))
@@ -864,13 +874,7 @@ async fn connect_once(
                 // SPEC §4.1, ADR 0016: a live session the controller closes
                 // because this host was revoked carries the same exact refusal.
                 let message = message
-                    .map_err(|status| {
-                        if capyctl_protocol::is_host_revoked_refusal(&status) {
-                            SessionEnd::Revoked
-                        } else {
-                            SessionEnd::fixed("controller closed the session with an error")
-                        }
-                    })?
+                    .map_err(refused_session)?
                     .ok_or(SessionEnd::fixed("controller closed the session"))?;
                 last_heard = tokio::time::Instant::now();
                 message
@@ -1177,6 +1181,28 @@ mod tests {
                 "{}: \u{1b}[31mnot printable",
                 capyctl_protocol::version::NEWER_HOST_REFUSAL
             )),
+        ] {
+            assert_eq!(
+                refused_session(other).to_string(),
+                "controller refused the session"
+            );
+        }
+    }
+
+    // T03 T49: a publication refusal names its field without reflecting
+    // unbounded, non-printable or unrelated controller payloads.
+    #[test]
+    fn publication_refusals_retain_only_the_bounded_operator_reason() {
+        let reason = "host inventory publication refused: missing_field at host.runtime_profiles.available-vllm.revision";
+        assert_eq!(
+            refused_session(tonic::Status::failed_precondition(reason)).to_string(),
+            reason
+        );
+        for other in [
+            tonic::Status::internal(reason),
+            tonic::Status::failed_precondition(format!("{reason}\nsecret")),
+            tonic::Status::failed_precondition(format!("{reason}{}", "x".repeat(512))),
+            tonic::Status::failed_precondition("host inventory publication refused-secret"),
         ] {
             assert_eq!(
                 refused_session(other).to_string(),

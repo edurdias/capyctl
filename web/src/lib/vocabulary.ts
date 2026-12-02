@@ -259,6 +259,11 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     reason: 'This engine installation does not support the requested setup.',
     action: 'Choose a supported engine installation or change the requested settings.',
   },
+  // SPEC R01/T49; ADR 0038: held out of 0.2.0, not removed from history.
+  'engine_unavailable_in_release:tensorrt_llm': {
+    reason: 'TensorRT-LLM is not available in CapyCTL 0.2.0.',
+    action: 'Choose another engine. TensorRT-LLM returns in a later 0.2.x release.',
+  },
   host_admin_busy: {
     reason: 'The host is busy with other configuration changes.',
     action: 'Wait for those changes to finish, refresh the host’s details, then try again.',

@@ -831,10 +831,9 @@ format.
 
 CapyCTL uses engines you install yourself. Register them on the machine that runs them:
 
-    capyctl engine detect [--path DIR]        # lists vLLM/SGLang/TensorFold/TensorRT-LLM environments and llama-server binaries; runs nothing
+    capyctl engine detect [--path DIR]        # lists vLLM/SGLang/TensorFold environments and llama-server binaries; runs nothing
     capyctl engine add ~/venvs/vllm           # or its bin/vllm, or bin/python3 for SGLang
     capyctl engine add ~/llama.cpp/build/bin/llama-server   # llama.cpp: the binary or its directory
-    capyctl engine add ~/tensorrt-llm-1.2.1-venv/bin/trtllm-serve   # TensorRT-LLM
     capyctl engine add ~/sglang/bin/python3 --name sglang-patched --drift refuse
     capyctl engine list
     capyctl engine remove vllm [--drain]
@@ -1010,6 +1009,22 @@ llama-server takes no key; it is reached only through CapyCTL's
 inference endpoint.
 
 ### Registering a TensorRT-LLM environment
+
+**Unavailable in 0.2.0; returns in 0.2.x** (ADR 0038 amendment, SPEC R01,
+T49). CapyCTL requires TensorRT-LLM's single-process mode. Its `/metrics`
+iteration statistics are empty in 1.2.1 and 1.4.0rc3, so the KV pool cannot
+be proven. Registration, local-engine configuration, deployment admission
+and launch refuse `engine_unavailable_in_release:tensorrt_llm` before probes,
+fingerprinting or writes, even for custom versions or deep-park requests.
+Detection and the interactive picker omit it.
+
+A release-candidate user's existing `engines.yaml` or host
+`runtime_profiles` profile is skipped at start, publication and reload.
+The warning names the profile and `capyctl engine remove <name>`; other
+profiles continue. Deployments naming it receive the same refusal. The
+saved file is not rewritten and stored/protocol values remain readable.
+Use another engine in 0.2.0. The instructions below describe the retained
+implementation for its future return, not a way around the release gate.
 
 TensorRT-LLM needs two system packages that its Python
 environment does not carry. Install them once, as an administrator:

@@ -54,6 +54,7 @@ const MANAGEMENT_CODES = [...new Set([
   'host_upgrade_required',
   'outcome_unknown',
   'fixed_share_memory_total_changed',
+  'engine_unavailable_in_release:tensorrt_llm',
 ])].sort();
 
 // Every code the router envelope carries (crates/capyctl-router/src/chat.rs).
@@ -133,6 +134,22 @@ describe('refusal vocabulary', () => {
   ])('provides plain reasons and actions for host-admin code %s', (code) => {
     expect(MANAGEMENT_REFUSALS[code]?.reason).toBeTruthy();
     expect(MANAGEMENT_REFUSALS[code]?.action).toBeTruthy();
+  });
+
+  // T49 (SPEC R01; ADR 0038): a release refusal has both an explanation and
+  // a recovery action, while the server's exact details remain visible.
+  it('explains the TensorRT-LLM holdout without suggesting a retry', () => {
+    const message = 'engine_unavailable_in_release:tensorrt_llm: held out of 0.2.0';
+    const text = describeRefusal(parseError(400, {
+      api_version: '1',
+      error: { code: 'engine_unavailable_in_release:tensorrt_llm', message, retryable: false, operation_id: null, details: {} },
+    }));
+    expect(text.reason).toContain('TensorRT-LLM');
+    expect(text.reason).toContain('0.2.0');
+    expect(text.action).toContain('Choose another engine');
+    expect(text.action).toContain('0.2.x');
+    expect(text.action).not.toMatch(/retry|try again/i);
+    expect(text.details).toBe(message);
   });
 
   it('does not promise that retrying a timed-out host change is safe', () => {

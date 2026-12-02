@@ -1289,6 +1289,45 @@ fn fixed_share_capacity_refusal_is_a_policy_refusal() {
         );
     }
 }
+
+// T49 (SPEC R01; ADR 0038 amendment): the release holdout has one closed
+// policy refusal; retained TRT launch and status decoding stays unchanged.
+#[test]
+fn the_tensorrt_llm_release_holdout_is_a_policy_refusal() {
+    let reason = "engine_unavailable_in_release:tensorrt_llm";
+    assert!(capyctl_protocol::execution::is_policy_refusal(reason));
+    assert!(capabilities::server_takes_refusal(
+        &capabilities::server_capabilities(),
+        reason,
+    ));
+}
+
+// T49 (SPEC R01; ADR 0038): holding the engine out of admission must not
+// delete decoding of a historical command or alter its canonical digest.
+#[test]
+fn historical_tensorrt_launch_commands_still_decode() {
+    let MemberAction::LaunchSingle(mut plan) = launch(true, true) else {
+        unreachable!()
+    };
+    let mut document: serde_json::Value = serde_json::from_str(&plan.deployment_config).unwrap();
+    // Launch documents select a profile, not an embedded engine object.
+    document.as_object_mut().unwrap().remove("engine");
+    document["runtime_profile"] = serde_json::json!("tensorrt-llm");
+    plan.profile_name = "tensorrt-llm".into();
+    plan.deployment_config = document.to_string();
+    let encoded = wire(MemberAction::LaunchSingle(plan), 0);
+    let decoded = MemberCommand::try_from(pb::ServerToAgent {
+        msg: Some(pb::server_to_agent::Msg::ExecuteMember(encoded)),
+    })
+    .unwrap();
+    decoded.verify_digest().unwrap();
+    let MemberAction::LaunchSingle(plan) = decoded.action else {
+        unreachable!()
+    };
+    let document: serde_json::Value = serde_json::from_str(&plan.deployment_config).unwrap();
+    assert_eq!(plan.profile_name, "tensorrt-llm");
+    assert_eq!(document["runtime_profile"], "tensorrt-llm");
+}
 // T16 T26 T34 (ADR 0035 §8 / SPEC §7.2): diagnostics never gate placement
 // or commands, and old servers skip their additive fields.
 #[test]

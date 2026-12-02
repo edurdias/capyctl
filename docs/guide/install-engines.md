@@ -11,7 +11,7 @@ more than one, each in its own environment.
 | SGLang | 0.5.21, 0.5.20 | `~/venvs/sglang` |
 | TensorFold | 0.6.6, 0.6.5, 0.6.3, 0.6.2, 0.6.1, 0.6.0 | `~/venvs/tensorfold` |
 | llama.cpp | v0.6.0 (every build lists as `CUSTOM yes` for now) | `~/llama.cpp` (a build, no environment) |
-| TensorRT-LLM | 1.2.1, the 1.3 pre-release, 1.4.0rc1 (every installation lists as `CUSTOM yes` for now) | `~/tensorrt-llm-<version>-venv` |
+| TensorRT-LLM | Unavailable in 0.2.0; returns in 0.2.x | retained instructions below |
 
 Another version still runs, but `capyctl engine detect` shows it as
 `CUSTOM yes` ([Custom builds](engines.md#custom-builds)). Pin the version as
@@ -242,12 +242,16 @@ at the release tag.
 
 ## TensorRT-LLM 1.2.1, 1.3 pre-release or 1.4.0rc1
 
-CapyCTL runs TensorRT-LLM's `trtllm-serve` on one GPU. Three
-versions are being qualified, each with its own live rows: 1.2.1, a 1.3
-pre-release (the option tables were read from 1.3.0rc29) and 1.4.0rc1. No
-version has passed its rows yet, so the verified set is empty: every
-TensorRT-LLM installation lists as `CUSTOM yes` and runs as an uncertified
-custom setup. CapyCTL never refuses one for being uncertified.
+TensorRT-LLM is **unavailable in 0.2.0** and returns in 0.2.x (ADR 0038
+accepted amendment; SPEC R01, T49). CapyCTL requires single-process mode,
+which leaves `/metrics` iteration statistics empty in 1.2.1 and 1.4.0rc3,
+so the KV pool cannot be proven. Registration, local configuration,
+deployment admission and launch refuse
+`engine_unavailable_in_release:tensorrt_llm`, including custom versions and
+deep-park requests. Detection does not offer it. Use another engine.
+
+The installation steps below describe the retained implementation for its
+future return; they do not enable TensorRT-LLM in 0.2.0.
 
 TensorRT-LLM needs two things outside its environment, installed once by an
 administrator:

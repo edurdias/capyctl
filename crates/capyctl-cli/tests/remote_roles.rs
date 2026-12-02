@@ -386,7 +386,7 @@ impl Service {
                 .env_remove("CAPYCTL_VLLM_BIN")
                 .env_remove("CAPYCTL_SGLANG_BIN")
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null()),
+                .stderr(fs::File::create(root.join("role-stderr")).unwrap()),
         ))
     }
     fn stop(&mut self) {
@@ -637,6 +637,129 @@ fn enrolled_server(
         String::from_utf8_lossy(&joined.stderr)
     );
     (server, server_root, server_config, host_root, host_config)
+}
+
+// T03 T49, SPEC R01 / ADR 0038: start and reload name held-out profiles,
+// whether inline or registered, and keep publishing the available vLLM.
+#[test]
+fn remote_host_skips_held_out_profiles_without_losing_vllm() {
+    use capyctl_config::registration::{engines_path, EnginesFile};
+    for inline in [false, true] {
+        let temp = root();
+        let (mut server, server_root, server_config, host_root, host_config) =
+            enrolled_server(temp.path(), "holdout-host");
+        // T03/T49: use the complete typed shape engine add writes. An
+        // incomplete hand-built profile fails once default policy is prepared.
+        let profile = capyctl_config::registration::profile_document(
+            &capyctl_config::registration::ProfileSpec {
+                engine: capyctl_config::engine_policy::Engine::Vllm,
+                executable: "/bin/true".into(),
+                build_fingerprint: "0.29.0".into(),
+                deep_park: false,
+                installation_drift: Default::default(),
+                args: Vec::new(),
+                cuda_home: None,
+                approved_options: Vec::new(),
+                approved_paths: Vec::new(),
+                env: Default::default(),
+                approved_env: Vec::new(),
+                trust_remote_code: false,
+                lmcache: None,
+                line: Default::default(),
+                native: None,
+            },
+        );
+        capyctl_config::effective::check_runtime_profile(&profile).unwrap();
+        let mut held = profile.clone();
+        held["engine"] = serde_json::json!("tensorrt-llm");
+        let path = engines_path(&host_root);
+        let mut file = EnginesFile::load(&path).unwrap();
+        file.profiles.insert("available-vllm".into(), profile);
+        if inline {
+            let mut document =
+                capyctl_config::parse_document(&fs::read_to_string(&host_config).unwrap()).unwrap();
+            document["runtime_profiles"]["historical-trt"] = held.clone();
+            fs::write(&host_config, document.to_string()).unwrap();
+        } else {
+            file.profiles.insert("historical-trt".into(), held.clone());
+        }
+        fs::write(&path, file.render(1)).unwrap();
+        let log = temp.path().join("host-stderr");
+        let mut host = Service(Guarded::spawn(
+            support::capyctl()
+                .args(["start", "host", "--config", host_config.to_str().unwrap()])
+                .env("CAPYCTL_STATE_DIR", &host_root)
+                .env_remove("CAPYCTL_VLLM_BIN")
+                .env_remove("CAPYCTL_SGLANG_BIN")
+                .env_remove("CAPYCTL_TENSORRT_LLM_BIN")
+                .stdout(std::process::Stdio::null())
+                .stderr(fs::File::create(&log).unwrap()),
+        ));
+        let connected = std::panic::catch_unwind(|| {
+            hosts(&server_root, &server_config, true, 1);
+        });
+        if let Err(error) = connected {
+            eprintln!(
+                "inline={inline}; host startup exited {:?}; host log: {}; server log: {}",
+                host.0.child().try_wait().unwrap(),
+                fs::read_to_string(&log).unwrap(),
+                fs::read_to_string(server_root.join("role-stderr")).unwrap()
+            );
+            std::panic::resume_unwind(error);
+        }
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let request = |request: &capyctl_agent::control_socket::ControlRequest| {
+            runtime
+                .block_on(capyctl_agent::control_socket::request(
+                    &host_root.join("control.sock"),
+                    request,
+                    std::time::Duration::from_secs(10),
+                ))
+                .unwrap()
+        };
+        let reply = request(&capyctl_agent::control_socket::ControlRequest::List);
+        assert_eq!(
+            reply["accepted"]["available-vllm"]["engine"], "vllm",
+            "{reply}"
+        );
+        assert!(reply["accepted"].get("historical-trt").is_none(), "{reply}");
+        let warning = fs::read_to_string(&log).unwrap();
+        assert!(warning.contains("profile historical-trt"), "{warning}");
+        assert!(
+            warning.contains("capyctl engine remove historical-trt"),
+            "{warning}"
+        );
+        assert!(
+            warning.contains("engine_unavailable_in_release:tensorrt_llm"),
+            "{warning}"
+        );
+
+        if inline {
+            let mut document =
+                capyctl_config::parse_document(&fs::read_to_string(&host_config).unwrap()).unwrap();
+            document["runtime_profiles"]["reloaded-trt"] = held;
+            fs::write(&host_config, document.to_string()).unwrap();
+        } else {
+            file.profiles.insert("reloaded-trt".into(), held);
+            fs::write(&path, file.render(2)).unwrap();
+        }
+        let reply = request(&capyctl_agent::control_socket::ControlRequest::Add);
+        assert_eq!(reply["ok"], true, "{reply}");
+        let reply = request(&capyctl_agent::control_socket::ControlRequest::List);
+        assert_eq!(
+            reply["accepted"]["available-vllm"]["engine"], "vllm",
+            "{reply}"
+        );
+        assert!(reply["accepted"].get("reloaded-trt").is_none(), "{reply}");
+        let warning = fs::read_to_string(&log).unwrap();
+        assert!(warning.contains("profile reloaded-trt"), "{warning}");
+        assert!(
+            warning.contains("capyctl engine remove reloaded-trt"),
+            "{warning}"
+        );
+        host.stop();
+        server.stop();
+    }
 }
 
 fn revoke(

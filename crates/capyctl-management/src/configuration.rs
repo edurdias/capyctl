@@ -969,13 +969,17 @@ fn registry_targets(
     let mut any_published = false;
     for selector in &allowed {
         let publication = store
-            .host_publication(selector)
+            .host_publication_source(selector)
             .map_err(|_| ConfigurationFailure::Internal)?;
-        any_published |= publication.is_some();
         let document = publication
             .and_then(|publication| serde_json::from_str::<Value>(&publication.config_json).ok())
             .unwrap_or(Value::Null);
-        published.push((selector.clone(), document));
+        if spec.placement.selector_matches(
+            &capyctl_config::instances::host_labels(&document).unwrap_or_default(),
+        ) {
+            any_published |= !document.is_null();
+            published.push((selector.clone(), document));
+        }
     }
     let profile = if fail_fast && any_published {
         Some(require_published(config_json, published)?)
@@ -1021,6 +1025,32 @@ fn registry_targets(
             ));
             continue;
         }
+        // The retained source supplies diagnostics only; executable authority
+        // below still comes exclusively from the filtered approved document.
+        let source: Value = serde_json::from_str(
+            &store
+                .host_publication_source(selector)
+                .map_err(|_| ConfigurationFailure::Internal)?
+                .ok_or(ConfigurationFailure::ReconciliationRequired)?
+                .config_json,
+        )
+        .map_err(|_| ConfigurationFailure::Internal)?;
+        let host_profile = config["runtime_profile"].as_str().and_then(|requested| {
+            capyctl_config::deployment_defaults::profile_on_host(requested, &source)
+        });
+        // SPEC R01/T49; ADR 0038 amendment A3: a held-out profile refuses
+        // this host without vetoing another host's runnable match.
+        if let Some(engine) = host_profile
+            .as_ref()
+            .and_then(|name| source["runtime_profiles"][name]["engine"].as_str())
+            .and_then(capyctl_config::engine_policy::Engine::from_name)
+        {
+            if let Err(error) = capyctl_config::registration::check_release_availability(engine) {
+                let reason = error.to_string();
+                single = Some(refuse(error.into(), &reason, &mut refusals));
+                continue;
+            }
+        }
         if original["runtime_profiles"]
             .as_object()
             .is_none_or(|profiles| profiles.is_empty())
@@ -1053,9 +1083,6 @@ fn registry_targets(
         // decisions custom engine needs both. ADR 0039 §15: nor one on a
         // TensorFold native profile on a host that did not declare
         // `tensorfold_native`.
-        let host_profile = config["runtime_profile"].as_str().and_then(|requested| {
-            capyctl_config::deployment_defaults::profile_on_host(requested, &original)
-        });
         let published = |name: &String| &original["runtime_profiles"][name];
         let custom = host_profile.as_ref().is_some_and(|name| {
             published(name)["engine"].as_str()
@@ -1337,10 +1364,29 @@ fn require_published(
         .as_str()
         .unwrap_or_default()
         .to_owned();
-    if published.iter().any(|(_, document)| {
-        capyctl_config::deployment_defaults::profile_on_host(&profile, document).is_some()
-    }) {
-        Ok(profile)
+    let mut held_out = None;
+    for (_, document) in &published {
+        if let Some(name) = capyctl_config::deployment_defaults::profile_on_host(&profile, document)
+        {
+            // SPEC R01/T49; ADR 0038 amendment A3: only refuse the whole
+            // deployment when no eligible host offers a runnable match.
+            if let Some(engine) = document["runtime_profiles"][&name]["engine"]
+                .as_str()
+                .and_then(capyctl_config::engine_policy::Engine::from_name)
+            {
+                if let Err(mut error) =
+                    capyctl_config::registration::check_release_availability(engine)
+                {
+                    error.path = format!("runtime_profiles.{name}.engine");
+                    held_out = Some(error);
+                    continue;
+                }
+            }
+            return Ok(profile);
+        }
+    }
+    if let Some(error) = held_out {
+        Err(error.into())
     } else {
         Err(ConfigurationFailure::ProfileNotPublished {
             profile,

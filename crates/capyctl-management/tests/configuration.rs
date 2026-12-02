@@ -78,6 +78,275 @@ async fn json_response(response: axum::response::Response) -> Value {
     serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap()).unwrap()
 }
 
+fn hold_out_profile(host: &mut Value, version: &str) {
+    let profile = &mut host["runtime_profiles"]["local"];
+    profile["engine"] = json!("tensorrt-llm");
+    profile["executable"] = json!("/opt/tensorrt-llm/bin/trtllm-serve");
+    profile["build_fingerprint"] = json!(version);
+    profile["args"] = json!([]);
+    profile["env"] = json!({});
+    profile["security"]["deep_park"] = json!("disabled");
+}
+
+// T49 T07 (SPEC R01; ADR 0038 amendment): explicit held-out profiles are
+// refused before a create or replacement can admit durable runtime work.
+#[tokio::test]
+async fn a_tensorrt_llm_deployment_is_refused_before_embedded_admission() {
+    for version in ["1.2.1", "1.4.0rc3"] {
+        for requested in ["local", "tensorrt-llm"] {
+            let (_directory, state, mut config, mut host) = fixture();
+            let created = json_response(
+                app(state.clone(), host.clone())
+                    .oneshot(request(
+                        "POST",
+                        "/management/v1/deployments",
+                        "original",
+                        json!({"config":config,"activate":false}),
+                    ))
+                    .await
+                    .unwrap(),
+            )
+            .await;
+            let id = created["deployment_id"].as_str().unwrap();
+            hold_out_profile(&mut host, version);
+            config["runtime_profile"] = json!(requested);
+            config["residency"] = json!("restart_only");
+            config["engine_config"] = json!({"memory":{"kv_cache":"4GiB"}});
+            let router = app(state.clone(), host);
+            let replacement = format!("/management/v1/deployments/{id}");
+            for (method, path, body) in [
+                (
+                    "POST",
+                    "/management/v1/deployments",
+                    json!({"config":config,"activate":false}),
+                ),
+                (
+                    "PUT",
+                    replacement.as_str(),
+                    json!({"config":config,"expected_revision":1}),
+                ),
+            ] {
+                let response = router
+                    .clone()
+                    .oneshot(request(method, path, method, body))
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), 400, "{version} {requested} {method}");
+                let body = json_response(response).await;
+                assert_eq!(body["error"]["code"], "invalid_config", "{body}");
+                let message = body["error"]["message"].as_str().unwrap();
+                assert!(
+                    message.contains("engine_unavailable_in_release:tensorrt_llm"),
+                    "{body}"
+                );
+                assert!(message.contains("0.2.x"), "{body}");
+                assert_eq!(body["error"]["retryable"], false);
+                assert!(body["error"]["operation_id"].is_null());
+            }
+            let owner = state.lock().unwrap();
+            assert_eq!(owner.store().deployment_count().unwrap(), 1);
+            assert_eq!(
+                owner
+                    .store()
+                    .effective_configuration(id)
+                    .unwrap()
+                    .unwrap()
+                    .revision,
+                1
+            );
+            assert!(owner.store().runtime_binding(id).unwrap().is_none());
+            assert!(owner.store().resource_snapshot().unwrap().owners.is_empty());
+        }
+    }
+}
+
+// Model either a pre-holdout approval or a current source publication.
+// Current approval filters TRT, while retaining its name for diagnostics.
+fn held_out_host(
+    directory: &std::path::Path,
+    state: &Arc<Mutex<OwnedCoordinatorState>>,
+    name: &str,
+    digest: char,
+    profile_name: &str,
+    legacy: bool,
+) -> String {
+    let id = publish_host(state, name, digest, json!({}));
+    let owner = state.lock().unwrap();
+    let mut document: Value = serde_json::from_str(
+        &owner
+            .store()
+            .host_publication(&id)
+            .unwrap()
+            .unwrap()
+            .config_json,
+    )
+    .unwrap();
+    hold_out_profile(&mut document, "1.4.0rc3");
+    let profile = document["runtime_profiles"]
+        .as_object_mut()
+        .unwrap()
+        .remove("local")
+        .unwrap();
+    document["runtime_profiles"][profile_name] = profile;
+    document["resource_policy"]["labels"] = json!({"holdout":"yes"});
+    if !legacy {
+        owner
+            .store()
+            .publish_host_configuration(&capyctl_store::host_publication::HostPublication {
+                host_id: id.clone(),
+                config_json: document.to_string(),
+                boot_id: "boot-a".into(),
+                fingerprint: capyctl_config::remote_resources::policy_fingerprint(&document),
+                received_at_ms: 1000,
+            })
+            .unwrap();
+        let approved: Value = serde_json::from_str(
+            &owner
+                .store()
+                .host_publication(&id)
+                .unwrap()
+                .unwrap()
+                .config_json,
+        )
+        .unwrap();
+        assert!(approved["runtime_profiles"].get(profile_name).is_none());
+        return id;
+    }
+    rusqlite::Connection::open(directory.join("srv.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE approved_host_publications SET config_json=?2, fingerprint=?3 WHERE host_id=?1",
+            rusqlite::params![
+                id,
+                document.to_string(),
+                capyctl_config::remote_resources::policy_fingerprint(&document)
+            ],
+        )
+        .unwrap();
+    rusqlite::Connection::open(directory.join("srv.sqlite3"))
+        .unwrap()
+        .execute("DELETE FROM raw_host_publications WHERE host_id=?1", [&id])
+        .unwrap();
+    id
+}
+
+// T49 T07 (SPEC R01; ADR 0038 amendment A3): no held-out-only registry
+// deployment is admitted, while a runnable host wins in either host order.
+#[tokio::test]
+async fn registry_holdout_refuses_only_the_unavailable_hosts() {
+    for (requested, legacy) in [
+        ("local", true),
+        ("vllm", true),
+        ("local", false),
+        ("vllm", false),
+    ] {
+        for held_out_first in [true, false] {
+            let (directory, state, mut config, _) = fixture();
+            held_out_host(
+                directory.path(),
+                &state,
+                "host-held",
+                'e',
+                requested,
+                legacy,
+            );
+            let available = publish_host(&state, "host-available", 'f', json!({}));
+            config.as_object_mut().unwrap().remove("host");
+            config["devices"] = json!([{"sharing":"shared"}]);
+            for phase in ["cold", "ready", "parking", "wake"] {
+                config["resources"][phase]["devices"] = json!([{"sharing":"shared"}]);
+            }
+            config["runtime_profile"] = json!(requested);
+            config["placement"] = json!({"hosts": if held_out_first {
+                vec!["host-held", "host-available"]
+            } else {
+                vec!["host-available", "host-held"]
+            }});
+            let router = support::composed(
+                ManagementCredentials::from_trusted_resolver(MANAGEMENT, INFERENCE).unwrap(),
+                configuration_router(Arc::new(
+                    SharedConfigurationSource::from_registry(state.clone(), "owner").unwrap(),
+                )),
+            );
+            let response = router
+                .clone()
+                .oneshot(request(
+                    "POST",
+                    "/management/v1/deployments",
+                    "mixed",
+                    json!({"config":config,"activate":false}),
+                ))
+                .await
+                .unwrap();
+            let status = response.status();
+            let body = json_response(response).await;
+            assert_eq!(status, 202, "{requested} {held_out_first}: {body}");
+            let snapshot = state.lock().unwrap().store().snapshot().unwrap();
+            let deployment = snapshot
+                .deployments
+                .iter()
+                .find(|d| d.id == body["deployment_id"].as_str().unwrap())
+                .unwrap();
+            assert!(deployment
+                .hosts
+                .iter()
+                .any(|host| { host.host_id == available && host.outcome == "resolved" }));
+            assert!(deployment.hosts.iter().any(|host| {
+                host.host_id == "host-held"
+                    && host.outcome == "refused"
+                    && host.diagnostic.as_deref().is_some_and(|reason| {
+                        reason.contains("engine_unavailable_in_release:tensorrt_llm")
+                    })
+            }));
+
+            // An otherwise runnable host outside placement cannot defeat the
+            // explicit refusal; neither can several held-out hosts together.
+            held_out_host(
+                directory.path(),
+                &state,
+                "host-held-two",
+                'a',
+                requested,
+                legacy,
+            );
+            config["residency"] = json!("restart_only");
+            config["engine_config"] = json!({"memory":{"kv_cache":"4GiB"}});
+            for (hosts, requested_profile, selector) in [
+                (json!(["host-held"]), requested, json!({})),
+                (json!(["host-held"]), "tensorrt-llm", json!({})),
+                (json!(["host-held", "host-held-two"]), requested, json!({})),
+                (
+                    json!(["host-held", "host-available"]),
+                    requested,
+                    json!({"holdout":"yes"}),
+                ),
+            ] {
+                config["runtime_profile"] = json!(requested_profile);
+                config["placement"] = json!({"hosts":hosts,"selector":selector});
+                let response = router
+                    .clone()
+                    .oneshot(request(
+                        "POST",
+                        "/management/v1/deployments",
+                        "held-only",
+                        json!({"config":config,"activate":false}),
+                    ))
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), 400);
+                let body = json_response(response).await;
+                assert_eq!(body["error"]["code"], "invalid_config", "{body}");
+                assert!(body["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("engine_unavailable_in_release:tensorrt_llm"));
+                assert_eq!(body["error"]["retryable"], false);
+                assert_eq!(state.lock().unwrap().store().deployment_count().unwrap(), 1);
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn authenticated_configuration_accepts_replays_and_replaces_without_runtime_effects() {
     let (_directory, state, mut config, host) = fixture();

@@ -117,6 +117,12 @@ pub const MIGRATIONS: &[&str] = &[
     SCHEMA_V64,
     // ADR 0008 / T34: sanitized source failure context, separate from reason.
     "ALTER TABLE model_sources ADD COLUMN detail TEXT NOT NULL DEFAULT '';",
+    // SPEC R01/T49; ADR 0038: retain the authenticated source separately
+    // from release-filtered approval, for diagnostics and live republication.
+    "CREATE TABLE IF NOT EXISTS raw_host_publications (
+       host_id TEXT PRIMARY KEY REFERENCES enrolled_hosts(host_id),
+       config_json TEXT NOT NULL, fingerprint TEXT NOT NULL
+     );",
 ];
 
 /// The newest schema version this binary knows how to read and write.
@@ -280,6 +286,71 @@ pub(crate) fn apply_through(conn: &Connection, last: i64) -> Result<(), StoreErr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // T49 T33 T34 (SPEC R01; ADR 0038; ADR 0008): both the published
+    // candidate (64) and main (65) advance without losing approved documents
+    // or source failures. The authenticated raw publication starts empty.
+    #[test]
+    fn the_holdout_migration_preserves_existing_publications() {
+        for previous in [64, 65] {
+            let conn = Connection::open_in_memory().unwrap();
+            apply_through(&conn, previous).unwrap();
+            conn.execute(
+                "INSERT INTO enrolled_hosts(host_id,host_name,key_digest,revoked) VALUES('h','host','digest',0)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO approved_host_publications VALUES('h','original','boot','fingerprint',1)",
+                [],
+            )
+            .unwrap();
+            conn.execute_batch(
+                "INSERT INTO model_sources(deployment_id,revision,host_id,source_key,state,bytes_done,bytes_total,reason,terminal,updated_at_ms)
+                 VALUES('a',1,'h','sources/http/w','failed',0,0,'io_error',0,7);",
+            )
+            .unwrap();
+            if previous == 65 {
+                conn.execute_batch("UPDATE model_sources SET detail='read: weights: io_error';")
+                    .unwrap();
+            }
+            apply(&conn).unwrap();
+            let approved: String = conn
+                .query_row(
+                    "SELECT config_json FROM approved_host_publications WHERE host_id='h'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(approved, "original");
+            let detail: String = conn
+                .query_row("SELECT detail FROM model_sources", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(
+                detail,
+                if previous == 64 {
+                    ""
+                } else {
+                    "read: weights: io_error"
+                }
+            );
+            let raw_count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM raw_host_publications", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(raw_count, 0);
+            let stamps: Vec<i64> = conn
+                .prepare("SELECT version FROM schema_migrations ORDER BY version")
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            assert_eq!(stamps, (1..=latest_version()).collect::<Vec<_>>());
+            apply(&conn).unwrap();
+        }
+    }
 
     // T33: ambiguous pre-release version stamps never select a released
     // migration, including when no migration would otherwise be needed.

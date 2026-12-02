@@ -72,6 +72,25 @@ impl HostControl {
         let loaded =
             HostConfig::load_with_overrides(&self.document, &self.engines, &self.running.overrides)
                 .map_err(invalid)?;
+        // SPEC R01/T49, ADR 0038: reload names skipped inline and registered
+        // profiles while continuing to publish every available engine.
+        for profile in &loaded.skipped_profiles {
+            let warning = profile.warning(&self.document);
+            capyctl_domain::role_log::notice(
+                capyctl_domain::role_log::Level::Warning,
+                warning.strip_prefix("warning: ").unwrap_or(&warning),
+            );
+        }
+        if let Ok(file) = capyctl_config::registration::EnginesFile::load_with_custom(&self.engines)
+        {
+            for profile in file.runnable().1 {
+                let warning = profile.warning(&self.engines);
+                capyctl_domain::role_log::notice(
+                    capyctl_domain::role_log::Level::Warning,
+                    warning.strip_prefix("warning: ").unwrap_or(&warning),
+                );
+            }
+        }
         // Owner decisions 2026-09-25: the models directory, the model-source
         // policy and the engine settings (runtime directory, port range and
         // the `local_engine` profiles) were resolved at start (flags,
@@ -82,7 +101,8 @@ impl HostControl {
             &self.running.document,
             &mut document,
         );
-        let config = HostConfig::parse(&document.to_string()).map_err(invalid)?;
+        let mut config = HostConfig::parse(&document.to_string()).map_err(invalid)?;
+        config.held_out_profiles = loaded.held_out_profiles;
         // ADR 0018 §3: everything outside runtime_profiles needs a restart.
         if !only_profiles_differ(&self.running.document, &config.document) {
             return Err(refused(
@@ -103,7 +123,9 @@ impl HostControl {
             Err(reply) => return reply,
         };
         let accepted = self.updates.profiles().accepted();
-        if set.fingerprint == accepted.fingerprint {
+        if set.fingerprint == accepted.fingerprint
+            && set.config.held_out_profiles == accepted.config.held_out_profiles
+        {
             return json!({"ok": true, "published": "unchanged"});
         }
         let dropped = removed_profiles(&accepted.config.document, &set.config.document);

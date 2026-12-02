@@ -3,12 +3,11 @@
 **Status:** Accepted (2026-10-27). Proposed 2026-10-25; the owner answered every open
 question on 2026-10-27, and the answers are recorded below ("Owner decisions of
 2026-10-27"). Three answers differ from the recommendations: Open MPI and the CUDA 13.1
-toolkit are installed system-wide on host A (decision 4), the 1.3 and 1.4 pre-releases are
-qualified with their own rows in 0.2.0 (decision 7, §2a), and the engine kind is
-`tensorrt-llm` (decision 8). Target release 0.2.0 (retargeted from 0.1.9 on 2026-10-27,
-after 0.1.9 shipped with ADR 0035 only). Implemented for 0.2.0 with the SPEC, guide and
-operations texts this ADR lists; the live rows TR1–TR11, TR1a–TR11a and TR1b–TR11b have not
-run, so no version is in the verified set yet.
+toolkit are installed system-wide on host A (decision 4), the 1.3 and 1.4 pre-releases were
+originally intended for qualification in 0.2.0 (decision 7, §2a), and the engine kind is
+`tensorrt-llm` (decision 8). **Target release: 0.2.x, not 0.2.0**, by the
+accepted owner amendment of 2026-11-11, confirmed 2026-11-30. The implementation
+is retained, but the release holdout applies even to uncertified installations.
 **Amends (with the implementation):** `SPEC.md` §1.1 (R01, supported engines), §9.4 (later
 backends), §20 (T49, live rows TR1–TR11 for 1.2.1, TR1a–TR11a for the 1.3 pre-release and
 TR1b–TR11b for the 1.4 pre-release); ADR 0018 §1 (a sixth installation kind: detection, the
@@ -24,6 +23,38 @@ shape this follows), ADR 0030 (decision models), ADR 0031 §6 and §7 (engines w
 idle signal; the loopback listener check), ADR 0032 (cancelled-request settlement), ADR
 0033 and ADR 0034 (LMCache), ADR 0035 (several GPUs on one host), ADR 0036 (embeddings),
 ADR 0037 (trace context).
+
+### Accepted amendment: owner decision of 2026-11-11 — release holdout
+
+This ADR remains **Accepted**. TensorRT-LLM is unavailable in CapyCTL 0.2.0
+and returns in 0.2.x. This supersedes the original target and permission to
+run uncertified TensorRT-LLM installations in 0.2.0 (SPEC R01, §9.4, T49).
+
+CapyCTL requires `TLLM_WORKER_USE_SINGLE_PROCESS=1`. In TensorRT-LLM 1.2.1
+and 1.4.0rc3, this mode leaves the iteration statistics consumed by
+`/metrics` empty, so CapyCTL cannot prove the KV pool. The upstream
+[1.2.1 worker](https://github.com/NVIDIA/TensorRT-LLM/blob/v1.2.1/tensorrt_llm/executor/worker.py#L83-L86)
+and [proxy](https://github.com/NVIDIA/TensorRT-LLM/blob/v1.2.1/tensorrt_llm/executor/proxy.py#L396-L405),
+and [1.4.0rc3 worker](https://github.com/NVIDIA/TensorRT-LLM/blob/v1.4.0rc3/tensorrt_llm/executor/worker.py#L83-L86)
+and [proxy](https://github.com/NVIDIA/TensorRT-LLM/blob/v1.4.0rc3/tensorrt_llm/executor/proxy.py#L396-L405)
+record the statistics wiring. Readiness and single-process ownership must
+not be weakened to bypass this blocker.
+
+Registration, explicit local-engine configuration, deployment admission and
+launch refuse `engine_unavailable_in_release:tensorrt_llm` before probing,
+fingerprinting or writing. Custom versions and deep-park requests do not
+bypass the gate. Detection and the interactive picker omit the engine.
+`engine add` reports exit 5; explicit validation and management actions use
+`invalid_config` with the holdout reason in the message.
+
+Historical profiles in `engines.yaml` and host `runtime_profiles` are
+skipped at start, publication and reload, with a warning naming each
+profile and `capyctl engine remove <name>`. Other profiles continue. A
+deployment naming a held-out profile is refused with the same reason.
+Source files are not rewritten. Protocol and stored engine kinds remain
+decodable for mixed-version operation and release-candidate databases.
+Low-level integration tests remain meaningful; the TR rows still gate the
+0.2.x return.
 
 ## Context
 
