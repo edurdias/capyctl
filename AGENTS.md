@@ -143,7 +143,7 @@ never push to `main` directly. Never publish a GitHub release; the owner publish
   may start by itself, so every live run keeps a guard against GPU processes it
   did not start. A live run isolates its model-source store as well as its state.
 - Do not change engine environments, drivers, or reboot hosts. The engine virtual
-  environments and historical approvals (list updated 2026-11-30):
+  environments and historical approvals (list updated 2026-12-01):
   - both hosts: SGLang 0.5.21, SGLang 0.5.22 (approved 2026-10-17, for decision
     models), vLLM 0.30.0, TensorFold 0.6.5 and TensorFold 0.6.6
     (on host B, each TensorFold venv is a byte-identical copy of host A's, made with
@@ -205,6 +205,29 @@ never push to `main` directly. Never publish a GitHub release; the owner publish
     exporter, a tracing copy of vLLM 0.33.0. The approved recipe was the
     aarch64 form of the old live branch's `scripts/live/v020/setup.sh`;
     each environment retains its freeze and fingerprint;
+  - host A, approved 2026-12-01, made 2026-12-01, for 0.2.0 qualification:
+    llama.cpp v1.1.0 (~/llamacpp-v1.1.0, commit 171527522610996f5f0acf12334e185156ca8f44,
+    CUDA architecture 121a-real); vLLM 0.34.0 (~/vllm-0.34.0-venv,
+    Python 3.12.14, torch 2.14.0+cu130, official aarch64 wheels, without
+    LMCache); TensorFold 1.3.7 (~/tensorfold-1.3.7, checksum-verified aarch64
+    release). Existing installations and system packages remain unchanged;
+  - host A, approved 2026-12-01, made 2026-12-01, for LMCache 0.5.8
+    qualification: ~/sglang-0.5.23-lmcache058-venv (copy of SGLang 0.5.23,
+    source-built against its torch 2.14.1+cu130) and
+    ~/vllm-0.33.0-lmcache058-venv (copy of vLLM 0.33.0, source-built against
+    its torch 2.14.0+cu130), both TORCH_CUDA_ARCH_LIST=12.1 and MAX_JOBS=2.
+    Engine and torch versions and package fingerprints remain unchanged;
+    normal resolution adjusted dependencies only in the new copies;
+  - host A, deliberately not made 2026-12-01:
+    ~/vllm-0.34.0-lmcache058-venv. LMCache 0.5.8 caps opentelemetry-api at
+    1.40.0 while vLLM 0.34.0 requires 1.45.1 or newer; no override was
+    approved for this pair;
+  - owner decisions 2026-12-01, for 0.2.0: target the newest stable release
+    of each engine (llama.cpp v1.1.0, vLLM 0.34.0, SGLang 0.5.23,
+    TensorFold 1.3.7, LMCache 0.5.8), each audited and then qualified
+    separately. Qualify LMCache 0.5.8 with vLLM 0.33.0 and SGLang 0.5.23,
+    and vLLM 0.34.0 without LMCache. Build, version and import checks are
+    not live qualification. CPU and Fake-engine tests are not qualification;
   - the maintainer's discrete-GPU laptop, approved 2026-11-13 for LC13–LC16
     (ADR 0034), in the home directory: separate vLLM 0.33.0 and SGLang 0.5.23
     environments, each with LMCache 0.5.7 source-built against its own torch,
