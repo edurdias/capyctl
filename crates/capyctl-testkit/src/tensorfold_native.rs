@@ -41,6 +41,7 @@ pub enum NativeRelease {
     V1_0_0,
     V1_1_5,
     V1_2_6,
+    V1_3_7,
 }
 
 impl NativeRelease {
@@ -49,6 +50,7 @@ impl NativeRelease {
             Self::V1_0_0 => "1.0.0",
             Self::V1_1_5 => "1.1.5",
             Self::V1_2_6 => "1.2.6",
+            Self::V1_3_7 => "1.3.7",
         }
     }
 
@@ -57,18 +59,24 @@ impl NativeRelease {
     fn unserved_tail(self) -> &'static str {
         match self {
             Self::V1_0_0 => "serve this command with --engine python",
-            Self::V1_1_5 | Self::V1_2_6 => {
+            Self::V1_1_5 | Self::V1_2_6 | Self::V1_3_7 => {
                 "the Python engine 0.6.6 serves it: python -m pip install \
                  git+https://github.com/ashhart/TensorFold.git@v0.6.6"
             }
         }
     }
 
-    fn flags(self) -> &'static [Flag] {
-        match self {
+    fn flags(self) -> impl Iterator<Item = &'static Flag> {
+        let base = match self {
             Self::V1_0_0 => FLAGS_1_0_0,
-            Self::V1_1_5 | Self::V1_2_6 => FLAGS_1_1_5,
-        }
+            Self::V1_1_5 | Self::V1_2_6 | Self::V1_3_7 => FLAGS_1_1_5,
+        };
+        let additions = if self == Self::V1_3_7 {
+            FLAGS_1_3_7
+        } else {
+            &[]
+        };
+        additions.iter().chain(base)
     }
 }
 
@@ -322,6 +330,33 @@ const FLAGS_1_1_5: &[Flag] = &[
     switch("--cortheon", true),
 ];
 
+/// ADR 0039 amendment 2026-12-01: v1.3.7 `server/cli.zig`,
+/// `connection_cli.zig`, `voice_cli.zig`: additions and changed served
+/// rows before the unchanged common rows. This models parser shape, not
+/// config-file expansion, device admission or a capabilities capture.
+const FLAGS_1_3_7: &[Flag] = &[
+    served("--config"),
+    served("--unix-socket"),
+    served("--listen-fd"),
+    append("--cors-origin"),
+    append("--trusted-proxy"),
+    served("--pp"),
+    served("--max-connections"),
+    served("--max-connections-per-address"),
+    switch("--log-json", true),
+    switch("--cache-salt-per-key", true),
+    switch("--tool-think-close", true),
+    switch("--execution-witness", true),
+    switch("--confidential", true),
+    switch("--request-voices", true),
+    switch("--manage-voices", true),
+    choice("--vision-image-share", &["request", "fixed"], true),
+    served("--prompt-cache-disk"),
+    served("--decode-share"),
+    switch("--loop-guard-stop", true),
+    choice("--profile", &["stable"], true),
+];
+
 /// What a `serve` command line the fake accepted says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServeArgs {
@@ -389,7 +424,7 @@ pub fn parse_serve(release: NativeRelease, args: &[String]) -> Result<ServeArgs,
             Some((name, value)) => (name, Some(value.to_owned())),
             None => (token.as_str(), None),
         };
-        let Some(flag) = release.flags().iter().find(|flag| flag.name == name) else {
+        let Some(flag) = release.flags().find(|flag| flag.name == name) else {
             return Err(usage(format!("unrecognized arguments: {token}")));
         };
         let mut value = None;
@@ -463,6 +498,8 @@ pub enum NativeHealthMode {
     Unavailable,
     /// 1.1.5: 503 `{"status": "draining", "requests_in_progress": n}`.
     Draining,
+    /// Native idle-unload stub: 503 health and no engine work gauges.
+    Parked,
 }
 
 struct Shared {
@@ -592,7 +629,9 @@ impl FakeTensorfoldNative {
             self.shared.release != NativeRelease::V1_0_0
                 || !matches!(
                     mode,
-                    NativeHealthMode::Unavailable | NativeHealthMode::Draining
+                    NativeHealthMode::Unavailable
+                        | NativeHealthMode::Draining
+                        | NativeHealthMode::Parked
                 ),
             "1.0.0 has no 503 on /health"
         );
@@ -646,7 +685,7 @@ async fn health(State(shared): State<Arc<Shared>>) -> Response {
             StatusCode::SERVICE_UNAVAILABLE,
             format!("{{\"status\": \"draining\", \"requests_in_progress\": {running}}}"),
         ),
-        NativeHealthMode::Unavailable => json_response(
+        NativeHealthMode::Unavailable | NativeHealthMode::Parked => json_response(
             StatusCode::SERVICE_UNAVAILABLE,
             "{\"status\": \"unavailable\"}".into(),
         ),
@@ -685,10 +724,17 @@ async fn models(State(shared): State<Arc<Shared>>) -> Json<Value> {
             let mut model =
                 json!({"id": id, "object": "model", "created": 1, "owned_by": "tensorfold"});
             // ADR 0039: 1.2.6 discovery extensions preserve model identity.
-            if shared.release == NativeRelease::V1_2_6 {
+            if matches!(
+                shared.release,
+                NativeRelease::V1_2_6 | NativeRelease::V1_3_7
+            ) {
                 model["capabilities"] = json!({"reasoning": true, "tools": true});
                 model["context_length"] = json!(32768);
                 model["max_model_len"] = json!(32768);
+            }
+            if shared.release == NativeRelease::V1_3_7 {
+                model["input_types"] = json!(["text"]);
+                model["capabilities"]["reasoning_optional"] = json!(false);
             }
             model
         })
@@ -699,6 +745,14 @@ async fn models(State(shared): State<Arc<Shared>>) -> Json<Value> {
 async fn metrics(State(shared): State<Arc<Shared>>) -> Response {
     if shared.metrics_held.load(Ordering::SeqCst) {
         tokio::time::sleep(Duration::from_secs(3600)).await;
+    }
+    // v1.3.7 status_routes.zig/metrics.zig: parked work is absent, not 0.
+    if *shared.health.lock().unwrap() == NativeHealthMode::Parked {
+        return (
+            [(axum::http::header::CONTENT_TYPE, "text/plain")],
+            "tensorfold:engine_parked 1\ntensorfold:open_connections 7\n",
+        )
+            .into_response();
     }
     let running = shared.running.load(Ordering::SeqCst);
     let waiting = shared.waiting.load(Ordering::SeqCst);
@@ -716,6 +770,11 @@ async fn metrics(State(shared): State<Arc<Shared>>) -> Response {
          # TYPE tensorfold:num_requests_waiting gauge\n\
          tensorfold:num_requests_waiting {waiting}\n"
     );
+    let body = if shared.release == NativeRelease::V1_3_7 {
+        format!("{body}tensorfold:engine_parked 0\ntensorfold:open_connections 7\n")
+    } else {
+        body
+    };
     (
         [(
             axum::http::header::CONTENT_TYPE,

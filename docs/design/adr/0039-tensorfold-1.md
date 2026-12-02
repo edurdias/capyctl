@@ -31,6 +31,186 @@ or idle (§11). The [release](https://github.com/ashhart/TensorFold/releases/tag
 and [runtime requirements](https://github.com/ashhart/TensorFold/blob/v1.2.6/RUNTIME.md)
 are installation evidence, not CapyCTL live qualification.
 
+### Amendment (2026-12-01): native 1.3.7 compatibility, not certification
+
+**Accepted:** the owner's 2026-12-01 decision targets the compiled stable
+release 1.3.7 for 0.2.0. This supersedes 1.2.6 as the current compatibility
+target, not as live evidence. The certification tables and verified set do
+not change. CPU and Fake-engine tests are not qualification.
+
+#### Evidence and limits
+
+Read the release notes for [1.3.0](https://github.com/ashhart/TensorFold/releases/tag/v1.3.0),
+[1.3.1](https://github.com/ashhart/TensorFold/releases/tag/v1.3.1),
+[1.3.2](https://github.com/ashhart/TensorFold/releases/tag/v1.3.2),
+[1.3.3](https://github.com/ashhart/TensorFold/releases/tag/v1.3.3),
+[1.3.4](https://github.com/ashhart/TensorFold/releases/tag/v1.3.4),
+[1.3.5](https://github.com/ashhart/TensorFold/releases/tag/v1.3.5),
+[1.3.6](https://github.com/ashhart/TensorFold/releases/tag/v1.3.6) and
+[1.3.7](https://github.com/ashhart/TensorFold/releases/tag/v1.3.7).
+Compared the published source at 1.2.6 (`6e9af930261a88bb28ac0bfb157ce8e57e9eea07`)
+with [1.3.7](https://github.com/ashhart/TensorFold/tree/v1.3.7)
+(`b336654937bfbee9035af9459f77c8d6fc8aebf1`): `zig/src/server/cli.zig`,
+`cli_args.zig`, `cli_config.zig`, `connection_cli.zig`, `voice_cli.zig`,
+`cli_capabilities.zig`, `status_routes.zig`, `metrics.zig`, `load_metrics.zig`,
+`routes.zig`, `cancel_ids.zig`, `confidential.zig`, `request_log.zig`,
+`zig/src/native/cuda_memory.zig`, the environment registry and its
+[published inventory](https://github.com/ashhart/TensorFold/blob/v1.3.7/docs/environment-names.md),
+[API](https://github.com/ashhart/TensorFold/blob/v1.3.7/docs/api.md) and
+[runtime requirements](https://github.com/ashhart/TensorFold/blob/v1.3.7/packaging/RUNTIME.md).
+These are source/interface claims, not observations of the release executable.
+No engine archive was downloaded or executed, no package was installed, and
+no engine environment was made.
+
+No published 1.3.7 capabilities document was found in the tagged JSON/JSONL
+files or release assets. `web/tensorfold_web/data/native-version.json` is
+version metadata, not capabilities. Do not relabel 1.2.6's document or
+manufacture `tensorfold-capabilities-1.3.7.json`: the real document is owed
+from TF1/TF11. Archive contents, ELF dependencies, effective defaults,
+schema output on each architecture, memory-cap enforcement, readiness,
+cancellation latency and parked counters are owed from the binary's live
+run. Source availability does not prove the compiled assets match it.
+
+#### Command and configuration policy
+
+The combined `serve` flag tables add fifteen names against 1.2.6; none is
+removed or renamed. Exact matching and `--name=value` remain. Flat TOML
+`--config` is explicit, not automatically read: keys are flag names without
+`--`, `model` can replace the positional checkpoint, CLI values win, CLI
+repeatable flags replace file lists, and relative paths start at the file.
+CapyCTL reserves it rather than attempting to validate a second config.
+
+| New option | CapyCTL decision |
+|---|---|
+| `--config` | Reserved: can select a different model, listeners, keys and persisted state. |
+| `--listen-fd` | Reserved beside `--unix-socket`: the parent-supplied Unix listener is not CapyCTL's TCP listener. |
+| `--cors-origin`, `--trusted-proxy` | Reserved beside `--allowed-host`/`--allowed-origin`; admission and proxy identity stay closed. Also reserve the existing `--allowed-controls` route policy. |
+| `--pp` | Reserved beside `--tp`, `--rank`, `--master`, `--master-port`. Upstream accepts TP 1–64 subject to family and PP 1 only; CapyCTL still runs one GPU, no group. |
+| `--confidential` | Reserved, not rendered for zero retention: upstream refuses all `TENSORFOLD_*` settings, including the memory cap and reserve CapyCTL must render. Its startup-only protection is not CapyCTL's retention contract. |
+| `--manage-voices` | Ordinary under standard retention; refused `retention_zero:engine_disk` under zero, since reference audio and transcripts persist in the voice catalog. |
+| `--request-voices` | Ordinary; inline speech input, not a persistence switch. |
+| `--max-connections`, `--max-connections-per-address` | Ordinary bounded admission controls, not listener addresses. |
+| `--log-json` | Ordinary: request start/end metadata on existing log lines, no bodies, headers or keys. |
+| `--cache-salt-per-key`, `--tool-think-close`, `--vision-image-share` | Ordinary opt-in cache, reasoning and image-budget controls; CapyCTL's request salt refusal is unchanged. |
+| `--execution-witness` | Ordinary opt-in diagnostic route on the same listener; not a substitute for CapyCTL's readiness or installation identity. |
+
+Existing typed fields, the positional resolved model directory, the
+`--drafter` refusal and the CapyCTL-owned listener/key/device flags stay as
+in §4. `--chat-template` remains ordinary, not a second model selection;
+its content and any extra in-memory cache must be included in the operator's
+declared setup and memory. CapyCTL adds no arbitrary model or library path.
+The archive's `lib/libtfgrammar.so` remains part of its fingerprint; source
+loads the matching optional grammar runtime (xgrammar v0.2.8) at the first
+structured request and refuses the request if unavailable.
+
+For zero retention, add `--slide`, `--slide-graph` (folded-memory saves and
+delta journals), `--fsr-route-trace` and `--manage-voices` to the existing
+disk refusal list. `--prompt-cache-disk`, `--spill-gib`, `--record`,
+`--learn*`, `--recall*` and compaction remain refused; no option is silently
+dropped. Standard retention keeps these explicitly requested options ordinary.
+
+The native closed environment additionally refuses, even with wildcard
+approval, the request journal and reply-log variables, content-bearing
+draft/learning traces, library/capture/model-path overrides and native rank
+aliases. The policy table lists every name and reason. In particular
+`TENSORFOLD_REQUEST_JOURNAL`, `TENSORFOLD_REQUEST_LOG_REPLIES`,
+`TF_Q35_DFLASH_TRACE`, `TF_SLIDE_TRACE` and `TF_SLIDE_POCKET_DUMP` must never
+restore request persistence; `TENSORFOLD_TOOL_ID_KEY_FILE` must not replace
+the process's tool-id/cache identity. `TF_Q27_IDLE_RELEASE` is refused as
+another engine idle policy. Non-path tuning such as `TF_CUDA_SCHED`,
+`TENSORFOLD_PREFILL_SHARE` and `TENSORFOLD_PRIORITY_AGE_MS` remains explicitly
+approvable. No arbitrary environment is inherited.
+
+#### Readiness, metrics, cancellation and memory
+
+Capabilities source still writes `schema: 1`, `engine: zig`; it adds
+`kernels`, `kernel_sms` when known, `token_stream_versions: [1]`, and more
+environment/family metadata. Registration still requires every rendered
+flag, CUDA and `TENSORFOLD_CUDA_MEMORY_LIMIT_GB`; an incompatible schema or
+missing required item is refused rather than guessed.
+
+`/health` retains `status`, `model_ids`, `max_batch_size`, `warming` and
+version/backend information; authenticated health is still bare and
+draining/unavailable health remains 503. `/v1/models` gains input types,
+`reasoning_optional` and a one-model route; these do not replace the served
+name/probe checks. Work gauges retain `tensorfold:requests_running` and
+`tensorfold:requests_waiting`; KV and timing families remain. Additive
+`tensorfold:open_connections`, prompt-cache misses, wait reasons and refusal
+counters are not idle evidence. A parked scrape omits work gauges:
+`tensorfold:engine_parked 1` is not zero work, and absent gauges stay unknown.
+
+Upstream now has `POST /v1/requests/{id}/cancel`, using its own response id,
+plus Responses cancellation; it acknowledges a cancellation request, not
+completed work. CapyCTL does not map its dispatch id to that id and does
+not call these routes or treat their acknowledgement as settlement.
+Disconnect still closes the connection, `cancel_work` remains `Uncertain`,
+and only answered-request idle evidence or a verified stop settles charges
+(ADR 0032). Slow readers can now pause rounds at 1,024 outstanding tokens
+and cancel after 60 seconds without a read.
+
+ADR 0025's Ready-allocation cap and reserve 2 remain mandatory, with the
+same GiB/MiB rounding. Source keeps the limiting arithmetic, but now counts
+recently cached checkpoint pages differently on unified Linux and supports
+WSL-specific pool selection. Host cache allocations and CUDA context are
+not a new CapyCTL memory domain; measure total process and pool usage in
+TF2/TF12, including scratch, prompt cache and growth. No claim that all
+new model families preallocate every full window is made.
+
+An unchanged launch can change behavior: 1.3.0 adds no default journal;
+1.3.1 only adds Hy4-flash on Metal; 1.3.2 changes Flash Next concurrent
+prompt chunks to 3,072 and GLM dependent launches/expert-form selection;
+1.3.3 shares long CUDA prompts (>32,768 remaining rows) with replies at
+decode share 0.25, keeps Nemotron message-start states and coalesces
+identical fills; 1.3.4 adds Flash Next background warm passes and unified
+checkpoint-page admission; 1.3.5 steps Nemotron prompts between replies,
+changes Qwen stop-set handling, enables Qwen dependent launches on sm_12x
+and Flash Next fused readout; 1.3.6 expands formats and logging only when
+requested; 1.3.7 fixes FP8 launch ordering, validates shard indexes,
+changes draft-window memory pricing and reports cache-pressure holds.
+Across the upgrade, default prompt-cache sizing can differ from the early
+1.x full-window plan. New journals, reply logs, learning, traces, execution
+witness and confidential mode remain opt-in. These are upstream statements,
+not measured speed, token-equality or memory guarantees.
+
+#### Release packaging and live evidence still owed
+
+The 27 November release publishes `tensorfold-1.3.7-linux-aarch64.tar.gz`
+(64,471,864 bytes, SHA-256
+`9487e83d63cc5c12cf86994dffa72960ecdb2b3060516ac4926603a141f39ce3`)
+and `tensorfold-1.3.7-linux-x86_64.tar.gz` (65,099,152 bytes, SHA-256
+`3693872fadf625d9ef4527e48b13dd279448f6292ae97e06dcd8407a853469af`).
+Each has a published `.tar.gz.sha256` and `.sha256.sig`; the checksum text
+matches the release API's digest. This audit read the checksum text, not
+the archive bytes, and did not verify signatures. Runtime docs specify
+baseline CPU architectures, glibc 2.28 and embedded CUDA kernels; 1.3.7
+adds sm_110/Thor with Qwen-only admission, not permission to run every
+model on Thor. Keep the complete root, including `lib`, `VERSION`,
+`SHA256SUMS` and any packaged captures. The guide verifies both archive
+and root checksums before registration.
+
+Run all rows below on **1.3.7**, recording the CapyCTL commit, architecture,
+GPU, checkpoint revision, archive and installation digests, command and
+closed environment names (never key values). The old table below remains
+historical, not evidence for this version. No TF row is passed by this audit.
+
+| Row | Required 1.3.7 evidence |
+|---|---|
+| TF1 | Detect from `VERSION` without execution; register the checksum-verified archive, confirm `--version` and save the actual `capabilities --json` with schema, required flags/env and families; native profile, no toolchain, explicit name collision beside 0.6.6, uncertified status and LMCache off. |
+| TF2 | Exact rendered command, refused-connection loading, served name and eight admitted streams; cold/warm startup, startup model/stream/cache/scratch bytes, peak process/device and pool memory under eight full-window requests; prove the Ready cap and reserve 2 hold or report the mismatch. |
+| TF3 | Collected and streamed chat, thinking on/off, greedy and sampled, reasoning/timing passthrough, CapyCTL salt refusal and drafted/plain token equality; one/eight-stream throughput versus the recorded baseline, not an inferred speedup. |
+| TF4 | Refuse typed KV/draft/parking and native shapes with `multi_gpu_unsupported` and `group_shape_unsupported:tensorfold`; reserved config/socket/fd/proxy/PP/idle/confidential flags and forbidden env cannot bypass checks. Exercise cap-too-small refusal and compaction under standard/zero retention; use a genuinely unsupported family, since newer releases serve more families. |
+| TF5 | Under eight active streams, wait for both work gauges to reach zero before signalling; leave answering busy work unsignalled at the bound; measure exit and memory release; parking remains refused. |
+| TF6 | Four long requests, kill clients only after four running gauges, scrape every 100 ms, streamed and collected, three repeats; measure cancellation settlement; pre-output cancellation remains charged until verified stop and the 32-request safeguard restarts and serves again. |
+| TF7 | Remote-host load reports and cancellation settlement: work/KV/timing families, per-request timings and forwarded histograms; open connections are not running work, and a parked/missing-gauge scrape stays unknown, never idle. |
+| TF8 | Switch between non-coexisting deployments; 1.3.7 wakes by fresh launch within the Initialize bound and its completion-probe canary passes. |
+| TF9 | The unchanged 0.6.6 profile still registers, starts, reads its own health contract, drains and stops; no native option/environment policy leaks into it. |
+| TF10 | After probe and re-proof, only the owned loopback TCP listener exists; no Unix socket, inherited listener or peer listener is opened. |
+| TF11 | Independently verify aarch64 and x86_64 archive/root checksums, version, grammar library and registration capabilities; retain published versus actual architecture/kernel/library evidence and coexistence with earlier profiles. |
+| TF12 | Repeat exact-launch/readiness/startup-memory/request checks on each supported test architecture, compare 1.2.6 defaults with 1.3.7, test one/eight streams and effective-argument mismatch; idle unloading stays reserved. |
+| TF13 | Drain-to-SIGTERM exit timing and 503 draining health; still-busy work is not signalled; unavailable or parked metrics cannot fabricate zero work. |
+| TF14 | Repeat cancellation and remote-host protocols on 1.3.7; record measured stop times, pre-output uncertainty and load settlement. The new upstream cancel acknowledgement is not proof of completed work. |
+
+
 **Amends (with the implementation):** `SPEC.md` §9.3 (a second TensorFold line), §10 (the
 idle reading of a native TensorFold engine), §20 (T41); ADR 0023 §1 to §8 (each gains the
 native line beside the Python one); ADR 0018 §1 (a third installation form: a release
