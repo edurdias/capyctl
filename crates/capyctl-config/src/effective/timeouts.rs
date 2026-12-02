@@ -35,13 +35,19 @@ pub const WAKE_CAP_MS: i64 = 900_000;
 /// term (still capped). A longer window only delays noticing an engine that is
 /// alive but stuck, never one that exited (its exit ends the wait at once).
 pub const STARTUP_WARMUP_MS: i64 = 480_000;
+/// ADR 0014 A27: rough cold-cache work extrapolated to 5,000–7,000 job-seconds.
+/// Resolution cannot know launch-time free memory or an enrolled host's job
+/// count, so assume one job. The existing 1800 s cap and request deadline
+/// still apply; this allowance does not promise that a one-job build fits.
+/// Explicit Initialize windows are never enlarged.
+pub const KERNEL_BUILD_ALLOWANCE_MS: i64 = 7_000_000;
 /// ADR 0023 §4: the first TensorFold start builds its CUDA extensions; the
 /// host gives up earlier once a build exists (`capyctl-adapters::tensorfold`).
 /// ADR 0039 §6: the Python line's alone; the native line builds nothing.
 pub const TENSORFOLD_FIRST_BUILD_MS: i64 = 1_800_000;
-/// While the checkpoint digest (and so the weights bytes) is pending, the
-/// conservative Initialize timeout. Wake uses its cap: nothing wakes before a
-/// launch, and a launch waits for the digest.
+/// Pending-checkpoint load-term fallback. vLLM/SGLang additionally receive
+/// A27's capped build allowance; other families retain their own rules.
+/// Ordinary wake uses its cap while weights are unknown.
 pub const PENDING_INITIALIZE_MS: i64 = 900_000;
 pub const PENDING_WAKE_MS: i64 = WAKE_CAP_MS;
 /// A declared Initialize timeout below this would fail every real cold start
@@ -216,17 +222,17 @@ pub(super) fn resolve_timeouts(
         }
     };
     let derived_initialize = match engine {
+        Engine::Vllm | Engine::Sglang => derived_initialize_ms(weights)
+            .saturating_add(STARTUP_WARMUP_MS)
+            .saturating_add(KERNEL_BUILD_ALLOWANCE_MS)
+            .min(INITIALIZE_CAP_MS),
         Engine::Tensorfold if line.is_python() => TENSORFOLD_FIRST_BUILD_MS,
         // ADR 0029 §9: llama.cpp follows ADR 0014 A1 and A7 until its live
         // rows measure its start. ADR 0039 §6: so does TensorFold's native
         // line, whose first start is not a build (TF2 measures it).
         // ADR 0038 §5: TensorRT-LLM too, until its live rows (TR3) measure
         // its start.
-        Engine::Vllm
-        | Engine::Sglang
-        | Engine::Llamacpp
-        | Engine::Tensorfold
-        | Engine::TensorrtLlm => match weights {
+        Engine::Llamacpp | Engine::Tensorfold | Engine::TensorrtLlm => match weights {
             None => derived_initialize_ms(None),
             Some(_) => derived_initialize_ms(weights)
                 .saturating_add(STARTUP_WARMUP_MS)
@@ -309,7 +315,7 @@ mod tests {
         assert_eq!(derived_wake_ms(None), PENDING_WAKE_MS);
     }
 
-    // T14 (found live 2026-10-02): a vLLM or SGLang first start warms up
+    // T14 T55 (found live 2026-10-02): a vLLM or SGLang first start warms up
     // (torch.compile, autotuning, CUDA graph capture) before it serves, so the
     // derived Initialize window carries a first-start allowance beside the
     // per-GB load term. vLLM 0.30 took 235 s for it on Qwen3.8-27B NVFP4
@@ -329,13 +335,9 @@ mod tests {
                 Residency::Deep,
             )
             .unwrap();
-            assert_eq!(
-                t.initialize_ms,
-                derived_initialize_ms(Some(22 * GB)) + STARTUP_WARMUP_MS
-            );
-            assert_eq!(t.initialize_ms, 820_000);
+            assert_eq!(t.initialize_ms, INITIALIZE_CAP_MS);
         }
-        // The pending value is already the conservative one.
+        // Unknown weights do not imply a warm compilation cache.
         let pending = resolve_timeouts(
             None,
             3_600_000,
@@ -345,7 +347,39 @@ mod tests {
             Residency::Deep,
         )
         .unwrap();
-        assert_eq!(pending.initialize_ms, PENDING_INITIALIZE_MS);
+        assert_eq!(pending.initialize_ms, INITIALIZE_CAP_MS);
+        // T14: an explicit window stays exact; engines without JIT builds
+        // retain the original load + warmup formula.
+        let declared = RawTimeouts {
+            initialize: Some("1200s".into()),
+            wake: None,
+        };
+        assert_eq!(
+            resolve_timeouts(
+                Some(&declared),
+                3_600_000,
+                CheckpointFacts::default(),
+                Engine::Sglang,
+                Python,
+                Residency::Deep,
+            )
+            .unwrap()
+            .initialize_ms,
+            1_200_000
+        );
+        let t = resolve_timeouts(
+            None,
+            3_600_000,
+            CheckpointFacts {
+                weights_bytes: Some(22 * GB),
+                ..Default::default()
+            },
+            Engine::Llamacpp,
+            Python,
+            Residency::RestartOnly,
+        )
+        .unwrap();
+        assert_eq!(t.initialize_ms, 820_000);
     }
 
     // T14
@@ -388,7 +422,7 @@ mod tests {
         let restart = window(None, Residency::RestartOnly);
         assert_eq!(restart.initialize_ms, deep.initialize_ms);
         assert_eq!(restart.wake_ms, restart.initialize_ms);
-        assert_eq!(restart.wake_ms, 690_000);
+        assert_eq!(restart.wake_ms, INITIALIZE_CAP_MS);
         assert_eq!(restart.provenance["wake"], TimeoutSource::Derived);
         let declared_initialize = RawTimeouts {
             initialize: Some("1200s".into()),
@@ -464,7 +498,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             (t.initialize_ms, t.wake_ms),
-            (PENDING_INITIALIZE_MS, PENDING_WAKE_MS)
+            (INITIALIZE_CAP_MS, PENDING_WAKE_MS)
         );
         assert_eq!(t.basis, Some(TimeoutBasis::CheckpointDigestPending));
     }

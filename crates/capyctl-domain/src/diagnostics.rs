@@ -10,6 +10,9 @@
 /// The longest reason status shows.
 pub const MAX_REASON_BYTES: usize = 512;
 
+/// SPEC §8.1.1: an expired startup bound with owned compilers observed.
+pub const KERNEL_BUILD_TIMEOUT: &str = "kernel_build_timeout";
+
 /// What a reason cut to its bound ends with, so a reader sees it was cut.
 pub const ELLIPSIS: char = '…';
 
@@ -134,6 +137,10 @@ const HINTS: &[(&str, &str)] = &[
         "the engine refused an argument the deployment passes; correct engine_config (including extra_args) and deploy a new revision",
     ),
     (
+        "kernel_build_timeout",
+        "The startup readiness bound expired while owned compiler processes were observed; compilation progress is unknown. CapyCTL keeps built kernels and the compilation cache; reuse of completed compilation units on retry depends on the engine. After the deployment settles, raise timeouts.initialize or --initialize-timeout for a start, or timeouts.wake for a restart-park wake, with request_deadline allowing it (host cap: 1 hour), then retry; a full build may need longer than that cap",
+    ),
+    (
         "engine_exited",
         "the engine exited before it was ready; check the deployment's engine_config and the end of the instance's engine log (redacted, from GET /management/v1/deployments/<id>/engine-log, or the host's private log file)",
     ),
@@ -218,7 +225,20 @@ pub fn operator_hint(code: &str) -> Option<&'static str> {
 /// the reason names, else what the reason says happened to the engine, else
 /// the operation's own error code when it has a hint.
 pub fn classify(error_code: Option<&str>, reason: &str) -> Option<&'static str> {
-    if let Some((code, _)) = HINTS.iter().find(|(code, _)| reason.contains(code)) {
+    let diagnostic = reason.strip_prefix("launch failed: ").unwrap_or(reason);
+    let diagnostic = diagnostic
+        .strip_prefix("runtime ownership is uncertain: ")
+        .unwrap_or(diagnostic);
+    if diagnostic
+        .strip_prefix(KERNEL_BUILD_TIMEOUT)
+        .is_some_and(|suffix| suffix.starts_with(':'))
+    {
+        return Some(KERNEL_BUILD_TIMEOUT);
+    }
+    if let Some((code, _)) = HINTS
+        .iter()
+        .find(|(code, _)| *code != KERNEL_BUILD_TIMEOUT && reason.contains(code))
+    {
         return Some(code);
     }
     if reason.contains("rejected argument") || reason.contains("rejected its argument") {
@@ -397,6 +417,61 @@ mod tests {
         assert!(operator_hint("engine_import_failed")
             .unwrap()
             .contains("sglang.srt.entrypoints.http_server"));
+    }
+
+    // T14 T29 T55: the embedded RuntimeError::Uncertain display prefix must not
+    // hide the bounded observed-build category or its cache/settings guidance.
+    #[test]
+    fn an_uncertain_kernel_build_timeout_keeps_its_category_and_hint() {
+        let evidence = "deployment 01ABC: launch failed: coordinator service failed: runtime ownership is uncertain: kernel_build_timeout: Initialize expired while owned compiler processes were observed; compilation progress unknown; CapyCTL retained the compilation cache\nprivate engine log";
+        let reason = public_text(evidence).unwrap();
+        assert!(reason
+            .starts_with("launch failed: runtime ownership is uncertain: kernel_build_timeout:"));
+        assert!(reason.contains("Initialize expired"));
+        assert!(reason.contains("progress unknown"));
+        assert!(reason.contains("retained the compilation cache"));
+        assert!(!reason.contains("private engine log"));
+        assert_eq!(
+            classify(Some("uncertain"), &reason),
+            Some("kernel_build_timeout")
+        );
+        assert_eq!(
+            classify(Some("kernel_build_timeout"), ""),
+            Some("kernel_build_timeout")
+        );
+        assert!(is_closed_code("kernel_build_timeout"));
+        let hint = operator_hint("kernel_build_timeout").unwrap();
+        for expected in [
+            "owned compiler processes",
+            "progress is unknown",
+            "keeps built kernels",
+            "compilation cache",
+            "completed compilation units",
+            "depends on the engine",
+            "timeouts.initialize",
+            "--initialize-timeout",
+            "request_deadline",
+            "host cap: 1 hour",
+            "longer than that cap",
+            "After the deployment settles",
+        ] {
+            assert!(hint.contains(expected), "{hint}");
+        }
+        assert!(!hint.contains("MAX_JOBS"));
+        assert_eq!(
+            classify(
+                Some("launch_failed"),
+                "the engine exited before readiness; it rejected argument --kernel_build_timeout"
+            ),
+            Some("engine_argument_rejected")
+        );
+        assert_eq!(
+            classify(
+                Some("uncertain"),
+                "engine log mentions kernel_build_timeout"
+            ),
+            None
+        );
     }
 
     // T22: placement refusals retain distinct operator actions.

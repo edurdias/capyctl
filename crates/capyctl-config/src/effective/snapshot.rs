@@ -19,10 +19,16 @@ pub fn decode_effective_snapshot(text: &str) -> Result<EffectiveDeployment, Conf
     }
     let (deployment, host) = snapshot_inputs(&value, engine_config, resources_derived)?;
     let mut effective = resolve_effective_with_checkpoint(&deployment, &host, facts)?;
-    // ADR 0014 amendment A7 (2026-10-02): a vLLM or SGLang revision frozen
-    // before the first-start allowance keeps the derived Initialize window it
-    // was frozen with, the load term alone; any other claimed value is refused.
+    // ADR 0014 A7/A27: retain exact previously derived windows, not arbitrary
+    // claimed values. Changing today's default must not invalidate a revision.
     if let Some(frozen) = frozen_load_term_initialize(&effective, &value) {
+        if effective.residency == Residency::RestartOnly
+            && effective.timeouts.provenance.get("wake") == Some(&TimeoutSource::Derived)
+        {
+            // Restore the historical pair together; the pre-A23 formula
+            // below is the only other valid derived restart-only wake.
+            effective.timeouts.wake_ms = frozen;
+        }
         effective.timeouts.initialize_ms = frozen;
     }
     // ADR 0014 amendment A23 (2026-10-23): a `restart_only` revision frozen
@@ -51,9 +57,9 @@ pub fn decode_effective_snapshot(text: &str) -> Result<EffectiveDeployment, Conf
     Ok(effective)
 }
 
-/// The Initialize window a snapshot claims, when it is the one derived before
-/// the first-start allowance existed: derived, for vLLM or SGLang, from known
-/// weights, and equal to the load term lowered to the request deadline.
+/// A previously derived Initialize window: the pre-A7 load term or the
+/// pre-A27 load plus warmup (the pending value had no warmup), bounded by
+/// the same request deadline. Explicit windows never use this compatibility.
 fn frozen_load_term_initialize(effective: &EffectiveDeployment, value: &Value) -> Option<i64> {
     let claimed = value["timeouts"]["initialize_ms"].as_i64()?;
     // The timeouts are derived from the whole checkpoint, a group member's too.
@@ -61,11 +67,18 @@ fn frozen_load_term_initialize(effective: &EffectiveDeployment, value: &Value) -
         .engine_config
         .memory()
         .checkpoint_weights_bytes()
-        .filter(|bytes| *bytes > 0)?;
-    let load_term = derived_initialize_ms(Some(weights)).min(effective.request_deadline_ms);
+        .filter(|bytes| *bytes > 0);
+    let load_term = derived_initialize_ms(weights).min(effective.request_deadline_ms);
+    let warmup = match weights {
+        Some(_) => derived_initialize_ms(weights)
+            .saturating_add(timeouts::STARTUP_WARMUP_MS)
+            .min(INITIALIZE_CAP_MS),
+        None => PENDING_INITIALIZE_MS,
+    }
+    .min(effective.request_deadline_ms);
     (matches!(effective.profile.engine, Engine::Vllm | Engine::Sglang)
         && effective.timeouts.provenance.get("initialize") == Some(&TimeoutSource::Derived)
-        && claimed == load_term
+        && (claimed == load_term || claimed == warmup)
         && claimed != effective.timeouts.initialize_ms)
         .then_some(claimed)
 }

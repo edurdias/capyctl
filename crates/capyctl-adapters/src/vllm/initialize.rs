@@ -327,13 +327,19 @@ async fn launch(
         member_id: context.binding_id.clone(),
     };
     loop {
-        match adapter.check_readiness(&member).await {
-            Ok(Readiness::Ready) => break,
-            Ok(Readiness::Initializing) => {}
+        let remaining = Duration::from_millis(u64::try_from(stop_at - now_ms()?).unwrap_or(0));
+        match tokio::time::timeout(remaining, adapter.check_readiness(&member)).await {
+            Err(_) => {
+                return Err(failed(builds.deadline_error(
+                    "readiness poll deadline reached with the engine alive",
+                )));
+            }
+            Ok(Ok(Readiness::Ready)) => break,
+            Ok(Ok(Readiness::Initializing)) => {}
             // Spec §3: both exits from this step are journaled, so both pass
             // redaction. Display, not Debug, so the reason carries one prefix
             // rather than nesting this one inside the error's own.
-            Err(e) => {
+            Ok(Err(e)) => {
                 return Err(RuntimeError::Uncertain(redact_text(&format!(
                     "readiness: {e}"
                 ))))
@@ -372,8 +378,8 @@ async fn launch(
             }
         }
         if now_ms()? >= stop_at {
-            return Err(failed(RuntimeError::Uncertain(
-                "readiness deadline reached with the engine alive".into(),
+            return Err(failed(builds.deadline_error(
+                "readiness deadline reached with the engine alive",
             )));
         }
         tokio::time::sleep(READINESS_POLL).await;
@@ -401,11 +407,7 @@ async fn launch(
             ),
         )
         .await
-        .map_err(|_| {
-            failed(RuntimeError::Uncertain(
-                "probe deadline reached with the engine alive".into(),
-            ))
-        })?
+        .map_err(|_| failed(builds.deadline_error("probe deadline reached with the engine alive")))?
         .map_err(|e| {
             RuntimeError::Uncertain(redact_text(&format!(
                 "engine listed the model but did not answer the decision probe: {e}"
@@ -425,11 +427,7 @@ async fn launch(
             ),
         )
         .await
-        .map_err(|_| {
-            failed(RuntimeError::Uncertain(
-                "probe deadline reached with the engine alive".into(),
-            ))
-        })?
+        .map_err(|_| failed(builds.deadline_error("probe deadline reached with the engine alive")))?
         .map_err(|e| {
             RuntimeError::Uncertain(redact_text(&format!(
                 "engine listed the model but did not answer the embedding probe: {e}"
@@ -445,9 +443,7 @@ async fn launch(
         let answer = crate::forward::startup_probe(adapter, &body.into(), probe_budget)
             .await
             .ok_or_else(|| {
-                failed(RuntimeError::Uncertain(
-                    "probe deadline reached with the engine alive".into(),
-                ))
+                failed(builds.deadline_error("probe deadline reached with the engine alive"))
             })?
             .map_err(|e| {
                 RuntimeError::Uncertain(redact_text(&format!(

@@ -159,6 +159,88 @@ fn a_restart_only_revision_frozen_with_the_deep_park_wake_still_decodes() {
     frozen["timeouts"]["wake_ms"] = json!(80_000);
     assert!(decode_effective_snapshot(&frozen.to_string()).is_err());
 }
+// T14 T39 T55: A27 must preserve a pre-A27 frozen Initialize window and the
+// restart-only wake which inherited it, including the pending-weight case.
+#[test]
+fn pre_build_allowance_windows_keep_their_exact_frozen_contract() {
+    for weights in [None, Some(3 * GB)] {
+        for residency in ["deep", "restart_only"] {
+            let (mut deployment, mut host) = fixture();
+            deployment["request_deadline"] = json!("1800s");
+            host["resource_policy"]["queue"]["request_deadline"] = json!("1800s");
+            deployment["residency"] = json!(residency);
+            let effective = resolve_effective_with_checkpoint(
+                &deployment,
+                &host,
+                CheckpointFacts {
+                    weights_bytes: weights,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let previous = if weights.is_some() { 630_000 } else { 900_000 };
+            let mut frozen = serde_json::to_value(&effective).unwrap();
+            frozen["timeouts"]["initialize_ms"] = json!(previous);
+            if residency == "restart_only" {
+                frozen["timeouts"]["wake_ms"] = json!(previous);
+            }
+            let decoded = decode_effective_snapshot(&frozen.to_string()).unwrap();
+            assert_eq!(serde_json::to_value(decoded).unwrap(), frozen);
+            frozen["timeouts"]["initialize_ms"] = json!(previous + 1);
+            assert!(decode_effective_snapshot(&frozen.to_string()).is_err());
+        }
+    }
+}
+
+// T14 T39 T55: historical Initialize must not mix with today's derived wake,
+// but the older deep-park formula and an actually declared wake remain valid.
+#[test]
+fn historical_initialize_rejects_a_mixed_era_derived_restart_only_wake() {
+    for residency in ["deep", "restart_only"] {
+        for declared_wake in [false, true] {
+            let (mut deployment, mut host) = fixture();
+            deployment["request_deadline"] = json!("1800s");
+            host["resource_policy"]["queue"]["request_deadline"] = json!("1800s");
+            deployment["residency"] = json!(residency);
+            if declared_wake {
+                deployment["timeouts"] = json!({"wake": "1800s"});
+            }
+            let effective = resolve_effective_with_checkpoint(
+                &deployment,
+                &host,
+                CheckpointFacts {
+                    weights_bytes: Some(3 * GB),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(effective.timeouts.initialize_ms, 1_800_000);
+            let mut frozen = serde_json::to_value(&effective).unwrap();
+            frozen["timeouts"]["initialize_ms"] = json!(630_000);
+            if declared_wake {
+                assert_eq!(
+                    effective.timeouts.provenance["wake"],
+                    TimeoutSource::Declared
+                );
+                assert_eq!(effective.timeouts.wake_ms, 1_800_000);
+                let decoded = decode_effective_snapshot(&frozen.to_string()).unwrap();
+                assert_eq!(serde_json::to_value(decoded).unwrap(), frozen);
+            } else if residency == "restart_only" {
+                assert_eq!(effective.timeouts.wake_ms, 1_800_000);
+                assert!(decode_effective_snapshot(&frozen.to_string()).is_err());
+                for wake in [630_000, 75_000] {
+                    frozen["timeouts"]["wake_ms"] = json!(wake);
+                    let decoded = decode_effective_snapshot(&frozen.to_string()).unwrap();
+                    assert_eq!(serde_json::to_value(decoded).unwrap(), frozen);
+                }
+            } else {
+                assert_eq!(effective.timeouts.wake_ms, 75_000);
+                let decoded = decode_effective_snapshot(&frozen.to_string()).unwrap();
+                assert_eq!(serde_json::to_value(decoded).unwrap(), frozen);
+            }
+        }
+    }
+}
 
 /// T14: a revision frozen before `timeouts` existed still decodes; its
 /// timeouts are derived again from the same facts.

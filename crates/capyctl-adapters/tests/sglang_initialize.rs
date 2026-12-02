@@ -738,6 +738,46 @@ async fn a_compiler_seen_while_starting_is_reported_as_a_kernel_build() {
     assert!(before <= build.from_ms && build.from_ms < build.until_ms && build.until_ms <= after);
     std::fs::remove_file(&log).ok();
 }
+// T14 T29 T55: a deadline during an observed build keeps the failure distinct
+// from a hung model load; it does not claim readiness or completed units.
+#[tokio::test]
+async fn a_deadline_during_an_observed_build_explains_the_retained_work() {
+    let log = launch_log();
+    std::fs::write(&log, "").unwrap();
+    let (_stub, port) = serve_stub(MODEL, usize::MAX, INFERENCE, 0).await;
+    let tool = Arc::new(ScriptedTool::alive(api_identity(), vec![worker0()]));
+    tool.building.store(true, Ordering::SeqCst);
+    let adapter = equipped(frozen_launch(port), tool.clone(), &log);
+    let error = adapter
+        .execute_persisted(&initialize_command(3_000))
+        .await
+        .unwrap_err();
+    let RuntimeError::Uncertain(reason) = error else {
+        panic!("build expiry must retain ownership: {error:?}");
+    };
+    assert!(reason.starts_with("kernel_build_timeout:"), "{reason}");
+    assert!(reason.contains("completed units unknown"), "{reason}");
+    assert!(reason.contains("Built kernels are kept"), "{reason}");
+    assert!(reason.contains("request_deadline"), "{reason}");
+    // Exercise the actual journal wrappers consumed by CLI and web status.
+    let evidence = format!(
+        "deployment {DEPLOYMENT}: launch failed: coordinator service failed: {}",
+        RuntimeError::Uncertain(reason.clone())
+    );
+    let public = capyctl_domain::diagnostics::public_text(&evidence).unwrap();
+    assert_eq!(
+        capyctl_domain::diagnostics::classify(Some("launch_failed"), &public),
+        Some(capyctl_domain::diagnostics::KERNEL_BUILD_TIMEOUT)
+    );
+    assert!(capyctl_domain::diagnostics::operator_hint(
+        capyctl_domain::diagnostics::KERNEL_BUILD_TIMEOUT
+    )
+    .unwrap()
+    .contains("timeouts.initialize"));
+    assert_eq!(tool.spawned.lock().unwrap().len(), 1);
+    assert_eq!(*tool.present.lock().unwrap(), Presence::Alive);
+    std::fs::remove_file(&log).ok();
+}
 
 /// The shape every live launch has: the process is up and its port is not
 /// listening yet. The builder must keep polling through connection refused,

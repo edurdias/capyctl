@@ -2224,3 +2224,198 @@ qualification or native-command equivalence is claimed.
 [a26-generation]: https://huggingface.co/capyctl/Inkling-2-Mini-NVFP4-FP8/raw/f3a7d6f69777e2713adaffbda1460581b1dabf60/generation_config.json
 [a26-quant]: https://huggingface.co/capyctl/Inkling-2-Mini-NVFP4-FP8/raw/f3a7d6f69777e2713adaffbda1460581b1dabf60/hf_quant_config.json
 [a26-log]: https://api.github.com/repos/edurdias/capyctl-recipes/git/blobs/5a2ec477993974593a5ab500cbcd336338826fc6
+
+## Amendment A27: bounded kernel-build deadlines (2026-12-02)
+
+### Accepted fallback and evidence
+
+I separate the accepted bounded change from the build-window proposal below.
+The fallback does not add a lifecycle phase, extend a running deadline, or
+claim that a compiler is making progress.
+
+On 2026-12-02, a GB10 cold build of SGLang 0.5.21's MoE kernel set
+contained 97 compile units. Two one-job attempts, each bounded at about
+740 s, completed seven units (513 s summed compile time, longest 190 s),
+then twelve more (575 s summed, longest 152 s). Unfinished units restarted;
+completed units were reused. These attempts made progress, but neither
+completed the full build. Extrapolating from those 19 of 97 units gives
+roughly 5,000–7,000 job-seconds: about 100 minutes at one job, 50 at two,
+20 at five, or 10 at ten, before load and warmup. This is not a measured
+full-set duration or a scaling/completion guarantee. A second GB10's
+two-job cold build completed five kernel command spans totalling
+1956.880 s (the MoE group 1460.242 s, GEMM 439.748 s); graph compilation
+was separately 44.21 s, and whole engine initialization 2072.23 s.
+Those scopes overlap and are not added together. Kernel work alone
+exceeded 1800 s; initialization fit an explicit 3600 s window. Compiler
+resident memory peaked at 22,312,902,656 bytes; minimum available memory
+was 48,822,788,096 bytes. This different kernel set does not establish
+the one-job set's full duration.
+
+The accepted default change adds a conservative 7,000 s build allowance
+to the existing vLLM/SGLang derived load-and-warmup expression, **inside
+the existing caps**:
+
+`Initialize = min(120 s + 10 s × ceil(weights / decimal GB) + 480 s + 7000 s, 1800 s, request_deadline)`.
+The 7000 s allowance deliberately saturates the existing cap: all newly
+resolved vLLM/SGLang defaults become `min(1800 s, request_deadline)`,
+including pending checkpoint facts. Resolution conservatively assumes one
+job because the actual launch-time job count is not known then.
+
+This supersedes A7's derived expression for newly resolved vLLM/SGLang
+deployments. With pending checkpoint facts their derived Initialize is
+also 1800 s, lowered to the request deadline: missing facts do not prove
+warm kernels. Explicit timeouts, historical frozen values and other engine
+families keep their existing rules. Derived `restart_only` wakes inherit
+Initialize under A23. No setting named
+`timeouts.kernel_build` or `timeouts.kernel_build_no_progress` is implemented.
+With a request deadline of at least 1800 s, the capped default can help a
+roughly five-job build. A two-job build may need an explicit Initialize and
+request deadline of 3600 s, but the upper estimate alone is 3500 s: load
+and warmup can still take the total beyond that ceiling. A one-job
+100-minute build remains beyond the current single-operation ceiling.
+Increasing only `request_deadline` does not lift the 1800 s derived cap.
+The host's `resource_policy.queue.request_deadline` defaults to 1800 s
+and must also be raised to 3600 s for a one-hour window; a deployment can
+only shorten that host bound. Explicit `timeouts.initialize` or the CLI
+override is needed too. Raising the host bound also raises inference
+queue-wait time; accepted on-demand activation remains detached.
+Existing deployments keep their frozen windows; use a supported CLI
+override or save/redeploy a new revision to adopt the new default.
+As before, a provisional revision rederives its derived windows from new
+checkpoint facts when measurement completes; that finalization uses the
+current formula. Exact decoding preserves historical resolved snapshots,
+including each historical Initialize/derived-wake pair.
+
+Because the capped allowance applies to every newly resolved start, not
+only a proven cold cache, an alive hung load can be detected almost
+20 minutes later than under the old derived formula (a 740 s window
+becomes 1800 s: 17 minutes 40 seconds later). Process exit and
+administrative stop still interrupt immediately; this does not increase
+the existing upper bound of 1800 s for an undeclared Initialize.
+
+
+At the unchanged launch deadline, **only if the existing build watcher
+still observes an active build**, the embedded path carries
+`kernel_build_timeout` in `RuntimeError::Uncertain` text. Fixed domain
+classification supplies a status hint, which the web UI displays; no new
+management/router error-envelope code is introduced. The diagnostic says
+progress is unknown. CapyCTL retains
+the kernel cache; whether the engine reuses completed units is
+engine-dependent. No completion count, stalled-build diagnosis, successful
+cleanup, or Ready state is inferred. A timeout without an active observed
+build keeps its ordinary diagnostic. Reservations and ownership survive
+uncertainty until normal reconciliation proves the processes gone.
+
+The current on-demand caller can receive generic HTTP 503 `unavailable`
+with `retryable: true` while its accepted start continues independently;
+this is not a build-specific response or a promise of eventual readiness.
+Returning structured build detail from an alive remote launch needs a
+protocol change: the existing `launch_failure` field is valid only once
+all processes are gone.
+The owning host role log also names the build timeout; the enrolled server
+retains its generic uncertainty under the existing protocol.
+
+An observed `kernel_build_timeout` after the launch is armed does not
+automatically retry: settlement terminates the owned launch, proves it
+gone and closes that start (ADR 0011, decision 5). The operator must
+submit a new start after cleanup. **This amends ADR 0033 §8:** an observed
+compiler timeout is not an LMCache connector failure. It preserves the
+cache configuration and skips the sticky connector fallback, in both
+`auto` and `required` modes. Ordinary first-start LMCache readiness failure
+in the default `auto` mode can still retry once without the connector,
+with a fresh request deadline; `required` retains its no-fallback rule.
+Separately, a pre-arm, no-effect `InitializeStatus::Planned` refusal has
+the existing three-attempt budget, with 30 s and 60 s holds inside the
+same original command deadline. Remote uncertainty reconciles the same
+binding; it does not relaunch it.
+Progress-aware retries outside that budget would require persisted
+lifecycle changes and remain a proposal, not an implemented “attempt N”
+phase or an automatic path to a complete build.
+
+### Proposed separate build window — not implemented or available
+
+The intended full behavior uses separate deployment bounds:
+
+- `timeouts.kernel_build`: a build allowance with default maximum **2h**.
+- `timeouts.kernel_build_no_progress`: **10m** of wall time without
+  observed progress, independently of the total allowance.
+
+These names are design proposals, not accepted configuration fields.
+The total start bound is the original Initialize window plus at most
+2h of observed build time. Only observed build intervals consume the
+extra allowance; load, readiness probes and warmup outside those intervals
+retain the original Initialize budget. Repeated build spans cannot reset
+either total. A `restart_only` wake receives the same protection because it
+launches again, not because ordinary deep-park restoration gets two hours.
+
+The host must own observation and deadline enforcement. Compiler identity
+must be tied to the owned launch (including process start identity, not
+just a reusable PID). Identity alone is too weak: a sleeping compiler or
+`ninja` can remain present forever. Advancing compiler CPU time counts as
+progress during a long unit even when no object file is finished; bounded
+observations of content changes in the launch's owned kernel cache also
+count. Merely seeing the same process or touching a timestamp does not.
+The no-progress interval measures elapsed wall time since the last such
+advance; CPU advancement does not pause that wall clock. Unknown or
+unavailable observations must not be invented as progress.
+
+The 7,000 job-second upper estimate divided by the safe compile-job count
+provides a rough allowance basis, with headroom and the 2h maximum. It
+does not authorize increasing parallelism: the current memory-aware job
+limit, free reserve and cold reservation still apply. Standalone can
+observe launch-time availability and choose jobs then, not at deployment
+resolution. An enrolled server must conservatively assume one job unless
+the host negotiates the count for that launch. A measured startup peak is
+memory evidence, not a cheap qualified cache identity: it cannot prove
+that this installation, compiler, device and kernel set will avoid a new
+build. There is no guaranteed cache qualification that safely removes
+the allowance from peak evidence alone.
+
+The host and server must agree a `kernel_build_window` capability and the
+same bounded deadline contract before launch. The current `BuildWatch`
+exposes an active boolean and reports spans only on completion;
+`LaunchSingle` has an immutable deadline. Neither can implement a safe
+pause by changing just an adapter timer. The protocol must carry
+live observation, the agreed allowance/deadline and failure detail while
+an owned process remains alive. Version skew must refuse the requested
+feature explicitly, never silently extend a deadline or pretend the peer
+understands it.
+
+During this proposed window, inference would return HTTP 503
+`model_building_kernels`, `retryable: true`, and `Retry-After`, without
+holding one request for hours. `start --wait`, status and the UI would
+show “building kernels” and elapsed time, never Ready. Exhausting the
+build allowance would produce typed `kernel_build_timeout`; the separate
+no-progress wall bound would produce typed `kernel_build_stalled`.
+Both would describe retained cache and actionable checks of memory,
+safe job count and engine/compiler logs, without promising reuse.
+Existing generic unavailable responses do not implement this contract.
+
+Reservations, endpoint ownership and launch identity remain held during
+the build and any uncertain settlement. A deadline is not evidence of
+release. Administrative stop (#300) must still stop live-verified owned
+processes promptly with the normal grace, without waiting for the build
+allowance, and prevent later readiness or reactivation.
+
+### Why decoupling is deferred; acceptance boundaries
+
+I defer the separate two-hour default until the negotiated protocol and
+no-progress detection exist. Declared timeout validation, the store's
+ordinary lifecycle acceptance, placement clamping and CLI windows all
+tie Initialize to `request_deadline`, whose current maximum and host
+ceiling are 3600 s. Raising Initialize alone to two hours is therefore
+not supported. A capped default of at most one hour cannot cover the
+one-job evidence. Conversely, adding a blanket two-hour wait with no
+progress detector can delay detecting an alive but hung engine by up to
+two hours. The accepted capped allowance helps some safe job counts;
+it is not the full two-hour design.
+
+SPEC T55 covers the capped default and observed-build diagnostic fallback.
+Proposed tags BW-P1–BW-P5 cover allowance/load accounting, CPU/cache progress
+and stalled wall time, host/server skew, build-specific responses/status,
+and prompt administrative stop with retained accounting. They are not
+normative shipped requirements. Focused fallback tests cover the capped
+default, pinned snapshots and observed-build diagnostics. CPU and Fake-engine tests are not
+qualification. A managed cold-cache build through readiness, cache reuse
+after a bounded retry, and stop/cleanup checks remain live qualification
+work; no completed full-build result is claimed here.

@@ -692,14 +692,110 @@ deployment's stored snapshot; an enrolled host uses its approved host document.
 Other starts' promised but not yet resident memory is not plumbed into this
 launch layer, so do not run concurrent cold builds on one pool.
 
-An explicit `MAX_JOBS` replaces this automatic budget. Use it only when the
-host is known idle and enough memory remains for the pool Ready charge,
-reserve and compile jobs. A lower count can make the first kernel build exceed
-the Initialize window, causing the start to fail at its deadline. Raise the
-deployment's `timeouts.initialize` or use `--initialize-timeout`, and ensure
-`request_deadline` permits the window. Already compiled kernels may remain
-cached for the next start, but reuse is not guaranteed. See
-[registering engines](install.md#registering-engines).
+An explicit `MAX_JOBS` replaces this automatic budget. Set it only on an
+otherwise idle host after checking that the pool Ready charge, free reserve
+and compile jobs fit memory. Raising it can shorten a cold build, but
+bypasses the automatic memory budget; it is not a safe blanket workaround.
+Do not reduce the reserve to force more jobs, or run concurrent cold builds
+on the same pool.
+
+### Kernel builds and the start deadline
+
+The currently available controls are the deployment's `timeouts.initialize`,
+the start command's `--initialize-timeout <duration>` override, and the
+deployment's `request_deadline`. Initialize must be at least 30 s and no
+greater than the request deadline. A derived value is lowered to the request
+deadline; an explicit value above it is refused. Request deadlines and the
+host's Initialize ceiling currently stop at **3600 s**. Placement and CLI
+windows also respect the deployment/host bound: raising Initialize alone
+to two hours does not work.
+
+For all newly resolved vLLM/SGLang deployments, the conservative 7000 s
+cold-build allowance deliberately saturates the existing default cap:
+Initialize is **min(1800 s, request_deadline)**, including pending checkpoint
+facts. Resolution assumes one job because the actual launch-time count is
+not known then. Other engine families keep their existing rules. Explicit and historical
+resolved frozen windows are not silently enlarged. A provisional revision
+still rederives its windows using measured checkpoint facts and the
+current formula when its digest completes.
+A derived `restart_only` wake inherits Initialize because it launches the
+engine again. This change does not pause or extend an in-flight deadline.
+Increasing `request_deadline` alone does not lift the 1800 s derived cap.
+For a one-hour window, explicitly set `timeouts.initialize` or use
+`--initialize-timeout`, and raise the host's
+`resource_policy.queue.request_deadline` from its **1800 s default** to
+**3600 s**. For standalone this path is
+`host.resource_policy.queue.request_deadline`. The deployment's
+`request_deadline` must allow it too; a deployment can only shorten the
+host bound. Raising the host bound also raises the inference queue-wait
+bound, while accepted on-demand activation remains detached.
+Existing deployments retain their frozen windows; use the supported CLI
+override or save/redeploy a new revision to adopt the new default.
+This allowance applies to every newly resolved start, even with a warm
+cache. A 740 s default becomes 1800 s, delaying hung-load detection by
+**17 minutes 40 seconds**. Across old default sizes the maximum increase
+is almost 20 minutes. Stop and process exit still interrupt the wait.
+
+
+On 2026-12-02, a GB10 cold build of SGLang 0.5.21's MoE kernel set had
+97 compile units. Two one-job attempts of about 740 s completed seven
+units (513 s summed compile time, longest 190 s), then twelve more
+(575 s summed, longest 152 s). Completed units were reused; unfinished
+units restarted. Extrapolating those 19 of 97 units gives a rough
+5000–7000 job-seconds: about 100 minutes at one job, 50 at two, 20 at five,
+or 10 at ten, before load and warmup. This is not a measured full-set
+duration, guaranteed parallel scaling or a guaranteed completed build.
+A second GB10's cold two-job build measured 1956.880 s of completed
+kernel command spans and 2072.23 s of whole engine initialization,
+including a separate 44.21 s graph-compilation measurement (do not sum
+those overlapping scopes). Kernel work alone exceeded 1800 s; the start
+fit an explicit 3600 s window. A 1800 s bound can help a
+roughly five-job build. Two jobs may need explicit Initialize and host/
+deployment request bounds of 3600 s, but the upper estimate already takes
+3500 s before load and warmup, so even that may not fit. One job exceeds
+the current single-start ceiling.
+Choose jobs by memory safety, not by the time you want.
+
+If the watcher still sees an active build when a startup readiness bound
+expires, `kernel_build_timeout` explains that **progress is unknown**.
+For a restart-park wake, its bound is `timeouts.wake`; Python TensorFold
+can also reach its shorter warm-start bound.
+The owning host role log also names the build timeout; an enrolled server
+still receives generic uncertainty under the existing protocol.
+CapyCTL retains the kernel cache; reuse of completed units depends on the
+engine and cache identity. This is not a stalled-build diagnosis, a unit
+counter, or evidence that the model became ready. Other timeouts keep their
+ordinary reason. Inspect the engine/compiler logs and the chosen jobs and
+memory figures before choosing a longer supported window.
+
+An observed `kernel_build_timeout` after launch is armed stops and settles
+that start; it does not automatically launch another attempt. Wait for
+verified cleanup, then submit a new start if appropriate. This timeout is
+not an LMCache connector failure: cache configuration is preserved and
+sticky connector fallback is skipped, in both `auto` and `required` modes.
+Ordinary first-start LMCache readiness failure in the default `auto` mode
+can still retry once without the connector and with a fresh request
+deadline; `required` keeps no fallback. Separately, pre-arm/no-effect
+Initialize refusals have the existing three-attempt budget (30 s and 60 s
+holds within the original deadline). Remote uncertainty reconciles the
+same launch, never silently relaunches it. Retrying can reuse finished
+units but does not guarantee completing the remaining build.
+An inference caller may already receive generic HTTP 503 `unavailable`
+with `retryable: true` while an accepted on-demand start continues
+independently; check status before submitting another start.
+Reservations remain held while ownership or exit is uncertain.
+
+**Not available:** `timeouts.kernel_build` (proposed default maximum 2h)
+and `timeouts.kernel_build_no_progress` (proposed 10m). The separate
+build allowance, compiler-CPU/cache-content progress detector,
+`model_building_kernels`/`Retry-After` response, building-kernels elapsed
+display and typed `kernel_build_stalled` require the negotiated
+host/server protocol in [ADR 0014 A27](../design/adr/0014-deployment-engine-configuration.md#amendment-a27-bounded-kernel-build-deadlines-2026-12-02).
+They are a proposal, not settings to add to a document. A measured startup
+peak alone does not prove that a later launch's kernel cache is qualified
+or warm. Administrative stop must still act promptly; the proposal does
+not authorize waiting two hours to stop an owned build.
+See [registering engines](install.md#registering-engines).
 
 ## Custom engines
 

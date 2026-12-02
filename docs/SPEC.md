@@ -475,6 +475,77 @@ Engine initialization may allocate substantial memory before readiness. Reservat
 
 Custom and patched engine builds are first-class (ADR 0008, owner decision 2026-09-23). An engine installation is fingerprinted when the host registers it: the engine package's version and a `sha256:` digest over its files. A launch that measures a different fingerprint flags the drift in the host's status and the event journal, and is refused (`installation_drift`) only when the installation's host policy says `installation_drift: refuse`; the default is `warn`. CapyCTL MUST NOT compare installation files to hard-coded hashes and applies no permission rule to them. The engine internals CapyCTL hooks are probed by shape at launch (import, attribute or signature presence, record fields, served routes); a missing capability refuses only the feature that depends on it with a closed `capability_missing:<name>` reason, and serving without that feature stays available.
 
+### 8.1.1 Bounded kernel-build fallback (ADR 0014 A27, 2026-12-02)
+
+The accepted fallback retains the existing lifecycle states and immutable
+launch deadline. For newly resolved vLLM/SGLang deployments, derived
+Initialize adds a conservative 7000 s build allowance to the existing
+load/warmup expression. This deliberately saturates the existing cap:
+the default MUST be `min(1800 s, request_deadline)`, including pending
+checkpoint facts. Resolution assumes one job; actual launch-time jobs
+are not known then. Other engine families keep their existing rules.
+Explicit Initialize values and historical resolved frozen contracts MUST
+NOT be silently enlarged. A provisional revision still rederives its
+derived windows from measured checkpoint facts under the current formula
+when its digest completes. Derived `restart_only` wakes inherit Initialize
+under A23. This is not a separate build timer or a promise that a build fits.
+An explicit Initialize and request deadline can reach the current 3600 s
+ceiling, not two hours.
+Raising `request_deadline` alone MUST NOT lift the 1800 s derived cap.
+One hour needs an explicit Initialize/CLI override, the host's
+`resource_policy.queue.request_deadline` raised from its 1800 s default
+to 3600 s, and a deployment bound that permits it. A deployment can only
+shorten the host bound. Raising the host bound also raises inference
+queue-wait time; accepted activation remains detached. Existing deployments
+retain frozen windows; a supported CLI override or a newly saved/deployed
+revision is required.
+
+At the launch deadline, the embedded adapter MUST name
+`kernel_build_timeout` in `RuntimeError::Uncertain` text only when its
+watcher still observes an active build. Without that observation it MUST
+keep the ordinary timeout diagnostic. Fixed domain classification MUST
+provide a status hint displayed by the web UI, naming the build bound,
+progress unknown and retained cache with engine-dependent reuse.
+No new management/router error-envelope code is introduced.
+The owning host role log MUST identify the build
+timeout; the enrolled server retains generic uncertainty until a protocol
+addition supports alive-launch detail.
+The fallback MUST NOT invent unit counts, stall detection, a build phase,
+deadline extension, Ready, or exit evidence. Reservations MUST remain
+until normal owned-process settlement proves exit.
+
+An observed `kernel_build_timeout` after arming closes that start after
+termination and gone proof; it MUST NOT automatically retry.
+Amending ADR 0033 §8, it MUST NOT be treated as an LMCache connector
+failure or trigger sticky fallback: cache configuration MUST be preserved
+in both `auto` and `required` modes. Ordinary first-start LMCache readiness
+failure in the default `auto` mode may still retry once without the
+connector and with a fresh request deadline; `required` keeps no fallback.
+The separate pre-arm/no-effect retry budget and remote reconciliation of
+the same binding are unchanged. A new operator start after cleanup may reuse
+completed units while unfinished units restart; it need not finish the
+whole build. Existing on-demand activation is detached from the caller:
+generic HTTP 503 `unavailable`, `retryable: true`, can be returned while an
+accepted start continues. It is not `model_building_kernels`.
+Alive remote-launch build detail requires a protocol addition, not misuse
+of `launch_failure`, which is valid only once all processes are gone.
+Administrative stop retains T10's prompt stop and accounting contract.
+
+**Proposal only, not a shipped requirement:** A27 describes
+`timeouts.kernel_build` (default maximum 2h) and
+`timeouts.kernel_build_no_progress` (default 10m), neither available.
+The proposed total bound is the original Initialize budget plus at most
+2h of observed builds, preserving load time, safe jobs and reservations.
+Owned compiler identity with CPU advancement, or owned-cache content
+advancement, would establish progress; identity alone cannot. Long-unit
+CPU work counts; no-progress is wall time since the last advance.
+Negotiated host/server `kernel_build_window` support, version-skew refusal
+and host-owned observation/deadline enforcement must precede any extension.
+Build-specific HTTP 503 `model_building_kernels` with `retryable: true`
+and `Retry-After`, “building kernels” plus elapsed time in `start --wait`,
+status and UI, and typed `kernel_build_timeout`/`kernel_build_stalled`
+remain proposed. No new state or live progress reporting ships here.
+
 ### 8.2 Parameter ownership
 
 Deployment recipes contain engine tuning; host profiles contain launch context and fixed local constraints. The adapter constructs one effective command, not a blind concatenation of conflicting flags.
@@ -1492,6 +1563,19 @@ Every requirement below needs an automated test where feasible; real-engine and 
 | T52 | Fixed engine memory share | vLLM and SGLang render the declared share exactly, with no explicit KV byte grant or derived KV/state cap; raw share flags remain refused with a pointer to the typed field; a declared startup peak is the cold and Ready charge plus device/communication allowances, never replaced by stored measurements, with separate host RAM on discrete cards; both published unified fixtures fit or refuse their managed limits; below-weights and above-capacity declarations have named refusals; absent startup preserves conservative charges; discrete and unified fixtures refuse an excessive managed charge and insufficient current availability; byte grants and explicit resources conflict; unsupported engines and an omitted context are refused clearly; absent fields preserve pre-field fingerprints and encoding, and changing a share or declared peak changes declared and effective fingerprints; snapshots round-trip; runtime refuses missing or changed unified totals; both reboot-total directions and startup shapes rematerialize standalone as a new revision only when the total changed, recording both totals, while accepted server-and-host starts, role restarts and reboot reconnects refuse truthfully before admission without altering identity; discrete cards retain a policy ceiling and use a fresh observed card total at each launch; tighter cgroups remain distinct from changed totals; native capacity is reported unknown until startup while the explicit context is retained; a Fake engine's observed peak above a declared charge fails before Ready, stops through owned settlement and records no enlarged measurement. CPU and Fake-engine tests are not qualification. |
 | T53 | Inkling2 loop models | Real pinned config distinguishes 24 physical layers from 48 visits, eight global and forty local caches, a 1024-token window, BF16 convolution state and a bundled three-layer draft; retained allocation-log values agree with the formulas; SGLang fitting/rendering share the looped assessment, unknown shapes/precision refuse and fixed-share pools stay visibly engine-sized; explicit `inkling` reasoning and `inkling2` tools need no template detection; readiness/wake use checkpoint identity and `reasoning_effort: "none"`; parking defaults to `restart_only` or refuses, including deferred inspection; noneditable PR metadata registers uncertified and editable installs remain refused. Managed protected startup, actual pool/context admission, exact-OK readiness and repeated restart-only lifecycle on GB10 remain live gates. CPU and Fake-engine tests are not qualification (ADR 0014 A26). |
 | T54 | Discrete first-start host RAM | The 18.8 GB eager-loading checkpoint is not charged only 4 GiB against a 16 GiB system limit; loader-specific streaming and conservative rules, declared/measured precedence, solo first start and later 28,262,187,008-byte refusal, independent card limits, every TP worker, no duplicated CPU backup, fixed-share host accounting, exact legacy snapshots and unchanged fingerprints for unchanged charges; validation exposes the estimate. |
+| T55 | Capped build allowance and observed-build timeout fallback | All newly resolved vLLM/SGLang defaults are min(1800 s, request deadline), including pending checkpoint facts; explicit and historical resolved values stay pinned while provisional finalization uses the current formula; derived restart-only wakes inherit Initialize. An active watcher at the bound yields `kernel_build_timeout` uncertainty with the fixed domain status hint displayed by the web UI and owning-host log, progress unknown and retained cache/reuse caveat, without a new management/router envelope code. An inactive watcher retains the ordinary diagnostic. Observed compiler timeout preserves LMCache configuration, skips sticky connector fallback in auto and required modes, and does not automatically retry; ordinary auto-mode connector fallback remains unchanged. No extension, phase, stall diagnosis, readiness or early reservation release is inferred; the enrolled server retains generic uncertainty. |
+
+The following A27 tags record **proposal acceptance cases only**, not
+normative shipped requirements, implemented tests or verification results:
+
+| Tag | Proposed case | Evidence needed before shipping |
+|---|---|---|
+| BW-P1 | Separate bounded build time | Original Initialize plus at most 2h, cumulative build spans, preserved load/warmup budget and safe job count; standalone launch-time availability and conservative one-job assumption on enrolled servers absent negotiated count. A measured startup peak alone never proves a warm kernel cache. |
+| BW-P2 | Progress and stall | Owned compiler start identity with advancing CPU during a long unit, or owned-cache content advancement, resets a 10m no-progress wall interval. Identity/timestamps alone, sleeping compilers and unavailable observations do not invent progress. Total build exhaustion yields typed `kernel_build_timeout`; wall stall yields `kernel_build_stalled`, both with retained-cache caveat and operator action. |
+| BW-P3 | Negotiated host enforcement | Host/server agree `kernel_build_window` and the deadline contract before launch; version skew refuses without silent extension; live remote detail does not misuse gone-only `launch_failure`. |
+| BW-P4 | Caller and operator visibility | HTTP 503 `model_building_kernels`, retryable with `Retry-After`; `start --wait`, status and UI show building kernels and elapsed time, never Ready. Persisted progress-aware retry policy is explicit and bounded, never implied by existing pre-arm retries. |
+| BW-P5 | Stop and ownership | #300/T10 stop interrupts the owned build promptly with normal grace, prevents later readiness/reactivation, and retains runtime/endpoints/reservations until verified exit, including uncertainty and reconnect. |
+
 
 Multi-node live rows MN1–MN9 (ADR 0028) supplement T16, T20, T22, T30–T32 on two hosts.
 
