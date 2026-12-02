@@ -145,8 +145,9 @@ pub fn resolve_target(
                 Ok(_) => (RoleKind::Standalone, state_dir.to_path_buf()),
                 Err(_) => {
                     return Err(invalid(format!(
-                        "{}: {}",
+                        "{}: {}: {}",
                         chosen.display(),
+                        host_error.path,
                         host_error.detail
                     )))
                 }

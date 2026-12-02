@@ -287,7 +287,12 @@ impl DomainView {
             available_bytes: d.available_bytes,
             observed_at_unix_ms: d.observed_at_unix_ms.min(capyctl_protocol::now_unix_ms()),
             device_id: d.device_id.clone(),
-            memory_source: d.memory_source.clone(),
+            // Optional diagnostics never deny publication or reach status unchecked.
+            memory_source: if memory_source_valid(&d.memory_source) {
+                d.memory_source.clone()
+            } else {
+                String::new()
+            },
             outside_processes,
             outside_processes_remainder,
             residents: if valid {
@@ -598,9 +603,6 @@ fn inventory_shape_valid(inventory: &pb::ReportInventory, host: &str) -> bool {
                 } else {
                     d.device_id.is_empty()
                 }
-                // SPEC §7.2: a status token, bounded, in cgroup path characters.
-                && (d.memory_source.is_empty() || memory_source_valid(&d.memory_source))
-                && outside_processes_valid(d)
         })
         && inventory.profiles.iter().all(|p| {
             bounded_name(&p.name)
@@ -3070,7 +3072,10 @@ mod memory_source_tests {
                     (42, 4096)
                 );
                 report.domains[1].outside_processes[0].name = Some("bad\u{202e}name".into());
-                assert!(!inventory_shape_valid(&report, "host-a"));
+                assert!(inventory_shape_valid(&report, "host-a"));
+                assert!(DomainView::all(&report.domains)[1]
+                    .outside_processes
+                    .is_empty());
             }
         }
     }
@@ -3153,9 +3158,8 @@ mod memory_source_tests {
         assert!(!inventory_shape_valid(&report, "host-a"));
     }
 
-    // T26 (SPEC §7.2): a host says what bounded its memory reading, and status
-    // shows it; an older host says nothing, and a malformed token refuses the
-    // inventory like any other unbounded name.
+    // T26 (SPEC §7.2): valid diagnostic tokens survive; malformed optional
+    // evidence is blanked without refusing attach or live re-publication.
     #[test]
     fn the_memory_source_is_kept_for_status_and_bounded() {
         for source in ["", "meminfo", "cgroup_v2:/system.slice/docker-1.scope"] {
@@ -3167,14 +3171,11 @@ mod memory_source_tests {
                 (!source.is_empty()).then_some(source)
             );
         }
-        assert!(!inventory_shape_valid(
-            &inventory("cgroup v2 with spaces"),
-            "host-a"
-        ));
-        assert!(!inventory_shape_valid(
-            &inventory(&"x".repeat(MAX_MEMORY_SOURCE + 1)),
-            "host-a"
-        ));
+        for source in ["cgroup v2 with spaces", &"x".repeat(MAX_MEMORY_SOURCE + 1)] {
+            let report = inventory(source);
+            assert!(inventory_shape_valid(&report, "host-a"));
+            assert!(DomainView::all(&report.domains)[0].memory_source.is_empty());
+        }
     }
 
     // T26 T07 (SPEC §7.2, install.md "Memory limits"): a host under a systemd
@@ -3202,18 +3203,15 @@ mod memory_source_tests {
         );
         assert_eq!(longest.len(), MAX_MEMORY_SOURCE);
         assert!(inventory_shape_valid(&inventory(&longest), "host-a"));
-        assert!(!inventory_shape_valid(
-            &inventory(&format!("{longest}a")),
-            "host-a"
-        ));
+        let report = inventory(&format!("{longest}a"));
+        assert!(inventory_shape_valid(&report, "host-a"));
+        assert!(DomainView::all(&report.domains)[0].memory_source.is_empty());
     }
 
-    // T26 (SPEC §7.2): accepting systemd's names opens nothing else. Control
-    // characters, whitespace, a bare or truncated `\` escape, and characters
-    // no cgroup systemd creates are refused; `bounded_name` keeps its own
-    // narrower alphabet for every other field.
+    // T26 T07: malformed memory-source text is dropped before status;
+    // identifiers retain their independent, narrower alphabet.
     #[test]
-    fn a_memory_source_still_refuses_what_could_break_logs_or_status() {
+    fn an_unsafe_memory_source_is_dropped_before_logs_or_status() {
         for source in [
             "cgroup_v2:/user@1000.service\n",
             "cgroup_v2:/user@1000.service\r",
@@ -3232,10 +3230,9 @@ mod memory_source_tests {
             "cgroup_v2:/a%b",
             "cgroup_v2:/caf\u{e9}",
         ] {
-            assert!(
-                !inventory_shape_valid(&inventory(source), "host-a"),
-                "{source:?}"
-            );
+            let report = inventory(source);
+            assert!(inventory_shape_valid(&report, "host-a"), "{source:?}");
+            assert!(DomainView::all(&report.domains)[0].memory_source.is_empty());
         }
         assert!(!bounded_name("user@1000.service"));
     }
@@ -3305,6 +3302,28 @@ mod outside_process_tests {
         assert!(outside_processes_valid(&pb::DomainObservation::default()));
     }
 
+    #[test]
+    fn older_host_hidden_process_text_is_dropped_without_refusing_publication() {
+        for hidden in ['\u{a0}', '\u{200b}', '\u{3000}', '\u{e000}'] {
+            for state_dir in [false, true] {
+                let mut d = domain();
+                let text = format!("legacy{hidden}text");
+                if state_dir {
+                    d.outside_processes[0].other_capyctl = true;
+                    d.outside_processes[0].capyctl_state_dir = Some(text);
+                } else {
+                    d.outside_processes[0].name = Some(text);
+                }
+                assert!(inventory_shape_valid(&inventory(d.clone()), "host-a"));
+                let view = DomainView::all(&[d]).remove(0);
+                assert!(view.outside_processes.is_empty());
+                assert!(view.outside_processes_remainder.is_none());
+                assert_eq!(view.capacity_bytes, 16 << 30);
+                assert_eq!(view.available_bytes, 8 << 30);
+            }
+        }
+    }
+
     // T16 T26 (ADR 0035 §8 / SPEC §7.2): row/count/size bounds and safe
     // strings are checked before host data reaches management clients.
     #[test]
@@ -3372,7 +3391,7 @@ mod outside_process_tests {
                 _ => unreachable!(),
             }
             assert!(
-                !inventory_shape_valid(&inventory(bad.clone()), "host-a"),
+                inventory_shape_valid(&inventory(bad.clone()), "host-a"),
                 "{case}"
             );
             assert!(outside_processes_of(&bad).is_none(), "{case}");

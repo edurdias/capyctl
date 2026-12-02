@@ -1440,7 +1440,7 @@ Every requirement below needs an automated test where feasible; real-engine and 
 |---|---|---|
 | T01 | Action-first parsing and role startup | Correct role selection; no accidental model start or remote host power-on semantics. |
 | T02 | Missing implicit configuration | Safe files/identity created once; local authenticated listeners; no engine execution; a role with no engine profile boots with none and places nothing (§8, M75). |
-| T03 | Missing/invalid explicit config or duplicate YAML keys | Clear failure without fallback, file overwrite, or side effects. Host validation and startup refuse unpublished identifier characters, fingerprints beyond 256 bytes or with hidden/control characters, and more than 128 profiles or domains, before opening a control session, with the document field and rule. |
+| T03 | Missing/invalid explicit config or duplicate YAML keys | Clear failure without fallback, file overwrite, or side effects. Host validation and startup refuse invalid identifier characters, fingerprints beyond 256 bytes or with hidden/control characters, and more than 128 profiles or domains, before opening a control session, with the document field and rule. |
 | T04 | Concurrent initialization | Atomic creation; one state owner; no credential overwrite. |
 | T05 | Invitation enrollment | Server authenticated before secret exchange; one-use/expiry enforced; local key retained. |
 | T06 | Reconnect, name collision, revocation, and recovery | Stable identity; no duplicate host; unauthorized replacement/revoked sessions rejected; a revoked host recovers only through an explicit, single-use recovery invitation under its same host id, its old certificate stays refused, and its engines reopen only on fresh proof (ADR 0016). |
@@ -1496,17 +1496,25 @@ Every requirement below needs an automated test where feasible; real-engine and 
 T44 also pins custom-manifest versions as printable ASCII, including `+` and
 spaces, within 128 bytes, refused locally with the offending character and rule.
 T03/T34 pin the host-document and server publication validators to one shared
-definition. Existing visible Unicode fingerprints (including installation
-versions) remain readable after upgrade; format, invisible and control characters
-are refused. Three-profile session tests retain all profiles for the reported
-`1.1.0-dev+0f72a8695+loopfix` version. Older servers may still deny Unicode
-registrations; re-register with ASCII before using them. Per-item rejection is
-not implemented: a peer bypassing local validation can still lose its session.
+definition. Already-registered manifests keep their previous non-blank, bounded,
+controls-free version reader: standalone upgrades retain them; hosts skip
+unpublishable registrations with a warning naming the profile, engines file and
+ASCII re-registration remedy. The server reads visible Unicode fingerprints and
+installation versions, refusing format, invisible, control, private-use,
+unassigned and non-ASCII separator characters. Three-profile session tests retain
+all profiles for the reported `1.1.0-dev+0f72a8695+loopfix` version.
+Older servers may still deny Unicode registrations; 0.2.0-rc servers also refuse
+installation versions containing spaces. The same-minor version gate does not
+prevent a newer host from connecting to those servers: upgrade the server first,
+or re-register with a space-free ASCII version. Per-profile rejection is not
+implemented: a peer bypassing local validation can still lose its session.
 T26/T29 additionally require environment-derived diagnostic labels to be
-display-safe before publication: unsafe process and device names become fixed
-placeholders, unsafe other-role state paths are omitted, and unsafe cgroup paths
-use a fixed bounded token. PIDs, memory evidence and totals remain intact; a local
-process cannot deny a host's control session through its diagnostic name.
+display-safe before publication: unsafe process names become fixed placeholders,
+unsafe other-role state paths are omitted, and unsafe cgroup paths use a fixed
+bounded token. Producers retain PIDs, memory evidence and totals. At attach,
+republish and refresh the server drops invalid optional outside-process evidence
+and blanks invalid memory-source text, accepting the remaining inventory even
+from older hosts. Optional diagnostic text cannot deny a control session.
 
 Multi-node live rows MN1–MN9 (ADR 0028) supplement T16, T20, T22, T30–T32 on two hosts.
 

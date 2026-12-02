@@ -77,9 +77,12 @@ impl MemorySource {
     pub fn describe(&self) -> String {
         match self {
             Self::Meminfo => "Host memory is read from /proc/meminfo; no cgroup v2 memory limit is tighter.".into(),
-            Self::CgroupV2 { .. } => {
+            Self::CgroupV2 { cgroup } => {
                 let token = self.token();
                 let safe_path = token.strip_prefix("cgroup_v2:").expect("cgroup source token");
+                if safe_path != cgroup {
+                    return "Host memory is bounded by a cgroup v2 memory.max; its path is not printable.".into();
+                }
                 format!(
                     "Host memory is bounded by the cgroup v2 memory.max of {CGROUP_ROOT}/{}.",
                     safe_path.trim_start_matches('/')

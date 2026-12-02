@@ -130,6 +130,7 @@ fn invalid_host_publication_fields_fail_validation_and_start_locally() {
                 "resource_policy.domains.invalid domain"
             }
             _ => {
+                host["resource_policy"]["domains"]["unified"]["memory"] = json!("device");
                 host["resource_policy"]["domains"]["unified"]["device"] = json!("invalid device");
                 "resource_policy.domains.unified.device"
             }

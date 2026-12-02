@@ -319,6 +319,8 @@ pub struct HostConfig {
     /// Direct document profiles skipped at load; callers emit their warnings
     /// with the document path. Registered warnings come from `EnginesFile::runnable`.
     pub skipped_profiles: Vec<crate::registration::UnknownEngineProfile>,
+    /// Registered profiles omitted from publication, with their source and remedy.
+    pub skipped_registration_warnings: Vec<String>,
     /// SPEC R01/T49, ADR 0038: historical TensorRT-LLM profiles retained only
     /// for authenticated source publication, never runtime execution.
     pub held_out_profiles: Map<String, Value>,
@@ -870,6 +872,7 @@ impl HostConfig {
             ingress,
             profiles,
             skipped_profiles: Vec::new(),
+            skipped_registration_warnings: Vec::new(),
             held_out_profiles: Map::new(),
             load_report_interval,
             drain_timeout: drain_timeout(&document)?,
@@ -944,12 +947,14 @@ impl HostConfig {
         }
         let overrides = self.overrides;
         let skipped_profiles = self.skipped_profiles;
+        let skipped_registration_warnings = self.skipped_registration_warnings;
         let held_out_profiles = self.held_out_profiles;
         let mut document = self.document;
         crate::engine_settings::apply_to_host(&mut document, &settings, probe)?;
         let mut config = Self::parse(&document.to_string())?;
         config.overrides = overrides;
         config.skipped_profiles = skipped_profiles;
+        config.skipped_registration_warnings = skipped_registration_warnings;
         config.held_out_profiles = held_out_profiles;
         Ok(config)
     }
@@ -1030,7 +1035,25 @@ impl HostConfig {
             .collect();
         let skipped_profiles = crate::registration::filter_runtime_profiles(&mut document);
         // ADR 0031 amendment A1: custom-engines.yaml beside it too.
-        let engines = crate::registration::EnginesFile::load_with_custom(engines)?;
+        let mut engines = crate::registration::EnginesFile::load_with_custom(engines)?;
+        let mut skipped_registration_warnings = Vec::new();
+        engines.profiles.retain(|name, profile| {
+            let fingerprint = profile["build_fingerprint"].as_str().unwrap_or("unknown");
+            let publishable = crate::registration::valid_published_name(name)
+                && crate::custom::validate_build_fingerprint(fingerprint, 256, false).is_ok();
+            if !publishable {
+                let source = if profile["engine"].as_str() == Some("custom") {
+                    crate::registration::custom_engines_beside(&engines.path)
+                } else {
+                    engines.path.clone()
+                };
+                skipped_registration_warnings.push(format!(
+                    "warning: {}: profile {name} is skipped and not published because its name or build_fingerprint is not publishable; remove and register it again with an ASCII version",
+                    source.display()
+                ));
+            }
+            publishable
+        });
         for (name, profile) in &engines.profiles {
             if profile["engine"].as_str() == Some("tensorrt-llm") {
                 held_out_profiles
@@ -1042,6 +1065,7 @@ impl HostConfig {
         let mut config = Self::parse(&document.to_string()).map_err(|e| overrides.annotate(e))?;
         config.overrides = overrides.clone();
         config.skipped_profiles = skipped_profiles;
+        config.skipped_registration_warnings = skipped_registration_warnings;
         config.held_out_profiles = held_out_profiles;
         Ok(config)
     }

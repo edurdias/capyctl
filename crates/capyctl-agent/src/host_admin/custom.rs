@@ -506,7 +506,7 @@ pub async fn confirm_custom(
         .insert(prepared.name.clone(), prepared.profile);
     let host = host_document(target)?;
     let revision = write_engines(&custom, &lock, host.as_ref())
-        .map_err(|e| error("invalid_config", e.detail))?;
+        .map_err(|e| error("invalid_config", format!("{}: {}", e.path, e.detail)))?;
     drop(lock);
     let mut out = prepared.out;
     out["revision"] = json!(revision);

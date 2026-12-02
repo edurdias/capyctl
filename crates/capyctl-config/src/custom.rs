@@ -406,8 +406,14 @@ impl CustomManifest {
             }
         }
         if let Some(version) = &self.version {
-            validate_build_fingerprint(version, MAX_VERSION_BYTES, false)
-                .map_err(|detail| ManifestError::invalid(format!("`version` {detail}")))?;
+            if version.trim().is_empty()
+                || version.len() > MAX_VERSION_BYTES
+                || version.chars().any(char::is_control)
+            {
+                return Err(ManifestError::invalid(
+                    "`version` must be non-blank, at most 128 bytes and contain no control characters",
+                ));
+            }
         }
         if let Some(root) = &self.environment {
             if !absolute_clean(root) {
@@ -891,6 +897,17 @@ mod tests {
             ("bad\u{2066}version", false, false),
             ("bad\u{00a0}version", false, false),
             ("bad\u{2800}version", false, false),
+            ("bad\u{0378}version", false, false),
+            ("bad\u{e000}version", false, false),
+            ("bad\u{e0041}version", false, false),
+            ("bad\u{fff9}version", false, false),
+            ("bad\u{200e}version", false, false),
+            ("bad\u{061c}version", false, false),
+            ("bad\u{feff}version", false, false),
+            ("bad\u{3164}version", false, false),
+            ("bad\u{e0100}version", false, false),
+            ("bad\u{0085}version", false, false),
+            ("bad\u{3000}version", false, false),
         ] {
             let mut manifest = CustomManifest::parse(basal()).unwrap();
             manifest.version = Some(version.into());
@@ -908,6 +925,23 @@ mod tests {
         }
         assert!(validate_build_fingerprint(&"x".repeat(256), 256, false).is_ok());
         assert!(validate_build_fingerprint(&"x".repeat(257), 256, false).is_err());
+    }
+
+    #[test]
+    fn frozen_manifest_versions_keep_the_pre_upgrade_reader_rule() {
+        for version in ["old\u{00a0}build", "emoji\u{fe0f}", "old\u{e000}build"] {
+            let mut manifest = CustomManifest::parse(basal()).unwrap();
+            manifest.version = Some(version.into());
+            let value = serde_json::to_value(&manifest).unwrap();
+            assert!(
+                CustomManifest::from_value(value.clone()).is_ok(),
+                "{version:?}"
+            );
+            assert!(
+                CustomManifest::parse(&value.to_string()).is_err(),
+                "{version:?}"
+            );
+        }
     }
 
     // T44: each placeholder is one argument or a part of one, never split.

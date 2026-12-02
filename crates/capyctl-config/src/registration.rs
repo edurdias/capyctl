@@ -1138,3 +1138,39 @@ pub fn added_profiles(old: &Value, new: &Value) -> Vec<String> {
         .cloned()
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_registration_refuses_unpublishable_fingerprint_before_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = engines_path(dir.path());
+        let host: Value =
+            serde_json::from_str(&crate::remote_roles::HostConfig::template(dir.path())).unwrap();
+        let fixture: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/f2-deployment.json")).unwrap();
+        let mut file = EnginesFile::load(&path).unwrap();
+        file.profiles.insert(
+            "local".into(),
+            fixture["host"]["runtime_profiles"]["local"].clone(),
+        );
+        let lock = lock_engines(&path).unwrap();
+        assert_eq!(write_engines(&file, &lock, Some(&host)).unwrap(), 1);
+        let original = fs::read(&path).unwrap();
+
+        for fingerprint in ["bad\nversion", "bad\u{200b}version", &"x".repeat(257)] {
+            file.profiles.get_mut("local").unwrap()["build_fingerprint"] = fingerprint.into();
+            let error = write_engines(&file, &lock, Some(&host)).unwrap_err();
+            assert_eq!(
+                error.path, "runtime_profiles.local.build_fingerprint",
+                "{error}"
+            );
+            assert!(!error.detail.is_empty());
+            assert_eq!(fs::read(&path).unwrap(), original);
+            assert_eq!(EnginesFile::load(&path).unwrap().revision, 1);
+            assert!(!custom_engines_beside(&path).exists());
+        }
+    }
+}

@@ -210,7 +210,7 @@ pub fn parse_query_gpu(text: &str, sampled_at_ms: i64) -> Option<GpuSample> {
             return None;
         };
         let index: u32 = index.parse().ok()?;
-        if !uuid.starts_with("GPU-") || uuid.len() > 64 || bus.is_empty() {
+        if !uuid.starts_with("GPU-") || uuid.len() > 64 || bus.is_empty() || name.is_empty() {
             return None;
         }
         if !indexes.insert(index) || !uuids.insert(uuid.to_string()) {
@@ -236,11 +236,7 @@ pub fn parse_query_gpu(text: &str, sampled_at_ms: i64) -> Option<GpuSample> {
             index,
             uuid: uuid.to_string(),
             pci_bus_id: bus.to_string(),
-            name: if capyctl_config::custom::validate_build_fingerprint(name, 256, false).is_ok() {
-                name.to_string()
-            } else {
-                "unprintable device name".into()
-            },
+            name: name.to_string(),
             memory,
         });
     }
@@ -387,21 +383,19 @@ mod tests {
 
     const MIB: i64 = 1 << 20;
 
-    // T26 T34: a driver product label is optional display text. Bad text
-    // never discards the device's measured memory.
+    // T26: preserve product identity; downstream publication filters unsafe names.
     #[test]
-    fn unsafe_device_names_keep_the_memory_reading() {
-        for name in ["bad\u{202e}name", "bad\u{1b}name", &"x".repeat(257), ""] {
+    fn device_names_are_not_replaced_with_invented_products() {
+        for name in ["bad\u{202e}name", "bad\u{1b}name", &"x".repeat(257)] {
             let row = format!("0, GPU-fixture, 00000000:01:00.0, {name}, 100, 20, 80\n");
             let sample = parse_query_gpu(&row, 1000).unwrap();
             let device = &sample.devices[0];
-            assert_eq!(device.name, "unprintable device name");
+            assert_eq!(device.name, name);
             assert_eq!(device.memory.as_ref().unwrap().free_bytes, 80 * MIB);
-            assert!(
-                capyctl_config::custom::validate_build_fingerprint(&device.name, 256, false)
-                    .is_ok()
-            );
         }
+        assert!(
+            parse_query_gpu("0, GPU-fixture, 00000000:01:00.0, , 100, 20, 80\n", 1000).is_none()
+        );
     }
 
     // T26: a discrete card reports its own memory in MiB.

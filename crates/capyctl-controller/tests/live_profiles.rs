@@ -479,6 +479,91 @@ async fn session_ready_advertises_live_profile_update() {
     h.server.abort();
 }
 
+// Optional diagnostics from older hosts must not deny attach, refresh, or
+// live publication, and no unsafe text may reach the session view.
+#[tokio::test]
+async fn invalid_optional_diagnostics_do_not_interrupt_the_control_session() {
+    fn diagnose(report: &mut pb::ReportInventory, observed: i64) {
+        let domain = &mut report.domains[0];
+        domain.observed_bytes = observed;
+        domain.memory_source = "cgroup_v2:/legacy\u{200b}path".into();
+        domain.outside_processes = vec![pb::OutsideProcess {
+            pid: 42,
+            name: Some("legacy\u{a0}process".into()),
+            bytes: 4096,
+            ..Default::default()
+        }];
+    }
+    let h = enrolled().await;
+    let (send, mut stream) = h
+        .open(
+            BINARY_VERSION,
+            vec![capabilities::LIVE_PROFILE_UPDATE.into()],
+        )
+        .await
+        .unwrap();
+    let mut startup = inventory(&h.host);
+    diagnose(&mut startup, 100 << 30);
+    send.send(pb::AgentToServer {
+        msg: Some(agent_to_server::Msg::ReportInventory(startup)),
+    })
+    .await
+    .unwrap();
+    send.send(pb::AgentToServer {
+        msg: Some(agent_to_server::Msg::ReconcileHistory(
+            pb::ReconcileHistory {
+                complete: true,
+                ..Default::default()
+            },
+        )),
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(5), stream.message())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .msg,
+        Some(server_to_agent::Msg::SessionReady(_))
+    ));
+    let assert_clean = || {
+        let view = h.sessions.inspect(&h.host).unwrap();
+        assert!(view.domains[0].memory_source.is_empty());
+        assert!(view.domains[0].outside_processes.is_empty());
+        assert!(view.domains[0].outside_processes_remainder.is_none());
+    };
+    assert_clean();
+    let mut next = with_vllm(&h.host);
+    diagnose(&mut next, 99 << 30);
+    send.send(publish("optional-diagnostics", next.clone()))
+        .await
+        .unwrap();
+    let answer = verdict(&mut stream).await;
+    assert!(answer.accepted, "{}", answer.reason);
+    assert_clean();
+    diagnose(&mut next, 98 << 30);
+    send.send(pb::AgentToServer {
+        msg: Some(agent_to_server::Msg::ReportInventory(next)),
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if h.sessions.inspect(&h.host).unwrap().domains[0].observed_bytes == (98 << 30) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_clean();
+    assert!(h.sessions.current_session(&h.host).is_some());
+    h.server.abort();
+}
+
 // T07 T34: an accepted re-publication replaces the approved snapshot at once,
 // the session view lists the new profile, and the session carries on.
 #[tokio::test]

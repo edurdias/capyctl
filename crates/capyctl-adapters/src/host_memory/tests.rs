@@ -2,8 +2,7 @@ use super::*;
 
 const GIB: i64 = 1 << 30;
 
-// T26 T34: environment-derived cgroup text cannot poison a publication;
-// the source token changes, never the capacity/availability observation.
+// T26 T34: environment-derived cgroup text cannot poison publication or logs.
 #[test]
 fn every_memory_source_token_meets_the_server_reading_rule() {
     for path in [
@@ -24,11 +23,19 @@ fn every_memory_source_token_meets_the_server_reading_rule() {
         );
         if !capyctl_config::registration::valid_memory_source(&format!("cgroup_v2:{path}")) {
             assert_eq!(token, "cgroup_v2:unprintable_path");
+            assert_eq!(
+                source.describe(),
+                "Host memory is bounded by a cgroup v2 memory.max; its path is not printable."
+            );
+        } else {
+            assert_eq!(
+                source.describe(),
+                format!(
+                    "Host memory is bounded by the cgroup v2 memory.max of {CGROUP_ROOT}/{}.",
+                    path.trim_start_matches('/')
+                )
+            );
         }
-        let mut sample = meminfo(16, 12);
-        sample.source = source;
-        assert_eq!(sample.memory.capacity_bytes, 16 * GIB);
-        assert_eq!(sample.memory.available_bytes, 12 * GIB);
     }
 }
 

@@ -1040,6 +1040,9 @@ fn load_host(
             for profile in &config.skipped_profiles {
                 crate::roles::role_warning(&profile.warning(path));
             }
+            for warning in &config.skipped_registration_warnings {
+                crate::roles::role_warning(warning);
+            }
         })
         .map_err(invalid)
 }

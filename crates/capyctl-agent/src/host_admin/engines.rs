@@ -607,7 +607,8 @@ fn write_profile(
         .map_err(|e| error("invalid_config", format!("{}: {}", e.path, e.detail)))?;
     engines.profiles.insert(name.to_owned(), profile);
     let host = host_document(target)?;
-    write_engines(&engines, &lock, host.as_ref()).map_err(|e| error("invalid_config", e.detail))
+    write_engines(&engines, &lock, host.as_ref())
+        .map_err(|e| error("invalid_config", format!("{}: {}", e.path, e.detail)))
 }
 
 /// ADR 0018 §1–§3: `capyctl engine add <path>`. Refuses before anything
