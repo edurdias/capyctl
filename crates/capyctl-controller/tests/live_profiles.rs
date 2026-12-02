@@ -233,6 +233,9 @@ impl Harness {
 
     /// As `open`, then publish a prepared inventory and reconcile.
     async fn reconciled(&self, version: &str, capabilities: Vec<String>) -> Opened {
+        let body_limits = capabilities
+            .iter()
+            .any(|c| c == capabilities::INFERENCE_BODY_LIMITS);
         let (send, mut stream) = self
             .open(version, capabilities)
             .await
@@ -255,6 +258,20 @@ impl Harness {
         match stream.message().await.unwrap().unwrap().msg {
             Some(server_to_agent::Msg::SessionReady(_)) => {}
             other => panic!("expected SessionReady, got {other:?}"),
+        }
+        // T19 T47: retain the current protocol's body-limit handshake.
+        if body_limits {
+            let Some(server_to_agent::Msg::InferenceBodyLimits(limits)) =
+                stream.message().await.unwrap().unwrap().msg
+            else {
+                panic!("expected body limits")
+            };
+            assert_eq!(limits.max_buffered_bytes_total, 64 << 20);
+            send.send(pb::AgentToServer {
+                msg: Some(agent_to_server::Msg::InferenceBodyLimitsApplied(limits)),
+            })
+            .await
+            .unwrap();
         }
         (send, stream)
     }

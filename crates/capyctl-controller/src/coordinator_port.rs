@@ -153,6 +153,10 @@ pub struct RoutingSignals {
     /// ADR 0037 §6: whether this host's current session declares
     /// `trace_context`.
     pub host_trace_context: std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    /// SPEC §10, ADR 0017: the ingress bound this session acknowledged.
+    pub host_inference_body_limit: std::sync::Arc<dyn Fn(&str) -> u64 + Send + Sync>,
+    /// Whether this session understands original-body accounting.
+    pub host_inference_body_limits: std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>,
 }
 
 impl RoutingSignals {
@@ -175,6 +179,16 @@ impl RoutingSignals {
             host_trace_context: {
                 let sessions = sessions.clone();
                 std::sync::Arc::new(move |host: &str| sessions.supports_trace_context(host))
+            },
+            host_inference_body_limit: {
+                let sessions = sessions.clone();
+                std::sync::Arc::new(move |host: &str| sessions.inference_body_limit(host))
+            },
+            host_inference_body_limits: {
+                let sessions = sessions.clone();
+                std::sync::Arc::new(move |host: &str| {
+                    sessions.supports(host, capyctl_protocol::capabilities::INFERENCE_BODY_LIMITS)
+                })
             },
         }
     }
@@ -965,6 +979,60 @@ impl LifecyclePort for CoordinatorLifecycle {
         // new field or capability to serve this pre-existing engine setting.
         self.commands
             .read(|store| store.deployment_request_limit(deployment))
+    }
+
+    fn inference_body_limit(&self) -> Result<Option<usize>, LifecycleFault> {
+        Ok(self.queue_policy()?.map(|policy| {
+            usize::try_from(policy.max_buffered_bytes_total)
+                .unwrap_or(0)
+                .min(capyctl_config::inference_limits::MAX_BODY_BYTES as usize)
+        }))
+    }
+
+    fn host_inference_body_limit(&self, host: &str) -> u64 {
+        self.routing.as_ref().map_or(
+            capyctl_config::inference_limits::LEGACY_BODY_BYTES,
+            |routing| (routing.host_inference_body_limit)(host),
+        )
+    }
+
+    fn deployment_inference_body_limit(
+        &self,
+        deployment: &str,
+    ) -> Result<Option<u64>, LifecycleFault> {
+        // ADR 0013 §4: only hosts that resolved the current revision can be
+        // placed. Use their largest bound, not the oldest host's minimum;
+        // dispatch checks the chosen instance separately.
+        let Some(_) = &self.routing else {
+            return Ok(None);
+        };
+        let hosts = {
+            let owner = self.commands.owner_for_read()?;
+            owner.store().resolved_hosts(deployment)?
+        };
+        Ok(hosts
+            .iter()
+            .map(|host| self.host_inference_body_limit(host))
+            .max())
+    }
+
+    fn inference_body_limits(&self, deployment: &str, generation: i64) -> bool {
+        let Some(routing) = &self.routing else {
+            return false;
+        };
+        let rows = {
+            let Ok(owner) = self.commands.owner_for_read() else {
+                return false;
+            };
+            match owner.store().serving_instances(deployment) {
+                Ok(rows) => rows,
+                Err(_) => return false,
+            }
+        };
+        rows.into_iter()
+            .find(|row| row.generation == generation)
+            .and_then(|row| row.remote_host)
+            .is_some_and(|host| (routing.host_inference_body_limits)(&host))
     }
 
     fn deployment_field_types(

@@ -728,6 +728,8 @@ struct Session {
     /// ADR 0017: the post-baseline features the host declared. Nothing it
     /// did not declare is ever sent to it.
     capabilities: std::collections::BTreeSet<String>,
+    /// ADR 0036 §10: last limit this session acknowledged applying.
+    inference_body_limit: u64,
     /// ADR 0017: new work may be placed here: not drain-only, and every
     /// placement requirement declared.
     placeable: bool,
@@ -864,6 +866,8 @@ pub struct AgentSessions {
     aborts: Arc<Mutex<BTreeMap<String, usize>>>,
     /// ADR 0040 §10: host administration requests awaiting their reply.
     admin: Arc<Mutex<BTreeMap<String, PendingAdmin>>>,
+    /// ADR 0036 §10: current router bound, sent on the authenticated session.
+    body_limits: Arc<tokio::sync::watch::Sender<pb::InferenceBodyLimits>>,
 }
 /// Suspends dispatch to every engine on the named host.
 pub type DrainHook = Arc<dyn Fn(&str) + Send + Sync>;
@@ -917,7 +921,45 @@ impl AgentSessions {
             tasks: Default::default(),
             aborts: Default::default(),
             admin: Default::default(),
+            body_limits: Arc::new(
+                tokio::sync::watch::channel(pb::InferenceBodyLimits {
+                    max_buffered_bytes_total: capyctl_config::inference_limits::DEFAULT_BODY_BYTES,
+                    revision: 1,
+                })
+                .0,
+            ),
         })
+    }
+
+    /// ADR 0036 §10 / ADR 0041 §3: refresh connected hosts without restarting
+    /// their launches. Only an acknowledged increase becomes dispatch credit.
+    pub fn set_inference_body_limit(&self, limit: u64) {
+        let limit = limit.clamp(1, capyctl_config::inference_limits::MAX_BODY_BYTES);
+        self.body_limits.send_if_modified(|current| {
+            if current.max_buffered_bytes_total == limit {
+                return false;
+            }
+            current.max_buffered_bytes_total = limit;
+            current.revision += 1;
+            true
+        });
+    }
+
+    /// A legacy, offline or not-yet-acknowledged host promises only 8 MiB.
+    /// A lowered router bound applies immediately, even before its host ack.
+    pub fn inference_body_limit(&self, host: &str) -> u64 {
+        let confirmed = self
+            .sessions
+            .lock()
+            .ok()
+            .and_then(|sessions| {
+                sessions
+                    .get(host)
+                    .filter(|s| s.view.online)
+                    .map(|s| s.inference_body_limit)
+            })
+            .unwrap_or(capyctl_config::inference_limits::LEGACY_BODY_BYTES);
+        confirmed.min(self.body_limits.borrow().max_buffered_bytes_total)
     }
 
     /// ADR 0040 §10, ADR 0017: send one host administration operation to
@@ -1711,6 +1753,8 @@ impl AgentSessions {
         let mut silent = false;
         let mut beat = tokio::time::interval(policy.interval);
         beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut body_limits = self.body_limits.subscribe();
+        let takes_body_limits = self.supports(&host, capabilities::INFERENCE_BODY_LIMITS);
         let result: Result<(), Status> = async {
             loop {
                 self.authority.authorize_certificate(&peer, &host, now()).map_err(|_| refused(&self.authority, &peer))?;
@@ -1721,6 +1765,13 @@ impl AgentSessions {
                         // A full queue means the host is not reading; silence
                         // detection below is what acts on that, not this send.
                         let _ = send_command(&outgoing, pb::ServerToAgent { msg: Some(server_to_agent::Msg::Heartbeat(pb::Heartbeat { sent_at_unix_ms: capyctl_protocol::now_unix_ms() })) });
+                    },
+                    changed = body_limits.changed(), if reconciled && takes_body_limits => {
+                        changed.map_err(|_| Status::unavailable("body limit source ended"))?;
+                        let limits = *body_limits.borrow_and_update();
+                        send_reply(&outgoing, pb::ServerToAgent {
+                            msg: Some(server_to_agent::Msg::InferenceBodyLimits(limits)),
+                        }).await.map_err(|status| *status)?;
                     },
                     _ = tick.tick() => {
                         if !reconciled && tokio::time::Instant::now() >= reconciliation_deadline {
@@ -1926,6 +1977,15 @@ impl AgentSessions {
                                 // Owner decision 2026-09-23: liveness only; hearing it
                                 // (like any message) refreshed `last_heard` above.
                                 Some(agent_to_server::Msg::Heartbeat(_)) if s.view.reconciled && s.heartbeats => false,
+                                Some(agent_to_server::Msg::InferenceBodyLimitsApplied(applied))
+                                    if s.view.reconciled && s.capabilities.contains(capabilities::INFERENCE_BODY_LIMITS) =>
+                                {
+                                    let current = self.body_limits.borrow();
+                                    if applied == *current {
+                                        s.inference_body_limit = applied.max_buffered_bytes_total;
+                                    }
+                                    false
+                                }
                                 // SPEC §13.2 (W13): an owned engine process exited on this
                                 // host. A malformed report, or one naming another host, ends
                                 // the session; generation, handle and group are validated
@@ -2128,6 +2188,12 @@ impl AgentSessions {
                                 (0, 0)
                             };
                             send_reply(&outgoing, pb::ServerToAgent { msg: Some(server_to_agent::Msg::SessionReady(pb::SessionReady { controller_id: self.authority.controller_id(), session_id: id.clone(), heartbeat_interval_ms, heartbeat_lost_after_ms, capabilities: capabilities::server_capabilities() })) }).await.map_err(|status| *status)?;
+                            if takes_body_limits {
+                                let limits = *body_limits.borrow_and_update();
+                                send_reply(&outgoing, pb::ServerToAgent {
+                                    msg: Some(server_to_agent::Msg::InferenceBodyLimits(limits)),
+                                }).await.map_err(|status| *status)?;
+                            }
                         }
                     }
                 }
@@ -2354,6 +2420,7 @@ impl AgentControl for AgentSessions {
                     heartbeats: declared.contains(capabilities::HEARTBEATS),
                     model_sources: declared.contains(capabilities::MODEL_SOURCES),
                     unresponsive: false,
+                    inference_body_limit: capyctl_config::inference_limits::LEGACY_BODY_BYTES,
                     drain_only,
                     capabilities: declared,
                     placeable,

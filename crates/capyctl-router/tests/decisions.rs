@@ -398,6 +398,7 @@ async fn decisions_use_the_declared_concurrency_for_admission_and_leases() {
                 view,
                 ids,
                 received + Duration::from_secs(5),
+                1,
             )
             .unwrap();
             held.push((guard, plan.next().await.unwrap()));

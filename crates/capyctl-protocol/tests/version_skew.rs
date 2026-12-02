@@ -422,6 +422,8 @@ fn every_post_baseline_field_names_its_capability() {
             // ADR 0040 §10, KTD11: the server sends host administration only to
             // a host that declares it.
             HOST_ADMIN,
+            // T19 T47 / ADR 0036 §10: live host body budgets are gated.
+            INFERENCE_BODY_LIMITS,
         ]
         .contains(name)
         {
@@ -590,6 +592,7 @@ fn live_profile_update_is_declared_both_ways() {
             INSTALLATION_UNSUPPORTED.to_owned(),
             FIXED_SHARE_MEMORY_TOTAL_CHANGED.to_owned(),
             STOP_DURING_INITIALIZE.to_owned(),
+            INFERENCE_BODY_LIMITS.to_owned(),
         ]
     );
     let before = pb::SessionReady {

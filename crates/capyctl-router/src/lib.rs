@@ -230,9 +230,29 @@ async fn receive(
     // multimodal body the configured bound admits (with a plain-text 413) and
     // ignore a smaller one. An oversized declared length is refused before
     // any of it is read; the request is buffered once, then parsed.
-    let body = axum::body::to_bytes(body, deps.limits.max_buffered_bytes_total)
+    let limit = deps
+        .controller
+        .inference_body_limit()
+        .map_err(chat::map_controller)?
+        .unwrap_or(deps.limits.max_buffered_bytes_total)
+        .min(capyctl_config::inference_limits::MAX_BODY_BYTES as usize);
+    let too_large = || {
+        err_json(
+            "request_too_large",
+            &format!("request exceeds router body limit of {limit} bytes"),
+        )
+    };
+    if headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|length| length.to_str().ok())
+        .and_then(|length| length.parse::<u64>().ok())
+        .is_some_and(|length| length > limit as u64)
+    {
+        return Err(too_large());
+    }
+    let body = axum::body::to_bytes(body, limit)
         .await
-        .map_err(|_| err_json("request_too_large", "request exceeds buffered-bytes bound"))?;
+        .map_err(|_| too_large())?;
     // Issue #220: the engine receives these bytes, not a re-encoding, so the
     // caller's key order survives; a duplicated key is refused, so what is
     // validated here is what an engine reads.
@@ -380,10 +400,17 @@ async fn chat_completion(
         // stream ends. Refusals before any offer are ordinary HTTP errors.
         let started = std::time::Instant::now();
         let deadline = received + deps.inflight.waiting.limits().deadline;
-        let mut plan = balance::Plan::new(deps, &deployment_id, view, ids.clone(), deadline)?;
+        let mut plan = balance::Plan::new(
+            deps,
+            &deployment_id,
+            view,
+            ids.clone(),
+            deadline,
+            body_bytes,
+        )?;
         timing.selected(started.elapsed());
         let started = std::time::Instant::now();
-        let first = plan.next().await?;
+        let first = plan.next().await?.check_request_body(&v, endpoint).await?;
         timing.leased(started.elapsed());
         // SPEC §17: the phases known before the first byte; the rest follow
         // in the stream's timing comment.

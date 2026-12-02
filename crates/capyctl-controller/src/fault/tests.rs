@@ -120,6 +120,7 @@ fn adapter_uncertainty_survives_the_crossing() {
     }
 }
 
+// T19 T47: a host body-size refusal is deterministic, never engine failure.
 #[test]
 fn adapter_refusals_are_blocked_and_a_crash_is_a_failure() {
     use capyctl_adapters::traits::AdapterError;
@@ -127,6 +128,7 @@ fn adapter_refusals_are_blocked_and_a_crash_is_a_failure() {
         AdapterError::PolicyDenied,
         AdapterError::UnsupportedCapability,
         AdapterError::UnsupportedCombination,
+        AdapterError::RequestTooLarge { limit: 8 << 20 },
     ] {
         assert!(matches!(
             LifecycleFault::from(error),

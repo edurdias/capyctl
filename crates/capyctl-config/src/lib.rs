@@ -31,6 +31,8 @@ pub mod gguf;
 pub mod group_support;
 // ADR 0028 §3: a host's group policy (peer address, rendezvous ports, require_rdma).
 pub mod groups_policy;
+// SPEC §10, ADR 0036 §10: one request body bound across placements.
+pub mod inference_limits;
 pub mod instances;
 // ADR 0029: llama.cpp's registration constants and its `--version` line.
 pub mod llamacpp;

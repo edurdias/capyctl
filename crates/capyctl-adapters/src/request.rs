@@ -30,6 +30,38 @@ pub struct InferenceRequest {
     raw: Option<Bytes>,
 }
 
+// T19 T47 T50 (SPEC §10): measurement and encoding use the same byte-preserving
+// splice, including escaped keys, added members and process-built requests.
+#[test]
+fn transformed_length_matches_encoding_without_changing_the_request() {
+    let raw = Bytes::from_static(
+        br#"{ "model":"public", "nested":{"b":2,"a":1}, "escaped\u0020key": true }"#,
+    );
+    let parsed = InferenceRequest::parse(raw.clone()).unwrap();
+    let built =
+        InferenceRequest::from(serde_json::json!({"model":"public","nested":{"b":2,"a":1}}));
+    let model = serde_json::json!("served\nmodel");
+    let stream = serde_json::json!(true);
+    for request in [parsed, built] {
+        let replace = [("model", &model), ("stream", &stream)];
+        assert_eq!(
+            request.encoded_len(&replace).unwrap(),
+            request.encode(&replace).unwrap().len()
+        );
+    }
+}
+
+struct Count(usize);
+impl std::io::Write for Count {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 impl InferenceRequest {
     /// Parse a caller's body, refusing a duplicated key at any depth.
     pub fn parse(raw: Bytes) -> Result<Self, serde_json::Error> {
@@ -45,6 +77,18 @@ impl InferenceRequest {
         &self.value
     }
 
+    /// SPEC §10: bytes charged for the original caller body, before rewriting.
+    pub fn body_bytes(&self) -> usize {
+        if let Some(raw) = &self.raw {
+            return raw.len();
+        }
+        // In-process requests have no received bytes. Count their encoding
+        // without allocating a second body just to measure it.
+        let mut count = Count(0);
+        serde_json::to_writer(&mut count, &self.value).expect("JSON value serializes");
+        count.0
+    }
+
     /// The body to send: the request's members in their order and bytes,
     /// each member named in `replace` written with its replacement in its
     /// place, and those the request does not carry appended in order. Fails
@@ -54,6 +98,47 @@ impl InferenceRequest {
             Some(raw) => splice(raw, replace),
             None => splice(&serde_json::to_vec(&self.value)?, replace),
         }
+    }
+
+    /// Exact transformed length without allocating or copying the body.
+    pub fn encoded_len(&self, replace: &[(&str, &Value)]) -> Result<usize, serde_json::Error> {
+        let mut out = Count(0);
+        match &self.raw {
+            Some(raw) => write_splice(raw, replace, &mut out)?,
+            None => {
+                let object = self.value.as_object().ok_or_else(|| {
+                    <serde_json::Error as de::Error>::custom("expected one JSON object")
+                })?;
+                out.0 = 2;
+                let mut first = true;
+                for (key, value) in object {
+                    if !first {
+                        out.0 += 1;
+                    }
+                    first = false;
+                    serde_json::to_writer(&mut out, key)?;
+                    out.0 += 1;
+                    let value = replace
+                        .iter()
+                        .find(|(name, _)| name == key)
+                        .map_or(value, |(_, replacement)| *replacement);
+                    serde_json::to_writer(&mut out, value)?;
+                }
+                for (key, value) in replace {
+                    if object.contains_key(*key) {
+                        continue;
+                    }
+                    if !first {
+                        out.0 += 1;
+                    }
+                    first = false;
+                    serde_json::to_writer(&mut out, key)?;
+                    out.0 += 1;
+                    serde_json::to_writer(&mut out, value)?;
+                }
+            }
+        }
+        Ok(out.0)
     }
 }
 
@@ -75,21 +160,31 @@ impl std::ops::Deref for InferenceRequest {
 /// order, and replacements it does not carry appended in order. A duplicated
 /// top-level key is refused.
 pub fn splice(raw: &[u8], replace: &[(&str, &Value)]) -> Result<Vec<u8>, serde_json::Error> {
-    let Members(members) = serde_json::from_slice(raw)?;
     let mut out = Vec::with_capacity(raw.len() + 64);
-    out.push(b'{');
+    write_splice(raw, replace, &mut out)?;
+    Ok(out)
+}
+
+fn write_splice(
+    raw: &[u8],
+    replace: &[(&str, &Value)],
+    mut out: impl std::io::Write,
+) -> Result<(), serde_json::Error> {
+    let Members(members) = serde_json::from_slice(raw)?;
+    let write_error = serde_json::Error::io;
+    out.write_all(b"{").map_err(write_error)?;
     for (index, (key, value)) in members.iter().enumerate() {
         if members[..index].iter().any(|(earlier, _)| earlier == key) {
             return Err(de::Error::custom(format_args!("duplicate key `{key}`")));
         }
         if index > 0 {
-            out.push(b',');
+            out.write_all(b",").map_err(write_error)?;
         }
         serde_json::to_writer(&mut out, key)?;
-        out.push(b':');
+        out.write_all(b":").map_err(write_error)?;
         match replace.iter().find(|(name, _)| name == key) {
             Some((_, replacement)) => serde_json::to_writer(&mut out, replacement)?,
-            None => out.extend_from_slice(value.get().as_bytes()),
+            None => out.write_all(value.get().as_bytes()).map_err(write_error)?,
         }
     }
     let mut first = members.is_empty();
@@ -98,15 +193,15 @@ pub fn splice(raw: &[u8], replace: &[(&str, &Value)]) -> Result<Vec<u8>, serde_j
             continue;
         }
         if !first {
-            out.push(b',');
+            out.write_all(b",").map_err(write_error)?;
         }
         first = false;
         serde_json::to_writer(&mut out, name)?;
-        out.push(b':');
+        out.write_all(b":").map_err(write_error)?;
         serde_json::to_writer(&mut out, replacement)?;
     }
-    out.push(b'}');
-    Ok(out)
+    out.write_all(b"}").map_err(write_error)?;
+    Ok(())
 }
 
 /// A JSON object's top-level members in their order, each value as its bytes.

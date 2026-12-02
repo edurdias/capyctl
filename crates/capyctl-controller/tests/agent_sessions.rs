@@ -2674,3 +2674,256 @@ async fn outside_gpu_holders_reach_the_session_snapshot_and_observation() {
     drop(raw);
     server.abort();
 }
+
+struct BodyLimitsExecution {
+    ingress: Arc<capyctl_agent::ingress::Ingress>,
+}
+impl capyctl_agent::session::SessionExecution for BodyLimitsExecution {
+    fn execute(
+        &self,
+        _: u64,
+        _: capyctl_protocol::execution::MemberCommand,
+    ) -> capyctl_agent::session::ExecutionFuture {
+        Box::pin(async { Err(capyctl_agent::session::SessionError) })
+    }
+    fn inference_body_limit(&self, limit: u64) -> Result<(), capyctl_agent::session::SessionError> {
+        self.ingress
+            .set_body_limit(limit)
+            .map_err(|_| capyctl_agent::session::SessionError)
+    }
+}
+
+// T19 T47 T34: the existing authenticated control session applies live
+// configuration changes to an already-open ingress; no relaunch or new
+// session is necessary, and only applied limits become router credit.
+#[tokio::test]
+async fn connected_host_applies_body_limit_changes_before_acknowledging() {
+    let Enrolled {
+        sessions,
+        identity,
+        host,
+        server,
+        _dirs,
+    } = enrolled_host().await;
+    let ingress = capyctl_agent::ingress::Ingress::new().unwrap();
+    let engine = axum::Router::new().route(
+        "/v1/embeddings",
+        axum::routing::post(|request: axum::extract::Request| async {
+            axum::body::to_bytes(request.into_body(), 32 << 20)
+                .await
+                .unwrap();
+            ([("content-type", "application/json")], "{}")
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = listener.local_addr().unwrap();
+    let engine_task = tokio::spawn(async move { axum::serve(listener, engine).await.unwrap() });
+    let scope = capyctl_agent::ingress::IngressScope {
+        host_id: host.clone(),
+        deployment_id: "body-limit".into(),
+        binding_id: "binding".into(),
+        incarnation: "incarnation".into(),
+        member_id: "head".into(),
+        generation: 1,
+        revision: 1,
+        instance_index: 0,
+    };
+    ingress
+        .register(scope.clone(), target, "model".into(), [1; 32], [2; 32])
+        .unwrap();
+    ingress.open(&scope).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = ingress.clone().router();
+    let ingress_task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let journal_dir = directory();
+    let journal = HostJournal::open(journal_dir.path(), &identity.controller_id(), &host).unwrap();
+    let (stop, shutdown) = tokio::sync::watch::channel(false);
+    let execution = Arc::new(BodyLimitsExecution { ingress });
+    let session_task = tokio::spawn(async move {
+        capyctl_agent::session::run_session_with_execution(
+            &identity,
+            journal,
+            pb::ReportInventory::default(),
+            shutdown,
+            Some(execution),
+        )
+        .await
+    });
+    eventually(|| sessions.inference_body_limit(&host) == 64 << 20).await;
+    let original_session = sessions.current_session(&host).unwrap();
+    for bound in [12u64 << 20, 24 << 20, 12 << 20] {
+        sessions.set_inference_body_limit(bound);
+        eventually(|| sessions.inference_body_limit(&host) == bound).await;
+        // Decreases are usable on the router immediately; allow the session
+        // loop to apply it too before checking the host's own boundary.
+        let send = |size: usize| {
+            let empty = r#"{"model":"model","input":""}"#;
+            reqwest::Client::new()
+                .post(format!("http://{address}/v1/embeddings"))
+                .bearer_auth(hex::encode([1; 32]))
+                .header("content-type", "application/json")
+                .body(format!(
+                    r#"{{"model":"model","input":"{}"}}"#,
+                    "a".repeat(size - empty.len())
+                ))
+                .send()
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let response = send(bound as usize + 1).await.unwrap();
+                if response.status() == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
+                    assert_eq!(
+                        response.json::<serde_json::Value>().await.unwrap()["error"]["limit_bytes"],
+                        bound
+                    );
+                    break;
+                }
+                response.bytes().await.unwrap();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let response = send(bound as usize - 1).await.unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        response.bytes().await.unwrap();
+        assert_eq!(
+            sessions.current_session(&host).as_deref(),
+            Some(original_session.as_str())
+        );
+    }
+    stop.send(true).unwrap();
+    session_task.await.unwrap().unwrap();
+    ingress_task.abort();
+    engine_task.abort();
+    server.abort();
+}
+
+// T19 T47 T34: a new server sends no unknown message to an older host.
+// Negotiating hosts get no larger credit until their exact revision is
+// acknowledged, including when a byte count is reused by a later revision.
+#[tokio::test]
+async fn legacy_host_keeps_eight_mib_and_stale_body_limit_ack_is_not_credit() {
+    use capyctl_protocol::capabilities;
+    for negotiated in [false, true] {
+        let Enrolled {
+            sessions,
+            identity,
+            host,
+            server,
+            _dirs,
+        } = enrolled_host().await;
+        sessions.set_inference_body_limit(12 << 20);
+        let channel = identity
+            .control_endpoint(now())
+            .unwrap()
+            .connect()
+            .await
+            .unwrap();
+        let (send, recv) = tokio::sync::mpsc::channel(16);
+        send.send(pb::AgentToServer {
+            msg: Some(agent_to_server::Msg::Connect(pb::Connect {
+                host_id: host.clone(),
+                protocol_version: capyctl_protocol::PROTOCOL_VERSION.into(),
+                binary_version: env!("CARGO_PKG_VERSION").into(),
+                capabilities: if negotiated {
+                    vec![capabilities::INFERENCE_BODY_LIMITS.into()]
+                } else {
+                    vec![]
+                },
+                ..Default::default()
+            })),
+        })
+        .await
+        .unwrap();
+        let mut incoming = AgentControlClient::new(channel)
+            .session(ReceiverStream::new(recv))
+            .await
+            .unwrap()
+            .into_inner();
+        send.send(pb::AgentToServer {
+            msg: Some(agent_to_server::Msg::ReportInventory(pb::ReportInventory {
+                envelope: Some(pb::Envelope {
+                    host_id: host.clone(),
+                    protocol_version: capyctl_protocol::PROTOCOL_VERSION.into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })),
+        })
+        .await
+        .unwrap();
+        send.send(pb::AgentToServer {
+            msg: Some(agent_to_server::Msg::ReconcileHistory(
+                pb::ReconcileHistory {
+                    records: vec![],
+                    complete: true,
+                },
+            )),
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            incoming.message().await.unwrap().unwrap().msg,
+            Some(pb::server_to_agent::Msg::SessionReady(_))
+        ));
+        assert_eq!(sessions.inference_body_limit(&host), 8 << 20);
+        if negotiated {
+            let Some(pb::server_to_agent::Msg::InferenceBodyLimits(first)) =
+                incoming.message().await.unwrap().unwrap().msg
+            else {
+                panic!("body limit not sent")
+            };
+            sessions.set_inference_body_limit(16 << 20);
+            let Some(pb::server_to_agent::Msg::InferenceBodyLimits(_)) =
+                incoming.message().await.unwrap().unwrap().msg
+            else {
+                panic!("body update not sent")
+            };
+            sessions.set_inference_body_limit(12 << 20);
+            let Some(pb::server_to_agent::Msg::InferenceBodyLimits(current)) =
+                incoming.message().await.unwrap().unwrap().msg
+            else {
+                panic!("body update not sent")
+            };
+            assert_ne!(first.revision, current.revision);
+            send.send(pb::AgentToServer {
+                msg: Some(agent_to_server::Msg::InferenceBodyLimitsApplied(first)),
+            })
+            .await
+            .unwrap();
+            send.send(pb::AgentToServer {
+                msg: Some(agent_to_server::Msg::HostDraining(pb::HostDraining {
+                    host_id: host.clone(),
+                })),
+            })
+            .await
+            .unwrap();
+            assert!(matches!(
+                incoming.message().await.unwrap().unwrap().msg,
+                Some(pb::server_to_agent::Msg::HostDrainAcknowledged(_))
+            ));
+            assert_eq!(
+                sessions.inference_body_limit(&host),
+                8 << 20,
+                "an obsolete acknowledgement grants no new credit"
+            );
+            send.send(pb::AgentToServer {
+                msg: Some(agent_to_server::Msg::InferenceBodyLimitsApplied(current)),
+            })
+            .await
+            .unwrap();
+            eventually(|| sessions.inference_body_limit(&host) == 12 << 20).await;
+        } else {
+            sessions.set_inference_body_limit(16 << 20);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(100), incoming.message())
+                    .await
+                    .is_err()
+            );
+            assert_eq!(sessions.inference_body_limit(&host), 8 << 20);
+        }
+        server.abort();
+    }
+}

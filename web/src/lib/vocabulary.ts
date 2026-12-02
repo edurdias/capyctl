@@ -306,8 +306,8 @@ export const ROUTER_REFUSALS: Record<string, Refusal> = {
     action: 'Sign in again with `capyctl open ui` on the box.',
   },
   request_too_large: {
-    reason: 'The message is too large.',
-    action: 'Shorten the conversation or the message and send it again.',
+    reason: 'The request body is too large.',
+    action: 'Reduce it below the limit in the details and send it again.',
   },
   invalid_request: {
     reason: 'The model did not accept the request.',

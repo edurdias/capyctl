@@ -3526,6 +3526,9 @@ impl SessionExecution for NativeHostExecution {
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = capabilities.to_vec();
     }
+    fn inference_body_limit(&self, limit: u64) -> Result<(), SessionError> {
+        self.ingress.set_body_limit(limit).map_err(|_| SessionError)
+    }
     fn load_interval(&self) -> std::time::Duration {
         self.load
             .as_ref()

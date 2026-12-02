@@ -11,7 +11,8 @@ use capyctl_agent::{
 };
 use capyctl_config::remote_roles::{HostConfig, ServerConfig};
 use capyctl_controller::{
-    agent_sessions::AgentSessions, enrollment::EnrollmentAuthority, OwnedCoordinatorState,
+    agent_sessions::AgentSessions, enrollment::EnrollmentAuthority, LifecyclePort,
+    OwnedCoordinatorState,
 };
 use capyctl_management::ManagementCredentials;
 use capyctl_protocol::pb::{
@@ -714,11 +715,20 @@ async fn serve_server(config: ServerConfig) -> Result<Value, StructuredError> {
     // hosts' published `resource_policy.queue` (the tightest of them), read
     // again as hosts enroll and publish.
     let _queue_limits = {
-        let (controller, inflight) = (controller.clone(), inflight.clone());
+        let (controller, inflight, sessions) =
+            (controller.clone(), inflight.clone(), sessions.clone());
         AbortOnDrop(tokio::spawn(async move {
             loop {
                 if let Ok(Some(queue)) = controller.queue_policy() {
                     inflight.waiting.set_limits(wait_limits(&queue));
+                }
+                // ADR 0036 §10 / ADR 0041 §3: the same durable router bound
+                // reaches already-connected hosts on their mTLS sessions.
+                if let Ok(limit) = controller.inference_body_limit() {
+                    sessions.set_inference_body_limit(limit.map_or(
+                        capyctl_config::inference_limits::DEFAULT_BODY_BYTES,
+                        |limit| limit as u64,
+                    ));
                 }
                 tokio::time::sleep(QUEUE_POLICY_REFRESH).await;
             }

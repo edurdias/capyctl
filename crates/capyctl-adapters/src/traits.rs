@@ -314,6 +314,8 @@ pub enum AdapterError {
     /// ingress refused it before forwarding because it is shutting down). Unlike
     /// `Uncertain`, nothing can be running on its behalf.
     NotAccepted(String),
+    /// SPEC §10, ADR 0036 §10: host ingress refused the body before forwarding.
+    RequestTooLarge { limit: usize },
     /// SPEC §10: the engine answered the request as invalid (HTTP 400, 413 or
     /// 422 with a JSON body read in full), for example a prompt over its context
     /// or a tool choice it was not launched to serve. The answer is complete, so
@@ -352,6 +354,12 @@ impl std::fmt::Display for AdapterError {
                 f.write_str("unsupported combination of arguments or states")
             }
             AdapterError::NotAccepted(reason) => write!(f, "not accepted: {reason}"),
+            AdapterError::RequestTooLarge { limit } => {
+                write!(
+                    f,
+                    "inference request exceeds host body limit of {limit} bytes"
+                )
+            }
             AdapterError::Rejected { status, message } => {
                 write!(f, "the engine rejected the request ({status}): {message}")
             }
@@ -666,11 +674,28 @@ pub struct EmbeddingAnswered {
     pub client_gone: bool,
 }
 
+/// SPEC §10: the endpoint whose transport rewrites must be preflighted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InferenceKind {
+    Chat,
+    Decision,
+    Extraction,
+    Embedding,
+}
+
 /// Inference forwarding: how the router reaches a deployment's engine
 /// through its adapter (F1 design §5). Streaming chunk accounting lives in
 /// the router; forwarders return decoded data payloads.
 #[async_trait]
 pub trait ChatForward: Send + Sync {
+    /// Check host transport bounds before the router commits response headers.
+    fn check_request_body(
+        &self,
+        _body: &crate::request::InferenceRequest,
+        _kind: InferenceKind,
+    ) -> Result<(), AdapterError> {
+        Ok(())
+    }
     /// Await delivery in order, reporting each backend event read through
     /// [`ChatSink::progressed`]. On sink failure or timeout, stop reading and
     /// close the backend connection, returning StreamEnded::Cancelled. Completed describes only the backend protocol

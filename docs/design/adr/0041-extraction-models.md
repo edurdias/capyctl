@@ -236,9 +236,28 @@ except PDF evidence: `state_text` is mandatory, reported text spans must match t
 returned text in Unicode code points, and optional `page`/parallel `pages` must be
 positive one-based page numbers (or null when no single page applies). An invalid
 PDF response leaves the exchange uncertain, never completed against the asset key.
-The host ingress permits `/v1/systemone` for an extraction launch with this contract and
-its own body check (8 MiB; a larger body is refused with HTTP 400 on a host),
-choosing the contract from the launch's `api`, never from the body.
+The host ingress permits `/v1/systemone` for an extraction launch with this contract,
+choosing it from the launch's `api`, never from the body. Its whole-request transport
+bound follows the router's effective `max_buffered_bytes_total` (default 64 MiB,
+hard ceiling 512 MiB), selected as the smallest bound across hosts' current durable
+`resource_policy.queue.max_buffered_bytes_total` policies
+(`host.resource_policy.queue.max_buffered_bytes_total` in standalone).
+It uses ADR 0036 §10's `inference_body_limits` capability, authenticated
+mTLS live updates and application acknowledgements. The router uses the confirmed
+host bound conservatively during refresh. With an older host, a new server
+preflights above 8 MiB with HTTP 413 `request_too_large`, naming the host limit,
+and never forwards; a new host with an older server retains 8 MiB.
+Host transport 413 is `request_too_large` with its actual limit, not
+`engine_rejected`; a genuine complete engine 413 remains `engine_rejected`.
+Across all inference kinds together, at most 64 host requests share an original-body
+reservation budget `B = min(effective max_buffered_bytes_total, 512 MiB)`, reserved
+before reading and held through forwarding. ADR 0036 §10 permits at most 4 KiB of
+authenticated wire-rewrite overhead per request: raw-body exposure is at most
+B + 256 KiB, not 64 times B. JSON parsing and serialization add O(B) working
+memory, so this is not a total-RSS bound. The 512 MiB budget preserves the previous
+64 times 8 MiB raw-body budget, plus the bounded rewrite allowance. A shrink keeps
+existing reservations charged while new reads must fit the new budget as they
+drain. Content retention is unchanged (SPEC §10).
 
 **Settlement.** An extraction request is settled as a decision is (SPEC §10, ADR 0032):
 the engine takes no request ID, so a request cut by a hang-up or a deadline before its
@@ -273,8 +292,12 @@ CapyCTL forwards the asset and state unchanged, apart from the normal model-name
 replacement. Returned `state_text` is the source of text-span evidence, not the
 asset key. Input kinds are gated against the manifest before activation;
 malformed decoded media and engine-specific limits remain the engine's to reject.
-CapyCTL relays a complete rejection under `engine_rejected`. Decoded-size and
-page limits do not replace the unchanged 8 MiB HTTP bound, including base64 overhead.
+CapyCTL relays a complete engine rejection under `engine_rejected`. The transport
+bound above includes base64 and JSON overhead and is checked before extraction
+validation. The existing stricter shape caps still apply: at most four images,
+or exactly one PDF asset, never both. CapyCTL sets no numeric decoded-PDF byte
+or page cap; decoded-size and page limits remain engine-specific and do not
+replace the transport bound. The whole-response limit remains 16 MiB (§3).
 
 **Compatibility boundary.** A future `/api/alpha/extractions` boundary adapter
 may translate OpenRouter's live Extractions contract; it is not part of 0.2.0.

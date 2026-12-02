@@ -1,7 +1,7 @@
 //! SPEC §§10,13.3: a generation-bound, inference-only forwarding boundary.
 //! Credentials and request bodies never enter the host command journal.
 use axum::{
-    body::{to_bytes, Body},
+    body::{Body, Bytes},
     extract::{Request, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
@@ -243,10 +243,28 @@ impl Registry {
         self.used.insert(gate)
     }
 }
+/// ADR 0036 §10: one body-byte budget across all entries, not one budget
+/// per concurrent request. A lowered setting retains existing charges.
+struct BodyBudget {
+    limit: u64,
+    used: u64,
+}
+struct BodyPermit {
+    budget: Arc<Mutex<BodyBudget>>,
+    bytes: u64,
+    limit: u64,
+}
+impl Drop for BodyPermit {
+    fn drop(&mut self) {
+        let mut budget = self.budget.lock().unwrap_or_else(|p| p.into_inner());
+        budget.used -= self.bytes;
+    }
+}
 pub struct Ingress {
     registry: Mutex<Registry>,
     client: reqwest::Client,
     capacity: Arc<Semaphore>,
+    body_budget: Arc<Mutex<BodyBudget>>,
     /// ADR 0037 §6: the tracing this ingress records with; `None` reads the
     /// host role's installed tracing ([`crate::host_tracing::get`]).
     tracing: Option<Tracing>,
@@ -277,8 +295,79 @@ impl Ingress {
             registry: Mutex::new(Registry::default()),
             client: client.build().map_err(|_| IngressError)?,
             capacity: Arc::new(Semaphore::new(64)),
+            body_budget: Arc::new(Mutex::new(BodyBudget {
+                limit: capyctl_config::inference_limits::LEGACY_BODY_BYTES,
+                used: 0,
+            })),
             tracing,
         }))
+    }
+    /// ADR 0036 §10 / ADR 0041 §3: only the authenticated control session
+    /// changes this budget. An older server never calls it, preserving 8 MiB.
+    pub fn set_body_limit(&self, limit: u64) -> Result<(), IngressError> {
+        if !(1..=capyctl_config::inference_limits::MAX_BODY_BYTES).contains(&limit) {
+            return Err(IngressError);
+        }
+        self.body_budget.lock().map_err(|_| IngressError)?.limit = limit;
+        Ok(())
+    }
+
+    fn reserve_body(&self, request: &Request) -> Result<(BodyPermit, usize), BodyRefusal> {
+        let mut budget = self
+            .body_budget
+            .lock()
+            .map_err(|_| BodyRefusal::Failure(StatusCode::SERVICE_UNAVAILABLE))?;
+        let limit = budget.limit;
+        let declared = request
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .map(|value| {
+                value
+                    .to_str()
+                    .ok()
+                    .and_then(|text| text.parse::<u64>().ok())
+                    .ok_or(BodyRefusal::Failure(StatusCode::BAD_REQUEST))
+            })
+            .transpose()?;
+        let mut values = request
+            .headers()
+            .get_all(capyctl_adapters::forward::BODY_BYTES_HEADER)
+            .iter();
+        let charge = match values.next() {
+            Some(value) => {
+                let original = value
+                    .to_str()
+                    .ok()
+                    .filter(|text| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
+                    .and_then(|text| text.parse::<u64>().ok())
+                    .filter(|_| values.next().is_none())
+                    .ok_or(BodyRefusal::Failure(StatusCode::BAD_REQUEST))?;
+                if original > limit {
+                    return Err(BodyRefusal::TooLarge(limit));
+                }
+                (
+                    original,
+                    original
+                        .saturating_add(capyctl_config::inference_limits::MAX_WIRE_OVERHEAD_BYTES),
+                )
+            }
+            None => (declared.unwrap_or(limit), declared.unwrap_or(limit)),
+        };
+        if charge.0 > limit || declared.is_some_and(|length| length > charge.1) {
+            return Err(BodyRefusal::TooLarge(limit));
+        }
+        if budget.used.saturating_add(charge.0) > limit {
+            return Err(BodyRefusal::Failure(StatusCode::TOO_MANY_REQUESTS));
+        }
+        budget.used += charge.0;
+        Ok((
+            BodyPermit {
+                budget: self.body_budget.clone(),
+                bytes: charge.0,
+                limit,
+            },
+            charge.1 as usize,
+        ))
     }
     fn tracing(&self) -> Tracing {
         self.tracing
@@ -617,6 +706,7 @@ impl Kind {
 struct InFlight {
     entry: Arc<Entry>,
     _capacity: OwnedSemaphorePermit,
+    _body: Option<BodyPermit>,
 }
 impl Drop for InFlight {
     fn drop(&mut self) {
@@ -635,6 +725,57 @@ fn failure(status: StatusCode) -> Response {
         .extensions_mut()
         .insert(AnswerCode(capyctl_adapters::forward::INGRESS_FAILURE_CODE));
     response
+}
+/// ADR 0036 §10: a host body refusal is never an engine rejection.
+fn body_too_large(limit: u64) -> Response {
+    let mut response = (
+        StatusCode::PAYLOAD_TOO_LARGE,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({"error":{
+            "code":"request_too_large",
+            "message":format!("inference request exceeds host body limit of {limit} bytes"),
+            "limit_bytes":limit
+        }})),
+    )
+        .into_response();
+    response
+        .extensions_mut()
+        .insert(AnswerCode("request_too_large"));
+    response
+}
+
+enum BodyRefusal {
+    Failure(StatusCode),
+    TooLarge(u64),
+}
+impl IntoResponse for BodyRefusal {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Failure(status) => failure(status),
+            Self::TooLarge(limit) => body_too_large(limit),
+        }
+    }
+}
+
+enum BodyReadError {
+    TooLarge,
+    Unavailable,
+}
+/// Buffer once under the reserved wire bound. Read errors remain distinct
+/// from length errors, so an interrupted upload is not called oversized.
+async fn read_body(body: Body, limit: usize) -> Result<Bytes, BodyReadError> {
+    let mut stream = body.into_data_stream();
+    // Reserving the full charged capacity avoids Vec's geometric growth
+    // retaining almost twice the negotiated body-byte budget.
+    let mut out = Vec::with_capacity(limit);
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| BodyReadError::Unavailable)?;
+        if chunk.len() > limit.saturating_sub(out.len()) {
+            return Err(BodyReadError::TooLarge);
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(Bytes::from(out))
 }
 /// Relay an engine's complete answer, read in full within bounds, as `code`
 /// with the engine's status and its message as `message_of` reads it: an
@@ -704,6 +845,7 @@ async fn forward(ingress: Arc<Ingress>, request: Request, kind: Kind) -> Respons
     let guard = InFlight {
         entry: entry.clone(),
         _capacity: capacity,
+        _body: None,
     };
     // ADR 0031 §7 / amendment A1: the native key is sent only to an engine
     // that takes it; a custom engine whose manifest does not use `{api_key}`
@@ -867,7 +1009,7 @@ async fn relay(
     ingress: &Ingress,
     request: Request,
     kind: Kind,
-    guard: InFlight,
+    mut guard: InFlight,
     (keyed, request_abort, declared, inputs): (
         bool,
         bool,
@@ -900,16 +1042,24 @@ async fn relay(
     if let Some(id) = &request_id {
         trace.request_id(id);
     }
-    // ADR 0041 §3: one 8 MiB bound for every kind; extraction images and
-    // fields count in it, just as decision images and embeddings batches do.
+    // ADR 0036 §10 / ADR 0041 §3: reserve before reading. The router's
+    // authenticated original-byte header leaves only a bounded allowance
+    // for its model/stream/salt rewrites; it is never relayed to the engine.
+    let (permit, wire_limit) = match ingress.reserve_body(&request) {
+        Ok(reservation) => reservation,
+        Err(refusal) => return refusal.into_response(),
+    };
+    let limit = permit.limit;
+    guard._body = Some(permit);
     let body = match tokio::time::timeout(
         Duration::from_secs(15),
-        to_bytes(request.into_body(), 8 * 1024 * 1024),
+        read_body(request.into_body(), wire_limit),
     )
     .await
     {
         Ok(Ok(body)) => body,
-        _ => return failure(StatusCode::BAD_REQUEST),
+        Ok(Err(BodyReadError::TooLarge)) => return body_too_large(limit),
+        Ok(Err(BodyReadError::Unavailable)) | Err(_) => return failure(StatusCode::BAD_REQUEST),
     };
     // Issue #220: the engine receives the router's bytes, with `rid` set in
     // place when it goes; a duplicated key is refused, so what is checked
@@ -958,6 +1108,9 @@ async fn relay(
         },
         None => body,
     };
+    // The parsed tree and its retained raw reference are no longer needed;
+    // release this proportional working memory before waiting for an engine.
+    drop(value);
     let upstream = ingress
         .client
         .post(format!("http://{}{}", entry.target, kind.path()));

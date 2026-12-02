@@ -215,6 +215,10 @@ pub const HOST_ADMIN: &str = "host_admin";
 /// holders outside this CapyCTL in `DomainObservation`. Status only; never
 /// required for placement or a server-to-host command.
 pub const OUTSIDE_GPU_PROCESSES: &str = "outside_gpu_processes";
+/// ADR 0036 §10 / ADR 0041 §3: the authenticated control session carries
+/// live body-byte limits and their application acknowledgements. Without
+/// this capability either peer keeps the legacy 8 MiB host body limit.
+pub const INFERENCE_BODY_LIMITS: &str = "inference_body_limits";
 
 /// ADR 0018: bounds on the new messages' strings and lists.
 pub const MAX_REQUEST_ID: usize = 64;
@@ -231,6 +235,7 @@ pub fn server_capabilities() -> Vec<String> {
         INSTALLATION_UNSUPPORTED.to_owned(),
         FIXED_SHARE_MEMORY_TOTAL_CHANGED.to_owned(),
         STOP_DURING_INITIALIZE.to_owned(),
+        INFERENCE_BODY_LIMITS.to_owned(),
     ]
 }
 
@@ -297,6 +302,7 @@ pub const CATALOGUE: &[(&str, Direction)] = &[
     (FIXED_SHARE_MEMORY_TOTAL_CHANGED, Direction::HostToServer),
     (HOST_ADMIN, Direction::ServerToHost),
     (OUTSIDE_GPU_PROCESSES, Direction::HostToServer),
+    (INFERENCE_BODY_LIMITS, Direction::ServerToHost),
 ];
 
 /// What this build's agent declares: it implements every feature it knows.

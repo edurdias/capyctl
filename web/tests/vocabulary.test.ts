@@ -108,6 +108,17 @@ describe('refusal vocabulary', () => {
     expect(Object.keys(ROUTER_REFUSALS).sort()).toEqual([...ROUTER_CODES].sort());
   });
 
+  // T19 T47: a host transport bound is not an engine rejection; its actual
+  // byte limit stays visible for chat, embeddings and extraction requests.
+  it('keeps the host body limit in request-size refusal details', () => {
+    const message = 'inference request exceeds host body limit of 8388608 bytes';
+    const text = describeRefusal(parseError(413, { code: 'request_too_large', message }));
+    expect(text.reason).toBe('The request body is too large.');
+    expect(text.action).toContain('limit in the details');
+    expect(text.details).toBe(message);
+    expect(text.reason).not.toContain('engine');
+  });
+
   it('extracts error codes without treating unrelated Rust strings as refusals', () => {
     expect(managementCodes([`
       let engine = "not_a_refusal";

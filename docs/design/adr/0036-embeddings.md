@@ -263,6 +263,16 @@ Any other field is refused with `400 invalid_request` naming it: `stream`, `cach
 input objects (owner decision 2026-10-27, question 5). The router does not tokenize,
 truncate, normalize or batch (SPEC §10).
 
+The request body bound is `max_buffered_bytes_total` (64 MiB by default,
+at most 512 MiB), configured at `resource_policy.queue.max_buffered_bytes_total`
+on a host (`host.resource_policy.queue.max_buffered_bytes_total` in standalone).
+The router selects the smallest bound across hosts' current durable queue policies,
+not a separate router setting. This bound includes JSON overhead.
+The host follows this bound under
+the capability and acknowledgement contract in §10. A transport refusal is
+HTTP 413 `request_too_large`, naming the actual limit, not `engine_rejected`;
+a genuine complete engine 413 remains `engine_rejected` (SPEC §10).
+
 The request goes to the engine's `/v1/embeddings` as one JSON body with `model` replaced
 by the served name. The answer is streamed back to the client as it arrives, with `model`
 replaced by the public name on the way (§4); nothing else in it is rewritten (vLLM's `id`
@@ -449,8 +459,40 @@ requests through the same scheduler or slots as generation, so they should be co
 ### 10. Host ingress
 
 The ingress permits `POST /v1/embeddings` besides chat and decisions, with its own
-closed validator (the contract of §3, the `model` equal to the bound served name) and the
-same 8 MiB body limit. It relays the answer unchanged as its bytes arrive, without reading
+closed validator (the contract of §3, the `model` equal to the bound served name).
+It buffers the whole request before forwarding. Its per-request bound follows
+the router's effective `max_buffered_bytes_total`, selected as the smallest
+bound across hosts' current durable `resource_policy.queue` policies
+(default 64 MiB, hard ceiling 512 MiB).
+Configuration above that ceiling is invalid.
+
+Both peers advertise `inference_body_limits` (ADR 0017). The existing authenticated
+bidirectional mTLS host session carries ephemeral live-bound messages and host
+acknowledgements; no separate listener or persisted setting is added. Configuration
+refresh reaches connected hosts. The host acknowledges only after applying the bound,
+and the router uses the confirmed bound conservatively during transitions: an increase
+is not usable before acknowledgement. A new server with an older host preflights any
+request above that host's 8 MiB limit with HTTP 413 `request_too_large`, naming the
+host limit, and never forwards it. A new host with an older server retains 8 MiB.
+Host transport 413 responses likewise become `request_too_large` with the actual
+limit, never `engine_rejected`; a genuine engine 413 keeps `engine_rejected`.
+
+Across all inference kinds and deployments together, the host permits at most 64
+concurrent requests. It reserves original received body bytes before reading and
+retains reservations through forwarding. Their aggregate is at most
+`B = min(effective max_buffered_bytes_total, 512 MiB)`, not `64 * B`.
+An authenticated ingress-only `x-capyctl-body-bytes` header carries the original
+byte count: original bytes must fit B and the rewritten wire body may add at most
+4096 bytes per request. Without that header, wire bytes are charged; an unknown
+declared length reserves B. The served model name is limited to 256 bytes, and
+escaping and generated forwarding fields fit the 4 KiB allowance.
+Thus raw-body exposure is at most `B + 256 KiB`, with a hard ceiling of
+`512 MiB + 256 KiB`, preserving the former `64 * 8 MiB` raw-body budget
+apart from this bounded rewrite allowance. JSON parsing and serialization add
+O(B) working memory; this is not a total-RSS bound. On configuration shrink,
+existing reservations remain charged until released; new reads must fit the
+new budget as those requests drain. Content retention is unchanged (SPEC §10).
+The ingress relays the answer unchanged as its bytes arrive, without reading
 it whole; the router checks it and rewrites `model` (§4).
 
 ## Consequences
@@ -703,7 +745,7 @@ leaving that harness and this ADR in conflict.
 | EM5 | Cut requests and gauges: during a 2048-input batch each engine's running gauge reads the request; a client hang-up mid-batch and a deadline cut each leave the engine connection open, the engine finishes the request, the lease is `cancelling` until the answer has been read whole, and it then settles on it; the time from the cut to the settlement is recorded; 32 cut batches in a row each settle on their answer and no restart happens; an engine killed mid-answer leaves its cut request to the next verified stop; the next request is served. |
 | EM6 | vLLM only (owner decision 2026-11-11): host A as a host of a server on the control host; a request through its ingress is validated, relayed and answered, the answer relayed as it arrives, `X-Request-Id` echoed and never seen by the engine. No SGLang or llama.cpp qualification is claimed by this row. |
 | EM7 | Switching: on one GPU, an embeddings deployment and a chat deployment that do not fit together; a request for each in turn switches the pool per SPEC §10 and both answer; on vLLM and SGLang the embeddings deployment parks `deep` and its wake passes the canary, on llama.cpp it restarts. |
-| EM8 | Size and load: `capyctl-bench`'s embeddings mode for p50 and p95 by batch size (1, 16, 256) and input length (32, 512, 8,192 tokens), inputs per second at 1, 4 and 16 clients, and a retrieval score on a pinned public set; then, on vLLM with Qwen3-Embedding-8B (4096 dimensions), a 2048-input `float` batch and the same batch in `base64` each stream through whole to the client with `model` the public name, and the router's resident memory is recorded before and during each to show it does not hold the answer. |
+| EM8 | Size and load: `capyctl-bench`'s embeddings mode for p50 and p95 by batch size (1, 16, 256) and input length (32, 512, 8,192 tokens), inputs per second at 1, 4 and 16 clients, and a retrieval score on a pinned public set; then, on vLLM with Qwen3-Embedding-8B (4096 dimensions), a 2048-input `float` batch and the same batch in `base64` each stream through whole to the client with `model` the public name, and the router's resident memory is recorded before and during each to show it does not hold the answer. Through an enrolled host's ingress, a valid embeddings upload larger than 8 MiB but within the configured bound must return its full successful answer; an upload above the effective bound must receive upfront HTTP 413 `request_too_large` naming that limit, without forwarding to the engine. CPU and Fake-engine tests do not qualify this path. |
 | EM9 | Park and wake (owner decision 2026-10-27, question 2), on vLLM and SGLang, `deep`: 5 park and wake cycles each; every park settles on the engine's evidence (vLLM: the launch's GPU bytes at or below the parked budget; SGLang: its saver map unmapped) and its residue is recorded; the canary runs after every wake and passes, and a request after every wake is answered; a request that arrives while the deployment is parked wakes it. Park and wake times recorded. |
 
 ## Owner decisions of 2026-10-27

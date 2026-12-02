@@ -138,6 +138,33 @@ pub trait LifecyclePort: Send + Sync {
         Ok(None)
     }
 
+    /// SPEC §10 (T19, T47): the live durable request-body bound. `None`
+    /// leaves an unmanaged authority's router default in force.
+    fn inference_body_limit(&self) -> Result<Option<usize>, LifecycleFault> {
+        Ok(None)
+    }
+
+    /// SPEC §10, ADR 0017: the last acknowledged bound of a remote host.
+    /// An older or offline host retains its 8 MiB ingress bound.
+    fn host_inference_body_limit(&self, _host: &str) -> u64 {
+        capyctl_config::inference_limits::LEGACY_BODY_BYTES
+    }
+
+    /// The largest applicable bound among this deployment's allowed hosts,
+    /// for refusal before activation. Embedded deployments have no host bound.
+    fn deployment_inference_body_limit(
+        &self,
+        _deployment: &str,
+    ) -> Result<Option<u64>, LifecycleFault> {
+        Ok(None)
+    }
+
+    /// ADR 0017: whether this incarnation's ingress understands original-body
+    /// accounting and the bounded forwarding rewrite allowance.
+    fn inference_body_limits(&self, _deployment: &str, _generation: i64) -> bool {
+        false
+    }
+
     /// ADR 0041 §3: field types declared by the current frozen custom manifest.
     fn deployment_field_types(
         &self,
@@ -469,6 +496,20 @@ impl LifecyclePort for Controller {
             .unwrap()
             .deployment_api(deployment)?
             .ok_or_else(|| LifecycleFault::NotFound(deployment.to_owned()))
+    }
+    fn inference_body_limit(&self) -> Result<Option<usize>, LifecycleFault> {
+        self.store_ref()
+            .lock()
+            .unwrap()
+            .tightest_queue_policy()
+            .map(|policy| {
+                policy.map(|policy| {
+                    usize::try_from(policy.max_buffered_bytes_total)
+                        .unwrap_or(0)
+                        .min(capyctl_config::inference_limits::MAX_BODY_BYTES as usize)
+                })
+            })
+            .map_err(|error| LifecycleFault::Unavailable(error.to_string()))
     }
     fn deployment_field_types(
         &self,

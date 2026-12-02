@@ -99,7 +99,7 @@ the stated environments remain required.
 |---|---|---|
 | EM4 | Retained embedding restart-reference comparison and durable `embedding_canary_checked` verdict/projection. A fresh reference is insufficient. | 07, embedding restart reference |
 | LC13–LC16 and LC13U–LC16U | Destructive-sleep required-refusal/auto-off guard, zero held engine KV, prompt enrolled-host refusal propagation, source-recognized preserving sleep and the original 0.5.7 identity-backed salts/source compatibility. The 0.5.8 update is step 16 below. | 08, LMCache through sleep |
-| EM8 | Fresh inference connections, disabled implicit TCP-user timeout at both inference hops, and safe `inference_forward_failed` diagnostics. These fixes do not remove issue #301. | 06, inference transport |
+| EM8 | Fresh inference connections, disabled implicit TCP-user timeout at both inference hops, safe `inference_forward_failed` diagnostics, and negotiated enrolled-host body limits with a shared bounded ingress budget. | 06, inference transport; 19, host body bound |
 | SGLang 0.5.23 P3/decision, embedding and tracing arms | The external-linker/protected-argument audit, native decision-mode fix and selected CUDA toolkit propagation in capability probes. Main's newer old/new ServerArgs layout and log-scrubber fixes remain. Printable editable display-fingerprint registration is also included, but ISSUE235's normalized fixture does not certify it. | 09, SGLang live fixes |
 | P3-vllm033 and every 0.33 arm | vLLM 0.33 protected sleep/watchdog/Boolean-alias audit; an existing functional launch is not a VERIFIED entry or full qualification. | 10, engine versions |
 | Earlier llama.cpp 0.9 integration | Tag-commit recognition, protected tunnel/router options and 0.9 compatibility, retaining main's typed `speculation: off`. Superseded as the current target by step 14. | 10, engine versions |
@@ -146,13 +146,12 @@ declared qualified by this stack.
   required-refusal/auto-off/park/wake guard on vLLM 0.33.0, and execute every
   original preserving correctness, endurance, enrollment and cost check on
   SGLang 0.5.23. Successful allowed arms cannot make the row pass.
-- **EM8 through an enrolled host: blocked on issue #301 for affected cells.**
-  The host ingress has an 8 MiB body limit while this server router admits
-  64 MiB. Requests above ingress's bound and inside router's bound are
-  checkpointed as blocked, not misleading transport failures or successful
-  samples. Runnable cells keep their full checks. Blocked cells prevent the
-  row passing; the transport ports are still required. Requests beyond the
-  router bound are not assigned this ingress-only explanation.
+- **EM8 through an enrolled host: runnable, including all nine large-upload cells.**
+  Step 19 resolves issue #301: authenticated `inference_body_limits` negotiation
+  makes the host follow this router's 64 MiB body bound, sharing one ingress
+  budget capped at 512 MiB. The full latency/load and response checks are
+  unchanged; native evidence must still show an upload above 8 MiB succeeding
+  and an upfront `request_too_large` refusal naming the limit above the bound.
 - EM8 additionally cannot pass retrieval without a pinned retrieval dataset.
   Missing SDK-free/tracing/observer environments, native versions, baseline
   models, capture/ptrace permission or required measurements remain explicit

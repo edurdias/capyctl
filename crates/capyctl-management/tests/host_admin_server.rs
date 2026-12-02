@@ -240,6 +240,9 @@ impl Harness {
             .await
             .unwrap();
         let (send, receive) = tokio::sync::mpsc::channel(64);
+        let body_limits = capabilities
+            .iter()
+            .any(|c| c == capabilities::INFERENCE_BODY_LIMITS);
         for msg in [
             agent_to_server::Msg::Connect(pb::Connect {
                 host_id: self.host.clone(),
@@ -267,6 +270,21 @@ impl Harness {
             next(&mut stream, Duration::from_secs(10)).await,
             Some(server_to_agent::Msg::SessionReady(_))
         ));
+        // T19 T47: a current scripted host consumes and acknowledges its
+        // body budget before exercising unrelated HTTP administration.
+        if body_limits {
+            let Some(server_to_agent::Msg::InferenceBodyLimits(limits)) =
+                next(&mut stream, Duration::from_secs(10)).await
+            else {
+                panic!("expected body limits")
+            };
+            assert_eq!(limits.max_buffered_bytes_total, 64 << 20);
+            send.send(pb::AgentToServer {
+                msg: Some(agent_to_server::Msg::InferenceBodyLimitsApplied(limits)),
+            })
+            .await
+            .unwrap();
+        }
         (send, stream)
     }
 
