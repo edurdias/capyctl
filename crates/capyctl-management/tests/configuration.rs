@@ -423,10 +423,19 @@ struct FixedShareReadings {
 
 impl capyctl_controller::coordinator::ServiceObservation for FixedShareReadings {
     fn observe(&self, _: String) -> capyctl_controller::coordinator::ObservationFuture {
-        assert!(
-            self.owner.try_lock().is_ok(),
-            "observation I/O must not hold the store lock"
-        );
+        // The coordinator can own the lock independently. Wait for another
+        // thread to acquire it while this callback is still blocked: a caller
+        // retaining the lock across observation I/O would prevent that.
+        let owner = self.owner.clone();
+        let (acquired_tx, acquired_rx) = std::sync::mpsc::channel();
+        let probe = std::thread::spawn(move || {
+            let _owner = owner.lock().unwrap();
+            let _ = acquired_tx.send(());
+        });
+        acquired_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("observation I/O must not hold the store lock");
+        probe.join().unwrap();
         self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let observations = self.observations.lock().unwrap().clone();
         Box::pin(async move { Ok(observations) })
@@ -458,10 +467,21 @@ async fn fixed_share_management_requires_fresh_capacity_and_preserves_receipt_re
             capyctl_controller::coordinator::CoordinatorOptions::default(),
         )
         .unwrap();
+        // Embedded acceptance also compares the role's physical RAM with its
+        // cgroup ceiling. Inject a reading whose two agree (the real one
+        // refuses inside any memory limit below the machine's RAM), so the
+        // test proves the observation rules and not where it runs.
         let source = Arc::new(
             SharedConfigurationSource::new(owner.clone(), host, "owner")
                 .unwrap()
-                .with_observations(worker.commands()),
+                .with_observations(worker.commands())
+                .with_memory_reader(Arc::new(|| {
+                    capyctl_agent::memory::parse_meminfo(
+                        "MemTotal: 167772160 kB\nMemAvailable: 167772160 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n",
+                        1000,
+                    )
+                    .map_err(|error| error.to_string())
+                })),
         );
         let router = support::composed(
             ManagementCredentials::from_trusted_resolver(MANAGEMENT, INFERENCE).unwrap(),
@@ -508,10 +528,13 @@ async fn fixed_share_management_requires_fresh_capacity_and_preserves_receipt_re
                 body["error"]["details"]["path"],
                 "engine_config.memory.share"
             );
-            assert!(body["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("fixed_share_capacity_unobserved"));
+            assert!(
+                body["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("fixed_share_capacity_unobserved"),
+                "{engine} {key}: {body}"
+            );
         }
         *readings.observations.lock().unwrap() =
             vec![observed(160 << 30, capyctl_protocol::now_unix_ms())];
