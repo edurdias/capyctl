@@ -1,5 +1,66 @@
 # Current implementation and launch status
 
+## Reported operator rough edges — 2026-12-02 (branch `fix/reported-rough-edges`)
+
+I corrected the diagnostics reported by a user in #341–#344 for 0.2.0, following SPEC §§6.3–6.4, 7.2, 10 and 14, ADR 0021's text/JSON contract and ADR 0031's custom-program confirmation rule. Memory formatting, bound errors, deadline errors and lifecycle refusals now identify the quantities, fields or states an operator can act on. Admission comparisons, the one-hour deadline cap, failed-deployment retention, cancellation accounting and no-replay rules are unchanged. Stop waiting is explicitly refused before submission because cleanup on an unavailable host has no fixed completion bound; the error gives the asynchronous stop and status commands and exits nonzero.
+
+Regression coverage includes small memory quantities and unchanged numeric output, resource-control field paths parsed as role documents, deadline stages and local/enrolled response paths, custom-add default-no confirmation, direct scriptable removal and lifecycle recovery. An on-demand start racing readiness keeps its former look-again outcome; only operator starts get the new already-running diagnosis. CPU and Fake-engine tests are not qualification. No GPU sizing or native-engine qualification is claimed or required for these message corrections.
+
+## Kernel-build timeout diagnostic — 2026-12-02 (branch `fix/build-timeout-diagnostic`)
+
+ADR 0014 A27 and SPEC T55 define a diagnostic-only change for watched
+vLLM/SGLang and Python TensorFold startup bounds and restart-only wakes.
+An Initialize failure records `kernel_build_timeout` as its operation code;
+a wake preserves its existing `wake_uncertain` state. Its build-specific
+status/UI hint is exposed only while the wake is the latest operation; the
+owed Stop normally replaces it at once. The journal and owning-host log retain the observation.
+Known start/wake wrappers classify; arbitrary engine/log/argument substrings do
+not. Enrolled-server outcomes remain generic
+until a separate wire change. Default Initialize/wake windows, configuration
+resolution and stored snapshot compatibility are unchanged; the default-change
+proposal in PR #335 is outside this change.
+
+An observed build timeout no longer makes LMCache `auto` retry without its
+connector; ordinary startup failures retain their once-only fallback.
+The failed Initialize is terminal, never implicitly relaunched. After verified
+owned cleanup, a new Start or future inference activation under normal policy
+can retry. Accounting remains charged until gone evidence; #300 Stop behavior
+still depends on verified ownership and a peer supporting
+`stop_during_initialize`, not an unconditional immediate-stop promise.
+
+Direct Start keeps the existing `launch_failed` acceptance semantics: any
+qualifying failed Initialize of that instance can match, across generations
+and revisions, not only the latest one. All existing cleanup and state guards
+still apply; this change does not tighten that query.
+
+After the named review fixes, I ran the focused adapter/controller regressions,
+fmt and clippy with warnings denied. The complete locked CI-shaped gate passed
+all nine steps, including unit tests, 434 runtime tests, web lint/type checks,
+all 260 web tests and the production build. I did not run the deep suite or
+merge. CPU and Fake-engine tests are not qualification. Native-engine live
+qualification of compiler observation, cleanup and cache continuation remains
+separate.
+
+## Host profile display strings — 2026-12-02 (branch `fix/host-profile-version`)
+
+SPEC T03, T26, T29, T34 and T44; ADRs 0017, 0018 and 0031. The `+` version failure reported by a user on 0.1.12 was already fixed on the 0.2.0 line by `5f796949` (PR #314). A transport regression pins the exact reported version through manifest parsing, custom-profile registration and startup/live publication beside two other profiles; it is not described as a failing-on-main reproduction.
+
+New custom manifests use printable ASCII versions, including spaces and `+`, with field, character and rule diagnostics. Already-registered manifests retain their previous non-blank, bounded, controls-free reader, so standalone upgrades keep loading them. A host skips a registered profile whose publication values the server would refuse, warning with the profile, its engines file and the remedy: remove and register it again with an ASCII version. The server accepts visible Unicode build and measured installation versions, but refuses category-C characters (including private-use and unassigned characters), non-ASCII separators and invisible characters. Local engine-write errors include the field and rule.
+
+Optional diagnostics cannot deny attachment or republishing, including publications from older hosts: the server drops invalid outside-process rows and blanks an invalid memory source on attach, republish and refresh. New producers replace unsafe process names and omit unsafe other-role state paths while retaining their numeric evidence; invalid old rows are omitted in full. Unsafe cgroup paths publish a bounded source token, and logs describe the path as unprintable rather than inventing a path. Device names retain their previous behavior; no invented product name enters qualification or policy decisions.
+
+The memory-source rule deliberately replaces PR #174's whole-session refusal for malformed display tokens; its systemd-character allowlist still decides what text may be shown. Sources are cleared before store hooks or retained raw session inventory, omitted from status, and never logged. The mTLS integration now pins acceptance and non-leakage for newline, terminal escape, the kernel's ` (deleted)` suffix and overlong text; a separate regression retains denial for invalid numeric memory evidence.
+
+Upgrade the server first. Older 0.2.0 release-candidate readers can refuse versions with spaces as well as Unicode. Identity, framing/protocol/resume, capabilities/version, malformed non-optional inventory (identifiers, fingerprints, installation evidence, counts, document identity/size and numeric observations), durable resource-policy and reconciliation integrity failures still fail closed. Invalid optional diagnostic strings no longer cause whole-session denial. A semantic PublishProfiles refusal retains the old snapshot and returns the existing rejection response. General per-profile rejection of malformed wire inventory is not implemented.
+
+Follow-up: consolidate shared byte bounds and rename the display validator; broaden the publication-equivalence matrix to every identifier, boundary and document size; align tracing/CLI display hardening; move canonical document-size serialization to the local load boundary without weakening engine-write validation; avoid per-character Unicode regex matching. CPU and Fake-engine tests are not qualification; no native-engine qualification is claimed.
+
+## Keep checkpoint guidance free of repository-owner addresses — 2026-12-02 (branch `fix/rc3-compiled-doc-reference`)
+
+The strict local packaging check of the first rc.3 workflow artifact rejected the checkpoint-sizing message's repository URL. The prior candidate's binary did not contain that address. The diagnostic now names "Selecting model source files" and `docs/operations/configuration.md` without embedding the repository owner's address; sizing and file-selection remedies are unchanged. Rust and web vocabulary assertions retain the reference and its position before the remedy.
+
+The fast name check previously covered only the old project name; privacy scanning happened only after packaging, with a private denylist. It now rejects public repository/site URL shapes in Rust, runtime and web application sources without needing private patterns. The guard rejected the original source before the message was corrected. CPU and Fake-engine tests are not qualification; this text-only correction does not qualify a native recipe.
+
 ## Explain checkpoint sizing refusals — 2026-12-02 (branch `fix/332-checkpoint-sizing`)
 
 Checkpoint sizing in this release counts exactly what it counted before: every recognized weight file in the checkpoint tree, plus the existing drafter accounting. The source digest, disk charge, admission inputs, derived KV, layout and table facts are unchanged. There is no schema migration or change to existing revision records. The reported source in #332 still needs an explicit file selection to avoid counting alternative-format copies.
