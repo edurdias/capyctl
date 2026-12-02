@@ -865,6 +865,7 @@ mod tests {
         let remove = Command::EngineRemove {
             name: "vllm".into(),
             drain: false,
+            yes: true,
         };
         assert_eq!(
             run(
@@ -1011,6 +1012,7 @@ mod tests {
             Command::EngineRemove {
                 name: "v".into(),
                 drain: false,
+                yes: true,
             },
         ];
         for command in all {

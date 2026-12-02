@@ -378,18 +378,39 @@ async fn a_client_leaving_the_queue_frees_its_slot_and_never_cancels_the_activat
 // the activation continues for the others.
 #[tokio::test]
 async fn a_request_waiting_past_its_deadline_is_refused_retryably() {
-    let f = fixture(limits(8, 1 << 20, 100));
-    let (status, refused) = request(&f, 16).await.unwrap().unwrap_err();
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(refused["retryable"], true);
-    assert_eq!(f.deps.inflight.waiting.totals(), (0, 0));
-    assert_eq!(f.engine.served.load(Ordering::SeqCst), 0);
-    f.authority.release.add_permits(1);
-    until("activation finished", || {
-        f.authority.finished.load(Ordering::SeqCst)
-    })
-    .await;
-    assert_eq!(f.authority.activations.load(Ordering::SeqCst), 1);
+    use tower::ServiceExt;
+
+    for streaming in [false, true] {
+        let f = fixture(limits(8, 1 << 20, 100));
+        let mut body = body(16);
+        body["stream"] = streaming.into();
+        let response = capyctl_router::serve_router(f.deps.clone())
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/v1/chat/completions")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let refused: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(refused["code"], "unavailable");
+        assert_eq!(refused["retryable"], true);
+        assert_eq!(f.deps.inflight.waiting.totals(), (0, 0));
+        assert_eq!(f.engine.served.load(Ordering::SeqCst), 0);
+        f.authority.release.add_permits(1);
+        until("activation finished", || {
+            f.authority.finished.load(Ordering::SeqCst)
+        })
+        .await;
+        assert_eq!(f.authority.activations.load(Ordering::SeqCst), 1);
+    }
 }
 
 // T15 T19, SPEC §10 (owner decision 2026-10-08): with no waiting allowed

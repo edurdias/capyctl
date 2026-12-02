@@ -868,6 +868,52 @@ like `lifecycle.warm`. A deployment is explicit when it or any host it may run
 on says so. What that changes, and how it combines with `lifecycle.warm` and an
 operator's stop: [Only on your command](../guide/parking.md#only-on-your-command).
 
+### Resource-control ranges
+
+The following host settings are under `resource_policy`. Ranges include both
+endpoints. Durations may use units such as `ms` and `s`; validation reports the
+resolved milliseconds. Memory limits are integral bytes and may use units
+such as `MiB` and `GiB`.
+`7.5GiB` is valid; `7.6GiB` has fractional bytes and is refused with a
+computed integral-MiB alternative, `7782MiB`. This is a rounded-down
+alternative, not an exact conversion or a silently rounded allocation.
+
+| Setting | Allowed range |
+|---|---|
+| `domains.<domain>.managed_limit` | 1–9,223,372,036,854,775,807 bytes |
+| `domains.<domain>.free_reserve` | 0–9,223,372,036,854,775,807 bytes |
+| `domains.<domain>.host_kv_limit`, `domains.<domain>.parked_limit` | Unset, or 0–9,223,372,036,854,775,807 bytes |
+| `max_parked` | 0–16 |
+| `observation_ttl` | 1–10,000 ms |
+| `planner_max_states` | 1–65,536 |
+| `queue.max_pending_per_deployment` | 0–4,096, and no greater than `queue.max_pending_total`; 0 permits no waiting |
+| `queue.max_pending_total` | 1–16,384 |
+| `queue.max_buffered_bytes_total` | 1–536,870,912 bytes (512 MiB) |
+| `queue.request_deadline` | 1–3,600,000 ms (1 hour) |
+| `queue.admission_window` | 1–30,000 ms, and no greater than `queue.request_deadline` |
+| `queue.stream_idle` | 1,000–3,600,000 ms |
+| `parked_growth_limit` | `auto`, `off`, 0%–10,000%, or 0–9,223,372,036,854,775,807 bytes |
+| `endpoint_port_range.start`, `endpoint_port_range.end` | 1–65,535, with `end` no smaller than `start` |
+
+If `device_sharing` is `exclusive`, every `devices.<device>.sharing` must
+also be `exclusive`; a `shared` host may give a device either setting.
+These are structural bounds, not a promise that the hardware has room for an
+allocation. The usual capacity and admission checks still apply.
+
+Operator messages use MiB below 1 GiB and KiB or bytes below 1 MiB; JSON
+byte fields are unchanged. A headroom warning's remaining reserve is what
+is still required after unmanaged use absorbs the configured reserve.
+Its suggested managed limit uses the current available memory, charged
+deployment memory and remaining reserve, rounded down to integral MiB.
+It does not promise future admission or change the distinction between
+structural capacity validation and current free-memory admission.
+
+Standalone YAML uses `host.resource_policy`: it accepts the queue bounds above,
+`endpoint_port_range`, `parked_growth_limit`, and system memory limits under
+`memory.system` rather than `domains.<domain>`. Its other controls are derived.
+An invalid bound reports the field path, given value and allowed range
+([errors](../guide/errors.md#resource-control-validation)); limits are unchanged.
+
 ### Engine logs
 
 `engine_logs` says where a host keeps each launch's engine output, after

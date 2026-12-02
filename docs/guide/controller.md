@@ -226,6 +226,17 @@ A document CapyCTL refuses is answered `400 invalid_config`, with the field in
 
 A name another deployment already has is `409 route_conflict`.
 
+Creation is durable even if activation fails. `deploy model --activate` reports
+that the created deployment still exists, with recovery commands; it does not
+roll it back or free its name. A fresh deploy using that failed deployment's
+name is `409 failed_deployment_name_held`, rather than an ordinary route
+collision. The error names the existing ID and revision. Retry its start with
+`capyctl start deployment <id> --wait`, replace its configuration with
+`capyctl deploy model --revision <revision> --file <deployment.yaml>`, or
+explicitly remove it with `capyctl delete deployment <id> --stop` before
+reusing the name. Replacement files must identify that existing deployment;
+neither replacement nor deletion bypasses cleanup checks.
+
 ### Replace a deployment
 
 `PUT /management/v1/deployments/{id}` takes the whole new document and the
@@ -275,11 +286,24 @@ start a request set off; `operation_id` is then that one.
 
 | Action | What it does | Refused with |
 |---|---|---|
-| `start` | Starts stopped instances and wakes parked ones. Lifts an earlier `stop`. | `503 checkpoint_digest_pending` while the model's files are measured after a create; `503 still_stopping` right after a stop; `409 runtime_retained` when every instance is already running. |
+| `start` | Starts stopped instances and wakes parked ones. Lifts an earlier `stop`. | `503 checkpoint_digest_pending` while the model's files are measured after a create; `503 still_stopping` right after a stop; `409 deployment_already_running` when every targeted instance is already ready and running. Uncertain retained ownership still requires cleanup (`409 runtime_retained`). |
 | `stop` | Stops every instance. Requests are then refused (`409 deployment_stopped`) until a `start`. | |
 | `park` | Parks every ready instance ([Parking](parking.md#park-and-wake)). | `503 unsupported_capability` for `residency: restart_only`. |
 | `preinitialize` | Starts, checks and parks each instance in turn, so the first request only wakes it. | `503 unsupported_capability` for `residency: restart_only`. |
 | `delete` | Removes the deployment and its name. The model files stay. | `409 delete_requires_cleanup` until every instance is stopped. |
+
+An already-running start remains a refusal, not a successful no-op: the CLI
+reports `command_rejected` and exits 2, in text and JSON alike. It creates no
+new operation. Ready siblings do not prevent starting a stopped sibling;
+parked instances wake in place. For groups, an active plan is normal while
+every member is running; uncertain member ownership is not "already running."
+
+Stop is asynchronous. `capyctl stop deployment <name> --wait` is refused
+before any stop is submitted, with CLI exit 2. Submit
+`capyctl stop deployment <name>` without that flag, then check
+`capyctl status deployment <name>` until every instance is stopped. A receipt
+is not proof of process exit or cleanup. An offline host or uncertain ownership
+can leave cleanup pending without a fixed completion bound.
 
 A start may add `"evict": true` to park or stop other models to make room, as
 `capyctl start deployment --evict` does; no other action takes it.

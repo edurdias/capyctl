@@ -592,7 +592,7 @@ pub(crate) async fn dispatch_resolved_timed(
                             if attempt.settle(LeaseEnd::Cancelling { answered }).await {
                                 guard.release();
                             }
-                            let _ = reply.send(Err(Refused::Uncertain));
+                            let _ = reply.send(Err(Refused::Cut(cut_by)));
                             after_cut
                                 .read(cut_by, forward, bounds.idle, |ended| ended.is_ok())
                                 .await;
@@ -645,13 +645,15 @@ pub(crate) async fn dispatch_resolved_timed(
             // answer comes whole, so a cut decision was never answered.
             let cut = bounded.is_err();
             let answered = progress.produced();
-            if cut {
-                // ADR 0037 §3: the cut, with its cause.
-                let cut_by = if reply.is_closed() {
+            let cut_by = cut.then(|| {
+                if reply.is_closed() {
                     crate::stream::CutBy::HangUp
                 } else {
                     crate::stream::CutBy::bound(answered)
-                };
+                }
+            });
+            if let Some(cut_by) = cut_by {
+                // ADR 0037 §3: the cut, with its cause.
                 cut_spans(&mut attempt, cut_by, &progress);
             }
             let result = bounded.unwrap_or_else(|()| {
@@ -757,7 +759,7 @@ pub(crate) async fn dispatch_resolved_timed(
                     if durable {
                         guard.release();
                     }
-                    break Refused::Uncertain;
+                    break cut_by.map_or(Refused::Uncertain, Refused::Cut);
                 }
             }
         };
@@ -770,9 +772,11 @@ pub(crate) async fn dispatch_resolved_timed(
         // engine, so this is a retryable 503 with each lease already closed.
         // An engine's error answer is relayed as it is.
         Ok(Err(Refused::Before(answer) | Refused::Engine(answer))) => Err(answer),
-        // The task ended without answering (it panicked): the engine may have
-        // accepted the request.
-        Ok(Err(Refused::Uncertain)) | Err(_) => {
+        // #343: the known timer cause does not change cancellation evidence.
+        Ok(Err(Refused::Cut(crate::stream::CutBy::Deadline))) => Err(deadline_exceeded()),
+        // Other cuts and a task that ended without answering retain an
+        // unknown cause: the engine may have accepted the request.
+        Ok(Err(Refused::Uncertain | Refused::Cut(_))) | Err(_) => {
             Err(err("engine_error", "backend completion unverified"))
         }
     }
@@ -802,9 +806,24 @@ enum Refused {
     Before((StatusCode, Json<serde_json::Value>)),
     /// The engine may have accepted it.
     Uncertain,
+    /// A known router cut; still no proof of what the engine completed.
+    Cut(crate::stream::CutBy),
     /// SPEC §10 (amended 2026-10-17): the engine answered with an error, with
     /// the answer to give; its lease is cancelling.
     Engine((StatusCode, Json<serde_json::Value>)),
+}
+
+/// #343, SPEC §10: a known first-output deadline, not proof of safe retry or
+/// completed cancellation. Shared by collected answers and streaming transports.
+pub(crate) fn deadline_exceeded() -> (StatusCode, Json<serde_json::Value>) {
+    (
+        StatusCode::GATEWAY_TIMEOUT,
+        Json(serde_json::json!({
+            "code": "deadline_exceeded",
+            "message": "backend missed the request deadline; completion unverified",
+            "retryable": false,
+        })),
+    )
 }
 
 /// SPEC §10: the client answer for an engine's invalid-request rejection: the

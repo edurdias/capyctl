@@ -1348,8 +1348,8 @@ or `off (<reason>)` for a profile that cannot use it.
 **Status.** `capyctl status deployment <name>` shows a line per instance:
 
 ```text
-LMCache   instance 0 on: pool 8.0 GiB (auto: one 32,768-token context of qwen3 at 144 KiB per token), used 1.3 GiB, overhead 0.8 GiB (measured), 212 hits / 260 lookups
-LMCache   instance 1 on (uncertified: vLLM 0.32.0 / qwen3 / NVIDIA GB10 / deep is not in the qualified table): pool 12.0 GiB (auto: one 65,536-token context of qwen3 at 144 KiB per token), used 0.2 GiB, overhead 0.8 GiB (allowance)
+LMCache   instance 0 on: pool 8.0 GiB (auto: one 32,768-token context of qwen3 at 144 KiB per token), used 1.3 GiB, overhead 800 MiB (measured), 212 hits / 260 lookups
+LMCache   instance 1 on (uncertified: vLLM 0.32.0 / qwen3 / NVIDIA GB10 / deep is not in the qualified table): pool 12.0 GiB (auto: one 65,536-token context of qwen3 at 144 KiB per token), used 204.8 MiB, overhead 800 MiB (allowance)
 warning: the LMCache pool (12 GiB) keeps about 55,900 tokens after eviction; one full context of 65,536 tokens needs 15 GiB: raise host_kv_limit or set lmcache_pool
 LMCache   instance 2 off: LMCache needs vLLM 0.32.0 or newer
 ```
@@ -2021,9 +2021,16 @@ Removed vllm-nightly
   Published      yes
 ```
 
-Scripts add `--json` to any of these commands to get the JSON result, for
-example `"published":"published"` in the record of `engine add` and
-`engine remove`.
+Removal asks `remove engine profile vllm-nightly? [y/N]` on a terminal.
+Only `y` or `yes` proceeds; any other answer leaves it unchanged
+(`declined`). Without a terminal it refuses `not_interactive`: review the
+profile with `engine list`, then pass `--yes` to remove it. This uses the
+same confirmation rule as custom-engine registration; ordinary engine add
+still needs no custom-program consent.
+
+Scripts pass `--yes` to custom add and removal, and add `--json` to get the
+JSON result, for example `"published":"published"` in the record of
+`engine add` and `engine remove`.
 
 A profile a deployment still uses is not removed; the command names the
 deployment. `--drain` stops those deployments first. Removing needs CapyCTL

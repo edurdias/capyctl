@@ -99,7 +99,7 @@ row_main() {
   step matrix-host-down "$MATRIX_DIR/roles.sh" host-down "$host" || return 1
   step start eng2_start "$host" || { rc=1; }
   step list eng2_list "$host" || rc=1
-  step env-remove-refused refused_with invalid_config rsh "$host" "CAPYCTL_STATE_DIR=$ENG2_DIR $(rbin "$host") engine remove local-vllm" || rc=1
+  step env-remove-refused refused_with invalid_config rsh "$host" "CAPYCTL_STATE_DIR=$ENG2_DIR $(rbin "$host") engine remove local-vllm --yes" || rc=1
   step serve-local-vllm eng2_serve "$host" va-4 lv local-vllm --engine-config-json '{"context_length": null}' || rc=1
   step argv-local-vllm eng2_argv "$host"
   step infer-local-vllm eng2_infer "$host" va-4-lv || rc=1

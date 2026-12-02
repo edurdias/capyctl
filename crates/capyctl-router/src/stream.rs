@@ -646,6 +646,7 @@ pub fn stream_planned_timed(
         // SPEC §10 (owner decision 2026-10-18): a completed stream's attempt,
         // whose lease is closed only after the client has the whole stream.
         let mut completed = None;
+        let mut deadline_cut;
         let (result, refusal) = loop {
             let generation = attempt.generation;
             sink.timing.forwarding(attempt.instance, generation);
@@ -709,7 +710,7 @@ pub fn stream_planned_timed(
                     if matches!(cut_by, CutBy::Deadline) {
                         let _ = tokio::time::timeout(
                             std::time::Duration::from_secs(10),
-                            answer.send(Ok(unverified_event())),
+                            answer.send(Ok(deadline_event())),
                         )
                         .await;
                     }
@@ -727,6 +728,7 @@ pub fn stream_planned_timed(
                 }
                 (result, cut_by)
             };
+            deadline_cut = matches!(cut_by, Some(CutBy::Deadline));
             if matches!(result, Ok(Ok(StreamEnded::Completed))) {
                 attempt.end_forward(
                     capyctl_trace::Outcome::Completed,
@@ -912,7 +914,11 @@ pub fn stream_planned_timed(
             if !sink.relayed && !sink.failed && !matches!(result, Ok(Ok(_))) {
                 let _ = tokio::time::timeout(
                     std::time::Duration::from_secs(10),
-                    sink.tx.send(Ok(unverified_event())),
+                    sink.tx.send(Ok(if deadline_cut {
+                        deadline_event()
+                    } else {
+                        unverified_event()
+                    })),
                 )
                 .await;
             }
@@ -982,4 +988,11 @@ fn unverified_event() -> Event {
         "message": "backend completion unverified",
         "retryable": false}});
     Event::default().data(error.to_string())
+}
+
+/// #343: HTTP 200 headers already went out, so a known deadline is reported
+/// in-band without claiming that the engine stopped or the work is retryable.
+fn deadline_event() -> Event {
+    let (_, Json(error)) = crate::chat::deadline_exceeded();
+    Event::default().data(serde_json::json!({ "error": error }).to_string())
 }

@@ -723,6 +723,7 @@ async fn remove_in_use_is_refused_with_the_list() {
         &Command::EngineRemove {
             name: "vllm".into(),
             drain: false,
+            yes: true,
         },
         Some(&document),
         dir.path(),
@@ -745,6 +746,7 @@ async fn remove_without_a_role_edits_the_engines_file() {
         &Command::EngineRemove {
             name: "vllm".into(),
             drain: true,
+            yes: true,
         },
         Some(&document),
         dir.path(),
@@ -759,6 +761,7 @@ async fn remove_without_a_role_edits_the_engines_file() {
         &Command::EngineRemove {
             name: "vllm".into(),
             drain: true,
+            yes: true,
         },
         Some(&document),
         dir.path(),
@@ -785,6 +788,7 @@ async fn remove_without_a_role_edits_the_engines_file() {
         &Command::EngineRemove {
             name: "theirs".into(),
             drain: false,
+            yes: true,
         },
         Some(&document),
         dir.path(),
@@ -909,6 +913,7 @@ async fn remove_without_an_answer_reports_an_unknown_outcome() {
         &Command::EngineRemove {
             name: "vllm".into(),
             drain: true,
+            yes: true,
         },
         Some(&document),
         dir.path(),
@@ -972,6 +977,7 @@ fn remove_vllm() -> Command {
     Command::EngineRemove {
         name: "vllm".into(),
         drain: false,
+        yes: true,
     }
 }
 
@@ -2339,6 +2345,7 @@ async fn offline_cli_migrates_before_remove_and_role_reads_the_same_state_file()
         &Command::EngineRemove {
             name: "vllm".into(),
             drain: false,
+            yes: true,
         },
         Some(&document),
         dir.path(),

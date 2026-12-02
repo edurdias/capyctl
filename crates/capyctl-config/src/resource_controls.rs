@@ -35,6 +35,29 @@ fn invalid(detail: &'static str) -> ConfigError {
     )
 }
 
+fn bound_error(
+    path: impl Into<String>,
+    value: impl std::fmt::Display,
+    allowed: impl std::fmt::Display,
+) -> ConfigError {
+    ConfigError::new(
+        ConfigErrorCode::UnsupportedCombination,
+        path,
+        format!("given {value}; allowed range: {allowed}"),
+    )
+}
+
+fn check_bound(path: &str, value: i64, min: i64, max: i64, unit: &str) -> Result<(), ConfigError> {
+    if !(min..=max).contains(&value) {
+        return Err(bound_error(
+            path,
+            value,
+            format_args!("{min}..={max}{unit}"),
+        ));
+    }
+    Ok(())
+}
+
 impl ResourceControls {
     pub fn from_host(host: &HostPolicy) -> Self {
         Self {
@@ -60,10 +83,27 @@ impl ResourceControls {
             || context.device_domains.iter().any(|(device, domain)| {
                 device.is_empty() || domain.is_empty() || !context.domain_ids.contains(domain)
             })
-            || context.endpoint_port_range.start == 0
-            || context.endpoint_port_range.start > context.endpoint_port_range.end
         {
             return Err(invalid("invalid immutable resource context"));
+        }
+        check_bound(
+            "resource_policy.endpoint_port_range.start",
+            i64::from(context.endpoint_port_range.start),
+            1,
+            i64::from(u16::MAX),
+            "",
+        )?;
+        if context.endpoint_port_range.start > context.endpoint_port_range.end {
+            return Err(bound_error(
+                "resource_policy.endpoint_port_range.end",
+                context.endpoint_port_range.end,
+                format_args!(
+                    "{}..={} (resource_policy.endpoint_port_range.start = {})",
+                    context.endpoint_port_range.start,
+                    u16::MAX,
+                    context.endpoint_port_range.start,
+                ),
+            ));
         }
         if self.domains.keys().collect::<BTreeSet<_>>()
             != context.domain_ids.iter().collect::<BTreeSet<_>>()
@@ -75,39 +115,152 @@ impl ResourceControls {
         {
             return Err(invalid("resource controls do not match immutable context"));
         }
-        if self.domains.values().any(|domain| {
-            domain.managed_limit <= 0
-                || domain.free_reserve < 0
-                || domain.host_kv_limit.is_some_and(|value| value < 0)
-                || domain.parked_limit.is_some_and(|value| value < 0)
-        }) || self.device_sharing == Sharing::Exclusive
-            && self
-                .device_sharing_overrides
-                .values()
-                .any(|sharing| *sharing == Sharing::Shared)
-            || self.max_parked > 16
-            || !(1..=10_000).contains(&self.observation_ttl_ms)
-            || !(1..=65_536).contains(&self.planner_max_states)
-            // SPEC §10 (owner decision 2026-10-08): 0 lets no request wait for
-            // a deployment; one beyond its in-flight bound is refused at once.
-            || self.queue.max_pending_per_deployment > 4_096
-            || !(1..=16_384).contains(&self.queue.max_pending_total)
-            || self.queue.max_pending_per_deployment > self.queue.max_pending_total
-            // ADR 0036 §10: a host's aggregate body budget must not exceed
-            // the historical 64 × 8 MiB ingress exposure.
-            || !(1..=crate::inference_limits::MAX_BODY_BYTES as i64)
-                .contains(&self.queue.max_buffered_bytes_total)
-            || !(1..=3_600_000).contains(&self.queue.request_deadline_ms)
-            || !(1..=30_000).contains(&self.queue.admission_window_ms)
-            || self.queue.admission_window_ms > self.queue.request_deadline_ms
-            || !(1_000..=3_600_000).contains(&self.queue.stream_idle_ms)
-            || match self.parked_growth_limit {
-                ParkedGrowthLimit::Percent(percent) => percent > MAX_PERCENT,
-                ParkedGrowthLimit::Bytes(bytes) => bytes < 0,
-                ParkedGrowthLimit::Auto | ParkedGrowthLimit::Off => false,
+        for (id, domain) in &self.domains {
+            if domain.managed_limit <= 0 {
+                return Err(bound_error(
+                    format!("resource_policy.domains.{id}.managed_limit"),
+                    domain.managed_limit,
+                    format_args!("1..={} bytes", i64::MAX),
+                ));
             }
-        {
-            return Err(invalid("invalid bounded resource controls"));
+            if domain.free_reserve < 0 {
+                return Err(bound_error(
+                    format!("resource_policy.domains.{id}.free_reserve"),
+                    domain.free_reserve,
+                    format_args!("0..={} bytes", i64::MAX),
+                ));
+            }
+            if let Some(value) = domain.host_kv_limit.filter(|value| *value < 0) {
+                return Err(bound_error(
+                    format!("resource_policy.domains.{id}.host_kv_limit"),
+                    value,
+                    format_args!("0..={} bytes", i64::MAX),
+                ));
+            }
+            if let Some(value) = domain.parked_limit.filter(|value| *value < 0) {
+                return Err(bound_error(
+                    format!("resource_policy.domains.{id}.parked_limit"),
+                    value,
+                    format_args!("0..={} bytes", i64::MAX),
+                ));
+            }
+        }
+        if self.device_sharing == Sharing::Exclusive {
+            if let Some((id, _)) = self
+                .device_sharing_overrides
+                .iter()
+                .find(|(_, sharing)| **sharing == Sharing::Shared)
+            {
+                return Err(ConfigError::new(
+                    ConfigErrorCode::UnsupportedCombination,
+                    format!("resource_policy.devices.{id}.sharing"),
+                    "given shared; allowed exclusive when resource_policy.device_sharing is exclusive",
+                ));
+            }
+        }
+        check_bound(
+            "resource_policy.max_parked",
+            i64::from(self.max_parked),
+            0,
+            16,
+            "",
+        )?;
+        check_bound(
+            "resource_policy.observation_ttl",
+            self.observation_ttl_ms,
+            1,
+            10_000,
+            " ms",
+        )?;
+        check_bound(
+            "resource_policy.planner_max_states",
+            i64::from(self.planner_max_states),
+            1,
+            65_536,
+            "",
+        )?;
+        // SPEC §10 (owner decision 2026-10-08): 0 lets no request wait for
+        // a deployment; one beyond its in-flight bound is refused at once.
+        check_bound(
+            "resource_policy.queue.max_pending_per_deployment",
+            i64::from(self.queue.max_pending_per_deployment),
+            0,
+            4_096,
+            "",
+        )?;
+        check_bound(
+            "resource_policy.queue.max_pending_total",
+            i64::from(self.queue.max_pending_total),
+            1,
+            16_384,
+            "",
+        )?;
+        if self.queue.max_pending_per_deployment > self.queue.max_pending_total {
+            return Err(bound_error(
+                "resource_policy.queue.max_pending_per_deployment",
+                self.queue.max_pending_per_deployment,
+                format_args!(
+                    "0..={} (resource_policy.queue.max_pending_total = {})",
+                    self.queue.max_pending_total, self.queue.max_pending_total,
+                ),
+            ));
+        }
+        // ADR 0036 §10: a host's aggregate body budget must not exceed
+        // the historical 64 × 8 MiB ingress exposure.
+        check_bound(
+            "resource_policy.queue.max_buffered_bytes_total",
+            self.queue.max_buffered_bytes_total,
+            1,
+            crate::inference_limits::MAX_BODY_BYTES as i64,
+            " bytes",
+        )?;
+        check_bound(
+            "resource_policy.queue.request_deadline",
+            self.queue.request_deadline_ms,
+            1,
+            3_600_000,
+            " ms",
+        )?;
+        check_bound(
+            "resource_policy.queue.admission_window",
+            self.queue.admission_window_ms,
+            1,
+            30_000,
+            " ms",
+        )?;
+        if self.queue.admission_window_ms > self.queue.request_deadline_ms {
+            return Err(bound_error(
+                "resource_policy.queue.admission_window",
+                format_args!("{} ms", self.queue.admission_window_ms),
+                format_args!(
+                    "1..={} ms (resource_policy.queue.request_deadline = {} ms)",
+                    self.queue.request_deadline_ms, self.queue.request_deadline_ms,
+                ),
+            ));
+        }
+        check_bound(
+            "resource_policy.queue.stream_idle",
+            self.queue.stream_idle_ms,
+            1_000,
+            3_600_000,
+            " ms",
+        )?;
+        match self.parked_growth_limit {
+            ParkedGrowthLimit::Percent(percent) if percent > MAX_PERCENT => {
+                return Err(bound_error(
+                    "resource_policy.parked_growth_limit",
+                    format_args!("{percent}%"),
+                    format_args!("0%..={MAX_PERCENT}%"),
+                ));
+            }
+            ParkedGrowthLimit::Bytes(bytes) if bytes < 0 => {
+                return Err(bound_error(
+                    "resource_policy.parked_growth_limit",
+                    bytes,
+                    format_args!("0..={} bytes", i64::MAX),
+                ));
+            }
+            _ => {}
         }
         Ok(())
     }

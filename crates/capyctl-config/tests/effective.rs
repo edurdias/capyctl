@@ -228,6 +228,26 @@ fn byte_parser_rejects_time_and_overflow() {
 }
 
 #[test]
+fn fractional_bytes_suggest_input_derived_integral_mib_without_rounding() {
+    for (input, suggestion) in [
+        ("7.6GiB", "7782MiB"),
+        ("2.3GiB", "2355MiB"),
+        ("1.1KiB", "1126B"),
+        ("1.1B", "1B"),
+        ("0.1B", "0B"),
+    ] {
+        let error = parse_bytes(input).unwrap_err();
+        assert_eq!(error.code, ConfigErrorCode::InvalidUnit);
+        let message = error.to_string();
+        assert!(message.contains("integral number of bytes"), "{message}");
+        assert!(message.contains(suggestion), "{message}");
+        assert!(message.contains("not an exact conversion"), "{message}");
+    }
+    assert_eq!(parse_bytes("7.5GiB").unwrap(), 15 << 29);
+    assert_eq!(parse_bytes("7782MiB").unwrap(), 7782 << 20);
+}
+
+#[test]
 fn duration_parser_is_separate_and_checked() {
     assert_eq!(parse_duration_ms("2s").unwrap(), 2_000);
     assert_eq!(parse_duration_ms("1.5m").unwrap(), 90_000);

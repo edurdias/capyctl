@@ -814,7 +814,9 @@ fn key_used<T>(lookup: Result<Option<T>, LifecycleError>) -> Result<bool, Config
 fn nothing_left_to_start(error: &CoordinatorCommandError) -> bool {
     matches!(
         error,
-        CoordinatorCommandError::Lifecycle(LifecycleError::RuntimeRetained)
+        CoordinatorCommandError::Lifecycle(
+            LifecycleError::RuntimeRetained | LifecycleError::AlreadyRunning
+        )
     )
 }
 
@@ -836,6 +838,7 @@ fn command_failure(error: CoordinatorCommandError) -> ConfigurationFailure {
             LifecycleError::RevisionConflict => F::RevisionConflict,
             LifecycleError::IdempotencyConflict => F::IdempotencyConflict,
             LifecycleError::Conflict => F::LifecycleConflict,
+            LifecycleError::AlreadyRunning => F::AlreadyRunning,
             LifecycleError::RuntimeRetained => F::RuntimeRetained,
             LifecycleError::Unsupported => F::Unsupported,
             LifecycleError::Disabled | LifecycleError::HostPolicyDenied => F::HostPolicyDenied,
@@ -1478,6 +1481,9 @@ mod tests {
     fn only_nothing_left_to_start_is_benign_after_a_wake() {
         assert!(nothing_left_to_start(&CoordinatorCommandError::Lifecycle(
             LifecycleError::RuntimeRetained
+        )));
+        assert!(nothing_left_to_start(&CoordinatorCommandError::Lifecycle(
+            LifecycleError::AlreadyRunning
         )));
         for error in [
             LifecycleError::CapacityBlocked(None),

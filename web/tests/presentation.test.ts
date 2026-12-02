@@ -1,9 +1,17 @@
 // ADR 0040 owner decision 2026-11-13 / plan U20: display calculations only.
 import { describe, expect, it } from 'vitest';
-import { currentSeries, duration, kvPercent, memorySegments, primaryAction, reservation, sparkPoints, timing, trend } from '../src/lib/presentation';
+import { currentSeries, duration, gib, kvPercent, memorySegments, primaryAction, reservation, sparkPoints, timing, trend } from '../src/lib/presentation';
 import { deployment, instance } from './fixtures';
 import { hostHealth, type HostRow, type LatencyReport, type LatencySeries } from '../src/lib/reads';
 const domain = { domain_id: 'system', kind: 'system', capacity_bytes: 128, available_bytes: 80 };
+
+describe('operator memory quantities', () => {
+  it.each([
+    [0, '0 B'], [1, '1 B'], [1024, '1 KiB'],
+    [1024 ** 2, '1 MiB'], [43 * 1024 ** 2, '43 MiB'],
+    [1024 ** 3, '1.0 GiB'],
+  ])('preserves %s bytes', (bytes, expected) => expect(gib(bytes)).toBe(expected));
+});
 
 describe('U20 memory accounting', () => {
   it('sums per-instance startup and parked reservations, scoped to host', () => {

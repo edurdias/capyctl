@@ -367,7 +367,7 @@ down() {
      tr '\0' ' ' <"/proc/$pid/cmdline" | grep -qF -- "$SD"; then
     for d in ${DEPLOYMENTS:-}; do c delete deployment "$d" --stop >>"$RES/cli.log" 2>&1; done
     waitgone
-    for d in "$P_OLD" "$P_NEW"; do c engine remove "$d" >>"$RES/cli.log" 2>&1; done
+    for d in "$P_OLD" "$P_NEW"; do c engine remove "$d" --yes >>"$RES/cli.log" 2>&1; done
     # A signal is the role's drained shutdown: admission closes, in-flight requests finish.
     kill -TERM "$pid"
     for _ in $(seq 60); do [ -d "/proc/$pid" ] || break; sleep 1; done

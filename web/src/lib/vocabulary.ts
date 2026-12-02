@@ -43,6 +43,22 @@ export interface Refusal {
 // drain.rs, enrollment.rs, metrics.rs, hosts.rs), plus `origin_refused`
 // from ADR 0040's request checks (plan KTD5).
 export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
+  declined: {
+    reason: 'The requested engine change was not confirmed.',
+    action: 'Review the change and confirm it only if intended; nothing was changed.',
+  },
+  not_interactive: {
+    reason: 'This command needs a terminal to choose or confirm the engine change.',
+    action: 'Name an installation to add; for custom add or removal, review the change and pass --yes without a terminal.',
+  },
+  deployment_already_running: {
+    reason: 'The deployment is already running.',
+    action: 'No start is needed; inspect status, or stop before starting again.',
+  },
+  failed_deployment_name_held: {
+    reason: 'An earlier failed deployment still owns this name.',
+    action: 'Retry its start, replace its configuration at the current revision, or delete it with --stop before reusing the name.',
+  },
   'lmcache_unavailable:sleep_clears_cache': {
     reason: 'This engine cannot be verified to preserve LMCache when it parks.',
     action: 'Use an engine installation that preserves LMCache through sleep, or set lmcache to auto or off.',
@@ -302,6 +318,10 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
 // Every code the router envelope carries today
 // (crates/capyctl-router/src/chat.rs `err` and lib.rs `err_json`).
 export const ROUTER_REFUSALS: Record<string, Refusal> = {
+  deadline_exceeded: {
+    reason: 'The request passed its deadline before the answer finished.',
+    action: 'The engine may still be working; check the model’s status before deciding whether to send another request.',
+  },
   unauthorized: {
     reason: 'The request was not signed in.',
     action: 'Sign in again with `capyctl open ui` on the box.',

@@ -49,6 +49,12 @@ pub enum ConfigurationFailure {
     RevisionConflict,
     IdempotencyConflict,
     RouteConflict,
+    FailedDeploymentNameHeld {
+        deployment_id: String,
+        name: String,
+        revision: i64,
+    },
+    AlreadyRunning,
     RuntimeRetained,
     /// SPEC §6.3 (W6): `delete deployment` follows verified cleanup; something
     /// is still held, so the deployment must be stopped first.
@@ -126,6 +132,21 @@ impl ConfigurationFailure {
                 .into_response()
         };
         match &self {
+            FailedDeploymentNameHeld {
+                deployment_id,
+                name,
+                revision,
+            } => {
+                let message = format!(
+                    "The deployment name is held by an earlier failed deployment: {name} ({deployment_id}, revision {revision}). It still exists. Retry with `capyctl start deployment {deployment_id} --wait`; replace its configuration with `capyctl deploy model --revision {revision} --file <deployment.yaml>`; or free the name with `capyctl delete deployment {deployment_id} --stop`. Cleanup must be verified before deletion"
+                );
+                return (
+                    StatusCode::CONFLICT,
+                    Json(serde_json::json!({"api_version":"1","error":{
+                        "code":"failed_deployment_name_held","message":message,"retryable":false,
+                        "operation_id":null,"details":{"deployment_id":deployment_id,"name":name,"revision":revision}}})),
+                ).into_response();
+            }
             CapacityBlockedBecause(reason) => {
                 return detailed(StatusCode::SERVICE_UNAVAILABLE, "capacity_blocked", reason)
             }
@@ -188,6 +209,7 @@ impl ConfigurationFailure {
             | HostIneligible(_)
             | CheckpointUnusable(_)
             | ProfileNotPublished { .. }
+            | FailedDeploymentNameHeld { .. }
             | HostAdmin(_) => {
                 unreachable!("answered above")
             }
@@ -261,6 +283,12 @@ impl ConfigurationFailure {
                 StatusCode::CONFLICT,
                 "route_conflict",
                 "Deployment name or route is already owned",
+                false,
+            ),
+            AlreadyRunning => (
+                StatusCode::CONFLICT,
+                "deployment_already_running",
+                "The deployment is already running; no start is needed. Inspect its status, or stop it before starting again",
                 false,
             ),
             RuntimeRetained => (
@@ -357,6 +385,15 @@ impl From<ManagedConfigurationError> for ConfigurationFailure {
             IdempotencyConflict => Self::IdempotencyConflict,
             RevisionConflict => Self::RevisionConflict,
             RouteConflict => Self::RouteConflict,
+            FailedDeploymentNameHeld {
+                deployment_id,
+                name,
+                revision,
+            } => Self::FailedDeploymentNameHeld {
+                deployment_id,
+                name,
+                revision,
+            },
             RuntimeRetained => Self::RuntimeRetained,
             CorruptStoredData | Sql(_) => Self::Internal,
         }

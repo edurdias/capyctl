@@ -22,6 +22,7 @@ pub(crate) fn map_reasons(snapshot: &mut Snapshot) {
 fn code(action: HintedAction, refusal: ActionRefusal) -> &'static str {
     match (action, refusal) {
         (HintedAction::Delete, ActionRefusal::RuntimeRetained) => "delete_requires_cleanup",
+        (_, ActionRefusal::AlreadyRunning) => "deployment_already_running",
         (_, ActionRefusal::RuntimeRetained) => "runtime_retained",
         (_, ActionRefusal::Conflict) => "lifecycle_conflict",
         (_, ActionRefusal::Stale) => "reconciliation_required",

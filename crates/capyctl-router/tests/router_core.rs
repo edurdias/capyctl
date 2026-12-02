@@ -13,6 +13,9 @@ use capyctl_router::{QueueLimits, RouterDeps};
 use capyctl_store::Store;
 use capyctl_testkit::FakeEngine;
 
+#[path = "support/ingress.rs"]
+mod host_ingress;
+
 async fn app() -> (
     axum::Router,
     Arc<Mutex<Store>>,
@@ -1774,6 +1777,12 @@ async fn at_the_in_flight_bound_requests_wait_in_arrival_order() {
         "waited first"
     );
     assert_eq!(status, 429, "{answer}");
+    assert_eq!(answer["code"], "queue_full");
+    assert_eq!(
+        *order.lock().unwrap(),
+        vec!["r1", "r2", "r3", "r4"],
+        "waiter never sent"
+    );
     assert_eq!(answer["retryable"], true);
     assert_eq!(deps.inflight.slot_waiters("dep-1"), 0, "it left the queue");
     assert_eq!(deps.inflight.waiting.totals(), (0, 0));
@@ -1943,7 +1952,9 @@ async fn a_collected_request_cut_before_its_answer_is_unanswered() {
     )
     .await
     .expect("cut at the request deadline");
-    assert_eq!(status, 500, "{answer}");
+    assert_eq!(status, 504, "{answer}");
+    assert_eq!(answer["code"], "deadline_exceeded");
+    assert_eq!(answer["retryable"], false);
     assert_eq!(
         ends(&authority),
         vec![Some(capyctl_controller::LeaseEnd::Cancelling {
@@ -2011,6 +2022,8 @@ async fn a_stream_cut_before_any_engine_output_is_unanswered() {
     .await
     .expect("cut at the request deadline");
     assert_eq!(status, 200);
+    assert!(text.contains("\"deadline_exceeded\""), "{text}");
+    assert!(text.contains("\"retryable\":false"), "{text}");
     assert!(!text.contains("[DONE]"), "{text}");
     eventually(|| {
         ends(&authority)
@@ -2205,7 +2218,9 @@ async fn a_collected_request_cut_at_its_deadline_closes_the_engine_connection() 
     )
     .await
     .expect("cut at the request deadline");
-    assert_eq!(status, 500, "{answer}");
+    assert_eq!(status, 504, "{answer}");
+    assert_eq!(answer["code"], "deadline_exceeded");
+    assert_eq!(answer["retryable"], false);
     assert!(
         engine
             .closed_within(1, std::time::Duration::from_secs(5))
@@ -3082,7 +3097,7 @@ async fn a_collected_request_hung_up_on_a_capable_lane_settles_on_its_own_final_
 }
 
 // T17 (ADR 0032 §3–§4): a collected request cut at its deadline before any
-// output on a capable lane gets today's answer, is cancelling as unanswered,
+// output on a capable lane gets a timeout answer, is cancelling as unanswered,
 // and settles on its own final output after the abort.
 #[tokio::test]
 async fn a_deadline_cut_on_a_capable_lane_settles_on_its_own_final_output() {
@@ -3096,8 +3111,9 @@ async fn a_deadline_cut_on_a_capable_lane_settles_on_its_own_final_output() {
         });
     let router = capyctl_router::serve_router(deps.clone());
     let (status, answer) = chat_once(&router, "public-alias").await;
-    assert_eq!(status, 500, "{answer}");
-    assert_eq!(answer["code"], "engine_error");
+    assert_eq!(status, 504, "{answer}");
+    assert_eq!(answer["code"], "deadline_exceeded");
+    assert_eq!(answer["retryable"], false);
     eventually(|| authority.acks() == vec!["lease-0".to_owned()]).await;
     assert_eq!(authority.aborts(), one_abort());
     assert_eq!(ends(&authority), cancelling(false));
@@ -3126,7 +3142,7 @@ async fn a_deadline_cut_stream_on_a_capable_lane_ends_with_an_error_event() {
     .expect("the client's stream ends at the cut");
     assert_eq!(status, 200);
     assert!(
-        text.contains("\"engine_error\"") && text.contains("backend completion unverified"),
+        text.contains("\"deadline_exceeded\"") && text.contains("\"retryable\":false"),
         "{text:?}"
     );
     assert!(!text.contains("[DONE]"), "{text}");
@@ -3210,7 +3226,7 @@ async fn an_aborted_request_that_never_ends_is_closed_at_the_bound() {
         });
     let router = capyctl_router::serve_router(deps.clone());
     let (status, _) = chat_once(&router, "public-alias").await;
-    assert_eq!(status, 500);
+    assert_eq!(status, 504);
     assert_eq!(authority.aborts(), one_abort());
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert_eq!(engine.closed(), 0, "still read after the abort");
@@ -3244,7 +3260,7 @@ async fn a_cut_whose_abort_was_not_sent_closes_the_engine_connection_at_once() {
         });
     let router = capyctl_router::serve_router(deps.clone());
     let (status, _) = chat_once(&router, "public-alias").await;
-    assert_eq!(status, 500);
+    assert_eq!(status, 504);
     assert!(
         engine
             .closed_within(1, std::time::Duration::from_secs(2))
@@ -3272,7 +3288,7 @@ async fn a_cut_on_a_lane_without_the_capability_is_not_aborted() {
         });
     let router = capyctl_router::serve_router(deps.clone());
     let (status, _) = chat_once(&router, "public-alias").await;
-    assert_eq!(status, 500);
+    assert_eq!(status, 504);
     assert!(
         engine
             .closed_within(1, std::time::Duration::from_secs(2))
@@ -3281,6 +3297,136 @@ async fn a_cut_on_a_lane_without_the_capability_is_not_aborted() {
     assert!(authority.aborts().is_empty());
     assert!(authority.acks().is_empty());
     assert_eq!(ends(&authority), cancelling(false));
+}
+
+// T17 T19 T38 (#343, SPEC §10): before headers or after only a role opener,
+// standalone and enrolled lanes expose the same known deadline without replay
+// or changing the unanswered cancellation. Streaming headers are already 200.
+#[tokio::test]
+async fn deadline_before_first_output_is_typed_on_local_and_enrolled_lanes() {
+    for remote in [false, true] {
+        for opening in [false, true] {
+            for streaming in [false, true] {
+                let engine = if opening {
+                    capyctl_testkit::HeldEngine::opening().await
+                } else {
+                    capyctl_testkit::HeldEngine::start().await
+                };
+                let ingress = if remote {
+                    Some(
+                        host_ingress::HostIngress::start(
+                            &engine.endpoint(),
+                            "dep-1",
+                            "served-name",
+                            1,
+                            capyctl_config::effective::DeploymentApi::Chat,
+                        )
+                        .await,
+                    )
+                } else {
+                    None
+                };
+                let authority = StubAuthority::sglang(&engine.endpoint(), remote, false);
+                if let Some(ingress) = &ingress {
+                    let mut runtime = authority.runtime.lock().unwrap();
+                    runtime.endpoint.clone_from(&ingress.endpoint);
+                    runtime.engine_key = Some(host_ingress::gate_key());
+                }
+                let deps = deps_on(&authority);
+                deps.inflight
+                    .waiting
+                    .set_limits(capyctl_router::queue::WaitLimits {
+                        deadline: std::time::Duration::from_millis(150),
+                        stream_idle: std::time::Duration::from_secs(60),
+                        ..Default::default()
+                    });
+                let router = capyctl_router::serve_router(deps.clone());
+                let started = std::time::Instant::now();
+                if streaming {
+                    let (status, text) = chat_stream(&router, "public-alias").await;
+                    assert_eq!(status, 200);
+                    assert!(text.contains("\"deadline_exceeded\""), "{text}");
+                    assert!(text.contains("\"retryable\":false"), "{text}");
+                    assert!(!text.contains("[DONE]"), "{text}");
+                } else {
+                    let (status, answer) = chat_once(&router, "public-alias").await;
+                    assert_eq!(status, 504, "{answer}");
+                    assert_eq!(answer["code"], "deadline_exceeded");
+                    assert_eq!(answer["retryable"], false);
+                }
+                assert!(started.elapsed() >= std::time::Duration::from_millis(100));
+                assert!(started.elapsed() < std::time::Duration::from_secs(3));
+                eventually(|| ends(&authority) == cancelling(false)).await;
+                assert!(
+                    engine
+                        .closed_within(1, std::time::Duration::from_secs(3))
+                        .await
+                );
+                assert_eq!(authority.leases.lock().unwrap().len(), 1, "never replayed");
+                assert!(authority.aborts().is_empty());
+                if let Some(ingress) = &ingress {
+                    eventually(|| ingress.current_requests() == 0).await;
+                    assert_eq!(
+                        ends(&authority),
+                        cancelling(false),
+                        "host completion is not engine quiescence"
+                    );
+                }
+            }
+        }
+    }
+}
+
+// T19 T38 (#343, SPEC §10): a queued request has not reached an engine, so
+// its deadline remains a retryable queue refusal even when it asked to stream.
+#[tokio::test]
+async fn queued_deadlines_remain_retryable_on_local_and_enrolled_lanes() {
+    for remote in [false, true] {
+        for streaming in [false, true] {
+            let engine = capyctl_testkit::HeldEngine::start().await;
+            let authority = StubAuthority::sglang(&engine.endpoint(), remote, false);
+            let mut deps = deps_on(&authority);
+            deps.limits.max_requests_per_deployment = 1;
+            let router = capyctl_router::serve_router(deps.clone());
+            let holder = {
+                let router = router.clone();
+                tokio::spawn(async move { chat_once(&router, "public-alias").await })
+            };
+            assert!(
+                engine
+                    .arrived_within(1, std::time::Duration::from_secs(3))
+                    .await
+            );
+            deps.inflight
+                .waiting
+                .set_limits(capyctl_router::queue::WaitLimits {
+                    deadline: std::time::Duration::from_millis(150),
+                    ..Default::default()
+                });
+            let (status, answer) = if streaming {
+                let (status, text) = chat_stream(&router, "public-alias").await;
+                (status, serde_json::from_str(&text).unwrap())
+            } else {
+                chat_once(&router, "public-alias").await
+            };
+            assert_eq!(status, 429, "{answer}");
+            assert_eq!(answer["code"], "queue_full");
+            assert_eq!(answer["retryable"], true);
+            assert_eq!(
+                authority.leases.lock().unwrap().len(),
+                1,
+                "waiter never sent"
+            );
+            assert_eq!(deps.inflight.waiting.totals(), (0, 0));
+            holder.abort();
+            let _ = holder.await;
+            assert!(
+                engine
+                    .closed_within(1, std::time::Duration::from_secs(3))
+                    .await
+            );
+        }
+    }
 }
 
 // T17 (ADR 0032 §7): a grant refused because the deployment's bound is full

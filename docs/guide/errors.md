@@ -33,7 +33,7 @@ warning rather than stopping unrelated profiles.
 | 2 | `custom_placeholder_unset:context_length` | The custom engine's manifest uses `{context_length}` and the deployment states no `engine_config.context_length`. | Add `engine_config.context_length` to the deployment. |
 | 2 | `custom_value_invalid:<placeholder>` | A deployment on a custom engine gives `{served_name}` (its first route) or `{model_dir}` (its model path) a value that starts with `-` or holds a control character, so the engine could read it as an option. | Rename the route or move the model; a deployment cannot add options to a custom engine's command. |
 | 2 | `custom_credential_ref_missing` | A custom engine profile written by hand states no `security.credential_ref`, or a blank one. | Add `credential_ref: "secret://engine-key"` under the profile's `security` ([Custom engines](../operations/configuration.md#custom-engines)). |
-| 2 | `declined` | `capyctl engine add --custom` asked for confirmation and the answer was not `y` or `yes`. Nothing was written. | Run it again and answer `y`, after checking what it prints. |
+| 2 | `declined` | Custom-engine registration or engine removal asked for confirmation and the answer was not `y` or `yes`. Nothing was changed. | Review the requested change, then run it again and answer `y` if intended. |
 | 3 | `unauthorized` | The credentials were refused. | Check the admin token or the host's identity. |
 | 4 | `insufficient_resources` | No host has the memory the deployment needs. The message names each host's limit, for example `host a needs 10.0 GiB of unified memory, 7.0 GiB free of its 15.0 GiB limit`. When the deployment needs more than a whole limit, so that it cannot start there even with nothing else running (a startup peak a first run measured can, for example host RAM on a discrete GPU), it says so and names the setting to raise, for example `host lab needs 26.3 GiB of system memory, above its whole 16.0 GiB limit (raise host.resource_policy.memory.system.managed_limit)`; when that is so on every host that refused it, the message does not suggest waiting or `--evict`. When the memory is there but the room for KV cache kept in host RAM (an LMCache pool) is not, it says `host_kv` with the numbers and the setting to raise, for example `host spark: insufficient_capacity: host_kv (needs 20.0 GiB, limit 12.2 GiB; raise host.resource_policy.memory.system.host_kv_limit or lower lmcache_pool)`. | Stop or park another deployment, start with `--evict`, or lower the deployment's memory. Above a whole limit, raise the setting it names ([Standalone memory limits](../operations/configuration.md#standalone-memory-limits); on a machine of several, its document's `resource_policy.domains.<domain>.managed_limit`) or lower the deployment's memory; on standalone a card's limit is derived from the card and cannot be raised. For `host_kv`, raise the setting it names ([Standalone host-KV limit](../operations/configuration.md#standalone-host-kv-limit); on a machine of several, its document's `resource_policy.domains.<domain>.host_kv_limit`) or lower `lmcache_pool`. |
 | 4 | `insufficient_device_memory` | The card cannot hold the model, or another program holds its memory now. On a machine with several GPUs the message names the `tensor_parallel` whose share would fit each card and how many GPUs that needs, or says that no number of the machine's GPUs fits and gives the share per GPU at that number. | Use a smaller or quantized checkpoint, a smaller KV cache, free the card, or spread the model with the `topology` the message names ([One model on several GPUs](deploy.md#one-model-on-several-gpus)). vLLM needs a card of about 10 GiB or more. |
@@ -92,7 +92,7 @@ warning rather than stopping unrelated profiles.
 | 20 | `profile_in_use` | Removing or replacing the engine would affect the deployments listed. | Stop them, or rerun with `--drain`. |
 | 21 | `publish_rejected` | The server refused the updated engine list; the reason follows. | Fix what the reason names. |
 | 22 | `agent_unreachable` | CapyCTL on this machine is running but did not answer an engine command. | Retry; if the message says the outcome is unknown, run `capyctl engine list` first. |
-| 23 | `not_interactive` | `capyctl engine add` without a path needs a terminal to pick one; `capyctl engine add --custom` needs a terminal to confirm. | Name the installation; with `--custom`, pass `--yes` once you have checked the manifest. |
+| 23 | `not_interactive` | `capyctl engine add` without a path needs a terminal to pick one; custom-engine add and engine removal need a terminal to confirm. | Name the installation; for custom add or removal, review the requested change then pass `--yes`. |
 | 24 | `profile_not_published` | No allowed host offers the engine profile the deployment names; nothing was stored. | Register the engine on a host with `capyctl engine add <path> --name <profile>`, then deploy again. |
 | 25 | `still_stopping` | A `start` came right after a `stop`, before the engine finished going away, or while CapyCTL was still confirming that a slow stop's engine exited; nothing was started. | Retry in a moment, or run `capyctl start deployment <name> --wait`, which waits for the stop and then starts. |
 | 26 | `toolchain_missing` | `capyctl engine add` found a TensorFold installation, but `ninja`, `nvcc` or a C++ compiler is not on the engine's PATH (its `bin`, the CUDA toolkit's `bin`, then `/usr/local/bin`, `/usr/bin`, `/bin`). TensorFold builds CUDA kernels on its first start. Nothing was written. | Install what the message names into one of those directories, or set `CUDA_HOME` to a toolkit that has `nvcc`, then add the engine again. |
@@ -100,6 +100,24 @@ warning rather than stopping unrelated profiles.
 
 The systemd units restart CapyCTL when it fails, except on exits a restart cannot
 fix: 2, 3 and 5, and 14 for a host.
+
+A fresh start of a verified running deployment is refused with
+`deployment_already_running` (HTTP 409; CLI `command_rejected`, exit 2),
+in text and JSON. Nothing needed starting; inspect status, or stop it
+before starting again. `runtime_retained` still means that ownership or
+cleanup cannot yet be verified, not merely that a healthy engine is running.
+
+If accepted creation outlives a failed activation, the deployment still
+exists. Reusing its name reports `failed_deployment_name_held` (HTTP 409;
+CLI `command_rejected`, exit 2), with the existing ID, revision and commands
+to retry its start, replace its configuration or delete it with `--stop`.
+Creation is not rolled back automatically. A normal name or route collision
+remains `route_conflict`.
+
+`stop deployment <name> --wait` exits 2 before submitting anything: stop is
+asynchronous and cleanup on an unavailable host has no fixed completion
+bound. Submit without `--wait`, then use `capyctl status deployment <name>`
+until every instance is stopped; a stop receipt is not proof of cleanup.
 
 A group running across machines can also show these codes in
 `capyctl status deployment <name>` (the instance's `LAST ERROR` and the
@@ -242,10 +260,20 @@ The inference endpoint answers HTTP errors with a JSON body holding `code` and
   An embedding answer that fails CapyCTL's checks after part of it was sent
   does not end with this error: you get HTTP 200 and an incomplete JSON body
   that no JSON parser accepts ([The answer arrives as it is made](requests.md#the-answer-arrives-as-it-is-made)).
-  On a stream that had
-  sent no output yet, this arrives as an error event with the same code and
-  message and `retryable` set to `false`, also when the request is cut at its
-  deadline; such a stream never just ends without an event.
+  On a stream that had sent no output yet, this arrives as an error event
+  with the same code and message and `retryable: false`; such a stream
+  never just ends without an event.
+- `deadline_exceeded` (504, `retryable: false`): the request reached an
+  engine but its first chat output, complete decision or extraction answer,
+  or first embedding bytes missed the request deadline. The timer includes
+  waiting and activation. This is a known timeout, not proof the engine did
+  no work or stopped: the request is never replayed, and its cancellation
+  keeps the same memory charge until settled. An embedding answer is still
+  read to its end. A chat stream already has HTTP 200 headers, so it carries
+  the same code in an SSE error event instead and ends without `[DONE]`.
+  This differs from deadlines before forwarding: waiting for a slot remains
+  `429 queue_full`, and waiting for activation remains `503 unavailable`,
+  both retryable ([When a request is cut short](requests.md#when-a-request-is-cut-short)).
 - `unavailable` (503, `retryable: true`): among other causes, a serving
   host's ingress was already forwarding as many requests as it allows (64)
   and refused this one before it reached the engine. CapyCTL first tries
@@ -318,6 +346,29 @@ For embedding models:
 - `engine_rejected` (400, 413 or 422): the engine refused the request, for
   example an input longer than the model takes or a `dimensions` the model
   does not support; the message is the engine's.
+
+## Resource-control validation
+
+An out-of-range resource control reports `invalid_config` (exit 2), with
+`unsupported combination` at the exact field path, the given value and the
+allowed inclusive range. Durations are shown in milliseconds and memory in
+bytes. For example, `resource_policy.queue.request_deadline: 43200s` reports:
+
+```text
+unsupported combination at `resource_policy.queue.request_deadline`: given 43200000; allowed range: 1..=3600000 ms
+```
+
+When two controls disagree, the message names the related field and its value:
+`queue.max_pending_per_deployment` cannot exceed `queue.max_pending_total`,
+and `queue.admission_window` cannot exceed `queue.request_deadline`.
+An exclusive host also cannot give a device shared access. Fix the named
+setting using the [resource-control ranges](../operations/configuration.md#resource-control-ranges);
+these diagnostics do not raise any limit.
+
+Memory quantities must resolve to an integral number of bytes. `7.5GiB`
+is valid; `7.6GiB` is not. The diagnostic suggests `7782MiB`, rounded down
+as an alternative, not an exact conversion. CapyCTL never silently rounds
+an allocation.
 
 ## LMCache
 

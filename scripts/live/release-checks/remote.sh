@@ -183,7 +183,7 @@ role_down() {
   say "role $ROLE down: delete its deployments (--stop), remove its profiles, TERM its own PID, keep its engine logs"
   for d in $DEPLOYS; do c delete deployment "$d" --stop >>"$RES/cli.log" 2>&1; done
   waitgone
-  for p in $PROFILES; do c engine remove "$p" >>"$RES/cli.log" 2>&1; done
+  for p in $PROFILES; do c engine remove "$p" --yes >>"$RES/cli.log" 2>&1; done
   if [ "$PLAN" = 1 ]; then
     show "kill -TERM <role pid from role.pid, checked against its argv>; wait 60 s; record the drained line"
     show "copy $SD/logs (redacted engine logs) to res/engine-logs-$ROLE"
@@ -1372,13 +1372,13 @@ EOF
 }
 container_down() {
   if [ "$PLAN" = 1 ]; then
-    show "\$ docker exec $CONTAINER_NAME capyctl delete deployment c-4b --stop; capyctl engine remove v30c"
+    show "\$ docker exec $CONTAINER_NAME capyctl delete deployment c-4b --stop; capyctl engine remove v30c --yes"
     show "\$ docker stop -t 60 $CONTAINER_NAME (SIGTERM to PID 1: the role drains); docker logs >res/role-s5.log; docker rm; docker rmi $IMAGE"
     return 0
   fi
   docker inspect "$CONTAINER_NAME" >/dev/null 2>&1 || return 0
   docker exec "$CONTAINER_NAME" capyctl delete deployment c-4b --stop >>"$RES/cli.log" 2>&1
-  docker exec "$CONTAINER_NAME" capyctl engine remove v30c >>"$RES/cli.log" 2>&1
+  docker exec "$CONTAINER_NAME" capyctl engine remove v30c --yes >>"$RES/cli.log" 2>&1
   docker stop -t 60 "$CONTAINER_NAME" >>"$RES/docker.log" 2>&1
   docker logs "$CONTAINER_NAME" >"$RES/role-s5.log" 2>&1
   docker rm "$CONTAINER_NAME" >>"$RES/docker.log" 2>&1

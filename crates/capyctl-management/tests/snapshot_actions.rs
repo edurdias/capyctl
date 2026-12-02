@@ -423,7 +423,7 @@ async fn a_ready_deployment_offers_stop_and_park_and_refuses_delete_until_cleanu
     assert_eq!(
         hints(&d["actions"]),
         expect(&[
-            ("start", Some("runtime_retained")),
+            ("start", Some("deployment_already_running")),
             ("stop", None),
             ("park", None),
             ("preinitialize", None),
@@ -432,7 +432,10 @@ async fn a_ready_deployment_offers_stop_and_park_and_refuses_delete_until_cleanu
     );
     assert_eq!(
         hints(&d["instances"][0]["actions"]),
-        expect(&[("start", Some("runtime_retained")), ("stop", None)])
+        expect(&[
+            ("start", Some("deployment_already_running")),
+            ("stop", None)
+        ])
     );
     s.shutdown().await;
 }

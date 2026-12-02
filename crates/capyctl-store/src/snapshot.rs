@@ -500,9 +500,11 @@ pub enum HintedAction {
 pub enum ActionRefusal {
     /// `LifecycleError::Conflict`: the lifecycle state does not permit it.
     Conflict,
-    /// `LifecycleError::RuntimeRetained`: what it acts on still holds a
-    /// runtime (nothing left to start; a delete waits for verified cleanup).
+    /// `LifecycleError::RuntimeRetained`: ownership still needs cleanup or
+    /// reconciliation; a delete waits for verified cleanup.
     RuntimeRetained,
+    /// `LifecycleError::AlreadyRunning`: every target is already Ready.
+    AlreadyRunning,
     /// `LifecycleError::Stale`: the instance's incarnation is already being
     /// replaced by a stop in flight.
     Stale,
@@ -1253,24 +1255,41 @@ impl Store {
                 entry.hosts.push(host);
             }
         }
-        // ADR 0040 §8 / SPEC §6.4: an uncertain observation is not itself a
-        // startable state. Mirror prepare's retained-runtime check without
-        // releasing any accounting or replaying a dispatch.
-        let uncertain_actions = budget.read(&tx,
-            "SELECT i.deployment_id,i.instance_index,
-             (EXISTS(SELECT 1 FROM runtime_bindings b WHERE b.deployment_id=i.deployment_id AND b.instance_index=i.instance_index AND b.state!='released')
-              OR EXISTS(SELECT 1 FROM lifecycle_runs r WHERE r.deployment_id=i.deployment_id AND r.instance_index=i.instance_index AND r.state NOT IN ('succeeded','failed')))
-             AND NOT EXISTS(SELECT 1 FROM lifecycle_runs r JOIN operations o ON o.id=r.operation_id WHERE r.deployment_id=i.deployment_id AND r.instance_index=i.instance_index AND o.kind='initialize' AND r.state IN ('queued','running','uncertain')),
-             i.observed_state='ready'
-             FROM deployment_instances i",
-            |r| Ok(((r.get::<_, String>(0)?, r.get::<_, u32>(1)?), (boolean(r, 2)?, boolean(r, 3)?))),
-        )?.into_iter().fold(
-            std::collections::BTreeMap::<String, std::collections::BTreeMap<u32, (bool, bool)>>::new(),
-            |mut by_deployment, ((deployment, index), gates)| {
-                by_deployment.entry(deployment).or_default().insert(index, gates);
-                by_deployment
-            },
-        );
+        // ADR 0040 §8 / SPEC §6.4: use the same healthy-runtime ownership
+        // predicate as start acceptance. Read every instance in one batch;
+        // a Ready label alone does not prove its retained ownership healthy.
+        static ACTIONS_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            let healthy = crate::ordinary_lifecycle::placement::ALREADY_RUNNING;
+            format!(
+                "SELECT i.id,i.instance_index,
+                 (EXISTS(SELECT 1 FROM runtime_bindings b WHERE b.deployment_id=i.id AND b.instance_index=i.instance_index AND b.state!='released')
+                  OR EXISTS(SELECT 1 FROM lifecycle_runs r WHERE r.deployment_id=i.id AND r.instance_index=i.instance_index AND r.state NOT IN ('succeeded','failed')))
+                 AND NOT EXISTS(SELECT 1 FROM lifecycle_runs r JOIN operations o ON o.id=r.operation_id WHERE r.deployment_id=i.id AND r.instance_index=i.instance_index AND o.kind='initialize' AND r.state IN ('queued','running','uncertain')),
+                 i.observed_state='ready', ({healthy})
+                 FROM instance_runtime i"
+            )
+        });
+        let runtime_actions = budget
+            .read(&tx, &ACTIONS_SQL, |r| {
+                Ok((
+                    (r.get::<_, String>(0)?, r.get::<_, u32>(1)?),
+                    (boolean(r, 2)?, boolean(r, 3)?, boolean(r, 4)?),
+                ))
+            })?
+            .into_iter()
+            .fold(
+                std::collections::BTreeMap::<
+                    String,
+                    std::collections::BTreeMap<u32, (bool, bool, bool)>,
+                >::new(),
+                |mut by_deployment, ((deployment, index), gates)| {
+                    by_deployment
+                        .entry(deployment)
+                        .or_default()
+                        .insert(index, gates);
+                    by_deployment
+                },
+            );
         for entry in &mut deployments {
             if entry.desired_instances == 0 {
                 entry.desired_instances =
@@ -1304,11 +1323,20 @@ impl Store {
             if entry.kind == "model" {
                 for instance in &mut entry.instances {
                     instance.actions = instance_actions(instance);
-                    if instance.observed_state == "uncertain"
-                        && uncertain_actions
-                            .get(&entry.id)
-                            .and_then(|instances| instances.get(&instance.index))
-                            .is_some_and(|(retained, _)| *retained)
+                    let ownership = runtime_actions
+                        .get(&entry.id)
+                        .and_then(|instances| instances.get(&instance.index));
+                    if instance.observed_state == "ready" {
+                        instance.actions[0] = ActionHint::new(
+                            HintedAction::Start,
+                            Some(if ownership.is_some_and(|(_, _, healthy)| *healthy) {
+                                ActionRefusal::AlreadyRunning
+                            } else {
+                                ActionRefusal::RuntimeRetained
+                            }),
+                        );
+                    } else if instance.observed_state == "uncertain"
+                        && ownership.is_some_and(|(retained, _, _)| *retained)
                     {
                         instance.actions[0] = ActionHint::new(
                             HintedAction::Start,
@@ -1322,17 +1350,6 @@ impl Store {
                     }
                 }
                 entry.actions = deployment_actions(entry);
-                if !entry.suspended
-                    && entry.instances.iter().any(|i| i.lifecycle == "active")
-                    && entry
-                        .instances
-                        .iter()
-                        .filter(|i| i.lifecycle == "active")
-                        .all(|i| i.actions[0].refusal == Some(ActionRefusal::RuntimeRetained))
-                {
-                    entry.actions[0] =
-                        ActionHint::new(HintedAction::Start, Some(ActionRefusal::RuntimeRetained));
-                }
                 if entry
                     .instances
                     .iter()
@@ -1343,10 +1360,10 @@ impl Store {
                         .filter(|i| i.lifecycle == "active")
                         .all(|i| {
                             i.observed_state != "parking"
-                                && !uncertain_actions
+                                && !runtime_actions
                                     .get(&entry.id)
                                     .and_then(|instances| instances.get(&i.index))
-                                    .is_some_and(|(_, ready)| *ready)
+                                    .is_some_and(|(_, ready, _)| *ready)
                         })
                 {
                     entry.actions[2] =
@@ -2044,9 +2061,9 @@ fn aggregate_state(instances: &[InstanceSnapshot]) -> Option<&'static str> {
     None
 }
 
-/// Derived instance states whose runtime is not a start in flight: a start
-/// finds nothing to start or wake there and refuses `RuntimeRetained`
-/// (`placement::prepare`; a parked or waking instance is woken instead).
+/// Derived instance states with retained ownership rather than a new cold
+/// start. Ready alone is `AlreadyRunning`; the other states remain
+/// `RuntimeRetained` (a parked or waking instance is woken instead).
 const RUNNING: [&str; 4] = ["ready", "reconciling", "stopping", "parking"];
 
 /// ADR 0040 §8: the deployment's lifecycle actions and the refusals its
@@ -2061,9 +2078,17 @@ pub fn deployment_actions(deployment: &DeploymentSnapshot) -> Vec<ActionHint> {
     let all = &deployment.instances;
     let active = || all.iter().filter(|i| i.lifecycle == "active");
     let is = |i: &InstanceSnapshot, states: &[&str]| states.contains(&i.observed_state.as_str());
-    // SPEC §6.3: a start starts every active instance, waking a parked one;
-    // refused when each already runs.
-    let start = if active().next().is_some() && active().all(|i| is(i, &RUNNING)) {
+    // Aggregate the checked instance hints, not their observed-state labels:
+    // a Ready sibling may still hold an uncertain lease or group member.
+    let start_refusal = |i: &InstanceSnapshot| i.actions.first().and_then(|hint| hint.refusal);
+    let start = if !deployment.suspended
+        && active().next().is_some()
+        && active().all(|i| start_refusal(i) == Some(AlreadyRunning))
+    {
+        Some(AlreadyRunning)
+    } else if active().next().is_some()
+        && active().all(|i| matches!(start_refusal(i), Some(RuntimeRetained | AlreadyRunning)))
+    {
         Some(RuntimeRetained)
     } else {
         deployment.suspended.then_some(Conflict)
@@ -2103,6 +2128,8 @@ pub fn deployment_actions(deployment: &DeploymentSnapshot) -> Vec<ActionHint> {
 /// [`deployment_actions`]. A retiring instance takes no start
 /// (`placement::prepare`); a stop of an instance whose stop is in flight
 /// finds its incarnation already replaced.
+/// Without the batched ownership check, a Ready label can only hint retained
+/// ownership. The snapshot upgrades it to `AlreadyRunning` when proven healthy.
 pub fn instance_actions(instance: &InstanceSnapshot) -> Vec<ActionHint> {
     let state = instance.observed_state.as_str();
     let start = if instance.lifecycle != "active" {
@@ -2222,6 +2249,7 @@ mod action_tests {
         for (instance, (state, lifecycle)) in d.instances.iter_mut().zip(states) {
             instance.observed_state = state.into();
             instance.lifecycle = lifecycle.into();
+            instance.actions = instance_actions(instance);
         }
         d
     }
@@ -2331,5 +2359,16 @@ mod action_tests {
             refusals(&instance_actions(&d.instances[1])),
             [Some(RuntimeRetained), None]
         );
+        let mut d = deployment([("ready", "active"), ("ready", "active")]);
+        assert_eq!(
+            instance_actions(&d.instances[0])[0].refusal,
+            Some(RuntimeRetained)
+        );
+        for instance in &mut d.instances {
+            instance.actions[0].refusal = Some(AlreadyRunning);
+        }
+        assert_eq!(deployment_actions(&d)[0].refusal, Some(AlreadyRunning));
+        d.instances[1].actions[0].refusal = Some(RuntimeRetained);
+        assert_eq!(deployment_actions(&d)[0].refusal, Some(RuntimeRetained));
     }
 }

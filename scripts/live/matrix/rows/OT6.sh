@@ -62,7 +62,7 @@ ot6_tunnel_down() {
 ot6_add() {
   rsh "$1" "if [ -x /usr/local/cuda/bin/nvcc ]; then export CUDA_HOME=/usr/local/cuda; fi; $(rbin "$1") engine add $2 --name $3 --config $RRD/host.yaml"
 }
-ot6_remove() { rsh "$1" "$(rbin "$1") engine remove $2 --config $RRD/host.yaml"; }
+ot6_remove() { rsh "$1" "$(rbin "$1") engine remove $2 --yes --config $RRD/host.yaml"; }
 
 # ot6_server_tracing on|off: restart the server with
 # observability.tracing.endpoint (the tunnel), or with its own document back.

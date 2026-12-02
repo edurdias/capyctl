@@ -72,7 +72,7 @@ row_main() {
   step refuse-deploy-env refused_with engine_env_reserved ot_deploy "$host" ot11-env --no-activate || rc=1
   step engine-list-after ot_cli "$host" engine list --format json || rc=1
   step deployments-after ot_cli "$host" list deployments --format json || rc=1
-  [ "$appr" = 1 ] && { step remove-approved ot_cli "$host" engine remove ot11-appr || rc=1; }
+  [ "$appr" = 1 ] && { step remove-approved ot_cli "$host" engine remove ot11-appr --yes || rc=1; }
   ot_end "$host" || rc=1
   return "$rc"
 }

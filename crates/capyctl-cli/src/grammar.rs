@@ -239,6 +239,7 @@ pub enum Command {
     EngineRemove {
         name: String,
         drain: bool,
+        yes: bool,
     },
     /// ADR 0021, ADR 0014 §3, §8: the option and environment ownership table
     /// for an engine family, from the tables the checks read; executes
@@ -626,6 +627,10 @@ enum EngineArgs {
         /// Stop the deployments on this machine that use it first.
         #[arg(long)]
         drain: bool,
+        /// Confirm removal without a terminal. Otherwise asks [y/N] on a
+        /// terminal and refuses without one, like custom-engine add.
+        #[arg(long)]
+        yes: bool,
     },
     /// Print which engine options and environment variables CapyCTL owns,
     /// reserves, gates behind an approval, or passes unchanged, and why.
@@ -1025,6 +1030,10 @@ enum StopTarget {
     Deployment {
         /// A deployment, by name or id.
         deployment: String,
+        /// Stop is asynchronous; --wait is refused. Submit without it, then
+        /// use `capyctl status deployment <name>` to observe verified cleanup.
+        #[arg(long)]
+        wait: bool,
     },
     // Owner decision Q7 (kept out of the help text, which users read).
     /// Stop one instance, `<deployment>/<index>`.
@@ -1333,7 +1342,7 @@ impl From<CliCommand> for Command {
                 deployment,
             },
             CliCommand::Stop { target } => match target {
-                StopTarget::Deployment { deployment } => Command::Lifecycle {
+                StopTarget::Deployment { deployment, .. } => Command::Lifecycle {
                     action: LifecycleAction::Stop,
                     deployment,
                 },
@@ -1455,7 +1464,9 @@ impl From<CliCommand> for Command {
                     allow_remote_code,
                 },
                 EngineArgs::List => Command::EngineList,
-                EngineArgs::Remove { name, drain } => Command::EngineRemove { name, drain },
+                EngineArgs::Remove { name, drain, yes } => {
+                    Command::EngineRemove { name, drain, yes }
+                }
                 EngineArgs::Flags { family, version } => Command::EngineFlags {
                     engine: family,
                     version,
@@ -1572,6 +1583,24 @@ where
 {
     let matches = cli_command().try_get_matches_from(args)?;
     let mut cli = <Cli as clap::FromArgMatches>::from_arg_matches(&matches)?;
+    // T08 / SPEC §6.4: an offline host can retain cleanup indefinitely.
+    // Do not mistake a durable stop receipt for a bounded completion wait.
+    if let CliCommand::Stop {
+        target: StopTarget::Deployment {
+            deployment,
+            wait: true,
+        },
+    } = &cli.command
+    {
+        return Err(CliError::Clap(clap::Error::raw(
+            clap::error::ErrorKind::ArgumentConflict,
+            format!(
+                "stop is asynchronous and --wait cannot verify every instance's cleanup within a fixed bound; \
+                 nothing was stopped. Run `capyctl stop deployment {deployment}` without --wait, \
+                 then `capyctl status deployment {deployment}` until every instance is stopped"
+            ),
+        )));
+    }
     // SPEC §6.4 / §13: one request identity, one journal and one idempotency
     // key. ULID text is case-insensitive, so a retry typed in another case (or
     // any other spelling of the same value) is carried in canonical form.

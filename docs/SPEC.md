@@ -334,6 +334,18 @@ intent, expose the pending `administrative_stop_deferred` operation when
 applicable, and explain what delays cleanup. The CLI MUST explain deferred
 acceptance without treating it as a refusal; older-peer deferral remains explicit.
 
+`stop deployment <name> --wait` MUST refuse before submitting a stop while
+the CLI has no bounded all-instance verified-cleanup wait. It MUST exit
+nonzero, say stop is asynchronous, and name `capyctl status deployment <name>`
+to observe cleanup after submitting without `--wait`. A stop receipt alone
+MUST NOT be presented as completed cleanup. (T08:
+`stop_wait_refusal_explains_how_to_observe_cleanup`.)
+
+| Lifecycle diagnostic requirement | Regression coverage |
+|---|---|
+| A fresh start of a deployment whose targeted instances are already verified ready MUST identify it as already running, in text and JSON, with the existing nonzero refusal convention; real uncertain cleanup retains its separate refusal. | T08 T30: management action tests and CLI lifecycle output tests |
+| A name held by an earlier accepted deployment whose activation failed MUST identify that retained deployment and give commands to retry, replace at its current revision, or delete with cleanup; the accepted object MUST NOT be rolled back automatically. | T02 T30: managed configuration conflict tests and CLI deployment recovery tests |
+
 Use idempotency keys for retries and revision/generation preconditions for mutations. A response lost after persistence must not produce another deployment on retry. Native engine calls are not assumed idempotent: reconcile ambiguous effects instead of blindly repeating a sleep/reload collective. A deployment ID is stable; operations and generations are distinct internal identities.
 
 ### 6.5 Idle policy, pre-initialization, and bounded parked sets
@@ -405,6 +417,19 @@ optional diagnostics must stay within the existing observation message bound.
 Never read environments, expose arguments other than another CapyCTL's state
 directory, or signal outside processes. This diagnostic does not change
 admission accounting or ownership.
+
+Operator diagnostics MUST preserve actionable memory quantities: use MiB
+below 1 GiB, KiB below 1 MiB, and bytes below 1 KiB, without changing JSON
+numeric fields. A headroom warning MUST label the remaining reserve and
+suggest the highest current managed limit rounded down to integral MiB,
+using its existing observation and charged-memory figures; neither static
+validation nor admission comparisons change.
+
+| Diagnostic requirement | Regression coverage |
+|---|---|
+| A 43 MiB shortfall prints `43 MiB`, not zero GiB; advice is explicitly for the current snapshot. | T14 T16: `operator_quantities_preserve_small_nonzero_values`, `headroom_names_remaining_reserve_and_current_integral_mib_limit` |
+| Every resource-control bound names its field, rejected value and inclusive range or violated relationship, without changing accepted values. | T14: `resource_control_bounds` |
+| A quantity with fractional bytes is refused with an input-derived integral-MiB alternative, never silently rounded. | T14: `fractional_bytes_suggest_input_derived_integral_mib_without_rounding` |
 
 ### 7.3 Reservation lifecycle
 
@@ -775,6 +800,23 @@ Keep the current model ready across short tool-call gaps. Once another group wai
 
 Bound queues by requests and buffered bytes. Limit body size and memory retained by multimodal payloads. Do not buffer entire streaming responses. A waiting request gets no fake inference tokens or invented successful response. Client deadlines must include activation when appropriate.
 
+Known request-deadline expiry after forwarding and before response headers
+MUST return HTTP 504 `deadline_exceeded`, `retryable: false`, rather than
+generic HTTP 500. This does not prove that backend work stopped. A chat
+stream already opened with HTTP 200 MUST carry the typed deadline error
+as an SSE error and MUST NOT send a success terminator. An already-started
+embedding JSON body cannot change status or safely append an error object;
+the connection ends incomplete. Queue expiry remains HTTP 429 `queue_full`;
+activation waiting expiry remains HTTP 503 `unavailable`. These diagnostics
+MUST NOT change deadline timing, cancellation, accounting or replay.
+
+| Deadline stage | Regression coverage |
+|---|---|
+| Waiting behind requests, or waiting for activation; unchanged typed refusal. | T19: `request_queue`, `router_core` |
+| Forwarded chat (collected or streaming), standalone and enrolled; typed deadline with retained charge. | T19: `router_core`, `stream_safety` |
+| Forwarded embeddings and decisions; typed deadline before headers with unchanged cancellation evidence. | T19 T45: `a_deadline_cut_is_read_to_its_end_and_settles_on_the_answer`, `a_decision_is_bounded_by_the_request_deadline` |
+| Shared System One extraction deadline; retained charge. | T47: `an_extraction_deadline_is_typed_without_releasing_its_charge` |
+
 Normal switches do not kill live requests. A drain timeout fails the switch by default; force termination is separately authorized. Client disconnect is not proof the engine stopped working. *Amended 2026-10-01 (owner decision):* when a client hangs up mid-stream, the router stops reading and closes the engine connection, which vLLM, SGLang and TensorFold treat as an abort. The request stays charged as `cancelling` until the instance's adapter reports engine-wide quiescence, observed after the hang-up: no running and no waiting requests (vLLM and SGLang from their metrics, TensorFold 0.6 from `/health` `requests_running: 0` and `busy: false`, TensorFold native from `/metrics` `requests_running` and `requests_waiting` both 0 (ADR 0039), llama.cpp from `/metrics` `requests_processing` and `requests_deferred` both 0). That report is the cancellation acknowledgement. Park, idle park and switch drains wait for `cancelling` requests as for in-flight ones, and an engine that never reaches quiescence keeps the charge. *Amended 2026-10-02 (found live):* a stream or collected response the router cuts for missing its request deadline or its stream idle bound is cancelled the same way, since the cut closes the engine connection, and its request is `cancelling` too. *Amended 2026-10-17 (found live):* so is a request the engine answered with a complete error (HTTP 5xx other than 503, see the note of 2026-09-24 above). A chunk that only opens the reply (it names the assistant role and carries nothing else) is relayed but is not backend progress: until the first output the request deadline bounds the request, so a long prefill is not cut by the idle bound. TensorFold 0.6.1 and 0.6.2 send that chunk before they prefill, and they notice a closed connection only after the prefill ends. Retain conservative accounting until cancellation acknowledgement, completion observation, or controlled cleanup. Never replay partially streamed inference or silently retry after uncertain backend acceptance.
 
 *Amended 2026-10-21 by [ADR 0031](design/adr/0031-custom-engines.md) §6 (owner decision 2026-10-20):* On an engine that reports no idle signal (a custom engine without `idle`, ADR 0031 §6), a `cancelling` request settles only on the verified exit of its instance at the next stop or restart, and park, idle park and switch drains do not wait for it; its charge and the instance's reservation are kept until that exit is verified. A cancelled request has no client left to answer, so the rule against killing live requests is not touched, and the router still releases its in-flight slot. A custom engine whose manifest states `idle` reports quiescence from that signal: a path on the engine's own loopback port, read with the engine key when there is one, whose named Prometheus gauges (summed over their labels) or named JSON fields must each be present and 0 (or `false`) in a reading taken after the hang-up; a missing, malformed, unreachable or non-200 reading is unknown, never idle. `capyctl status deployment` shows each instance's cancelling count and whether it settles on the idle signal or at the next stop or restart.
@@ -944,7 +986,7 @@ capyctl prune sources --host-config host.yaml --apply
 capyctl engine detect [--path DIR]
 capyctl engine add [PATH] [--name NAME] [--deep-park enabled|disabled] [--drift warn|refuse]
 capyctl engine list
-capyctl engine remove NAME [--drain]
+capyctl engine remove NAME [--drain] [--yes]
 capyctl engine flags vllm|sglang|tensorfold|llamacpp [--version V]
 capyctl list engines --config server.yaml
 ```
@@ -958,6 +1000,14 @@ The management API is the source of semantics for CLI, future UI, and integratio
 > **Amended by [ADR 0018](design/adr/0018-engine-registration.md)** (owner decision 2026-09-25).
 
 `capyctl engine detect|add|list|remove` and `capyctl list engines` (§4.2) add nine closed codes to the error vocabulary, each with a stable CLI exit: `engine_not_found` (16, the named or picked path has no `vllm-*`/`sglang-*` `dist-info`), `engine_unsupported` (17, its engine family is not one CapyCTL integrates), `engine_version_failed` (18, the bounded version check failed or timed out), `profile_exists` (19, the name is already registered, declared in the role document, or reserved for a standalone environment profile), `profile_in_use` (20, `engine remove` without `--drain` while a deployment on this machine uses the profile, naming it), `publish_rejected` (21, the running role validated the profile like a startup publication and refused it; the previous approved snapshot is kept), `agent_unreachable` (22, a role is listening on `<state_dir>/control.sock` but did not take or answer the request; with no role listening, `add` and `remove` edit `engines.yaml` under its lock and succeed, and the role publishes the change at its next start, ADR 0018 amendment A3), `not_interactive` (23, `engine add` needs an operator choice — a name or a `detect` pick — and stdin is not a terminal). A deploy naming a `runtime_profile` that no allowed host publishes is refused at once, nothing stored: `profile_not_published` (HTTP 409, CLI exit 24), naming the profile, each allowed host with the profiles it publishes, and the fix (`capyctl engine add <path> --name <profile>` on a host, then deploy again). Exit code 9 stays unused.
+
+Engine removal asks for explicit default-no confirmation on a terminal,
+following custom-engine add's ADR 0031 rule. Without a terminal both custom
+add and removal MUST refuse `not_interactive` unless `--yes` was passed;
+declining MUST change nothing. Ordinary built-in registration still needs
+no custom-program consent. (T37 T44:
+`remove_without_a_terminal_needs_yes`,
+`custom_add_and_remove_confirm_on_a_terminal`.)
 
 > **Amended by [ADR 0040](design/adr/0040-web-ui.md)** (owner decisions 2026-10-27).
 

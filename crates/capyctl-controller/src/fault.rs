@@ -163,7 +163,8 @@ impl From<LifecycleError> for LifecycleFault {
             LifecycleError::RevisionConflict
             | LifecycleError::IdempotencyConflict
             | LifecycleError::Stale
-            | LifecycleError::Conflict => Self::Conflict(text),
+            | LifecycleError::Conflict
+            | LifecycleError::AlreadyRunning => Self::Conflict(text),
             // Refusals that decided nothing and may be re-made once the condition
             // clears.
             LifecycleError::RuntimeRetained
@@ -245,6 +246,7 @@ impl From<ManagedConfigurationError> for LifecycleFault {
             | ManagedConfigurationError::IdempotencyConflict
             | ManagedConfigurationError::RevisionConflict
             | ManagedConfigurationError::RouteConflict
+            | ManagedConfigurationError::FailedDeploymentNameHeld { .. }
             | ManagedConfigurationError::PolicyConflict => Self::Conflict(text),
             // The stored configuration cannot be read, so nothing about this request
             // was decided.
