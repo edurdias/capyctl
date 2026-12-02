@@ -296,7 +296,7 @@ After=tailscaled.service
   wire rewriting may add at most 4 KiB per request, so raw-body exposure is
   at most B + 256 KiB (hard ceiling 512 MiB + 256 KiB), not 64 times B.
   Parsing and serialization add O(B) working memory, so this is not a total-RSS
-  limit (SPEC §10, ADR 0036 §10). Existing reservations remain charged on a
+  limit. Existing buffered bodies remain charged on a
   configuration shrink; new reads must fit the new budget as they drain.
   When both peers advertise `inference_body_limits`, ephemeral updates and
   application acknowledgements travel over their existing authenticated

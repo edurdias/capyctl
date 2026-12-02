@@ -148,8 +148,8 @@ where the request got to:
 On an enrolled host, ingress separately bounds the engine response head at
 900 seconds. If no engine headers arrive within that bound before the
 request deadline fires, ingress returns 502; before client headers the router
-reports HTTP 500 `engine_error` (`backend completion unverified`) with an
-uncertain lease, not 504 with a cancelling lease. An already-open chat
+reports HTTP 500 `engine_error` (`backend completion unverified`) with
+uncertain request ownership, not 504 with cancellation in progress. An already-open chat
 stream carries `engine_error` in an SSE event instead. This pre-existing
 bound also applies when `queue.request_deadline` is longer than 900 seconds.
 
@@ -604,8 +604,8 @@ the host's 8 MiB limit without forwarding; a new host with an older server keeps
 their authenticated mTLS session, with host application acknowledged before a
 higher bound is usable. At most 64 requests across all kinds share the
 original-body budget; bounded wire rewriting adds at most 256 KiB in aggregate.
-Parsing and serialization add O(B) working memory, not a total-RSS guarantee
-(ADR 0036 §10). The four-image or one-PDF shape caps and engine-specific
+Parsing and serialization add O(B) working memory, not a total-RSS guarantee.
+The four-image or one-PDF shape caps and engine-specific
 decoded-media limits still apply; content retention is unchanged.
 For PDF input, `state_text` is mandatory, text spans must match that source in
 Unicode code points, and optional `page`/parallel `pages` use positive one-based

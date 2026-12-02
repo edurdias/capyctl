@@ -212,7 +212,7 @@ curl -fsSL https://edurdias.github.io/capyctl/install.sh | sudo sh -s -- --syste
 A downloaded copy takes the same options: `sh install.sh --version <version>`.
 
 **Choosing a release.** `--version` is optional (for example
-`--version v0.2.0-rc.3`; the leading `v` is optional). GitHub's "latest release"
+`--version v0.2.0`; the leading `v` is optional). GitHub's "latest release"
 never resolves to a pre-release or a draft, so a release candidate is
 installed only by naming it.
 
@@ -440,7 +440,7 @@ Where each setting comes from, highest precedence first:
 | Setting | Source |
 |---|---|
 | Role document | `--config <file>`, else `$CAPYCTL_CONFIG`, else `<state root>/config/standalone.yaml`, else generated there. |
-| Registered engines (`engines.yaml`, `custom-engines.yaml`) | In the role's effective state directory. `capyctl engine` and the running role use the same state-directory rule (ADR 0018 amendment A4). |
+| Registered engines (`engines.yaml`, `custom-engines.yaml`) | In the role's effective state directory. `capyctl engine` and the running role use the same state-directory rule. |
 | State root | `--state-dir`, else `CAPYCTL_STATE_DIR`, else the top-level `state_dir` of the document named by `--config` or `$CAPYCTL_CONFIG`, else `$XDG_STATE_HOME/capyctl`, else `~/.local/state/capyctl`. The document may state `server.state_dir` and `host.state_dir` only as `<state root>/server` and `<state root>/host` (relative paths resolve against the document's directory); any other value is refused. |
 | Listener addresses | Inference: `--listen`, else `CAPYCTL_INFERENCE_ADDR`, else `server.listeners.inference.bind`, else `0.0.0.0:8443`. Management: `--management-listen`, else `CAPYCTL_MANAGEMENT_ADDR` (`CAPYCTL_STANDALONE_MANAGEMENT_ADDR` is still read, with a warning), else `server.listeners.management.bind`, else `127.0.0.1:7443`; loopback by default, with off-box access allowed by `--management-remote`, `CAPYCTL_MANAGEMENT_REMOTE` or `server.listeners.management.remote: true`. |
 | Engine installation | `--vllm-bin` / `--sglang-bin` and the other engine flags, else `CAPYCTL_VLLM_BIN` / `CAPYCTL_SGLANG_BIN` and the other variables, else `host.local_engine`, `host.runtime_dir` and `host.resource_policy.endpoint_port_range`; plus engines registered with `capyctl engine add`. See the [settings reference](configuration.md#engine-installation). |
@@ -613,7 +613,7 @@ See [configuration](configuration.md#engine-installation) for the rules.
 If that unmeasured system estimate exceeds the system managed limit but its
 steady charge fits, the first start runs alone on the whole machine and
 reserves the whole system limit until Ready. Current memory and the full
-system free reserve still have to fit. This reservation is not an OS cap:
+system free reserve still have to fit. This memory charge is not an OS cap:
 a first run can still measure more than the limit. A measured peak above it
 then refuses later starts with both numbers and the setting to raise.
 For example, the reported 18.8 GB eager checkpoint whose host peak was
@@ -858,8 +858,8 @@ host refuses it too when the server advertises `installation_unsupported`
 (0.2.0). Toward a 0.1.x server it starts the engine as before, which fails at
 once with `engine_import_failed`; the control session stays up. Reinstall SGLang without
 `-e` ([Install an engine](../guide/install-engines.md#sglang-0523)).
-`engines.yaml` and `custom-engines.yaml` live in the role's state directory
-(ADR 0018 amendment A4), not beside its configuration. The CLI and running
+`engines.yaml` and `custom-engines.yaml` live in the role's state directory,
+not beside its configuration. The CLI and running
 role resolve the same state directory. The first time a role or `capyctl engine`
 command of this release finds no engines file in its state directory but an
 old one beside the named document (or in `~/.config/capyctl` without one), it
@@ -1039,8 +1039,7 @@ inference endpoint.
 
 ### Registering a TensorRT-LLM environment
 
-**Unavailable in 0.2.0; returns in 0.2.x** (ADR 0038 amendment, SPEC R01,
-T49). CapyCTL requires TensorRT-LLM's single-process mode. Its `/metrics`
+**Unavailable in 0.2.0; returns in 0.2.x**. CapyCTL requires TensorRT-LLM's single-process mode. Its `/metrics`
 iteration statistics are empty in 1.2.1 and 1.4.0rc3, so the KV pool cannot
 be proven. Registration, local-engine configuration, deployment admission
 and launch refuse `engine_unavailable_in_release:tensorrt_llm` before probes,
@@ -1248,7 +1247,7 @@ estimate is replaced once it is measured, never below its steady charge, and
 and `startup.host_provenance` are `measured` or the estimate's (`default`).
 
 **Card sizing.** A discrete card's limits come from the card's total memory
-as `nvidia-smi` reports it, not from the container's memory limit (ADR 0019):
+as `nvidia-smi` reports it, not from the container's memory limit:
 on the 16 GiB laptop card a managed limit of 14.71 GiB with an 8 % reserve,
 and a vLLM launch sized as a share of the card (`--gpu-memory-utilization`
 0.75), with or without `--memory`.
@@ -1269,7 +1268,7 @@ host (see "Layout"):
 
 | Mount | Access | Notes |
 |---|---|---|
-| State root (`CAPYCTL_STATE_DIR`) | read-write | Must persist across container restarts (identity, journal, ledger, logs, the managed runtime). The directory and its ancestors must be owned by root or the role's user and not group- or world-writable: prepare a host directory with `install -d -m 0700 -o <uid> -g <gid>`, since a new named volume is root-owned. |
+| State root (`CAPYCTL_STATE_DIR`) | read-write | Must persist across container restarts (identity, journal, memory accounting, logs, the managed runtime). The directory and its ancestors must be owned by root or the role's user and not group- or world-writable: prepare a host directory with `install -d -m 0700 -o <uid> -g <gid>`, since a new named volume is root-owned. |
 | Models directory (`CAPYCTL_MODELS_ROOT`) | read-only, or read-write when downloads are allowed | Downloads land in `<models>/sources` unless `CAPYCTL_MODEL_SOURCES_PATH` names another mount. |
 | Engine virtual environments | read-only | Mount each at the path its profile or `CAPYCTL_*_BIN` names. Owned by root or the role's user, nothing writable by others. A virtual environment links to the interpreter it was made with (`<venv>/bin/python` → `/usr/bin/python3.12`), so the image must carry that interpreter at the same path, or the environment must be built inside the image. |
 | `/dev/shm` | | Engines pass tensors through shared memory; give the container `--ipc=host` or a `--shm-size` of several GiB (Docker's default 64 MiB is too small). |

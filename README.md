@@ -23,12 +23,12 @@ mutual TLS. [How it works](docs/guide/how-it-works.md) has a picture.
 
 ## Status
 
-0.1.12 is the latest stable release. 0.2.0-rc.3 is the next release candidate,
-prepared for publication as a GitHub pre-release and installation only by naming
-it; its new features and fixes still need live qualification. It is early software: expect rough edges and
+0.2.0 is prepared for the final release; only the owner publishes it. Live
+qualification of its new features and fixes is still pending. CPU and Fake-engine
+tests are not qualification. It is early software: expect rough edges and
 breaking changes between minor versions.
 
-Capabilities carried into 0.2.0-rc.3 (CPU and Fake-engine tests are not qualification):
+Capabilities carried into 0.2.0 (CPU and Fake-engine tests are not qualification):
 
 - vLLM, SGLang, TensorFold and llama.cpp engines, one GPU per model, on unified-memory
   machines and on discrete NVIDIA cards, where CapyCTL counts the card's memory apart from
@@ -59,13 +59,17 @@ Capabilities carried into 0.2.0-rc.3 (CPU and Fake-engine tests are not qualific
 - A host or standalone role inside a container
   ([running in a container](docs/operations/install.md#running-in-a-container));
   run so far with Docker on a unified-memory machine and on a discrete GPU.
+- A web UI for managing deployments, engines and hosts, with a model playground
+  ([the web UI](docs/guide/web-ui.md)); embeddings, typed extraction, optional
+  tracing, LMCache sleep support and fixed memory shares. Native qualification
+  of the new capabilities remains pending; CPU and Fake-engine tests are not
+  qualification.
 - Linux on x86-64 and ARM64, NVIDIA GPUs.
 
 Not there yet:
 
 - Groups of three or more machines, and single-host models on more than two GPUs,
   are not qualified yet.
-- No web UI; everything goes through the CLI and the management API.
 - Other GPU vendors and operating systems are not supported.
 - Parking relies on engine development controls. CapyCTL keeps them on loopback
   behind a per-launch key, but they are not production-hardened; a host can
@@ -88,7 +92,7 @@ capyctl --version
 
 The installer checks every download against the release's `SHA256SUMS` and
 refuses on a mismatch. To install a particular release, add
-`-s -- --version v0.2.0-rc.3`. See [`docs/guide/install.md`](docs/guide/install.md)
+`-s -- --version v0.2.0`. See [`docs/guide/install.md`](docs/guide/install.md)
 to get started, and [`docs/operations/install.md`](docs/operations/install.md)
 for services, upgrades and rollback. Building from source needs stable Rust
 and `protoc` (`sudo apt install protobuf-compiler`), on ARM64 too:
@@ -105,7 +109,7 @@ capyctl start standalone          # inference on 0.0.0.0:8443, API key required
 ```
 
 ```text
-capyctl 0.2.0-rc.3 standalone ready
+capyctl 0.2.0 standalone ready
 
   Inference     0.0.0.0:8443 (API key required)
   Management    127.0.0.1:7443
@@ -230,7 +234,7 @@ capyctl park deployment <name>
 ```text
 $ capyctl list hosts
 NAME      STATE    ELIGIBLE   VERSION   COMPATIBILITY   GPU (FREE / TOTAL)    RAM (FREE / TOTAL)    ENGINES
-gpu-box   online   yes        0.2.0-rc.3    supported       12.3 GiB / 16.0 GiB   34.2 GiB / 61.2 GiB   vllm
+gpu-box   online   yes        0.2.0        supported       12.3 GiB / 16.0 GiB   34.2 GiB / 61.2 GiB   vllm
 
 $ capyctl list deployments
 NAME           STATE    READY   REVISION   HOSTS
@@ -260,7 +264,7 @@ Upgrade the server first, then the hosts one at a time.
 - [`docs/operations/data-retention.md`](docs/operations/data-retention.md):
   what CapyCTL keeps about requests, where and for how long.
 - [`docs/operations/release-notes-0.2.0.md`](docs/operations/release-notes-0.2.0.md):
-  what changed in 0.2.0-rc.3.
+  what changed in 0.2.0.
 - [`docs/examples/`](docs/examples/): example server, host, standalone and
   deployment documents. A test checks that `capyctl validate config` accepts
   them; they show the schema and are not tested engine recipes.

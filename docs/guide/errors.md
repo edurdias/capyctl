@@ -4,7 +4,7 @@ Every CapyCTL command exits 0 on success. On failure it prints one line to
 standard error, `error [<code>]: <message>`, and exits with the status below.
 With `--format json` the error is a JSON object with `code` and `message`.
 
-TensorRT-LLM is held out of 0.2.0 (ADR 0038; SPEC R01, T49).
+TensorRT-LLM is held out of 0.2.0.
 Registration reports exit 5 with the reason below. Explicit local-engine
 configuration, validation and deployment management report `invalid_config`
 with `engine_unavailable_in_release:tensorrt_llm` in the message; launch
@@ -104,7 +104,7 @@ fix: 2, 3 and 5, and 14 for a host.
 A fresh operator start whose targeted instances are recorded as running is
 refused with `deployment_already_running` (HTTP 409; CLI `command_rejected`,
 exit 2), in text and JSON. Inspect status, or stop it before starting again.
-This records ledger evidence, not a new host-liveness check.
+This records ownership evidence, not a new host-liveness check.
 `runtime_retained` still means that ownership or cleanup cannot yet be
 verified, not merely that a healthy engine is running.
 
