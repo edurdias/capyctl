@@ -1428,7 +1428,7 @@ Live rows LC1–LC11 (ADR 0033) supplement T45 on host A with vLLM 0.32.0 and SG
 
 Live rows MG1–MG14 (ADR 0035) supplement T46 on one rented machine with two identical discrete GPUs (`scripts/live/multi-gpu/`).
 
-Live rows EM1–EM9 (ADR 0036) supplement T47 on host A with vLLM 0.32.0, SGLang 0.5.22 and llama.cpp v0.7.0; a model and engine combination is certified only once its rows pass, and none has run yet.
+Live rows EM1–EM9 (ADR 0036) supplement T47 on host A with vLLM 0.32.0, SGLang 0.5.22 and llama.cpp v0.7.0; a model and engine combination is certified only once its applicable rows pass, and none has run yet. EM6 is vLLM-only (accepted ADR 0036 amendment, owner decision 2026-11-11): SGLang's protected entry skips the approved observational hook, and llama.cpp is not an ASGI server. vLLM EM6 evidence does not qualify either other engine.
 Live rows OT1–OT11 (ADR 0037) supplement T48 on host A (and host B for the remote rows) with an OpenTelemetry Collector on loopback.
 Live rows TR1–TR11 (ADR 0038) supplement T49 on host A with TensorRT-LLM 1.2.1 in `~/tensorrt-llm-1.2.1-venv` and Qwen3-4B in BF16; TR1a–TR11a and TR1b–TR11b repeat them for the 1.3 and 1.4 pre-releases in their own environments. A version enters the verified set only once its eleven rows pass; until then it runs as an uncertified custom setup.
 

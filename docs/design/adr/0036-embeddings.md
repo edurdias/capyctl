@@ -679,8 +679,20 @@ Qwen's Q8_0 GGUF on llama.cpp; Matryoshka from 32 to 2560 dimensions, per its mo
 which is among the ten and registered on all three engines. The proposal's
 Qwen3-Embedding-0.6B is not among the ten and is dropped.
 
-A combination is certified when its EM1 passes and rows EM2 to EM8, and on vLLM and
-SGLang EM9, pass on its engine.
+A combination is certified when its EM1 and applicable EM2 to EM8 rows pass,
+and on vLLM and SGLang EM9 passes on its engine. EM6 applies only to vLLM.
+
+### Accepted amendment — EM6 scope (owner decision 2026-11-11)
+
+EM6 qualifies the enrolled-host ingress path on vLLM only. SGLang's protected
+`-BIS` entry skips the approved `.pth` observational hook, and llama.cpp is not
+an ASGI server. The approved observer records header names, byte counts and
+monotonic timestamps, never key values. No header/key capture workaround is
+authorized, and vLLM's EM6 evidence makes no qualification claim for either
+other engine. This narrows the live row, not the embeddings endpoint's
+per-engine requirements (SPEC §10, T47). The scope was recorded in the old
+live branch's harness by commit `f1508884`; it is accepted here rather than
+leaving that harness and this ADR in conflict.
 
 | Row | What it shows |
 |---|---|
@@ -689,7 +701,7 @@ SGLang EM9, pass on its engine.
 | EM3 | Tolerance: the probe text sent 20 times alone after start, 20 times after a restart, 20 times after a wake on vLLM and SGLang, and 20 times inside 64-input batches under 8 concurrent clients; the largest relative distance and smallest cosine from the reference, per engine, set the canary tolerance with its margin, checked against 0.02. Cross-engine agreement on 100 pinned sentences (vLLM against SGLang, BF16; llama.cpp Q8_0 against both) is recorded, not required. |
 | EM4 | Restart canary: stop and start each deployment; the check compares with the reference and passes, and the event names the verdict. |
 | EM5 | Cut requests and gauges: during a 2048-input batch each engine's running gauge reads the request; a client hang-up mid-batch and a deadline cut each leave the engine connection open, the engine finishes the request, the lease is `cancelling` until the answer has been read whole, and it then settles on it; the time from the cut to the settlement is recorded; 32 cut batches in a row each settle on their answer and no restart happens; an engine killed mid-answer leaves its cut request to the next verified stop; the next request is served. |
-| EM6 | Host path: host A as a host of a server on the control host; a request through its ingress is validated, relayed and answered, the answer relayed as it arrives, `X-Request-Id` echoed and never seen by the engine. |
+| EM6 | vLLM only (owner decision 2026-11-11): host A as a host of a server on the control host; a request through its ingress is validated, relayed and answered, the answer relayed as it arrives, `X-Request-Id` echoed and never seen by the engine. No SGLang or llama.cpp qualification is claimed by this row. |
 | EM7 | Switching: on one GPU, an embeddings deployment and a chat deployment that do not fit together; a request for each in turn switches the pool per SPEC §10 and both answer; on vLLM and SGLang the embeddings deployment parks `deep` and its wake passes the canary, on llama.cpp it restarts. |
 | EM8 | Size and load: `capyctl-bench`'s embeddings mode for p50 and p95 by batch size (1, 16, 256) and input length (32, 512, 8,192 tokens), inputs per second at 1, 4 and 16 clients, and a retrieval score on a pinned public set; then, on vLLM with Qwen3-Embedding-8B (4096 dimensions), a 2048-input `float` batch and the same batch in `base64` each stream through whole to the client with `model` the public name, and the router's resident memory is recorded before and during each to show it does not hold the answer. |
 | EM9 | Park and wake (owner decision 2026-10-27, question 2), on vLLM and SGLang, `deep`: 5 park and wake cycles each; every park settles on the engine's evidence (vLLM: the launch's GPU bytes at or below the parked budget; SGLang: its saver map unmapped) and its residue is recorded; the canary runs after every wake and passes, and a request after every wake is answered; a request that arrives while the deployment is parked wakes it. Park and wake times recorded. |
