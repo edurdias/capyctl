@@ -157,7 +157,9 @@ pub fn frozen_from_effective(
         settings.clone(),
     )
     .with_toolchain(profile.cuda_home.clone(), effective.engine_env.values())
-    .with_unified_ready_bytes(crate::engine_env::unified_ready_bytes(effective))
-    .with_build_reserve_bytes(crate::engine_env::build_pool_reserve_bytes(effective))
+    .with_build_ready_bytes(crate::engine_env::build_ready_bytes(effective))
+    .with_build_reserve_bytes(crate::engine_env::build_pool_reserve_bytes(
+        &effective.host.domains,
+    ))
     .with_draft_model(draft_root))
 }

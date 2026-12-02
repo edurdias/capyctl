@@ -341,6 +341,12 @@ fn the_plan_comes_from_the_resolved_deployment() {
     assert_eq!(plan.engine_log.as_deref(), Some("/var/log/i.log"));
     // The ready allocation on the GPU's memory is the engine's cap.
     assert_eq!(plan.memory_limit_bytes, Some(8 << 30));
+    // Issue #330: compilation shares the unified pool with the Ready charge
+    // and must leave the same pool's policy reserve free.
+    assert_eq!(plan.build_ready_bytes, 8 << 30);
+    let reserve = effective.host.domains["unified"].free_reserve;
+    assert!(reserve > 0);
+    assert_eq!(plan.build_reserve_bytes, Some(reserve as u64));
     // ADR 0023 §4: the derived bound is capped by the request deadline.
     assert_eq!(
         plan.warm_startup_ms,

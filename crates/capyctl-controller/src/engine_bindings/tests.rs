@@ -86,6 +86,15 @@ fn admit_measured(
     host: &Value,
     measured: Option<capyctl_domain::gguf::GgufFacts>,
 ) -> InitializeWork {
+    admit_with_current_reserve(deployment, host, measured, None)
+}
+
+fn admit_with_current_reserve(
+    deployment: &Value,
+    host: &Value,
+    measured: Option<capyctl_domain::gguf::GgufFacts>,
+    current_reserve: Option<i64>,
+) -> InitializeWork {
     let store = Store::open_in_memory().expect("open in-memory store");
     let session = store
         .begin_coordinator_session()
@@ -138,6 +147,13 @@ fn admit_measured(
                 1750,
             )
             .expect("record the checkpoint measurement");
+    }
+    if let Some(reserve) = current_reserve {
+        let mut current = policy.clone();
+        current.domains.get_mut("unified").unwrap().free_reserve = reserve;
+        store
+            .import_resource_policy(&session, &current, &observations, 1770)
+            .expect("update memory controls after freezing the deployment");
     }
     let fence = capyctl_store::lifecycle::DeploymentFence {
         deployment_id: receipt.deployment_id,
@@ -204,6 +220,73 @@ fn memory(physical: i64, ceiling: i64) -> capyctl_adapters::host_memory::MemoryR
         sample.memory.available_bytes = ceiling;
         Ok(sample)
     })
+}
+// T21, T26, #330 (ADR 0025): standalone starts use today's free reserve,
+// although the deployment still carries yesterday's frozen host policy.
+// The final environment assertion would fail if a launch dropped the reserve
+// and fell back to one job.
+#[test]
+fn every_embedded_build_uses_the_current_reserve_not_the_snapshot() {
+    use std::os::unix::fs::PermissionsExt;
+    const RESERVE: i64 = 40 << 30;
+    for engine in ["sglang", "vllm", "tensorfold"] {
+        let fixture = if engine == "sglang" {
+            include_str!("../../../capyctl-config/tests/fixtures/effective-sglang-golden.json")
+        } else {
+            include_str!("../../../capyctl-config/tests/fixtures/effective-vllm-golden.json")
+        };
+        let source: Value = serde_json::from_str(fixture).unwrap();
+        let mut host = source["input"]["host"].clone();
+        let mut deployment = source["input"]["deployment"].clone();
+        if engine == "tensorfold" {
+            host["runtime_profiles"]["local"]["engine"] = json!("tensorfold");
+            host["runtime_profiles"]["local"]["executable"] = json!("/opt/tf/bin/tensorfold");
+            host["runtime_profiles"]["local"]["build_fingerprint"] = json!("0.6.0");
+            host["runtime_profiles"]["local"]["args"] = json!([]);
+            host["runtime_profiles"]["local"]["security"]["deep_park"] = json!("disabled");
+            deployment["residency"] = json!("restart_only");
+            deployment["engine_config"] = json!({"context_length": 8192});
+        }
+        let work = admit_with_current_reserve(&deployment, &host, None, Some(RESERVE));
+        assert_ne!(
+            work.effective().host.domains["unified"].free_reserve,
+            RESERVE
+        );
+        assert_eq!(
+            work.policy().controls.domains["unified"].free_reserve,
+            RESERVE
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let engines = dir.path().join("engines");
+        std::fs::create_dir(&engines).unwrap();
+        std::fs::set_permissions(&engines, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let bindings = bindings().with_engine_cache_root(engines);
+        let (ready, reserve) = match bindings.spec(&work).unwrap() {
+            AdapterSpec::Sglang { frozen, .. } => {
+                (frozen.build_ready_bytes(), frozen.build_reserve_bytes())
+            }
+            AdapterSpec::Vllm {
+                launch: Some(plan), ..
+            } => (plan.build_ready_bytes, plan.build_reserve_bytes),
+            AdapterSpec::Tensorfold {
+                launch: Some(plan), ..
+            } => (plan.build_ready_bytes, plan.build_reserve_bytes),
+            _ => panic!("expected a compiling engine"),
+        };
+        assert_eq!(reserve, Some(RESERVE as u64), "{engine}");
+        let (env, _) = capyctl_adapters::engine_env::toolchain_environment(
+            None,
+            &Default::default(),
+            Some(200 << 30),
+            ready,
+            reserve,
+            32,
+        );
+        let expected = (200 * (1_u64 << 30) - ready - RESERVE as u64)
+            / capyctl_adapters::engine_env::BUILD_JOB_BYTES;
+        assert!(expected > 1);
+        assert_eq!(env["MAX_JOBS"], expected.to_string(), "{engine}");
+    }
 }
 
 /// Spec §3: a host that disables deep park launches without sleep mode and

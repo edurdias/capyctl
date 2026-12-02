@@ -84,8 +84,10 @@ runtime_profiles:
     # Optional: the CUDA toolkit whose bin/ joins the engine PATH (vLLM needs
     # nvcc there to use FlashInfer). Omit it to keep the minimal PATH.
     cuda_home: /usr/local/cuda
-    # Optional overrides of the JIT build limits capyctl computes at launch
-    # (MAX_JOBS = free memory / 8 GiB, at most the CPU count, at least 1).
+    # Optional overrides of the JIT build limits capyctl computes at launch:
+    # MAX_JOBS = floor((available host RAM - system Ready charge - system
+    # free_reserve) / 11 GiB), clamped to 1..CPUs. Includes the engine's host
+    # RAM allocations, not its device memory. Override only when known idle.
     env: {}
     log_policy:
       max_file_bytes: "16MiB"

@@ -635,7 +635,7 @@ pub struct NativeLaunch {
     settings: SglangLaunchSettings,
     cuda_home: Option<String>,
     build_env: std::collections::BTreeMap<String, String>,
-    unified_ready_bytes: u64,
+    build_ready_bytes: u64,
     build_reserve_bytes: Option<u64>,
     group: Option<crate::group::GroupMemberArgs>,
     draft_model_path: Option<String>,
@@ -661,7 +661,7 @@ impl NativeLaunch {
             settings,
             cuda_home: None,
             build_env: std::collections::BTreeMap::new(),
-            unified_ready_bytes: 0,
+            build_ready_bytes: 0,
             build_reserve_bytes: None,
             group: None,
             draft_model_path: None,
@@ -681,19 +681,19 @@ impl NativeLaunch {
         self.build_env = build_env;
         self
     }
-    /// SPEC §7.2: what the deployment's Ready phase charges on unified-memory
-    /// domains. The engine holds it from the pool the JIT compilers also use
-    /// by the time they run, so the compile-job count is sized from what it
-    /// leaves (`capyctl_adapters::engine_env::build_job_cap`). Zero on a
-    /// discrete GPU.
+    /// SPEC §7.2: the deployment's Ready charge on the compiler memory pool:
+    /// unified allocations, or the single system domain's allocations on a
+    /// discrete host, never device allocations. The engine holds this memory
+    /// by the time builds run, so compile jobs use what remains
+    /// (`capyctl_adapters::engine_env::build_job_cap`).
     #[doc(hidden)]
-    pub fn with_unified_ready_bytes(mut self, bytes: u64) -> Self {
-        self.unified_ready_bytes = bytes;
+    pub fn with_build_ready_bytes(mut self, bytes: u64) -> Self {
+        self.build_ready_bytes = bytes;
         self
     }
     #[doc(hidden)]
-    pub fn unified_ready_bytes(&self) -> u64 {
-        self.unified_ready_bytes
+    pub fn build_ready_bytes(&self) -> u64 {
+        self.build_ready_bytes
     }
     /// Issue #330: the host policy's free reserve for the memory pool the JIT
     /// compilers draw from, which the compile-job count holds back

@@ -1,7 +1,7 @@
 //! Production construction of the frozen native launch and the shared private
-//! descriptor. The builder reads only frozen, validated arm input; it grants no
-//! send authority and never places checkpoint paths or credential references in
-//! an error (closed errors).
+//! descriptor. The builder reads validated arm input and the current memory
+//! controls; it grants no send authority and never places checkpoint paths or
+//! credential references in an error (closed errors).
 
 use crate::coordinator::CoordinatorError;
 use capyctl_adapters::traits::RuntimeError;
@@ -33,6 +33,13 @@ pub fn frozen_for_launch(
         admin_ref,
     )
     .map_err(|error| CoordinatorError::Service(error.to_string()))
+    .map(|launch| {
+        // ADR 0025: a new standalone start uses the current memory controls,
+        // not the free reserve frozen when the deployment was accepted.
+        launch.with_build_reserve_bytes(capyctl_adapters::engine_env::build_pool_reserve_bytes(
+            &work.policy().controls.domains,
+        ))
+    })
 }
 
 /// The private launch descriptor `NativeLaunchHandoff::arm` sends on fd 3.

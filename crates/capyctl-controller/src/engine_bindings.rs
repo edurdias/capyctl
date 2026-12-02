@@ -301,7 +301,7 @@ impl ProfileBindings {
             .ok_or_else(|| Self::refuse("the leased endpoint names no port"))?;
         // Spec §3: the one shared builder the remote host agent also renders
         // through, so the embedded and remote recipes cannot drift apart.
-        capyctl_adapters::vllm::plan_from_effective(
+        let mut plan = capyctl_adapters::vllm::plan_from_effective(
             effective,
             port,
             crate::engine_logs::standalone_log_path(
@@ -313,7 +313,12 @@ impl ProfileBindings {
             .into_owned(),
             self.runtime_dir.to_string_lossy().into_owned(),
         )
-        .map_err(Self::refuse)
+        .map_err(Self::refuse)?;
+        // ADR 0025: standalone memory controls can change at any start,
+        // independently of the deployment's frozen configuration.
+        plan.build_reserve_bytes =
+            capyctl_adapters::engine_env::build_pool_reserve_bytes(&work.policy().controls.domains);
+        Ok(plan)
     }
 
     /// ADR 0023 §3: the embedded TensorFold plan through the shared builder,
@@ -352,7 +357,7 @@ impl ProfileBindings {
         let built = dir
             .as_deref()
             .is_some_and(capyctl_agent::engine_cache::has_build);
-        let plan = capyctl_adapters::tensorfold::plan_from_effective(
+        let mut plan = capyctl_adapters::tensorfold::plan_from_effective(
             effective,
             port,
             crate::engine_logs::standalone_log_path(
@@ -365,6 +370,8 @@ impl ProfileBindings {
             dir.map(|dir| dir.to_string_lossy().into_owned()),
         )
         .map_err(|error| refuse(error.to_string()))?;
+        plan.build_reserve_bytes =
+            capyctl_adapters::engine_env::build_pool_reserve_bytes(&work.policy().controls.domains);
         Ok((plan, built))
     }
 

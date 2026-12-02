@@ -70,7 +70,7 @@ fn proc_self_cgroup_is_parsed() {
 #[test]
 fn memory_max_is_max_or_a_number() {
     assert_eq!(parse_memory_max("max\n").unwrap(), None);
-    assert_eq!(parse_memory_max("8589934592\n").unwrap(), Some(8 << 30));
+    assert_eq!(parse_memory_max("8589934592\n").unwrap(), Some(8 * GIB));
     for invalid in ["", "-1", "8G", "max max"] {
         assert!(parse_memory_max(invalid).is_err(), "{invalid:?}");
     }

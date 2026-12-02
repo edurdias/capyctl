@@ -13,20 +13,20 @@
 //!   `clamp(floor((host availability at launch − Ready charge − free reserve) /
 //!   [`BUILD_JOB_BYTES`]), 1, CPU count)`. Availability includes cgroup-v2
 //!   bounds. The Ready charge is what the deployment's Ready phase charges on
-//!   unified-memory domains ([`unified_ready_bytes`]): the engines build their
+//!   the compiler memory pool ([`build_ready_bytes`]): the engines build their
 //!   kernels once the model is resident (SGLang's and vLLM's FlashInfer JIT
-//!   after the weights load, TensorFold's extensions on its first request),
-//!   and on unified memory the model and the compilers draw from the one
-//!   pool. It is zero on a discrete GPU, whose model sits in the GPU's own
-//!   memory, so there host availability alone decides. The free reserve is the
-//!   host policy's `free_reserve` for the pool the compilers draw from
+//!   after the weights load, TensorFold's extensions on its first request).
+//!   Unified allocations count on unified memory; on a discrete machine,
+//!   host RAM allocations count, but the GPU's own allocations do not.
+//!   The free reserve is the host policy's `free_reserve` for the pool the
+//!   compilers draw from
 //!   ([`build_pool_reserve_bytes`]): the unified domain's on unified memory,
 //!   the system domain's (host RAM, where the compilers run) on a discrete
 //!   machine. The compilers' memory is outside admission and outside the
 //!   startup measurement, so nothing else holds that reserve back for them.
 //!   Limits (issue #330): memory already promised to other starts on the same
-//!   pool but not yet resident is not subtracted, because the launch context
-//!   carries only this deployment's own footprint, not the host's ledger; and
+//!   pool but not yet resident is not subtracted: the host's ledger is not
+//!   plumbed into the launch context, which carries only this deployment; and
 //!   the result is never below one job, which can itself take about 10 GiB.
 //! - `FLASHINFER_NVCC_THREADS`: threads inside each FlashInfer `nvcc`; each one
 //!   multiplies a job's memory, so capyctl pins FlashInfer's own default of 1.
@@ -39,7 +39,7 @@
 
 use std::collections::BTreeMap;
 
-use capyctl_config::effective::DomainMemory;
+use capyctl_config::effective::{DomainMemory, DomainPolicy};
 
 /// SPEC §13.3 (amended 2026-09-25): the fixed system tool directories after
 /// the engine's own bin and the profile's `<cuda_home>/bin`. Defined beside
@@ -61,7 +61,7 @@ pub const BUILD_JOB_BYTES: u64 = 11 << 30;
 
 /// `clamp(floor((available − committed − reserve) / BUILD_JOB_BYTES), 1,
 /// cpus)`, where `committed` is the memory the engine itself takes from the
-/// same pool before its builds run ([`unified_ready_bytes`]) and `reserve` is
+/// same pool before its builds run ([`build_ready_bytes`]) and `reserve` is
 /// the pool's free reserve ([`build_pool_reserve_bytes`]). An unknown
 /// `available` or `reserve` gives 1.
 pub fn build_job_cap(
@@ -97,19 +97,13 @@ fn build_budget_bytes(
 /// there several, since they share one pool); on a discrete host the
 /// compilers run in host RAM, so it is the one `distinct` system domain's.
 /// `None` when the host policy names no such domain or several system
-/// domains: the reserve is then unknown and the limit is one job. Every
-/// launch path carries the effective host policy; none falls back to a
-/// default share of capacity.
-pub fn build_pool_reserve_bytes(
-    effective: &capyctl_config::effective::EffectiveDeployment,
-) -> Option<u64> {
-    let reserve = |domain: &capyctl_config::effective::DomainPolicy| {
-        u64::try_from(domain.free_reserve).unwrap_or(0)
-    };
+/// domains: the reserve is then unknown and the limit is one job. Callers
+/// supply the applicable host policy's domains; there is no capacity-share
+/// fallback.
+pub fn build_pool_reserve_bytes(domains: &BTreeMap<String, DomainPolicy>) -> Option<u64> {
+    let reserve = |domain: &DomainPolicy| u64::try_from(domain.free_reserve).unwrap_or(0);
     let in_pool = |memory| {
-        effective
-            .host
-            .domains
+        domains
             .values()
             .filter(move |domain| domain.memory == memory)
     };
@@ -123,23 +117,36 @@ pub fn build_pool_reserve_bytes(
     }
 }
 
-/// What the deployment's Ready phase charges on unified-memory domains, in
-/// bytes: the memory its engine holds, out of the pool `MemAvailable`
-/// measures, by the time its JIT builds run (ADR 0007 footprints; SPEC §7.2).
-/// A discrete GPU's `device` domain and a `distinct` system domain add
-/// nothing, so a discrete host's build limit is unchanged.
-pub fn unified_ready_bytes(effective: &capyctl_config::effective::EffectiveDeployment) -> u64 {
+/// What the deployment's Ready phase charges on the compiler memory pool, in
+/// bytes (ADR 0007 footprints; SPEC §7.2): all unified allocations when there
+/// is unified memory, otherwise allocations on the single distinct system
+/// domain. Device allocations never count. With no unambiguous pool this is
+/// zero; the unknown reserve independently limits compilation to one job.
+pub fn build_ready_bytes(effective: &capyctl_config::effective::EffectiveDeployment) -> u64 {
+    let domains = &effective.host.domains;
+    let memory = if domains
+        .values()
+        .any(|domain| domain.memory == DomainMemory::Unified)
+    {
+        DomainMemory::Unified
+    } else {
+        let mut systems = domains
+            .values()
+            .filter(|domain| domain.memory == DomainMemory::Distinct);
+        if systems.next().is_none() || systems.next().is_some() {
+            return 0;
+        }
+        DomainMemory::Distinct
+    };
     effective
         .resources
         .ready
         .allocations
         .iter()
         .filter(|allocation| {
-            effective
-                .host
-                .domains
+            domains
                 .get(&allocation.domain)
-                .is_some_and(|domain| domain.memory == DomainMemory::Unified)
+                .is_some_and(|domain| domain.memory == memory)
         })
         .fold(0_u64, |total, allocation| {
             total.saturating_add(u64::try_from(allocation.bytes).unwrap_or(0))
@@ -172,9 +179,12 @@ pub fn tool_path(engine_bin: Option<&str>, cuda_home: Option<&str>, system: &str
         .join(":")
 }
 
-/// A byte count in GiB with one decimal, for the build-limit log line.
+/// Exact bytes plus approximate GiB, so rounding cannot imply another job fits.
 fn gib(bytes: u64) -> String {
-    format!("{:.1} GiB", bytes as f64 / (1_u64 << 30) as f64)
+    format!(
+        "{bytes} bytes (~{:.1} GiB)",
+        bytes as f64 / (1_u64 << 30) as f64
+    )
 }
 
 /// The log line's account of the computed job count, so an operator can check
@@ -208,7 +218,7 @@ fn build_limit_source(
 
 /// The toolchain variables one launch sets, and a log line naming the chosen
 /// build limit and where it came from. `committed_bytes` is the deployment's
-/// [`unified_ready_bytes`]; `reserve_bytes` is [`build_pool_reserve_bytes`].
+/// [`build_ready_bytes`]; `reserve_bytes` is [`build_pool_reserve_bytes`].
 pub fn toolchain_environment(
     cuda_home: Option<&str>,
     overrides: &BTreeMap<String, String>,
@@ -344,22 +354,26 @@ mod tests {
         assert_eq!(build_job_cap(Some(118 * GIB), 0, Some(0), 20), 10);
         assert_eq!(build_job_cap(Some(118 * GIB), 0, Some(0), 8), 8);
         assert_eq!(build_job_cap(Some(22 * GIB), 0, Some(0), 20), 2);
+        assert_eq!(build_job_cap(Some(22 * GIB - 1), 0, Some(0), 20), 1);
         assert_eq!(build_job_cap(Some(21 * GIB), 0, Some(0), 20), 1);
         assert_eq!(build_job_cap(Some(7 * GIB), 0, Some(0), 20), 1);
         assert_eq!(build_job_cap(Some(0), 0, Some(0), 20), 1);
         assert_eq!(build_job_cap(Some(64 * GIB), 0, Some(0), 0), 1);
     }
 
-    // T21, SPEC §7.2 (found live 2026-10-09 on a GB10): the memory the engine
-    // holds on unified memory once loaded is not the compilers'. 117 GiB
-    // available at launch less a 95 GiB Ready charge leaves 22 GiB: 2 jobs at
-    // 11 GiB, the count that built where 14 were killed for memory (before
-    // #330 it was 22 / 8 = 2 as well); a charge at or above what is
-    // available keeps the floor of 1.
+    // T21, SPEC §7.2 (found live 2026-10-09 on a GB10): 117 GiB available
+    // less 95 GiB Ready and the real 8 GiB reserve leaves 14 GiB: one job
+    // under today's 11 GiB budget. The historical two-job count used 8 GiB
+    // per job without holding back the reserve. Zero reserve below is an
+    // explicitly artificial arithmetic case, not the live host policy.
     #[test]
-    fn the_job_cap_leaves_out_the_unified_ready_charge() {
+    fn the_job_cap_leaves_out_the_build_ready_charge() {
         assert_eq!(build_job_cap(Some(117 * GIB), 0, Some(0), 20), 10);
         assert_eq!(build_job_cap(Some(117 * GIB), 95 * GIB, Some(0), 20), 2);
+        assert_eq!(
+            build_job_cap(Some(117 * GIB), 95 * GIB, Some(8 * GIB), 20),
+            1
+        );
         assert_eq!(build_job_cap(Some(117 * GIB), 110 * GIB, Some(0), 20), 1);
         assert_eq!(build_job_cap(Some(60 * GIB), 95 * GIB, Some(0), 20), 1);
         assert_eq!(build_job_cap(Some(117 * GIB), u64::MAX, Some(0), 20), 1);
@@ -442,6 +456,14 @@ mod tests {
                 device: None,
             },
         );
+        let mut system_allocation = effective.resources.ready.allocations[0].clone();
+        system_allocation.domain = "system".into();
+        system_allocation.bytes = 4 * GIB as i64;
+        effective
+            .resources
+            .ready
+            .allocations
+            .push(system_allocation);
         effective
     }
 
@@ -453,59 +475,65 @@ mod tests {
     fn the_measured_unified_machine_gets_five_jobs() {
         const AVAILABLE: u64 = 126_594_654_208;
         let effective = unified_machine(121 * GIB, 32 * GIB);
-        assert_eq!(unified_ready_bytes(&effective), 32 * GIB);
-        let reserve = build_pool_reserve_bytes(&effective);
+        assert_eq!(build_ready_bytes(&effective), 32 * GIB);
+        let reserve = build_pool_reserve_bytes(&effective.host.domains);
         assert_eq!(reserve, Some(121 * GIB / 5));
         let (env, line) = toolchain_environment(
             None,
             &BTreeMap::new(),
             Some(AVAILABLE),
-            unified_ready_bytes(&effective),
+            build_ready_bytes(&effective),
             reserve,
             20,
         );
         // (126_594_654_208 − 32 GiB − 24.2 GiB) / 11 GiB = 61.7 / 11 → 5.
         assert_eq!(env["MAX_JOBS"], "5");
         assert_eq!(env["FLASHINFER_NVCC_THREADS"], "1");
+        assert!(line.contains("MAX_JOBS=5"), "{line}");
+        assert!(line.contains("126594654208 bytes (~117.9 GiB)"), "{line}");
         assert!(
-            line.contains(
-                "MAX_JOBS=5 (host available memory 117.9 GiB less Ready charge 32.0 GiB \
-                 less free reserve 24.2 GiB leaves 61.7 GiB, / 11.0 GiB per job, \
-                 between 1 and 20 CPUs)"
-            ),
+            line.contains(&format!("Ready charge {} bytes", 32 * GIB)),
             "{line}"
         );
-        // The old arithmetic, 8 GiB per job and no reserve, gave 10.
-        assert_eq!((AVAILABLE - 32 * GIB) / (8 * GIB), 10);
+        let budget = AVAILABLE - 32 * GIB - 121 * GIB / 5;
+        assert!(line.contains(&format!("leaves {budget} bytes")), "{line}");
     }
 
-    // T26 (ADR 0019): on a discrete machine the compilers run in host RAM, so
-    // the system domain's reserve is held back and there is no Ready charge.
+    // T26 (ADR 0019): compilers share host RAM with the engine's system
+    // allocations, not its device allocations; the system reserve also counts.
     #[test]
     fn a_discrete_machine_holds_back_the_system_reserve() {
         let effective = discrete_machine(64 * GIB);
-        assert_eq!(unified_ready_bytes(&effective), 0);
-        let reserve = build_pool_reserve_bytes(&effective);
+        assert!(effective.resources.ready.allocations[0].bytes > 0);
+        assert_eq!(build_ready_bytes(&effective), 4 * GIB);
+        let reserve = build_pool_reserve_bytes(&effective.host.domains);
         assert_eq!(reserve, Some(64 * GIB / 5));
-        let (env, line) =
-            toolchain_environment(None, &BTreeMap::new(), Some(60 * GIB), 0, reserve, 16);
-        // (60 − 12.8) / 11 = 4.29 → 4.
-        assert_eq!(env["MAX_JOBS"], "4");
+        let (env, line) = toolchain_environment(
+            None,
+            &BTreeMap::new(),
+            Some(60 * GIB),
+            build_ready_bytes(&effective),
+            reserve,
+            16,
+        );
+        // (60 − 4 − 12.8) / 11 = 3.92 → 3.
+        assert_eq!(env["MAX_JOBS"], "3");
         assert!(
-            line.contains(
-                "host available memory 60.0 GiB less Ready charge 0.0 GiB less free reserve \
-                 12.8 GiB leaves 47.2 GiB"
-            ),
+            line.contains(&format!("Ready charge {} bytes", 4 * GIB)),
             "{line}"
         );
+        let budget = 60 * GIB - 4 * GIB - 64 * GIB / 5;
+        assert!(line.contains(&format!("leaves {budget} bytes")), "{line}");
         // A discrete host with no single system domain has no known reserve.
         let mut no_system = effective.clone();
         no_system.host.domains.remove("system");
-        assert_eq!(build_pool_reserve_bytes(&no_system), None);
+        assert_eq!(build_pool_reserve_bytes(&no_system.host.domains), None);
+        assert_eq!(build_ready_bytes(&no_system), 0);
         let mut two_systems = effective;
         let system = two_systems.host.domains["system"].clone();
         two_systems.host.domains.insert("system2".into(), system);
-        assert_eq!(build_pool_reserve_bytes(&two_systems), None);
+        assert_eq!(build_pool_reserve_bytes(&two_systems.host.domains), None);
+        assert_eq!(build_ready_bytes(&two_systems), 0);
     }
 
     // T21: unknown availability or an unknown reserve gives one job, and the
@@ -529,28 +557,63 @@ mod tests {
             None,
             &BTreeMap::new(),
             Some(50 * GIB),
-            unified_ready_bytes(&effective),
-            build_pool_reserve_bytes(&effective),
+            build_ready_bytes(&effective),
+            build_pool_reserve_bytes(&effective.host.domains),
             20,
         );
         assert_eq!(env["MAX_JOBS"], "1");
-        assert!(line.contains("leaves 0.0 GiB"), "{line}");
+        assert!(line.contains("leaves 0 bytes (~0.0 GiB)"), "{line}");
     }
 
-    // T26 (ADR 0019): only the Ready charge and reserve of unified memory
-    // count for a unified machine; a discrete GPU's device domain and a
-    // distinct system domain add no Ready charge, so a discrete host's cap
-    // follows host RAM alone.
+    // T26 (ADR 0019): unified memory takes precedence over distinct domains;
+    // without unified memory the single system domain counts, never devices.
     #[test]
-    fn only_the_ready_charge_on_unified_memory_counts() {
+    fn only_the_ready_charge_on_the_compiler_pool_counts() {
         let unified = golden_sglang();
         // The golden deployment's Ready phase charges 8 GiB on `unified`.
-        assert_eq!(unified_ready_bytes(&unified), 8 * GIB);
-        for memory in [DomainMemory::Distinct, DomainMemory::Device] {
-            let mut other = unified.clone();
-            other.host.domains.get_mut("unified").unwrap().memory = memory;
-            assert_eq!(unified_ready_bytes(&other), 0, "{memory:?}");
-        }
+        assert_eq!(build_ready_bytes(&unified), 8 * GIB);
+        let mut system = unified.clone();
+        system.host.domains.get_mut("unified").unwrap().memory = DomainMemory::Distinct;
+        assert_eq!(build_ready_bytes(&system), 8 * GIB);
+        let mut device = unified.clone();
+        device.host.domains.get_mut("unified").unwrap().memory = DomainMemory::Device;
+        assert_eq!(build_ready_bytes(&device), 0);
+        let mut mixed = discrete_machine(64 * GIB);
+        mixed.host.domains.get_mut("unified").unwrap().memory = DomainMemory::Unified;
+        assert_eq!(build_ready_bytes(&mixed), 8 * GIB);
+    }
+
+    #[test]
+    fn launch_environment_noted_carries_the_reserve_and_ready_charge() {
+        let (env, line) = launch_environment_noted(
+            &BTreeMap::new(),
+            None,
+            None,
+            Some(64 * GIB),
+            8 * GIB,
+            Some(12 * GIB),
+            20,
+        );
+        assert_eq!(env["MAX_JOBS"], "4");
+        assert!(
+            line.contains(&format!("free reserve {} bytes", 12 * GIB)),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn the_log_preserves_the_one_byte_job_boundary() {
+        let (env, line) =
+            toolchain_environment(None, &BTreeMap::new(), Some(22 * GIB - 1), 0, Some(0), 20);
+        assert_eq!(env["MAX_JOBS"], "1");
+        assert!(
+            line.contains("leaves 23622320127 bytes (~22.0 GiB)"),
+            "{line}"
+        );
+        assert!(
+            line.contains("/ 11811160064 bytes (~11.0 GiB) per job"),
+            "{line}"
+        );
     }
 
     // T21: CUDA's bin joins PATH only when the profile names a CUDA home.
@@ -584,19 +647,23 @@ mod tests {
         assert_eq!(env["FLASHINFER_NVCC_THREADS"], "1");
         assert_eq!(env["CUDA_HOME"], "/usr/local/cuda");
         assert!(line.contains("MAX_JOBS=5"), "{line}");
-        assert!(line.contains("Ready charge 0.0 GiB"), "{line}");
-        // SPEC §7.2: on unified memory the Ready charge is left out and named.
+        assert!(line.contains("Ready charge 0 bytes (~0.0 GiB)"), "{line}");
+        // SPEC §7.2: the Ready charge and the real 8 GiB reserve are named.
         let (env, line) = toolchain_environment(
             None,
             &BTreeMap::new(),
             Some(117 * GIB),
             95 * GIB,
-            Some(0),
+            Some(8 * GIB),
             20,
         );
-        assert_eq!(env["MAX_JOBS"], "2");
+        assert_eq!(env["MAX_JOBS"], "1");
         assert!(
-            line.contains("host available memory 117.0 GiB less Ready charge 95.0 GiB"),
+            line.contains(&format!("Ready charge {} bytes", 95 * GIB)),
+            "{line}"
+        );
+        assert!(
+            line.contains(&format!("free reserve {} bytes", 8 * GIB)),
             "{line}"
         );
         // ADR 0028 §2.1: a set MAX_JOBS wins, whatever the charge, the reserve
