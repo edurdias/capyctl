@@ -1824,7 +1824,7 @@ async fn effective_configuration_is_served_with_provenance_and_redacted_secrets(
     assert_eq!(unknown.status(), 404);
 }
 
-// T47 T14 (SPEC §15.1, §8.2; owner decision 2026-12-03): the management
+// T47 T14 (SPEC §15.1, §8.2; owner decision 2026-12-02): the management
 // projection preserves the resolved embeddings API and engine build without
 // adding a certification label, for both the old qualified build and others.
 #[tokio::test]

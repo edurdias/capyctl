@@ -119,7 +119,7 @@ fn the_api_resolves_and_round_trips() {
     assert_eq!(DeploymentApi::Embeddings.name(), "embeddings");
 }
 
-// T47 (SPEC §15.1, ADR 0036 §1; owner decision 2026-12-03): every version
+// T47 (SPEC §15.1, ADR 0036 §1; owner decision 2026-12-02): every version
 // of vLLM, SGLang and llama.cpp resolves without a certification label.
 // TensorFold has no embeddings route and is `capability_missing:embeddings`.
 #[test]

@@ -4,8 +4,9 @@
 //!
 //! - Every engine that has an embeddings route takes one, at every version:
 //!   vLLM, SGLang, llama.cpp and custom engines whose manifest says
-//!   `api: embeddings`. Engine versions do not gate embeddings support
-//!   (SPEC §15.1, T47; owner decision 2026-12-03). TensorFold and
+//!   `api: embeddings` (owner decision 2026-10-27, ADR 0036 §1). Engine
+//!   versions do not gate support; deployments have no certification label
+//!   (SPEC §15.1, T47; owner decision 2026-12-02). TensorFold and
 //!   (ADR 0038 §11) TensorRT-LLM have no embeddings route and are refused
 //!   `capability_missing:embeddings`.
 //! - One GPU on one machine (§7.1): a deployment declaring a `topology` is

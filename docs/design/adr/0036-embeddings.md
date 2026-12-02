@@ -24,7 +24,7 @@ request leases), ADR 0017 (capability gating), ADR 0024 (parsers apply to chat o
 ADR 0028 (groups), ADR 0032 (settling a cancelled request), ADR 0033 (LMCache), ADR 0034
 (LMCache by default), ADR 0035 (one model across several GPUs on one host).
 
-## Amendment — 2026-12-03: no deployment certification status
+## Amendment — 2026-12-02: no deployment certification status
 
 Owner decision for 0.2.0: "we do not want a certified or uncertified status
 for now" on embeddings deployments. This supersedes the status vocabulary

@@ -156,7 +156,7 @@ def em1(ctx, evidence):
         footprints = [json.loads(item['footprint_json']) for item in grants]
         evidence[engine] = dict(start_s=ready_s, memory=samples, status=status, models=models,
                                 settings=settings, memory_grants=grants)
-        # ADR 0036, owner amendment 2026-12-03: embeddings expose their API, not a qualification label.
+        # ADR 0036, owner amendment 2026-12-02: embeddings expose their API, not a qualification label.
         ctx.assertion(status.get('api') == 'embeddings', 'status lacks embeddings API field')
         instances = status.get('instances', [])
         ctx.assertion(bool(instances) and all(item.get('lmcache', {}).get('state') == 'off'

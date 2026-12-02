@@ -1686,11 +1686,12 @@ deployments restart instead.
 
 ### Live-row versions and models
 
-The embedding live rows (EM1 to EM9) run on vLLM 0.32.0, SGLang 0.5.22
-and llama.cpp 0.7.0 (b11669). They cover ten open-weight models at pinned
-revisions on every engine that can run each. No model has passed all its
-rows yet. I will name a model and engine pair here once its rows pass.
-The table below records source support, not passed live results.
+The 0.2.0 embedding live rows (EM1 to EM9) run on vLLM 0.34.0, SGLang
+0.5.23 and llama.cpp 1.1.0. They cover ten open-weight models at pinned
+revisions on every engine that can run each. Rows have begun; no model has
+passed all its rows yet. A model and engine pair will be named here once
+its rows pass. The table below records source audited at vLLM 0.32.0,
+SGLang 0.5.22 and llama.cpp 0.7.0 (b11669), not passed live results.
 
 CapyCTL gives embeddings deployments no certified or uncertified status.
 Nothing is refused or treated differently by engine version: every deployment

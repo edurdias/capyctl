@@ -454,14 +454,16 @@ release an `embeddings` deployment:
 
 ### Memory for an embedding model
 
-Until the sizing fix planned after 0.2.0 ([issue 349](https://github.com/edurdias/capyctl/issues/349)),
-CapyCTL sizes embeddings like chat. On unified memory, when deriving the KV
+The sizing issue remains open ([issue 349](https://github.com/edurdias/capyctl/issues/349)):
+CapyCTL currently sizes embeddings like chat. On unified memory, when deriving the KV
 remainder from `engine_config.memory.request`, subtract the measured weights
 and the margin from the request; the result must be strictly positive.
-For small models the margin is 8 GiB, so the smallest accepted request is
-the weight size plus 8 GiB plus one byte, not just the model's measured use.
-For example, for exactly 256 MiB of weights, 8.25 GiB leaves zero and is
-refused; `memory.request: 9GiB` leaves 768 MiB and is accepted.
+For small models the margin is 8 GiB, so the smallest request that passes
+the positivity check is the weight size plus 8 GiB plus one byte, not just
+the model's measured use. For example, for exactly 256 MiB of weights,
+8.25 GiB leaves zero and is refused; `memory.request: 9GiB` leaves 768 MiB
+and passes this check. A near-zero remainder is not a usable cache:
+llama.cpp also needs it to hold the fixed cache for the context and slots.
 For larger models the margin is the larger of 8 GiB and 15% of the weights
 plus 4 GiB. This memory budget is larger than an embedding model's actual use.
 
@@ -483,11 +485,12 @@ consistent dimensions and finite numbers. The fixed readiness embedding must
 be finite and nonzero; every wake or restart compares it with the saved
 reference ([below](#the-readiness-check)).
 
-The embedding live rows run on vLLM 0.32.0, SGLang 0.5.22 and llama.cpp
-0.7.0 (b11669). No model has passed all its rows yet. The guide will name
-each model and engine pair once its rows pass; the
-[engine table](engines.md#live-row-versions-and-models) describes source
-support, not a passed result. CPU and Fake-engine tests are not qualification.
+The 0.2.0 embedding live rows run on vLLM 0.34.0, SGLang 0.5.23 and
+llama.cpp 1.1.0. Rows have begun; no model has passed all its rows yet.
+The guide will name each model and engine pair once its rows pass.
+The [engine table](engines.md#live-row-versions-and-models) describes source
+audited at vLLM 0.32.0, SGLang 0.5.22 and llama.cpp 0.7.0, not passed live
+results. CPU and Fake-engine tests are not qualification.
 
 ### Chat checkpoints served as embeddings
 
