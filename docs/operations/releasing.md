@@ -79,7 +79,7 @@ Only the owner publishes a release. Contributors and automation stop at a draft.
    For the 0.2.0 candidates, keep one growing notes file:
    `docs/operations/release-notes-0.2.0.md`. Assemble with `0.2.0` and pass
    `0.2.0` to `release-notes-body.sh`, even when the tag and installer version
-   are `v0.2.0-rc.2`. Mark the candidate as a GitHub pre-release; it is not
+   are `v0.2.0-rc.3`. Mark the candidate as a GitHub pre-release; it is not
    selected by the installer's latest-release lookup. The final 0.2.0 release
    extends the same notes rather than starting a second file.
 

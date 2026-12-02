@@ -1,8 +1,7 @@
 # CapyCTL 0.2.0
 
-This is CapyCTL 0.2.0-rc.2, a release candidate for trying the changes below,
-not a qualified final release. The code passed the repository's CPU checks and
-the full local suite. CPU and Fake-engine tests are not qualification.
+This is CapyCTL 0.2.0-rc.3, a release candidate for trying the changes below,
+not a qualified final release. CPU and Fake-engine tests are not qualification.
 The owner skipped 0.2.0-rc.1 on 2026-12-01: it was never published, its draft
 was deleted and no tag exists. The 0.2.0 candidates share these growing notes.
 
@@ -16,32 +15,74 @@ download started correctly, but was not run to completion), and two extraction
 models through a custom engine as a first pass. These checks do not qualify
 this candidate or replace its live rows.
 
+Since rc.2, this candidate fixes the first SGLang launch after a cold start
+([#302](https://github.com/edurdias/capyctl/issues/302)), holds back the free
+memory reserve when limiting kernel-build jobs
+([#330](https://github.com/edurdias/capyctl/issues/330)), stabilizes the
+fixed-share management test without changing production behavior
+([#328](https://github.com/edurdias/capyctl/pull/328)), and explains checkpoint
+sizing refusals without narrowing the counted files
+([#332](https://github.com/edurdias/capyctl/issues/332)).
+
+The certification campaign on rc.2 is in progress. Rows are passing on two
+GB10 hosts; findings so far produced #330 and #332. This is partial coverage,
+not qualification of rc.2 or rc.3, and does not replace this candidate's live checks.
+
 ## Known limits of this candidate
 
-- No 0.2.0 live row has been run on this candidate: embeddings EM1–EM9,
-  LMCache LC12–LC18 including LC13U–LC16U, OpenTelemetry OT1–OT11,
-  TensorFold's compiled release TF1–TF14, the extraction gate T50 and the
-  two-host rows remain owed.
-- Live checks are also owed for the changes merged since those real-engine
-  checks: stopping during loading, the discrete first-start charge, the host
-  body limit, LMCache through sleep, transport fixes, the embeddings restart
-  comparison and the SGLang fixes.
+- No 0.2.0 live row has been run on rc.3. The rc.2 campaign is still in
+  progress; its results must be reviewed before final qualification, including
+  embeddings, LMCache, OpenTelemetry, TensorFold's compiled release, extraction
+  and the two-host checks. Prior CPU checks do not establish native coverage.
+- Live GPU checks of #302 and #330 are still owed: a retained SGLang deployment's
+  first start after a reboot or new container, and a cold kernel build measuring
+  the automatic job limit, compiler memory, reserve and time to Ready.
+- The remaining live checks for stopping during loading, the discrete
+  first-start charge, host body limits, LMCache through sleep, transport,
+  embeddings restart comparison and SGLang fixes must be reconciled with the
+  in-progress campaign before the final release.
 - vLLM 0.33.0 and 0.34.0, llama.cpp v0.9.0 through v1.1.0, TensorFold 1.2.6
   and 1.3.7, and LMCache 0.5.7 and 0.5.8 are audited, not qualified.
 - TensorRT-LLM is held out of 0.2.0 and refused by name with
   `engine_unavailable_in_release:tensorrt_llm`.
 - LMCache 0.5.8 cannot be installed beside vLLM 0.34.0: their OpenTelemetry
   dependency bounds do not overlap. vLLM 0.34.0 is supported without LMCache.
-- Embeddings status currently shows three engine versions as "certified"
-  while their live rows are still owed. Those claims will be confirmed or
-  corrected by the rows before the final release.
+- Embeddings status shows three engine versions as "certified"; those claims
+  must be confirmed or corrected against the completed live campaign before
+  the final release.
 - The store schema moves forward. A database opened by this candidate cannot
   be opened by 0.1.12 again. Do not upgrade state you cannot afford to
   re-initialise.
 - A first start of a new model on a discrete GPU may now refuse with
-  `startup_requires_empty_host` while another model is resident, once per model.
+  `startup_requires_empty_host` while another model is resident, once per model
+  on each machine. It applies when the model has no startup measurement on that
+  machine and its estimated loading peak in host RAM exceeds the system managed
+  limit (by default half of RAM): for example a 10 GB checkpoint is estimated at
+  25 GiB with vLLM's default loader or SGLang, 37.5 GiB with vLLM's eager loader,
+  and 4 GiB with llama.cpp's default mapping. After an upgrade from 0.1.12 it
+  applies once to every such model, because earlier startup measurements are kept
+  but not reused for admission. `capyctl start deployment <name> --evict`, or a
+  request for the model, releases the other models through normal cleanup; a
+  deployment that declares its measured budgets in `resources` is not affected.
 - A new connection is opened per request on both inference hops. This adds
-  connection setup cost; uncertain work is not replayed.
+  connection setup cost; uncertain work is not replayed. In a micro-benchmark
+  against a trivial local server the cost was about 0.5 ms per hop (3.4 ms at 64
+  concurrent requests). Between a server and a host on another machine, default
+  Linux settings sustain roughly 470 new connections per second per pair before
+  ephemeral ports run out; sustained higher request rates need batching (for
+  embeddings) or more than one host.
+- The reserve-aware build-job limit can make the first kernel build slower.
+  With little spare memory it can exceed the start window once; cached kernels
+  may help the next attempt, but reuse is not guaranteed. Raise
+  `timeouts.initialize` or use `--initialize-timeout`, with a `request_deadline`
+  that allows the longer window. An explicit `MAX_JOBS` bypasses the automatic
+  budget; use it only on a known-idle host with enough memory. Even one job can
+  take about 10 GiB, so the minimum of one job cannot guarantee the reserve.
+- #332 is explained, not yet narrowed: checkpoint sizing still counts every
+  recognized weight file, including alternative-format copies. Select the
+  engine's required files with `model.source.huggingface.files`; for local or
+  HTTP sources, remove copies the engine does not load from the model directory
+  or adjust memory limits. The live recipe check remains owed.
 
 ## New features
 
@@ -203,4 +244,7 @@ this candidate or replace its live rows.
   resources. Documents the FD channel's local-user risks and when to disable
   LMCache.
 - **Larger uploads through enrolled hosts.** Host ingress now follows the router's request-body bound, 64 MiB by default, instead of rejecting valid uploads above 8 MiB. All inference kinds share a bounded host body budget, with a 512 MiB configuration ceiling. Older peers keep the 8 MiB host limit; oversized uploads receive HTTP 413 `request_too_large` naming the applicable limit rather than an engine-rejection error. Request content retention is unchanged.
+- **The first SGLang launch after a cold start uses the current GPU inventory (#302).** Kept deployments and adopted restart-parked wakes no longer assert a previous boot's digest. New embedded launches refuse changed physical GPU identities, and placement failures and empty boot inventory publications explain what to check.
+- **Kernel builds budget for the host's free memory reserve.** The automatic limit holds back the build pool's Ready allocations and current reserve, and budgets 11 GiB per job instead of 8 GiB. Discrete-GPU hosts include the engine's host-RAM allocations. Fewer jobs can make a first compile exceed the Initialize deadline; raise `timeouts.initialize` or use `--initialize-timeout` with a sufficient `request_deadline`. An explicit `MAX_JOBS` still wins; use it only on a known-idle host with enough memory. Launch logs show the arithmetic.
+- **Checkpoint sizing refusal explained, with a documented remedy (#332).** Refusals print the memory operands and, when a safe root index is available, identify weight files outside its named shards. The configuration guide explains how `model.source.huggingface.files` selects the files an engine needs. Weight counting is unchanged; automatic narrowing remains a follow-up.
 
