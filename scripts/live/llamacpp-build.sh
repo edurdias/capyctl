@@ -4,6 +4,9 @@
 # or CUDA change).
 #
 #   scripts/live/llamacpp-build.sh [--host a|b] [--dry-run] <step>...
+# Select LLAMACPP_TAG=v0.9.0 and LLAMACPP_CUDA_ARCH=120a-real for a discrete
+# Blackwell GPU; the default is 121a-real for GB10. A known tag grants neither
+# live qualification nor permission to change an engine installation.
 #
 # Steps (each idempotent; run in this order):
 #   source    clone tag v0.6.0 into ~/llamacpp-v0.6.0 and build llama-server with
