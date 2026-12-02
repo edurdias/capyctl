@@ -1379,8 +1379,8 @@ or `off (<reason>)` for a profile that cannot use it.
 **Status.** `capyctl status deployment <name>` shows a line per instance:
 
 ```text
-LMCache   instance 0 on: pool 8.0 GiB (auto: one 32,768-token context of qwen3 at 144 KiB per token), used 1.3 GiB, overhead 0.8 GiB (measured), 212 hits / 260 lookups
-LMCache   instance 1 on (uncertified: vLLM 0.32.0 / qwen3 / NVIDIA GB10 / deep is not in the qualified table): pool 12.0 GiB (auto: one 65,536-token context of qwen3 at 144 KiB per token), used 0.2 GiB, overhead 0.8 GiB (allowance)
+LMCache   instance 0 on: pool 8.0 GiB (auto: one 32,768-token context of qwen3 at 144 KiB per token), used 1.3 GiB, overhead 800 MiB (measured), 212 hits / 260 lookups
+LMCache   instance 1 on (uncertified: vLLM 0.32.0 / qwen3 / NVIDIA GB10 / deep is not in the qualified table): pool 12.0 GiB (auto: one 65,536-token context of qwen3 at 144 KiB per token), used 204.8 MiB, overhead 800 MiB (allowance)
 warning: the LMCache pool (12 GiB) keeps about 55,900 tokens after eviction; one full context of 65,536 tokens needs 15 GiB: raise host_kv_limit or set lmcache_pool
 LMCache   instance 2 off: LMCache needs vLLM 0.32.0 or newer
 ```
@@ -2052,9 +2052,13 @@ Removed vllm-nightly
   Published      yes
 ```
 
-Scripts add `--json` to any of these commands to get the JSON result, for
-example `"published":"published"` in the record of `engine add` and
-`engine remove`.
+Removal is direct and needs no confirmation, with or without a terminal.
+It accepts `--yes` as a no-op for scripts. Custom-engine registration still
+requires ADR 0031's confirmation (or `--yes`); ordinary engine add needs no
+custom-program consent.
+
+Add `--json` for the JSON result, for example `"published":"published"` in
+the record of `engine add` and `engine remove`.
 
 A profile a deployment still uses is not removed; the command names the
 deployment. `--drain` stops those deployments first. Removing needs CapyCTL

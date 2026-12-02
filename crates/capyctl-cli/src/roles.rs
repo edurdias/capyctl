@@ -2228,7 +2228,7 @@ async fn start_standalone_in(
         // sizes a deployment: a card too small for any template boots and
         // refuses each deployment with `insufficient_device_memory` and its
         // numbers, instead of the whole start failing on a sized probe.
-        capyctl_config::effective::normalize_host_policy(&host)
+        normalize_standalone_host_policy(&host)
             .map_err(|error| StartError::Deploy(format!("host policy invalid: {error}")))?
     };
 
@@ -2868,6 +2868,23 @@ fn read_api_key(state_dir: &Path) -> Result<String, StartError> {
         .ok_or(StartError::MissingCredentials)
 }
 
+fn normalize_standalone_host_policy(
+    host: &serde_json::Value,
+) -> Result<capyctl_config::effective::HostPolicy, capyctl_config::ConfigError> {
+    capyctl_config::effective::normalize_host_policy(host).map_err(|mut error| {
+        if error.path.starts_with("resource_policy.") {
+            error.path.insert_str(0, "host.");
+            error.detail = error
+                .detail
+                .split("host.resource_policy.")
+                .map(|part| part.replace("resource_policy.", "host.resource_policy."))
+                .collect::<Vec<_>>()
+                .join("host.resource_policy.");
+        }
+        error
+    })
+}
+
 pub fn dispatch(command: &CliCommand) -> Result<Infallible, StructuredError> {
     Err(StructuredError::not_yet_implemented(&command.label()))
 }
@@ -2875,6 +2892,161 @@ pub fn dispatch(command: &CliCommand) -> Result<Infallible, StructuredError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standalone_preserves_non_resource_error_paths() {
+        let mut host = crate::standalone_config::host_policy(
+            &[],
+            "environment",
+            32 << 30,
+            None,
+            &capyctl_agent::gpu_memory::HostShape::NoGpu,
+            (20_000, 20_100),
+        );
+        host["kind"] = serde_json::json!("invalid");
+        host["model_store"] = serde_json::json!({"path": "/models"});
+        let error = normalize_standalone_host_policy(&host).unwrap_err();
+        assert_eq!(error.path, "host");
+    }
+
+    // T03 T19 T47: every editable diagnostic points into the source document.
+    #[test]
+    fn standalone_document_bound_paths_round_trip() {
+        use capyctl_config::{parse_strict, ConfigError, ConfigErrorCode};
+        use serde_json::json;
+
+        let validate = |document: &serde_json::Value| {
+            let document = parse_strict(ConfigKind::Standalone, &document.to_string())?;
+            capyctl_config::standalone::check_honoured(
+                &document,
+                Path::new("/state/config"),
+                Path::new("/state"),
+            )?;
+            let stated = &document["host"];
+            let mut host = crate::standalone_config::host_policy(
+                &[],
+                "environment",
+                32 << 30,
+                None,
+                &capyctl_agent::gpu_memory::HostShape::NoGpu,
+                (20_000, 20_100),
+            );
+            host["model_store"] = json!({"path": "/models"});
+            crate::standalone_config::apply_stated_queue(&mut host, stated);
+            crate::standalone_config::apply_stated_memory(&mut host, stated, 32 << 30).map_err(
+                |detail| {
+                    ConfigError::new(
+                        ConfigErrorCode::UnsupportedCombination,
+                        "host.resource_policy.memory.system",
+                        detail,
+                    )
+                },
+            )?;
+            normalize_standalone_host_policy(&host)
+        };
+        let document = json!({
+            "schema_version": 1, "kind": "standalone", "name": "local",
+            "host": {"resource_policy": {
+                "queue": {
+                    "max_pending_per_deployment": 0,
+                    "max_pending_total": 16384,
+                    "max_buffered_bytes_total": "1B",
+                    "request_deadline": "3600000ms",
+                    "admission_window": "1ms",
+                    "stream_idle_timeout": "1000ms"
+                },
+                "parked_growth_limit": "auto",
+                "memory": {"system": {
+                    "managed_limit": "auto", "free_reserve": "auto",
+                    "host_kv_limit": "auto", "parked_limit": "auto"
+                }}
+            }}
+        });
+        validate(&document).unwrap();
+        for (field, invalid, repaired) in [
+            ("queue.max_buffered_bytes_total", json!("1.5B"), json!("1B")),
+            ("queue.request_deadline", json!("1.5ms"), json!("3600000ms")),
+            ("queue.max_pending_per_deployment", json!(4097), json!(4096)),
+            ("queue.max_pending_total", json!(0), json!(1)),
+            (
+                "queue.max_buffered_bytes_total",
+                json!("536870913B"),
+                json!("536870912B"),
+            ),
+            (
+                "queue.request_deadline",
+                json!("3600001ms"),
+                json!("3600000ms"),
+            ),
+            ("queue.admission_window", json!("30001ms"), json!("30000ms")),
+            ("queue.stream_idle_timeout", json!("999ms"), json!("1000ms")),
+            ("parked_growth_limit", json!("10001%"), json!("10000%")),
+            ("memory.system.managed_limit", json!("0B"), json!("auto")),
+            ("memory.system.free_reserve", json!("100%"), json!("auto")),
+            ("memory.system.host_kv_limit", json!("-1B"), json!("auto")),
+            ("memory.system.parked_limit", json!("-1B"), json!("auto")),
+        ] {
+            let path = format!("host.resource_policy.{field}");
+            let pointer = format!("/{}", path.replace('.', "/"));
+            let mut refused = document.clone();
+            *refused.pointer_mut(&pointer).unwrap() = invalid;
+            let error = validate(&refused).unwrap_err();
+            assert_eq!(error.path, path, "{error}");
+            assert!(error.to_string().contains(&format!("`{path}`")));
+            assert!(!error.detail.contains("host.host."), "{error}");
+            *refused.pointer_mut(&pointer).expect("printed path exists") = repaired;
+            validate(&refused).unwrap_or_else(|error| panic!("{path}: {error}"));
+        }
+
+        for (field, other, invalid, other_value, repaired) in [
+            (
+                "max_pending_per_deployment",
+                "max_pending_total",
+                json!(101),
+                json!(100),
+                json!(100),
+            ),
+            (
+                "admission_window",
+                "request_deadline",
+                json!("101ms"),
+                json!("100ms"),
+                json!("100ms"),
+            ),
+        ] {
+            let mut refused = document.clone();
+            let path = format!("host.resource_policy.queue.{field}");
+            let other_path = format!("host.resource_policy.queue.{other}");
+            refused["host"]["resource_policy"]["queue"][field] = invalid;
+            refused["host"]["resource_policy"]["queue"][other] = other_value;
+            let error = validate(&refused).unwrap_err();
+            assert_eq!(error.path, path);
+            assert!(error.detail.contains(&other_path), "{error}");
+            assert!(refused
+                .pointer(&format!("/{}", other_path.replace('.', "/")))
+                .is_some());
+            *refused
+                .pointer_mut(&format!("/{}", error.path.replace('.', "/")))
+                .unwrap() = repaired;
+            validate(&refused).unwrap();
+        }
+
+        // The standalone port parser reports the range object, whose two
+        // endpoints are both editable in the same document.
+        for invalid in [
+            json!({"start": 0, "end": 20100}),
+            json!({"start": 20000, "end": 19999}),
+        ] {
+            let mut refused = document.clone();
+            refused["host"]["resource_policy"]["endpoint_port_range"] = invalid;
+            let error = validate(&refused).unwrap_err();
+            assert_eq!(error.path, "host.resource_policy.endpoint_port_range");
+            let pointer = format!("/{}", error.path.replace('.', "/"));
+            *refused.pointer_mut(&pointer).expect("printed path exists") =
+                json!({"start": 20000, "end": 20100});
+            validate(&refused).unwrap();
+        }
+    }
 
     // T17 (SPEC §10, owner decision 2026-10-18): the standalone role's
     // request ledger commits with synchronous=NORMAL, since every engine it

@@ -8,7 +8,7 @@ use capyctl_config::engine_env::{is_owned, EnvRefusal};
 use reqwest::{Client, Method};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{path::Path, time::Duration};
+use std::{fmt::Write as _, path::Path, time::Duration};
 
 // SPEC §6.3 (W6): `delete deployment --stop`.
 mod delete;
@@ -1177,14 +1177,28 @@ pub async fn execute_with_start_options(
             let id = receipt["deployment_id"]
                 .as_str()
                 .ok_or_else(|| error("internal", "Missing deployment identity"))?;
-            // ADR 0014 §7: `--activate` waits for a new checkpoint's digest.
-            api.await_activation_inputs(id).await?;
-            let (action, deadline) = api.action(id, "start").await?;
-            if *wait {
-                api.wait_all(action, deadline).await
-            } else {
-                Ok(action)
+            let activation = async {
+                // ADR 0014 §7: `--activate` waits for a new checkpoint's digest.
+                api.await_activation_inputs(id).await?;
+                let (action, deadline) = api.action(id, "start").await?;
+                if *wait {
+                    api.wait_all(action, deadline).await
+                } else {
+                    Ok(action)
+                }
             }
+            .await;
+            activation.map_err(|mut failure: StructuredError| {
+                let name = config["name"].as_str().unwrap_or(id);
+                let revision = receipt["revision"].as_str().unwrap_or("1");
+                let file = file.to_string_lossy().replace('\'', "'\\''");
+                write!(
+                    &mut failure.message,
+                    "; deployment {name} ({id}) was created and still exists; activation did not complete. Inspect it with `capyctl status deployment {id}`; retry with `capyctl start deployment {id} --wait`; replace its configuration with `capyctl deploy model --revision {revision} --file '{file}'`; or remove it with `capyctl delete deployment {id} --stop`. Accepted work is not cancelled, and deletion still requires verified cleanup"
+                )
+                .expect("writing to a string cannot fail");
+                failure
+            })
         }
         Command::Deploy { .. } => Err(error(
             "invalid_config",
@@ -2294,12 +2308,12 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "LMCache   instance 0 on: pool 4.0 GiB, used 1.3 GiB, overhead 0.8 GiB (measured), \
+                "LMCache   instance 0 on: pool 4.0 GiB, used 1.3 GiB, overhead 800 MiB (measured), \
                  charged 4.8 GiB, server running, 212 hits / 260 lookups",
-                "LMCache   instance 1 on: pool 4.0 GiB, overhead 0.8 GiB (measured), \
+                "LMCache   instance 1 on: pool 4.0 GiB, overhead 800 MiB (measured), \
                  charged 4.8 GiB, server running",
                 "LMCache   instance 2 off: this engine version does not support LMCache",
-                "LMCache   instance 3 on: pool 4.0 GiB, overhead 0.8 GiB (measured), \
+                "LMCache   instance 3 on: pool 4.0 GiB, overhead 800 MiB (measured), \
                  charged 4.8 GiB, server running",
             ],
             "{out}"

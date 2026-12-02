@@ -356,7 +356,12 @@ impl Pump {
                             }
                         }
                         if !matches!(cut_by, CutBy::HangUp) && !relayed.load(Ordering::SeqCst) {
-                            let _ = self.reply.try_send(Frame::Refused(unverified()));
+                            let refused = if matches!(cut_by, CutBy::Deadline) {
+                                crate::chat::deadline_exceeded()
+                            } else {
+                                unverified()
+                            };
+                            let _ = self.reply.try_send(Frame::Refused(refused));
                         }
                         // The client's body ends now: only the sink's sender
                         // is left, and it sends nothing after the cut.

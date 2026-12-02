@@ -15,6 +15,9 @@ use capyctl_router::{QueueLimits, RouterDeps};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
+#[path = "support/ingress.rs"]
+mod host_ingress;
+
 const DEPLOYMENT: &str = "dep-clef";
 const ROUTE: &str = "clef";
 const SERVED: &str = "served-clef";
@@ -24,6 +27,7 @@ const SERVED: &str = "served-clef";
 struct Authority {
     api: DeploymentApi,
     ready: AtomicBool,
+    remote: AtomicBool,
     activations: AtomicUsize,
     route_reads: AtomicUsize,
     api_reads: AtomicUsize,
@@ -125,7 +129,11 @@ impl capyctl_controller::LifecyclePort for Authority {
             (deployment == DEPLOYMENT).then(|| capyctl_controller::RuntimeEndpoint {
                 endpoint: self.endpoint.clone(),
                 served_model: SERVED.into(),
-                engine_key: Some("launch-key".into()),
+                engine_key: Some(if self.remote.load(Ordering::SeqCst) {
+                    host_ingress::gate_key()
+                } else {
+                    "launch-key".into()
+                }),
                 incarnation: "1".into(),
                 engine: Some("llamacpp".into()),
                 deployment_id: DEPLOYMENT.into(),
@@ -134,6 +142,28 @@ impl capyctl_controller::LifecyclePort for Authority {
                 engine_trace: false,
             }),
         )
+    }
+    fn serving_instances(
+        &self,
+        _: &str,
+    ) -> Result<Option<Vec<capyctl_controller::ServingInstance>>, LifecycleFault> {
+        if !self.remote.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        Ok(Some(vec![capyctl_controller::ServingInstance {
+            instance_index: 0,
+            generation: 1,
+            host_id: None,
+            remote_host: Some("host-a".into()),
+            launch_command_id: None,
+            dispatch_open: true,
+            host_live: true,
+            host_unresponsive: false,
+            engine_exited: false,
+            load: None,
+            group: false,
+            local_tensor_parallel: 1,
+        }]))
     }
     async fn open_request_lease(
         &self,
@@ -336,6 +366,7 @@ fn stack(api: DeploymentApi, endpoint: &str) -> (Arc<Authority>, RouterDeps, axu
     let authority = Arc::new(Authority {
         api,
         ready: AtomicBool::new(false),
+        remote: AtomicBool::new(false),
         activations: AtomicUsize::new(0),
         route_reads: AtomicUsize::new(0),
         api_reads: AtomicUsize::new(0),
@@ -422,6 +453,7 @@ async fn a_fake_decision_model_becomes_ready_and_answers_through_the_router() {
     let authority = Arc::new(Authority {
         api: DeploymentApi::Decisions,
         ready: AtomicBool::new(false),
+        remote: AtomicBool::new(false),
         activations: AtomicUsize::new(0),
         route_reads: AtomicUsize::new(0),
         api_reads: AtomicUsize::new(0),
@@ -959,26 +991,62 @@ async fn an_engine_error_answer_is_relayed_and_leaves_the_lease_cancelling() {
 // unanswered and settles only at the instance's verified stop.
 #[tokio::test]
 async fn a_decision_is_bounded_by_the_request_deadline() {
-    let (endpoint, _) = engine(Reply::Stall).await;
-    let (authority, deps, router) = stack(DeploymentApi::Decisions, &endpoint);
-    authority.ready.store(true, Ordering::SeqCst);
-    deps.inflight
-        .waiting
-        .set_limits(capyctl_router::queue::WaitLimits {
-            deadline: Duration::from_millis(300),
-            stream_idle: Duration::from_secs(600),
-            ..Default::default()
-        });
-    let (status, answer) =
-        tokio::time::timeout(Duration::from_secs(10), decide(&router, &decision_body()))
+    for remote in [false, true] {
+        let (endpoint, seen) = engine(Reply::Stall).await;
+        let ingress = if remote {
+            Some(
+                host_ingress::HostIngress::start(
+                    &endpoint,
+                    DEPLOYMENT,
+                    SERVED,
+                    1,
+                    DeploymentApi::Decisions,
+                )
+                .await,
+            )
+        } else {
+            None
+        };
+        let forwarded_endpoint = ingress
+            .as_ref()
+            .map_or(endpoint.as_str(), |i| i.endpoint.as_str());
+        let (authority, deps, router) = stack(DeploymentApi::Decisions, forwarded_endpoint);
+        authority.ready.store(true, Ordering::SeqCst);
+        authority.remote.store(remote, Ordering::SeqCst);
+        deps.inflight
+            .waiting
+            .set_limits(capyctl_router::queue::WaitLimits {
+                deadline: Duration::from_millis(300),
+                stream_idle: Duration::from_secs(600),
+                ..Default::default()
+            });
+        let (status, answer) =
+            tokio::time::timeout(Duration::from_secs(3), decide(&router, &decision_body()))
+                .await
+                .expect("cut at the request deadline");
+        assert_eq!(status, 504, "{answer}");
+        assert_eq!(answer["code"], "deadline_exceeded");
+        assert_eq!(answer["retryable"], false);
+        assert_eq!(
+            authority.ends(),
+            vec![Some(LeaseEnd::Cancelling { answered: false })]
+        );
+        assert_eq!(seen.lock().unwrap().len(), 1, "never replayed");
+        if let Some(ingress) = &ingress {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while ingress.current_requests() != 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
             .await
-            .expect("cut at the request deadline");
-    assert_eq!(status, 500, "{answer}");
-    assert_eq!(answer["code"], "engine_error");
-    assert_eq!(
-        authority.ends(),
-        vec![Some(LeaseEnd::Cancelling { answered: false })]
-    );
+            .expect("router deadline closes the host's engine connection");
+            assert_eq!(
+                authority.ends(),
+                vec![Some(LeaseEnd::Cancelling { answered: false })],
+                "ending host forwarding does not settle the engine charge",
+            );
+        }
+    }
 }
 
 // T43 T17 (SPEC §10, amended 2026-10-21, owner decision for 0.1.7): a client

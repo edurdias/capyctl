@@ -993,6 +993,107 @@ async fn cancelled_requests_retain_command_capacity_until_blocking_work_finishes
     .unwrap();
 }
 
+// T08 T30 (#344): accepted identity survives activation failure; a fresh
+// creation must explain which object holds the name and how to recover it.
+#[tokio::test]
+async fn a_failed_deployment_keeps_its_name_with_actionable_recovery() {
+    let (directory, state, config, host) = fixture();
+    let router = app(state.clone(), host);
+    let created = json_response(
+        router
+            .clone()
+            .oneshot(request(
+                "POST",
+                "/management/v1/deployments",
+                "first",
+                json!({"config":config,"activate":false}),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let id = created["deployment_id"].as_str().unwrap();
+    let sql = rusqlite::Connection::open(directory.path().join("srv.sqlite3")).unwrap();
+    sql.execute(
+        "INSERT INTO operations(id,deployment_id,kind,state,error_code) VALUES('failed-activation',?1,'initialize','failed','launch_failed')",
+        [id],
+    ).unwrap();
+    let response = router
+        .clone()
+        .oneshot(request(
+            "POST",
+            "/management/v1/deployments",
+            "second",
+            json!({"config":config,"activate":false}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 409);
+    let body = json_response(response).await;
+    assert_eq!(
+        body["error"]["code"], "failed_deployment_name_held",
+        "{body}"
+    );
+    let message = body["error"]["message"].as_str().unwrap();
+    for needle in [
+        "name is held by an earlier failed deployment",
+        &format!("capyctl start deployment {id} --wait"),
+        &format!("capyctl delete deployment {id} --stop"),
+        "--revision 1 --file <deployment.yaml>",
+    ] {
+        assert!(message.contains(needle), "{needle}: {message}");
+    }
+    assert_eq!(body["error"]["details"]["deployment_id"], id);
+    assert_eq!(body["error"]["details"]["revision"], "1");
+    assert_eq!(body["error"]["retryable"], false);
+    assert_eq!(state.lock().unwrap().store().deployment_count().unwrap(), 1);
+    // A launch which gave up before its Initialize deadline is reported as
+    // failed by the CLI too, even while its durable operation stays pending.
+    sql.execute(
+        "UPDATE operations SET state='pending',error_code=NULL WHERE id='failed-activation'",
+        [],
+    )
+    .unwrap();
+    sql.execute(
+        "INSERT INTO journal_entries(id,operation_id,state,evidence) VALUES('given-up','failed-activation','given_up','launch refused')",
+        [],
+    ).unwrap();
+    let response = router
+        .clone()
+        .oneshot(request(
+            "POST",
+            "/management/v1/deployments",
+            "after-giving-up",
+            json!({"config":config,"activate":false}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        json_response(response).await["error"]["code"],
+        "failed_deployment_name_held"
+    );
+    // A later successful activation returns to the ordinary name/route
+    // collision diagnostic, without deleting or replacing the object.
+    sql.execute(
+        "INSERT INTO operations(id,deployment_id,kind,state) VALUES('recovered',?1,'initialize','succeeded')",
+        [id],
+    ).unwrap();
+    let response = router
+        .oneshot(request(
+            "POST",
+            "/management/v1/deployments",
+            "after-recovery",
+            json!({"config":config,"activate":false}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        json_response(response).await["error"]["code"],
+        "route_conflict"
+    );
+    assert_eq!(state.lock().unwrap().store().deployment_count().unwrap(), 1);
+}
+
 #[tokio::test]
 async fn durable_conflicts_are_closed_and_do_not_replace_configuration() {
     let (_directory, state, mut config, host) = fixture();

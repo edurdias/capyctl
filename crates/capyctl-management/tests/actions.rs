@@ -694,16 +694,21 @@ async fn action_rejections_are_typed_before_any_new_receipt() {
     )
     .await;
     operation(&owner, start["operation_id"].as_str().unwrap()).await;
-    assert_eq!(
-        value(
-            app.clone()
-                .oneshot(request(&id, "another", "start"))
-                .await
-                .unwrap()
-        )
-        .await["error"]["code"],
-        "runtime_retained"
-    );
+    let before = count();
+    let response = app
+        .clone()
+        .oneshot(request(&id, "another", "start"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 409);
+    let refused = value(response).await;
+    assert_eq!(refused["error"]["code"], "deployment_already_running");
+    assert!(refused["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("targeted instances are recorded as running"));
+    assert_eq!(refused["error"]["retryable"], false);
+    assert_eq!(count(), before, "a repeated start accepts no new work");
     // A deployment whose profile named no qualification catalog entry was once
     // refused here with unsupported_capability. ADR 0011 decision 1 removed that
     // gate: every binding identity is now declared from the deployment's own

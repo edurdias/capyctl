@@ -629,6 +629,8 @@ async fn silent_stream_is_cut_at_the_request_deadline() {
     .await
     .expect("the request deadline ends the stream")
     .unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("\"deadline_exceeded\""));
+    assert!(String::from_utf8_lossy(&bytes).contains("\"retryable\":false"));
     assert!(!String::from_utf8_lossy(&bytes).contains("[DONE]"));
     assert_eq!(counts.current("d"), 1);
 }

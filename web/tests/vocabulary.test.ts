@@ -79,6 +79,7 @@ const ROUTER_CODES = [
   'shutting_down',
   'engine_rejected',
   'engine_error',
+  'deadline_exceeded',
 ];
 
 // SPEC R15: internal terms never reach the owner.
@@ -188,6 +189,54 @@ describe('refusal vocabulary', () => {
     expect(action).toContain('may already have happened');
     expect(action).toContain('Check the current state');
     expect(action).not.toMatch(/does not repeat|safe.*retry|retry safely/i);
+  });
+
+  // T08 T30: healthy running state and a retained failed name have distinct
+  // recovery actions; neither should be described as uncertain cleanup.
+  it('explains an already-running deployment without suggesting cleanup', () => {
+    const text = describeRefusal(parseError(409, {
+      api_version: '1',
+      error: { code: 'deployment_already_running', message: 'already running', retryable: false, operation_id: null, details: {} },
+    }));
+    expect(text.reason).toBe('The targeted instances are recorded as running.');
+    expect(text.action).toContain('No start is needed');
+    expect(text.action).not.toMatch(/cleanup|retry/i);
+  });
+
+  it('explains how to recover a name retained after failed activation', () => {
+    const text = describeRefusal(parseError(409, {
+      api_version: '1',
+      error: { code: 'failed_deployment_name_held', message: 'name held', retryable: false, operation_id: null, details: {} },
+    }));
+    expect(text.reason).toBe('An earlier failed deployment still owns this name.');
+    expect(text.action).toContain('current revision');
+    expect(text.action).toContain('--stop');
+  });
+
+  // T14: the server's exact field/value/range and decimal-quantity hint stay
+  // visible rather than being replaced by generic invalid-config wording.
+  it.each([
+    'resource_policy.queue.request_deadline: given 43200000 ms; allowed range: 1 to 3600000 ms',
+    'resources.gpu: quantity is not an integral base unit; use 7782MiB instead',
+  ])('preserves configuration diagnostic details: %s', (message) => {
+    const text = describeRefusal(parseError(400, {
+      api_version: '1',
+      error: { code: 'invalid_config', message, retryable: false, operation_id: null, details: {} },
+    }));
+    expect(text.reason).toBeTruthy();
+    expect(text.action).toBeTruthy();
+    expect(text.details).toBe(message);
+  });
+
+  // T19 T45: deadline diagnostics must not promise the backend did no work.
+  it('explains deadline expiry without promising safe replay', () => {
+    const text = describeRefusal(parseError(504, {
+      code: 'deadline_exceeded', message: 'completion unverified', retryable: false,
+    }));
+    expect(text.reason).toContain('deadline');
+    expect(text.action).toContain('may still be working');
+    expect(text.action).not.toMatch(/send it again|retry safely/i);
+    expect(text.details).toBe('completion unverified');
   });
 
   it('falls back to the server message for an unknown code in either envelope', () => {

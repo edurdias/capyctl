@@ -144,11 +144,22 @@ fn parse_decimal_unit(text: &str, units: &[(&str, i128)], path: &str) -> Result<
         .checked_mul(multiplier)
         .ok_or_else(|| invalid(path, "quantity overflow"))?;
     if scaled % denominator != 0 {
-        return Err(ConfigError::new(
-            ConfigErrorCode::InvalidUnit,
-            path,
-            "quantity is not an integral base unit",
-        ));
+        let detail = if path == "bytes" {
+            let bytes = scaled / denominator;
+            let (value, unit) = if bytes >= 1 << 20 {
+                (bytes / (1 << 20), "MiB")
+            } else {
+                (bytes, "B")
+            };
+            format!(
+                "quantity `{text}` is not an integral number of bytes; choose an integral {unit} \
+                 value, for example {value}{unit} (rounded down, not an exact conversion); \
+                 no value was rounded or accepted"
+            )
+        } else {
+            "quantity is not an integral base unit".to_owned()
+        };
+        return Err(ConfigError::new(ConfigErrorCode::InvalidUnit, path, detail));
     }
     i64::try_from(scaled / denominator).map_err(|_| invalid(path, "quantity overflow"))
 }

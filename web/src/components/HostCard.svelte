@@ -19,7 +19,7 @@
     <div class="memory">
       <!-- SPEC R10, R15: retained observations never promise currently free memory. -->
       <div class="fact"><span class="muted">{memoryLabel(domain, domains)}</span><span>{gib(domain.available_bytes)} available at last reading{domain.observed_at_unix_ms != null ? ` · ${relative(domain.observed_at_unix_ms)} ago` : domain.observed_at_unix != null ? ` · ${relative(domain.observed_at_unix * 1000)} ago` : ''}</span></div>
-      <div class="bar" role="meter" aria-label={memoryLabel(domain, domains)} aria-valuemin={0} aria-valuemax={domain.capacity_bytes} aria-valuenow={used} aria-valuetext={`${(used / 1024 ** 3).toFixed(1)} of ${(domain.capacity_bytes / 1024 ** 3).toFixed(1)} GiB`}>
+      <div class="bar" role="meter" aria-label={memoryLabel(domain, domains)} aria-valuemin={0} aria-valuemax={domain.capacity_bytes} aria-valuenow={used} aria-valuetext={`${gib(used)} of ${gib(domain.capacity_bytes)}`}>
         {#each segments as segment (segment.id)}<span class="segment" class:parked={segment.parked} data-model-segment={segment.name} data-bytes={segment.bytes} style:width={`${segment.bytes / scale * 100}%`} style:--segment-colour={`var(--memory-${segment.colour})`} title={`${segment.name}: ${gib(segment.bytes)}${segment.parked ? ' parked' : ''}`}></span>{/each}
         <span class="other" style:width={`${Math.min(other, Math.max(0, scale - reserved)) / scale * 100}%`}></span>
       </div>

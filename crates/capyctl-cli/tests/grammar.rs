@@ -424,6 +424,34 @@ fn start_takes_wait() {
     assert!(parse_invocation(["capyctl", "stop", "deployment", "d", "--wait"]).is_err());
 }
 
+// T08: a stop receipt is not verified cleanup. Refuse unsupported waiting
+// before sending a command, with a scriptable failure and an actual next step.
+#[test]
+fn stop_wait_refusal_explains_how_to_observe_cleanup() {
+    let capyctl_cli::grammar::CliError::Clap(error) =
+        parse_invocation(["capyctl", "stop", "deployment", "d", "--wait"]).unwrap_err();
+    assert_eq!(error.exit_code(), 2);
+    let error = error.to_string();
+    assert!(error.contains("stop is asynchronous"), "{error}");
+    assert!(error.contains("capyctl status deployment d"), "{error}");
+    assert!(error.contains("nothing was stopped"), "{error}");
+}
+
+#[test]
+fn unsupported_stop_wait_is_hidden_from_help() {
+    let capyctl_cli::grammar::CliError::Clap(help) =
+        parse_invocation(["capyctl", "stop", "deployment", "--help"]).unwrap_err();
+    assert_eq!(help.exit_code(), 0);
+    assert!(!help.to_string().contains("--wait"));
+}
+
+// T37 T44: removal accepts --yes as a compatibility no-op.
+#[test]
+fn engine_remove_accepts_yes() {
+    let command = parse(["capyctl", "engine", "remove", "sample", "--yes"]).unwrap();
+    assert_eq!(command.label(), "engine remove sample");
+}
+
 /// SPEC §§4.1, 13.3, 14: `revoke host <name|id>` is an action-first verb that
 /// takes a request identity like every other mutation.
 // T01 T06
@@ -591,7 +619,8 @@ fn engine_commands_parse() {
         parse(["capyctl", "engine", "remove", "vllm", "--drain"]).unwrap(),
         Command::EngineRemove {
             name: "vllm".into(),
-            drain: true
+            drain: true,
+            yes: false,
         }
     );
     assert_eq!(

@@ -371,3 +371,60 @@ pub fn apply_proposal_to_snapshot(
         .insert(proposal.owner.clone(), proposal.replacement.clone());
     Ok(next)
 }
+
+#[test]
+fn headroom_suggestion_is_admitted_at_the_suggested_limit() {
+    use capyctl_domain::resources::{headroom_warning, Allocation};
+
+    for device in [false, true] {
+        let mut limit = MemoryLimit {
+            domain: "host/1:h/domain/gpu0".into(),
+            managed_bytes: 7936 << 20,
+            free_reserve_bytes: 256 << 20,
+            reserve_absorbs_unmanaged: device,
+            host_kv_bytes: None,
+            parked_bytes: None,
+        };
+        let observation = MemoryObservation {
+            domain: limit.domain.clone(),
+            capacity_bytes: 8192 << 20,
+            available_bytes: (7893 << 20) + (1 << 20) - 1,
+            sampled_at_ms: 1,
+            outside_processes: None,
+        };
+        let warning = headroom_warning(&limit, &observation, 0).unwrap();
+        let suggestion = warning
+            .split_once("to at most ")
+            .unwrap()
+            .1
+            .split_once("MiB")
+            .unwrap()
+            .0
+            .parse::<i64>()
+            .unwrap();
+        limit.managed_bytes = suggestion << 20;
+        let next = PhaseFootprint {
+            phase: ResourcePhase::Cold,
+            allocations: vec![Allocation {
+                domain: limit.domain.clone(),
+                bytes: limit.managed_bytes,
+                host_kv_bytes: 0,
+            }],
+            devices: vec![],
+        };
+        let snapshot = LedgerSnapshot {
+            epoch: 0,
+            owners: Default::default(),
+        };
+        assert_eq!(
+            admit_phase(
+                &snapshot,
+                "new",
+                &next,
+                AdmissionContext::new(&[observation], &[limit], 1, 100, 1),
+            ),
+            Ok(()),
+            "{warning}"
+        );
+    }
+}

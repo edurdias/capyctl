@@ -133,6 +133,40 @@ match until run against them.
 
 ### When a request is cut short
 
+The deadline runs from when CapyCTL receives the request, including time
+waiting for a slot or for a model to start or wake. Its result depends on
+where the request got to:
+
+| When the deadline passes | Client result |
+|---|---|
+| Waiting for a running-request slot, not sent to an engine | HTTP 429 `queue_full`, `retryable: true` |
+| Waiting for activation, not sent to an engine | HTTP 503 `unavailable`, `retryable: true`; the activation continues |
+| Forwarded chat with no first output, or a decision or extraction without its complete answer | HTTP 504 `deadline_exceeded`, `retryable: false` |
+| Forwarded chat stream with no first output | HTTP 200 has already started; an SSE `data:` error with `error.code: "deadline_exceeded"` and `error.retryable: false`, then no `[DONE]` |
+| Embeddings before any answer bytes | HTTP 504 `deadline_exceeded`, `retryable: false`; the engine answer is still read to its end |
+
+On an enrolled host, ingress separately bounds the engine response head at
+900 seconds. If no engine headers arrive within that bound before the
+request deadline fires, ingress returns 502; before client headers the router
+reports HTTP 500 `engine_error` (`backend completion unverified`) with an
+uncertain lease, not 504 with a cancelling lease. An already-open chat
+stream carries `engine_error` in an SSE event instead. This pre-existing
+bound also applies when `queue.request_deadline` is longer than 900 seconds.
+
+A role-only opening chunk and response headers are not chat output. After
+first output, `queue.stream_idle_timeout` bounds gaps instead; the request
+deadline is not a total generation-time limit. Once an embedding answer has
+started, an idle cut leaves HTTP 200 with incomplete JSON, not a new status
+or an SSE event. HTTP status cannot change after headers are sent.
+
+`deadline_exceeded` means the request's deadline passed, not that the engine
+did no work or stopped. Its work is being cancelled or settled; retrying
+immediately may queue behind it. CapyCTL never replays accepted work.
+Do not automatically retry: disable SDK or proxy retries for this answer.
+No `Retry-After` header is sent. Cancellation and memory accounting still
+follow the rules below. Unlike a management `504 deadline_exceeded`, this
+inference answer is not an instruction to retry with an idempotency key.
+
 If your client hangs up, or a request runs past its deadline (no answer
 within `queue.request_deadline`, or a stream that goes quiet for
 `queue.stream_idle_timeout`), CapyCTL closes the engine connection, which

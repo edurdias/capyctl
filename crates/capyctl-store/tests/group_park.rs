@@ -524,6 +524,121 @@ fn parked(w: &World, group: &Group, now: i64) {
     assert_eq!(w.instance(&group.fence.deployment_id).0, "parked");
 }
 
+// T08 (#344): an active group plan is normal while the group serves, not
+// evidence that a healthy group's repeated start needs cleanup.
+#[test]
+fn a_ready_group_is_already_running_but_a_parked_group_is_not() {
+    let w = world([16, 16]);
+    let g = w.ready("g", T0, 8100);
+    let start = |key, now| {
+        w.store.accept_start_command(
+            &w.session,
+            "operator",
+            &g.fence.deployment_id,
+            g.fence.revision,
+            key,
+            now,
+            now + 60_000,
+        )
+    };
+    assert_eq!(
+        start("again", T0 + 1).unwrap_err().to_string(),
+        "deployment is already running"
+    );
+    w.sql
+        .execute(
+            "UPDATE group_members SET state='uncertain' WHERE deployment_id=?1 AND rank=1",
+            [&g.fence.deployment_id],
+        )
+        .unwrap();
+    assert_eq!(
+        start("uncertain", T0 + 2).unwrap_err().to_string(),
+        "retained runtime requires cleanup"
+    );
+    w.sql
+        .execute(
+            "UPDATE group_members SET state='launched' WHERE deployment_id=?1 AND rank=1",
+            [&g.fence.deployment_id],
+        )
+        .unwrap();
+    parked(&w, &g, T0 + 10);
+    assert_eq!(
+        start("parked", T0 + 20).unwrap_err().to_string(),
+        "retained runtime requires cleanup"
+    );
+}
+
+// #344: a group's Ready label cannot mask uncertain member ownership or an
+// active plan from another generation. Healthy siblings keep their own hint.
+#[test]
+fn ready_group_hints_check_members_and_plan_generation() {
+    use capyctl_store::snapshot::ActionRefusal;
+
+    for stale_generation in [true, false] {
+        let w = world([16, 16]);
+        let g = w.ready("g", T0, 8100);
+        let healthy = w.ready("healthy", T0, 8200);
+        if stale_generation {
+            w.sql.execute(
+                "UPDATE deployment_instances SET generation=generation+1 WHERE deployment_id=?1",
+                [&g.fence.deployment_id],
+            ).unwrap();
+        } else {
+            w.sql
+                .execute(
+                    "UPDATE group_members SET state='uncertain' WHERE deployment_id=?1 AND rank=1",
+                    [&g.fence.deployment_id],
+                )
+                .unwrap();
+        }
+        let before = (w.charged(&g, 0), w.charged(&g, 1));
+        let status = w.store.snapshot().unwrap();
+        let affected = status
+            .deployments
+            .iter()
+            .find(|d| d.id == g.fence.deployment_id)
+            .unwrap();
+        assert_eq!(
+            affected.actions[0].refusal,
+            Some(ActionRefusal::RuntimeRetained),
+            "stale generation: {stale_generation}"
+        );
+        assert_eq!(
+            affected.instances[0].actions[0].refusal,
+            Some(ActionRefusal::RuntimeRetained)
+        );
+        let unaffected = status
+            .deployments
+            .iter()
+            .find(|d| d.id == healthy.fence.deployment_id)
+            .unwrap();
+        assert_eq!(
+            unaffected.actions[0].refusal,
+            Some(ActionRefusal::AlreadyRunning)
+        );
+        assert_eq!(
+            unaffected.instances[0].actions[0].refusal,
+            Some(ActionRefusal::AlreadyRunning)
+        );
+        assert_eq!(
+            w.store
+                .accept_start_command(
+                    &w.session,
+                    "operator",
+                    &g.fence.deployment_id,
+                    g.fence.revision,
+                    "refused",
+                    T0 + 1,
+                    T0 + 60_000,
+                )
+                .unwrap_err()
+                .to_string(),
+            "retained runtime requires cleanup",
+        );
+        assert_eq!((w.charged(&g, 0), w.charged(&g, 1)), before);
+    }
+}
+
 // T20 (ADR 0028 §12, R12): a member's charge moves to its parked budget only
 // on its own host's fresh report, and only once every member reported: an
 // armed park charges nothing beyond Ready, a report from another host or one

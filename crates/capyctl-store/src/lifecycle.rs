@@ -336,6 +336,8 @@ pub enum LifecycleError {
     IdempotencyConflict,
     #[error("retained runtime requires cleanup")]
     RuntimeRetained,
+    #[error("deployment is already running")]
+    AlreadyRunning,
     #[error("host policy denies lifecycle action")]
     HostPolicyDenied,
     /// No allowed host can take the start now; when known, each host's

@@ -1,0 +1,20 @@
+# Status: Reported operator rough edges — 2026-12-02 (branch `fix/reported-rough-edges`)
+
+I corrected the diagnostics reported by a user in #341–#344 for 0.2.0, following SPEC §§6.3–6.4, 7.2, 10 and 14, ADR 0021's text/JSON contract and ADR 0031's custom-program confirmation rule. Memory formatting, bound errors, deadline errors and lifecycle refusals now identify the quantities, fields or states an operator can act on. Admission comparisons, the one-hour deadline cap, failed-deployment retention, cancellation accounting and no-replay rules are unchanged. Stop waiting is explicitly refused before submission because cleanup on an unavailable host has no fixed completion bound; the error gives the asynchronous stop and status commands and exits nonzero.
+
+Regression coverage includes small memory quantities and unchanged numeric output, resource-control field paths parsed as role documents, deadline stages and local/enrolled response paths, custom-add default-no confirmation, direct scriptable removal and lifecycle recovery. An on-demand start racing readiness keeps its former look-again outcome; only operator starts get the new already-running diagnosis. CPU and Fake-engine tests are not qualification. No GPU sizing or native-engine qualification is claimed or required for these message corrections.
+
+# Release note: Fixes
+
+- **Readable memory quantities:** small shortfalls use MiB, KiB or bytes instead of zero GiB; managed-limit suggestions are printed only when the current snapshot proves them admissible and the setting is settable; reported by a user (#341).
+- **Actionable configuration errors:** resource-control validation names the field, supplied value and allowed range or relationship; reported by a user (#342).
+- **Typed request deadlines:** forwarded requests that miss their request deadline return `deadline_exceeded` with HTTP 504 before headers, or a typed error on an already-open chat stream, without releasing uncertain work or replaying it; reported by a user (#343). Enrolled-host ingress retains its independent 900-second response-head bound: if it fires first, the router still reports 500 `engine_error` and uncertain work. No `Retry-After` is sent for request deadlines; clients must disable automatic retries while work is being cancelled or settled.
+- **Stop-wait guidance:** `stop deployment --wait` refuses before submitting, explains asynchronous stopping and gives the status command, with a nonzero exit; reported by a user (#344).
+- **Engine removal flag:** removal accepts `--yes` as a no-op and remains direct, without a new confirmation requirement; custom-engine registration keeps ADR 0031's existing consent rule; reported by a user (#344).
+- **Integral memory hints:** fractional-byte quantities suggest an integral-MiB alternative computed from the value, without silently rounding allocations; reported by a user (#344).
+- **Accurate repeated-start refusal:** operator starts identify instances recorded as running rather than needing runtime cleanup, in text and JSON; on-demand inference starts retain their previous behaviour. A healthy sibling no longer masks a different sibling's capacity or eligibility refusal; deferred-start recording and admission are unchanged; reported by a user (#344).
+- **Retained-name recovery:** a name held by an earlier failed deployment is identified with commands to retry, replace or delete the existing deployment; reported by a user (#344).
+
+Follow-up: extend retained-name recovery guidance to a failed deployment that holds only a route, not the requested name. Stop-wait rejection remains a CLI usage error (including under `--json`), consistent with other unsupported usage; it does not submit an operation.
+
+Follow-up from the second review: distinguish whole host-RAM reserve from remaining device reserve, align near-unit CLI/web precision, document suspended-deployment hint changes and the instance-hint prerequisite, remove the unused remove-command consent field, drain terminal-test output concurrently, and refine pending-restart and deploy-activation wording. These do not change inference admission or retained-work accounting.

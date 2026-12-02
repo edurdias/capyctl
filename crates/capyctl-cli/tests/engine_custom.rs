@@ -543,6 +543,160 @@ fn add_custom_without_a_terminal_needs_yes() {
     );
 }
 
+// T37 T44: removal remains noninteractive; --yes is a compatibility no-op.
+#[tokio::test]
+async fn remove_without_a_terminal_does_not_need_yes() {
+    let dir = private_dir();
+    let marker = dir.path().join("ran");
+    let venv = venv(dir.path(), &marker);
+    let document = host_doc(dir.path());
+    let manifest = manifest_file(dir.path(), MANIFEST);
+    execute(
+        &add_custom(&venv.executable, "sample", &manifest),
+        Some(&document),
+        dir.path(),
+    )
+    .await
+    .unwrap();
+    let custom = custom_engines_beside(&capyctl_config::test_support::host_engines_path(&document));
+    let out = support::capyctl()
+        .args([
+            "engine",
+            "remove",
+            "sample",
+            "--config",
+            document.to_str().unwrap(),
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(!EnginesFile::load(&custom)
+        .unwrap()
+        .profiles
+        .contains_key("sample"));
+    execute(
+        &add_custom(&venv.executable, "sample", &manifest),
+        Some(&document),
+        dir.path(),
+    )
+    .await
+    .unwrap();
+    let out = support::capyctl()
+        .args([
+            "engine",
+            "remove",
+            "sample",
+            "--yes",
+            "--config",
+            document.to_str().unwrap(),
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!EnginesFile::load(&custom)
+        .unwrap()
+        .profiles
+        .contains_key("sample"));
+    assert!(!marker.exists());
+}
+
+// T37 T44: custom add alone requires explicit terminal consent.
+#[tokio::test]
+async fn custom_add_confirms_on_a_terminal_but_remove_does_not() {
+    use std::io::{Read, Write};
+    use std::os::fd::FromRawFd;
+    use std::process::Stdio;
+
+    fn answer(
+        mut command: std::process::Command,
+        reply: &str,
+    ) -> (std::process::ExitStatus, String) {
+        let mut master = -1;
+        let mut slave = -1;
+        // Own both descriptors returned by openpty; Command clones the slave
+        // for stdin and stderr so the CLI sees a terminal on both.
+        assert_eq!(
+            unsafe {
+                libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                )
+            },
+            0
+        );
+        let mut terminal = unsafe { std::fs::File::from_raw_fd(master) };
+        let slave = unsafe { std::fs::File::from_raw_fd(slave) };
+        command.stdin(Stdio::from(slave.try_clone().unwrap()));
+        command.stderr(Stdio::from(slave));
+        command.stdout(Stdio::null());
+        let mut child = command.spawn().unwrap();
+        drop(command);
+        // Queue input before reading: both the child and this reader are bounded
+        // by the command's immediate confirmation, not by engine startup.
+        writeln!(terminal, "{reply}").unwrap();
+        let status = child.wait().unwrap();
+        let mut bytes = Vec::new();
+        // Linux PTYs end with EIO once the slave closes.
+        let _ = terminal.read_to_end(&mut bytes);
+        (status, String::from_utf8(bytes).unwrap())
+    }
+
+    let dir = private_dir();
+    let marker = dir.path().join("ran");
+    let venv = venv(dir.path(), &marker);
+    let document = host_doc(dir.path());
+    let manifest = manifest_file(dir.path(), MANIFEST);
+    let add = || {
+        let mut command = support::capyctl();
+        command.args([
+            "engine",
+            "add",
+            "--custom",
+            venv.executable.to_str().unwrap(),
+            "--name",
+            "sample",
+            "--manifest",
+            manifest.to_str().unwrap(),
+            "--config",
+            document.to_str().unwrap(),
+        ]);
+        command
+    };
+    let remove = || {
+        let mut command = support::capyctl();
+        command.args([
+            "engine",
+            "remove",
+            "sample",
+            "--config",
+            document.to_str().unwrap(),
+        ]);
+        command
+    };
+    let (status, text) = answer(add(), "no");
+    assert_eq!(status.code(), Some(2), "{text}");
+    assert!(
+        text.contains("register this custom engine? [y/N]"),
+        "{text}"
+    );
+    let (status, text) = answer(add(), "yes");
+    assert!(status.success(), "{text}");
+    let (status, text) = answer(remove(), "no");
+    assert!(status.success(), "{text}");
+    assert!(!text.contains("[y/N]"), "{text}");
+    assert!(!marker.exists());
+}
+
 // T44 (ADR 0031 §1): `--custom` excludes the positional path and every flag
 // that configures arguments CapyCTL renders for known engines, and needs
 // `--name` and `--manifest`.
@@ -688,6 +842,7 @@ async fn list_shows_the_idle_signal_and_engine_key_and_remove_finds_it() {
         &Command::EngineRemove {
             name: "plain".into(),
             drain: false,
+            yes: true,
         },
         Some(&document),
         dir.path(),

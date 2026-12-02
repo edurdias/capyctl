@@ -119,10 +119,7 @@ fn columns(headers: &[&str], rows: &[Vec<String>], gap: &str, indent: &str) -> S
     out
 }
 
-/// Bytes in GiB with one decimal (`12.5 GiB`).
-pub fn gib(bytes: i64) -> String {
-    format!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64)
-}
+pub use capyctl_domain::resources::gib;
 
 /// Milliseconds as seconds (`600s`, `1.5s`).
 pub fn seconds(ms: i64) -> String {
@@ -1546,7 +1543,7 @@ mod tests {
 
     #[test]
     fn units_are_human() {
-        assert_eq!(gib(0), "0.0 GiB");
+        assert_eq!(gib(0), "0 B");
         assert_eq!(gib(3 * (1 << 30) / 2), "1.5 GiB");
         assert_eq!(seconds(600_000), "600s");
         assert_eq!(seconds(1_500), "1.5s");
@@ -1621,8 +1618,8 @@ mod tests {
             )
         };
         const WARNING: &str = "system memory has 118.2 GiB available, less than its 110.0 GiB \
-             managed limit plus its 11.0 GiB free reserve (121.0 GiB): a deployment near the \
-             limit cannot be admitted until 2.8 GiB more is free";
+             managed limit plus its 11.0 GiB remaining reserve (121.0 GiB): a deployment near the \
+             limit cannot be admitted until 2.8 GiB more is free; lower the host's resource_policy.domains.system.managed_limit to at most 109772MiB at this snapshot";
         let out = host(json!([WARNING]));
         assert!(
             out.ends_with(&format!("\nwarning: gpu-a: {WARNING}\n")),

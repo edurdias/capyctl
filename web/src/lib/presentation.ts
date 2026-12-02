@@ -9,7 +9,16 @@ export function primaryAction(state: ObservedState): HintedAction | null {
   return null;
 }
 
-export function gib(bytes: number): string { return `${(bytes / 1024 ** 3).toFixed(1)} GiB`; }
+export function gib(bytes: number): string {
+  bytes = Math.max(0, bytes);
+  for (const [unit, scale] of [['GiB', 1024 ** 3], ['MiB', 1024 ** 2], ['KiB', 1024]] as const) {
+    if (bytes >= scale || (scale > 1024 && Number((bytes / (scale / 1024)).toFixed(1)) >= 1024)) {
+      if (unit !== 'GiB' && bytes % scale === 0) return `${bytes / scale} ${unit}`;
+      return `${(bytes / scale).toFixed(1)} ${unit}`;
+    }
+  }
+  return `${bytes} B`;
+}
 
 // SPEC R10, R15: a GPU's own memory (VRAM) and host RAM are separate pools, and
 // only GPU memory decides whether a model fits on a discrete GPU, so they are

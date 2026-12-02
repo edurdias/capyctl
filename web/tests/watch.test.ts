@@ -42,8 +42,8 @@ describe('Overview', () => {
     await open('/');
     const meters = Array.from(document.querySelectorAll('[role="meter"]'), (m) => [m.getAttribute('aria-label'), m.getAttribute('aria-valuetext')]);
     expect(meters).toEqual([
-      ['GPU GPU-0', '16.0 of 24.0 GiB'],
-      ['Host RAM', '32.0 of 64.0 GiB'],
+      ['GPU GPU-0', '16.0 GiB of 24.0 GiB'],
+      ['Host RAM', '32.0 GiB of 64.0 GiB'],
     ]);
   });
 

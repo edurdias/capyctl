@@ -17,6 +17,9 @@ use capyctl_router::{QueueLimits, RouterDeps};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
+#[path = "support/ingress.rs"]
+mod host_ingress;
+
 const DEPLOYMENT: &str = "dep-embed";
 const ROUTE: &str = "embed";
 const SERVED: &str = "served-embed";
@@ -33,6 +36,7 @@ struct Authority {
     ready: AtomicBool,
     activations: AtomicUsize,
     endpoint: String,
+    engine_key: String,
     leases: Mutex<Vec<Option<LeaseEnd>>>,
     /// ADR 0036 §4: leases settled on their answer after a cut.
     settled: Mutex<Vec<String>>,
@@ -141,7 +145,7 @@ impl capyctl_controller::LifecyclePort for Authority {
             (deployment == DEPLOYMENT).then(|| capyctl_controller::RuntimeEndpoint {
                 endpoint: self.endpoint.clone(),
                 served_model: SERVED.into(),
-                engine_key: Some("launch-key".into()),
+                engine_key: Some(self.engine_key.clone()),
                 incarnation: "1".into(),
                 engine: Some(self.engine.into()),
                 deployment_id: DEPLOYMENT.into(),
@@ -412,6 +416,7 @@ fn authority(api: DeploymentApi, engine: &'static str, endpoint: &str) -> Arc<Au
         ready: AtomicBool::new(false),
         activations: AtomicUsize::new(0),
         endpoint: endpoint.into(),
+        engine_key: "launch-key".into(),
         leases: Mutex::new(Vec::new()),
         settled: Mutex::new(Vec::new()),
         answered: Mutex::new(Vec::new()),
@@ -908,53 +913,88 @@ async fn a_hang_up_mid_answer_settles_on_the_answer_after_the_engine_finished() 
 }
 
 // T47 T17 T19 (ADR 0036 §4): a request cut by its deadline before the engine
-// sent anything is answered 500 `engine_error` at the deadline, with its
+// sent anything is answered 504 `deadline_exceeded` at the deadline, with its
 // lease cancelling and unanswered; the engine connection stays open, and the
 // lease settles on the answer once the engine finishes it.
 #[tokio::test]
 async fn a_deadline_cut_is_read_to_its_end_and_settles_on_the_answer() {
-    let gate = Arc::new(tokio::sync::Notify::new());
-    let (endpoint, seen) = engine(Reply::Paused {
-        head: String::new(),
-        rest: Some(answer()),
-        gate: gate.clone(),
-    })
-    .await;
-    let (authority, deps, router) = stack(DeploymentApi::Embeddings, &endpoint);
-    authority.ready.store(true, Ordering::SeqCst);
-    deps.inflight
-        .waiting
-        .set_limits(capyctl_router::queue::WaitLimits {
-            deadline: Duration::from_millis(300),
-            stream_idle: Duration::from_secs(600),
-            ..Default::default()
-        });
-    let (status, answer) =
-        tokio::time::timeout(Duration::from_secs(10), embed(&router, &embed_body()))
-            .await
-            .expect("cut at the request deadline");
-    assert_eq!(status, 500, "{answer}");
-    assert_eq!(answer["code"], "engine_error");
-    assert_eq!(
-        authority.ends(),
-        vec![Some(LeaseEnd::Cancelling { answered: false })]
-    );
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(
-        authority.settled().is_empty(),
-        "not before the engine finished"
-    );
-    assert_eq!(
-        seen.dropped.load(Ordering::SeqCst),
-        0,
-        "the engine connection stays open"
-    );
-    gate.notify_one();
-    until("the lease settles on the answer", || {
-        authority.settled() == vec!["0".to_owned()]
-    })
-    .await;
-    assert_eq!(seen.finished.load(Ordering::SeqCst), 1);
+    for remote in [false, true] {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let (endpoint, seen) = engine(Reply::Paused {
+            head: String::new(),
+            rest: Some(answer()),
+            gate: gate.clone(),
+        })
+        .await;
+        let ingress = if remote {
+            Some(
+                host_ingress::HostIngress::start(
+                    &endpoint,
+                    DEPLOYMENT,
+                    SERVED,
+                    GENERATION,
+                    DeploymentApi::Embeddings,
+                )
+                .await,
+            )
+        } else {
+            None
+        };
+        let mut authority = authority(DeploymentApi::Embeddings, "vllm", &endpoint);
+        Arc::get_mut(&mut authority).unwrap().remote = remote;
+        if let Some(ingress) = &ingress {
+            let authority = Arc::get_mut(&mut authority).unwrap();
+            authority.endpoint.clone_from(&ingress.endpoint);
+            authority.engine_key = host_ingress::gate_key();
+        }
+        let (authority, deps, router) = stack_on(authority);
+        authority.ready.store(true, Ordering::SeqCst);
+        deps.inflight
+            .waiting
+            .set_limits(capyctl_router::queue::WaitLimits {
+                deadline: Duration::from_millis(300),
+                stream_idle: Duration::from_secs(600),
+                ..Default::default()
+            });
+        let (status, answer) =
+            tokio::time::timeout(Duration::from_secs(3), embed(&router, &embed_body()))
+                .await
+                .expect("cut at the request deadline");
+        assert_eq!(status, 504, "{answer}");
+        assert_eq!(answer["code"], "deadline_exceeded");
+        assert_eq!(answer["retryable"], false);
+        assert_eq!(
+            authority.ends(),
+            vec![Some(LeaseEnd::Cancelling { answered: false })]
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            authority.settled().is_empty(),
+            "not before the engine finished"
+        );
+        assert_eq!(
+            seen.dropped.load(Ordering::SeqCst),
+            0,
+            "connection stays open"
+        );
+        assert_eq!(seen.requests.lock().unwrap().len(), 1, "never replayed");
+        if let Some(ingress) = &ingress {
+            assert_eq!(
+                ingress.current_requests(),
+                1,
+                "the cut answer is still read through the host"
+            );
+        }
+        gate.notify_one();
+        until("the lease settles on the answer", || {
+            authority.settled() == vec!["0".to_owned()]
+        })
+        .await;
+        assert_eq!(seen.finished.load(Ordering::SeqCst), 1);
+        if let Some(ingress) = &ingress {
+            until("host forwarding ended", || ingress.current_requests() == 0).await;
+        }
+    }
 }
 
 // T47 T17 (ADR 0036 §4): a cut request whose answer then breaks never
@@ -1028,7 +1068,9 @@ async fn a_cut_answered_by_an_engine_error_settles_on_the_idle_reading() {
         tokio::time::timeout(Duration::from_secs(10), embed(&router, &embed_body()))
             .await
             .expect("cut at the request deadline");
-    assert_eq!(status, 500, "{answer}");
+    assert_eq!(status, 504, "{answer}");
+    assert_eq!(answer["code"], "deadline_exceeded");
+    assert_eq!(answer["retryable"], false);
     assert_eq!(
         authority.ends(),
         vec![Some(LeaseEnd::Cancelling { answered: false })]
@@ -1054,6 +1096,11 @@ async fn a_cut_answered_by_an_engine_error_settles_on_the_idle_reading() {
 // finishes within the bound after it settles the lease on its answer.
 #[tokio::test]
 async fn an_idle_cut_reads_on_from_the_cut() {
+    idle_cut_reads_on_from_the_cut(false).await;
+    idle_cut_reads_on_from_the_cut(true).await;
+}
+
+async fn idle_cut_reads_on_from_the_cut(remote: bool) {
     let gate = Arc::new(tokio::sync::Notify::new());
     let (head, rest) = halves();
     let (endpoint, seen) = engine(Reply::Paused {
@@ -1062,7 +1109,33 @@ async fn an_idle_cut_reads_on_from_the_cut() {
         gate: gate.clone(),
     })
     .await;
-    let (authority, deps, router) = stack(DeploymentApi::Embeddings, &endpoint);
+    let ingress = if remote {
+        Some(
+            host_ingress::HostIngress::start(
+                &endpoint,
+                DEPLOYMENT,
+                SERVED,
+                GENERATION,
+                DeploymentApi::Embeddings,
+            )
+            .await,
+        )
+    } else {
+        None
+    };
+    let mut authority = authority(
+        DeploymentApi::Embeddings,
+        "vllm",
+        ingress
+            .as_ref()
+            .map_or(endpoint.as_str(), |host| host.endpoint.as_str()),
+    );
+    if remote {
+        let configured = Arc::get_mut(&mut authority).unwrap();
+        configured.remote = true;
+        configured.engine_key = host_ingress::gate_key();
+    }
+    let (authority, deps, router) = stack_on(authority);
     deps.inflight
         .waiting
         .set_limits(capyctl_router::queue::WaitLimits {
@@ -1088,6 +1161,13 @@ async fn an_idle_cut_reads_on_from_the_cut() {
         0,
         "the engine connection stays open after the cut"
     );
+    if let Some(ingress) = &ingress {
+        assert_eq!(
+            ingress.current_requests(),
+            1,
+            "host keeps reading after the client cut"
+        );
+    }
     gate.notify_one();
     until("the lease settles on the answer", || {
         authority.settled() == vec!["0".to_owned()]
@@ -1096,6 +1176,11 @@ async fn an_idle_cut_reads_on_from_the_cut() {
     assert_eq!(seen.finished.load(Ordering::SeqCst), 1);
     let (status, _, body) = request.await.unwrap();
     assert_eq!(status, 200);
+    assert!(
+        serde_json::from_slice::<Value>(&body).is_err(),
+        "no complete answer after headers"
+    );
+    assert!(!String::from_utf8_lossy(&body).contains("deadline_exceeded"));
     assert!(
         String::from_utf8(body)
             .unwrap()

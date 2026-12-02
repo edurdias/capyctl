@@ -194,3 +194,22 @@ fn unreadable_lifecycle_state_is_unavailable_not_blocked() {
         LifecycleFault::Conflict(_)
     ));
 }
+
+#[test]
+fn known_lifecycle_state_refusals_remain_conflicts() {
+    use capyctl_store::{
+        lifecycle::LifecycleError, managed_configuration::ManagedConfigurationError,
+    };
+    assert!(matches!(
+        LifecycleFault::from(LifecycleError::AlreadyRunning),
+        LifecycleFault::Conflict(_)
+    ));
+    assert!(matches!(
+        LifecycleFault::from(ManagedConfigurationError::FailedDeploymentNameHeld {
+            deployment_id: "deployment".into(),
+            name: "model".into(),
+            revision: 1,
+        }),
+        LifecycleFault::Conflict(_)
+    ));
+}

@@ -518,6 +518,33 @@ async fn an_engine_error_answer_is_relayed_and_leaves_the_lease_cancelling() {
     assert_eq!(deps.inflight.current(DEPLOYMENT), 0);
 }
 
+// T50 T17 T19 (#343, ADR 0041 §3): the whole extraction answer is due by
+// the deadline; a known timeout is not an engine failure or safe to replay.
+#[tokio::test]
+async fn an_extraction_deadline_is_typed_without_releasing_its_charge() {
+    let engine = capyctl_testkit::HeldEngine::start().await;
+    let (authority, deps, router) = stack(DeploymentApi::Extractions, &engine.endpoint());
+    authority.ready.store(true, Ordering::SeqCst);
+    deps.inflight
+        .waiting
+        .set_limits(capyctl_router::queue::WaitLimits {
+            deadline: Duration::from_millis(150),
+            ..Default::default()
+        });
+    let (status, answer) =
+        tokio::time::timeout(Duration::from_secs(3), decide(&router, &extraction_body()))
+            .await
+            .expect("cut at the extraction deadline");
+    assert_eq!(status, 504, "{answer}");
+    assert_eq!(answer["code"], "deadline_exceeded");
+    assert_eq!(answer["retryable"], false);
+    assert_eq!(
+        authority.ends(),
+        vec![Some(LeaseEnd::Cancelling { answered: false })]
+    );
+    assert!(engine.closed_within(1, Duration::from_secs(3)).await);
+}
+
 const LLAMA_TOO_LARGE: &str =
     r#"{"error":{"message":"input (8195 tokens) is too large to process"}}"#;
 

@@ -209,7 +209,7 @@ pub async fn execute_with(
             add_custom(&target, &request, *yes).await
         }
         Command::EngineList => list(&resolve_target(config, state_dir, env)?).await,
-        Command::EngineRemove { name, drain } => {
+        Command::EngineRemove { name, drain, .. } => {
             let target = write_target(config, state_dir, env)?;
             Ok(host_admin::remove(&target, name, *drain, &ControlSocket(&target.socket)).await?)
         }

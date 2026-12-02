@@ -28,6 +28,12 @@ pub enum ManagedConfigurationError {
     RevisionConflict,
     #[error("route or deployment name conflict")]
     RouteConflict,
+    #[error("deployment name {name} is held by an earlier failed deployment")]
+    FailedDeploymentNameHeld {
+        deployment_id: String,
+        name: String,
+        revision: i64,
+    },
     #[error("runtime retained")]
     RuntimeRetained,
     #[error("current resource policy required")]
@@ -1098,12 +1104,27 @@ fn ensure_routes(tx: &Transaction<'_>, name: &str, routes: &[String], own: &str)
     if ambiguous {
         return Err(ManagedConfigurationError::RouteConflict);
     }
-    let name_exists: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM deployments WHERE name=?1 AND id!=?2)",
-        params![name, own],
-        |r| r.get(0),
-    )?;
-    if name_exists {
+    let owner: Option<(String, i64, bool)> = tx
+        .query_row(
+            "SELECT d.id,d.revision,COALESCE((
+           SELECT o.state='failed' OR (o.state='pending' AND COALESCE((
+             SELECT j.state='given_up' FROM journal_entries j WHERE j.operation_id=o.id
+               ORDER BY j.rowid DESC LIMIT 1),0))
+           FROM operations o WHERE o.deployment_id=d.id AND o.kind='initialize'
+             ORDER BY o.rowid DESC LIMIT 1),0)
+         FROM deployments d WHERE d.name=?1 AND d.id!=?2",
+            params![name, own],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    if let Some((deployment_id, revision, failed)) = owner {
+        if failed {
+            return Err(ManagedConfigurationError::FailedDeploymentNameHeld {
+                deployment_id,
+                name: name.to_owned(),
+                revision,
+            });
+        }
         return Err(ManagedConfigurationError::RouteConflict);
     }
     for route in routes {

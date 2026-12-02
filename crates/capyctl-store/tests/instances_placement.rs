@@ -478,6 +478,197 @@ fn an_explicit_start_spreads_instances_with_their_own_fences_and_owners() {
         .all(|i| i.observed_state == "ready" && i.devices.is_some()));
 }
 
+// T08 (#344): all Ready is distinct from retained uncertainty, including a
+// deployment with several instances; one uncertain sibling is not success.
+#[test]
+fn repeated_start_distinguishes_all_ready_from_retained_uncertainty() {
+    let t = two_hosts("32GiB");
+    let id = t.deploy("deploy", json!({"instances": 2})).deployment_id;
+    all_ready(&t, &id, "start");
+    let start = |scope, key| {
+        t.store.accept_scoped_start_command(
+            &t.session,
+            "owner",
+            &id,
+            scope,
+            t.revision(&id),
+            key,
+            NOW,
+            DEADLINE,
+            None,
+        )
+    };
+    assert_eq!(
+        start(StartScope::All, "again").unwrap_err().to_string(),
+        "deployment is already running"
+    );
+    assert_eq!(
+        start(StartScope::Instance(0), "one")
+            .unwrap_err()
+            .to_string(),
+        "deployment is already running"
+    );
+    t.sql.execute(
+        "UPDATE runtime_bindings SET state='uncertain' WHERE deployment_id=?1 AND instance_index=1",
+        [&id],
+    ).unwrap();
+    assert_eq!(
+        start(StartScope::All, "uncertain").unwrap_err().to_string(),
+        "retained runtime requires cleanup"
+    );
+    assert_eq!(
+        start(StartScope::Instance(0), "healthy")
+            .unwrap_err()
+            .to_string(),
+        "deployment is already running"
+    );
+}
+
+#[test]
+fn an_on_demand_start_racing_readiness_keeps_the_capacity_recheck() {
+    let t = two_hosts("32GiB");
+    let id = t.deploy("deploy", json!({"instances": 2})).deployment_id;
+    all_ready(&t, &id, "start");
+    let error = t
+        .store
+        .accept_scoped_start_command(
+            &t.session,
+            "owner",
+            &id,
+            StartScope::OnDemand,
+            t.revision(&id),
+            "on-demand",
+            NOW,
+            DEADLINE,
+            None,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            capyctl_store::lifecycle::LifecycleError::CapacityBlocked(None)
+        ),
+        "{error}"
+    );
+}
+
+// #344: snapshot hints must use the same ownership evidence as start, not
+// just the Ready label. Reading hints and refused starts release nothing.
+#[test]
+fn ready_hints_preserve_uncertain_leases_and_unfinished_runs() {
+    use capyctl_store::snapshot::ActionRefusal;
+
+    for uncertain_lease in [false, true] {
+        let t = two_hosts("32GiB");
+        let id = t.deploy("deploy", json!({"instances": 2})).deployment_id;
+        all_ready(&t, &id, "start");
+        if uncertain_lease {
+            t.sql.execute(
+                "INSERT INTO request_leases(id,deployment_id,revision,generation,session_id,disposition,instance_index)
+                 SELECT 'uncertain',deployment_id,revision,generation,'session','uncertain',instance_index
+                   FROM deployment_instances WHERE deployment_id=?1 AND instance_index=1",
+                [&id],
+            ).unwrap();
+        } else {
+            t.sql.execute(
+                "INSERT INTO operations(id,deployment_id,kind,state) VALUES('unfinished',?1,'reconcile','pending')",
+                [&id],
+            ).unwrap();
+            t.sql.execute(
+                "INSERT INTO lifecycle_runs(operation_id,deployment_id,revision,generation,session_id,action,state,deadline_ms,plan_json,instance_index)
+                 SELECT 'unfinished',deployment_id,revision,generation,session_id,'reconcile','running',deadline_ms,plan_json,instance_index
+                   FROM lifecycle_runs WHERE deployment_id=?1 AND instance_index=1",
+                [&id],
+            ).unwrap();
+        }
+        let ownership = || {
+            t.sql.query_row(
+            "SELECT (SELECT group_concat(id || ':' || state || ':' || identities_json) FROM runtime_bindings WHERE deployment_id=?1),
+                    (SELECT group_concat(owner_id || ':' || footprint_json) FROM resource_owners WHERE deployment_id=?1),
+                    (SELECT COUNT(*) FROM request_leases WHERE deployment_id=?1),
+                    (SELECT COUNT(*) FROM lifecycle_runs WHERE deployment_id=?1)",
+            [&id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)),
+        ).unwrap()
+        };
+        let before = ownership();
+        let status = t.status(&id);
+        assert_eq!(
+            status.actions[0].refusal,
+            Some(ActionRefusal::RuntimeRetained),
+            "uncertain lease: {uncertain_lease}"
+        );
+        assert_eq!(
+            status.instances[0].actions[0].refusal,
+            Some(ActionRefusal::AlreadyRunning)
+        );
+        assert_eq!(
+            status.instances[1].actions[0].refusal,
+            Some(ActionRefusal::RuntimeRetained)
+        );
+        for (scope, code) in [
+            (StartScope::All, "retained runtime requires cleanup"),
+            (StartScope::Instance(0), "deployment is already running"),
+            (StartScope::Instance(1), "retained runtime requires cleanup"),
+        ] {
+            assert_eq!(
+                t.store
+                    .accept_scoped_start_command(
+                        &t.session, "owner", &id, scope, 1, "refused", NOW, DEADLINE, None,
+                    )
+                    .unwrap_err()
+                    .to_string(),
+                code,
+            );
+        }
+        assert_eq!(
+            ownership(),
+            before,
+            "hints and refusals preserve durable ownership"
+        );
+    }
+}
+
+// A Ready sibling must not hide the placement refusal of the missing instance.
+#[test]
+fn a_ready_sibling_does_not_turn_a_partial_start_into_cleanup_guidance() {
+    let t = two_hosts("32GiB");
+    let id = t
+        .deploy(
+            "deploy",
+            json!({
+                "instances": 2,
+                "placement": {"hosts": ["spark-a", "spark-b"], "max_per_host": 1}
+            }),
+        )
+        .deployment_id;
+    let eligible = BTreeSet::from(["host-a".to_owned()]);
+    t.start(&id, "one", StartScope::Instance(0), Some(&eligible));
+    let (step, _, host) = &t.planned(&id)[0];
+    t.ready(step, host, 100);
+    let refused = t
+        .store
+        .accept_scoped_start_command(
+            &t.session,
+            "owner",
+            &id,
+            StartScope::All,
+            1,
+            "all",
+            NOW,
+            DEADLINE,
+            Some(&eligible),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            capyctl_store::lifecycle::LifecycleError::CapacityBlocked(Some(_))
+        ),
+        "{refused}"
+    );
+}
+
 /// Owner decision Q7: stopping one instance stops only it, with verified
 /// cleanup and its own accounting released; the other keeps serving and the
 /// deployment is `ready` and `degraded` meanwhile.

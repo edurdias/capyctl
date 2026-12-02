@@ -157,8 +157,8 @@ async fn a_role_warns_when_its_limits_exceed_the_memory_available() {
     let hosts = role.json(&["list", "hosts"]).await;
     let warnings = &hosts["hosts"][0]["session"]["memory_warnings"];
     const WARNING: &str = "unified memory has 10.0 GiB available, less than its 16.0 GiB \
-        managed limit plus its 6.4 GiB free reserve (22.4 GiB): a deployment near the limit \
-        cannot be admitted until 12.4 GiB more is free";
+        managed limit plus its 6.4 GiB remaining reserve (22.4 GiB): a deployment near the limit \
+        cannot be admitted until 12.4 GiB more is free; lower host.resource_policy.memory.system.managed_limit to at most 3686MiB at this snapshot";
     assert_eq!(warnings, &serde_json::json!([WARNING]), "{hosts}");
     let (ok, text, _) = role.run(&["list", "hosts"]).await;
     assert!(ok, "{text}");

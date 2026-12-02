@@ -683,7 +683,7 @@ async fn a_publication_warns_when_limits_exceed_available_memory() {
     for figure in [
         "unified memory has 1.0 GiB available",
         "managed limit plus its",
-        "free reserve",
+        "remaining reserve",
         "cannot be admitted until",
     ] {
         assert!(warnings[0].contains(figure), "{figure}: {warnings:?}");

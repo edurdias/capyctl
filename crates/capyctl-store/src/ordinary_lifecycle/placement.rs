@@ -645,6 +645,45 @@ fn selected_footprint<'a>(
     }
 }
 
+/// Shared ownership predicate over `instance_runtime i`. Ready/live ownership
+/// is expected, unlike retained ownership whose outcome is uncertain. An
+/// active group plan is healthy only while every member is launched in this
+/// instance's current generation. Snapshot hints reuse this in their batched
+/// read; it grants no lifecycle authority.
+pub(crate) const ALREADY_RUNNING: &str =
+    "i.lifecycle='active' AND i.desired_state='ready' AND i.observed_state='ready'
+     AND i.admission_enabled=1 AND i.dispatch_enabled=1 AND i.suspended=0
+     AND EXISTS(SELECT 1 FROM runtime_bindings b
+       WHERE b.deployment_id=i.id AND b.instance_index=i.instance_index
+         AND b.revision=i.revision AND b.state='live')
+     AND NOT EXISTS(SELECT 1 FROM runtime_bindings held
+       WHERE held.deployment_id=i.id AND held.instance_index=i.instance_index
+         AND held.state NOT IN ('live','released'))
+     AND NOT EXISTS(SELECT 1 FROM lifecycle_runs r
+       WHERE r.deployment_id=i.id AND r.instance_index=i.instance_index
+         AND r.state NOT IN ('succeeded','failed'))
+     AND NOT EXISTS(SELECT 1 FROM request_leases l
+       WHERE l.deployment_id=i.id AND l.instance_index=i.instance_index AND l.disposition='uncertain')
+     AND NOT EXISTS(SELECT 1 FROM group_plans g
+       WHERE g.deployment_id=i.id AND g.instance_index=i.instance_index AND g.state!='settled'
+         AND (g.generation!=i.current_generation OR EXISTS(
+           SELECT 1 FROM group_members m WHERE m.deployment_id=g.deployment_id
+             AND m.instance_index=g.instance_index AND m.generation=g.generation AND m.state!='launched')))";
+
+fn already_running(
+    tx: &Transaction<'_>,
+    deployment: &str,
+    instance: u32,
+) -> Result<bool, LifecycleError> {
+    static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "SELECT EXISTS(SELECT 1 FROM instance_runtime i
+               WHERE i.id=?1 AND i.instance_index=?2 AND {ALREADY_RUNNING})"
+        )
+    });
+    Ok(tx.query_row(&SQL, params![deployment, instance], |r| r.get(0))?)
+}
+
 /// ADR 0013 §4, §5: get instance `instance` ready for a start: join a start in
 /// flight, or place it and fence it on the deployment's current revision with
 /// its own generation (drawn from the deployment's counter the first time).
@@ -1109,6 +1148,7 @@ impl crate::Store {
             return Err(LifecycleError::Disabled);
         }
         let mut first: Option<Start> = None;
+        let mut all_running = true;
         let mut refusal: Option<LifecycleError> = None;
         let mut blocked = false;
         // SPEC §14: why the first instance that fit nowhere was refused.
@@ -1146,6 +1186,7 @@ impl crate::Store {
             let mut undo = false;
             match prepared {
                 Prepared::Joined(fence) => {
+                    all_running = false;
                     match Self::accept_start_in_transaction(
                         tx, s, &fence, now, deadline, true, None,
                     ) {
@@ -1159,9 +1200,15 @@ impl crate::Store {
                     }
                 }
                 Prepared::Running => {
-                    refusal.get_or_insert(LifecycleError::RuntimeRetained);
+                    if scope != StartScope::OnDemand
+                        && !already_running(tx, deployment_id, instance)?
+                    {
+                        all_running = false;
+                        refusal.get_or_insert(LifecycleError::RuntimeRetained);
+                    }
                 }
                 Prepared::Placed(fence, changed) => {
+                    all_running = false;
                     match Self::accept_start_in_transaction(
                         tx, s, &fence, now, deadline, true, None,
                     )
@@ -1185,6 +1232,7 @@ impl crate::Store {
                     }
                 }
                 Prepared::Unplaceable(code, why, reason, beyond) => {
+                    all_running = false;
                     blocked = true;
                     detail.get_or_insert(why);
                     needs_empty_host &= code == "startup_requires_empty_host";
@@ -1218,6 +1266,9 @@ impl crate::Store {
         let gate = gated.flatten();
         match first {
             Some(start) => Ok(start),
+            None if all_running && scope != StartScope::OnDemand => {
+                Err(LifecycleError::AlreadyRunning)
+            }
             None if blocked && refusal.is_none() && needs_empty_host => {
                 Err(LifecycleError::StartupRequiresEmptyHost)
             }

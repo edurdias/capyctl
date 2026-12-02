@@ -548,8 +548,34 @@ async fn deploy_activate_gives_up_after_the_initialize_window() {
         all.contains("capyctl start deployment first-model --wait"),
         "{all}"
     );
+    for needle in [
+        "was created",
+        "still exists",
+        &format!("capyctl delete deployment {DEPLOYMENT_ID} --stop"),
+        "--revision 1 --file",
+    ] {
+        assert!(all.contains(needle), "{needle}: {all}");
+    }
     assert_eq!(state.starts.load(Ordering::SeqCst), 0);
     assert_eq!(state.refused_starts.load(Ordering::SeqCst), 0);
+    let json_root = private_dir();
+    let output = deploy(json_root.path(), address, &["--activate", "--json"]).await;
+    assert_eq!(output.status.code(), Some(10), "{}", text(&output));
+    let all = text(&output);
+    let error: Value = all
+        .lines()
+        .find_map(|line| serde_json::from_str(line).ok())
+        .unwrap_or_else(|| panic!("no JSON error: {all}"));
+    assert_eq!(error["code"], "activation_timeout");
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.contains("was created and still exists"),
+        "{message}"
+    );
+    assert!(
+        message.contains(&format!("capyctl delete deployment {DEPLOYMENT_ID} --stop")),
+        "{message}"
+    );
 }
 
 // T08: without `--activate` the deploy stays asynchronous and says what
@@ -775,6 +801,52 @@ async fn start(root: &Path, address: std::net::SocketAddr, extra: &[&str]) -> Ou
     })
     .await
     .unwrap()
+}
+
+// T08 (#344, ADR 0021): both formats preserve the state-specific server
+// refusal and the existing nonzero command-rejected convention.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repeated_start_says_already_running_in_text_and_json() {
+    use axum::{http::StatusCode, routing, Json, Router};
+    let app = Router::new()
+        .route("/management/v1/snapshot", routing::get(|| async {
+            Json(json!({"operations": [], "deployments": [{
+                "id": DEPLOYMENT_ID, "name": "first-model", "revision": "1",
+                "observed_state": "ready", "desired_state": "ready",
+                "timeouts": {"initialize_ms": 60_000, "request_deadline_ms": 600_000},
+                "checkpoint_digest": {"state": "recorded", "provisional": false}
+            }]}))
+        }))
+        .route(&format!("/management/v1/deployments/{DEPLOYMENT_ID}/actions"), routing::post(|| async {
+            (StatusCode::CONFLICT, Json(json!({"api_version":"1", "error":{
+                "code":"deployment_already_running", "message":"The deployment is already running; no start is needed",
+                "retryable":false, "operation_id":null, "details":{}
+            }})))
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    for extra in [
+        vec![],
+        vec!["--json"],
+        vec!["--wait"],
+        vec!["--wait", "--json"],
+    ] {
+        let root = private_dir();
+        let output = start(root.path(), address, &extra).await;
+        let all = text(&output);
+        assert_eq!(output.status.code(), Some(2), "{all}");
+        assert!(all.contains("deployment_already_running"), "{all}");
+        assert!(all.contains("already running"), "{all}");
+        assert!(!all.contains("verified cleanup"), "{all}");
+        if extra.contains(&"--json") {
+            let error: Value = all
+                .lines()
+                .find_map(|line| serde_json::from_str(line).ok())
+                .unwrap_or_else(|| panic!("no JSON error: {all}"));
+            assert_eq!(error["code"], "command_rejected", "{error}");
+        }
+    }
 }
 
 // T08 (SPEC §6.4): `start` right after `stop`, while the stop is still

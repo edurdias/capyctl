@@ -90,9 +90,20 @@ impl std::fmt::Display for AvailableShortfall {
     }
 }
 
-/// Bytes shown to the operator, in GiB with one decimal.
+/// Operator-facing binary quantities: GiB, MiB, KiB, or integral bytes.
 pub fn gib(bytes: i64) -> String {
-    format!("{:.1} GiB", bytes.max(0) as f64 / (1u64 << 30) as f64)
+    let bytes = bytes.max(0);
+    for (unit, scale) in [("GiB", 1 << 30), ("MiB", 1 << 20), ("KiB", 1 << 10)] {
+        // Promote values whose one-decimal display would round to 1024.
+        if bytes >= scale || (scale > (1 << 10) && bytes >= scale - scale / 20480) {
+            let bytes = bytes.max(scale);
+            if scale < (1 << 30) && bytes % scale == 0 {
+                return format!("{} {unit}", bytes / scale);
+            }
+            return format!("{:.1} {unit}", bytes as f64 / scale as f64);
+        }
+    }
+    format!("{bytes} B")
 }
 
 /// ADR 0035 §8 / SPEC §7.2: name at most three largest outside GPU holders.
@@ -117,10 +128,10 @@ pub fn outside_processes_reason(outside: Option<&OutsideProcesses>) -> Option<St
         }
         write!(
             reason,
-            "PID {} {} ({:.1} GiB",
+            "PID {} {} ({}",
             process.pid,
             process.name.as_deref().unwrap_or("unknown"),
-            process.bytes as f64 / (1u64 << 30) as f64
+            gib(i64::try_from(process.bytes).unwrap_or(i64::MAX))
         )
         .expect("writing to a string");
         if process.other_capyctl {
@@ -179,7 +190,7 @@ pub fn headroom_warning(
         String::new()
     };
     let mut warning = format!(
-        "{} memory has {} available{held}, less than its {} managed limit plus its {} free \
+        "{} memory has {} available{held}, less than its {} managed limit plus its {} remaining \
          reserve ({}): a deployment near the limit cannot be admitted until {} more is free",
         local_domain(&limit.domain),
         gib(observation.available_bytes),
@@ -188,6 +199,25 @@ pub fn headroom_warning(
         gib(needed),
         gib(needed - covered)
     );
+    let enrolled = limit.domain.starts_with("host/");
+    let suggested_mib = observation.available_bytes.saturating_sub(reserve).max(0) / (1 << 20);
+    if !enrolled && limit.reserve_absorbs_unmanaged {
+        warning.push_str("; a card's limit is derived from the card and is not settable");
+    } else if charged_bytes == 0 && suggested_mib > 0 {
+        let setting = if enrolled {
+            format!(
+                "the host's resource_policy.domains.{}.managed_limit",
+                local_domain(&limit.domain)
+            )
+        } else {
+            "host.resource_policy.memory.system.managed_limit".into()
+        };
+        write!(
+            warning,
+            "; lower {setting} to at most {suggested_mib}MiB at this snapshot"
+        )
+        .expect("writing to a string");
+    }
     if let Some(reason) = outside_processes_reason(observation.outside_processes.as_ref()) {
         write!(warning, "; {reason}").expect("writing to a string");
     }
@@ -501,6 +531,74 @@ pub fn validate_device_coverage(r: &RecipeFootprints) -> Result<(), ResourceErro
         }
     }
     Ok(())
+}
+
+#[test]
+fn operator_quantities_preserve_small_nonzero_values() {
+    for (bytes, expected) in [
+        (-1, "0 B"),
+        (0, "0 B"),
+        (1, "1 B"),
+        (1023, "1023 B"),
+        (1024, "1 KiB"),
+        ((1 << 20) - 1, "1 MiB"),
+        (1 << 20, "1 MiB"),
+        (43 << 20, "43 MiB"),
+        ((1 << 30) - 1, "1.0 GiB"),
+        (1 << 30, "1.0 GiB"),
+    ] {
+        assert_eq!(gib(bytes), expected);
+    }
+}
+
+#[test]
+fn headroom_names_remaining_reserve_and_current_integral_mib_limit() {
+    let limit = MemoryLimit {
+        domain: "host/1:h/domain/gpu0".into(),
+        managed_bytes: 7936 << 20,
+        free_reserve_bytes: 256 << 20,
+        reserve_absorbs_unmanaged: true,
+        host_kv_bytes: None,
+        parked_bytes: None,
+    };
+    let mut observation = MemoryObservation {
+        outside_processes: None,
+        domain: "gpu0".into(),
+        capacity_bytes: 8192 << 20,
+        available_bytes: 7893 << 20,
+        sampled_at_ms: 1,
+    };
+    let warning = headroom_warning(&limit, &observation, 0).unwrap();
+    assert!(warning.contains("0 B remaining reserve"), "{warning}");
+    assert!(warning.contains("43 MiB more"), "{warning}");
+    assert!(
+        warning.contains("managed_limit to at most 7893MiB at this snapshot"),
+        "{warning}"
+    );
+    observation.available_bytes += (1 << 20) - 1;
+    let warning = headroom_warning(&limit, &observation, 2 << 20).unwrap();
+    assert!(!warning.contains("to at most"), "{warning}");
+    let limit = MemoryLimit {
+        reserve_absorbs_unmanaged: false,
+        ..limit
+    };
+    let warning = headroom_warning(&limit, &observation, 0).unwrap();
+    assert!(warning.contains("256 MiB remaining reserve"), "{warning}");
+    assert!(
+        warning.contains("managed_limit to at most 7637MiB at this snapshot"),
+        "{warning}"
+    );
+    observation.available_bytes = 0;
+    let warning = headroom_warning(&limit, &observation, 0).unwrap();
+    assert!(!warning.contains("to at most"), "{warning}");
+    let standalone = MemoryLimit {
+        domain: "gpu0".into(),
+        reserve_absorbs_unmanaged: true,
+        ..limit
+    };
+    let warning = headroom_warning(&standalone, &observation, 0).unwrap();
+    assert!(warning.contains("not settable"), "{warning}");
+    assert!(!warning.contains("to at most"), "{warning}");
 }
 
 #[test]

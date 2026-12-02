@@ -870,12 +870,12 @@ pub fn pool_basis_for_effective(
     })
 }
 
-/// `bytes` as whole GiB (`12 GiB`), or GiB to one decimal.
+/// Use the shared operator memory units, preserving small nonzero pools.
 fn gib_text(bytes: u64) -> String {
-    if bytes.is_multiple_of(GIB) {
+    if bytes >= GIB && bytes.is_multiple_of(GIB) {
         format!("{} GiB", bytes / GIB)
     } else {
-        format!("{:.1} GiB", bytes as f64 / GIB as f64)
+        capyctl_domain::resources::gib(bytes.min(i64::MAX as u64) as i64)
     }
 }
 
@@ -1863,6 +1863,14 @@ pub fn listed_view(listed: &Result<String, LmcacheOff>) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
+    // T14: cache diagnostics retain small quantities without changing pool sizing.
+    #[test]
+    fn pool_memory_text_preserves_small_quantities() {
+        assert_eq!(gib_text(43 * (1 << 20)), "43 MiB");
+        assert_eq!(gib_text(0), "0 B");
+        assert_eq!(gib_text(12 * GIB), "12 GiB");
+    }
+
     use super::*;
 
     // T45 (ADR 0033 §14): every reason has one code and parses back.

@@ -412,14 +412,13 @@ pub(super) struct Growth {
 impl Growth {
     /// The evidence a stop the bound decided records.
     pub(super) fn reason(&self) -> String {
-        const GIB: f64 = (1u64 << 30) as f64;
         format!(
-            "its parked charge on {} grew from {:.1} GiB at its first park to {:.1} GiB, \
-             past the {:.1} GiB of growth the host's parked_growth_limit allows",
+            "its parked charge on {} grew from {} at its first park to {}, \
+             past the {} of growth the host's parked_growth_limit allows",
             self.domain,
-            self.first_bytes as f64 / GIB,
-            self.last_bytes as f64 / GIB,
-            self.bound_bytes as f64 / GIB,
+            capyctl_domain::resources::gib(self.first_bytes),
+            capyctl_domain::resources::gib(self.last_bytes),
+            capyctl_domain::resources::gib(self.bound_bytes),
         )
     }
 }

@@ -538,6 +538,7 @@ dependencies = [
  "async-trait",
  "axum",
  "capyctl-adapters",
+ "capyctl-agent",
  "capyctl-config",
  "capyctl-controller",
  "capyctl-domain",
