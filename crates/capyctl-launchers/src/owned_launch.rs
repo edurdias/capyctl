@@ -30,6 +30,10 @@ const OBSERVATION_ATTEMPTS: u32 = 8;
 /// The host's POSIX shared-memory directory.
 const DEV_SHM: &str = "/dev/shm";
 
+/// ADR 0034: stop tools are recreated between lifecycle operations. Keep
+/// allocated ports with exact kernel identities, not with a tools instance.
+static FD_PORTS: std::sync::Mutex<Vec<(ProcessIdentity, u16)>> = std::sync::Mutex::new(Vec::new());
+
 /// The association is shared across threads because the builder's process tools
 /// are, so it carries the `Send + Sync` bounds the trait itself does not impose on
 /// its other, single-threaded callers.
@@ -225,7 +229,22 @@ impl OwnedProcessLaunch for DurableProcessLaunch {
         incarnation: &str,
         cmd: &RenderedCommand,
     ) -> Result<ProcessIdentity, RuntimeError> {
-        self.spawn_as(incarnation, SpawnRole::Lmcache, cmd, None)
+        let identity = self.spawn_as(incarnation, SpawnRole::Lmcache, cmd, None)?;
+        // This argv is CapyCTL's rendered server command, never a process
+        // discovered by name or a port found by scanning shared memory.
+        if let Some(port) = cmd
+            .argv
+            .windows(2)
+            .find(|pair| pair[0] == "--port")
+            .and_then(|pair| pair[1].parse::<u16>().ok())
+            .filter(|port| *port != 0)
+        {
+            FD_PORTS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((identity.clone(), port));
+        }
+        Ok(identity)
     }
 
     fn spawn_durable_wake(
@@ -368,12 +387,35 @@ impl DurableProcessLaunch {
         grace: Duration,
         lmcache: bool,
     ) -> Result<bool, RuntimeError> {
+        let sockets: Vec<_> = FD_PORTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|(server, _)| {
+                identities
+                    .iter()
+                    .any(|identity| identity.same_process(server))
+            })
+            .filter_map(|(_, port)| crate::launch_shm::fd_socket(&self.shm_root, *port))
+            .collect();
         let escalated = self.terminate_groups(identities, grace)?;
         // Every recorded identity is proven gone here, and only here.
         self.remove_server_shm(identities);
         if lmcache {
             // ADR 0033 A5: and the files its engines left.
             crate::launch_shm::after_verified_stop(&self.shm_root, identities);
+            for (path, key) in sockets {
+                crate::launch_shm::remove_fd_socket(&path, key);
+            }
+            FD_PORTS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .retain(|(server, port)| {
+                    !identities
+                        .iter()
+                        .any(|identity| identity.same_process(server))
+                        || crate::launch_shm::fd_socket(&self.shm_root, *port).is_some()
+                });
         }
         Ok(escalated)
     }

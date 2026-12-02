@@ -58,10 +58,12 @@ pub(crate) fn after_verified_stop(root: &Path, identities: &[ProcessIdentity]) {
     let Some(prefix) = prefix(root) else {
         return;
     };
-    let (servers, engines): (Vec<_>, Vec<_>) = identities
+    let servers: Vec<_> = identities
         .iter()
-        .partition(|identity| identity.is_lmcache());
-    let mut candidates = engine_files(root, &engines);
+        .filter(|identity| identity.is_lmcache())
+        .collect();
+    // ADR 0034: CPU wrappers may be created by either owned group.
+    let mut candidates = engine_files(root, &identities.iter().collect::<Vec<_>>());
     if !servers.is_empty() {
         let stopped: HashSet<Holder> = servers
             .iter()
@@ -137,7 +139,10 @@ fn engine_files(root: &Path, engines: &[&ProcessIdentity]) -> Vec<(PathBuf, File
                 .file_name()
                 .to_str()
                 .and_then(|name| creator(name, uid))
-                .is_some_and(|pid| pids.contains(&pid))
+                .is_some_and(|pid| {
+                    pids.contains(&pid)
+                        && !crate::subreaper::proc_stat(pid).is_some_and(|stat| !stat.exited())
+                })
         })
         .filter_map(|entry| {
             let path = entry.path();
@@ -157,10 +162,20 @@ fn creator(name: &str, uid: u32) -> Option<u32> {
         let parsed = u32::from_str_radix(pid, 16).ok()?;
         return (format!("{parsed:x}") == pid).then_some(parsed);
     }
-    let mut parts = name.strip_prefix("torch_")?.split('_');
-    let (pid, first, second) = (parts.next()?, parts.next()?, parts.next()?);
-    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
-    if parts.next().is_some() || !digits(first) || !digits(second) {
+    let (rest, counters) = if let Some(rest) = name.strip_prefix("lmcache_kv_") {
+        (rest, 1)
+    } else {
+        (name.strip_prefix("torch_")?, 2)
+    };
+    let mut parts = rest.split('_');
+    let pid = parts.next()?;
+    for _ in 0..counters {
+        let part = parts.next()?;
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+    }
+    if parts.next().is_some() {
         return None;
     }
     let parsed: u32 = pid.parse().ok()?;
@@ -170,11 +185,14 @@ fn creator(name: &str, uid: u32) -> Option<u32> {
 /// (device, inode) of a regular file (never followed through a symlink) this
 /// user owns with no group or other access.
 fn private_key(path: &Path) -> Option<FileKey> {
-    let metadata = std::fs::symlink_metadata(path).ok()?;
-    (metadata.file_type().is_file()
-        && metadata.uid() == nix::unistd::geteuid().as_raw()
-        && metadata.mode() & 0o077 == 0)
+    let metadata = owned_metadata(path, nix::unistd::geteuid().as_raw())?;
+    (metadata.file_type().is_file() && metadata.mode() & 0o077 == 0)
         .then(|| (metadata.dev(), metadata.ino()))
+}
+
+fn owned_metadata(path: &Path, uid: u32) -> Option<std::fs::Metadata> {
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    (metadata.uid() == uid).then_some(metadata)
 }
 
 /// `root` resolved (mappings and descriptors name the resolved path), with a
@@ -255,6 +273,56 @@ fn holders(prefix: &str, targets: &HashSet<FileKey>) -> Option<HashMap<FileKey, 
     Some(found)
 }
 
+/// ADR 0034 / SPEC §13.2: only the exact allocated port's socket, owned by
+/// this uid, observed before stopping its recorded server.
+pub(crate) fn fd_socket(root: &Path, port: u16) -> Option<(PathBuf, FileKey)> {
+    use std::os::unix::fs::FileTypeExt;
+    let path = root.join(format!("lmcache_fd_{port}.sock"));
+    let metadata = owned_metadata(&path, nix::unistd::geteuid().as_raw())?;
+    metadata
+        .file_type()
+        .is_socket()
+        .then(|| (path, (metadata.dev(), metadata.ino())))
+}
+
+/// A bound socket appears in the kernel table even when its owner is not
+/// listening or is another user. Visibility failure is not absence.
+pub(crate) fn remove_fd_socket(path: &Path, key: FileKey) {
+    let Ok(table) = std::fs::read_to_string("/proc/net/unix") else {
+        return;
+    };
+    let Some(name) = path.to_str() else {
+        return;
+    };
+    if table
+        .lines()
+        .any(|line| line.split_whitespace().nth(7) == Some(name))
+    {
+        return;
+    }
+    let Some(port) = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix("lmcache_fd_"))
+        .and_then(|name| name.strip_suffix(".sock"))
+        .and_then(|port| port.parse().ok())
+    else {
+        return;
+    };
+    if fd_socket(path.parent().unwrap_or(Path::new("")), port)
+        .is_some_and(|(_, current)| current == key)
+    {
+        if let Err(error) = std::fs::remove_file(path) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                capyctl_domain::role_log::notice(
+                    capyctl_domain::role_log::Level::Warning,
+                    &format!("a stopped LMCache server's FD socket was not removed: {error}"),
+                );
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::creator;
@@ -265,6 +333,7 @@ mod tests {
     fn only_the_exact_driver_and_torch_names_carry_a_creator() {
         assert_eq!(creator("cuda.shm.3e8.6fca.1", 0x3e8), Some(0x6fca));
         assert_eq!(creator("torch_28618_2793364754_0", 0x3e8), Some(28618));
+        assert_eq!(creator("lmcache_kv_28618_0", 0x3e8), Some(28618));
         for name in [
             "cuda.shm.3e9.6fca.1",
             "cuda.shm.3e8.06fca.1",
@@ -276,9 +345,91 @@ mod tests {
             "torch_28618_1_0_0",
             "torch_28618_x_0",
             "torch__1_0",
+            "lmcache_kv_028618_0",
+            "lmcache_kv_28618_",
+            "lmcache_kv_28618_x",
+            "lmcache_kv_28618_0_extra",
+            "lmcache_kv__0",
             "sglang_loads_c3ddbf4a3e2e_84b4f33a.shm",
         ] {
             assert_eq!(creator(name, 0x3e8), None, "{name}");
         }
+    }
+}
+
+#[cfg(test)]
+mod fd_tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+
+    // T45 T12 (ADR 0034): even an allocated name is retained while bound,
+    // and replacement, symlink and ordinary-file names are not authority.
+    #[test]
+    fn fd_socket_requires_ownership_type_identity_and_absence() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("lmcache_fd_41001.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let (_, key) = fd_socket(root.path(), 41001).unwrap();
+        remove_fd_socket(&path, key);
+        assert!(path.exists());
+        drop(listener);
+        std::fs::remove_file(&path).unwrap();
+        let replacement = UnixListener::bind(&path).unwrap();
+        remove_fd_socket(&path, key);
+        assert!(path.exists());
+        drop(replacement);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, b"not a socket").unwrap();
+        assert!(fd_socket(root.path(), 41001).is_none());
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink("missing", &path).unwrap();
+        assert!(fd_socket(root.path(), 41001).is_none());
+    }
+}
+
+#[cfg(test)]
+mod ownership_tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+
+    // T45 (SPEC §13.2): real artifacts of a different uid are rejected.
+    // Select the inspecting uid explicitly so this runs without privilege.
+    #[test]
+    fn cpu_segment_and_socket_require_the_inspecting_uid() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("lmcache_kv_123_0");
+        std::fs::write(&file, b"kv").unwrap();
+        let socket = root.path().join("lmcache_fd_41000.sock");
+        let _listener = UnixListener::bind(&socket).unwrap();
+        let uid = nix::unistd::geteuid().as_raw();
+        for path in [&file, &socket] {
+            assert!(owned_metadata(path, uid).is_some());
+            assert!(owned_metadata(path, uid + 1).is_none());
+            assert!(path.exists());
+        }
+    }
+
+    // T45 T12: an embedded recorded pid is not permission to remove a
+    // segment when that pid is currently alive (including reuse).
+    #[test]
+    fn a_live_creator_is_not_a_cleanup_candidate() {
+        use std::os::unix::fs::OpenOptionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let pid = std::process::id();
+        let path = root.path().join(format!("lmcache_kv_{pid}_0"));
+        std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        let identity = ProcessIdentity {
+            role: "api".into(),
+            pid,
+            boot_id: String::new(),
+            start_ticks: 0,
+        };
+        assert!(engine_files(root.path(), &[&identity]).is_empty());
+        assert!(path.exists());
     }
 }

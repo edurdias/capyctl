@@ -108,6 +108,7 @@ the stated environments remain required.
 | llama.cpp 1.1.0 chat/decision/embedding arms | Stable tag recognition, 1.x version handling, protected UI/proxy/media controls and dynamic-cache retention refusal (ADR 0029). | 14, llamacpp |
 | Native TensorFold 1.3.7 main/P3 arms | Current native ownership/capability/library/metrics audit (ADR 0039), without replacing exact 1.0.0/1.1.5 rows. | 15, tensorfold |
 | LMCache 0.5.8 arms | Relocated canonical IPC key, grouped/identity-backed salts and source recognition (ADR 0034). Owner 2026-12-01 permits only vLLM 0.33.0 and SGLang 0.5.23; the preserving vLLM arm remains blocked. | 16, lmcache |
+| LMCache normal-stop, restart and forced-stop cleanup arms, including LC14/LC14U | Ownership-safe removal of `lmcache_kv_<pid>_<counter>` segments and `lmcache_fd_<request-port>.sock`, retaining ambiguous artifacts and another instance's resources (ADR 0034 A4). Native cleanup evidence remains required. | 17, LMCache shared-memory cleanup |
 
 EM6 follows the owner decision: successful qualification is vLLM only, using
 its separate observational environment. It records ASGI header names, byte

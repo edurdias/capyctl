@@ -261,10 +261,28 @@ digest above, so different salts never share them.
 - **How long:** while the model runs or is parked. The server stops, and its
   RAM is released, when the instance stops (an operator stop, an idle stop, a
   switch, deletion) and with a new revision.
+- **Shared-memory cleanup:** CPU KV IPC uses
+  `/dev/shm/lmcache_kv_<pid>_<counter>` in LMCache 0.5.6, 0.5.7 and 0.5.8.
+  Finalizers and normal exit unlink these segments; a forced stop may not.
+  CapyCTL removes only regular files with that exact name form, owned by
+  the launch UID, whose PID is a recorded process-group member verified gone.
+  LMCache 0.5.8 also uses `/dev/shm/lmcache_fd_<request-port>.sock` for its
+  LMCache-driven FD channel. Cleanup requires a socket owned by the launch
+  UID, the exact allocated LMCache request port and no alive owning process.
+  Missing or ambiguous evidence leaves an artifact untouched; matching a
+  prefix alone never permits deletion, and symlinks are not followed.
 - **Who can reach it:** any process on the machine can reach the server's
   loopback ports, as it can reach a llama.cpp engine: it can read the
   configuration, list cached keys, clear the cache and store or look up KV
   under any salt. On a machine with untrusted local users, turn LMCache off.
+  In 0.5.8 the LMCache-driven FD socket is also mode 0666 and unauthenticated.
+  It accepts FDs through `SCM_RIGHTS` under 16-byte export IDs and acknowledges
+  delivery; it does not send cached data or FDs back. A sender knowing an
+  export ID can replace its pending FD, and connections and pending deliveries
+  can exhaust threads, sockets and descriptors. This is not evidence that
+  the FD channel itself grants read access to KV. Disable LMCache-driven mode
+  or, preferably, LMCache entirely with untrusted local users; engine-driven
+  mode still leaves the loopback APIs unauthenticated.
 - **Logs:** the server's output goes to its own log beside the engine's, through
   the same redacting writer and the same `engine_logs` mode. Its lookup-hash and
   event logs stay off.
