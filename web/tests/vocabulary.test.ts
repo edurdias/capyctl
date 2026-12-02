@@ -119,6 +119,25 @@ describe('refusal vocabulary', () => {
     expect(text.reason).not.toContain('engine');
   });
 
+  // T14: keep server operands and the guide link in details, not action copy.
+  it('keeps checkpoint sizing operands and the guide link in details', () => {
+    const guide = 'https://github.com/edurdias/capyctl/blob/main/docs/operations/configuration.md#selecting-model-source-files';
+    const message = `the derived KV cache (request_bytes=21474836480 minus weight_bytes=17179869184 minus margin_bytes=8589934592) is not positive (derived_kv_cache_bytes=-4294967296); see ${guide}. For a Hugging Face source, select files only after checking everything the loader needs.`;
+    const text = describeRefusal(parseError(409, {
+      api_version: '1',
+      error: { code: 'checkpoint_unusable', message, retryable: false, operation_id: null, details: {} },
+    }));
+    expect(text.reason).toBe('The model’s memory needs, measured from its files, do not fit this configuration.');
+    expect(text.action).toBe('Open the details for file-selection guidance, or change the memory limits or placement and save again.');
+    for (const operand of ['request_bytes', 'weight_bytes', 'margin_bytes', 'derived_kv_cache_bytes']) {
+      expect(text.details).toContain(operand);
+      expect(text.action).not.toContain(operand);
+    }
+    expect(text.details).toContain(guide);
+    expect(text.action).not.toContain('docs/');
+    expect(text.details).toBe(message);
+  });
+
   it('extracts error codes without treating unrelated Rust strings as refusals', () => {
     expect(managementCodes([`
       let engine = "not_a_refusal";

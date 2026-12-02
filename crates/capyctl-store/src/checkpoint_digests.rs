@@ -28,7 +28,7 @@ use capyctl_config::effective::{
     CheckpointFacts, DigestProvenance, EffectiveDeployment,
 };
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// v55 (ADR 0033 §7, amendment A12): add `model_type` to
 /// `checkpoint_digests` and `checkpoint_sizes`, each unless a store rolled
@@ -198,6 +198,111 @@ impl DigestState {
             _ => return Err(CheckpointDigestError::CorruptStoredData),
         })
     }
+}
+
+/// Bounded transient evidence, never an input to checkpoint accounting.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OtherWeightFiles {
+    file_count: u64,
+    total_bytes: u64,
+    files: Vec<OtherWeightFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OtherWeightFile {
+    path: String,
+    bytes: u64,
+}
+
+fn parse_other_weight_files(json: &str) -> Option<OtherWeightFiles> {
+    if json.len() > 4096 {
+        return None;
+    }
+    let mut evidence: OtherWeightFiles = serde_json::from_str(json).ok()?;
+    evidence
+        .files
+        .sort_unstable_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
+    let listed_bytes = evidence
+        .files
+        .iter()
+        .try_fold(0u64, |sum, file| sum.checked_add(file.bytes))?;
+    (evidence.files.len() <= 3
+        && evidence.file_count >= evidence.files.len() as u64
+        && evidence.total_bytes >= listed_bytes
+        && (evidence.file_count > 0 || evidence.total_bytes == 0)
+        && evidence.files.iter().all(|file| {
+            !file.path.is_empty()
+                && file.path.len() <= 256
+                && file
+                    .path
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-/+=@".contains(&byte))
+                && file
+                    .path
+                    .split('/')
+                    .all(|part| !part.is_empty() && part != "." && part != "..")
+        }))
+    .then_some(evidence)
+}
+
+fn sizing_refusal_hint(
+    mut reason: String,
+    evidence: &OtherWeightFiles,
+    source: &capyctl_config::model_source::ModelSource,
+) -> String {
+    use std::fmt::Write;
+    if evidence.file_count == 0
+        || !reason.contains("derived KV cache")
+        || !reason.contains("not positive")
+    {
+        return reason;
+    }
+    if let Some(start) = reason.find("; weight files outside root index") {
+        reason.truncate(start);
+    }
+    // Leave room for the complete bounded file list and remedy link.
+    if reason.len() > 768 {
+        let mut end = 768;
+        while !reason.is_char_boundary(end) {
+            end -= 1;
+        }
+        reason.truncate(end);
+    }
+    let _ = write!(
+            reason,
+            "; weight files outside root index across the whole source ({} files, {} bytes) may or may not be loaded",
+            evidence.file_count, evidence.total_bytes,
+        );
+    if !evidence.files.is_empty() {
+        reason.push_str("; largest:");
+    }
+    for (index, file) in evidence.files.iter().enumerate() {
+        if index > 0 {
+            reason.push(';');
+        }
+        let _ = write!(reason, " {} ({} bytes)", file.path, file.bytes);
+    }
+    reason.push_str(
+            " See https://github.com/edurdias/capyctl/blob/main/docs/operations/configuration.md#selecting-model-source-files for source-file selection.",
+        );
+    match source {
+            capyctl_config::model_source::ModelSource::HuggingFace { .. } => reason.push_str(
+                " If the engine does not load them, name only the files it needs with model.source.huggingface.files, or adjust the memory limits.",
+            ),
+            _ => reason.push_str(
+                " Remove the copies the engine does not load from the model directory, or adjust the memory limits.",
+            ),
+        }
+    if reason.len() > 2048 {
+        let mut end = 2048;
+        while !reason.is_char_boundary(end) {
+            end -= 1;
+        }
+        reason.truncate(end);
+    }
+    reason
 }
 
 /// One revision's checkpoint digest record, as status reports it.
@@ -498,6 +603,50 @@ fn upsert_host_digest(
 }
 
 impl crate::Store {
+    /// Add bounded transient evidence only to a nonpositive derived-KV
+    /// refusal. Accepted measurements and frozen revisions remain immutable.
+    #[allow(clippy::too_many_arguments)]
+    pub fn note_checkpoint_other_weights(
+        &self,
+        session: &CoordinatorSession,
+        deployment: &str,
+        revision: i64,
+        host_id: &str,
+        digest: &str,
+        other_weight_files_json: &str,
+    ) -> Result<()> {
+        if other_weight_files_json.is_empty() {
+            return Ok(());
+        }
+        let Some(files) = parse_other_weight_files(other_weight_files_json) else {
+            return Ok(());
+        };
+        if files.file_count == 0 {
+            return Ok(());
+        }
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        check_session(&tx, session).map_err(|_| CheckpointDigestError::StaleSession)?;
+        let diagnostic: Option<String> = tx
+            .query_row(
+                "SELECT diagnostic FROM checkpoint_digests WHERE deployment_id=?1 AND revision=?2
+             AND host_id=?3 AND digest=?4 AND state='unusable' AND diagnostic IS NOT NULL",
+                params![deployment, revision, host_id, digest],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(reason) = diagnostic {
+            let (_, effective) = frozen(&tx, deployment, revision)?;
+            let diagnostic = sizing_refusal_hint(reason, &files, &effective.model.source);
+            tx.execute(
+                "UPDATE checkpoint_digests SET diagnostic=?5
+                 WHERE deployment_id=?1 AND revision=?2 AND host_id=?3 AND digest=?4",
+                params![deployment, revision, host_id, digest, diagnostic],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// ADR 0028 §6: record the digest `host_id` measured for its copy of one
     /// revision's checkpoint. A later measurement by the same host replaces
     /// it. Agreement across hosts is the caller's check over

@@ -442,10 +442,55 @@ fn weights_that_do_not_fit_a_declared_request_make_the_revision_unusable() {
             .unwrap(),
         RecordOutcome::Unusable
     );
+    let original = store.checkpoint_digest(id, 1).unwrap().unwrap();
+    for invalid in [
+        "not json",
+        r#"{"file_count":1,"total_bytes":1,"files":[{"path":"bad\n.bin","bytes":1}]}"#,
+    ] {
+        store
+            .note_checkpoint_other_weights(&session, id, 1, "lab", DIGEST, invalid)
+            .unwrap();
+        assert_eq!(store.checkpoint_digest(id, 1).unwrap().unwrap(), original);
+    }
+    // T14/T16: append at most three other files and source-file guidance.
+    let files = r#"{"file_count":4,"total_bytes":1110,"files":[{"path":"original.safetensors","bytes":900},{"path":"draft/model.bin","bytes":80},{"path":"alternate.pt","bytes":70}]}"#;
+    store
+        .note_checkpoint_other_weights(&session, id, 1, "lab", DIGEST, files)
+        .unwrap();
     let record = store.checkpoint_digest(id, 1).unwrap().unwrap();
     assert_eq!(record.state, DigestState::Unusable);
     let diagnostic = record.diagnostic.unwrap();
     assert!(diagnostic.contains("engine_config.memory"), "{diagnostic}");
+    assert!(
+        diagnostic.contains("original.safetensors (900 bytes)"),
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("draft/model.bin (80 bytes)"),
+        "{diagnostic}"
+    );
+    assert!(diagnostic.contains("alternate.pt"), "{diagnostic}");
+    assert!(
+        !diagnostic.contains("model.source.huggingface.files"),
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("may or may not be loaded"),
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("Remove the copies the engine does not load from the model directory"),
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("configuration.md#selecting-model-source-files"),
+        "{diagnostic}"
+    );
+    assert!(diagnostic.contains("across the whole source (4 files, 1110 bytes)"));
+    assert!(diagnostic.contains("largest:"));
+    assert!(diagnostic.find("https://").unwrap() < diagnostic.find("Remove the copies").unwrap());
+    assert!(!diagnostic.contains("excluded"), "{diagnostic}");
+    assert!(diagnostic.len() <= 2048);
     assert!(
         !diagnostic.contains("replace the configuration"),
         "{diagnostic}"
@@ -461,6 +506,194 @@ fn weights_that_do_not_fit_a_declared_request_make_the_revision_unusable() {
             "refused".to_owned(),
             Some("does_not_resolve".to_owned())
         )]
+    );
+}
+
+#[test]
+fn other_weight_evidence_is_bounded_and_untrusted() {
+    let valid = json!({"file_count":4,"total_bytes":100,"files":[
+        {"path":"small.bin","bytes":1},{"path":"large.bin","bytes":50}
+    ]});
+    let parsed = super::parse_other_weight_files(&valid.to_string()).unwrap();
+    let source = capyctl_config::model_source::ModelSource::Local { path: "toy".into() };
+    let reason =
+        super::sizing_refusal_hint("derived KV cache is not positive".into(), &parsed, &source);
+    assert!(reason.find("large.bin").unwrap() < reason.find("small.bin").unwrap());
+    let unrelated = "weights plus the KV cache exceed the memory request";
+    assert_eq!(
+        super::sizing_refusal_hint(unrelated.into(), &parsed, &source),
+        unrelated
+    );
+    let long = format!("derived KV cache is not positive {}", "é".repeat(1500));
+    let bounded = super::sizing_refusal_hint(long, &parsed, &source);
+    assert!(bounded.len() <= 2048);
+    assert!(bounded.contains("large.bin"));
+    assert!(bounded.contains("configuration.md#selecting-model-source-files"));
+    for path in [
+        "../escape.bin",
+        "/absolute.bin",
+        "a/./b.bin",
+        "a//b.bin",
+        "control\n.bin",
+        "control\t.bin",
+        "a\\b.bin",
+        "right\u{202e}left.bin",
+        "é.bin",
+        "https:evil.bin",
+        "space name.bin",
+    ] {
+        let mut invalid = valid.clone();
+        invalid["files"][0]["path"] = json!(path);
+        assert!(
+            super::parse_other_weight_files(&invalid.to_string()).is_none(),
+            "{path:?}"
+        );
+    }
+    let mut invalid = valid.clone();
+    invalid["files"][0]["path"] = json!("é".repeat(129));
+    assert!(super::parse_other_weight_files(&invalid.to_string()).is_none());
+    invalid["files"] = json!(vec![json!({"path":"a","bytes":1}); 4]);
+    assert!(super::parse_other_weight_files(&invalid.to_string()).is_none());
+    assert!(super::parse_other_weight_files(&" ".repeat(4097)).is_none());
+    let allowed = json!({"file_count":1,"total_bytes":1,"files":[
+        {"path":"aZ09._-/+=@/model.bin","bytes":1}
+    ]});
+    assert!(super::parse_other_weight_files(&allowed.to_string()).is_some());
+    let empty =
+        super::parse_other_weight_files(r#"{"file_count":0,"total_bytes":0,"files":[]}"#).unwrap();
+    let long = format!("derived KV cache is not positive {}", "é".repeat(1500));
+    assert_eq!(
+        super::sizing_refusal_hint(long.clone(), &empty, &source),
+        long
+    );
+}
+
+#[test]
+fn empty_other_weight_evidence_returns_before_opening_a_transaction() {
+    let (store, session, _, _) = setup();
+    let _transaction = store.conn.unchecked_transaction().unwrap();
+    store
+        .note_checkpoint_other_weights(
+            &session,
+            "not-a-deployment",
+            1,
+            "lab",
+            DIGEST,
+            r#"{"file_count":0,"total_bytes":0,"files":[]}"#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn http_source_refusal_does_not_recommend_huggingface_files() {
+    let (store, session, mut config, mut host) = setup();
+    config.as_object_mut().unwrap().remove("resources");
+    config["engine_config"] = json!({"memory":{"request":"10GiB"}});
+    config["model"].as_object_mut().unwrap().remove("path");
+    config["model"]["source"] = json!({"http": {
+        "url": "https://models.example.test/model.tar",
+        "sha256": "a".repeat(64),
+        "archive": "tar"
+    }});
+    host["model_sources"] = json!({"http":"allowed","max_bytes":"100GiB"});
+    let receipt = deploy(&store, &session, "http-source", &config, &host);
+    let id = &receipt.deployment_id;
+    assert_eq!(
+        store
+            .record_checkpoint_digest(&session, id, 1, "lab", DIGEST, 4 << 30, 2)
+            .unwrap(),
+        RecordOutcome::Unusable
+    );
+    store
+        .note_checkpoint_other_weights(
+            &session,
+            id,
+            1,
+            "lab",
+            DIGEST,
+            r#"{"file_count":1,"total_bytes":900,"files":[{"path":"original.bin","bytes":900}]}"#,
+        )
+        .unwrap();
+    let reason = store
+        .checkpoint_digest(id, 1)
+        .unwrap()
+        .unwrap()
+        .diagnostic
+        .unwrap();
+    assert!(reason.contains("Remove the copies the engine does not load from the model directory"));
+    assert!(reason.contains("or adjust the memory limits"));
+    assert!(!reason.contains("model.source.huggingface.files"));
+    assert!(reason.contains("across the whole source (1 files, 900 bytes)"));
+}
+
+#[test]
+fn disk_table_refusal_names_resident_instance_weights_not_whole_checkpoint_bytes() {
+    let (store, session, mut config, mut host) = setup();
+    host["runtime_profiles"]["local"]["engine"] = json!("sglang");
+    host["runtime_profiles"]["local"]["security"]["admin_credential_ref"] =
+        json!("secret://admin-key");
+    host["runtime_profiles"]["local"]["args"] = json!([]);
+    config.as_object_mut().unwrap().remove("resources");
+    config["engine_config"] = json!({
+        "memory": {"request": "10GiB"},
+        "accept_extra_args": true,
+        "extra_args": ["--ple-offload-backend", "file"],
+    });
+    let receipt = deploy(&store, &session, "tight-tables", &config, &host);
+    let id = &receipt.deployment_id;
+    let tables = capyctl_domain::disk_tables::CheckpointTables {
+        bytes: 12 << 30,
+        count: 1,
+        sharded_bytes: 12 << 30,
+        resident_largest_layer_bytes: 1 << 30,
+    };
+    assert_eq!(
+        store
+            .record_checkpoint_measurement(
+                &session,
+                id,
+                1,
+                "lab",
+                DIGEST,
+                20 << 30,
+                None,
+                None,
+                DigestProvenance::Measured,
+                Some(tables),
+                None,
+                None,
+                None,
+                2,
+            )
+            .unwrap(),
+        RecordOutcome::Unusable
+    );
+    store
+        .note_checkpoint_other_weights(
+            &session,
+            id,
+            1,
+            "lab",
+            DIGEST,
+            r#"{"file_count":1,"total_bytes":12884901888,"files":[{"path":"original.bin","bytes":12884901888}]}"#,
+        )
+        .unwrap();
+    let reason = store
+        .checkpoint_digest(id, 1)
+        .unwrap()
+        .unwrap()
+        .diagnostic
+        .unwrap();
+    let resident_weights = (8_i64 << 30) + capyctl_domain::disk_tables::SGLANG_TABLE_CACHE_BYTES;
+    assert!(
+        reason.contains(&format!("weight_bytes={resident_weights}")),
+        "{reason}"
+    );
+    assert!(!reason.contains("weight_bytes=21474836480"), "{reason}");
+    assert!(!reason.contains("counted_weight_bytes"), "{reason}");
+    assert!(
+        reason.contains("across the whole source (1 files, 12884901888 bytes)"),
+        "{reason}"
     );
 }
 
@@ -572,7 +805,8 @@ fn a_declared_request_the_measured_weights_do_not_resolve_names_its_reason() {
     assert_eq!(
         diagnostic,
         "unsupported combination at `engine_config.memory.kv_cache`: the derived KV cache \
-         (request minus weights minus margin) is not positive"
+         (request_bytes=10737418240 minus weight_bytes=10605572552 minus \
+         margin_bytes=1060557250) is not positive (derived_kv_cache_bytes=-928711562)"
     );
     assert!(diagnostic.chars().count() <= 512, "{diagnostic}");
     match store.accept_start(&session, &fence(&short), 100, 100_100) {
@@ -953,4 +1187,56 @@ fn a_reported_pool_basis_is_recorded_with_the_sizing_and_the_digest() {
         RecordOutcome::Recorded { .. }
     ));
     assert_eq!(read(id), Some(basis(147_456, 8192)));
+}
+
+// T14/T16 (#332): the reported layout is explained, never silently reduced.
+#[test]
+fn issue_332_layout_refusal_names_instance_weight_bytes_and_whole_source_files() {
+    let (store, session, mut config, mut host) = setup();
+    config.as_object_mut().unwrap().remove("resources");
+    config["engine_config"] = json!({"memory":{"request":"32GiB"}});
+    config["model"].as_object_mut().unwrap().remove("path");
+    config["model"]["source"] = json!({"huggingface": {
+        "repo": "org/model", "revision": "a".repeat(40)
+    }});
+    host["model_sources"] = json!({"huggingface":"allowed","max_bytes":"100GiB"});
+    let receipt = deploy(&store, &session, "indexed-source", &config, &host);
+    let id = &receipt.deployment_id;
+    assert_eq!(
+        store
+            .record_checkpoint_digest(&session, id, 1, "lab", DIGEST, 41_273_504_288, 2)
+            .unwrap(),
+        RecordOutcome::Unusable,
+    );
+    let report = json!({"file_count":2,"total_bytes":27_512_187_384u64,"files":[
+        {"path":"original/model.safetensors","bytes":13_761_300_984u64},
+        {"path":"metal/model.bin","bytes":13_750_886_400u64},
+    ]});
+    store
+        .note_checkpoint_other_weights(&session, id, 1, "lab", DIGEST, &report.to_string())
+        .unwrap();
+    let reason = store
+        .checkpoint_digest(id, 1)
+        .unwrap()
+        .unwrap()
+        .diagnostic
+        .unwrap();
+    for text in [
+        "request_bytes=34359738368",
+        "weight_bytes=41273504288",
+        "margin_bytes=",
+        "derived_kv_cache_bytes=",
+        "outside root index across the whole source (2 files, 27512187384 bytes)",
+        "original/model.safetensors (13761300984 bytes)",
+        "metal/model.bin (13750886400 bytes)",
+        "If the engine does not load them",
+        "model.source.huggingface.files",
+        "configuration.md#selecting-model-source-files",
+    ] {
+        assert!(reason.contains(text), "{text}: {reason}");
+    }
+    assert!(!reason.contains("excluded"));
+    assert!(!reason.contains("counted_weight_bytes"));
+    assert!(reason.find("https://").unwrap() < reason.find("If the engine").unwrap());
+    assert!(reason.len() <= 2048);
 }

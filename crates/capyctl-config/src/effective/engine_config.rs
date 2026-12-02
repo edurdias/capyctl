@@ -914,7 +914,12 @@ pub fn resolve_memory(inputs: MemoryInputs) -> Result<ResolvedMemory, ConfigErro
             if kv <= 0 {
                 return Err(invalid(
                     "engine_config.memory.kv_cache",
-                    "the derived KV cache (request minus weights minus margin) is not positive",
+                    format!(
+                        "the derived KV cache (request_bytes={request} minus \
+                         weight_bytes={weights} minus margin_bytes={}) is not positive \
+                         (derived_kv_cache_bytes={kv})",
+                        inputs.margin
+                    ),
                 ));
             }
             derived.push(("memory.kv_cache", SettingSource::Derived));

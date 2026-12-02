@@ -1179,8 +1179,14 @@ impl NativeHostExecution {
             Ok((location, documents)) if plan.size_only => {
                 let checkpoints = self.checkpoints.clone();
                 let sized = tokio::task::spawn_blocking(move || {
-                    let size = checkpoints.size(&location.model_store, &location.checkpoint)?;
+                    let (size, report) = checkpoints
+                        .size_with_diagnostics(&location.model_store, &location.checkpoint)?;
                     let weights = with_drafter(&checkpoints, &location, size.weights_bytes)?;
+                    crate::checkpoint::log_weight_sizing(
+                        documents.deployment["name"].as_str().unwrap_or_default(),
+                        weights,
+                        &report,
+                    );
                     // ADR 0033 amendment A12: the model type the server's
                     // LMCache plan compares, known before the digest, and
                     // ADR 0034 §4: B and C, which its automatic pool is
@@ -1215,13 +1221,20 @@ impl NativeHostExecution {
             Ok((location, documents)) => {
                 let checkpoints = self.checkpoints.clone();
                 let measured = tokio::task::spawn_blocking(move || {
-                    let verified = checkpoints.measure_declared(
+                    let (verified, report) = checkpoints.measure_declared_with_diagnostics(
                         &location.model_store,
                         &location.checkpoint,
                         location.trustable_declaration.as_deref(),
                     )?;
                     let weights =
                         with_drafter(&checkpoints, &location, verified.manifest.weights_bytes)?;
+                    crate::checkpoint::log_weight_sizing(
+                        documents.deployment["name"].as_str().unwrap_or_default(),
+                        weights,
+                        &report,
+                    );
+                    let other_weight_files_json =
+                        serde_json::to_string(&report).unwrap_or_default();
                     // ADR 0014 amendment A16: the hybrid state slot, beside
                     // the weights, from the checkpoint's configuration. ADR
                     // 0028 §5: the layout a group member's share is taken
@@ -1253,6 +1266,7 @@ impl NativeHostExecution {
                         // ADR 0033 amendment A12: the model type.
                         location.model_type(),
                         basis,
+                        other_weight_files_json,
                     ))
                 })
                 .await
@@ -1267,6 +1281,7 @@ impl NativeHostExecution {
                         gguf,
                         model_type,
                         (kv_bytes_per_token, pool_context_tokens),
+                        other_weight_files_json,
                     )) => {
                         let manifest = verified.manifest;
                         let mismatch = plan
@@ -1293,6 +1308,7 @@ impl NativeHostExecution {
                             model_type: model_type.unwrap_or_default(),
                             kv_bytes_per_token,
                             pool_context_tokens,
+                            other_weight_files_json,
                         }
                     }
                     Err(error) => refused(error.code()),
@@ -4829,6 +4845,55 @@ mod tests {
                 executor.verify_checkpoint(&effective, &plan).is_ok(),
                 verifies,
                 "{weights}"
+            );
+        }
+    }
+
+    // T14/T16 (#332): native measurements carry diagnostics, never exclusions.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn digest_checkpoint_reports_outside_index_files_without_changing_weights() {
+        let root = directory();
+        let identity_dir = directory();
+        let (executor, deployment, policy) =
+            checkpoint_fixture_with(root.path(), identity_dir.path(), |_| {});
+        let model = root.path().join("models/toy");
+        std::fs::create_dir_all(model.join("metal")).unwrap();
+        std::fs::write(model.join("metal/model.bin"), b"extra").unwrap();
+        std::fs::write(
+            model.join("model.safetensors.index.json"),
+            r#"{"weight_map":{"tensor":"model.safetensors"}}"#,
+        )
+        .unwrap();
+        for size_only in [false, true] {
+            let mut command = MemberCommand {
+                identity: checkpoint_identity("digest", "checkpoint"),
+                action: MemberAction::DigestCheckpoint(DigestCheckpointPlan {
+                    size_only,
+                    deployment_config: deployment.to_string(),
+                    host_policy_fingerprint: policy.clone(),
+                    expected_digest: None,
+                }),
+            };
+            command.identity.payload_digest = command.canonical_digest();
+            let evidence = executor
+                .execute(1, command)
+                .await
+                .unwrap()
+                .checkpoint
+                .unwrap();
+            assert_eq!(evidence.state, if size_only { "sized" } else { "computed" });
+            assert_eq!(evidence.weights_bytes, 12);
+            if size_only {
+                assert!(evidence.other_weight_files_json.is_empty());
+                continue;
+            }
+            let report: serde_json::Value =
+                serde_json::from_str(&evidence.other_weight_files_json).unwrap();
+            assert_eq!(
+                report,
+                serde_json::json!({
+                    "file_count":1,"total_bytes":5,"files":[{"path":"metal/model.bin","bytes":5}],
+                })
             );
         }
     }

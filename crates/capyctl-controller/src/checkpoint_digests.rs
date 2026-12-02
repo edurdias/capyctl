@@ -69,6 +69,8 @@ pub struct Measured {
     /// read the checkpoint computed them; `None` from a host before ADR 0034
     /// or when the fit cannot read them.
     pub pool_basis: Option<capyctl_config::lmcache::PoolBasis>,
+
+    pub other_weight_files_json: String,
 }
 
 /// Why a measurement produced no digest.
@@ -137,6 +139,12 @@ pub fn measured_from(result: &pb::MemberExecutionResult) -> Result<Measured, Mea
                 .and_then(capyctl_protocol::execution::gguf_from_wire),
             model_type: model_type(evidence),
             pool_basis: capyctl_protocol::execution::pool_basis_from_wire(evidence),
+
+            other_weight_files_json: if evidence.other_weight_files_json.len() <= 4096 {
+                evidence.other_weight_files_json.clone()
+            } else {
+                String::new()
+            },
         }),
         "refused" => Err(MeasureError::Refused(evidence.reason.clone())),
         _ => Err(MeasureError::Unavailable),
@@ -176,7 +184,7 @@ pub fn record(
     measured: &Measured,
 ) -> Result<RecordOutcome, MeasureError> {
     let owner = owner.lock().map_err(|_| MeasureError::Unavailable)?;
-    owner
+    let outcome = owner
         .store()
         .record_checkpoint_measurement(
             owner.session(),
@@ -194,7 +202,18 @@ pub fn record(
             measured.pool_basis,
             capyctl_protocol::now_unix_ms(),
         )
-        .map_err(|_| MeasureError::Unavailable)
+        .map_err(|_| MeasureError::Unavailable)?;
+    if matches!(&outcome, RecordOutcome::Unusable) {
+        let _ = owner.store().note_checkpoint_other_weights(
+            owner.session(),
+            deployment,
+            revision,
+            host,
+            &measured.digest,
+            &measured.other_weight_files_json,
+        );
+    }
+    Ok(outcome)
 }
 
 /// ADR 0014 §7 (WE3): the digest a first placement launches with.
@@ -480,6 +499,7 @@ type LocalMeasurement = (
     Option<capyctl_domain::disk_tables::CheckpointTables>,
     Option<capyctl_domain::gguf::GgufFacts>,
     Option<String>,
+    String,
 );
 
 /// Measure an effective revision's checkpoint on this machine, with the
@@ -492,6 +512,15 @@ async fn measure_locally(
     checkpoints: Arc<CheckpointVerifier>,
     effective: &capyctl_config::effective::EffectiveDeployment,
 ) -> Result<LocalMeasurement, MeasureError> {
+    measure_locally_with_diagnostics(checkpoints, effective, false).await
+}
+
+/// Control-plane measurements request evidence; launch and wake gates do not.
+async fn measure_locally_with_diagnostics(
+    checkpoints: Arc<CheckpointVerifier>,
+    effective: &capyctl_config::effective::EffectiveDeployment,
+    diagnostics: bool,
+) -> Result<LocalMeasurement, MeasureError> {
     let store = effective.checkpoint_store().to_path_buf();
     let checkpoint = effective
         .model
@@ -501,15 +530,34 @@ async fn measure_locally(
     let drafter = effective.drafter_location();
     let effective = effective.clone();
     tokio::task::spawn_blocking(move || {
-        let verified = checkpoints.measure_declared(
-            &store,
-            Path::new(&checkpoint),
-            effective.model.trustable_declaration(),
-        )?;
+        let (verified, report) = if diagnostics {
+            let (verified, report) = checkpoints.measure_declared_with_diagnostics(
+                &store,
+                Path::new(&checkpoint),
+                effective.model.trustable_declaration(),
+            )?;
+            (verified, Some(report))
+        } else {
+            (
+                checkpoints.measure_declared(
+                    &store,
+                    Path::new(&checkpoint),
+                    effective.model.trustable_declaration(),
+                )?,
+                None,
+            )
+        };
         let weights = checkpoints
             .drafter_weights(drafter.as_ref())?
             .checked_add(verified.manifest.weights_bytes)
             .ok_or(capyctl_agent::checkpoint::CheckpointError::TooLarge)?;
+        let other_weight_files_json = match report {
+            Some(report) => {
+                capyctl_agent::checkpoint::log_weight_sizing(&effective.name, weights, &report);
+                serde_json::to_string(&report).unwrap_or_default()
+            }
+            None => String::new(),
+        };
         let (layout, tables) = effective.checkpoint_header_facts();
         Ok((
             verified,
@@ -521,6 +569,7 @@ async fn measure_locally(
             effective.gguf_facts(),
             // ADR 0033 amendment A12: the checkpoint's model type.
             capyctl_config::lmcache::launch_model_type(&effective),
+            other_weight_files_json,
         ))
     })
     .await
@@ -537,8 +586,16 @@ impl DigestSource for LocalDigests {
     fn measure(&self, pending: PendingDigest) -> MeasureFuture {
         let checkpoints = self.checkpoints.clone();
         Box::pin(async move {
-            let (verified, weights_bytes, state_slot_bytes, layout, tables, gguf, model_type) =
-                measure_locally(checkpoints, &pending.effective).await?;
+            let (
+                verified,
+                weights_bytes,
+                state_slot_bytes,
+                layout,
+                tables,
+                gguf,
+                model_type,
+                other_weight_files_json,
+            ) = measure_locally_with_diagnostics(checkpoints, &pending.effective, true).await?;
             Ok(Measured {
                 digest: verified.manifest.digest,
                 weights_bytes,
@@ -552,6 +609,8 @@ impl DigestSource for LocalDigests {
                 // embedded host's store computes them from the launch's own
                 // effective revision, on this machine.
                 pool_basis: None,
+
+                other_weight_files_json,
             })
         })
     }
@@ -568,11 +627,18 @@ impl DigestSource for LocalDigests {
             let drafter = pending.effective.drafter_location();
             let model_type = capyctl_config::lmcache::launch_model_type(&pending.effective);
             let weights_bytes = tokio::task::spawn_blocking(move || {
-                let size = checkpoints.size(&store, Path::new(&checkpoint))?;
-                checkpoints
+                let (size, report) =
+                    checkpoints.size_with_diagnostics(&store, Path::new(&checkpoint))?;
+                let weights = checkpoints
                     .drafter_weights(drafter.as_ref())?
                     .checked_add(size.weights_bytes)
-                    .ok_or(capyctl_agent::checkpoint::CheckpointError::TooLarge)
+                    .ok_or(capyctl_agent::checkpoint::CheckpointError::TooLarge)?;
+                capyctl_agent::checkpoint::log_weight_sizing(
+                    &pending.effective.name,
+                    weights,
+                    &report,
+                );
+                Ok::<_, capyctl_agent::checkpoint::CheckpointError>(weights)
             })
             .await
             .map_err(|_| MeasureError::Unavailable)?
@@ -852,13 +918,21 @@ impl CheckpointGate {
                 .recorded_checkpoint(&self.deployment_id, self.revision)
                 .map_err(|_| unrecorded())?
         };
-        let (measured, weights_bytes, state_slot_bytes, layout, tables, gguf, model_type) =
-            measure_locally(self.checkpoints.clone(), &self.effective)
-                .await
-                .map_err(|error| match error {
-                    MeasureError::Refused(code) => GateRefusal::Unavailable(code),
-                    MeasureError::Unavailable => GateRefusal::Unavailable("unavailable".into()),
-                })?;
+        let (
+            measured,
+            weights_bytes,
+            state_slot_bytes,
+            layout,
+            tables,
+            gguf,
+            model_type,
+            other_weight_files_json,
+        ) = measure_locally(self.checkpoints.clone(), &self.effective)
+            .await
+            .map_err(|error| match error {
+                MeasureError::Refused(code) => GateRefusal::Unavailable(code),
+                MeasureError::Unavailable => GateRefusal::Unavailable("unavailable".into()),
+            })?;
         // ADR 0014 amendment A6, ADR 0029 §8, §9: a draft model lies outside
         // the checkpoint and its digest, so a grown or replaced draft leaves
         // the digest unchanged; the weights and GGUF facts measured now must
@@ -894,6 +968,8 @@ impl CheckpointGate {
                         gguf,
                         model_type,
                         pool_basis: None,
+
+                        other_weight_files_json,
                     },
                 )
                 .map_err(|_| unrecorded())?;
