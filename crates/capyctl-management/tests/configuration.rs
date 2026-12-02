@@ -423,10 +423,19 @@ struct FixedShareReadings {
 
 impl capyctl_controller::coordinator::ServiceObservation for FixedShareReadings {
     fn observe(&self, _: String) -> capyctl_controller::coordinator::ObservationFuture {
-        assert!(
-            self.owner.try_lock().is_ok(),
-            "observation I/O must not hold the store lock"
-        );
+        // The coordinator can own the lock independently. Wait for another
+        // thread to acquire it while this callback is still blocked: a caller
+        // retaining the lock across observation I/O would prevent that.
+        let owner = self.owner.clone();
+        let (acquired_tx, acquired_rx) = std::sync::mpsc::channel();
+        let probe = std::thread::spawn(move || {
+            let _owner = owner.lock().unwrap();
+            let _ = acquired_tx.send(());
+        });
+        acquired_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("observation I/O must not hold the store lock");
+        probe.join().unwrap();
         self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let observations = self.observations.lock().unwrap().clone();
         Box::pin(async move { Ok(observations) })
