@@ -382,6 +382,13 @@ A host-wide managed ceiling includes weights, active KV, private offload buffers
 
 Track system/agent/router overhead and external workloads through the configured safety reserve and live pressure measurements. Available-memory counters and RSS can overlap or include reclaimable page cache; do not invent precise free capacity from incompatible measurements. Unknown topology or unreconciled usage closes unsafe admission.
 
+The host-memory `memory_source` (`meminfo` or a cgroup-v2 path) is an optional
+status description, not an input to capacity or admission. Invalid source text
+is discarded before retaining session inventory or exposing status and MUST NOT
+be logged, persisted or cause a session refusal. Valid capacity, availability
+and freshness evidence remains required; discarding a label never repairs
+invalid numbers or authorizes admission.
+
 > **Amended by [ADR 0019](design/adr/0019-discrete-gpu-and-network-endpoint.md)** (owner decision 2026-09-25).
 
 On a discrete-GPU host each GPU's memory is a `device` domain observed from the device; host RAM is a `distinct` system domain. A deployment's derived budget charges both. A device domain without a fresh observation closes admission on that domain (`device_unobserved`) and keeps every reservation charged. One GPU serves one model; CapyCTL picks the GPU unless the deployment pins one.
@@ -1440,7 +1447,7 @@ Every requirement below needs an automated test where feasible; real-engine and 
 |---|---|---|
 | T01 | Action-first parsing and role startup | Correct role selection; no accidental model start or remote host power-on semantics. |
 | T02 | Missing implicit configuration | Safe files/identity created once; local authenticated listeners; no engine execution; a role with no engine profile boots with none and places nothing (§8, M75). |
-| T03 | Missing/invalid explicit config or duplicate YAML keys | Clear failure without fallback, file overwrite, or side effects. |
+| T03 | Missing/invalid explicit config or duplicate YAML keys | Clear failure without fallback, file overwrite, or side effects. Host validation and startup refuse invalid identifier characters, fingerprints beyond 256 bytes or with hidden/control characters, and more than 128 profiles or domains, before opening a control session, with the document field and rule. |
 | T04 | Concurrent initialization | Atomic creation; one state owner; no credential overwrite. |
 | T05 | Invitation enrollment | Server authenticated before secret exchange; one-use/expiry enforced; local key retained. |
 | T06 | Reconnect, name collision, revocation, and recovery | Stable identity; no duplicate host; unauthorized replacement/revoked sessions rejected; a revoked host recovers only through an explicit, single-use recovery invitation under its same host id, its old certificate stays refused, and its engines reopen only on fresh proof (ADR 0016). |
@@ -1492,6 +1499,29 @@ Every requirement below needs an automated test where feasible; real-engine and 
 | T52 | Fixed engine memory share | vLLM and SGLang render the declared share exactly, with no explicit KV byte grant or derived KV/state cap; raw share flags remain refused with a pointer to the typed field; a declared startup peak is the cold and Ready charge plus device/communication allowances, never replaced by stored measurements, with separate host RAM on discrete cards; both published unified fixtures fit or refuse their managed limits; below-weights and above-capacity declarations have named refusals; absent startup preserves conservative charges; discrete and unified fixtures refuse an excessive managed charge and insufficient current availability; byte grants and explicit resources conflict; unsupported engines and an omitted context are refused clearly; absent fields preserve pre-field fingerprints and encoding, and changing a share or declared peak changes declared and effective fingerprints; snapshots round-trip; runtime refuses missing or changed unified totals; both reboot-total directions and startup shapes rematerialize standalone as a new revision only when the total changed, recording both totals, while accepted server-and-host starts, role restarts and reboot reconnects refuse truthfully before admission without altering identity; discrete cards retain a policy ceiling and use a fresh observed card total at each launch; tighter cgroups remain distinct from changed totals; native capacity is reported unknown until startup while the explicit context is retained; a Fake engine's observed peak above a declared charge fails before Ready, stops through owned settlement and records no enlarged measurement. CPU and Fake-engine tests are not qualification. |
 | T53 | Inkling2 loop models | Real pinned config distinguishes 24 physical layers from 48 visits, eight global and forty local caches, a 1024-token window, BF16 convolution state and a bundled three-layer draft; retained allocation-log values agree with the formulas; SGLang fitting/rendering share the looped assessment, unknown shapes/precision refuse and fixed-share pools stay visibly engine-sized; explicit `inkling` reasoning and `inkling2` tools need no template detection; readiness/wake use checkpoint identity and `reasoning_effort: "none"`; parking defaults to `restart_only` or refuses, including deferred inspection; noneditable PR metadata registers uncertified and editable installs remain refused. Managed protected startup, actual pool/context admission, exact-OK readiness and repeated restart-only lifecycle on GB10 remain live gates. CPU and Fake-engine tests are not qualification (ADR 0014 A26). |
 | T54 | Discrete first-start host RAM | The 18.8 GB eager-loading checkpoint is not charged only 4 GiB against a 16 GiB system limit; loader-specific streaming and conservative rules, declared/measured precedence, solo first start and later 28,262,187,008-byte refusal, independent card limits, every TP worker, no duplicated CPU backup, fixed-share host accounting, exact legacy snapshots and unchanged fingerprints for unchanged charges; validation exposes the estimate. |
+
+T44 also pins custom-manifest versions as printable ASCII, including `+` and
+spaces, within 128 bytes, refused locally with the offending character and rule.
+T03/T34 pin the host-document and server publication validators to one shared
+definition. Already-registered manifests keep their previous non-blank, bounded,
+controls-free version reader: standalone upgrades retain them; hosts skip
+unpublishable registrations with a warning naming the profile, engines file and
+ASCII re-registration remedy. The server reads visible Unicode fingerprints and
+installation versions, refusing format, invisible, control, private-use,
+unassigned and non-ASCII separator characters. Three-profile session tests retain
+all profiles for the reported `1.1.0-dev+0f72a8695+loopfix` version.
+Older servers may still deny Unicode registrations; 0.2.0-rc servers also refuse
+installation versions containing spaces. The same-minor version gate does not
+prevent a newer host from connecting to those servers: upgrade the server first,
+or re-register with a space-free ASCII version. Per-profile rejection is not
+implemented: a peer bypassing local validation can still lose its session.
+T26/T29 additionally require environment-derived diagnostic labels to be
+display-safe before publication: unsafe process names become fixed placeholders,
+unsafe other-role state paths are omitted, and unsafe cgroup paths use a fixed
+bounded token. Producers retain PIDs, memory evidence and totals. At attach,
+republish and refresh the server drops invalid optional outside-process evidence
+and blanks invalid memory-source text, accepting the remaining inventory even
+from older hosts. Optional diagnostic text cannot deny a control session.
 
 Multi-node live rows MN1–MN9 (ADR 0028) supplement T16, T20, T22, T30–T32 on two hosts.
 

@@ -157,6 +157,28 @@ async fn standalone_add_is_usable_without_restart() {
     let _ = app.shutdown().await;
 }
 
+#[tokio::test]
+async fn standalone_starts_with_a_legacy_custom_version_after_upgrade() {
+    for version in ["2.2.0-\u{2764}\u{fe0f}", "2.2.0\u{a0}legacy"] {
+        let state = support::safe_state_dir();
+        let document = standalone_doc(state.path());
+        let engines = capyctl_config::registration::engines_path(state.path());
+        support::legacy_custom_registration(&engines, "legacy-custom", version);
+        let custom = capyctl_config::registration::custom_engines_beside(&engines);
+        let before = std::fs::read(&custom).unwrap();
+        let app = support::boot_registered_only(state.path(), &document)
+            .await
+            .expect("standalone retains formerly accepted custom versions");
+        assert_eq!(app.profiles(), vec!["legacy-custom".to_string()]);
+        assert_eq!(
+            app.host_document()["runtime_profiles"]["legacy-custom"]["build_fingerprint"],
+            version
+        );
+        assert_eq!(std::fs::read(&custom).unwrap(), before);
+        let _ = app.shutdown().await;
+    }
+}
+
 // T02 T16 T32 (ADR 0018 §4, A2): the last registered profile is removed; the
 // role keeps running with none, and a profile added again is published live.
 #[tokio::test]

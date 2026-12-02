@@ -1,5 +1,8 @@
 //! SPEC §13: transport sessions never release ownership or grant execution authority.
 use crate::enrollment::EnrollmentAuthority;
+use capyctl_config::registration::valid_memory_source as memory_source_valid;
+#[cfg(test)]
+use capyctl_config::registration::MAX_MEMORY_SOURCE;
 use capyctl_protocol::{
     capabilities,
     pb::{self, agent_control_server::AgentControl, agent_to_server, server_to_agent},
@@ -284,7 +287,12 @@ impl DomainView {
             available_bytes: d.available_bytes,
             observed_at_unix_ms: d.observed_at_unix_ms.min(capyctl_protocol::now_unix_ms()),
             device_id: d.device_id.clone(),
-            memory_source: d.memory_source.clone(),
+            // Optional diagnostics never deny publication or reach status unchecked.
+            memory_source: if memory_source_valid(&d.memory_source) {
+                d.memory_source.clone()
+            } else {
+                String::new()
+            },
             outside_processes,
             outside_processes_remainder,
             residents: if valid {
@@ -360,12 +368,7 @@ fn outside_processes_valid(d: &pb::DomainObservation) -> bool {
     let Ok(capacity) = u64::try_from(d.capacity_bytes) else {
         return false;
     };
-    let safe = |s: &str| {
-        !s.is_empty()
-            && s.chars().all(|c| {
-                !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-            })
-    };
+    let safe = |s: &str| capyctl_config::custom::validate_build_fingerprint(s, 512, false).is_ok();
     d.kind == "device"
         && !d.outside_processes.is_empty()
         && d.outside_processes.len() <= MAX_OUTSIDE_PROCESSES
@@ -475,8 +478,9 @@ fn installation_fields_valid(p: &pb::RuntimeProfileStatus) -> bool {
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         })
     };
-    (p.installation_version.len() <= 128
-        && p.installation_version.bytes().all(|b| b.is_ascii_graphic()))
+    (p.installation_version.is_empty()
+        || capyctl_config::custom::validate_build_fingerprint(&p.installation_version, 128, false)
+            .is_ok())
         && (p.installation_digest.is_empty() || digest(&p.installation_digest))
         && matches!(
             p.installation_state.as_str(),
@@ -578,11 +582,21 @@ fn pinned_drifts(
         })
         .collect()
 }
+/// SPEC §7.2: the source is optional display text, never numeric authority.
+/// Clear it before either a store hook or the retained session inventory sees it.
+fn clear_invalid_memory_sources(inventory: &mut pb::ReportInventory) {
+    for domain in &mut inventory.domains {
+        if !memory_source_valid(&domain.memory_source) {
+            domain.memory_source.clear();
+        }
+    }
+}
+
 /// SPEC §§4.2, 13: the bounds every published inventory meets (startup and
 /// ADR 0018 live re-publication alike).
 fn inventory_shape_valid(inventory: &pb::ReportInventory, host: &str) -> bool {
-    inventory.domains.len() <= 128
-        && inventory.profiles.len() <= 128
+    inventory.domains.len() <= capyctl_config::registration::MAX_PUBLISHED_ITEMS
+        && inventory.profiles.len() <= capyctl_config::registration::MAX_PUBLISHED_ITEMS
         && inventory.envelope.as_ref().is_some_and(|e| {
             e.host_id == host && capyctl_protocol::compatible_peer(&e.protocol_version)
         })
@@ -599,19 +613,14 @@ fn inventory_shape_valid(inventory: &pb::ReportInventory, host: &str) -> bool {
                 } else {
                     d.device_id.is_empty()
                 }
-                // SPEC §7.2: a status token, bounded, in cgroup path characters.
-                && (d.memory_source.is_empty() || memory_source_valid(&d.memory_source))
-                && outside_processes_valid(d)
         })
         && inventory.profiles.iter().all(|p| {
             bounded_name(&p.name)
-                // SPEC §4.2 / ADR 0017: fingerprints are bounded display
-                // text, not profile identifiers. Refuse controls, not spaces.
-                && !p.build_fingerprint.is_empty()
-                && p.build_fingerprint.len() <= 256
-                && p.build_fingerprint
-                    .bytes()
-                    .all(|b| b.is_ascii_graphic() || b == b' ')
+                // Fingerprints are display text, not identifiers. Tolerate visible
+                // Unicode from older registrations; new manifests use ASCII.
+                && capyctl_config::custom::validate_build_fingerprint(
+                    &p.build_fingerprint, 256, false,
+                ).is_ok()
                 && matches!(
                     p.eligibility.as_str(),
                     "unknown" | "qualified" | "unsupported" | "disabled"
@@ -669,36 +678,7 @@ pub(crate) fn launch_ended_before_readiness(result: &pb::MemberExecutionResult) 
             .all(|process| process.presence == "gone")
 }
 fn bounded_name(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 256
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_.:/".contains(&b))
-}
-/// The longest `memory_source` a host may publish. A cgroup path nests
-/// systemd units (`user@1000.service/app.slice/…`) and can outgrow a name.
-/// SPEC §7.2 and install.md ("Memory limits"): the host names the cgroup that
-/// bounded its reading, as the kernel and systemd name it.
-const MAX_MEMORY_SOURCE: usize = 512;
-/// SPEC §7.2: a `memory_source` token is `meminfo…` or
-/// `cgroup_v2:<cgroup>`, and the cgroup is named by systemd's unit-name rules:
-/// letters, digits, `:-_.\@`, `/` between levels. `@` names a template
-/// instance (`user@1000.service`, `getty@tty1.service`), and `\` only starts a
-/// `\xNN` escape (`dev-disk-by\x2duuid`). Whitespace, control characters and
-/// anything else are refused: the token reaches status and logs verbatim.
-fn memory_source_valid(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    !bytes.is_empty()
-        && bytes.len() <= MAX_MEMORY_SOURCE
-        && bytes.iter().enumerate().all(|(i, &b)| match b {
-            b'\\' => {
-                bytes.get(i + 1) == Some(&b'x')
-                    && bytes
-                        .get(i + 2..i + 4)
-                        .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
-            }
-            _ => b.is_ascii_alphanumeric() || b"-_.:/@".contains(&b),
-        })
+    capyctl_config::registration::valid_published_name(value)
 }
 struct Session {
     view: HostSessionView,
@@ -1834,7 +1814,8 @@ impl AgentSessions {
                             let s = sessions.get_mut(&host).ok_or_else(denied)?;
                             if s.view.session_id != id { return Err(denied()); }
                             match message.msg {
-                                Some(agent_to_server::Msg::ReportInventory(inventory)) if !s.view.reconciled && s.inventory.is_none() => {
+                                Some(agent_to_server::Msg::ReportInventory(mut inventory)) if !s.view.reconciled && s.inventory.is_none() => {
+                                    clear_invalid_memory_sources(&mut inventory);
                                     if !inventory_shape_valid(&inventory, &host) { return Err(denied()); }
                                     // ADR 0017 / 0019: a device domain is reported only by a
                                     // host that declared `device_memory_domains`.
@@ -1844,7 +1825,8 @@ impl AgentSessions {
                                     after = After::Publish(Box::new(inventory));
                                     false
                                 }
-                                Some(agent_to_server::Msg::ReportInventory(inventory)) if s.view.reconciled => {
+                                Some(agent_to_server::Msg::ReportInventory(mut inventory)) if s.view.reconciled => {
+                                    clear_invalid_memory_sources(&mut inventory);
                                     let old = s.inventory.as_ref().ok_or_else(denied)?;
                                     if inventory.approved_host_config_json != old.approved_host_config_json
                                         || inventory.policy_fingerprint != old.policy_fingerprint
@@ -1888,7 +1870,8 @@ impl AgentSessions {
                                 Some(agent_to_server::Msg::PublishProfiles(request))
                                     if s.view.reconciled && s.capabilities.contains(capabilities::LIVE_PROFILE_UPDATE) =>
                                 {
-                                    let inventory = request.inventory.ok_or_else(denied)?;
+                                    let mut inventory = request.inventory.ok_or_else(denied)?;
+                                    clear_invalid_memory_sources(&mut inventory);
                                     let previous = s.inventory.clone().ok_or_else(denied)?;
                                     if request.request_id.is_empty()
                                         || request.request_id.len() > capabilities::MAX_REQUEST_ID
@@ -3058,6 +3041,114 @@ mod memory_source_tests {
         }
     }
 
+    // T26 T29 T34: sanitized diagnostic output keeps the whole inventory
+    // acceptable without weakening the server's display-text rule.
+    #[test]
+    fn diagnostic_producer_tokens_and_placeholders_pass_inventory_validation() {
+        for path in [
+            "/user.slice/user@1000.service",
+            "/bad\u{202e}path",
+            "/bad\npath",
+            &"x".repeat(600),
+        ] {
+            let token = capyctl_agent::memory::MemorySource::CgroupV2 {
+                cgroup: path.into(),
+            }
+            .token();
+            for name in [None, Some("unprintable name"), Some("café")] {
+                let mut report = inventory(&token);
+                report.domains.push(pb::DomainObservation {
+                    domain_id: "gpu0".into(),
+                    kind: "device".into(),
+                    device_id: "gpu0".into(),
+                    capacity_bytes: 16 << 30,
+                    available_bytes: 12 << 30,
+                    outside_processes: vec![pb::OutsideProcess {
+                        pid: 42,
+                        name: name.map(str::to_owned),
+                        bytes: 4096,
+                        capyctl_state_dir: None,
+                        other_capyctl: true,
+                    }],
+                    ..Default::default()
+                });
+                assert!(
+                    inventory_shape_valid(&report, "host-a"),
+                    "{path:?} {name:?}"
+                );
+                let view = DomainView::all(&report.domains);
+                assert_eq!(
+                    (
+                        view[1].outside_processes[0].pid,
+                        view[1].outside_processes[0].bytes
+                    ),
+                    (42, 4096)
+                );
+                report.domains[1].outside_processes[0].name = Some("bad\u{202e}name".into());
+                assert!(inventory_shape_valid(&report, "host-a"));
+                assert!(DomainView::all(&report.domains)[1]
+                    .outside_processes
+                    .is_empty());
+            }
+        }
+    }
+
+    // T03 T22 T34 T44: local host-document readers and the authenticated
+    // inventory reader share the operator-authored identifier/display rules.
+    #[test]
+    fn locally_accepted_profile_fields_survive_inventory_validation() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../capyctl-config/tests/fixtures/effective-sglang-golden.json"
+        ))
+        .unwrap();
+        let mut original = fixture["input"]["host"].clone();
+        original["state_dir"] = "/home/operator/state".into();
+        original["identity_dir"] = "/home/operator/state/identity".into();
+        let profile = original["runtime_profiles"]
+            .as_object()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap()
+            .clone();
+        for name in [
+            "valid-profile",
+            "legacy.name:/1",
+            "invalid name",
+            "café",
+            "",
+        ] {
+            for fingerprint in [
+                "1.1.0-dev+0f72a8695+loopfix",
+                "custom build <one>",
+                "café",
+                "bad\ntext",
+                "bad\u{202e}text",
+                "bad\u{200b}text",
+                "",
+            ] {
+                let mut document = original.clone();
+                document["runtime_profiles"] = serde_json::json!({});
+                document["runtime_profiles"][name] = profile.clone();
+                document["runtime_profiles"][name]["build_fingerprint"] = fingerprint.into();
+                let mut report = inventory("meminfo");
+                report.profiles.push(pb::RuntimeProfileStatus {
+                    name: name.into(),
+                    build_fingerprint: fingerprint.into(),
+                    eligibility: "unknown".into(),
+                    ..Default::default()
+                });
+                let local =
+                    capyctl_config::remote_roles::HostConfig::parse(&document.to_string()).is_ok();
+                assert_eq!(
+                    local,
+                    inventory_shape_valid(&report, "host-a"),
+                    "{name:?} {fingerprint:?}"
+                );
+            }
+        }
+    }
+
     // T21 T22 T34 / ADR 0017: a printable fingerprint is display text, not
     // a profile identifier. Registration must precede installation refusal.
     #[test]
@@ -3080,13 +3171,14 @@ mod memory_source_tests {
         assert!(!inventory_shape_valid(&report, "host-a"));
     }
 
-    // T26 (SPEC §7.2): a host says what bounded its memory reading, and status
-    // shows it; an older host says nothing, and a malformed token refuses the
-    // inventory like any other unbounded name.
+    // T26 (SPEC §7.2): valid diagnostic tokens survive; malformed optional
+    // evidence is blanked without refusing attach or live re-publication.
     #[test]
     fn the_memory_source_is_kept_for_status_and_bounded() {
         for source in ["", "meminfo", "cgroup_v2:/system.slice/docker-1.scope"] {
-            let report = inventory(source);
+            let mut report = inventory(source);
+            clear_invalid_memory_sources(&mut report);
+            assert_eq!(report.domains[0].memory_source, source);
             assert!(inventory_shape_valid(&report, "host-a"), "{source}");
             let view = serde_json::to_value(&DomainView::all(&report.domains)[0]).unwrap();
             assert_eq!(
@@ -3094,14 +3186,15 @@ mod memory_source_tests {
                 (!source.is_empty()).then_some(source)
             );
         }
-        assert!(!inventory_shape_valid(
-            &inventory("cgroup v2 with spaces"),
-            "host-a"
-        ));
-        assert!(!inventory_shape_valid(
-            &inventory(&"x".repeat(MAX_MEMORY_SOURCE + 1)),
-            "host-a"
-        ));
+        for source in ["cgroup v2 with spaces", &"x".repeat(MAX_MEMORY_SOURCE + 1)] {
+            let mut report = inventory(source);
+            assert!(inventory_shape_valid(&report, "host-a"));
+            clear_invalid_memory_sources(&mut report);
+            assert!(report.domains[0].memory_source.is_empty());
+            assert_eq!(report.domains[0].capacity_bytes, 16 << 30);
+            assert_eq!(report.domains[0].available_bytes, 8 << 30);
+            assert!(DomainView::all(&report.domains)[0].memory_source.is_empty());
+        }
     }
 
     // T26 T07 (SPEC §7.2, install.md "Memory limits"): a host under a systemd
@@ -3129,18 +3222,15 @@ mod memory_source_tests {
         );
         assert_eq!(longest.len(), MAX_MEMORY_SOURCE);
         assert!(inventory_shape_valid(&inventory(&longest), "host-a"));
-        assert!(!inventory_shape_valid(
-            &inventory(&format!("{longest}a")),
-            "host-a"
-        ));
+        let report = inventory(&format!("{longest}a"));
+        assert!(inventory_shape_valid(&report, "host-a"));
+        assert!(DomainView::all(&report.domains)[0].memory_source.is_empty());
     }
 
-    // T26 (SPEC §7.2): accepting systemd's names opens nothing else. Control
-    // characters, whitespace, a bare or truncated `\` escape, and characters
-    // no cgroup systemd creates are refused; `bounded_name` keeps its own
-    // narrower alphabet for every other field.
+    // T26 T07: malformed memory-source text is dropped before status;
+    // identifiers retain their independent, narrower alphabet.
     #[test]
-    fn a_memory_source_still_refuses_what_could_break_logs_or_status() {
+    fn an_unsafe_memory_source_is_dropped_before_logs_or_status() {
         for source in [
             "cgroup_v2:/user@1000.service\n",
             "cgroup_v2:/user@1000.service\r",
@@ -3159,10 +3249,9 @@ mod memory_source_tests {
             "cgroup_v2:/a%b",
             "cgroup_v2:/caf\u{e9}",
         ] {
-            assert!(
-                !inventory_shape_valid(&inventory(source), "host-a"),
-                "{source:?}"
-            );
+            let report = inventory(source);
+            assert!(inventory_shape_valid(&report, "host-a"), "{source:?}");
+            assert!(DomainView::all(&report.domains)[0].memory_source.is_empty());
         }
         assert!(!bounded_name("user@1000.service"));
     }
@@ -3232,6 +3321,28 @@ mod outside_process_tests {
         assert!(outside_processes_valid(&pb::DomainObservation::default()));
     }
 
+    #[test]
+    fn older_host_hidden_process_text_is_dropped_without_refusing_publication() {
+        for hidden in ['\u{a0}', '\u{200b}', '\u{3000}', '\u{e000}'] {
+            for state_dir in [false, true] {
+                let mut d = domain();
+                let text = format!("legacy{hidden}text");
+                if state_dir {
+                    d.outside_processes[0].other_capyctl = true;
+                    d.outside_processes[0].capyctl_state_dir = Some(text);
+                } else {
+                    d.outside_processes[0].name = Some(text);
+                }
+                assert!(inventory_shape_valid(&inventory(d.clone()), "host-a"));
+                let view = DomainView::all(&[d]).remove(0);
+                assert!(view.outside_processes.is_empty());
+                assert!(view.outside_processes_remainder.is_none());
+                assert_eq!(view.capacity_bytes, 16 << 30);
+                assert_eq!(view.available_bytes, 8 << 30);
+            }
+        }
+    }
+
     // T16 T26 (ADR 0035 §8 / SPEC §7.2): row/count/size bounds and safe
     // strings are checked before host data reaches management clients.
     #[test]
@@ -3299,7 +3410,7 @@ mod outside_process_tests {
                 _ => unreachable!(),
             }
             assert!(
-                !inventory_shape_valid(&inventory(bad.clone()), "host-a"),
+                inventory_shape_valid(&inventory(bad.clone()), "host-a"),
                 "{case}"
             );
             assert!(outside_processes_of(&bad).is_none(), "{case}");

@@ -2,6 +2,43 @@ use super::*;
 
 const GIB: i64 = 1 << 30;
 
+// T26 T34: environment-derived cgroup text cannot poison publication or logs.
+#[test]
+fn every_memory_source_token_meets_the_server_reading_rule() {
+    for path in [
+        "/user.slice/user@1000.service/app.slice",
+        "/valid\\x2dunit.scope",
+        "/unit+metadata.scope",
+        "/bad\u{202e}name",
+        "/bad\nname",
+        &format!("/{}", "x".repeat(600)),
+    ] {
+        let source = MemorySource::CgroupV2 {
+            cgroup: path.into(),
+        };
+        let token = source.token();
+        assert!(
+            capyctl_config::registration::valid_memory_source(&token),
+            "{path:?}"
+        );
+        if !capyctl_config::registration::valid_memory_source(&format!("cgroup_v2:{path}")) {
+            assert_eq!(token, "cgroup_v2:unprintable_path");
+            assert_eq!(
+                source.describe(),
+                "Host memory is bounded by a cgroup v2 memory.max; its path is not printable."
+            );
+        } else {
+            assert_eq!(
+                source.describe(),
+                format!(
+                    "Host memory is bounded by the cgroup v2 memory.max of {CGROUP_ROOT}/{}.",
+                    path.trim_start_matches('/')
+                )
+            );
+        }
+    }
+}
+
 /// A `/proc/meminfo` reading of `total` with `available` free, in GiB.
 fn meminfo(total: i64, available: i64) -> HostMemorySample {
     parse_meminfo(

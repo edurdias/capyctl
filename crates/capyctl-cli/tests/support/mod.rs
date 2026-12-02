@@ -673,3 +673,35 @@ pub async fn stub_engine(
         let _ = axum::serve(listener, app).await;
     })
 }
+
+/// An already-registered custom engine, written without today's registration
+/// admission check to model an upgrade from the legacy manifest reader.
+pub fn legacy_custom_registration(engines: &std::path::Path, name: &str, version: &str) {
+    use capyctl_config::registration::{
+        custom_engines_beside, custom_profile_document, lock_engines, write_engines,
+        CustomProfileSpec, EnginesFile,
+    };
+    let manifest = serde_json::from_value(serde_json::json!({
+        "kind": "custom_engine",
+        "schema_version": 1,
+        "api": "decisions",
+        "version": version,
+        "args": ["--host", "{host}", "--port", "{port}", "--model", "{model_dir}"],
+        "health": "/health",
+    }))
+    .unwrap();
+    let path = custom_engines_beside(engines);
+    let lock = lock_engines(&path).unwrap();
+    let mut file = EnginesFile::load(&path).unwrap();
+    file.profiles.insert(
+        name.into(),
+        custom_profile_document(&CustomProfileSpec {
+            executable: "/bin/true".into(),
+            custom: capyctl_config::custom::CustomProfile::new(manifest),
+            installation_drift: capyctl_config::effective::InstallationDrift::Warn,
+            env: Default::default(),
+            approved_env: vec![],
+        }),
+    );
+    write_engines(&file, &lock, None).unwrap();
+}

@@ -331,6 +331,54 @@ async fn engines_yaml_stays_compatible_with_0_1_5() {
     );
 }
 
+// T44: every local registering role refuses unsafe/new non-ASCII versions
+// before any executable runs, engine file is written or socket is contacted.
+#[tokio::test]
+async fn new_custom_versions_are_ascii_on_host_and_standalone() {
+    for standalone in [false, true] {
+        for version in ["café", "bad\u{200b}version", "bad\nversion"] {
+            let dir = private_dir();
+            let marker = dir.path().join("ran");
+            let venv = venv(dir.path(), &marker);
+            let document = host_doc(dir.path());
+            if standalone {
+                std::fs::write(
+                    &document,
+                    json!({
+                        "schema_version": 1, "kind": "standalone", "name": "local",
+                        "state_dir": dir.path().join("s"),
+                        "host": {"name": "local", "runtime_profiles": {}},
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+            }
+            let mut manifest =
+                serde_json::to_value(CustomManifest::parse(MANIFEST).unwrap()).unwrap();
+            manifest["version"] = json!(version);
+            let path = manifest_file(dir.path(), &manifest.to_string());
+            let error = execute(
+                &add_custom(&venv.executable, "custom-test", &path),
+                Some(&document),
+                dir.path(),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.closed_code(), "custom_manifest_invalid", "{error:?}");
+            let shown = format!("{error:?}");
+            assert!(shown.contains("version"), "{shown}");
+            assert!(shown.contains("offending character"), "{shown}");
+            assert!(shown.contains("printable ASCII"), "{shown}");
+            assert!(!marker.exists());
+            let target = resolve_target(Some(&document), dir.path(), &|key| {
+                (key == "HOME").then(|| dir.path().to_string_lossy().into_owned())
+            })
+            .unwrap();
+            assert!(!custom_engines_beside(&target.engines).exists());
+        }
+    }
+}
+
 // T44 T14 (ADR 0031 §1, §10): every refusal comes before anything runs or
 // is written: `--deep-park enabled` (capability_missing), a missing or
 // non-executable executable (engine_not_found, exit 16), an unknown or a

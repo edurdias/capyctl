@@ -2406,16 +2406,37 @@ async fn a_host_under_a_systemd_user_service_or_template_unit_is_accepted() {
     server.abort();
 }
 
-// T07 T26 (SPEC §7.2): a memory source with a control character or whitespace
-// still refuses the session, as does one past the length bound.
+// T07 T26 (SPEC §7.2): unlike the old #174 admission rule, an invalid optional
+// source is discarded, not trusted or displayed. Numeric evidence stays intact.
 #[tokio::test]
-async fn a_memory_source_with_a_control_character_or_too_long_is_refused() {
+async fn invalid_memory_sources_are_omitted_without_refusing_the_session() {
+    const CHILD: &str = "CAPYCTL_TEST_INVALID_MEMORY_SOURCE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "invalid_memory_sources_are_omitted_without_refusing_the_session",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let logs = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!logs.contains("cgroup_v2:/user@1000.service"), "{logs}");
+        assert!(!logs.contains('\u{1b}'), "{logs}");
+        return;
+    }
     let Enrolled {
+        sessions,
         identity,
         host,
         server,
         _dirs,
-        ..
     } = enrolled_host().await;
     let too_long = format!("cgroup_v2:/user@1000.service/{}", "a".repeat(512));
     for source in [
@@ -2424,13 +2445,40 @@ async fn a_memory_source_with_a_control_character_or_too_long_is_refused() {
         "cgroup_v2:/user@1000.service (deleted)",
         too_long.as_str(),
     ] {
-        let refused = raw_session_reporting(&identity, &host, vec![domain_bounded_by(source)])
+        let raw = raw_session_reporting(&identity, &host, vec![domain_bounded_by(source)])
             .await
-            .err()
-            .unwrap_or_else(|| panic!("{source:?} was accepted"));
-        assert_eq!(refused.code(), tonic::Code::PermissionDenied, "{source:?}");
-        assert_eq!(refused.message(), "host session authorization failed");
+            .unwrap();
+        let view = sessions.inspect(&host).unwrap();
+        assert_eq!(view.session_id, raw.session_id);
+        assert!(view.domains[0].memory_source.is_empty());
+        assert_eq!(view.domains[0].capacity_bytes, 4096);
+        assert_eq!(view.domains[0].available_bytes, 2048);
+        let status = serde_json::to_value(&view).unwrap();
+        assert!(status["domains"][0].get("memory_source").is_none());
+        assert!(!status.to_string().contains("cgroup_v2:/user@1000.service"));
+        drop(raw);
     }
+    server.abort();
+}
+
+// T07 T26: discarding the source cannot turn invalid numeric evidence into
+// an accepted observation. Unlike an optional label, this remains fail-closed.
+#[tokio::test]
+async fn invalid_memory_numbers_still_refuse_a_session_with_an_unsafe_source() {
+    let Enrolled {
+        identity,
+        host,
+        server,
+        ..
+    } = enrolled_host().await;
+    let mut observation = domain_bounded_by("cgroup_v2:/user@1000.service\n");
+    observation.observed_bytes = -2;
+    let refused = raw_session_reporting(&identity, &host, vec![observation])
+        .await
+        .err()
+        .expect("invalid measured bytes must refuse the session");
+    assert_eq!(refused.code(), tonic::Code::PermissionDenied);
+    assert_eq!(refused.message(), "host session authorization failed");
     server.abort();
 }
 

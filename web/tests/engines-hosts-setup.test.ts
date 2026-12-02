@@ -47,6 +47,23 @@ async function fillCustom(): Promise<void> {
 }
 
 describe('custom engines', () => {
+  // T44, SPEC R25: printable fingerprints are text, never HTML.
+  it.each([`/hosts/${STANDALONE_HOST.host_id}`, '/engines'])('renders build metadata and legacy Unicode as text on %s', async (path) => {
+    const version = '1.1.0-dev+0f72a8695+loopfix café <img data-version-injection src=x>';
+    role({
+      snapshots: [snapshotWith([])],
+      route: (call) => call.url === '/management/v1/engines'
+        ? json({ api_version: '1', engines: [{
+          host_id: STANDALONE_HOST.host_id, profile: 'custom-build', engine: 'custom',
+          version, custom: true, deployments: [], retiring: false,
+        }] })
+        : undefined,
+    });
+    await open(path);
+    expect(text()).toContain(version);
+    expect(document.querySelector('[data-version-injection]')).toBeNull();
+  });
+
   // SPEC R25, AE6
   it('keeps Confirm disabled until the typed name matches, and sends the preview digest', async () => {
     const confirms: Call[] = [];

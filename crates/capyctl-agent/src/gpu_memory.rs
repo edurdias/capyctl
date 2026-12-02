@@ -383,6 +383,21 @@ mod tests {
 
     const MIB: i64 = 1 << 20;
 
+    // T26: preserve product identity; downstream publication filters unsafe names.
+    #[test]
+    fn device_names_are_not_replaced_with_invented_products() {
+        for name in ["bad\u{202e}name", "bad\u{1b}name", &"x".repeat(257)] {
+            let row = format!("0, GPU-fixture, 00000000:01:00.0, {name}, 100, 20, 80\n");
+            let sample = parse_query_gpu(&row, 1000).unwrap();
+            let device = &sample.devices[0];
+            assert_eq!(device.name, name);
+            assert_eq!(device.memory.as_ref().unwrap().free_bytes, 80 * MIB);
+        }
+        assert!(
+            parse_query_gpu("0, GPU-fixture, 00000000:01:00.0, , 100, 20, 80\n", 1000).is_none()
+        );
+    }
+
     // T26: a discrete card reports its own memory in MiB.
     #[test]
     fn a_discrete_row_is_parsed_in_bytes() {

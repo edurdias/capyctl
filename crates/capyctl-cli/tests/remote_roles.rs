@@ -428,6 +428,15 @@ fn hosts(root: &Path, config: &Path, online: bool, expected: usize) -> serde_jso
 // T01–T07, T33, T34: real binary, TLS enrollment, independent roles and restart.
 #[test]
 fn product_enrolls_unprepared_host_and_reconnects_without_identity_change() {
+    enrolls_and_reconnects(false);
+}
+
+#[test]
+fn host_starts_and_warns_about_an_unpublishable_legacy_custom_registration() {
+    enrolls_and_reconnects(true);
+}
+
+fn enrolls_and_reconnects(legacy_registration: bool) {
     let temp = root();
     let server_root = temp.path().join("server");
     let host_root = temp.path().join("host");
@@ -505,6 +514,13 @@ fn product_enrolls_unprepared_host_and_reconnects_without_identity_change() {
         String::from_utf8_lossy(&joined.stderr)
     );
     let identity = fs::read(host_root.join("identity/host-identity.json")).unwrap();
+    let engines = capyctl_config::test_support::host_engines_path(&host_config);
+    let custom = capyctl_config::registration::custom_engines_beside(&engines);
+    if legacy_registration {
+        support::legacy_custom_registration(&engines, "healthy-custom", "2.2.0");
+        support::legacy_custom_registration(&engines, "legacy-custom", "2.2.0\u{a0}legacy");
+    }
+    let registered_before = legacy_registration.then(|| fs::read(&custom).unwrap());
     let mut host = Service::start(&host_root, "host", &host_config);
     // `init host` writes the resource policy derived from this machine
     // (standalone's defaults), so the host publishes its measured domains:
@@ -521,7 +537,7 @@ fn product_enrolls_unprepared_host_and_reconnects_without_identity_change() {
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     };
-    assert_eq!(snapshot["hosts"][0]["eligible"], false);
+    assert_eq!(snapshot["hosts"][0]["eligible"], legacy_registration);
     let domains = snapshot["hosts"][0]["session"]["domains"]
         .as_array()
         .unwrap();
@@ -532,10 +548,28 @@ fn product_enrolls_unprepared_host_and_reconnects_without_identity_change() {
                 .all(|d| d["kind"] == "system" || d["kind"] == "device"),
         "{snapshot}"
     );
-    assert_eq!(
-        snapshot["hosts"][0]["session"]["profiles"],
-        serde_json::json!([])
-    );
+    if legacy_registration {
+        let profiles = snapshot["hosts"][0]["session"]["profiles"]
+            .as_array()
+            .unwrap();
+        assert_eq!(profiles.len(), 1, "{snapshot}");
+        let published = serde_json::to_string(profiles).unwrap();
+        assert!(published.contains("healthy-custom"), "{snapshot}");
+        assert!(!published.contains("legacy-custom"), "{snapshot}");
+        let warning = fs::read_to_string(host_root.join("role-stderr")).unwrap();
+        assert!(warning.contains("legacy-custom"), "{warning}");
+        assert!(warning.contains("custom-engines.yaml"), "{warning}");
+        assert!(
+            warning.contains("remove and register it again with an ASCII version"),
+            "{warning}"
+        );
+        assert_eq!(fs::read(&custom).unwrap(), registered_before.unwrap());
+    } else {
+        assert_eq!(
+            snapshot["hosts"][0]["session"]["profiles"],
+            serde_json::json!([])
+        );
+    }
     let id = snapshot["hosts"][0]["host_id"].clone();
     host.stop();
     hosts(&server_root, &server_config, false, 1);

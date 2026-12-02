@@ -523,6 +523,11 @@ pub fn write_engines(
         merge_into_host(&mut merged, file)?;
         // ADR 0031 amendment A1: the publication carries both files.
         merge_into_host(&mut merged, &EnginesFile::load(&file.sibling())?)?;
+        // Refuse an engine-add result the host could not publish, before
+        // committing either engine file or attempting a live update.
+        if merged["kind"].as_str() == Some("host") {
+            crate::remote_roles::HostConfig::parse(&merged.to_string())?;
+        }
         let published = merged.to_string().len();
         if published > MAX_PUBLISHED_BYTES {
             return Err(ConfigError::new(
@@ -858,6 +863,35 @@ pub const ENVIRONMENT_PROFILES: &[&str] = &[
     "local-tensorrt-llm",
 ];
 
+/// Bounds on operator-authored identifiers and inventory collections, shared
+/// by host-document parsing and the authenticated server-side reader.
+pub const MAX_PUBLISHED_ITEMS: usize = 128;
+pub fn valid_published_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 256
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.:/".contains(&b))
+}
+
+/// Cgroup diagnostic tokens are bounded independently of identifiers. An unsafe
+/// environment-derived path is replaced by the producer, never sent verbatim.
+pub const MAX_MEMORY_SOURCE: usize = 512;
+pub fn valid_memory_source(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= MAX_MEMORY_SOURCE
+        && bytes.iter().enumerate().all(|(i, &b)| match b {
+            b'\\' => {
+                bytes.get(i + 1) == Some(&b'x')
+                    && bytes
+                        .get(i + 2..i + 4)
+                        .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+            }
+            _ => b.is_ascii_alphanumeric() || b"-_.:/@".contains(&b),
+        })
+}
+
 /// ADR 0018 §1: short lowercase identifiers, safe in a JSON path and a
 /// status table.
 pub fn valid_profile_name(name: &str) -> bool {
@@ -1103,4 +1137,40 @@ pub fn added_profiles(old: &Value, new: &Value) -> Vec<String> {
         .difference(&profile_names(old))
         .cloned()
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_registration_refuses_unpublishable_fingerprint_before_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = engines_path(dir.path());
+        let host: Value =
+            serde_json::from_str(&crate::remote_roles::HostConfig::template(dir.path())).unwrap();
+        let fixture: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/f2-deployment.json")).unwrap();
+        let mut file = EnginesFile::load(&path).unwrap();
+        file.profiles.insert(
+            "local".into(),
+            fixture["host"]["runtime_profiles"]["local"].clone(),
+        );
+        let lock = lock_engines(&path).unwrap();
+        assert_eq!(write_engines(&file, &lock, Some(&host)).unwrap(), 1);
+        let original = fs::read(&path).unwrap();
+
+        for fingerprint in ["bad\nversion", "bad\u{200b}version", &"x".repeat(257)] {
+            file.profiles.get_mut("local").unwrap()["build_fingerprint"] = fingerprint.into();
+            let error = write_engines(&file, &lock, Some(&host)).unwrap_err();
+            assert_eq!(
+                error.path, "runtime_profiles.local.build_fingerprint",
+                "{error}"
+            );
+            assert!(!error.detail.is_empty());
+            assert_eq!(fs::read(&path).unwrap(), original);
+            assert_eq!(EnginesFile::load(&path).unwrap().revision, 1);
+            assert!(!custom_engines_beside(&path).exists());
+        }
+    }
 }
