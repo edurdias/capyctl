@@ -1718,6 +1718,74 @@ async fn a_deterministic_refusal_gives_up_without_retrying() {
     }
 }
 
+// T22: a selected GPU whose identity changed, or that this boot could not
+// corroborate, cannot change within the role's lifetime. One attempt is
+// counted and recorded, the deployment gives up at once with its admission
+// closed, and the step stays planned with nothing armed.
+#[tokio::test]
+async fn a_changed_placement_inventory_gives_up_after_one_attempt() {
+    let (dir, owner, fence, observations) = setup().await;
+    let drives = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = drives.clone();
+    let w = OwnedCoordinator::spawn(
+        owner.clone(),
+        Arc::new(Observations(observations)),
+        Arc::new(|| Ok(1900)),
+        CoordinatorOptions {
+            max_attempts: 3,
+            retry_cooldown: Duration::from_millis(20),
+            ..Default::default()
+        },
+        Arc::new(move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Err(CoordinatorError::PlacementInventoryChanged)
+        }),
+    )
+    .unwrap();
+    let start = w.start(&fence, 10000).unwrap();
+    let sql = rusqlite::Connection::open(dir.path().join("srv.sqlite3")).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if !steps(&sql, &fence.deployment_id).1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the deployment never gave up");
+    // No cooldown retry follows the one attempt.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(drives.load(Ordering::SeqCst), 1);
+    let record = {
+        let o = owner.lock().unwrap();
+        o.store().attempts(&fence).unwrap()
+    };
+    assert_eq!(record.map(|r| r.attempts), Some(1));
+    let journal = {
+        let o = owner.lock().unwrap();
+        o.store().journal_evidence(start.operation_id()).unwrap()
+    };
+    assert!(
+        journal
+            .iter()
+            .any(|entry| entry.contains("gave up: placement_inventory_changed")),
+        "the give-up was not journaled: {journal:?}"
+    );
+    assert_eq!(w.status(), WorkerStatus::Running);
+    assert_eq!(steps(&sql, &fence.deployment_id).0, 1);
+    let durable: (String, bool) = sql
+        .query_row(
+            "SELECT s.state,s.grant_id IS NULL FROM lifecycle_steps s WHERE s.id=?1",
+            [start.step_id()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(durable, ("planned".into(), true));
+    drop(start);
+    w.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn a_failed_start_is_retried_until_the_budget_is_spent() {
     let (dir, owner, fence, observations) = setup().await;

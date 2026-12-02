@@ -75,7 +75,7 @@ pub enum CoordinatorError {
     #[error("caller observation deadline elapsed")]
     CallerTimeout,
     /// T22: the embedded launch no longer names its accepted physical card.
-    #[error("placement_inventory_changed: selected GPU identities differ from the current inventory; reapply the deployment against the current devices")]
+    #[error("placement_inventory_changed: a selected GPU's identity differs from this boot's inventory, or this boot could not corroborate it")]
     PlacementInventoryChanged,
     #[error("coordinator service failed: {0}")]
     Service(String),

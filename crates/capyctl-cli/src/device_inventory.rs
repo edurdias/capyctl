@@ -128,6 +128,15 @@ fn finish_collection(
         .and_then(|raw| publication(&raw, sample).ok_or(CollectionFailure::MalformedOutput));
     match result {
         Ok(publication) => Some(publication),
+        // A host without NVIDIA devices is a supported shape, not a fault:
+        // it gets a notice, and nothing for the operator to resolve.
+        Err(CollectionFailure::NoDevices) => {
+            capyctl_domain::role_log::notice(
+                capyctl_domain::role_log::Level::Notice,
+                "no NVIDIA devices were found on this host, so no device inventory is published",
+            );
+            None
+        }
         Err(failure) => {
             crate::roles::role_warning(&format!(
                 "NVIDIA device inventory was not published (reason={}); \

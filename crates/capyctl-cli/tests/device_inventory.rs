@@ -358,6 +358,17 @@ fn boot_inventory_warning_is_closed_and_emitted_once() {
             .collect();
         if case == "success" {
             assert!(warnings.is_empty(), "successful collection must not warn");
+        } else if case == "no_devices" {
+            // A supported host shape: one notice, no failure and no demand.
+            assert_eq!(
+                warnings,
+                vec![serde_json::json!({
+                    "level": "notice",
+                    "message": "no NVIDIA devices were found on this host, so no device \
+                                inventory is published",
+                })],
+            );
+            assert!(!stderr.contains("failure") && !stderr.contains("resolve"));
         } else {
             let reason = if case == "unknown_stderr" {
                 "collector_error"

@@ -68,7 +68,7 @@ const HINTS: &[(&str, &str)] = &[
     ),
     (
         "placement_inventory_changed",
-        "on the embedded standalone host, the selected GPU identities differ from the deployment's saved inventory; reapply the deployment to capture the current GPUs, then start again; this comparison is not yet performed for enrolled hosts",
+        "on the embedded standalone host, a selected GPU's identity differs from the deployment's saved inventory, or this boot could not corroborate it; if the cards changed, apply the deployment again so it records the current devices, then start again; if this boot could not confirm a device's identity, fix the disagreement between the driver's inventory and the GPU sample and restart the role (applying again does not help in that case)",
     ),
     (
         "placement_mapping_missing",
@@ -461,8 +461,10 @@ mod tests {
         }
         let changed = operator_hint("placement_inventory_changed").unwrap();
         assert!(changed.contains("embedded standalone host"));
-        assert!(changed.contains("reapply the deployment"));
-        assert!(changed.contains("not yet performed for enrolled hosts"));
+        assert!(changed.contains("apply the deployment again"));
+        assert!(changed.contains("restart the role"));
+        assert!(changed.contains("applying again does not help"));
+        assert!(!changed.contains("enrolled"));
     }
 
     // T16 (found live 2026-10-03; SPEC §13.3 amended 2026-10-08): every

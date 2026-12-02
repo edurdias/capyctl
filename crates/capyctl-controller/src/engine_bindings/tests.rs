@@ -465,6 +465,35 @@ fn published_selected_gpu_identity_must_match_the_accepted_pin() {
     ));
 }
 
+// T22: an accepted snapshot that recorded no UUID for the selected device,
+// against a publication that names one, is refused as changed.
+#[test]
+fn a_snapshot_without_a_uuid_is_refused_against_a_published_uuid() {
+    let source: Value = serde_json::from_str(include_str!(
+        "../../../capyctl-config/tests/fixtures/effective-sglang-golden.json"
+    ))
+    .unwrap();
+    let host = source["input"]["host"].clone();
+    let work = admit(&source["input"]["deployment"], &host);
+    assert_eq!(
+        work.effective().host.devices["gpu0"].physical_gpu_uuid,
+        None,
+        "the fixture snapshot records no UUID"
+    );
+    let mut published = work.effective().host.clone();
+    published.device_inventory_digest = Some("b".repeat(64));
+    published.devices.get_mut("gpu0").unwrap().physical_gpu_uuid =
+        Some("GPU-19631200-fdff-a345-295f-a1a6f84b2f84".into());
+    let result = bindings()
+        .with_placement_inventory(Some(published))
+        .spec(&work);
+    let error = result.err().expect("the snapshot recorded no identity");
+    assert!(matches!(error, CoordinatorError::PlacementInventoryChanged));
+    assert!(error
+        .to_string()
+        .starts_with("placement_inventory_changed:"));
+}
+
 /// SPEC §§6.2, 9.2: restart-only is a first-class tier for every backend. An
 /// SGLang `restart_only` deployment builds its native launch, and the rendered
 /// public settings carry no memory saver and no weight backup, so the engine it

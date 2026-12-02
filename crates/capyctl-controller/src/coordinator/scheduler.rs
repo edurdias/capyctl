@@ -1621,6 +1621,11 @@ const TRANSIENT_REFUSALS: &[&str] = &[
 /// sizing refusal, a checkpoint mismatch, a missing capability). Such a
 /// start gives up at once instead of waiting out its retry cooldowns.
 fn refused_for_good(reason: &str) -> bool {
+    // The selected devices' identities cannot change within this role's
+    // lifetime, so a retry of the same launch construction refuses again.
+    if reason == CoordinatorError::PlacementInventoryChanged.to_string() {
+        return true;
+    }
     let prefix = capyctl_adapters::traits::RuntimeError::Refused(String::new()).to_string();
     match reason.split_once(prefix.as_str()) {
         Some((_, category)) => !TRANSIENT_REFUSALS
@@ -1667,5 +1672,14 @@ mod refusal_tests {
         // T39: the single-host classification is unchanged.
         assert!(!refused_for_good(&refused("port_conflict")));
         assert!(refused_for_good(&refused("capability_missing:deep_park")));
+    }
+
+    // A changed or uncorroborated selected device is terminal for this role's
+    // lifetime: it is not retried like a transient refusal.
+    #[test]
+    fn a_changed_placement_inventory_is_refused_for_good() {
+        assert!(refused_for_good(
+            &super::CoordinatorError::PlacementInventoryChanged.to_string()
+        ));
     }
 }

@@ -118,17 +118,23 @@ snapshot. That snapshot remains historical evidence of acceptance. Collection
 is synchronous before the coordinator starts. If the role publishes no inventory,
 the launch MUST carry no digest and the existing native gate MUST refuse it;
 Start acceptance, wake scheduling and group preflight are unchanged. Collection
-failure MUST emit one boot-time role warning with a closed reason class.
+failure MUST emit one boot-time role warning with a closed reason class; a host
+with no NVIDIA devices, a supported shape, gets a notice instead.
 An explicit operator `device_inventory_digest` pin remains a constraint and MUST
 match fresh inventory.
 
 On the embedded host, a NEW launch's selected device UUIDs MUST agree between
 the accepted revision and the current publication when one exists. A missing
-selected device or changed UUID at its domain key MUST fail spec construction
+selected device, a changed UUID at its domain key, or a selected device this
+boot could not corroborate MUST fail spec construction
 with `placement_inventory_changed`, as an ordinary launch failure, not a new
-Start response. The historical device mapping is not overlaid or automatically
+Start response. The refusal is terminal for the role's lifetime: the start
+gives up after one attempt instead of retrying on its cooldowns. The historical device mapping is not overlaid or automatically
 remapped. Enrolled hosts resolve against their own current approved document;
 this amendment adds no accepted-to-current device UUID comparison there.
+Placement does not avoid a card whose identity changed, so an unpinned
+deployment placed on such a card fails with `placement_inventory_changed`
+although another card would work.
 
 Retained reconstruction MUST overlay the current boot digest, or no digest when
 publication is absent, without changing the historical snapshot. Observation,
@@ -1423,7 +1429,7 @@ Every requirement below needs an automated test where feasible; real-engine and 
 | T19 | Fairness and queue bounds | Busy A cannot reset the window forever; byte/count limits and deadlines enforced. |
 | T20 | Park/reload timeout or partial failure | No blind repeated collective; reconcile, quarantine, or verified restart. |
 | T21 | vLLM experimental-controls policy | Development controls enabled by default for deep parking and refused when the host opts out (`security.deep_park: disabled`; standalone `CAPYCTL_DEEP_PARK=off`); omitted policy enables; controls reachable only on loopback with the per-launch key; no public admin passthrough; status shows the experimental-controls surface (ADR 0012). |
-| T22 | SGLang conformance | Same domain/controller tests pass; no assumption of vLLM sleep semantics. A custom build that keeps the probed shapes launches `restart_only` and `deep`; one missing the saver hooks refuses `deep` and Park with `capability_missing:deep_park` and serves `restart_only`; installation drift is flagged, refused only under `installation_drift: refuse` (§8.1). Kept-deployment launches and adopted restart-parked wakes freeze the current boot publication without reapplying; retained device-domain wakes carry device_total_bytes. With no publication the descriptor has no digest and the existing native gate refuses placement_mismatch without starting an engine. Embedded new-launch spec construction refuses a changed selected physical UUID with placement_inventory_changed; enrolled hosts have no historical UUID comparison. Explicit pins remain constraints. Missing mapping, digest mismatch and failed observation have distinct closed codes and actionable hints; an empty boot publication logs one closed-reason warning. |
+| T22 | SGLang conformance | Same domain/controller tests pass; no assumption of vLLM sleep semantics. A custom build that keeps the probed shapes launches `restart_only` and `deep`; one missing the saver hooks refuses `deep` and Park with `capability_missing:deep_park` and serves `restart_only`; installation drift is flagged, refused only under `installation_drift: refuse` (§8.1). Kept-deployment launches and adopted restart-parked wakes freeze the current boot publication without reapplying; retained device-domain wakes carry device_total_bytes. With no publication the descriptor has no digest: the entry process starts, imports the engine package and probes its capabilities, then refuses at the argument mapper before the server is launched, with `placement_mismatch` when that import and probe pass. Embedded new-launch spec construction refuses a changed selected physical UUID with placement_inventory_changed; enrolled hosts have no historical UUID comparison; the refusal is terminal for the role's lifetime. Explicit pins remain constraints. Missing mapping, digest mismatch and failed observation have distinct closed codes and actionable hints; an empty boot publication logs one closed-reason warning. |
 | T23 | Peak activation versus steady state | Candidate blocked when transient demand exceeds the available budget. |
 | T24 | Retained private host caches: 9 + 8 > 16 GiB | Admission blocked until supported reclamation is verified. |
 | T25 | Shared cache ownership | Physical service counted once; clients subject to their quotas; one client cannot stop all users. |
