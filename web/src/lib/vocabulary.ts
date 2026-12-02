@@ -43,6 +43,10 @@ export interface Refusal {
 // drain.rs, enrollment.rs, metrics.rs, hosts.rs), plus `origin_refused`
 // from ADR 0040's request checks (plan KTD5).
 export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
+  'lmcache_unavailable:sleep_clears_cache': {
+    reason: 'This engine cannot be verified to preserve LMCache when it parks.',
+    action: 'Use an engine installation that preserves LMCache through sleep, or set lmcache to auto or off.',
+  },
   admin_required: {
     reason: 'This action needs access from the CapyCTL box.',
     action: 'Run the administrative command on the box.',

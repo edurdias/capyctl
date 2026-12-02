@@ -29,6 +29,7 @@ use crate::installation::{
     dist_info, dist_info_version, interpreter, site_packages, site_packages_holding,
     FingerprintError, InstallationMeasurer,
 };
+use capyctl_config::effective::Residency;
 use capyctl_config::engine_policy::Engine;
 use capyctl_config::lmcache::{
     engine_gate, lmcache_version_supported, LmcacheOffReason, LmcacheRegistration, TransferMode,
@@ -70,6 +71,10 @@ pub struct LmcacheInstall {
     /// and the drift shown; refuse: the launch is refused
     /// `installation_drift`) and journals it.
     pub drifted: bool,
+    /// ADR 0034 (2026-11-11): this launch's vLLM sleep chain accepts
+    /// `reset_connector=false` and drains pending stores before discarding KV.
+    /// Launch-local evidence only; never a protocol capability or qualification.
+    pub vllm_preserves_lmcache: bool,
 }
 
 /// A failing launch-time check: LMCache is off for the launch.
@@ -122,20 +127,21 @@ pub fn measure_lmcache(
 /// ADR 0033 §1: the launch-time check of a vLLM or SGLang profile's LMCache,
 /// by shape. Reads files of the environment of `executable` (lexically, as
 /// ADR 0018 §1) and executes nothing. `registered` is the profile's
-/// `lmcache` registration; `transfer` is the transfer mode the launch
-/// renders (ADR 0034 §1), whose pieces are verified when it is engine-driven.
+/// `lmcache` registration; `residency` determines its transfer mode and whether
+/// sleep-based parking must retain the external cache (ADR 0034 §1).
 ///
 /// Reasons, first applicable wins: `engine_unsupported` (not vLLM or
 /// SGLang), `not_installed`, `check_failed` (the installation is not one
 /// readable dist-info), `version_unsupported`, `not_registered` (installed
 /// after `engine add`), `check_failed` (a shape element missing, all of them
-/// named). Drift is reported in the pass.
+/// named), `sleep_clears_cache` (sleep discards the external cache). Drift is
+/// reported in the pass.
 pub fn check_lmcache(
     measurer: &InstallationMeasurer,
     engine: Engine,
     executable: &Path,
     registered: Option<&LmcacheRegistration>,
-    transfer: TransferMode,
+    residency: Residency,
 ) -> Result<LmcacheInstall, LmcacheCheckFailure> {
     if !matches!(engine, Engine::Vllm | Engine::Sglang) {
         let off = engine_gate(engine, "");
@@ -209,11 +215,23 @@ pub fn check_lmcache(
         Engine::Vllm => shape.vllm(),
         _ => shape.sglang(),
     }
-    if transfer == TransferMode::EngineDriven {
+    if capyctl_config::lmcache::transfer_mode(residency) == TransferMode::EngineDriven {
         shape.engine_driven(engine);
     }
+    let preserves_sleep = !residency.parks()
+        || match engine {
+            Engine::Vllm => vllm_preserves_lmcache(&engine_site),
+            _ => sglang_preserves_lmcache(&engine_site),
+        };
     if !shape.missing.is_empty() {
         return Err(LmcacheCheckFailure::check_failed(shape.missing.join("; ")));
+    }
+    if !preserves_sleep {
+        return Err(LmcacheCheckFailure::new(
+            LmcacheOffReason::SleepClearsCache,
+            "sleep clears the external LMCache cache or its preservation chain is unrecognized; \
+             this installation cannot retain LMCache through deep or host_backed parking",
+        ));
     }
     let (digest, _, _) = measurer.measure_tree(&site.join(PACKAGE)).map_err(|e| {
         LmcacheCheckFailure::check_failed(format!("LMCache's files could not be measured ({e})"))
@@ -222,6 +240,7 @@ pub fn check_lmcache(
         version,
         drifted: digest != registered.digest,
         digest,
+        vllm_preserves_lmcache: engine == Engine::Vllm && residency.parks() && preserves_sleep,
     })
 }
 
@@ -404,14 +423,31 @@ impl Shape<'_> {
         }
         const API: &str = "lmcache/v1/distributed/api.py";
         if let Some(text) = self.required(site, API) {
-            if !class_declares_field(&text, "ObjectKey", "cache_salt") {
+            if !class_declares_field(&text, "ObjectKey", "cache_salt")
+                && !identity_backed_salt(&text)
+            {
                 self.note(format!(
                     "no cache_salt support: {API} declares no cache_salt field on ObjectKey"
                 ));
             }
             let copies = function_body(&text, "ipc_key_to_object_keys").is_some_and(|body| {
-                body.contains("ipc_key.cache_salt")
-                    && call_has_argument(body, "ObjectKey", "cache_salt")
+                body.lines().any(|line| {
+                    let Some((name, source)) =
+                        line.split('#').next().unwrap_or_default().split_once('=')
+                    else {
+                        return false;
+                    };
+                    let name = name.trim();
+                    source.trim() == "ipc_key.cache_salt"
+                        && !name.is_empty()
+                        && name.chars().all(is_identifier)
+                        && call_has_argument_value(body, "ObjectKey", "cache_salt", Some(name))
+                }) || call_has_argument_value(
+                    body,
+                    "ObjectKey",
+                    "cache_salt",
+                    Some("ipc_key.cache_salt"),
+                )
             });
             if !copies {
                 self.note(format!(
@@ -462,7 +498,31 @@ impl Shape<'_> {
                     "{CONNECTOR} defines no class UnifiedLMCacheMPConnector"
                 ));
             }
-            if !call_has_argument(&text, "IPCCacheServerKey", "cache_salt") {
+            let direct = call_has_argument_value(
+                &text,
+                "IPCCacheServerKey",
+                "cache_salt",
+                Some("operation.cache_salt"),
+            );
+            let factory = call_has_argument_value(
+                &text,
+                "IPCCacheServerKey.from_token_ids",
+                "cache_salt",
+                Some("operation.cache_salt"),
+            ) && self
+                .optional(site, "lmcache/v1/multiprocess/custom_types.py")
+                .and_then(|source| {
+                    let class = class_body(&source, "IPCCacheServerKey")?;
+                    let method = block_body(class, "    def from_token_ids")?;
+                    Some(call_has_argument_value(
+                        method,
+                        "cls",
+                        "cache_salt",
+                        Some("cache_salt"),
+                    ))
+                })
+                .unwrap_or(false);
+            if !direct && !factory {
                 self.note(format!(
                     "no cache_salt support: {CONNECTOR} builds no IPCCacheServerKey with cache_salt="
                 ));
@@ -585,6 +645,96 @@ impl Shape<'_> {
     }
 }
 
+/// ADR 0034: retained host drivers re-read the local sleep chain without
+/// rehashing the LMCache package or changing any protocol/durable state.
+pub fn vllm_sleep_preservation(executable: &Path) -> bool {
+    site_packages(Engine::Vllm, executable).is_ok_and(|site| vllm_preserves_lmcache(&site))
+}
+
+/// ADR 0034, owner decision 2026-11-11: recognize the entire upstream
+/// preservation chain, not a version string or a route parameter alone.
+fn vllm_preserves_lmcache(site: &Path) -> bool {
+    let source = |path: &str| read_source(&site.join(path)).unwrap_or_default();
+    let route = source("vllm/entrypoints/serve/dev/sleep/api_router.py");
+    let asynchronous = source("vllm/v1/engine/async_llm.py");
+    let client = source("vllm/v1/engine/core_client.py");
+    let core = source("vllm/v1/engine/core.py");
+    let scheduler = source("vllm/v1/core/sched/scheduler.py");
+    let method = |text: &str, class: &str, name: &str| {
+        class_body(text, class)
+            .and_then(|body| block_body(body, &format!("    def {name}")))
+            .map(compact_code)
+            .unwrap_or_default()
+    };
+    let sleep_route = block_body(&route, "async def sleep")
+        .map(compact_code)
+        .unwrap_or_default();
+    let async_sleep = class_body(&asynchronous, "AsyncLLM")
+        .and_then(|body| block_body(body, "    async def sleep"))
+        .map(compact_code)
+        .unwrap_or_default();
+    let client_sleep = class_body(&client, "AsyncMPClient")
+        .and_then(|body| block_body(body, "    async def sleep_async"))
+        .map(compact_code)
+        .unwrap_or_default();
+    let sleep = method(&core, "EngineCore", "sleep");
+    let pause = method(&core, "EngineCore", "pause_scheduler");
+    let proc_pause = method(&core, "EngineCoreProc", "pause_scheduler");
+    let finish = method(&core, "EngineCore", "_finish_pause");
+    let reset = method(&core, "EngineCore", "_reset_caches");
+    let scheduler_reset = method(&scheduler, "Scheduler", "reset_prefix_cache");
+    let scheduler_requests = method(&scheduler, "Scheduler", "has_requests");
+    compact_code(&route).contains("@router.post(\"/sleep\")")
+        && sleep_route.contains("reset_connector:Annotated[bool,Query()]=True")
+        && sleep_route.contains("engine_client(raw_request).sleep(level,mode,reset_connector)")
+        && async_sleep.contains("self.engine_core.sleep_async(level,mode,reset_connector)")
+        && client_sleep.contains("self.call_utility_async(\"sleep\",level,mode,reset_connector)")
+        && sleep.contains("clear_prefix_cache=level>=1")
+        && sleep.contains("self.pause_scheduler(mode=mode,clear_cache=clear_prefix_cache,reset_connector=reset_connector,)")
+        && sleep.contains("model_executor.sleep(level)")
+        && pause.contains("ifclear_cacheandnotreset_connector:")
+        && pause.contains("whileself.scheduler.has_requests()orself.batch_queue:")
+        && pause.contains("self.post_step(model_executed)")
+        && pause.contains("self._finish_pause(clear_cache,reset_connector)")
+        && proc_pause.contains("ifself._pause_complete():")
+        && proc_pause.contains("engine._finish_pause(clear_cache,reset_connector)")
+        && proc_pause.contains("self._idle_state_callbacks.append(")
+        && method(&core, "EngineCoreProc", "_pause_complete").contains("returnnotself.has_work()")
+        && method(&core, "EngineCoreProc", "has_work").contains("self.scheduler.has_requests()")
+        && scheduler_requests.contains("self.connector.has_pending_push_work()")
+        && scheduler_requests.contains("self.has_finished_requests()")
+        && method(&scheduler, "Scheduler", "has_finished_requests").contains("len(self.requests)>(num_running+num_waiting)")
+        && finish.contains("self._reset_caches(reset_connector=reset_connector)")
+        && reset.contains("reset_connector=reset_connector")
+        && method(&core, "EngineCore", "reset_prefix_cache")
+            .contains("self.scheduler.reset_prefix_cache(reset_running_requests,reset_connector)")
+        && scheduler_reset.contains("ifreset_connector:reset_successful=self.reset_connector_cache()")
+}
+
+/// ADR 0034: SGLang's recognized non-clearing reset completes pending
+/// transfers and clears only local flow state. Unknown shapes stay closed.
+fn sglang_preserves_lmcache(site: &Path) -> bool {
+    let Ok(text) = read_source(
+        &site.join("sglang/srt/mem_cache/storage/lmcache/lmcache_unified_radix_cache.py"),
+    ) else {
+        return false;
+    };
+    let Some(reset) = class_body(&text, "LMCacheUnifiedRadixCache")
+        .and_then(|body| block_body(body, "    def reset"))
+    else {
+        return false;
+    };
+    let reset = compact_code(reset);
+    reset.contains("pending.operation.future.result(timeout=connector.operation_timeout)")
+        && reset.contains("connector.complete_store(pending.operation,synchronize=False)")
+        && reset.contains("connector.complete_load(flow.load,synchronize=False)")
+        && reset.contains("self._pending_stores.clear()")
+        && reset.contains("connector.end_all_sessions()")
+        && reset.contains("super().reset()")
+        && !reset.contains("connector.reset")
+        && !reset.contains("connector.clear")
+}
+
 /// Whether `flag` is declared as a quoted option name.
 fn declares_option(text: &str, flag: &str) -> bool {
     text.contains(&format!("\"{flag}\"")) || text.contains(&format!("'{flag}'"))
@@ -676,11 +826,12 @@ fn function_body<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     block_body(text, &format!("def {name}"))
 }
 
-/// The text after a top-level line starting with `header` and then `(` or
-/// `:`, up to the next top-level line that is not the header's own
-/// continuation (`)`), a comment or blank.
+/// The text after a line starting with `header` and then `(` or `:`,
+/// up to the next statement at the header's indentation (excluding its
+/// own continuation, comments and blanks). Also handles class methods.
 fn block_body<'a>(text: &'a str, header: &str) -> Option<&'a str> {
     let mut offset = 0;
+    let indent = header.len() - header.trim_start().len();
     let mut start = None;
     for line in text.split_inclusive('\n') {
         let here = offset;
@@ -694,8 +845,9 @@ fn block_body<'a>(text: &'a str, header: &str) -> Option<&'a str> {
                 }
             }
             Some(begin) => {
-                let top_level = line.starts_with(|c: char| !c.is_whitespace());
-                if top_level && !line.starts_with(')') && !line.starts_with('#') {
+                let statement = line.trim_start();
+                let same_level = !statement.is_empty() && line.len() - statement.len() <= indent;
+                if same_level && !statement.starts_with(')') && !statement.starts_with('#') {
                     return Some(&text[begin..here]);
                 }
             }
@@ -706,7 +858,13 @@ fn block_body<'a>(text: &'a str, header: &str) -> Option<&'a str> {
 
 /// A field annotation `name:` in the class body (`cache_salt: str = ""`).
 fn class_declares_field(text: &str, class: &str, field: &str) -> bool {
-    class_body(text, class).is_some_and(|body| declares_field(body, field))
+    class_body(text, class).is_some_and(|body| {
+        body.lines().any(|line| {
+            line.strip_prefix("    ")
+                .filter(|statement| !statement.starts_with(char::is_whitespace))
+                .is_some_and(|statement| declares_field(statement, field))
+        })
+    })
 }
 
 /// A line whose statement is the annotation `name: ...`.
@@ -718,6 +876,39 @@ fn declares_field(text: &str, field: &str) -> bool {
     })
 }
 
+/// ADR 0033 §5: 0.5.7 moves matching fields into an immutable identity.
+/// A getter alone is not enough: flat construction and replacement must
+/// preserve the supplied salt in the identity that ObjectKey stores.
+fn identity_backed_salt(text: &str) -> bool {
+    if !class_declares_field(text, "ObjectKeyIdentity", "cache_salt")
+        || !class_declares_field(text, "ObjectKey", "identity")
+    {
+        return false;
+    }
+    let Some(class) = class_body(text, "ObjectKey") else {
+        return false;
+    };
+    let getter = class.contains("    @property\n    def cache_salt(")
+        && block_body(class, "    def cache_salt")
+            .is_some_and(|body| compact_code(body).contains("returnself.identity.cache_salt"));
+    let constructor = block_body(class, "    def __init__").is_some_and(|body| {
+        let code = compact_code(body);
+        call_has_argument_value(
+            body,
+            "ObjectKeyIdentity",
+            "cache_salt",
+            Some("cache_saltifcache_saltisnotNoneelse\"\""),
+        ) && call_has_argument_value(
+            body,
+            "replace",
+            "cache_salt",
+            Some("cache_saltifcache_saltisnotNoneelseidentity.cache_salt"),
+        ) && (code.contains("object.__setattr__(self,\"identity\",identity)")
+            || code.contains("object.__setattr__(self,'identity',identity)"))
+    });
+    getter && constructor
+}
+
 /// A top-level `def name(`.
 fn defines_function(text: &str, name: &str) -> bool {
     text.lines().any(|line| {
@@ -726,8 +917,8 @@ fn defines_function(text: &str, name: &str) -> bool {
     })
 }
 
-/// Whether some call `callee(...)` passes the keyword argument `argument=`.
-fn call_has_argument(text: &str, callee: &str, argument: &str) -> bool {
+/// Match a keyword's value as well when checking a salt-preserving hop.
+fn call_has_argument_value(text: &str, callee: &str, argument: &str, value: Option<&str>) -> bool {
     let opener = format!("{callee}(");
     let keyword = format!("{argument}=");
     let mut from = 0;
@@ -760,7 +951,38 @@ fn call_has_argument(text: &str, callee: &str, argument: &str) -> bool {
             .filter(|c| !c.is_whitespace())
             .collect();
         let named = arguments.match_indices(&keyword).any(|(index, _)| {
-            index == 0 || arguments[..index].ends_with(',') || arguments[..index].ends_with('(')
+            if index != 0 && !arguments[..index].ends_with(',') {
+                return false;
+            }
+            let depth = arguments[..index].chars().fold(0usize, |depth, c| match c {
+                '(' | '[' | '{' => depth + 1,
+                ')' | ']' | '}' => depth.saturating_sub(1),
+                _ => depth,
+            });
+            if depth != 0 {
+                return false;
+            }
+            let Some(value) = value else {
+                return true;
+            };
+            let rest = &arguments[index + keyword.len()..];
+            let mut depth = 0usize;
+            let end = rest
+                .char_indices()
+                .find_map(|(at, c)| match c {
+                    '(' | '[' | '{' => {
+                        depth += 1;
+                        None
+                    }
+                    ')' | ']' | '}' => {
+                        depth = depth.saturating_sub(1);
+                        None
+                    }
+                    ',' if depth == 0 => Some(at),
+                    _ => None,
+                })
+                .unwrap_or(rest.len());
+            rest[..end].trim_matches(['(', ')']) == value
         });
         if named {
             return true;
@@ -908,22 +1130,36 @@ mod tests {
         );
     }
 
+    // T45 (ADR 0033 §5): salt values, not just keyword presence, reach
+    // the direct constructor or factory; nested arguments stay separate.
     #[test]
-    fn lmcache_calls_are_matched_by_keyword_not_by_value() {
-        assert!(call_has_argument(
-            "k = IPCCacheServerKey(\n  model_name=m,\n  cache_salt=op.cache_salt,\n)",
+    fn lmcache_calls_match_salt_values() {
+        for callee in ["IPCCacheServerKey", "IPCCacheServerKey.from_token_ids"] {
+            for (arguments, expected) in [
+                ("model_name=m, cache_salt=op.cache_salt", true),
+                ("model_name=f(a,b), cache_salt=(op.cache_salt)", true),
+                ("model_name=m, salt=op.cache_salt", false),
+                ("model_name=m, cache_salt=\"\"", false),
+                ("nested=f(cache_salt=op.cache_salt), cache_salt=\"\"", false),
+            ] {
+                // The keyword belongs to the outer call, not a nested one.
+                assert_eq!(
+                    call_has_argument_value(
+                        &format!("k = {callee}({arguments})"),
+                        callee,
+                        "cache_salt",
+                        Some("op.cache_salt"),
+                    ),
+                    expected,
+                    "{callee}: {arguments}",
+                );
+            }
+        }
+        assert!(!call_has_argument_value(
+            "k = MyIPCCacheServerKey(cache_salt=op.cache_salt)",
             "IPCCacheServerKey",
-            "cache_salt"
-        ));
-        assert!(!call_has_argument(
-            "k = IPCCacheServerKey(model_name=m, salt=op.cache_salt)",
-            "IPCCacheServerKey",
-            "cache_salt"
-        ));
-        assert!(!call_has_argument(
-            "k = MyIPCCacheServerKey(cache_salt=s)",
-            "IPCCacheServerKey",
-            "cache_salt"
+            "cache_salt",
+            Some("op.cache_salt"),
         ));
     }
 
@@ -932,6 +1168,12 @@ mod tests {
         let text = "class A:\n    x: int\n\n@dataclass\nclass B:\n    cache_salt: str = \"\"\n";
         assert!(!class_declares_field(text, "A", "cache_salt"));
         assert!(class_declares_field(text, "B", "cache_salt"));
+        // T45: a constructor parameter is not a stored class field.
+        assert!(!class_declares_field(
+            "class C:\n    def __init__(\n        self,\n        cache_salt: str = \"\",\n    ):\n        pass\n",
+            "C",
+            "cache_salt",
+        ));
     }
 
     #[test]

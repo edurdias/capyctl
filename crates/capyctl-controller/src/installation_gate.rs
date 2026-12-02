@@ -28,6 +28,7 @@ use std::sync::Arc;
 use capyctl_adapters::traits::*;
 use capyctl_agent::installation::{InstallationDrift, InstallationRegistry};
 use capyctl_config::custom::CustomProfile;
+use capyctl_config::effective::Residency;
 use capyctl_config::engine_policy::Engine;
 use capyctl_domain::completion::EffectObservation;
 use capyctl_protocol::pb;
@@ -306,6 +307,7 @@ struct LmcacheCheck {
     state: Arc<capyctl_adapters::lmcache::LmcacheState>,
     required: bool,
     registered: Option<capyctl_config::lmcache::LmcacheRegistration>,
+    residency: Residency,
 }
 
 impl InstallationGate {
@@ -327,6 +329,7 @@ impl InstallationGate {
                 state,
                 required: work.lmcache().is_some_and(|plan| plan.required()),
                 registered: effective.profile.lmcache.clone(),
+                residency: effective.residency,
             }),
         })
     }
@@ -366,15 +369,15 @@ impl InstallationGate {
         let Some(lmcache) = &self.lmcache else {
             return Ok(());
         };
-        let Some(capyctl_adapters::lmcache::LmcacheLaunch::Start(plan)) = lmcache.state.launch()
+        let Some(capyctl_adapters::lmcache::LmcacheLaunch::Start(_)) = lmcache.state.launch()
         else {
             return Ok(());
         };
-        let (engine, executable, registered, transfer) = (
+        let (engine, executable, registered, residency) = (
             self.installation.engine,
             self.installation.executable.clone(),
             lmcache.registered.clone(),
-            plan.transfer,
+            lmcache.residency,
         );
         let checked = tokio::task::spawn_blocking(move || {
             capyctl_agent::lmcache_install::check_lmcache(
@@ -382,13 +385,16 @@ impl InstallationGate {
                 engine,
                 &executable,
                 registered.as_ref(),
-                transfer,
+                residency,
             )
         })
         .await
         .map_err(|_| RuntimeError::Uncertain("LMCache was not checked".into()))?;
         match checked {
             Ok(install) => {
+                lmcache
+                    .state
+                    .set_vllm_preserves_sleep(install.vllm_preserves_lmcache);
                 let drift = lmcache
                     .registered
                     .as_ref()
@@ -1067,6 +1073,7 @@ mod tests {
                 state,
                 required,
                 registered: None,
+                residency: Residency::RestartOnly,
             }),
         };
         let auto = LmcacheState::new(LmcacheLaunch::Start(server_plan(env.path())));
@@ -1126,6 +1133,7 @@ mod tests {
             std::fs::write(dir.path().join("bin").join(program), "").unwrap();
         }
         copy_tree(&fixtures.join("vllm-0.32.0"), &site);
+        copy_tree(&fixtures.join("vllm-0.34.0rc1"), &site);
         copy_tree(&fixtures.join("lmcache-0.5.6"), &site);
         let dist = site.join("lmcache-0.5.6.dist-info");
         std::fs::create_dir_all(&dist).unwrap();
@@ -1211,6 +1219,7 @@ mod tests {
                     state: state.clone(),
                     required,
                     registered: Some(registered.clone()),
+                    residency: Residency::RestartOnly,
                 }),
             };
             async move { (gate.admitted().await, state) }
@@ -1316,6 +1325,7 @@ mod tests {
                 state,
                 required,
                 registered: None,
+                residency: Residency::RestartOnly,
             }),
         };
         let auto = LmcacheState::new(LmcacheLaunch::Start(server_plan(env.path())));
@@ -1389,6 +1399,10 @@ mod tests {
                     state: state.clone(),
                     required,
                     registered: Some(registered.clone()),
+                    residency: match transfer {
+                        TransferMode::LmcacheDriven => Residency::RestartOnly,
+                        TransferMode::EngineDriven => Residency::Deep,
+                    },
                 }),
             };
             async move { (gate.admitted().await, state) }
@@ -1414,6 +1428,99 @@ mod tests {
                 assert_eq!(code, "lmcache_unavailable:check_failed")
             }
             other => panic!("required engine-driven LMCache must refuse, got {other:?}"),
+        }
+    }
+
+    // T45 (ADR 0034, 2026-11-11): a recognized preservation chain admits
+    // required and auto, but only active LMCache enables the sleep query.
+    // Clearing/unknown source stays off under auto and refused under required.
+    #[tokio::test]
+    async fn sleep_source_shape_controls_required_auto_and_preservation() {
+        use capyctl_adapters::lmcache::{LmcacheLaunch, LmcacheReport, LmcacheState, ServerPlan};
+        use capyctl_config::lmcache::LmcacheOffReason;
+        let fixtures =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../capyctl-agent/tests/fixtures/lmcache");
+        for (source, preserves) in [
+            ("vllm-0.34.0rc1/vllm/v1/engine/core.py", true),
+            ("vllm-0.33.0/vllm/v1/engine/core.py", false),
+            ("", false),
+        ] {
+            let (_state_dir, owner) = owned_state();
+            let (env, executable, site) = lmcache_venv();
+            let text = if source.is_empty() {
+                String::new()
+            } else {
+                std::fs::read_to_string(fixtures.join(source)).unwrap()
+            };
+            std::fs::write(site.join("vllm/v1/engine/core.py"), text).unwrap();
+            let registered = capyctl_agent::lmcache_install::measure_lmcache(
+                &capyctl_agent::installation::InstallationMeasurer::new(),
+                &executable,
+            )
+            .unwrap()
+            .unwrap()
+            .registration();
+            let installation = Arc::new(EmbeddedInstallation::register(
+                "local",
+                Engine::Vllm,
+                &executable,
+                None,
+            ));
+            for residency in [
+                Residency::Deep,
+                Residency::HostBacked,
+                Residency::RestartOnly,
+            ] {
+                for required in [false, true] {
+                    let state = LmcacheState::new(LmcacheLaunch::Start(ServerPlan {
+                        transfer: capyctl_config::lmcache::transfer_mode(residency),
+                        ..server_plan(env.path())
+                    }));
+                    let gate = InstallationGate {
+                        inner: Arc::new(NeverInitialized),
+                        owner: owner.clone(),
+                        installation: installation.clone(),
+                        policy: InstallationDrift::Refuse,
+                        host: "host".into(),
+                        lmcache: Some(LmcacheCheck {
+                            state: state.clone(),
+                            required,
+                            registered: Some(registered.clone()),
+                            residency,
+                        }),
+                    };
+                    let verdict = gate.admitted().await;
+                    if preserves || !residency.parks() {
+                        assert!(verdict.is_ok(), "{source}: {verdict:?}");
+                        assert!(state.launch().is_some());
+                        assert!(!state.vllm_preserves_sleep(), "not active yet");
+                        state.record(LmcacheReport::On {
+                            server: Vec::new(),
+                            rpc_port: 25001,
+                            http_port: 25002,
+                            pool_bytes: 1 << 30,
+                        });
+                        assert_eq!(state.vllm_preserves_sleep(), preserves && residency.parks());
+                        state.turn_off(LmcacheOffReason::EngineStartFailed, "off".into());
+                        assert!(!state.vllm_preserves_sleep());
+                    } else if required {
+                        assert!(matches!(
+                            verdict, Err(RuntimeError::Refused(code))
+                                if code == "lmcache_unavailable:sleep_clears_cache"
+                        ));
+                    } else {
+                        assert!(verdict.is_ok(), "{verdict:?}");
+                        assert!(state.launch().is_none());
+                        assert!(matches!(
+                            state.report(),
+                            Some(LmcacheReport::Off {
+                                reason: LmcacheOffReason::SleepClearsCache,
+                                ..
+                            })
+                        ));
+                    }
+                }
+            }
         }
     }
 

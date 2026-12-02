@@ -1,12 +1,13 @@
 //! T45 (ADR 0033 §1): LMCache measured for `engine add` and checked by shape
 //! at launch, against fake environments built from excerpts of the real
-//! LMCache 0.5.6, vLLM 0.32.0 and SGLang 0.5.22 sources
+//! LMCache 0.5.6/0.5.7, vLLM 0.32.0/0.33.0/0.34.0rc1 and SGLang 0.5.22/0.5.23 sources
 //! (`tests/fixtures/lmcache`). CPU tests only; they are not qualification.
 
 use capyctl_agent::installation::InstallationMeasurer;
 use capyctl_agent::lmcache_install::{
     check_lmcache, measure_lmcache, LmcacheCheckFailure, LmcacheInstall,
 };
+use capyctl_config::effective::Residency;
 use capyctl_config::engine_policy::Engine;
 use capyctl_config::lmcache::{LmcacheOffReason, LmcacheRegistration, TransferMode};
 use std::os::unix::fs::PermissionsExt;
@@ -18,6 +19,13 @@ const ENTRY_POINTS: &str = "[console_scripts]\n\
 lmcache = lmcache.cli.main:main\n\
 lmcache_controller = lmcache.v1.api_server.__main__:main\n\
 lmcache_server = lmcache.v1.server.__main__:main\n";
+
+fn residency_for_transfer(transfer: TransferMode) -> Residency {
+    match transfer {
+        TransferMode::LmcacheDriven => Residency::RestartOnly,
+        TransferMode::EngineDriven => Residency::Deep,
+    }
+}
 
 fn copy_tree(from: &Path, to: &Path) {
     for entry in std::fs::read_dir(from).unwrap() {
@@ -32,7 +40,7 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-/// A virtual environment with the engine and LMCache 0.5.6. Every program in
+/// A virtual environment with the engine and a versioned LMCache fixture. Every program in
 /// `bin` (the interpreter included) records that it ran and fails, so a
 /// check that executed anything is caught.
 struct Env {
@@ -45,6 +53,10 @@ struct Env {
 
 impl Env {
     fn new(engine: Engine) -> Self {
+        Self::with_lmcache(engine, "0.5.6")
+    }
+
+    fn with_lmcache(engine: Engine, version: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("venv");
         let site = root.join("lib/python3.12/site-packages");
@@ -67,7 +79,28 @@ impl Env {
             _ => "vllm-0.32.0",
         };
         copy_tree(&Path::new(FIXTURES).join(engine_fixture), &site);
-        copy_tree(&Path::new(FIXTURES).join("lmcache-0.5.6"), &site);
+        // T45: compose the existing connector excerpts with the real
+        // versioned sleep/reset shape, rather than inventing a safe reset.
+        match engine {
+            Engine::Vllm => copy_tree(&Path::new(FIXTURES).join("vllm-0.34.0rc1"), &site),
+            Engine::Sglang => {
+                let relative =
+                    "sglang/srt/mem_cache/storage/lmcache/lmcache_unified_radix_cache.py";
+                let mut text = std::fs::read_to_string(site.join(relative)).unwrap();
+                text.push_str(
+                    &std::fs::read_to_string(
+                        Path::new(FIXTURES).join("sglang-0.5.23").join(relative),
+                    )
+                    .unwrap(),
+                );
+                std::fs::write(site.join(relative), text).unwrap();
+            }
+            _ => {}
+        }
+        copy_tree(
+            &Path::new(FIXTURES).join(format!("lmcache-{version}")),
+            &site,
+        );
         let env = Self {
             _dir: dir,
             root,
@@ -75,7 +108,7 @@ impl Env {
             engine,
             measurer: InstallationMeasurer::new(),
         };
-        env.set_version("0.5.6");
+        env.set_version(version);
         env
     }
 
@@ -151,7 +184,7 @@ impl Env {
             self.engine,
             &self.executable(),
             registered,
-            transfer,
+            residency_for_transfer(transfer),
         );
         self.assert_nothing_ran();
         result
@@ -194,7 +227,7 @@ fn check_failed_as(env: &Env, transfer: TransferMode) -> String {
 
 const BOTH_MODES: [TransferMode; 2] = [TransferMode::LmcacheDriven, TransferMode::EngineDriven];
 
-// T45 (ADR 0033 §1): vLLM 0.32.0 with LMCache 0.5.6 passes, reports the
+// T45 (ADR 0033 §1): vLLM's connector with LMCache 0.5.6 passes, reports the
 // version and the digest `engine add` records, and no drift.
 #[test]
 fn lmcache_check_passes_on_vllm_with_lmcache_056() {
@@ -209,8 +242,8 @@ fn lmcache_check_passes_on_vllm_with_lmcache_056() {
     assert_eq!(install.version, "0.5.6");
     assert_eq!(install.digest, registration.digest);
     assert!(!install.drifted);
-    // T45 (ADR 0034 §1): the release carries what engine-driven transfer
-    // needs, so a parking launch passes too.
+    // T45 (ADR 0034 §1): compose its connector with the recognized
+    // 0.34.0rc1 sleep chain for engine-driven parking.
     let install = env
         .check_as(Some(&registration), TransferMode::EngineDriven)
         .unwrap();
@@ -235,6 +268,83 @@ fn lmcache_check_passes_on_sglang_0522_with_lmcache_056() {
         let install = env.check_registered_as(transfer).unwrap();
         assert_eq!(install.version, "0.5.6");
         assert!(!install.drifted);
+    }
+}
+
+// T45 (ADR 0033 §5, ADR 0034 §1): both real release shapes preserve salt
+// isolation for both engines and both transfer modes, without executing Python.
+#[test]
+fn lmcache_versioned_source_fixtures_preserve_salt() {
+    for version in ["0.5.6", "0.5.7"] {
+        for engine in [Engine::Vllm, Engine::Sglang] {
+            let env = Env::with_lmcache(engine, version);
+            let registration = env.register();
+            assert_eq!(registration.version, version);
+            for transfer in BOTH_MODES {
+                let install = env.check_as(Some(&registration), transfer).unwrap();
+                assert_eq!(install.version, version);
+                assert_eq!(install.digest, registration.digest);
+                assert!(!install.drifted);
+            }
+        }
+    }
+}
+
+// T45 (ADR 0033 §5): accepting the 0.5.7 identity and factory shapes must
+// not accept a salt dropped at any new hop, including the factory's return.
+#[test]
+fn lmcache_057_refuses_dropped_salt() {
+    const API: &str = "lmcache/v1/distributed/api.py";
+    const IPC: &str = "lmcache/v1/multiprocess/custom_types.py";
+    const CONNECTOR: &str = "lmcache/integration/sglang/unified_lmcache_mp_connector.py";
+    let cases = [
+        (API, "    cache_salt: str = \"\"\n", ""),
+        (API, "    identity: ObjectKeyIdentity\n", ""),
+        (API, "return self.identity.cache_salt", "return \"\""),
+        (
+            API,
+            "    @property\n    def cache_salt(self)",
+            "    def cache_salt(self)",
+        ),
+        (
+            API,
+            "cache_salt=cache_salt if cache_salt is not None else \"\",",
+            "cache_salt=\"\",",
+        ),
+        (
+            API,
+            "cache_salt=cache_salt\n                if cache_salt is not None\n                else identity.cache_salt,",
+            "cache_salt=\"\",",
+        ),
+        (
+            API,
+            "object.__setattr__(self, \"identity\", identity)",
+            "object.__setattr__(self, \"identity\", None)",
+        ),
+        (API, "    cache_salt = ipc_key.cache_salt\n", "    cache_salt = \"\"\n"),
+        (API, "                cache_salt=cache_salt,\n", ""),
+        (IPC, "    cache_salt: str = \"\"\n", ""),
+        (IPC, "            cache_salt=cache_salt,\n", "            cache_salt=\"\",\n"),
+        (
+            CONNECTOR,
+            "            cache_salt=operation.cache_salt,\n",
+            "            cache_salt=\"\",\n",
+        ),
+    ];
+    for (file, from, to) in cases {
+        for engine in [Engine::Vllm, Engine::Sglang] {
+            if engine == Engine::Vllm
+                && (file == CONNECTOR || (file == IPC && from.contains("cache_salt=cache_salt")))
+            {
+                continue;
+            }
+            for transfer in BOTH_MODES {
+                let env = Env::with_lmcache(engine, "0.5.7");
+                env.edit(file, from, to);
+                let detail = check_failed_as(&env, transfer);
+                assert!(detail.contains("no cache_salt support"), "{file}: {detail}");
+            }
+        }
     }
 }
 
@@ -725,7 +835,7 @@ fn lmcache_check_refuses_engines_without_an_integration() {
             engine,
             &env.executable(),
             Some(&registration),
-            TransferMode::EngineDriven,
+            Residency::Deep,
         )
         .unwrap_err();
         assert_eq!(failure.reason, LmcacheOffReason::EngineUnsupported);
@@ -777,7 +887,7 @@ fn a_drifted_lmcache_is_reported_in_the_profile_status() {
             env.engine,
             &env.executable(),
             Some(&registration),
-            TransferMode::LmcacheDriven,
+            Residency::RestartOnly,
             policy,
         );
         env.assert_nothing_ran();
@@ -912,6 +1022,165 @@ fn lmcache_check_names_each_missing_engine_driven_piece() {
     env.check_registered_as(TransferMode::EngineDriven).unwrap();
 }
 
+// T45 (ADR 0034, LC15 amendment): a sleep-based park must not erase the
+// external cache. Restart parking does not call sleep and remains usable.
+#[test]
+fn sleep_that_clears_external_cache_refuses_lmcache_parking_only() {
+    let env = Env::new(Engine::Vllm);
+    copy_tree(&Path::new(FIXTURES).join("vllm-0.33.0"), &env.site);
+    let registration = env.register();
+    for residency in [Residency::Deep, Residency::HostBacked] {
+        let failure = check_lmcache(
+            &env.measurer,
+            env.engine,
+            &env.executable(),
+            Some(&registration),
+            residency,
+        )
+        .unwrap_err();
+        assert_eq!(failure.reason, LmcacheOffReason::SleepClearsCache);
+        assert!(
+            failure
+                .detail
+                .contains("sleep clears the external LMCache cache"),
+            "{failure}"
+        );
+    }
+    env.check_registered().unwrap();
+    // An unrecognized patch does not count as a supported preservation API.
+    env.edit(
+        "vllm/v1/engine/core.py",
+        "self._reset_caches()",
+        "self._reset_caches(reset_connector=False)",
+    );
+    assert_eq!(
+        env.check_registered_as(TransferMode::EngineDriven)
+            .unwrap_err()
+            .reason,
+        LmcacheOffReason::SleepClearsCache,
+    );
+}
+
+// T45 (ADR 0034, 2026-11-11): recognize the real route-to-scheduler chain
+// and its pending store drain. No version string or one-hop patch suffices.
+#[test]
+fn only_the_complete_vllm_preservation_chain_passes_sleep() {
+    let env = Env::with_lmcache(Engine::Vllm, "0.5.7");
+    let registered = env.register();
+    for residency in [Residency::Deep, Residency::HostBacked] {
+        let install = check_lmcache(
+            &env.measurer,
+            env.engine,
+            &env.executable(),
+            Some(&registered),
+            residency,
+        )
+        .unwrap();
+        assert!(install.vllm_preserves_lmcache);
+    }
+    assert!(!env.check_registered().unwrap().vllm_preserves_lmcache);
+    for (file, from, to) in [
+        (
+            "vllm/entrypoints/serve/dev/sleep/api_router.py",
+            "sleep(level, mode, reset_connector)",
+            "sleep(level, mode, True)",
+        ),
+        (
+            "vllm/v1/engine/async_llm.py",
+            "sleep_async(level, mode, reset_connector)",
+            "sleep_async(level, mode, True)",
+        ),
+        (
+            "vllm/v1/engine/core_client.py",
+            "\"sleep\", level, mode, reset_connector",
+            "\"sleep\", level, mode, True",
+        ),
+        (
+            "vllm/v1/engine/core.py",
+            "reset_connector=reset_connector",
+            "reset_connector=True",
+        ),
+        (
+            "vllm/v1/engine/core.py",
+            "while self.scheduler.has_requests() or self.batch_queue:",
+            "while False:",
+        ),
+        (
+            "vllm/v1/engine/core.py",
+            "return not self.has_work()",
+            "return True",
+        ),
+        (
+            "vllm/v1/core/sched/scheduler.py",
+            "self.connector.has_pending_push_work()",
+            "False",
+        ),
+        (
+            "vllm/v1/core/sched/scheduler.py",
+            "self.has_finished_requests()",
+            "False",
+        ),
+        (
+            "vllm/v1/core/sched/scheduler.py",
+            "if reset_connector:",
+            "if True:",
+        ),
+    ] {
+        let env = Env::new(Engine::Vllm);
+        env.edit(file, from, to);
+        assert_eq!(
+            env.check_registered_as(TransferMode::EngineDriven)
+                .unwrap_err()
+                .reason,
+            LmcacheOffReason::SleepClearsCache,
+            "{file}: {from}",
+        );
+    }
+    let env = Env::new(Engine::Vllm);
+    env.remove("vllm/entrypoints/serve/dev/sleep/api_router.py");
+    assert_eq!(
+        env.check_registered_as(TransferMode::EngineDriven)
+            .unwrap_err()
+            .reason,
+        LmcacheOffReason::SleepClearsCache,
+    );
+}
+
+// T45 (ADR 0034): SGLang 0.5.23's non-clearing reset drains stores; an
+// unknown or clearing reset stays sleep_clears_cache, but restart is unaffected.
+#[test]
+fn sglang_nonclearing_reset_passes_and_unknown_or_clearing_reset_fails() {
+    const RADIX: &str = "sglang/srt/mem_cache/storage/lmcache/lmcache_unified_radix_cache.py";
+    let env = Env::with_lmcache(Engine::Sglang, "0.5.7");
+    assert!(
+        !env.check_registered_as(TransferMode::EngineDriven)
+            .unwrap()
+            .vllm_preserves_lmcache
+    );
+    for (from, to) in [
+        ("connector.end_all_sessions()", "connector.clear_cache()"),
+        ("def reset(self)", "def unknown_reset(self)"),
+        (
+            "class LMCacheUnifiedRadixCache:",
+            "class UnrelatedRadixCache:",
+        ),
+        (
+            "connector.complete_store(pending.operation, synchronize=False)",
+            "pass",
+        ),
+    ] {
+        let env = Env::with_lmcache(Engine::Sglang, "0.5.7");
+        env.edit(RADIX, from, to);
+        assert_eq!(
+            env.check_registered_as(TransferMode::EngineDriven)
+                .unwrap_err()
+                .reason,
+            LmcacheOffReason::SleepClearsCache,
+        );
+        env.check_registered().unwrap();
+    }
+}
+
 // T45 (ADR 0034 §1): the remote host's launch-time check, through the
 // installation registry its launches use, checks the transfer mode the
 // launch renders: a release without engine-driven transfer passes a
@@ -941,7 +1210,7 @@ fn the_registry_checks_the_transfer_mode_the_launch_renders() {
                 env.engine,
                 &env.executable(),
                 Some(&registration),
-                transfer,
+                residency_for_transfer(transfer),
                 InstallationDrift::Refuse,
             )
             .unwrap()
