@@ -793,6 +793,62 @@ impl HostConfig {
                 .cloned()
                 .ok_or_else(|| invalid("runtime_profiles"))?,
         };
+        let publication_error = |field: String, rule: String| {
+            ConfigError::new(ConfigErrorCode::UnsupportedCombination, field, rule)
+        };
+        if profiles.len() > crate::registration::MAX_PUBLISHED_ITEMS {
+            return Err(publication_error(
+                "runtime_profiles".into(),
+                "at most 128 profiles may be published by one host".into(),
+            ));
+        }
+        for (name, profile) in &profiles {
+            if !crate::registration::valid_published_name(name) {
+                return Err(publication_error(
+                    format!("runtime_profiles.{name}"),
+                    "profile names must contain 1-256 ASCII letters, digits or `-_.:/`".into(),
+                ));
+            }
+            let fingerprint = profile["build_fingerprint"].as_str().unwrap_or("unknown");
+            crate::custom::validate_build_fingerprint(fingerprint, 256, false).map_err(|rule| {
+                publication_error(format!("runtime_profiles.{name}.build_fingerprint"), rule)
+            })?;
+        }
+        if let Some(domains) = document["resource_policy"]["domains"].as_object() {
+            if domains.len() > crate::registration::MAX_PUBLISHED_ITEMS {
+                return Err(publication_error(
+                    "resource_policy.domains".into(),
+                    "at most 128 domains may be published by one host".into(),
+                ));
+            }
+            for (name, domain) in domains {
+                for (field, value) in [
+                    (
+                        format!("resource_policy.domains.{name}"),
+                        Some(name.as_str()),
+                    ),
+                    (
+                        format!("resource_policy.domains.{name}.device"),
+                        domain["device"].as_str(),
+                    ),
+                ] {
+                    if value.is_some_and(|value| !crate::registration::valid_published_name(value))
+                    {
+                        return Err(publication_error(
+                            field,
+                            "published identifiers must contain 1-256 ASCII letters, digits or `-_.:/`".into(),
+                        ));
+                    }
+                }
+            }
+        }
+        if document.to_string().len() > crate::registration::MAX_PUBLISHED_BYTES {
+            return Err(ConfigError::new(
+                ConfigErrorCode::UnsupportedCombination,
+                "host",
+                "the published host document must be at most 32768 bytes",
+            ));
+        }
         let load_report_interval = match document.get("load_report_interval") {
             None => DEFAULT_LOAD_REPORT_INTERVAL,
             Some(value) => value

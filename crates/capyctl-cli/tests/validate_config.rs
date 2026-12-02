@@ -79,6 +79,84 @@ fn a_valid_host_document_is_reported_valid_without_side_effects() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
 }
 
+// T03 T22 T34: reject operator-authored publication shapes before connecting.
+#[test]
+fn invalid_host_publication_fields_fail_validation_and_start_locally() {
+    for case in [
+        "profile-name",
+        "fingerprint",
+        "profile-count",
+        "domain-name",
+        "device",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = host_document(dir.path());
+        let profile = host["runtime_profiles"]
+            .as_object()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap()
+            .clone();
+        let expected_field = match case {
+            "profile-name" => {
+                host["runtime_profiles"]["invalid name"] = profile;
+                "runtime_profiles.invalid name"
+            }
+            "fingerprint" => {
+                let name = host["runtime_profiles"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .next()
+                    .unwrap()
+                    .clone();
+                host["runtime_profiles"][&name]["build_fingerprint"] = json!("x".repeat(257));
+                "build_fingerprint"
+            }
+            "profile-count" => {
+                for index in 0..129 {
+                    host["runtime_profiles"][format!("profile-{index}")] = profile.clone();
+                }
+                "runtime_profiles"
+            }
+            "domain-name" => {
+                let domain = host["resource_policy"]["domains"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("unified")
+                    .unwrap();
+                host["resource_policy"]["domains"]["invalid domain"] = domain;
+                "resource_policy.domains.invalid domain"
+            }
+            _ => {
+                host["resource_policy"]["domains"]["unified"]["device"] = json!("invalid device");
+                "resource_policy.domains.unified.device"
+            }
+        };
+        let file = write(dir.path(), "host.yaml", &host.to_string());
+        let (code, _, raw) = validate(&["--file", file.to_str().unwrap()]);
+        assert_ne!(code, 0, "{case}: {raw}");
+        assert!(raw.contains(expected_field), "{case}: {raw}");
+        assert!(raw.contains("host.yaml"), "{case}: {raw}");
+        let output = support::capyctl()
+            .args(["start", "host", "--config", file.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{case}");
+        let raw = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(raw.contains(expected_field), "{case}: {raw}");
+        assert!(
+            !dir.path().join("host-state").exists(),
+            "{case}: no startup side effects"
+        );
+    }
+}
+
 // T03 T49, SPEC R01 / ADR 0038: historical inline and registered profiles
 // are skipped without invalidating another engine's role or deployment.
 #[test]

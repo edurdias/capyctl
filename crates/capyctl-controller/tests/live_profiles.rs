@@ -324,6 +324,114 @@ fn publish(request_id: &str, inventory: pb::ReportInventory) -> pb::AgentToServe
     }
 }
 
+// T07 T22 T34 T44: a manifest version is display text, not an identifier.
+// The exact reported '+' version already passes on the 0.2.0 main line.
+#[tokio::test]
+async fn custom_build_metadata_survives_registration_and_session_publication() {
+    for version in ["1.1.0-dev+0f72a8695+loopfix", "custom build", "café"] {
+        let h = enrolled().await;
+        let executable = h.dirs.1.path().join("custom-engine");
+        std::fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let source = json!({
+            "kind": "custom_engine", "schema_version": 1, "api": "chat",
+            "version": version,
+            "args": ["--host", "{host}", "--port", "{port}", "--model", "{model_dir}"]
+        });
+        let manifest = if version.is_ascii() {
+            capyctl_config::custom::CustomManifest::parse(&source.to_string()).unwrap()
+        } else {
+            // An already-registered manifest, not a new engine-add request.
+            assert!(capyctl_config::custom::CustomManifest::parse(&source.to_string()).is_err());
+            capyctl_config::custom::CustomManifest::from_value(source).unwrap()
+        };
+        let custom = capyctl_config::registration::custom_profile_document(
+            &capyctl_config::registration::CustomProfileSpec {
+                executable,
+                custom: capyctl_config::custom::CustomProfile::new(manifest),
+                installation_drift: capyctl_config::effective::InstallationDrift::Warn,
+                env: Default::default(),
+                approved_env: vec![],
+            },
+        );
+        capyctl_config::registration::check_profile("custom-build", &custom).unwrap();
+        let base = with_vllm(&h.host);
+        let mut document: Value = serde_json::from_str(&base.approved_host_config_json).unwrap();
+        document["runtime_profiles"]["custom-build"] = custom;
+        let mut report = inventory_document(&h.host, &document);
+        let status = report
+            .profiles
+            .iter_mut()
+            .find(|p| p.name == "custom-build")
+            .unwrap();
+        capyctl_agent::installation::register_profile(
+            &capyctl_agent::installation::InstallationMeasurer::new(),
+            &document["runtime_profiles"]["custom-build"],
+            status,
+        );
+        assert_eq!(status.installation_version, version);
+        assert_eq!(status.installation_state, "measured");
+        assert_eq!(report.profiles.len(), 3);
+        let host_version = if version.is_ascii() {
+            BINARY_VERSION
+        } else {
+            "0.1.12"
+        };
+        let declared = all()
+            .into_iter()
+            .filter(|c| c != capabilities::INFERENCE_BODY_LIMITS)
+            .collect();
+        let (send, mut stream) = h.open(host_version, declared).await.unwrap();
+        send.send(pb::AgentToServer {
+            msg: Some(agent_to_server::Msg::ReportInventory(report.clone())),
+        })
+        .await
+        .unwrap();
+        send.send(pb::AgentToServer {
+            msg: Some(agent_to_server::Msg::ReconcileHistory(
+                pb::ReconcileHistory {
+                    records: vec![],
+                    complete: true,
+                },
+            )),
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(10), stream.message())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .msg,
+            Some(server_to_agent::Msg::SessionReady(_))
+        ));
+        send.send(publish("custom-version", report)).await.unwrap();
+        let published = verdict(&mut stream).await;
+        assert!(published.accepted, "{}", published.reason);
+        let view = h.sessions.inspect(&h.host).unwrap();
+        assert!(view.online && view.reconciled);
+        assert_eq!(view.profiles.len(), 3);
+        assert_eq!(
+            view.profiles
+                .iter()
+                .find(|p| p.name == "custom-build")
+                .unwrap()
+                .build_fingerprint,
+            version
+        );
+        assert!(h
+            .state
+            .lock()
+            .unwrap()
+            .store()
+            .host_publication(&h.host)
+            .unwrap()
+            .is_some());
+        h.server.abort();
+    }
+}
+
 async fn verdict(stream: &mut tonic::Streaming<pb::ServerToAgent>) -> pb::ProfilesPublished {
     loop {
         match tokio::time::timeout(Duration::from_secs(5), stream.message())

@@ -252,7 +252,14 @@ fn host_engines(
     let value = capyctl_config::parse_document(&read_config(document)?)
         .and_then(|value| overrides.apply_and_validate(value))
         .and_then(|value| HostConfig::parse(&value.to_string()))
-        .map_err(|e| error(&format!("Invalid host configuration: {}", e.detail)))?;
+        .map_err(|e| {
+            error(&format!(
+                "{}: Invalid host configuration at {}: {}",
+                document.display(),
+                e.path,
+                e.detail
+            ))
+        })?;
     let state = invocation
         .state_dir
         .clone()

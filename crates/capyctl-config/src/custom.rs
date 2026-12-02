@@ -42,6 +42,45 @@ const MAX_VERSION_BYTES: usize = 128;
 const MAX_PATH_BYTES: usize = 1024;
 const MAX_IDLE_NAMES: usize = 16;
 
+/// Display fingerprints are not identifiers. New manifests use printable ASCII;
+/// readers also accept visible Unicode from registrations made by older hosts.
+/// Both rules share the byte bound and the ASCII character definition.
+pub fn validate_build_fingerprint(
+    value: &str,
+    max_bytes: usize,
+    ascii_only: bool,
+) -> Result<(), String> {
+    let allowed = if ascii_only {
+        "printable ASCII (U+0020 through U+007E, including spaces and `+`)"
+    } else {
+        "printable text without control, format, invisible or line-separator characters"
+    };
+    if let Some(character) = value.chars().find(|&character| {
+        if character.is_ascii() {
+            !(character.is_ascii_graphic() || character == ' ')
+        } else if ascii_only {
+            true
+        } else {
+            static HIDDEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                regex::Regex::new(r"[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u{2800}]")
+                    .expect("Unicode display-character properties")
+            });
+            HIDDEN.is_match(character.encode_utf8(&mut [0; 4]))
+        }
+    }) {
+        return Err(format!(
+            "contains offending character {character:?} (U+{:04X}); allowed: {allowed}",
+            character as u32
+        ));
+    }
+    if value.trim().is_empty() || value.len() > max_bytes {
+        return Err(format!(
+            "must contain visible text within 1 to {max_bytes} bytes; allowed: {allowed}"
+        ));
+    }
+    Ok(())
+}
+
 /// ADR 0031 §2: the placeholders a manifest may use, in `args` and in `env`
 /// values only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -288,6 +327,10 @@ impl CustomManifest {
         }
         let value = crate::strict_yaml::parse_document(text)
             .map_err(|e| ManifestError::invalid(format!("{} at `{}`", e.detail, e.path)))?;
+        if let Some(version) = value.get("version").and_then(serde_json::Value::as_str) {
+            validate_build_fingerprint(version, MAX_VERSION_BYTES, true)
+                .map_err(|detail| ManifestError::invalid(format!("`version` {detail}")))?;
+        }
         Self::from_value(value)
     }
 
@@ -363,14 +406,8 @@ impl CustomManifest {
             }
         }
         if let Some(version) = &self.version {
-            if version.trim().is_empty()
-                || version.len() > MAX_VERSION_BYTES
-                || version.chars().any(|c| c.is_control())
-            {
-                return Err(ManifestError::invalid(format!(
-                    "`version` must be one line of 1 to {MAX_VERSION_BYTES} bytes"
-                )));
-            }
+            validate_build_fingerprint(version, MAX_VERSION_BYTES, false)
+                .map_err(|detail| ManifestError::invalid(format!("`version` {detail}")))?;
         }
         if let Some(root) = &self.environment {
             if !absolute_clean(root) {
@@ -831,6 +868,46 @@ mod tests {
             CustomManifest::parse(basal()).unwrap().digest()
         );
         assert!(manifest.digest().starts_with("sha256:"));
+    }
+
+    // T44/T22: registration is stricter than publication of old registrations,
+    // but every newly accepted version must survive the server's reader.
+    #[test]
+    fn manifest_versions_are_a_subset_of_published_fingerprints() {
+        for (version, local, published) in [
+            ("1.1.0-dev+0f72a8695+loopfix", true, true),
+            ("custom build <one> & \"two\"", true, true),
+            ("café", false, true),
+            ("版本", false, true),
+            ("", false, false),
+            ("   ", false, false),
+            ("bad\nversion", false, false),
+            ("bad\u{202e}version", false, false),
+            ("bad\u{200b}version", false, false),
+            ("bad\u{2028}version", false, false),
+            ("bad\u{2029}version", false, false),
+            ("bad\u{fe0f}version", false, false),
+            ("bad\u{00ad}version", false, false),
+            ("bad\u{2066}version", false, false),
+            ("bad\u{00a0}version", false, false),
+            ("bad\u{2800}version", false, false),
+        ] {
+            let mut manifest = CustomManifest::parse(basal()).unwrap();
+            manifest.version = Some(version.into());
+            let local_result = CustomManifest::parse(&serde_json::to_string(&manifest).unwrap());
+            assert_eq!(local_result.is_ok(), local, "{version:?}");
+            let server = validate_build_fingerprint(version, 256, false).is_ok();
+            assert_eq!(server, published, "{version:?}");
+            assert!(!local || server, "{version:?}");
+            if !local && !version.trim().is_empty() {
+                let error = local_result.unwrap_err().detail;
+                assert!(error.contains("`version`"), "{error}");
+                assert!(error.contains("offending character"), "{error}");
+                assert!(error.contains("printable ASCII"), "{error}");
+            }
+        }
+        assert!(validate_build_fingerprint(&"x".repeat(256), 256, false).is_ok());
+        assert!(validate_build_fingerprint(&"x".repeat(257), 256, false).is_err());
     }
 
     // T44: each placeholder is one argument or a part of one, never split.

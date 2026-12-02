@@ -795,6 +795,32 @@ the command through a value either: a first route (the served name) or a model
 path that starts with `-` or holds a control character is refused
 `custom_value_invalid:served_name` or `custom_value_invalid:model_dir`.
 
+New custom-engine manifest versions must contain visible text within 1–128
+bytes of printable ASCII (U+0020–U+007E). Spaces, `+` build metadata and other
+printable punctuation are allowed; the error names `version`, the offending
+character and the rule. This check runs before registration on every role.
+
+Existing registrations may retain visible Unicode versions. The current server
+accepts these display fingerprints within 256 bytes (installation versions within
+128 bytes), but refuses control, format, invisible and non-ASCII separator
+characters. `capyctl validate config --file host.yaml` and host startup check
+profile names, fingerprints and publication counts before connecting, so a bad
+handwritten document fails locally with its field and rule instead of entering
+a reconnect loop.
+
+Upgrade the server first. An older server may still deny the whole session for
+an existing Unicode version; remove and re-register that engine with an ASCII
+version before using such a server. The `+` failure reported on 0.1.12 was
+already fixed for 0.2.0 by commit `5f796949` (PR #314). A peer that bypasses the
+local checks can still have its whole session denied for malformed publication
+data; this release does not add per-profile rejection.
+
+Diagnostic labels cannot invalidate a host's publication: unsafe process names
+show `unprintable name`, unsafe device product names show `unprintable device
+name`, and unsafe cgroup paths show `cgroup_v2:unprintable_path`. An unsafe
+state-directory label belonging to another CapyCTL role is omitted. PIDs,
+memory byte counts and device totals are kept.
+
 The manifest's `env` needs no approval, but a name CapyCTL sets itself is
 refused (`engine_env_reserved:<name>`, [the list](../operations/configuration.md#engine-environment)).
 The engine starts with a closed environment: `PATH` is the executable's

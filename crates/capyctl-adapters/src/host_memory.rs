@@ -60,11 +60,16 @@ pub enum MemorySource {
 impl MemorySource {
     /// The bounded token published with a domain observation (`memory_source`).
     pub fn token(&self) -> String {
-        match self {
+        let token = match self {
             Self::Meminfo => "meminfo".into(),
             Self::CgroupV2 { cgroup } => format!("cgroup_v2:{cgroup}"),
             Self::CgroupV1Unread => "meminfo:cgroup_v1_unread".into(),
             Self::CgroupV2Unreadable => "meminfo:cgroup_v2_unreadable".into(),
+        };
+        if capyctl_config::registration::valid_memory_source(&token) {
+            token
+        } else {
+            "cgroup_v2:unprintable_path".into()
         }
     }
 
@@ -72,12 +77,14 @@ impl MemorySource {
     pub fn describe(&self) -> String {
         match self {
             Self::Meminfo => "Host memory is read from /proc/meminfo; no cgroup v2 memory limit is tighter.".into(),
-            Self::CgroupV2 { cgroup } => format!(
-                "Host memory is bounded by the cgroup v2 memory.max of {}.",
-                Path::new(CGROUP_ROOT)
-                    .join(cgroup.trim_start_matches('/'))
-                    .display()
-            ),
+            Self::CgroupV2 { .. } => {
+                let token = self.token();
+                let safe_path = token.strip_prefix("cgroup_v2:").expect("cgroup source token");
+                format!(
+                    "Host memory is bounded by the cgroup v2 memory.max of {CGROUP_ROOT}/{}.",
+                    safe_path.trim_start_matches('/')
+                )
+            },
             Self::CgroupV1Unread => "Host memory is read from /proc/meminfo; cgroup v1 memory limits are not read, so a v1 container limit is not honoured.".into(),
             Self::CgroupV2Unreadable => format!(
                 "Host memory is read from /proc/meminfo; this process's cgroup v2 limits could not be read under {CGROUP_ROOT}."

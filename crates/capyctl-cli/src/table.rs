@@ -1298,6 +1298,17 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    // T44: display fingerprints remain literal terminal text; ESC cannot
+    // turn an old or malformed version into a terminal control sequence.
+    #[test]
+    fn fingerprint_versions_are_literal_sanitized_table_cells() {
+        let version = "1.1.0-dev+0f72a8695+loopfix café <build>";
+        assert_eq!(version_cell(&json!({"version": version})), version);
+        let shown = version_cell(&json!({"version": "\u{1b}[31mversion\nnext"}));
+        assert!(!shown.contains('\u{1b}'));
+        assert!(!shown.contains('\n'));
+    }
+
     fn names() -> HostNames {
         host_names(&json!({"hosts": [
             {"host_id": "01HOSTA", "name": "gpu-a"},

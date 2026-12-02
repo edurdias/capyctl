@@ -2,6 +2,36 @@ use super::*;
 
 const GIB: i64 = 1 << 30;
 
+// T26 T34: environment-derived cgroup text cannot poison a publication;
+// the source token changes, never the capacity/availability observation.
+#[test]
+fn every_memory_source_token_meets_the_server_reading_rule() {
+    for path in [
+        "/user.slice/user@1000.service/app.slice",
+        "/valid\\x2dunit.scope",
+        "/unit+metadata.scope",
+        "/bad\u{202e}name",
+        "/bad\nname",
+        &format!("/{}", "x".repeat(600)),
+    ] {
+        let source = MemorySource::CgroupV2 {
+            cgroup: path.into(),
+        };
+        let token = source.token();
+        assert!(
+            capyctl_config::registration::valid_memory_source(&token),
+            "{path:?}"
+        );
+        if !capyctl_config::registration::valid_memory_source(&format!("cgroup_v2:{path}")) {
+            assert_eq!(token, "cgroup_v2:unprintable_path");
+        }
+        let mut sample = meminfo(16, 12);
+        sample.source = source;
+        assert_eq!(sample.memory.capacity_bytes, 16 * GIB);
+        assert_eq!(sample.memory.available_bytes, 12 * GIB);
+    }
+}
+
 /// A `/proc/meminfo` reading of `total` with `available` free, in GiB.
 fn meminfo(total: i64, available: i64) -> HostMemorySample {
     parse_meminfo(

@@ -323,7 +323,7 @@ fn process_description(
     own_pid: u32,
 ) -> Option<(Option<String>, Option<Option<String>>)> {
     let name = proc_text(&root.join(pid.to_string()).join("comm"), 256)
-        .and_then(|text| safe_text(text.trim(), 64));
+        .map(|text| safe_text(text.trim(), 64).unwrap_or_else(|| "unprintable name".into()));
     let mut ancestor = pid;
     let mut capyctl = None;
     for level in 0..=ANCESTOR_LEVELS {
@@ -369,7 +369,8 @@ fn proc_text(path: &Path, bound: usize) -> Option<String> {
 }
 
 fn safe_text(text: &str, bound: usize) -> Option<String> {
-    (!text.is_empty() && text.len() <= bound && !text.chars().any(char::is_control))
+    capyctl_config::custom::validate_build_fingerprint(text, bound, false)
+        .is_ok()
         .then(|| text.to_owned())
 }
 
@@ -613,6 +614,42 @@ mod tests {
         .unwrap();
         if let Some(argv) = argv {
             std::fs::write(directory.join("cmdline"), argv).unwrap();
+        }
+    }
+
+    // T26 T29 T34: process text is optional diagnostics, not authority.
+    // An unprivileged GPU holder cannot poison an inventory with its name.
+    #[test]
+    fn unsafe_process_names_keep_pid_and_memory_with_a_fixed_placeholder() {
+        for name in ["bad\u{202e}name", "bad\nname", &"x".repeat(100)] {
+            let root = proc_fixture();
+            fixture_process(root.path(), 10, 1, name, None);
+            let sample = outside_processes(&[(10, "gpu0".into(), 4096)], root.path(), 999);
+            let process = &sample["gpu0"].processes[0];
+            assert_eq!(process.name.as_deref(), Some("unprintable name"));
+            assert_eq!((process.pid, process.bytes), (10, 4096));
+            assert!(capyctl_config::custom::validate_build_fingerprint(
+                process.name.as_deref().unwrap(),
+                64,
+                false
+            )
+            .is_ok());
+        }
+    }
+
+    // T26 T34: an unsafe state-directory label is omitted, not the holder.
+    #[test]
+    fn unsafe_other_role_paths_do_not_discard_memory_evidence() {
+        for path in ["/tmp/bad\u{202e}path", "/tmp/bad\npath", &"x".repeat(513)] {
+            let root = proc_fixture();
+            fixture_process(root.path(), 10, 11, "worker", None);
+            let argv = format!("capyctl\0--state-dir\0{path}\0start\0host\0");
+            fixture_process(root.path(), 11, 1, "capyctl", Some(argv.as_bytes()));
+            let sample = outside_processes(&[(10, "gpu0".into(), 4096)], root.path(), 999);
+            let process = &sample["gpu0"].processes[0];
+            assert_eq!((process.pid, process.bytes), (10, 4096));
+            assert!(process.other_capyctl);
+            assert_eq!(process.capyctl_state_dir, None);
         }
     }
 
