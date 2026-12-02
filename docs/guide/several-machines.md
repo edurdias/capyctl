@@ -58,7 +58,7 @@ capyctl start server --config ~/server.yaml
 ```
 
 ```text
-capyctl 0.2.0-rc.1 server ready
+capyctl 0.2.0-rc.2 server ready
 
   Inference     0.0.0.0:8443 (API key required)
   Management    127.0.0.1:7443
@@ -142,7 +142,7 @@ capyctl start host --config ~/host.yaml
 ```
 
 ```text
-capyctl 0.2.0-rc.1 host ready
+capyctl 0.2.0-rc.2 host ready
 
   Engines       none: run `capyctl engine add <path>`
   Ingress       100.64.0.21:8444
@@ -194,7 +194,7 @@ capyctl list engines
 
 ```text
 NAME      STATE    ELIGIBLE   VERSION   COMPATIBILITY   GPU (FREE / TOTAL)    RAM (FREE / TOTAL)    ENGINES
-gpu-box   online   yes        0.2.0-rc.1    supported       12.6 GiB / 16.0 GiB   34.2 GiB / 61.2 GiB   vllm
+gpu-box   online   yes        0.2.0-rc.2    supported       12.6 GiB / 16.0 GiB   34.2 GiB / 61.2 GiB   vllm
 HOST      PROFILE   ENGINE   VERSION   CUSTOM   DEEP PARK   STATE    DEPLOYMENTS
 gpu-box   vllm      vllm     0.31.0    no       enabled     online   -
 ```

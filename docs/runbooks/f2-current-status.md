@@ -1,5 +1,770 @@
 # Current implementation and launch status
 
+## Bounded local transport for the live-row harness — 2026-12-01 (branch `stack/20-harness-local-transport`)
+
+The live-row harness can run rows on the local machine through a bounded local
+transport, including command execution and file copies. This is test tooling
+only; it does not change controller or engine behavior. CPU and Fake-engine tests
+are not qualification. Native engine rows still require their separate live
+qualification gates on the selected machine.
+
+## Host request bodies follow the router bound — 2026-12-01 (branch `fix/host-body-bound-follows-router`)
+
+Fixes #301 under SPEC §10, ADR 0036 §§3, 10 and ADR 0041 §3 and its PDF amendment. Host ingress follows the router's effective `max_buffered_bytes_total` (default 64 MiB), rather than independently refusing valid uploads above 8 MiB. This is the smallest bound across hosts' current durable `resource_policy.queue.max_buffered_bytes_total` policies (`host.resource_policy.queue.max_buffered_bytes_total` in standalone), not a separate router setting. The configuration ceiling is now 512 MiB, down from 1 GiB. Both peers require `inference_body_limits`; ephemeral bound updates and application acknowledgements use the existing authenticated bidirectional mTLS host session, including configuration refreshes. The router uses confirmed limits conservatively during transitions. With an older host, a new server refuses above the host's 8 MiB limit before forwarding; a new host with an older server retains 8 MiB. Transport refusals are HTTP 413 `request_too_large` naming the actual limit; genuine engine 413 responses remain `engine_rejected`.
+
+All inference kinds share at most 64 host requests and an original-body reservation budget B, capped at 512 MiB. Reservations precede body reads and remain through forwarding; a shrink retains existing charges while new reads must fit the new budget as requests drain. Authenticated wire rewriting permits at most 4 KiB extra per request, so raw-body exposure is at most B + 256 KiB, not 64 times B. The ceiling preserves the former 64 times 8 MiB raw-body budget plus that bounded allowance. JSON parsing and serialization add O(B) working memory; this is not a total-RSS limit. Extraction keeps its four-image or one-PDF shape caps, engine-specific decoded-media limits and 16 MiB whole-response limit. Content retention is unchanged.
+
+Regression coverage is tagged T19/T47, with extraction coverage tagged T50: valid uploads above 8 MiB, upfront overlimit refusal without forwarding, version skew, acknowledged refreshes, shared reservations and separation of host refusals from engine rejections. The transport regressions now send bodies above the former 8 MiB boundary through the ingress, including engine backpressure, expired keepalive connections and content-free failure diagnostics. CPU and Fake-engine tests are not qualification. EM8 must still send a valid embeddings upload larger than 8 MiB through an enrolled host's ingress and receive the full successful answer, then prove upfront HTTP 413 above the effective bound without engine forwarding. No live qualification was run for this change.
+
+## Engine environment approvals — 2026-12-01 (branch `stack/0.2.0`)
+
+Recorded the owner's 2026-12-01 host A environment approvals and creation dates in the approved-environment list: llama.cpp v1.1.0, vLLM 0.34.0, TensorFold 1.3.7 and separate LMCache 0.5.8 copies for SGLang 0.5.23 and vLLM 0.33.0. Existing environments remain unchanged. The vLLM 0.34.0/LMCache environment was deliberately not made because their OpenTelemetry API bounds do not overlap and no override was approved.
+
+The 0.2.0 targets are the newest stable releases, audited and then qualified separately (ADR 0018 A5, ADR 0029 A2, ADR 0034 A4 and ADR 0039 A2). LMCache 0.5.8 qualification pairs with vLLM 0.33.0 and SGLang 0.5.23; vLLM 0.34.0 qualification excludes LMCache. These approvals and build, import and version checks are not live results. CPU and Fake-engine tests are not qualification; the documented native rows remain required.
+
+## LMCache shared-memory cleanup — 2026-12-01 (branch `fix/lmcache-058-shm-cleanup`)
+
+ADR 0034's 0.5.8 audit amendment and the data-retention policy now record
+ownership-bounded cleanup for CPU KV segments and FD-channel sockets. Tagged
+sources show that LMCache 0.5.6, 0.5.7 and 0.5.8 all use
+`lmcache_kv_<pid>_<counter>` for CPU KV IPC; this is not a new 0.5.8 name.
+Cleanup requires the launch UID and a recorded, verified-gone process-group
+member for a segment. An FD socket requires the exact allocated LMCache
+request port, the launch UID and no alive owning process. A matching name
+alone is never sufficient; peer resources and ambiguous artifacts stay intact.
+
+The source audit also documents 0.5.8's mode-0666, unauthenticated,
+deliver-only `SCM_RIGHTS` channel: export IDs select pending FDs, a known ID
+permits replacement, and connections and pending deliveries expose local
+resource-denial surfaces. It does not establish cached-KV read access through
+that channel. With untrusted local users, disable LMCache-driven mode or,
+preferably, LMCache entirely. No LMCache runtime hardening is added.
+
+CPU and Fake-engine tests are not qualification. Native-engine checks still
+owe normal-stop, restart and forced-stop artifact cleanup evidence, including
+preservation of another instance's resources; the audit adds no qualified row.
+The live harness identifies stack step 17 as a dependency of those cleanup arms;
+the dependency does not relax their native evidence or ownership requirements.
+
+## LMCache 0.5.8 source audit — 2026-12-01 (branch `audit/lmcache-0.5.8`)
+
+ADR 0033 and ADR 0034: audited the tagged LMCache 0.5.8 sources against 0.5.7
+and 0.5.6 without installing or executing them. The launch-time check follows
+the relocated IPC key source and checks the grouped salt conversion as well as
+the identity-backed salt and SGLang factory. Real-source fixtures include stable
+vLLM 0.34.0's preserving sleep chain. vLLM 0.33.0 remains refused for sleep
+parking; stable vLLM 0.34.0 and SGLang 0.5.23 retain source-recognized
+preserving interfaces, without weakening the pending-store or checkpoint guards.
+
+The ADR amendment records the owned configuration envelope and each relevant
+configuration and environment delta, storage and cleanup surfaces, telemetry,
+ABI and build requirements. LMCache 0.5.8 still caps opentelemetry-api at 1.40.0,
+so its ordinary dependency resolution conflicts with vLLM 0.34.0's minimum
+1.45.1. Owner decision 2026-12-01 qualifies vLLM 0.34.0 without LMCache
+and pairs LMCache 0.5.8 only with vLLM 0.33.0 and SGLang 0.5.23.
+The historical test-only dependency exception does not apply. vLLM 0.33.0
+retains its guard/refusal protocol; preserving vLLM rows stay blocked rather
+than losing their criteria. The audited stock build torch pin is 2.14.0,
+not 2.13.0. The guide separates source acceptance from installation and qualification.
+
+T45 covers 0.5.8 registration and source acceptance for both engines and transfer
+modes, missing canonical source, dropped salts in the relocated factory and both
+server conversions, and preserving versus clearing sleep. CPU and Fake-engine
+tests are not qualification. No certified or verified row was added. LC13–LC16
+and LC17 still owe the exact correctness, isolation, race, memory, latency,
+enrollment, cleanup and sizing evidence listed in the ADR amendment; LC18 remains
+a separate restart-only cutover gate.
+
+## TensorFold 1.3.7 source audit — 2026-12-01 (branch `audit/tensorfold-1.3.7`)
+
+The owner's 2026-12-01 decision targets the compiled TensorFold 1.3.7 release
+for 0.2.0. The accepted amendment to [ADR 0039](../design/adr/0039-tensorfold-1.md#amendment-a2-2026-12-01-native-137-compatibility-not-certification)
+compares the 1.2.6 and 1.3.7 tagged interfaces and reads the 1.3.0–1.3.7
+release notes. It records fifteen added serve options, unchanged schema 1
+capabilities, additive discovery and metrics, cancellation's upstream-id
+limitation, default scheduling/cache/memory changes, and the published
+Linux aarch64/x86_64 archive names and checksums. The install guide verifies
+the archive and its complete root before registration.
+
+Native policy now closes config-file and inherited-listener indirection,
+CORS/proxy/control-policy overrides, PP and the incompatible confidential
+switch. Environment approval cannot restore request journals, reply logs,
+content traces, external model/library/capture paths or rank aliases.
+Zero retention also refuses folded-memory saves/journals, route traces and
+managed voice catalogs. Ordinary diagnostic, image-budget, cache-key,
+reasoning and connection-limit switches still pass through deliberately.
+The native fake covers 1.3.7's common launch and HTTP contract; adapter tests
+keep parked work unknown, distinguish open connections from model work and
+retain uncertain cancellation settlement. ADR 0025's declared Ready cap
+and reserve 2, single-GPU/no-group refusal codes and typed refusals remain.
+
+Before the fix, the focused native config suite had nine passes and three
+failures: it accepted config indirection, the request journal and folded
+memory under zero retention. The regression tests cover those paths plus
+explicit approvals, ordinary options and adapter behavior. After the fix,
+the focused native suites pass 34 tests. The required workspace build,
+five-package all-target test run (3,184 distinct passed, two ignored, no
+failures; the nested owned-state child summary is excluded), workspace
+all-target Clippy with warnings denied, and `cargo fmt --all` pass. All
+Cargo checks used the locked dependencies and four jobs; the build target
+was removed afterwards.
+
+No engine archive was downloaded or run and no engine environment was created. No published
+1.3.7 capabilities capture was found, so no invented or relabeled fixture
+is added. The actual document and every TF1–TF14 live row, listed explicitly
+in the amendment, remain owed on aarch64 and x86_64. Certification tables
+are unchanged. CPU and Fake-engine tests are not qualification.
+
+## llama.cpp 1.0.0 and 1.1.0 source audit — 2026-12-01 (branch `audit/llamacpp-1.1.0`)
+
+The 0.2.0 engine-version decision targets llama.cpp v1.1.0 (`17152752`).
+[ADR 0029's amendment](../design/adr/0029-llamacpp-engine.md#amendment-a2-of-2026-12-01-v100-and-v110-source-audit)
+records the source-only comparison of v0.9.0 (`cd959ba`), v1.0.0
+(`b1b770d9`) and v1.1.0. Both new release commits and dev-tag builds are
+recognized, and hyphenated semantic prereleases parse numerically across
+the major boundary. Decisions keep their minimum-version check; 1.x
+embeddings remain uncertified. No verified or certified table changes.
+
+The audit reserves extra shards (`--ple`/`--shard`), unauthenticated tools,
+private-URL media/proxy bypasses and browser agent mode. It also closes the
+previously approved dynamic lookup-cache path: upstream saves generated
+request state on destruction, outside the supported disk retention and
+accounting contract. Static lookup caches retain path approval. MoE CPU
+miss share and the newly exposed language/voice selectors remain ordinary.
+The exact typed `f8_e4m3` cache name uses one byte per scalar in sizing;
+model/backend compatibility is still upstream's and is not qualified.
+The build helper accepts both new pinned tags without changing its default.
+
+Source inventories, literal help definitions, ready/loading health bodies
+and model/props/metrics constructors accompany T42/T14/T21/T43/T47/T51
+coverage. Before the fixes, the major-version regression failed on a dev
+fingerprint, the ownership regression admitted `--ple`, and FP8 sizing
+returned unknown instead of the source-defined byte count. The guides
+explain the removed `--defrag-thold`, tighter 1.0 CORS and media policy,
+1.1 reasoning-effort changes, the disabled Llama Chat UI, and the distinction
+between in-memory prefix reuse and request state written to disk.
+
+The environment audit records 128 source entries in 23 decision groups.
+It closes MoE trace and benchmark inputs, embedding/request diagnostic
+writers, hidden HF cache/source/proxy/router inputs and secondary-backend
+device/library/cache/plugin overrides; ordinary approved kernel tuning is
+preserved. The ABI-major change and shallow-clone UI-asset resolution are
+documented without claiming a reproducible or qualified native build.
+
+CPU and Fake-engine tests are not qualification. Full live response bodies,
+CUDA loading/offload and memory/release evidence, chat/stream/tool/reasoning,
+choice decisions, embeddings/canaries, cancellation/drain and idle metrics
+remain owed separately for both tags on aarch64 unified memory and x86_64
+discrete memory. The amendment lists the exact evidence and fixtures owed;
+no source-only fixture pretends to be a captured native-engine response.
+
+## vLLM 0.34.0 source audit and SGLang verified evidence — 2026-12-01 (branch `audit/vllm-0.34.0`)
+
+ADR 0018 amendment A5 records the option-by-option comparison against 0.33.0
+and 0.32.0, changed defaults, protected imports, metrics, cache and telemetry
+surfaces and dependency constraints. Reserve the new frontend handshake,
+extensible-KV allocator and checkpoint-on-startup controls. Scheduler admission
+and safetensors read-order tuning remain ordinary. Rust and runtime fixtures
+cover owned options and Boolean aliases. Issue #239's
+`draft_lm_head_quantization` is admitted under named speculative-config approval:
+0.33.0 and 0.34.0 accept its drafter-only fp8/nvfp4 choice; 0.32.0 does not.
+The installation guide records OpenTelemetry >= 1.45.1, which constrains LMCache.
+
+SGLang VERIFIED gains 0.5.22, citing the runbook's 2026-10-20 container chat
+and deep-park run and 2026-10-17 routed decisions, corroborated by release
+notes 0.1.5 and 0.1.9. The former set was 0.5.20/0.5.21. vLLM remains
+0.29.0–0.32.0; neither 0.33.0 nor 0.34.0 is promoted. Detection/listing and
+registration custom-version warnings consume the table; deep-park defaults use
+the engine kind and capability probe, while decisions and embeddings retain
+independent predicates. No embeddings live evidence is fabricated: the runbook
+explicitly still requires EM1–EM9.
+
+Verification: workspace build, the exact `scripts/ci-local.sh --only runtime`
+step (425 tests), the requested five-package all-target Rust tests (3,179
+distinct passing tests, two ignored; excludes the nested owned-state child
+summary), workspace all-target clippy with warnings denied, and formatting
+passed. The detection test first failed on its obsolete custom-0.5.22 assertion;
+the updated assertion passes. The build target directory was removed.
+
+CPU and Fake-engine tests are not qualification. Native vLLM 0.34.0 startup,
+chat, key/loopback protection, measured grants, park/wake canaries, metrics,
+telemetry, #239 prefix-cache/head quantization and cache isolation/cleanup
+remain owed. Embeddings and decisions require their own live rows before new
+certification claims. The exact evidence checklist is in ADR 0018 amendment A5.
+
+## Restore live-qualification owner decisions — 2026-11-30 (branch `docs/restore-live-approvals`)
+
+I restored the dated owner approvals and safety rules without replacing the newer
+working agreement, phase, neutral-publication rule or November 19–30 approvals.
+The source commits on the old live branch are:
+
+- `917b666c`: November 10 host A engine/LMCache tuples, idle-host priority,
+  extraction-tree noninterference and GPU-less-only control roles on busy host B.
+- `ae544203`, `d429d83c`, `b06d21c5`: November 10 one-GPU rental environments,
+  A100 substitution and later RTX PRO 6000 session, $20 caps, supervised deletion,
+  measurement scope and optional TensorFold 0.6.6 baseline.
+- `440824db`, `c1b52640`: November 11 separate preserving-sleep vLLM/LMCache
+  test environments on the rental and host A, built against their own torch.
+- `f1508884`: November 11 tracing, SDK-free, observational and tooling rental
+  environments; vLLM-only EM6 scope, now an accepted ADR 0036 amendment and
+  reflected in SPEC §20/T47's live supplement. The endpoint requirements stay.
+- `2fb7feea`, with the setup/receipt detail in `f14bd19d`: November 12 bounded
+  test-only dependency exception, exact pins and constraints, and receipt limits.
+- `c2c168b8`: approvals recorded as November 13 for host A tracing/EM6/editable
+  environments and the maintainer's discrete-GPU laptop LMCache environments.
+- `2fb7feea`: November 12 exact native TensorFold topology refusal codes in
+  ADR 0028 and ADR 0039, including TF4.
+
+I kept rental entries historical and session-scoped, separate from the completed
+single-L40S check already recorded on main. I kept both conflicting A100 RAM
+statements (160 GB in the old AGENTS.md and 118 GiB in its harness README),
+explicitly unresolved. I separated the historical TensorRT-LLM 1.4.0rc3 approval
+from current approvals: the November 11 holdout, confirmed November 30, permits
+no installation. I preserved the separately approved extraction work alongside
+the live-qualification noninterference rule.
+
+I added the November 30 owner decisions: two-host TensorFold rows may use host B
+with host A once host A is free; every live run guards against independently
+started GPU work on host A and isolates both state and its model-source store.
+
+I confirmed the refusal codes in main's
+`capyctl_config::effective::native_topology_refusal`, its caller
+`resolve_effective_with_checkpoint`, and
+`capyctl_config::topology::MULTI_GPU_UNSUPPORTED`; the existing
+`native_refusals_carry_their_codes` test asserts both prefixes. This was source
+inspection, not execution. The documentation gates are `scripts/check-name.sh`
+and `scripts/test-assemble-changes.sh`; no build or live run is part of this
+change. CPU and Fake-engine tests are not qualification; approvals and setup
+smoke do not establish engine qualification. Live rows remain owed. ADR 0034,
+ADR 0038 and the TensorRT-LLM rows are unchanged.
+
+## Current-main live qualification harness — 2026-11-30 (branch `port/v020-live-harness`)
+
+Ported the final 30-file `scripts/live/v020/` tree from `live/v020-all-rows` at `c2c168b8`, including all embedding/tracing, TensorFold and LMCache triage, preserving-engine tuples and selected-prerequisite provisioning. The related llama.cpp build helper accepts the pinned v0.9.0 tag. No product implementation or approval list was replaced.
+
+The harness now isolates role-state registries and the legacy import source (ADR 0018 A4), model-source storage and inherited role settings; checks current structured CLI/management/store shapes (ADR 0021); and keeps byte/KV fixtures separate from fixed memory shares (ADR 0014 A25). Lab targets reuse the matrix host configuration, process/settings probes and tracing decoder. Host B requires current owner release. A continuous GPU ownership guard aborts on compute processes the run did not start; cleanup fences and ends only identity-verified owned groups, including launches still Loading, without treating lifecycle stop as load cancellation (#300).
+
+TensorRT rows remain visible as held-out skips and provision nothing. The release-scoped aggregate excludes only those permanent hold-outs; ordinary skips, blockers, missing evidence and failures remain non-passing. EM8's enrolled-host cells above the 8 MiB ingress bound are explicitly blocked on #301, not mislabeled transport failures. LC12/LC18 retain their historical patch bytes and full criteria but are blocked until those patches are regenerated against the integrated source with zero fuzz; no qualification builds or prerequisite installation can bypass that gate. The README records product-port dependencies, environment/approval requirements, exact topology refusals, vLLM-only EM6 scope, and single-host and two-host commands.
+
+The stacked README identifies each included product dependency by marker step: inference transport (06), embedding restart references (07), LMCache through sleep (08), SGLang fixes (09) and engine versions (10). These rows no longer wait for those product ports. Loading stop is available with recorded, verified ownership (04), while journal-based teardown remains mandatory. The existing patch, ingress-size, environment and live-evidence blockers are unchanged.
+
+The 2026-12-01 stable-version integration adds dependencies on audits 13–16: vLLM 0.34.0, llama.cpp v1.1.0, TensorFold 1.3.7 and LMCache 0.5.8, with SGLang 0.5.23. LMCache is paired only with vLLM 0.33.0 and SGLang 0.5.23; vLLM 0.34.0 runs without it because their OpenTelemetry requirements conflict. No historical dependency override applies. The vLLM preserving-sleep arms remain explicitly blocked with all their criteria, while its 0.33 guard and SGLang's preserving protocols run unchanged. Exact TensorFold 1.0.0/1.1.5 obligations remain alongside the latest-version arms.
+
+Verification: the imported suite initially had 126 passes and one zero-fuzz patch failure; six adaptation regressions failed before implementation. Stable-version integration has **172 passing Python tests**. Offline process tests cover Loading cleanup, unrelated-process survival, worker escalation and cleanup after managed deletion fails. No SSH, engine installation or native live run was performed. CPU and Fake-engine tests are not qualification; the release rows still require approved live evidence and their documented product prerequisites.
+
+## Engine-version compatibility — 2026-12-01 (branch `port/engine-versions`)
+
+Owner decision 2026-11-30 brings the older engine-version compatibility
+changes into 0.2.0 without claiming native qualification. SPEC §§8.2, 9.1,
+13.3 and 17, ADR 0014 §3 and ADR 0017 §2 still govern the launch boundary.
+
+## vLLM 0.33.0
+
+The base already has the moved `cli_env_setup` import fix. This port adds
+`sleep_mode_backend` and `watchdog_config` to the protected entry's optional
+owned destinations and to the deployment policy, retaining every existing
+reservation. The backend selects registered code; the watchdog can write
+stack dumps. Inverse `--enable-*` and `--disable-*` boolean aliases retain
+their reservations, including abbreviations. Older parsers remain supported.
+The installation guide now names vLLM 0.33.0 with PyTorch 2.14.0 and CUDA 13.0.
+
+The source audit recorded in commit `02671498` compared extracted, unimported
+0.32.0 and 0.33.0 binary wheels. This port preserves its conclusions, not a
+claim that the audit was repeated or that a native engine ran:
+
+| Surface | Recorded upstream evidence and conclusion |
+|---|---|
+| CLI setup, validation and dispatch | `entrypoints/cli/main.py` and `serve.py`: the moved startup import is already handled; parser construction and dispatch remain compatible. |
+| Owned and typed destinations | `engine/arg_utils.py`, `entrypoints/common/cli_args.py`, `config/logging.py`: existing destinations remain; add the sleep backend and watchdog, including dotted configuration. |
+| Boolean aliases and preprocessing | `utils/argparse_utils.py:120-151,313-451,532-605`: inverse aliases share destinations; markers and config-file refusal need no new bypass handling. |
+| Plugins and authentication | `plugins/__init__.py`, middleware `register.py` and `authenticate.py`: unchanged plugin groups, empty-list pin, middleware hook and protected API prefixes. |
+| Parking and rendezvous | Development sleep, RPC and cache routers are identical; `utils/network_utils.py` is identical. Environment transport semantics and capability probes remain applicable. |
+| Readiness and metrics | Health, model discovery, metrics instrumentation and logger retain endpoint and gauge names. Fixed chat and embedding probes remain applicable. |
+| Decisions | `entrypoints/generate/structured_decisions`: retained request fields and answers; new optional joint diagnostics do not require an adapter change. |
+| LMCache | Connector factory and transfer configuration are identical; the new sleep-support check is interface evidence, not proof of cache preservation. ADR 0034 qualification is separate. |
+| Environment | Telemetry, key, plugin and transport controls retain their meaning. New central variables control resource bounds, kernels, decoding or logging, not targets; inherited engine inputs remain cleared. |
+| Other new options | `--reasoning-effort-map` and `--monokernel` select request mappings and kernels, not listeners, code paths or disk destinations. |
+| Installation identity | Distribution/import name stays `vllm`; metadata reports 0.33.0 and torch 2.14.0. Whole-package fingerprinting includes relocated files. |
+
+`registration.rs::VERIFIED` lists vLLM 0.29.0, 0.30.0, 0.31.0 and 0.32.0
+on both the base and the old integration branch, before and after the audit.
+It is unchanged here: 0.33.0 still registers as `CUSTOM yes`. ADR 0018 §1
+requires recorded live qualification; functional launch evidence does not
+satisfy it. Issue #239 also requests `draft_lm_head_quantization`; neither
+branch allows it in the Rust or Python speculative-config key table, and
+this port deliberately does not add it.
+
+The new sleep/watchdog regression failed before the reservation with five
+accepted overrides; the inverse-alias runtime regression already passed
+because parser-destination checks protect existing owned booleans. Final
+CPU checks are recorded in the commit messages. CPU and Fake-engine tests
+are not qualification. Live chat, decisions, embeddings, deep and host-backed
+park/wake, and ADR 0034 LMCache checks remain owed. Issue #239 additionally
+owes rendered-flag compatibility, parked-request wake isolation,
+`reload_weights`, multi-turn hybrid DFlash2 prefix-cache comparison and
+8k/32k time-to-first-token comparisons against 0.32.0; then recipe remeasurement.
+
+## llama.cpp v0.9.0
+
+The base recognized only the v0.6.0 release commit and lacked the new
+tunnel/router reservations. This ports commit `63f91fc8` onto the existing
+exact-name policy (ADR 0029 §2 and §6): recognize v0.7.0 (`620d222`) and
+v0.9.0 (`cd959ba`), reserve `--connect`, `--connect-code` and
+`--models-memory-margin`, and retain all newer reservations and the typed
+`speculation: off` behavior of ADR 0042. The build helper receives the same
+one-line v0.9.0 pin as the qualification harness. The guide explains CUDA
+architecture selection and the unsupported MiniCPM OCR decision contract.
+
+T42/T14 coverage includes underscore and equals spellings, host-fixed
+arguments, final-vector injection and hidden environment inputs. T42/T43
+fixtures cover readiness metadata, native timings and concurrent
+multi-question decisions. The release-tag regression failed before the
+release-commit additions. `VERIFIED` remains empty for llama.cpp on both
+branches, before and after: recognition is not qualification. CPU and
+Fake-engine tests are not qualification. Native CUDA loading/offload,
+readiness, chat and decision probes, streaming, cancellation and idle
+metrics remain owed on x86_64 and aarch64.
+
+## TensorFold native 1.2.6
+
+The base supports the native line but lacked 1.2.6's Unix-socket reservation,
+disk-option retention rules and capabilities fixture. This ports commits
+`fb1c62ab` and `80c0b9d7`: reserve `--unix-socket`, refuse
+`--prompt-cache-disk` and `--spill-gib` under zero retention, and cover the
+complete capabilities document, grammar-library drift, rendered commands,
+readiness metadata and omitted parked work gauges (T41/T14/T22/T37).
+The fixture's apostrophes require shell quoting in the test helper.
+Existing native and Python option reservations are retained.
+
+ADR 0039's old 2026-11-10 amendment was Proposed. The owner accepted this
+compatibility target on 2026-11-30 for 0.2.0, without certification. On
+both branches before and after, native certification entries remain
+1.0.0 (TF1–TF10, not passed) and 1.1.5 (TF11–TF14, not passed); 1.2.6
+has no passed entry. The Python verified set stays 0.6.0, 0.6.1, 0.6.2,
+0.6.3, 0.6.5 and 0.6.6.
+
+Before implementation, zero retention accepted the new prompt-cache disk
+option and the native registration regression failed because the
+capabilities shell script could not quote the document. The guide now
+gives checksum-verified archive installation and required runtime libraries.
+CPU and Fake-engine tests are not qualification. Native registration,
+CUDA loading, readiness, chat/streaming, cancellation, idle/stop, ownership,
+retention and memory-pressure checks remain owed on x86_64 and aarch64;
+the existing TF1–TF14 obligations are not replaced by compatibility fixtures.
+
+## SGLang startup and registration corrections — 2026-11-30 (branch `port/sglang-live-fixes`)
+
+ADR 0030 §6 and ADR 0036 §2: SGLang decision heads may resolve their native execution mode without failing `effective_args_mismatch`. CapyCTL pins `is_embedding=True` only for embeddings deployments. Extra arguments cannot select that mode, and explicit embeddings still reject native mode drift. The decision regression failed before the correction in both released and newer argument layouts; all 59 mapper tests pass afterward. ADR 0017's layout replacements and protected frontend controls remain intact.
+
+ADR 0018 and SPEC §9.1: registration and launch/Park capability probes receive the profile's selected `CUDA_HOME`, while retaining their cleared environment and Python `-I -S -B` isolation. Registration now lives in the shared host-administration path, so the correction applies to both CLI and management registration. The admission regression reported missing deep parking before the fix; the registration regression saved the selected toolkit but incorrectly disabled deep parking. Tests cover selected and absent toolkits and SGLang 0.5.22/0.5.23.
+
+ADR 0033 §11 and SPEC §8.2: external cache linker enable, backend and configuration controls are reserved, including abbreviated extra arguments and generic host approval. These optional destinations do not become required fields on older engines. The linker regressions failed before the correction in Rust and in both Python argument layouts, then passed afterward; all 61 mapper tests pass. The removed `speculative_skip_dp_mlp_sync` extra already produced `invalid_extra_args` on this base, so only its missing regression test was added. The installation recipe now pins noneditable SGLang 0.5.23 with tracing and torch-memory-saver 0.0.10, without changing version verification. Main's stronger frontend, HTTP app and gRPC controls are preserved, not duplicated.
+
+SPEC §4.2 and ADR 0017: enrolled-host registration accepts bounded printable ASCII build fingerprints, including spaces, while profile names remain strict identifiers. The editable display-fingerprint regression failed before the correction and passes afterward; empty, oversized and control-character fingerprints still refuse registration. Existing `installation_unsupported` negotiation and editable-install refusal are unchanged. A live editable-install row must reach the negotiated refusal before any engine starts, rather than repeatedly failing registration.
+
+The verified SGLang list remains 0.5.20 and 0.5.21. Version 0.5.23 is not added. CPU and Fake-engine tests are not qualification. A decision model on SGLang 0.5.23 must still reach Ready and answer its fixed decision readiness request in a live row.
+
+On a newer GPU architecture, live registration and admission probes must report `core`, `deep_park`, `metrics` and `observation` with the selected toolkit, followed by the serving and park/wake rows. An import-only probe is not lifecycle qualification.
+
+## LMCache through sleep compatibility guards — 2026-11-30 (branch `port/lmcache-through-sleep`)
+
+I ported the ADR 0034 destructive-sleep compatibility guard and corrected held-KV accounting. A known destructive vLLM sleep chain refuses required LMCache with `lmcache_unavailable:sleep_clears_cache`; automatic caching turns off without changing the parking residency. Engine-driven transfer reserves zero held engine KV, while LMCache-driven restart parking retains its existing reserve and release guards. I added T45 source-shape, admission and embedded/enrolled accounting regressions and browser refusal wording.
+
+I ported the source-recognized preserving sleep path: active vLLM caching sends the preserving query only after the entire upstream route, scheduler and pending-store drain chain passes inspection; SGLang must drain transfers and reset only local flow state. I retained ordinary keyed controls and local-KV invalidation, rechecked retained drivers, and restored checkpoint verification before adopted local restores. Required caching may run uncertified; automatic caching still needs its qualified-table row. T45/T21 regressions cover preserving and destructive sources and both sleep levels.
+
+I kept main’s fixed-share ceiling and declared startup peak, context and looped-model sizing, startup-evidence identity, role-state engine registry, and reboot refresh unchanged. Zero held engine KV removes only the nonexistent engine-driven IPC charge; it does not shrink the engine’s share or peak, nor remove the cache pool, server overhead or measured host staging footprint. Pool sizing still consumes main’s context-fit basis, including its unknown-basis fallback, rather than inferring native capacity from the fixed share or physical layer count. Preservation evidence is launch-local and re-read on adoption, not stored as startup evidence, an engine capability, or a new registry/schema field.
+
+I left 440824db’s environment approvals and live-harness changes to their separate integration owners: its full preserving vLLM and SGLang protocols and separate destructive-vLLM guard arm remain required. I did not copy historical environment approvals into this product branch. No migration is introduced.
+
+I ported only the LMCache half of the 0.5.7 source audit: identity-backed salt must survive construction, replacement and lookup; the SGLang key factory must pass the supplied salt into its returned key. I retained 0.5.6 and added the versioned real-source fixtures and dropped-salt regressions (T45). I left the TensorRT-LLM frontend, MPI, installation and certification work on the old branch because that engine is outside this release. No store migration is needed; ADR 0034 retains main’s schema v61 history.
+
+I also ported prompt enrolled-host refusal handling: private-ingress provisioning accepts only the existing closed LMCache refusal categories, settles the start with its typed reason, and keeps the authenticated session. I added T45/T34 session and coordinator regressions; unknown categories remain denied. The recorded 555.85-second refusal hang still needs a live rerun.
+
+I retain the recorded LC15 failure: every post-sleep lookup missed, 5 GiB of discarded GPU KV was incorrectly charged as held, and the parked host footprint exceeded its bound by 677 MB. These changes are compatibility guards, not version certification. CPU and Fake-engine tests are not qualification. I have not run live engines; LC13–LC16 still owe post-sleep hits, answer and salt isolation, store-race correctness, endurance, footprint and latency bounds, and the enrolled-host wake canary.
+
+## Embedding restart reference checks — 2026-11-30 (branch `port/embedding-restart-reference`)
+
+ADR 0036 §§5–6, EM4 (SPEC T47): an embedding launch records its first reference before becoming Ready. A restarted launch compares a fresh answer against the retained reference before dispatch opens, records a closed `embedding_canary_checked` measurement, and carries the original vector forward on success. A mismatch fails with `wake_mismatch`; accounting is released only after verified cleanup, and uncertainty retains it. The management event stream exposes identifiers, dimensions, distance, tolerance and pass or fail, never vector contents or input text. The web interface shows the comparison in Activity without interrupting subsequent lifecycle events.
+
+The standalone Fake installation now preserves the frozen embeddings API and observes virtual process liveness through its injected tools. Its retained-process fixture agrees with the recorded identities. Extraction models keep their independent first-answer readiness path. Startup-evidence identity and schema 64 are unchanged: cached measurements never authorize Ready (ADR 0014 A24, SPEC §6.1). No migration, acceptance row or protocol field is added.
+
+An administrative stop also interrupts an embedding model's pre-Ready comparison without waiting for its answer (SPEC T10); the model stays closed and its accounting remains until verified cleanup.
+
+Regression coverage checks first recording, passing and failing restart comparisons, dimension mismatch, preservation through reopening, ordering before Ready, management projection and standalone integration. CPU and Fake-engine tests are not native qualification. Live EM4 must show a durable operation-scoped restart verdict before Ready, against the retained pre-stop reference; a mismatch must leave dispatch closed. Native numerical tolerance qualification remains EM3's responsibility.
+
+Offline verification passed: workspace build; the requested seven-package all-target test gate (3,334 distinct tests passed, 2 ignored, excluding one nested child-process summary); workspace all-target clippy with warnings denied; formatting; and all 248 web tests in 16 files.
+
+## Inference transport without stale sockets or hidden deadlines — 2026-11-30 (branch `port/inference-transport`)
+
+I ported the fresh-connection fix under SPEC §10 and ADR 0036 §§4, 10. Both
+inference hops keep their cached HTTP client but open a new connection per
+request: router or server to host ingress, and host ingress to engine (or a
+direct local engine). This connection setup cost on both hops is intentional.
+Uncertain requests are never replayed; connection, response-head, request,
+stream-idle and body bounds stay unchanged. Control-plane clients are unchanged.
+Chat, decisions, extraction requests and embeddings share these clients.
+
+The older live check completed 16 same-sized embeddings requests before the
+seventeenth was reset before its response head, with a supplied 10,486,312-byte
+body and no received-body bytes. An expired idle keep-alive can reset the next
+upload before the application reads it. I retained the barrier-driven socket
+regressions: before this fix the direct forward became uncertain and ingress
+returned 502. The tests require two connections, two parsed requests and zero
+reset attempts, so replay cannot disguise the failure.
+
+I also ported the explicit disabling of the HTTP client's implicit 30-second
+TCP user timeout, only on the two inference clients. A busy engine may stop
+reading an upload without losing the connection. Existing request, head and
+idle bounds still govern that wait. Both Linux backpressure regressions failed
+before the fix (direct uncertainty at 30.68 seconds, ingress 502 at 30.47
+seconds); they require success when the peer resumes reading after 35 seconds.
+
+I ported the structured `inference_forward_failed` role-log event under SPEC
+§§10, 13.3 and ADR 0036 §4. Send/connect failures on every inference API,
+including extraction, report a closed category, phase, elapsed and wall-clock
+time, supplied body length and received bytes. Embeddings additionally report
+unexpected heads, transfer failures and incremental/final validation failures.
+I adapted validation reasons to a closed enum rather than recording parser
+text. Sent bytes and socket reuse remain unknown (`null`); send failures cannot
+distinguish upload from waiting for the head. Successful forwards allocate no
+diagnostic payload. I reused the send timer for embeddings body diagnostics.
+
+I kept the newer streaming error handling, extraction contract and lease
+settlement unchanged. These are role-log events only: the management/web event
+projection explicitly excludes them, with a regression test. Nothing is
+written to the event store or journal, and no migration is needed. The fixed
+endpoint path, categories, timings and counts contain no headers, upstream URL,
+arbitrary error text or request/response content, including under zero
+retention. Socket tests cover peer closure, timeout and private-field exclusion;
+a schema test permits only the closed content-free fields.
+
+All four added socket regressions and all three diagnostic unit tests pass.
+I also verified the management projection regression, including the explicit
+exclusion of this role-log event.
+
+CPU socket and Fake-engine tests are not native-engine qualification. I still
+need a live 17-request sequence with the same 10 MB bodies and idle gaps: every
+accepted request should arrive exactly once, use a fresh connection on each
+hop, and complete without a stale-socket reset. The router's default body bound
+is 64 MiB, but host ingress retains its separate 8 MiB bound (ADR 0036 §10,
+ADR 0041 §3). Therefore the historical 10,486,312-byte sequence can exercise a
+direct engine, not ingress: ingress refuses it before engine forwarding. This
+port does not change that existing mismatch or claim that live row passed.
+
+## TensorRT-LLM held out of 0.2.0 — 2026-11-30 (branch `fix/tensorrt-llm-release-holdout`)
+
+ADR 0038 remains Accepted, amended by the owner's decision of 2026-11-11,
+confirmed 2026-11-30. TensorRT-LLM is unavailable in 0.2.0 and returns in
+0.2.x; its implementation and stored/protocol engine kinds are retained
+(SPEC R01, §9.4, T49).
+
+CapyCTL requires TensorRT-LLM's single-process mode. In 1.2.1 and 1.4.0rc3,
+its `/metrics` leaves iteration statistics empty, so the KV pool cannot be
+proven. Readiness and single-process ownership requirements are not relaxed.
+
+Registration, explicit local-engine settings, deployment admission and
+launch refuse `engine_unavailable_in_release:tensorrt_llm` before probes,
+fingerprinting or writes. Custom versions and deep-park requests cannot
+bypass the holdout. Detection and the interactive picker omit it. Existing
+profiles in `engines.yaml` and host `runtime_profiles` are skipped at start,
+publication and reload with a warning naming the profile and
+`capyctl engine remove <name>`; other profiles continue. Saved files are not
+rewritten. A deployment naming a held-out profile receives the same reason.
+The web refusal vocabulary explains the reason and recovery.
+
+T49 tests cover the refusal and skip boundaries and historical decoding;
+retained low-level tests continue to exercise the implementation. CPU and
+Fake-engine tests are not native-engine qualification. The TR rows still
+gate the future return.
+
+The new remote-host regression initially failed because the skipped-profile
+warning omitted the typed holdout reason. The warning now distinguishes the
+release holdout from an unknown engine kind.
+
+The remote-host fixture now uses the complete profile emitted by engine
+registration, keeping every skip, reload and available-engine assertion and
+the existing connectivity bound. The earlier hand-built profile omitted
+required typed fields, so publication failed when resource-policy preparation
+reached validation first. Host and server logs remain in failure diagnostics.
+Invalid policy publications name the validation code and field, without values;
+the host reflects only the bounded, printable publication-refusal prefix
+from its authenticated controller.
+
+T03/T34/T49 regressions freeze the default registered and golden-fixture vLLM
+profile shapes emitted by v0.1.12 and candidate 5879015f. Both contain
+`revision`, `args`, `env` and `log_policy`, and are tested with resource policy
+present and absent. The incomplete fixture is not evidence of release skew.
+The pre-existing conditional validation remains characterized, not repaired:
+without a policy an incomplete profile is accepted; with a valid policy the
+same profile is refused at its missing typed field. CPU and Fake-engine
+tests are not qualification.
+
+This corrects the already assembled 0.2.0 notes: TensorRT-LLM's place in the
+release is no longer undecided, and the implemented engine path is not
+available in 0.2.0. Per the change-file and release-assembly rules, this
+correction is recorded here rather than editing the assembled notes.
+
+Store schema v66 retains the authenticated source publication separately
+from the filtered approved publication. This preserves the refusal reason
+for a saved profile name without making that profile runnable. The wire
+engine kind remains unchanged.
+
+## Stop during model loading — 2026-11-30 (branch `fix/stop-during-loading`)
+
+Issue #300 amends SPEC §6.3, §6.4 and T10: an operator's accepted stop sets the
+desired state to stopped immediately and prevents the interrupted initialization
+from admitting requests, becoming ready or activating again. Once the launch has
+a recorded process identity and live ownership is verified, the owned process
+group is stopped with the usual grace and escalation, without waiting for model
+readiness. Runtime, endpoint and resource accounting remains until the owned
+workers and descendants are verified gone.
+
+A launch without recorded, verifiable ownership retains its accounting and a
+visible `administrative_stop_deferred` operation until cleanup can proceed.
+Older host peers that cannot interrupt initialization retain their existing
+deferral until initialization settles. The management acceptance response and
+CLI status explain the deferral and the older-host limitation; accepting a stop
+is not evidence that memory has been released. The lifecycle guides describe the
+same distinction.
+
+The T10 regression first failed because an accepted loading stop still reported
+desired state ready. CPU coverage now exercises the embedded path, authenticated
+remote ownership, every member of a multi-node group, a recorded local API and
+worker group, sleeping and deep-parked wakes, interrupted wake canaries, role
+drains, delete-with-stop, restart adoption, duplicate stops and starts racing a
+stop. It checks both exact gone evidence and retained accounting when exit is
+unproven, keeps the no-recorded-process deferral test, and covers an older peer
+that cannot interrupt initialization. Acceptance and status tests cover the
+operator's explanation. Ownership is rechecked by the existing process tools
+before signaling; the server never inspects or kills a remote process itself.
+CPU and Fake-engine tests are not live qualification.
+A live recheck is required: stop a loading SGLang 0.5.22 restart-only deployment,
+confirm the owned processes exit without reaching readiness, record the delay
+from acknowledgement and ownership verification to verified exit, and confirm
+that the delay is bounded by the ownership-check interval, configured stop grace
+and five-second exit-proof window. Status should show desired stopped at once,
+observed starting or stopping until verified exit, then stopped; every recorded
+engine process and GPU allocation must be absent before its charge is released.
+Repeat through a remote host and check the explicit deferral with an older peer;
+missing or unverifiable ownership must retain its charge without signaling an
+unrelated process. No live qualification is claimed by this change.
+
+## Discrete first-start host RAM — 2026-11-30 (branch `fix/discrete-first-start-host-ram`)
+
+Owner decision 2026-11-30, issue #244; SPEC T54 and ADR 0019's amendment of the same date extend ADR 0015's solo first start to discrete system RAM. An eager vLLM loader now gets a weights-based conservative host placeholder, never below its steady overhead or CPU-backup charge. Other automatic loaders use the lighter existing conservative factor: their safetensors paths map files, but they can also deserialize PyTorch checkpoints, whose format the effective weight count does not prove. llama.cpp mmap retains its file-backed floor; TensorFold keeps its required explicit resources. Cards keep their independent admission limits. A measured peak or an ordinary declared startup budget retains precedence; a fixed-share declared peak remains the card's part, not its host RAM.
+
+The regression initially failed with 4,294,967,296 bytes charged instead of the 57,454,705,664-byte estimate for the reported 18.8 GB checkpoint. T54 coverage exercises the engine rules, TP workers, parking copies, fixed shares, exact old snapshots, unchanged identities when charges do not change, the 16 GiB solo reservation and the reported 28,262,187,008-byte measured refusal on a later start. Another-card residency refuses a plain first start without stopping or queuing it; after one solo measurement the same resident can coexist under normal capacity rules. Old snapshots remain valid: on upgrade an unmeasured discrete deployment's first-start charge changes, while measured peaks, running plans, unified memory and unchanged-loader fingerprints do not.
+
+An unsized loader cannot freeze the old flat host charge merely because its card request was declared. It waits for the host's weight-size stat walk, not the full checkpoint hash. T54 covers that pending-digest path as well.
+
+The management replacement regression supplies the Fake checkpoint's stat-walk size for both revisions before starting them. It has no checkpoint measurement service, so waiting alone cannot make that prerequisite true. Its memory refusal, verified cleanup, replacement readiness and reservation assertions remain unchanged.
+
+`start --wait` now waits through a retryable pending-size refusal even when the checkpoint is not provisional. It says it is waiting for the weights to be sized and reuses the exact start body and Initialize deadline; expiry returns the original refusal. Plain `start` still returns that refusal at once. The shared path also covers instance starts and `deploy --activate --wait`, which need the same input. Request-driven activation is unchanged. T54 CLI coverage first failed on the immediate refusal and now covers waiting, immediate refusal, deadline expiry and non-retryable refusal.
+
+CPU and Fake-engine tests are not qualification. On a discrete-GPU laptop, check validation's cold system estimate, the unchanged card charge, exclusion of another charged engine during a solo first start, the drop to steady host RAM at Ready, and a stopped deployment's next start using its measured peak. A peak above the system managed limit must name that limit and its setting. The reservation is not an OS memory cap; leave physical RAM headroom for the first load.
+
+## Fixed-share checks and lifecycle test timing — 2026-11-30 (branch `fix/fixed-share-validation-and-flakes`)
+
+SPEC §15.3 and §8.2, ADR 0014 A25, T03 and T52: offline validation against a host document checks the document, profile, placement and engine options without inventing physical capacity. A unified fixed share now reports “not checked here: needs the host's memory total”, with the physical, cgroup, startup-peak and admission checks still needed at deploy. A declared peak still has to fit the known managed limit. No CLI machine's memory is substituted for an unidentified target's total. Regression coverage includes both supported engines, declared and undeclared peaks, invalid independent settings and text and JSON reports.
+
+A standalone role compares its physical total and cgroup ceiling before storing a fixed-share deployment. A tighter limit refuses the submission, leaving no queued deployment or pending operation, and explains how to run the role outside the limit or let the engine size itself. A separate server cannot infer a remote machine's physical total from its cgroup-bounded observations. It retains the host-local admission check as its first trustworthy comparison; a host refusal settles the start terminally rather than leaving it queued. Later launch checks remain in place. `fixed_share_total_exceeds_ceiling` remains distinct from `fixed_share_memory_total_changed`; neither code is added or renamed.
+
+T48/T41 and T09/T12/T33: two test-only waits now require complete stand-in reap before traced Terminate and the completed marker write before journal restart. All original assertions remain. These test changes have no release note. Each timing regression is exercised 50 times. CPU and Fake-engine tests are not native qualification; a live tighter-cgroup submission and start check is still needed.
+
+Verification: the offline regression first failed with `invalid_config` and now passes. The five affected crates' full locked all-target suites, with four test threads, passed 2,799 distinct tests with two ignored (excluding the owned-session child's duplicate summary). The workspace build, workspace all-target clippy with warnings denied, and formatting passed. The two timing regressions each passed 50 of 50 runs. No refusal code was added or renamed, so no web vocabulary change was needed.
+
+## Fixed shares after memory-total changes — 2026-11-30 (branch `fix/fixed-share-capacity-after-reboot`)
+
+SPEC §§7.2, 8.2 and T52; ADR 0014 A25. Standalone now materializes a new deployment revision from its stored document when the unified memory total changes at role startup. Ordinary configuration acceptance recomputes the charge and admission; an unchanged total keeps the revision and fingerprint. The accepted-configuration event records the old and new totals. Existing ownership settles through the ordinary replacement and reconciliation paths, never by discarding state.
+
+An accepted deployment on a separate server instead refuses changed observed capacity in either direction before admission, with `fixed_share_memory_total_changed`, both totals and instructions to deploy it again. The server cannot infer whether its cgroup-bounded observation changed because of a reboot or a different ceiling. A launching role that proves the current physical total exceeds its current ceiling keeps `fixed_share_total_exceeds_ceiling`. Discrete cards retain their policy ceiling and fresh per-launch card observations. The peak-overrun guard is unchanged.
+
+The changed-total refusal is capability-negotiated. An older server receives the baseline `unauthorized` refusal instead of an unknown code that would end its session; the host log retains the changed-total diagnosis and asks for redeployment and a server upgrade.
+
+Before the fix, the real standalone restart test retained the previous total. The isolated server-and-host baseline exercised both exact reboot totals, with and without a startup declaration, over stop/start, server restart and host reboot reconnect: all refused with the tighter-cgroup reason even though no such limit was introduced. The standalone regression now passes all four combinations and checks new revisions, charges, unchanged starts, source and placement preservation, and event evidence. T52 coverage also checks the protected runtime, host admission, missing and stale observations, discrete-card totals and event projection. The runtime step passes 422 tests.
+
+CPU and Fake-engine tests are not qualification. A live check must restart an unchanged standalone document after a naturally changed unified total, confirm the new revision and observed total, and admit the recomputed charge without editing the deployment. An unchanged-total restart must preserve identity. A separate server must refuse both directions with the new reason and no engine launch; a deliberately tighter cgroup must retain its distinct reason. No live reboot or native-engine run was performed.
+
+## Distinct ports in native execution test fixtures — 2026-12-01 (branch `stack/00-test-races`)
+
+Native execution test fixtures use the shared test port allocator for their
+engine and LMCache grant ports. Ports no longer repeat when the kernel recycles
+a released ephemeral port, which could make a valid fixture fail admission as
+`unauthorized`. A regression test checks distinct, bindable ports outside the
+kernel's ephemeral pool; it fails with the previous helper. This is test tooling
+only. CPU and Fake-engine tests are not qualification; native engine
+qualification remains separate.
+
+## Empty model-source files and actionable failures — 2026-11-30 (branch `fix/model-source-io-error`)
+
+ADR 0008 and SPEC §§7.3 and 13.3: an empty file in a pinned remote repository is now created and synced before its digest is verified and it is renamed into place. Previously the resume shortcut treated a missing empty partial file as complete, so renaming it failed and retained the source reservation. An offline empty-repository regression reproduced that failure before the fix; coverage includes empty repository and HTTP files, nested names, retained accounting, and safe diagnostic transport.
+
+Source failures now include the failed operation, a repository-relative file or store-relative object, and a closed OS or HTTP error category. This detail travels through host evidence, persisted deployment status, logs and CLI output without raw error messages, absolute account paths, credentials or signed URLs. The existing closed reason and reservation rules are unchanged. Older hosts may still report a reason without detail.
+
+A bounded local check reproduced the original failure with a pinned public repository before any weight transfer, without starting an engine. CPU and harmless-executable tests are not engine qualification; no model was loaded. An engine qualification run on the affected architecture remains separate from source materialization.
+
+## Declared fixed-share peaks reach protected startup — 2026-11-30 (branch `fix/fixed-share-declared-peak-runtime`)
+
+SPEC §8.2, T52 and ADR 0014 A25: SGLang's protected entry now distinguishes a declared startup peak from the conservative fixed-share estimate. The renderer reads the existing frozen startup provenance and carries an optional `memory.declared_peak_bytes` in the protected descriptor. The peak must agree with the request, have no derived margin and fit the admitted capacity. A declared card peak also keeps that zero margin instead of deriving one from its KV bound. Without the field, the request must still cover the share's rounded-up ceiling. Snapshots, peer messages and digests without a declared peak keep their encoding.
+
+A sanitised captured descriptor reproduces the rejection: an 89 GiB request under share 0.78 was below its 101,917,090,530-byte pool ceiling and failed with `invalid_descriptor`. The regression now passes with the explicit declaration and still refuses inconsistent claims. Rust-produced launches also cross the real Python protected boundaries for both engines, both memory shapes, declared peaks below, at and above the pool ceiling, undeclared peaks and the looped Inkling layout. The checks retain exact numeric shares, reserved-option refusal, effective-argument drift refusal and tighter-cgroup refusal. The controller's existing measured-peak guard, not the descriptor's conservative inequality, refuses an overrun before Ready.
+
+CPU and Fake-engine tests are not native qualification. A live recheck must retain the admitted charge and capacity basis, render the declared share unchanged, pass protected startup without `invalid_descriptor`, and reach Ready only within the charged startup ceiling. An overrun must still fail with `fixed_share_peak_exceeds_charge` and stop the owned engine; an engine-visible total above the admitted capacity must still fail with `fixed_share_total_exceeds_ceiling`.
+
+## Fixed-share unified memory uses physical capacity — 2026-11-30 (branch `fix/fixed-share-unified-memory`)
+
+SPEC §§7.2 and 8.2, T52 and [ADR 0014 A25](../design/adr/0014-deployment-engine-configuration.md#amendment-a25-a-fixed-engine-memory-share-264): unified `engine_config.memory.share` reserves against the published physical memory capacity, not `managed_limit + free_reserve` or startup availability. Managed limits, the free reserve and live availability remain separate fit checks. Discrete cards retain their existing policy ceiling (`managed_limit + free_reserve`), validated against each selected card's observed total, including conservative overcharging. Host and standalone launches and the protected SGLang runtime refuse an engine-visible total above the ceiling with `fixed_share_total_exceeds_ceiling`; the host-wide integrated-device profilers cannot safely use a tighter cgroup capacity while retaining the declared numeric share.
+
+Source inspection covers SGLang v0.5.22 and pinned `92e894ef904bfdb5c0cf2f2a541cbd4eec023573`, plus vLLM v0.32.0 and v0.33.0; A25 links the formulas and integrated-device helpers. The engine-options guide and configuration reference distinguish capacity, policy and availability, including the tighter-cgroup refusal.
+
+Characterization of the original code reproduced the failure for both engines
+on a 121 GiB unified fixture with no device memory counter: the native sizing
+gate returned “the GPU memory total was not observed or exceeds the fixed-share
+admission ceiling.” Standalone binding construction returned that service
+error; the server/host path retained an accepted claim without launching a
+usable model or publishing a specific refusal. Discrete controls with observed
+card totals succeeded. The standalone regression uses the production binding
+builder and the role's empty integrated-device totals, substituting only the
+Fake adapter so invented test card totals cannot mask this failure.
+
+CPU regression evidence: the two existing protected-share checks passed before production edits. Four focused T52 checks then reproduced seven failures: a larger physical total hidden by lower availability was accepted; five missing/malformed host-total cases were accepted; and a larger observed card total was accepted when injected availability was lower. After the runtime fix, `PYTHONPATH=runtime/tests:. python3 -m unittest test_sglang_server_args test_sglang_entry` passed all 115 tests. No GPU, SSH or native launch was used. CPU and Fake-engine tests are not qualification. Native managed-launch checks still need to establish the resolved share, actual pool and footprint, reserve preservation and owned overrun termination on unified and discrete memory.
+
+Rust regression checks pass for observed-capacity resolution and snapshot
+retention, missing/stale evidence, both managed launch paths with both Fake
+engines, discrete card controls, tighter-cgroup refusal and capacity transport.
+The configuration crate's 729 tests, the 21 managed-configuration store tests,
+68 scoped protocol tests and the protected runtime's 415-test CI step passed.
+Formatting and warning-free all-target clippy passed for the eight affected
+Rust crates. Native vLLM qualification must additionally compare its actual
+accelerator total with the admitted unified capacity.
+
+Owner decision 2026-11-30 (ADR 0014 A25, T52): with both `memory.share` and
+`memory.startup` declared, the measured declaration is the cold and Ready
+charge plus the fixed device and applicable communication allowances. No
+derived request, unified margin or loader placeholder is added, and a peak
+below the old steady estimate is allowed. On a discrete card the peak is the
+card's part; host RAM keeps its separate accounting. Named refusals reject a
+peak below checkpoint weights or above domain/card capacity. Stored successful
+measurements never replace the declared charge; an observed overrun fails
+before Ready and stops the owned engine. Without a declaration the conservative
+accounting is unchanged.
+
+Four new T52 configuration tests first failed on the old below-steady refusal.
+Coverage adds the two published 121 GiB shapes, both native engines and memory
+shapes, sanity refusals, fingerprints, snapshots and declared-charge retention.
+The affected configuration and controller crates' all-target tests passed
+(1,441 tests); the final focused T52 suite passed all 13 tests, including
+unchanged conservative cold/Ready charges. All-target Clippy with warnings
+denied passed for both crates, and Rust formatting completed. No runtime Python
+files changed for the declared-peak rule.
+CPU and Fake-engine tests are not qualification. Live checks must confirm the
+actual native footprint stays within the declared charge, the same charge is
+kept after restart, host RAM remains separate on a discrete card, and an overrun
+fails before Ready with owned termination.
+
+## Preserve protected engine log formatter arguments — 2026-11-30 (branch `fix/log-scrubber-record-args`)
+
+Fixes #287 under SPEC §13.3 (T21, T37). SGLang's protected log scrubber no longer replaces each record's arguments with `None`. It scrubs messages and string arguments while retaining tuples, mappings and numeric values, so access formatters can unpack their five arguments and ordinary percent-style formatters still work. A final formatting pass scrubs exception text, object arguments and credentials assembled during interpolation; Python stream scrubbing and the shared engine log writer remain in place.
+
+The CPU regression failed before the fix because a no-argument record had `args=None`, and passes after the fix. It covers message, positional and mapping credentials, numeric formatting, no-argument records, a five-argument access formatter without Uvicorn, exception text on an independent stream, object arguments and credentials assembled across arguments. All 414 runtime Python tests passed through `scripts/ci-local.sh --only runtime`, including its pinned memory-saver fixture (37 seconds).
+
+The other runtime entries and guards contain no equivalent log-record argument rewrite: vLLM's protected entry and key guard leave logging records alone. TensorFold, llama.cpp and custom engines have no separate Python logging wrapper under `runtime/`; their output uses the shared launcher's redacting pipe writer, which does not manipulate Python records.
+
+CPU and Fake-engine tests are not qualification. A live SGLang check must show successful metrics scrapes and requests with intact access lines and no formatter `TypeError` or logging-error traceback in the private engine log. Credential redaction must remain effective.
+
+## Engine installation and bundle design — 2026-11-30 (branch `docs/engine-install-and-bundles`)
+
+Added design notes for explicit user-local engine installation before bundles, with local/Git imports, separate approval boundaries and shared management semantics for CLI, web, desktop and Omarchy clients. The proposal identifies the narrow SPEC §1.2 change for ADR 0044, reserves ADR 0045 for bundles and registries, and reuses the drafter evidence contract arriving with #282. The owner's 2026-11-30 decisions limit 0.2.0 to #264, #262 and managed recipes; engine installation and subsequent work move to the following release. Standard installation uses exact declared versions/full source commits, hashed patches, available index hash checks, observed receipts and network access; cgroup memory limits are used when available, otherwise bounded parallelism carries an explicit unenforced-memory warning. Fully locked, offline sandboxed installation is an optional author-selected strict mode. A registry is an explicitly owner-added local or Git directory tree, read directly without an index or hosted discovery service; all registries are unsigned. Git registries pin a full commit, local imports bind actual snapshotted content, and explicit refresh cannot mutate imported bundles or deployments. Eight ordered steps retain engine installation before bundles and local/Git registry listing; generated indexes and signing are later possibilities only. No product behavior changed and no runtime tests were run. CPU and Fake-engine tests are not qualification. Actual engine installation, cold kernel-build bounds, managed-model behavior and frontend integration require the live checks listed in the design before their implementation can be qualified.
+
+## Inkling2 looped model accounting — 2026-11-29 (branch `feat/inkling-looped-models`)
+
+Issue #262 builds on fixed engine memory shares (ADR 0014 A25) and adds
+ADR 0014 A26 and SPEC T53. SGLang now has an explicit looped layout from
+the pinned checkpoint configuration: context limit 1048576, 24 physical
+weight layers, 48 visits, eight global and forty local caches, a 1024-token
+window, BF16 convolution state and a bundled three-layer DSpark draft.
+Byte-grant fitting accounts for KV padding and state separately; unsupported
+shapes, overrides or precision refuse rather than using dense accounting.
+Fixed-share launches validate the same looped layout and retain its facts,
+but leave native capacity unknown until startup.
+
+Explicit `inkling` reasoning and `inkling2` tool parsers work without
+checkpoint-template guessing. Checkpoint-selected readiness/wake probes use
+`reasoning_effort: "none"`. The family defaults to `restart_only` and
+refuses both parking tiers, including deferred host-local inspection and
+resident-weight parking.
+
+T53 CPU fixtures use the real config and retained native pool-log values.
+Focused accounting, parser, installation, metadata and SGLang render/probe
+tests passed (161 tests), including existing-layout fixed-share coverage.
+Formatting and all-target clippy with warnings denied passed for the three
+affected crates. No behavior-level pre-change failure was measured.
+The formulas and planned/measured table are in A26.
+CPU and Fake-engine tests are not qualification. GB10 still needs managed
+protected startup, actual target/draft KV and convolution allocation and
+requested-context admission, exact-OK readiness, parser behavior, measured
+startup peak, repeated restart-only wake and verified cleanup/reservations.
+The 262144-context candidate is not equivalent to the native measurement
+without a context override (1048576 model limit).
+
+The noneditable PR build reports `0.0.0.dev1+g92e894ef9`; metadata detection
+accepts it as uncertified SGLang. Editable installs still refuse. Its loader
+patch must reach installed package files before registration. Registration
+with parking disabled does not enforce core compatibility: static source
+inspection found three mandatory protected-wrapper fields removed by this
+PR. Protected startup remains blocked pending the separate runtime API
+mapping migration; no detection exception or weakened core check is added.
+
+## Fixed-share behavior
+
+Fixed-share sizing reads the checkpoint and combined launch arguments before
+returning an engine-sized result. Both launch assessment and public pool
+sizing validate looped shapes, precision and overrides. Known visit and draft
+facts remain visible; allocation, token capacity, state slots and state bytes
+remain unknown. The declared 262144 context is a requirement, not fitted
+capacity. An explicit token cap survives unchanged without becoming a
+capacity claim.
+
+Real-config CPU fixtures cover DSpark eight/page 128, unchanged share
+rendering, no derived pool flags, unsupported-layout refusals and unchanged
+layout facts when the physical share ceiling changes. The reservation ceiling
+matches ordinary fixed-share accounting. Dense, hybrid and ReplaySSM launches
+retain their existing fixed-share behavior.
+
+## Protected SGLang argument-layout compatibility — 2026-11-30 (branch `fix/sglang-serverargs-skew`)
+
+ADR 0017 §2, SPEC §§8.2, 9.1–9.2 and ADR 0012: protected startup and the core capability probe accept the released 0.5.21/0.5.22 argument layouts and SGLang PR #51926 at `92e894ef904bfdb5c0cf2f2a541cbd4eec023573`. Attention data parallelism, gRPC and sidecars keep the same forced safe values through the new fields. Missing both layouts still refuses `capability_missing:core`; resolved drift still refuses the launch. Alternate environment-selected frontends, HTTP apps and gRPC listeners cannot be approved. Gated launch, HTTP worker socket reuse and the new weight-cache daemon stay disabled.
+
+Stand-in module tests first reproduced the three missing core fields and the unguarded frontend selection, then passed with both layouts. Coverage includes absent replacements, forced listener values, resolved drift, argument aliases, tensor-parallel drift and a missing parking route. Affected protected Python tests and configuration policy/parity tests pass; the configuration crate passes Clippy with warnings denied and Rust formatting. The fixed-memory-share startup checks are retained.
+
+Source inspection found no additional import-layout or version-parsing change needed: `0.0.0.dev1+g92e894ef9` is retained verbatim, the protected HTTP/ServerArgs imports remain, and the pinned FP8 loader patch applies cleanly in a dry run and uses APIs present at the pin. The patch still must be applied to both source and the installed package as its recipe instructs; native loading and kernel execution were not tested here. The four deep-parking routes exist in the pinned source, but the installed capability probe remains mandatory and missing any route still refuses parking. Keep the recipe `restart_only` until its separate park/wake qualification.
+
+The PR build is supported for protected launch, **not qualified until the live check**. CPU and Fake-engine tests are not qualification. The live check must register the noneditable patched installation, launch the selected checkpoint through the protected entry, reach readiness, return a correct inference answer, retain only the protected loopback listener with separate per-launch keys, reject unkeyed control requests and control passthrough, and stop every owned process without increasing the memory reservation. Park/wake requires separate route, memory-release, restore and post-wake inference evidence.
+
+## Fixed engine memory shares — 2026-11-29 (branch `feat/fixed-memory-share`)
+
+Issue #264, SPEC §8.2, T52 and ADR 0014 A25 add `engine_config.memory.share` for vLLM and SGLang. The numeric share is rendered unchanged; its raw option stays refused. Byte grants and explicit resources conflict, an explicit requested context is required, and native KV/state capacity is not inferred from the reservation ceiling. Other engines refuse the field. Absent-field encodings and fingerprints stay unchanged.
+
+Admission charges the share against the domain's physical-total ceiling, rounded upward, plus the existing non-pool and startup allowances. Both managed and current-availability checks remain. Missing or larger observed device totals refuse launch. An observed startup peak above the charge fails `fixed_share_peak_exceeds_charge` before Ready and stops the owned engine through normal gone-evidence settlement, never silently increasing the grant. In-bound measured startup peaks retain the existing placeholder-replacement path.
+
+The source checked for SGLang v0.5.21 sizes pools from available-after-load minus available-before-load × (1 − share), minus further reservations. [INFERENCE] A concurrent release can therefore let it take more than the charge. The startup gate serializes starts, not another managed engine's stop or park. Release/profiling coordination is tracked in [#283](https://github.com/edurdias/capyctl/issues/283); this change does not widen the gate. Discrete startup evidence is process-attributed GPU/RSS; unified evidence is an availability drop and can be masked or confounded by unrelated activity. Samples can miss short spikes.
+
+CPU coverage includes exact frozen rendering, the protected SGLang fraction at different startup availability, raw-option refusals, invalid/conflicting declarations, discrete and unified managed/available fit refusals, absent-field identity, changed-share fingerprints, snapshot round trips, observed-total checks, and Fake-engine overrun termination with and without declared startup bytes. Initial focused configuration coverage exposed an earlier family-specific error hiding the unsupported-share message; that ordering was corrected. The flag-table check also exposed stale ownership rows; the rows and its mutation test were migrated together. No pre-implementation red proof was recorded for the new feature tests.
+
+CPU and Fake-engine tests are not qualification. Live qualification must re-read the SGLang 0.5.22 and pinned patched installation's allocation formulas, check the actual resolved share and native pool/context at differing startup availability on discrete and unified memory, compare the startup/Ready footprints with the charge and free reserve, prove observed-overrun failure and owned termination, and verify later in-bound measured-peak reuse. Neither source inspection nor a native recipe alone qualifies the managed launch.
+
+Checks passed: `cargo fmt`; `capyctl-config` library and integration tests (695), `capyctl-domain` library tests (50), the adapters' context/frozen-render tests (39), the controller's startup module tests (17), and the protected SGLang Python modules (111). Clippy with `--all-targets -- -D warnings` passed for the configuration, domain, adapters, controller, agent, testkit and launchers crates. After tightening exact-decimal parsing, the focused configuration, identity and flag-table tests passed (34), as did Clippy for configuration and its adapter/controller callers.
+
+## 0.2.0-rc.1 served requests on a real engine from its draft release — 2026-11-30 (branch `docs/rc1-live-check`)
+
+Step 5 of [Releasing](../operations/releasing.md). CapyCTL 0.2.0-rc.1 was installed from its draft release's assets on an x86_64 machine with one 16 GB discrete GPU; `capyctl --version` reported 0.2.0-rc.1 and `capyctl version` the release commit `5879015ff1632f5fc54eafd8a6c01d31a9904468`. Following the several-machines guide with both roles on one machine, a host was enrolled, the existing SGLang 0.5.22 environment registered and a pinned Qwen3-4B deployed in BF16. It reached ready with a measured startup peak of 10.5 GiB of GPU memory and 15.2 GiB of RAM. A collected chat request returned HTTP 200 and a streamed chat request returned HTTP 200 and ended in `[DONE]`. A warm restart also served both requests. The deployment and both roles were then stopped, and the engine process and its GPU allocation were gone. Existing workloads and the engine environment were not changed.
+
+Two observations are filed for investigation. After a cold start, the first small non-thinking request took about 117 seconds to its first token while ready had already been reported; GPU samples during that wait showed no GPU activity. After a warm restart the first request answered in about 0.1 seconds, so this check did not show a recurring per-start delay; the cause was not established (#288). The private engine log also repeats a Uvicorn access-log `TypeError` on every observed `/metrics` scrape: CapyCTL's protected log scrubber clears the record arguments that Uvicorn's access formatter unpacks (#287). Serving succeeded despite those logging errors; their connection to the slow request is not established.
+
+The first attempt kept the candidate's state under a temporary directory and was refused, correctly, because a parent directory was writable by other users ([Install](../operations/install.md) already says a state directory needs parents that only root or the role's user can write). The check then used a private directory.
+
+This is a functional check of one configuration, with no timing or qualification claims. CPU and Fake-engine tests are not qualification, and the live rows the 0.2.0 features require have still not been run. Before the live check, `CAPYCTL_VERIFY_STRICT=1 scripts/verify-packaging.sh` passed for both tarballs with no skipped check, the x86_64 one on an x86_64 machine and the aarch64 one on an aarch64 machine. No candidate or engine code was patched.
+
 ## Pinned extraction comparison environment on host B — 2026-11-29 (branches `docs/clairic-comparison-env-20261129`, `docs/clairic-comparison-flashinfer`, `docs/clairic-comparison-newer-pins`)
 
 The owner approved an isolated Python 3.12 environment on host B for comparing
