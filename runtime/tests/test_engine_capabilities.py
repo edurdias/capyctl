@@ -323,6 +323,7 @@ def construct(spec, ignored, constructor, **kwargs):
     return mapper(spec, placement, constructor, available_bytes=128 << 30, **kwargs)
 error = io.StringIO()
 with mock.patch.object(composition, "enforce_closed_plugins"), \
+        mock.patch.object(server_args, "total_memory_bytes", return_value=128 << 30), \
         mock.patch.object(entry, "_guarded_engine_import", side_effect=guarded_import), \
         mock.patch.object(entry, "_trusted_package_root",
                           return_value=os.path.join(tree, "sglang", "srt")), \

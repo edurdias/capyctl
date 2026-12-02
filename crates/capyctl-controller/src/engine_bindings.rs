@@ -41,6 +41,7 @@ pub struct ProfileBindings {
     /// device domain is sized against its card's total; a card's total does not
     /// change while the host runs.
     device_totals: std::collections::BTreeMap<u32, i64>,
+    memory: capyctl_adapters::host_memory::MemoryReader,
     /// ADR 0033 §4 (lifecycle design §1.8): the private root (0700) each
     /// launch with an LMCache server keeps its own directory in
     /// (`<state>/lmcache/<incarnation>`, SGLang's connector configuration).
@@ -67,6 +68,9 @@ impl ProfileBindings {
             rendezvous: None,
             engine_cache: None,
             device_totals: std::collections::BTreeMap::new(),
+            memory: std::sync::Arc::new(|| {
+                capyctl_adapters::host_memory::read_host_memory().map_err(|error| error.to_string())
+            }),
             lmcache: None,
         }
     }
@@ -76,6 +80,15 @@ impl ProfileBindings {
     /// sized against the wrong memory.
     pub fn with_device_totals(mut self, totals: std::collections::BTreeMap<u32, i64>) -> Self {
         self.device_totals = totals;
+        self
+    }
+
+    /// Observe physical RAM and its cgroup ceiling through the admission source.
+    pub fn with_memory_reader(
+        mut self,
+        memory: capyctl_adapters::host_memory::MemoryReader,
+    ) -> Self {
+        self.memory = memory;
         self
     }
 
@@ -92,11 +105,14 @@ impl ProfileBindings {
             .share
             .filter(|_| effective.ready_device_allocation().is_none())
         {
-            let physical =
-                capyctl_adapters::host_memory::read_physical_host_memory().map_err(|error| {
-                    CoordinatorError::Service(format!("fixed_share_capacity_unobserved: {error}"))
-                })?;
-            check_engine_share_total(share.total_bytes, physical.memory.capacity_bytes)?;
+            let sample = (self.memory)().map_err(|error| {
+                CoordinatorError::Service(format!("fixed_share_capacity_unobserved: {error}"))
+            })?;
+            check_engine_share_total(
+                share.total_bytes,
+                sample.physical_capacity_bytes,
+                sample.memory.capacity_bytes,
+            )?;
         }
         work.effective()
             .clone()
@@ -472,12 +488,21 @@ pub(crate) fn clear_stale_build_locks(
     }
 }
 
-/// SPEC §8.2 / T52: native profilers see host-wide RAM, not memory.max.
-/// They cannot honour a fixed share normalized against a tighter cgroup.
-fn check_engine_share_total(ceiling: i64, engine_total: i64) -> Result<(), CoordinatorError> {
-    if engine_total > ceiling {
+/// SPEC §8.2 / ADR 0014 A25 / T52: only the current physical/ceiling pair
+/// proves a tighter cgroup. A frozen denominator is not the current ceiling.
+fn check_engine_share_total(
+    frozen: i64,
+    physical: i64,
+    ceiling: i64,
+) -> Result<(), CoordinatorError> {
+    if physical > ceiling {
         return Err(CoordinatorError::Service(format!(
-            "fixed_share_total_exceeds_ceiling: engine memory total {engine_total} bytes exceeds the frozen {ceiling}-byte unified total"
+            "fixed_share_total_exceeds_ceiling: engine memory total {physical} bytes exceeds the current {ceiling}-byte memory ceiling"
+        )));
+    }
+    if physical != frozen {
+        return Err(CoordinatorError::Service(format!(
+            "fixed_share_memory_total_changed: physical memory total changed from {frozen} to {physical} bytes since the deployment was made; deploy it again"
         )));
     }
     Ok(())

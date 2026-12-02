@@ -1859,15 +1859,60 @@ share of a card's actual total. Without a declared peak, reserve
 `ceil(f × T)`, never `f × free_at_startup`, plus the allowances below.
 Managed limit, free reserve and current availability remain separate
 admission constraints.
-Launch refuses missing physical totals or an engine-visible total above `T`
-with `fixed_share_total_exceeds_ceiling`; lower startup free memory never
-lowers the reservation or becomes a physical-total mismatch.
+Launch refuses missing physical totals. A discrete card above its policy ceiling
+refuses `fixed_share_total_exceeds_ceiling`. A changed unified physical total in
+either direction refuses `fixed_share_memory_total_changed`, not the tighter-cgroup
+reason. Lower startup free memory never lowers the reservation or becomes a
+physical-total mismatch.
 
 The integrated-device profilers below read host-wide memory, not the tighter
 cgroup pool CapyCTL publishes. Until the engine can be bounded to that smaller
 pool without changing the declared numeric share, a unified fixed-share launch
-under a tighter cgroup is refused by the same named error. Low host availability
-at the instant of launch is not evidence that a later host-wide pool fits.
+whose current physical total exceeds its current cgroup ceiling refuses
+`fixed_share_total_exceeds_ceiling`. A changed frozen total alone does not prove
+a tighter cgroup. Low host availability is not evidence that a later host-wide
+pool fits.
+
+### Capacity changes between boots
+
+At each standalone role start, compare the fresh unified capacity with the
+persisted fixed-share total. When it changed, materialize the same deployment
+document again through ordinary stopped configuration replacement as a new
+revision. This recomputes the share charge (or retains the declared peak plus
+allowances) and repeats admission against the current observation. The accepted
+configuration event records the previous and current totals. An unchanged total
+does not create a revision or change fingerprints. Existing owned runtimes settle
+through ordinary replacement and reconciliation before a replacement may launch;
+uncertainty never releases a retained launch. No tolerance, in-place fingerprint
+rewrite or stale charge is used. This follows ADR 0025 and #276.
+
+For a deployment accepted by a separate server earlier, a fresh domain capacity
+that differs in either direction refuses before admission with
+`fixed_share_memory_total_changed`, the old and current totals, and instructions
+to deploy it again. The observation establishes a changed capacity, not its cause:
+it carries a cgroup-bounded domain capacity, not the physical total independently.
+The launching host can distinguish a tighter cgroup using both local readings.
+Missing, stale, invalid or duplicate observations remain refused.
+
+Automatic re-resolution for server-and-host deployments would need a fresh
+physical total in the launching host's observations and a new revision per host,
+with charges, admission, launch fingerprints and protocol version handling bound
+to that revision. This change does not migrate those immutable launch plans.
+A new server refuses drift before contacting an older host. The new refusal code
+is advertised as `fixed_share_memory_total_changed` in session capabilities.
+A new host refuses an older server's stale denominator with the baseline
+`unauthorized` wire category, preserving that server's closed decoder and session;
+its local warning names the changed total and asks for redeployment and a server
+upgrade. It never substitutes the tighter-cgroup reason. Older components cannot
+silently opt into automatic re-resolution.
+
+Discrete cards differ: their frozen denominator is the policy ceiling, not the
+card's observed total at deployment. Every launch still observes each card and
+checks it against that ceiling and any declared peak. A different reported card
+total within that ceiling retains the conservative charge and uses the fresh
+card total; missing totals and totals above the ceiling still refuse. Physical
+card capacity normally remains constant, but a different driver-visible partition
+or device configuration can change the observed total.
 
 With **no declared peak**, behavior is unchanged:
 

@@ -159,6 +159,11 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     reason: 'The model’s memory needs, measured from its files, do not fit this configuration.',
     action: 'Change the memory limits or placement and save the model again.',
   },
+  // SPEC §8.2 / ADR 0014 A25: a fixed share keeps its admitted denominator.
+  fixed_share_memory_total_changed: {
+    reason: 'The host’s memory capacity changed since this model was deployed.',
+    action: 'Deploy the model again so its memory share uses the current capacity.',
+  },
   model_source_pending: {
     reason: 'The model is still downloading on its host.',
     action: 'Wait for the download to finish, then try again.',

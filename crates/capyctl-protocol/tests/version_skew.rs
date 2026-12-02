@@ -573,6 +573,7 @@ fn live_profile_update_is_declared_both_ways() {
             LIVE_PROFILE_UPDATE.to_owned(),
             LMCACHE.to_owned(),
             INSTALLATION_UNSUPPORTED.to_owned(),
+            FIXED_SHARE_MEMORY_TOTAL_CHANGED.to_owned(),
         ]
     );
     let before = pb::SessionReady {
@@ -1237,7 +1238,10 @@ fn installation_unsupported_reaches_only_a_server_that_takes_it() {
     let older = vec![LIVE_PROFILE_UPDATE.to_owned(), LMCACHE.to_owned()];
     for server in [older, Vec::new()] {
         assert!(!server_takes_refusal(&server, EDITABLE), "{server:?}");
-        for reason in POLICY_REFUSALS.iter().filter(|reason| **reason != EDITABLE) {
+        for reason in POLICY_REFUSALS
+            .iter()
+            .filter(|reason| **reason != EDITABLE && **reason != FIXED_SHARE_MEMORY_TOTAL_CHANGED)
+        {
             assert!(server_takes_refusal(&server, reason), "{reason}");
         }
     }
@@ -1253,12 +1257,21 @@ fn installation_unsupported_reaches_only_a_server_that_takes_it() {
 // retains its actionable category across the host/server boundary.
 #[test]
 fn fixed_share_capacity_refusal_is_a_policy_refusal() {
-    let reason = "fixed_share_total_exceeds_ceiling";
-    assert!(capyctl_protocol::execution::is_policy_refusal(reason));
-    assert!(capabilities::server_takes_refusal(
-        &capabilities::server_capabilities(),
-        reason,
-    ));
+    for reason in [
+        "fixed_share_total_exceeds_ceiling",
+        "fixed_share_memory_total_changed",
+    ] {
+        assert!(capyctl_protocol::execution::is_policy_refusal(reason));
+        assert!(capabilities::server_takes_refusal(
+            &capabilities::server_capabilities(),
+            reason,
+        ));
+        // The new code cannot be sent to an older server's closed decoder.
+        assert_eq!(
+            capabilities::server_takes_refusal(&[], reason),
+            reason != capabilities::FIXED_SHARE_MEMORY_TOTAL_CHANGED
+        );
+    }
 }
 // T16 T26 T34 (ADR 0035 §8 / SPEC §7.2): diagnostics never gate placement
 // or commands, and old servers skip their additive fields.

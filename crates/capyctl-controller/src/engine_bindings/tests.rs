@@ -179,6 +179,24 @@ fn bindings() -> ProfileBindings {
         PathBuf::from("/tmp/capyctl-test-logs"),
         PathBuf::from("/tmp/capyctl-test-runtime"),
     )
+    .with_memory_reader(memory(128 << 30, 128 << 30))
+}
+
+fn memory(physical: i64, ceiling: i64) -> capyctl_adapters::host_memory::MemoryReader {
+    std::sync::Arc::new(move || {
+        let mut sample = capyctl_adapters::host_memory::parse_meminfo(
+            &format!(
+                "MemTotal: {} kB\nMemAvailable: {} kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n",
+                physical / 1024,
+                physical / 1024
+            ),
+            1000,
+        )
+        .unwrap();
+        sample.memory.capacity_bytes = ceiling;
+        sample.memory.available_bytes = ceiling;
+        Ok(sample)
+    })
 }
 
 /// Spec §3: a host that disables deep park launches without sleep mode and
@@ -614,11 +632,7 @@ fn unified_share_work(engine: &str) -> (InitializeWork, i64) {
     host["runtime_profiles"]["local"]["engine"] = engine.into();
     host["runtime_profiles"]["local"]["args"] = json!([]);
     host["runtime_profiles"]["local"]["security"]["admin_credential_ref"] = "secret://admin".into();
-    let total = capyctl_adapters::host_memory::read_physical_host_memory()
-        .unwrap()
-        .memory
-        .capacity_bytes
-        .max(160 << 30);
+    let total = 128 << 30;
     host["resource_policy"]["domains"] = json!({
         "unified": {"memory": "unified",
             "managed_limit": format!("{}B", total - total / 8),
@@ -686,14 +700,39 @@ fn fixed_share_unified_bindings_build_both_engines_without_device_totals() {
     }
 }
 
-// T52: native host-wide profiling cannot honour a tighter cgroup denominator.
+// T52: only the current physical total above the current domain ceiling proves
+// a tighter cgroup; a changed physical denominator in either direction is drift.
 #[test]
-fn fixed_share_unified_binding_refuses_engine_total_above_ceiling() {
-    let error = check_engine_share_total(121 << 30, 128 << 30).unwrap_err();
+fn fixed_share_unified_binding_distinguishes_changed_total_from_tighter_cgroup() {
+    for (before, now) in [
+        (130_663_170_048, 130_662_936_576),
+        (130_662_936_576, 130_663_170_048),
+    ] {
+        let error = check_engine_share_total(before, now, now).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("fixed_share_memory_total_changed"));
+        assert!(error.to_string().contains("deploy it again"));
+        assert!(check_engine_share_total(now, now, now).is_ok());
+    }
+    let error = check_engine_share_total(121 << 30, 128 << 30, 121 << 30).unwrap_err();
     assert!(error
         .to_string()
         .contains("fixed_share_total_exceeds_ceiling"));
-    assert!(check_engine_share_total(128 << 30, 128 << 30).is_ok());
+    for engine in ["vllm", "sglang"] {
+        let (work, total) = unified_share_work(engine);
+        for (physical, ceiling, code) in [
+            (total, total / 2, "fixed_share_total_exceeds_ceiling"),
+            (total / 2, total / 2, "fixed_share_memory_total_changed"),
+            (total * 2, total * 2, "fixed_share_memory_total_changed"),
+        ] {
+            let error = bindings()
+                .with_memory_reader(memory(physical, ceiling))
+                .sized(&work)
+                .unwrap_err();
+            assert!(error.to_string().contains(code), "{engine}: {error}");
+        }
+    }
 }
 
 // T41 (ADR 0023 §3): the embedded path builds the same TensorFold plan the

@@ -324,13 +324,22 @@ impl Cluster {
     }
 
     fn start(&self, role: &str, state: &Path, config: &Path) -> Role {
+        self.start_with_total(role, state, config, support::TEST_CAPACITY_BYTES)
+    }
+
+    fn start_with_total(&self, role: &str, state: &Path, config: &Path, total: i64) -> Role {
         let log = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(state.with_extension("log"))
             .unwrap();
+        let mut process = command(state);
+        process.env(
+            capyctl_agent::memory::TEST_PINNED_HOST_MEMORY_ENV,
+            format!("{total}:{total}"),
+        );
         let mut child = Guarded::spawn(
-            command(state)
+            process
                 .args(["start", role, "--config", config.to_str().unwrap()])
                 .stdout(Stdio::piped())
                 .stderr(Stdio::from(log)),
@@ -479,6 +488,10 @@ impl Cluster {
     /// Deploy a small restart-only deployment of the golden vLLM recipe on the
     /// host, serving `toy`, and wait for it to be Ready. Its id.
     fn deploy(&self) -> String {
+        self.deploy_with_memory(None)
+    }
+
+    fn deploy_with_memory(&self, memory: Option<Value>) -> String {
         let golden: Value = serde_json::from_str(include_str!(
             "../../capyctl-config/tests/fixtures/effective-vllm-golden.json"
         ))
@@ -510,6 +523,12 @@ impl Cluster {
             if phase != "parked" {
                 deployment["resources"][phase]["devices"] = json!([{"sharing": "shared"}]);
             }
+        }
+        if let Some(memory) = memory {
+            deployment["engine_config"] = json!({"context_length": 4096, "memory": memory});
+            // SPEC §§7.2, 8.2: use the fixed-share-derived envelope, not the
+            // unrelated small explicit envelope of the recovery fixture.
+            deployment.as_object_mut().unwrap().remove("resources");
         }
         let file = self.root.path().join("deployment.json");
         std::fs::write(&file, deployment.to_string()).unwrap();
@@ -842,4 +861,130 @@ async fn a_recovered_host_that_lost_its_journal_settles_engines_only_on_gone_evi
     let store = cluster.store();
     assert!(store.resource_snapshot().unwrap().owners.is_empty());
     assert!(store.pending_dispatches(&id).unwrap().is_empty());
+}
+
+// T52, SPEC §§7.2, 8.2, ADR 0014 A25: accepted unified shares freeze their
+// physical observation. Reboot drift in either direction requires redeployment,
+// never a silently reused or recomputed launch. CPU fake engines, not qualification.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fixed_share_reboot_drift_closes_real_enrolled_host_without_rewriting_identity() {
+    for (old, current) in [
+        (130_663_170_048i64, 130_662_936_576i64),
+        (130_662_936_576i64, 130_663_170_048i64),
+    ] {
+        for startup in [false, true] {
+            for boundary in ["stop_start", "server_restart", "host_reboot"] {
+                let cluster = Cluster::new();
+                let mut host_config: Value = capyctl_config::parse_document(
+                    &std::fs::read_to_string(&cluster.host_config).unwrap(),
+                )
+                .unwrap();
+                host_config["resource_policy"]["domains"]["unified"]["managed_limit"] =
+                    json!("100GiB");
+                host_config["runtime_profiles"]["local"]["args"] = json!([]);
+                std::fs::write(
+                    &cluster.host_config,
+                    serde_json::to_vec(&host_config).unwrap(),
+                )
+                .unwrap();
+                let mut server = Some(cluster.start_server());
+                let (invitation, out) = cluster.invite(HOST, false, "invite.json");
+                stdout_json(&out);
+                stdout_json(&cluster.join(&invitation, false));
+                let host = cluster.start_with_total(
+                    "host",
+                    &cluster.host_state,
+                    &cluster.host_config,
+                    old,
+                );
+                let host_id = cluster.eligible()["id"].clone();
+                let fingerprint = cluster.certificate_fingerprint();
+                let mut memory = json!({"share": 0.1});
+                if startup {
+                    memory["startup"] = json!("24GiB");
+                }
+                let id = cluster.deploy_with_memory(Some(memory));
+                cluster.served(Duration::from_secs(30)).await;
+                let accepted = cluster
+                    .store()
+                    .effective_configuration(&id)
+                    .unwrap()
+                    .unwrap()
+                    .effective;
+                assert_eq!(
+                    accepted["engine_config"]["memory"]["share"]["total_bytes"],
+                    json!(old),
+                    "{accepted}"
+                );
+                cluster.stop_deployment(&id);
+                let launches = cluster.launches();
+                assert_eq!(launches.len(), 1);
+
+                if boundary == "host_reboot" {
+                    // A reboot loses the process, but preserves enrollment and
+                    // the host's durable journal on disk.
+                    drop(host);
+                } else {
+                    host.stop();
+                }
+                if boundary == "server_restart" {
+                    server.take().unwrap().stop();
+                    server = Some(cluster.start_server());
+                }
+                let offline_deadline = Instant::now() + Duration::from_secs(30);
+                while cluster.hosts()["hosts"][0]["online"] == true {
+                    assert!(
+                        Instant::now() < offline_deadline,
+                        "old host session stayed online"
+                    );
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                let _host = cluster.start_with_total(
+                    "host",
+                    &cluster.host_state,
+                    &cluster.host_config,
+                    current,
+                );
+                assert_eq!(cluster.eligible()["id"], host_id);
+                assert_eq!(cluster.certificate_fingerprint(), fingerprint);
+                let started = cluster.manage(&["start", "deployment", &id]);
+                let receipt = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&started.stdout),
+                    String::from_utf8_lossy(&started.stderr)
+                );
+                let deadline = Instant::now() + Duration::from_secs(30);
+                loop {
+                    let listed = cluster.manage_json(&["list", "deployments", "--format", "json"]);
+                    let events = cluster.store().events_after(None, 1000).unwrap();
+                    let evidence = format!("{receipt}\n{listed}\n{events:?}");
+                    if listed
+                        .to_string()
+                        .contains("fixed_share_memory_total_changed")
+                    {
+                        assert!(evidence.contains("deploy it again"), "{evidence}");
+                        break;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "{boundary}, startup={startup}, total={current}: {evidence}"
+                    );
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                cluster.not_served(Duration::from_secs(1)).await;
+                assert_eq!(cluster.launches(), launches, "a stale share was launched");
+                assert_eq!(
+                    cluster
+                        .store()
+                        .effective_configuration(&id)
+                        .unwrap()
+                        .unwrap()
+                        .effective,
+                    accepted,
+                    "accepted fixed-share identity was rewritten"
+                );
+                drop(server);
+            }
+        }
+    }
 }

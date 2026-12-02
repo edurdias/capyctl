@@ -203,16 +203,15 @@ pub trait EngineProvider: Send + Sync {
         runtime_dir: PathBuf,
     ) -> Arc<dyn EngineBindings>;
 
-    /// [`Self::bindings`] for a host whose discrete GPUs have these totals, by
-    /// driver index (discrete GPU design §6): an engine on a device domain is
-    /// sized against its card's total. A provider whose bindings size nothing
-    /// against a card keeps the default.
-    fn bindings_for_devices(
+    /// [`Self::bindings`] with the host's injected memory observation and the
+    /// discrete GPU totals sampled at boot (discrete GPU design §6).
+    fn bindings_for_host(
         &self,
         clock: ServiceClock,
         log_dir: PathBuf,
         runtime_dir: PathBuf,
         _device_totals: std::collections::BTreeMap<u32, i64>,
+        _memory: capyctl_adapters::host_memory::MemoryReader,
     ) -> Arc<dyn EngineBindings> {
         self.bindings(clock, log_dir, runtime_dir)
     }

@@ -7432,6 +7432,33 @@ mod tests {
         }
     }
 
+    // T52 T34 / ADR 0014 A25, ADR 0017: an older server receives a terminal
+    // baseline refusal, not an unknown code that would poison its session.
+    #[tokio::test]
+    async fn fixed_share_changed_total_refusal_is_closed_toward_older_servers() {
+        let root = directory();
+        let identity = directory();
+        let (executor, deployment, fingerprint) =
+            sglang_fixture_with(root.path(), identity.path(), "restart_only", |_| {});
+        let (launch, _) = launch_with(&deployment, &fingerprint, "");
+        for (server, expected) in [
+            (
+                capyctl_protocol::capabilities::server_capabilities(),
+                "fixed_share_memory_total_changed",
+            ),
+            (Vec::new(), "unauthorized"),
+        ] {
+            executor.server_ready(&server);
+            let result = executor
+                .refused(&launch, Some("fixed_share_memory_total_changed".into()))
+                .await
+                .unwrap();
+            assert_eq!(result.refused, expected);
+            assert_eq!(result.state, "completed");
+            capyctl_protocol::execution::validate_result(&launch, &result).unwrap();
+        }
+    }
+
     /// A launch-time probe report with `deep_park` missing, as a build without
     /// the memory saver hooks answers (`runtime/engine_capabilities.py`).
     fn without_saver_hooks() -> crate::installation::CapabilityReport {

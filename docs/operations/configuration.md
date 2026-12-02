@@ -350,13 +350,23 @@ ceiling (`managed_limit + free_reserve`), validated against each observed card
 total. They add device/communication allowances and separate host RAM; unified
 memory adds its unified margin and loader/graph startup placeholders.
 A complete charge above the managed limit or current available memory is
-refused with the free reserve kept. Launch refuses a missing physical total
-or an engine-visible total above the ceiling. Because integrated-device engine
-profilers read host-wide memory, a tighter cgroup refuses a unified fixed-share
-launch with `fixed_share_total_exceeds_ceiling`, even if current availability
-is below that limit. Derived startup placeholders can still be replaced by
-measured startup peaks. See
-[ADR 0014 A25](../design/adr/0014-deployment-engine-configuration.md#amendment-a25-a-fixed-engine-memory-share-264)
+refused with the free reserve kept. Launch refuses a missing physical total.
+At standalone role startup, a changed unified total creates a new revision from
+the stored deployment document, with its charge and admission recomputed; no
+owner edit is needed after a reboot. Unchanged totals keep the revision and
+fingerprint. The accepted-configuration event records both totals.
+A deployment accepted earlier by a separate server instead refuses changed
+capacity in either direction with `fixed_share_memory_total_changed`, both totals
+and instructions to deploy it again. It never launches using a stale charge.
+Because integrated-device profilers read host-wide memory, a proven tighter
+cgroup refuses a unified launch with `fixed_share_total_exceeds_ceiling`; a changed
+capacity alone does not establish that cause. Missing or stale observations
+still refuse. Derived startup placeholders can still be replaced by measured
+startup peaks.
+With an older server that cannot decode the new reason, the host still refuses:
+the server shows `unauthorized`, and the host log names
+`fixed_share_memory_total_changed` with redeployment and server-upgrade guidance.
+See [ADR 0014 A25](../design/adr/0014-deployment-engine-configuration.md#amendment-a25-a-fixed-engine-memory-share-264)
 for engine-source semantics and the qualification boundary.
 
 

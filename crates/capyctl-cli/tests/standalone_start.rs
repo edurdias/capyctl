@@ -11,6 +11,9 @@ mod support;
 use capyctl_config::effective::ModelSource;
 use capyctl_controller::LifecyclePort as _;
 
+use capyctl_config::engine_policy::Engine;
+use capyctl_controller::EngineProvider;
+use std::sync::Arc;
 use support::{boot, boot_configured, safe_state_dir};
 
 #[tokio::test]
@@ -1165,10 +1168,6 @@ async fn a_changed_hostname_on_existing_state_is_refused_with_both_names_and_the
 /// default managed-plus-reserve budget. Fake engines are CPU evidence only.
 #[tokio::test]
 async fn fixed_share_unified_standalone_preserves_observed_capacity_for_both_engines() {
-    use capyctl_config::engine_policy::Engine;
-    use capyctl_controller::EngineProvider;
-    use std::sync::Arc;
-
     const PINNED: &str = "129922760704:129922760704";
     let variable = capyctl_agent::memory::TEST_PINNED_HOST_MEMORY_ENV;
     if std::env::var(variable).ok().as_deref() != Some(PINNED) {
@@ -1192,83 +1191,6 @@ async fn fixed_share_unified_standalone_preserves_observed_capacity_for_both_eng
             String::from_utf8_lossy(&output.stderr)
         );
         return;
-    }
-
-    struct Provider(Engine, (u16, u16));
-    impl EngineProvider for Provider {
-        fn installation(
-            &self,
-        ) -> Result<capyctl_controller::EngineInstallation, capyctl_controller::ProviderError>
-        {
-            let mut installation = capyctl_testkit::fake_installation();
-            installation.engine = self.0;
-            installation.engine_ports = self.1;
-            Ok(installation)
-        }
-
-        fn bindings(
-            &self,
-            clock: capyctl_controller::coordinator::ServiceClock,
-            log_dir: std::path::PathBuf,
-            runtime_dir: std::path::PathBuf,
-        ) -> Arc<dyn capyctl_controller::coordinator::EngineBindings> {
-            self.bindings_for_devices(clock, log_dir, runtime_dir, Default::default())
-        }
-
-        fn bindings_for_devices(
-            &self,
-            clock: capyctl_controller::coordinator::ServiceClock,
-            log_dir: std::path::PathBuf,
-            runtime_dir: std::path::PathBuf,
-            totals: std::collections::BTreeMap<u32, i64>,
-        ) -> Arc<dyn capyctl_controller::coordinator::EngineBindings> {
-            assert!(
-                totals.is_empty(),
-                "an integrated GPU has no device memory counter"
-            );
-            Arc::new(Bindings {
-                profile: capyctl_controller::ProfileBindings::new(
-                    log_dir.clone(),
-                    runtime_dir.clone(),
-                )
-                .with_device_totals(totals),
-                fake: capyctl_testkit::fake_bindings(clock, log_dir, runtime_dir),
-            })
-        }
-
-        fn tools_factory(&self) -> capyctl_controller::coordinator::ToolsFactory {
-            capyctl_testkit::fake_tools_factory()
-        }
-    }
-
-    struct Bindings {
-        profile: capyctl_controller::ProfileBindings,
-        fake: Arc<dyn capyctl_controller::coordinator::EngineBindings>,
-    }
-    impl capyctl_controller::coordinator::EngineBindings for Bindings {
-        fn spec(
-            &self,
-            work: &capyctl_store::ordinary_lifecycle::worker::InitializeWork,
-        ) -> Result<
-            capyctl_adapters::resolve::AdapterSpec,
-            capyctl_controller::coordinator::CoordinatorError,
-        > {
-            // T52: build the production spec with the role's actual counters,
-            // not the synthetic cards the default Fake binding supplies.
-            self.profile.spec(work)
-        }
-
-        fn adapter(
-            &self,
-            engine: Engine,
-            spec: capyctl_adapters::resolve::AdapterSpec,
-            tools: Arc<dyn capyctl_adapters::traits::OwnedProcessLaunch>,
-        ) -> Result<
-            Arc<dyn capyctl_adapters::traits::EngineAdapter>,
-            capyctl_controller::coordinator::CoordinatorError,
-        > {
-            self.fake.adapter(engine, spec, tools)
-        }
     }
 
     for engine in [Engine::Sglang, Engine::Vllm] {
@@ -1337,5 +1259,309 @@ async fn fixed_share_unified_standalone_preserves_observed_capacity_for_both_eng
             .expect("the admitted fixed share reaches the Fake engine");
         server.abort();
         let _ = app.shutdown().await;
+    }
+}
+
+struct Provider(Engine, (u16, u16));
+impl EngineProvider for Provider {
+    fn installation(
+        &self,
+    ) -> Result<capyctl_controller::EngineInstallation, capyctl_controller::ProviderError> {
+        let mut installation = capyctl_testkit::fake_installation();
+        installation.engine = self.0;
+        installation.engine_ports = self.1;
+        Ok(installation)
+    }
+
+    fn bindings(
+        &self,
+        clock: capyctl_controller::coordinator::ServiceClock,
+        log_dir: std::path::PathBuf,
+        runtime_dir: std::path::PathBuf,
+    ) -> Arc<dyn capyctl_controller::coordinator::EngineBindings> {
+        self.bindings_for_host(
+            clock,
+            log_dir,
+            runtime_dir,
+            Default::default(),
+            support::test_memory(),
+        )
+    }
+
+    fn bindings_for_host(
+        &self,
+        clock: capyctl_controller::coordinator::ServiceClock,
+        log_dir: std::path::PathBuf,
+        runtime_dir: std::path::PathBuf,
+        totals: std::collections::BTreeMap<u32, i64>,
+        memory: capyctl_cli::host_observation::MemoryReader,
+    ) -> Arc<dyn capyctl_controller::coordinator::EngineBindings> {
+        assert!(
+            totals.is_empty(),
+            "an integrated GPU has no device memory counter"
+        );
+        Arc::new(Bindings {
+            profile: capyctl_controller::ProfileBindings::new(log_dir.clone(), runtime_dir.clone())
+                .with_device_totals(totals)
+                .with_memory_reader(memory),
+            fake: capyctl_testkit::fake_bindings(clock, log_dir, runtime_dir),
+        })
+    }
+
+    fn tools_factory(&self) -> capyctl_controller::coordinator::ToolsFactory {
+        capyctl_testkit::fake_tools_factory()
+    }
+}
+
+struct Bindings {
+    profile: capyctl_controller::ProfileBindings,
+    fake: Arc<dyn capyctl_controller::coordinator::EngineBindings>,
+}
+impl capyctl_controller::coordinator::EngineBindings for Bindings {
+    fn spec(
+        &self,
+        work: &capyctl_store::ordinary_lifecycle::worker::InitializeWork,
+    ) -> Result<
+        capyctl_adapters::resolve::AdapterSpec,
+        capyctl_controller::coordinator::CoordinatorError,
+    > {
+        // T52: build the production spec with the role's actual counters,
+        // not the synthetic cards the default Fake binding supplies.
+        self.profile.spec(work)
+    }
+
+    fn adapter(
+        &self,
+        engine: Engine,
+        spec: capyctl_adapters::resolve::AdapterSpec,
+        tools: Arc<dyn capyctl_adapters::traits::OwnedProcessLaunch>,
+    ) -> Result<
+        Arc<dyn capyctl_adapters::traits::EngineAdapter>,
+        capyctl_controller::coordinator::CoordinatorError,
+    > {
+        self.fake.adapter(engine, spec, tools)
+    }
+}
+
+/// T52 — SPEC §§7.2, 8.2; ADR 0014 A25. A reboot re-resolves the
+/// persisted fixed-share source as a new stopped configuration, never mutates
+/// the old revision's launch identity. Fake engines provide CPU evidence only.
+#[tokio::test]
+async fn fixed_share_reboot_rebases_stopped_accepted_configuration() {
+    const CHILD: &str = "CAPYCTL_TEST_SHARE_REBOOT_PHASE";
+    if let Ok(phase) = std::env::var(CHILD) {
+        let state = std::path::PathBuf::from(std::env::var("CAPYCTL_TEST_SHARE_STATE").unwrap());
+        let total: i64 = std::env::var("CAPYCTL_TEST_SHARE_TOTAL")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let port: u16 = std::env::var("CAPYCTL_TEST_SHARE_PORT")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let app = capyctl_cli::roles::start_standalone_with_gpu(
+            &state,
+            Arc::new(Provider(Engine::Sglang, (port, port + 1))),
+            capyctl_cli::host_observation::fixed_memory(total, total),
+            Arc::new(|| None),
+        )
+        .await
+        .unwrap();
+        let record = state.join("accepted-test-configuration.json");
+        if phase == "accept" {
+            let mut deployment = serde_json::json!({
+                "name": "fixed", "engine": "local", "model": "/models/fixed",
+                "residency": "restart_only",
+                "instances": 1, "placement": {"strategy": "spread"},
+                "engine_config": {"context_length": 4096, "memory": {"share": 0.4}}
+            });
+            if std::env::var("CAPYCTL_TEST_SHARE_STARTUP").unwrap() == "declared" {
+                deployment["engine_config"]["memory"]["startup"] = serde_json::json!("52GiB");
+            }
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let router = app.management_router();
+            let server =
+                tokio::spawn(
+                    async move { support::serve_management(listener, router).await.unwrap() },
+                );
+            let credentials = std::fs::read_to_string(state.join("identity/credentials")).unwrap();
+            let admin = credentials
+                .lines()
+                .find_map(|line| line.strip_prefix("admin_token: "))
+                .unwrap();
+            let response = reqwest::Client::new()
+                .post(format!("http://{address}/management/v1/deployments"))
+                .bearer_auth(admin)
+                .header("idempotency-key", ulid::Ulid::new().to_string())
+                .json(&serde_json::json!({"config": deployment, "activate": false}))
+                .send()
+                .await
+                .unwrap();
+            let status = response.status();
+            let receipt: serde_json::Value = response.json().await.unwrap();
+            assert_eq!(status, reqwest::StatusCode::ACCEPTED, "{receipt}");
+            let id = receipt["deployment_id"].as_str().unwrap();
+            let effective = app.store.effective_configuration(id).unwrap().unwrap();
+            let instances = app
+                .store
+                .revision_instances(id, effective.revision)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                effective.effective["engine_config"]["memory"]["share"]["total_bytes"],
+                total
+            );
+            let fingerprint = app
+                .store
+                .snapshot()
+                .unwrap()
+                .deployments
+                .into_iter()
+                .find(|entry| entry.id == id)
+                .unwrap()
+                .effective_fingerprint;
+            std::fs::write(
+                &record,
+                serde_json::to_vec(&serde_json::json!({
+                    "id": id, "revision": effective.revision, "effective": effective.effective,
+                    "source": app.store.deployment_source(id).unwrap().unwrap().2,
+                    "fingerprint": fingerprint,
+                    "instances": instances,
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            app.controller.activate_for_request(id).await.unwrap();
+            let stop = app.controller.idle_stop(id).await.unwrap();
+            app.controller.wait_terminal(&stop).await.unwrap();
+            server.abort();
+        } else {
+            let previous: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+            let id = previous["id"].as_str().unwrap();
+            let effective = app.store.effective_configuration(id).unwrap().unwrap();
+            assert_eq!(
+                effective.effective["engine_config"]["memory"]["share"]["total_bytes"],
+                total
+            );
+            let fingerprint = app
+                .store
+                .snapshot()
+                .unwrap()
+                .deployments
+                .into_iter()
+                .find(|entry| entry.id == id)
+                .unwrap()
+                .effective_fingerprint;
+            assert_eq!(
+                app.store.deployment_source(id).unwrap().unwrap().2,
+                previous["source"]
+            );
+            assert_eq!(
+                serde_json::to_value(
+                    app.store
+                        .revision_instances(id, effective.revision)
+                        .unwrap()
+                        .unwrap()
+                )
+                .unwrap(),
+                previous["instances"]
+            );
+            if phase == "same" {
+                assert_eq!(serde_json::json!(effective.revision), previous["revision"]);
+                assert_eq!(effective.effective, previous["effective"]);
+                assert_eq!(serde_json::json!(fingerprint), previous["fingerprint"]);
+            } else {
+                assert_eq!(
+                    effective.revision,
+                    previous["revision"].as_i64().unwrap() + 1
+                );
+                assert_ne!(serde_json::json!(fingerprint), previous["fingerprint"]);
+                let cold = &effective.effective["resources"]["cold"];
+                assert!(!cold.is_null(), "a cold-start charge must be materialized");
+                if std::env::var("CAPYCTL_TEST_SHARE_STARTUP").unwrap() == "declared" {
+                    assert_eq!(cold, &previous["effective"]["resources"]["cold"]);
+                } else {
+                    assert_ne!(cold, &previous["effective"]["resources"]["cold"]);
+                }
+                let events = app.store.events_after(None, 1000).unwrap().events;
+                let event = events
+                    .iter()
+                    .rev()
+                    .find(|event| event.kind == "managed_configuration_accepted")
+                    .unwrap();
+                let payload: serde_json::Value = serde_json::from_str(&event.payload_json).unwrap();
+                assert_eq!(
+                    payload["memory_share_total_change"],
+                    serde_json::json!({
+                        "previous_total_bytes": previous["effective"]["engine_config"]["memory"]["share"]["total_bytes"],
+                        "total_bytes": total
+                    })
+                );
+            }
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                match app.controller.activate_for_request(id).await {
+                    Ok(_) => break,
+                    Err(_) if tokio::time::Instant::now() < deadline => {
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                    Err(error) => panic!("restart activation failed: {error}"),
+                }
+            }
+            let stop = app.controller.idle_stop(id).await.unwrap();
+            app.controller.wait_terminal(&stop).await.unwrap();
+        }
+        app.shutdown().await.unwrap();
+        return;
+    }
+    for (old, new) in [
+        (130_663_170_048i64, 130_662_936_576i64),
+        (130_662_936_576, 130_663_170_048),
+    ] {
+        for startup in ["derived", "declared"] {
+            let state = safe_state_dir();
+            let ports = support::engine_ports();
+            let mut identity = None;
+            for (phase, total) in [("accept", old), ("same", old), ("changed", new)] {
+                let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+                support::isolate(&mut command);
+                command
+                    .args([
+                        "--exact",
+                        "fixed_share_reboot_rebases_stopped_accepted_configuration",
+                        "--nocapture",
+                    ])
+                    .env(CHILD, phase)
+                    .env("CAPYCTL_TEST_SHARE_STATE", state.path())
+                    .env("CAPYCTL_TEST_SHARE_TOTAL", total.to_string())
+                    .env("CAPYCTL_TEST_SHARE_PORT", ports.0.to_string())
+                    .env("CAPYCTL_TEST_SHARE_STARTUP", startup)
+                    .env(
+                        capyctl_agent::memory::TEST_PINNED_HOST_MEMORY_ENV,
+                        format!("{total}:{total}"),
+                    )
+                    .env(capyctl_agent::gpu_memory::TEST_PINNED_GPU_ENV, "");
+                let output = tokio::task::spawn_blocking(move || command.output().unwrap())
+                    .await
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "{old} -> {new}, {startup}, {phase}:\n{}\n{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let current_identity = (
+                    std::fs::read(state.path().join("identity/credentials")).unwrap(),
+                    std::fs::read(state.path().join("config/standalone.yaml")).unwrap(),
+                );
+                if let Some(previous) = &identity {
+                    assert_eq!(previous, &current_identity);
+                } else {
+                    identity = Some(current_identity);
+                }
+            }
+        }
     }
 }

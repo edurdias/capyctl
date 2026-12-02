@@ -1268,15 +1268,22 @@ impl EngineProvider for EnvEngineProvider {
         log_dir: PathBuf,
         runtime_dir: PathBuf,
     ) -> Arc<dyn EngineBindings> {
-        self.bindings_for_devices(clock, log_dir, runtime_dir, Default::default())
+        self.bindings_for_host(
+            clock,
+            log_dir,
+            runtime_dir,
+            Default::default(),
+            crate::host_observation::proc_meminfo(),
+        )
     }
 
-    fn bindings_for_devices(
+    fn bindings_for_host(
         &self,
         _clock: ServiceClock,
         log_dir: PathBuf,
         runtime_dir: PathBuf,
         device_totals: std::collections::BTreeMap<u32, i64>,
+        memory: crate::host_observation::MemoryReader,
     ) -> Arc<dyn EngineBindings> {
         // ADR 0014 §7, Q9: the checkpoint stat cache is private host state,
         // kept beside the logs in the standalone state directory.
@@ -1286,6 +1293,7 @@ impl EngineProvider for EnvEngineProvider {
         // (`<state>/rendezvous`, as on a host), never the entry's /tmp fallback.
         let bindings = ProfileBindings::new(log_dir.clone(), runtime_dir)
             .with_device_totals(device_totals)
+            .with_memory_reader(memory)
             .with_checkpoint_cache(cache)
             .with_rendezvous_root(log_dir.with_file_name(RENDEZVOUS_DIR))
             // ADR 0033 §4 (lifecycle design §1.8): each launch's private
@@ -2326,11 +2334,12 @@ async fn start_standalone_in(
         capyctl_controller::installation_gate::InstalledBindings::new(
             // Discrete GPU design §6: engines on a device domain are sized
             // against the total of the card the boot sample observed.
-            provider.bindings_for_devices(
+            provider.bindings_for_host(
                 system_clock(),
                 state_dir.join("logs"),
                 role.runtime_dir.clone(),
                 device_totals(&gpu_shape),
+                memory.clone(),
             ),
             embedded.installations(),
         ),
@@ -2470,9 +2479,12 @@ async fn start_standalone_in(
         },
     ));
     let source = Arc::new(
-        capyctl_management::actions::OwnedActionSource::new(configuration, coordinator.commands())
-            .map_err(|_| StartError::Deploy("management actions unavailable".into()))?
-            .with_switcher(switcher.clone()),
+        capyctl_management::actions::OwnedActionSource::new(
+            configuration.clone(),
+            coordinator.commands(),
+        )
+        .map_err(|_| StartError::Deploy("management actions unavailable".into()))?
+        .with_switcher(switcher.clone()),
     );
     // SPEC §13.3 / T21: an instance's engine log, read in-process from the
     // embedded host's log directory (no agent session in a standalone role).
@@ -2720,6 +2732,16 @@ async fn start_standalone_in(
         }
         let _ = memory_warnings.set(warnings);
     }
+    // T52 — SPEC §§7.2, 8.2; ADR 0014 A25: the persisted source is
+    // re-accepted as a new revision, after ordinary verified cleanup.
+    let share_notices = crate::standalone_config::rebase_fixed_shares(
+        &coordinator.commands(),
+        configuration.as_ref(),
+        &declared_host,
+        switch_drain_timeout + Duration::from_secs(60),
+        &memory,
+    )
+    .await?;
     // ADR 0018 §4, §5 (review decisions I2, I3): standalone keeps a removed
     // profile out of placement and never lets an abandoned retirement wedge a
     // name, as a server does: expiry at start and while running, and the
@@ -2761,6 +2783,7 @@ async fn start_standalone_in(
     // `engine add` answers `agent_unreachable` and takes effect at start.
     let mut config_notices = config_notices;
     config_notices.extend(migration_notices);
+    config_notices.extend(share_notices);
     match &engines {
         None => config_notices.push(
             "engine control socket not served: neither XDG_CONFIG_HOME nor HOME is set, \

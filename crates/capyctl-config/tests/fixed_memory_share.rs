@@ -89,6 +89,39 @@ fn fixed_memory_share_charges_ceiling_and_keeps_native_capacity_unknown() {
     }
 }
 
+// T52 / ADR 0014 A25: a card freezes a policy ceiling, not a one-time physical
+// observation. Every launch records its fresh card total and retains the charge.
+#[test]
+fn discrete_fixed_share_retains_policy_ceiling_across_card_total_changes() {
+    for engine in ["vllm", "sglang"] {
+        for declared in [false, true] {
+            let (mut deployment, host) = fixture(engine, true);
+            if declared {
+                deployment["engine_config"]["memory"]["startup"] = json!("16GiB");
+            }
+            let accepted = resolve_effective_with_checkpoint(&deployment, &host, facts()).unwrap();
+            for current in [32 * GIB, 32 * GIB - 233_472, 32 * GIB - 466_944] {
+                let launch = accepted
+                    .clone()
+                    .with_device_total(|_| Some(current))
+                    .unwrap();
+                assert_eq!(
+                    launch.engine_config.memory().share.unwrap().total_bytes,
+                    32 * GIB
+                );
+                assert_eq!(
+                    launch.engine_config.memory().device_total_bytes,
+                    Some(current)
+                );
+                assert_eq!(launch.resources, accepted.resources);
+                assert_eq!(launch.recipe_fingerprint, accepted.recipe_fingerprint);
+            }
+            assert!(accepted.clone().with_device_total(|_| None).is_err());
+            assert!(accepted.with_device_total(|_| Some(32 * GIB + 1)).is_err());
+        }
+    }
+}
+
 // T52: integrated GPUs have no separate memory counter. The unified
 // capacity is the domain's observation, not a fabricated per-card total.
 #[test]

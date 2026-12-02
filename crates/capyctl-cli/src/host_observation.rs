@@ -144,7 +144,7 @@ pub fn observed_domains(
 /// capacity instead, so its fixtures and the standalone policy derived from
 /// them do not depend on how much memory the machine running the suite
 /// happens to have free.
-pub type MemoryReader = Arc<dyn Fn() -> Result<HostMemorySample, String> + Send + Sync>;
+pub use capyctl_agent::memory::MemoryReader;
 
 /// The production reader: the agent's host memory reading (SPEC §7.2).
 pub fn proc_meminfo() -> MemoryReader {
@@ -160,6 +160,7 @@ pub fn fixed_memory(capacity_bytes: i64, available_bytes: i64) -> MemoryReader {
             .map_err(|error| error.to_string())?
             .as_millis();
         Ok(HostMemorySample {
+            physical_capacity_bytes: capacity_bytes,
             memory: capyctl_domain::resources::MemoryObservation {
                 domain: "system".into(),
                 capacity_bytes,
@@ -372,6 +373,7 @@ mod tests {
         sampled_at_ms: i64,
     ) -> HostMemorySample {
         HostMemorySample {
+            physical_capacity_bytes: capacity_bytes,
             memory: MemoryObservation {
                 domain: "x".into(),
                 capacity_bytes,

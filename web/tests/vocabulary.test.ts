@@ -53,6 +53,7 @@ const MANAGEMENT_CODES = [...new Set([
   'host_capability_missing:host_admin',
   'host_upgrade_required',
   'outcome_unknown',
+  'fixed_share_memory_total_changed',
 ])].sort();
 
 // Every code the router envelope carries (crates/capyctl-router/src/chat.rs).

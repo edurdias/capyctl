@@ -482,6 +482,34 @@ impl crate::Store {
         } else {
             (1, 1, false)
         };
+        // SPEC §8.2 / ADR 0014 A25 / T52: retain the observed denominator
+        // change atomically with the revision; old records keep their encoding.
+        let memory_share_total_change = match (
+            target,
+            expected_revision,
+            effective.engine_config.memory().share,
+        ) {
+            (Some(id), Some(previous_revision), Some(current))
+                if effective.ready_device_allocation().is_none() =>
+            {
+                let previous: String = tx.query_row(
+                    "SELECT effective_json FROM effective_revisions WHERE deployment_id=?1 AND revision=?2",
+                    params![id, previous_revision],
+                    |row| row.get(0),
+                )?;
+                let previous = capyctl_config::effective::decode_effective_snapshot(&previous)
+                    .map_err(|_| ManagedConfigurationError::CorruptStoredData)?;
+                previous.engine_config.memory().share.and_then(|previous| {
+                    (previous.total_bytes != current.total_bytes).then_some(
+                        crate::events::MemoryShareTotalChange {
+                            previous_total_bytes: previous.total_bytes,
+                            total_bytes: current.total_bytes,
+                        },
+                    )
+                })
+            }
+            _ => None,
+        };
         ensure_routes(
             &tx,
             &effective.name,
@@ -611,6 +639,7 @@ impl crate::Store {
                 revision,
                 generation,
                 session_epoch: session.epoch(),
+                memory_share_total_change,
             },
         )
         .map_err(|_| ManagedConfigurationError::CorruptStoredData)?;

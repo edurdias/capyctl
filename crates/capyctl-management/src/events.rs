@@ -528,6 +528,11 @@ fn project(event: &ManagementEvent) -> Result<String, Failure> {
     } else {
         None
     };
+    let memory_share_total_change = if event.kind == "managed_configuration_accepted" {
+        input.remove("memory_share_total_change")
+    } else {
+        None
+    };
     let step = step_transition(event.kind.as_str());
     let switch_phase = event.kind.strip_prefix("switch_").filter(|phase| {
         matches!(
@@ -737,6 +742,25 @@ fn project(event: &ManagementEvent) -> Result<String, Failure> {
     }
     if let Some(changes) = memory_changes {
         payload.insert("memory_changes".into(), policy_memory_changes(&changes)?);
+    }
+    if let Some(change) = memory_share_total_change {
+        let change = change
+            .as_object()
+            .filter(|change| change.len() == 2)
+            .ok_or(Failure::Internal)?;
+        let mut projected = Map::new();
+        for field in ["previous_total_bytes", "total_bytes"] {
+            let bytes = change
+                .get(field)
+                .and_then(Value::as_i64)
+                .filter(|bytes| *bytes > 0)
+                .ok_or(Failure::Internal)?;
+            projected.insert(field.into(), Value::String(bytes.to_string()));
+        }
+        if projected["previous_total_bytes"] == projected["total_bytes"] {
+            return Err(Failure::Internal);
+        }
+        payload.insert("memory_share_total_change".into(), Value::Object(projected));
     }
     // The indexed columns must agree with the payload they were written from.
     let deployment_field = if switch_phase.is_some() {

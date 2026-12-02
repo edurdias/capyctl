@@ -206,26 +206,28 @@ class MappingTests(LaunchFixture, unittest.TestCase):
                     mapping.ServerArgsError, "effective_args_mismatch"):
                 construct(self.build(), self.placement(), ChangedArgs)
 
-    # T52 / ADR 0014 A25: low available memory does not bound a host-wide
-    # engine pool to a tighter cgroup ceiling. Refuse before construction.
-    def test_fixed_memory_share_refuses_larger_memory_domain(self):
-        memory = self.public["settings"]["memory"]
-        ceiling = (AVAILABLE * 8 + 9) // 10
-        memory.update(request_bytes=ceiling, static_bytes=ceiling, margin_bytes=0,
-                      share={"units": 8000000000, "total_bytes": AVAILABLE})
-        for declared in (False, True):
-            if declared:
-                peak = AVAILABLE // 2
-                memory.update(request_bytes=peak, static_bytes=peak,
-                              declared_peak_bytes=peak)
-            with self.subTest(declared=declared), mock.patch(
-                    "builtins.open", mock.mock_open(
-                        read_data=("MemTotal: %d kB\n" % (AVAILABLE // 1024 + 1)).encode())):
-                with self.assertRaisesRegex(
-                        mapping.ServerArgsError, "fixed_share_total_exceeds_ceiling"):
-                    mapping.construct_server_args(
-                        self.build(), self.placement(), synthetic_constructor,
-                        AVAILABLE // 2)
+    # T52 / ADR 0014 A25: a frozen unified denominator must match this launch
+    # in either direction. Only the host admission gate can prove a cgroup limit.
+    def test_fixed_memory_share_refuses_changed_memory_total(self):
+        for before, now in ((130663170048, 130662936576),
+                            (130662936576, 130663170048)):
+            for declared in (False, True):
+                memory = self.public["settings"]["memory"]
+                charge = ((before * 8 + 9) // 10 if not declared else before // 2)
+                memory.update(request_bytes=charge, static_bytes=charge,
+                              margin_bytes=0,
+                              share={"units": 8000000000, "total_bytes": before})
+                if declared:
+                    memory["declared_peak_bytes"] = charge
+                else:
+                    memory.pop("declared_peak_bytes", None)
+                with self.subTest(before=before, now=now, declared=declared), mock.patch(
+                        "builtins.open", mock.mock_open(
+                            read_data=("MemTotal: %d kB\n" % (now // 1024)).encode())):
+                    with self.assertRaisesRegex(
+                            mapping.ServerArgsError, "fixed_share_memory_total_changed"):
+                        mapping.construct_server_args(
+                            self.build(), self.placement(), synthetic_constructor, now // 2)
 
     # T52: fixed share needs physical total, never a fallback to MemAvailable.
     def test_fixed_memory_share_refuses_missing_or_invalid_host_total(self):
