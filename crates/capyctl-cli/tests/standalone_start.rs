@@ -1286,13 +1286,6 @@ impl EngineProvider for Provider {
             totals.is_empty(),
             "an integrated GPU has no device memory counter"
         );
-        // T52: this Fake provider has no GPU collector. Supply synthetic boot
-        // evidence for its plan construction, preserving any explicit pin.
-        let placement_inventory = placement_inventory.map(|mut host| {
-            host.device_inventory_digest
-                .get_or_insert_with(|| "a".repeat(64));
-            host
-        });
         Arc::new(Bindings {
             profile: capyctl_controller::ProfileBindings::new(log_dir.clone(), runtime_dir.clone())
                 .with_device_totals(totals)

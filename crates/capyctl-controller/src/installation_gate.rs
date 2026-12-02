@@ -523,13 +523,6 @@ impl InstalledBindings {
 }
 
 impl EngineBindings for InstalledBindings {
-    fn validate_launch_prerequisites(
-        &self,
-        effective: &capyctl_config::effective::EffectiveDeployment,
-    ) -> Result<(), CoordinatorError> {
-        self.inner.validate_launch_prerequisites(effective)
-    }
-
     fn spec(
         &self,
         work: &InitializeWork,

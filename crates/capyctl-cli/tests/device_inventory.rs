@@ -269,6 +269,120 @@ fn a_boot_without_an_inventory_publishes_nothing() {
     );
 }
 
+// T21 T22 T37: one boot warning explains the closed collection failure, without
+// exposing subprocess stderr, hostnames or arbitrary exception values.
+#[test]
+fn boot_inventory_warning_is_closed_and_emitted_once() {
+    const CASE_ENV: &str = "CAPYCTL_TEST_INVENTORY_WARNING_CASE";
+    if let Ok(case) = std::env::var(CASE_ENV) {
+        match case.as_str() {
+            "missing_interpreter"
+            | "timeout"
+            | "collector_error"
+            | "malformed_output"
+            | "success" => {
+                let published = collect_with(Path::new("/any"), None, &|_| match case.as_str() {
+                    "missing_interpreter" => Err(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "private interpreter path",
+                    )),
+                    "timeout" => Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "private timeout details",
+                    )),
+                    "collector_error" => Err(std::io::Error::other("private exception value")),
+                    "malformed_output" => Ok("private malformed output".to_owned()),
+                    "success" => Ok(inventory_json(serde_json::json!([
+                        {"physical_gpu_uuid": UUID}
+                    ]))),
+                    _ => unreachable!(),
+                });
+                assert_eq!(published.is_some(), case == "success");
+            }
+            _ => {
+                let (_root, runtime) = collector_fixture();
+                if case == "untrusted_runtime" {
+                    std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o777))
+                        .unwrap();
+                } else {
+                    let reason = match case.as_str() {
+                        "hostname_refused" => "device_inventory_hostname_refused",
+                        "architecture_refused" => "device_inventory_architecture_refused",
+                        "no_devices" => "device_inventory_no_devices",
+                        "unknown_stderr" => "private exception value",
+                        _ => unreachable!(),
+                    };
+                    std::fs::write(
+                        runtime.join("sglang_device.py"),
+                        format!(
+                            "import sys\nprint({reason:?}, file=sys.stderr)\nraise SystemExit(1)\n"
+                        ),
+                    )
+                    .unwrap();
+                }
+                assert!(capyctl_cli::device_inventory::collect(&runtime, None).is_none());
+            }
+        }
+        return;
+    }
+    for case in [
+        "missing_interpreter",
+        "untrusted_runtime",
+        "timeout",
+        "hostname_refused",
+        "architecture_refused",
+        "no_devices",
+        "malformed_output",
+        "collector_error",
+        "unknown_stderr",
+        "success",
+    ] {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "boot_inventory_warning_is_closed_and_emitted_once",
+                "--nocapture",
+            ])
+            .env(CASE_ENV, case)
+            .env_remove(capyctl_agent::gpu_memory::TEST_PINNED_GPU_ENV)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "warning fixture failed: {output:?}"
+        );
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let warnings: Vec<serde_json::Value> = stderr
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("role warning is JSON"))
+            .collect();
+        if case == "success" {
+            assert!(warnings.is_empty(), "successful collection must not warn");
+        } else {
+            let reason = if case == "unknown_stderr" {
+                "collector_error"
+            } else {
+                case
+            };
+            assert_eq!(
+                warnings,
+                vec![serde_json::json!({
+                    "level": "warning",
+                    "message": format!(
+                        "NVIDIA device inventory was not published (reason={reason}); \
+                         resolve the collection failure and restart the role"
+                    ),
+                })],
+                "one closed warning for {case}"
+            );
+        }
+        assert!(
+            !stderr.contains("private"),
+            "failure details must stay private"
+        );
+    }
+}
+
 /// Without an `nvidia-smi` sample more than one device cannot be keyed by the
 /// driver index its `gpuN` entry names: the digest is published (the inventory
 /// is real), no UUID is, and an SGLang deployment then fails placement closed
@@ -603,84 +717,6 @@ fn remote_host_publication_preserves_aliases_and_explicit_pins() {
         host, pinned,
         "pins must be checked, never silently replaced"
     );
-}
-
-// T14 T22 T37: boot loads host.yaml again; automatic publication belongs to
-// the running copy, while a disk pin remains an operator-owned prerequisite.
-#[test]
-fn a_remote_restart_reloads_disk_and_replaces_only_automatic_inventory_evidence() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("host.yaml");
-    let engines = dir.path().join("engines.yaml");
-    let golden: serde_json::Value = serde_json::from_str(include_str!(
-        "../../capyctl-config/tests/fixtures/effective-sglang-golden.json"
-    ))
-    .unwrap();
-    let fresh = capyctl_cli::device_inventory::InventoryPublication {
-        host_id: "kernel-host".into(),
-        digest: "b".repeat(64),
-        physical_gpu_uuids: BTreeMap::from([(0, OTHER_UUID.into())]),
-        product_names: BTreeMap::from([(0, "NVIDIA RTX A6000".into())]),
-    };
-    let previous = capyctl_cli::device_inventory::InventoryPublication {
-        digest: DIGEST.into(),
-        physical_gpu_uuids: BTreeMap::from([(0, UUID.into())]),
-        product_names: BTreeMap::from([(0, "NVIDIA GB10".into())]),
-        ..fresh.clone()
-    };
-    for pinned in [false, true] {
-        let mut disk = golden["input"]["host"].clone();
-        disk["state_dir"] = serde_json::json!(dir.path());
-        disk["identity_dir"] = serde_json::json!(dir.path().join("identity"));
-        if pinned {
-            disk["device_inventory_digest"] = serde_json::json!(DIGEST);
-            disk["resource_policy"]["devices"]["gpu0"]["physical_gpu_uuid"] =
-                serde_json::json!(UUID);
-            disk["resource_policy"]["devices"]["gpu0"]["product_name"] =
-                serde_json::json!("Stated GPU");
-        }
-        let source = disk.to_string();
-        std::fs::write(&path, &source).unwrap();
-        let load = || {
-            capyctl_config::remote_roles::HostConfig::load_with_engines(&path, &engines)
-                .expect("boot re-reads the disk host document")
-                .document
-        };
-        let mut prior_running = load();
-        capyctl_cli::device_inventory::publish_host(&mut prior_running, Some(&previous));
-        assert_eq!(prior_running["device_inventory_digest"], DIGEST);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
-
-        let mut restarted = load();
-        assert_eq!(
-            restarted.get("device_inventory_digest"),
-            disk.get("device_inventory_digest"),
-            "the prior boot's automatic digest was never persisted"
-        );
-        capyctl_cli::device_inventory::publish_host(&mut restarted, Some(&fresh));
-        assert_eq!(
-            restarted["device_inventory_digest"],
-            if pinned { DIGEST } else { &fresh.digest }
-        );
-        assert_eq!(
-            restarted["resource_policy"]["devices"]["gpu0"]["physical_gpu_uuid"],
-            if pinned { UUID } else { OTHER_UUID }
-        );
-        assert_eq!(
-            restarted["resource_policy"]["devices"]["gpu0"]["product_name"],
-            if pinned {
-                "Stated GPU"
-            } else {
-                "NVIDIA RTX A6000"
-            }
-        );
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
-        capyctl_cli::device_inventory::publish_host(&mut prior_running, Some(&fresh));
-        assert_eq!(
-            prior_running["device_inventory_digest"], DIGEST,
-            "publication fills nulls; boot must not reuse the previous running copy"
-        );
-    }
 }
 
 // T14 T22: adding an engine must not discard the boot's placement evidence.

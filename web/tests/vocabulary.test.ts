@@ -186,28 +186,11 @@ describe('refusal vocabulary', () => {
   });
 });
 
-// T22: start-acceptance refusals belong in management vocabulary.
+// T22: launch failures use the operation hint supplied by the server.
 describe('placement vocabulary', () => {
-  it('explains the inventory publication prerequisite', () => {
-    const text = describeRefusal({
-      code: 'placement_inventory_unpublished', message: '', envelope: 'management',
-    });
-    expect(text.reason).toContain('has not been published');
-    expect(text.action).toContain('restart the role on that host');
-  });
-
   it.each([
-    ['placement_inventory_unavailable', 'could not collect', 'restart the role on that host'],
-    ['placement_inventory_changed', 'selected GPU identities differ', 'reapply the deployment'],
-  ])('%s explains recovery before another start', (code, reason, action) => {
-    const text = describeRefusal({ code, message: '', envelope: 'management' });
-    expect(text.reason).toContain(reason);
-    expect(text.action).toContain(action);
-  });
-
-  it.each([
-    'placement_mapping_missing', 'placement_digest_mismatch',
-    'placement_observation_failed', 'placement_mismatch', 'placement_failed',
+    'placement_inventory_changed', 'placement_mapping_missing',
+    'placement_digest_mismatch', 'placement_observation_failed', 'placement_mismatch',
   ])('does not duplicate server operation hints for %s', (code) => {
     expect(Object.hasOwn(MANAGEMENT_REFUSALS, code)).toBe(false);
   });

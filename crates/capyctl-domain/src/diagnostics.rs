@@ -67,32 +67,24 @@ const HINTS: &[(&str, &str)] = &[
         "SGLang could not be imported from its environment's site-packages; check that the environment's python3 can import sglang.srt.entrypoints.http_server, repair what it names, and start again",
     ),
     (
-        "placement_inventory_unpublished",
-        "the host's GPU inventory has not been published during its current boot; wait for inventory publication, or resolve the inventory collection failure and restart the role on that host",
-    ),
-    (
-        "placement_inventory_unavailable",
-        "the role could not collect its GPU inventory at startup; restore NVIDIA device visibility or recover the driver, then restart the role on that host and start the deployment again",
-    ),
-    (
         "placement_inventory_changed",
-        "the selected GPU identities differ from the current inventory; reconcile the host's device and memory-domain configuration with its physical GPUs, then reapply the deployment before starting again; do not remap a selected GPU silently",
+        "on the embedded standalone host, the selected GPU identities differ from the deployment's saved inventory; reapply the deployment to capture the current GPUs, then start again; this comparison is not yet performed for enrolled hosts",
     ),
     (
         "placement_mapping_missing",
-        "the launch has no trusted logical-to-physical GPU mapping; check the host's inventory publication and selected GPU identities before starting again",
+        "the launch has no trusted logical-to-physical GPU mapping; on the affected host, check the selected GPU identities and inventory publication, then reapply the deployment if its saved mapping is missing and start again",
     ),
     (
         "placement_digest_mismatch",
-        "the launch's GPU inventory digest differs from fresh inventory; check device_inventory_digest in the host page's configuration or authenticated host configuration publication, correct an outdated pin if present, then stop the deployment, restart the role on that host to collect fresh inventory, and start again",
+        "the launch's GPU inventory digest differs from fresh inventory; in the authenticated web UI, open the affected host page's Host configuration view and check device_inventory_digest; correct an outdated pin if present, then stop the deployment, restart the role on that host to collect fresh inventory, and start again",
     ),
     (
         "placement_observation_failed",
-        "CapyCTL could not observe the selected GPUs; check the host's NVIDIA inventory, device visibility and GPU identities before starting again",
+        "CapyCTL could not observe the selected GPUs on the affected host; check its NVIDIA driver, device visibility and selected GPU identities, then start again",
     ),
     (
         "placement_mismatch",
-        "the selected GPUs do not match the launch's trusted GPU mapping or inventory; check the host's inventory publication, selected GPU identities and device visibility before starting again",
+        "GPU placement could not be established; if the launch has no inventory digest, the role on the affected host published no GPU inventory at its current boot; check that role's boot inventory warning, Python interpreter, runtime trust check, collection timeout, host identity and device visibility, then restart the affected role and start again",
     ),
     (
         "checkpoint_mismatch",
@@ -411,8 +403,6 @@ mod tests {
     #[test]
     fn placement_startup_failures_have_specific_hints() {
         for code in [
-            "placement_inventory_unpublished",
-            "placement_inventory_unavailable",
             "placement_inventory_changed",
             "placement_mapping_missing",
             "placement_digest_mismatch",
@@ -445,22 +435,34 @@ mod tests {
     fn inventory_digest_hint_names_operator_views_and_role_recovery() {
         let hint = operator_hint("placement_digest_mismatch").unwrap();
         assert!(hint.contains("host page"));
-        assert!(hint.contains("authenticated host configuration publication"));
+        assert!(hint.contains("authenticated web UI"));
+        assert!(hint.contains("Host configuration"));
+        assert!(hint.contains("device_inventory_digest"));
         assert!(hint.contains("stop the deployment"));
         assert!(hint.contains("restart the role on that host"));
         assert!(!hint.contains("GET /") && !hint.contains("host role"));
     }
 
     #[test]
-    fn unavailable_and_changed_inventory_require_distinct_recovery() {
-        let unavailable = operator_hint("placement_inventory_unavailable").unwrap();
-        assert!(unavailable.contains("NVIDIA device visibility"));
-        assert!(unavailable.contains("recover the driver"));
-        assert!(unavailable.contains("restart the role on that host"));
+    fn missing_and_changed_inventory_require_distinct_recovery() {
+        let missing = operator_hint("placement_mismatch").unwrap();
+        assert!(missing.contains("role on the affected host published no GPU inventory"));
+        assert!(missing.contains("at its current boot"));
+        for check in [
+            "boot inventory warning",
+            "Python interpreter",
+            "runtime trust check",
+            "collection timeout",
+            "host identity",
+            "device visibility",
+            "restart the affected role",
+        ] {
+            assert!(missing.contains(check), "{missing}");
+        }
         let changed = operator_hint("placement_inventory_changed").unwrap();
-        assert!(changed.contains("device and memory-domain configuration"));
+        assert!(changed.contains("embedded standalone host"));
         assert!(changed.contains("reapply the deployment"));
-        assert!(changed.contains("do not remap a selected GPU silently"));
+        assert!(changed.contains("not yet performed for enrolled hosts"));
     }
 
     // T16 (found live 2026-10-03; SPEC §13.3 amended 2026-10-08): every

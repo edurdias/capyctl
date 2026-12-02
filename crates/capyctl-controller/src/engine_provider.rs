@@ -195,8 +195,8 @@ pub trait EngineProvider: Send + Sync {
     }
 
     /// Builds bindings with the boot host publication and its memory observations.
-    /// Implementations must consume the publication rather than fall back to an
-    /// unasserted launch.
+    /// Implementations must consume the publication, including its absence,
+    /// rather than fall back to a kept revision's historical digest.
     fn bindings_for_host(
         &self,
         clock: ServiceClock,

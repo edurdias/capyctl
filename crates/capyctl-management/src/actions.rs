@@ -829,15 +829,6 @@ fn command_failure(error: CoordinatorCommandError) -> ConfigurationFailure {
         CoordinatorCommandError::Coordinator(CoordinatorError::CallerTimeout) => {
             F::DeadlineExceeded
         }
-        CoordinatorCommandError::Coordinator(CoordinatorError::PlacementInventoryUnpublished) => {
-            F::PlacementInventoryUnpublished
-        }
-        CoordinatorCommandError::Coordinator(CoordinatorError::PlacementInventoryUnavailable) => {
-            F::PlacementInventoryUnavailable
-        }
-        CoordinatorCommandError::Coordinator(CoordinatorError::PlacementInventoryChanged) => {
-            F::PlacementInventoryChanged
-        }
         CoordinatorCommandError::Coordinator(_) => F::Internal,
         CoordinatorCommandError::Lifecycle(error) => match error {
             LifecycleError::Invalid => F::InvalidRequest,
@@ -1377,30 +1368,6 @@ mod tests {
         )))
         .await;
         assert_eq!(error["code"], "reconciliation_required", "{error}");
-    }
-
-    // T22 T33 / SPEC §3.2: the boot inventory prerequisite is closed and
-    // retryable, never an internal error or permission to reuse old evidence.
-    #[tokio::test]
-    async fn an_unpublished_boot_inventory_is_a_typed_retryable_refusal() {
-        let response = command_failure(CoordinatorCommandError::Coordinator(
-            CoordinatorError::PlacementInventoryUnpublished,
-        ))
-        .response();
-        assert_eq!(
-            response.status(),
-            axum::http::StatusCode::SERVICE_UNAVAILABLE
-        );
-        let bytes = axum::body::to_bytes(response.into_body(), 1 << 16)
-            .await
-            .unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(body["error"]["code"], "placement_inventory_unpublished");
-        assert_eq!(body["error"]["retryable"], true);
-        assert!(body["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("nothing was started"));
     }
 
     // T08 T16: a stale lifecycle fence is not a missing resource policy.

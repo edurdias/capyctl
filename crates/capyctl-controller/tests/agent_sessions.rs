@@ -467,9 +467,6 @@ struct Enrolled {
     _dirs: (tempfile::TempDir, tempfile::TempDir),
 }
 async fn enrolled_host() -> Enrolled {
-    enrolled_host_with_state().await.0
-}
-async fn enrolled_host_with_state() -> (Enrolled, Arc<Mutex<OwnedCoordinatorState>>) {
     let state_dir = directory();
     let state = Arc::new(Mutex::new(
         OwnedCoordinatorState::open(state_dir.path()).unwrap(),
@@ -478,7 +475,7 @@ async fn enrolled_host_with_state() -> (Enrolled, Arc<Mutex<OwnedCoordinatorStat
     let ca_pem = ca.certificate_pem().to_owned();
     let key = HostKey::generate().unwrap();
     let cert = ca.issue_server("localhost", &key, now()).unwrap();
-    let authority = Arc::new(EnrollmentAuthority::new(state.clone(), ca));
+    let authority = Arc::new(EnrollmentAuthority::new(state, ca));
     let sessions = AgentSessions::new(authority.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!(
@@ -521,16 +518,13 @@ async fn enrolled_host_with_state() -> (Enrolled, Arc<Mutex<OwnedCoordinatorStat
     let host = identity
         .accept_certificate(&storage, certificate, now())
         .unwrap();
-    (
-        Enrolled {
-            sessions,
-            identity,
-            host,
-            server,
-            _dirs: (state_dir, storage_dir),
-        },
-        state,
-    )
+    Enrolled {
+        sessions,
+        identity,
+        host,
+        server,
+        _dirs: (state_dir, storage_dir),
+    }
 }
 fn domain(observed_bytes: i64) -> pb::DomainObservation {
     pb::DomainObservation {
@@ -1796,25 +1790,6 @@ async fn raw_session_reporting_version(
     capabilities: Vec<String>,
     binary_version: String,
 ) -> Result<RawSession, Box<tonic::Status>> {
-    raw_session_with_inventory(
-        identity,
-        host,
-        pb::ReportInventory {
-            domains,
-            ..Default::default()
-        },
-        capabilities,
-        binary_version,
-    )
-    .await
-}
-async fn raw_session_with_inventory(
-    identity: &PendingEnrollment,
-    host: &str,
-    mut inventory: pb::ReportInventory,
-    capabilities: Vec<String>,
-    binary_version: String,
-) -> Result<RawSession, Box<tonic::Status>> {
     let channel = identity
         .control_endpoint(now())
         .unwrap()
@@ -1839,14 +1814,17 @@ async fn raw_session_with_inventory(
         .into_inner();
     // A refused session may close its request stream before these are sent;
     // the refusal is read from the response stream below.
-    inventory.envelope = Some(pb::Envelope {
-        host_id: host.into(),
-        protocol_version: capyctl_protocol::PROTOCOL_VERSION.into(),
-        ..Default::default()
-    });
     let _ = send
         .send(pb::AgentToServer {
-            msg: Some(agent_to_server::Msg::ReportInventory(inventory)),
+            msg: Some(agent_to_server::Msg::ReportInventory(pb::ReportInventory {
+                envelope: Some(pb::Envelope {
+                    host_id: host.into(),
+                    protocol_version: capyctl_protocol::PROTOCOL_VERSION.into(),
+                    ..Default::default()
+                }),
+                domains,
+                ..Default::default()
+            })),
         })
         .await;
     let _ = send
@@ -2389,100 +2367,6 @@ async fn a_replaced_session_leaves_no_load_behind() {
         "the replaced session's load is gone"
     );
     drop(first);
-    server.abort();
-}
-
-// T14 T22 T34 T37: a new boot's inventory replaces the server publication
-// before reattachment becomes eligible; an older running copy is not reused.
-#[tokio::test]
-async fn a_restarted_host_reattaches_with_its_fresh_inventory_publication() {
-    use serde_json::json;
-    let (enrolled, state) = enrolled_host_with_state().await;
-    let Enrolled {
-        sessions,
-        identity,
-        host,
-        server,
-        _dirs,
-    } = enrolled;
-    let golden: serde_json::Value = serde_json::from_str(include_str!(
-        "../../capyctl-config/tests/fixtures/effective-sglang-golden.json"
-    ))
-    .unwrap();
-    let mut disk = golden["input"]["host"].clone();
-    disk["state_dir"] = json!("/home/operator/.local/state/capyctl");
-    disk["identity_dir"] = json!("/home/operator/.local/state/capyctl/identity");
-    let inventory = |boot: &str, digest: &str| {
-        let mut document = disk.clone();
-        document["device_inventory_digest"] = json!(digest);
-        let observed = capyctl_protocol::now_unix_ms();
-        pb::ReportInventory {
-            approved_host_config_json: document.to_string(),
-            policy_fingerprint: capyctl_config::remote_resources::policy_fingerprint(&document),
-            host_boot_id: boot.into(),
-            profiles: vec![pb::RuntimeProfileStatus {
-                name: "local".into(),
-                build_fingerprint: document["runtime_profiles"]["local"]["build_fingerprint"]
-                    .as_str()
-                    .unwrap()
-                    .into(),
-                eligibility: "unknown".into(),
-                ..Default::default()
-            }],
-            domains: vec![pb::DomainObservation {
-                domain_id: "unified".into(),
-                kind: "system".into(),
-                observed_bytes: 100 << 30,
-                capacity_bytes: 128 << 30,
-                available_bytes: 100 << 30,
-                observed_at_unix_ms: observed,
-                ..Default::default()
-            }],
-            ..Default::default()
-        }
-    };
-    let capabilities = capyctl_protocol::capabilities::agent_capabilities();
-    let first_inventory = inventory("boot-before", &"a".repeat(64));
-    let first = raw_session_with_inventory(
-        &identity,
-        &host,
-        first_inventory.clone(),
-        capabilities.clone(),
-        capyctl_protocol::version::BINARY_VERSION.into(),
-    )
-    .await
-    .unwrap();
-    assert!(sessions.inspect(&host).unwrap().eligible);
-    let first_id = first.session_id.clone();
-    drop(first);
-    eventually(|| sessions.inspect(&host).is_some_and(|view| !view.online)).await;
-    let next_inventory = inventory("boot-after", &"b".repeat(64));
-    let second = raw_session_with_inventory(
-        &identity,
-        &host,
-        next_inventory.clone(),
-        capabilities,
-        capyctl_protocol::version::BINARY_VERSION.into(),
-    )
-    .await
-    .unwrap();
-    assert_ne!(second.session_id, first_id);
-    let view = sessions.inspect(&host).unwrap();
-    assert!(view.online && view.reconciled && view.eligible);
-    let publication = state
-        .lock()
-        .unwrap()
-        .store()
-        .host_publication(&host)
-        .unwrap()
-        .unwrap();
-    assert_eq!(publication.boot_id, "boot-after");
-    assert_eq!(publication.fingerprint, next_inventory.policy_fingerprint);
-    assert_ne!(publication.fingerprint, first_inventory.policy_fingerprint);
-    let published: serde_json::Value = serde_json::from_str(&publication.config_json).unwrap();
-    assert_eq!(published["device_inventory_digest"], "b".repeat(64));
-    assert!(disk.get("device_inventory_digest").is_none());
-    drop(second);
     server.abort();
 }
 

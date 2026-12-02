@@ -560,59 +560,40 @@ impl EngineBindings for ProfileBindings {
     ) -> Option<std::sync::Arc<capyctl_agent::checkpoint::CheckpointVerifier>> {
         Some(self.checkpoints.clone())
     }
-    fn validate_launch_prerequisites(
-        &self,
-        effective: &capyctl_config::effective::EffectiveDeployment,
-    ) -> Result<(), CoordinatorError> {
-        if effective.profile.engine != Engine::Sglang {
-            return Ok(());
-        }
-        let host = self
-            .placement_inventory
-            .as_ref()
-            .filter(|host| host.device_inventory_digest.is_some())
-            .ok_or(CoordinatorError::PlacementInventoryUnavailable)?;
-        for selected in &effective.selected_devices {
-            let accepted = effective.host.devices.get(&selected.id);
-            let published = host.devices.get(&selected.id);
-            if accepted.and_then(|device| device.physical_gpu_uuid.as_ref())
-                != published.and_then(|device| device.physical_gpu_uuid.as_ref())
-                || published.is_none()
+    fn spec(&self, work: &InitializeWork) -> Result<AdapterSpec, CoordinatorError> {
+        // T22 / SPEC §3.2: compare the actual placed devices, not the canonical
+        // revision row. Missing publication keeps the existing native refusal.
+        let effective = work.effective();
+        if effective.profile.engine == Engine::Sglang {
+            if let Some(host) = self
+                .placement_inventory
+                .as_ref()
+                .filter(|host| host.device_inventory_digest.is_some())
             {
-                return Err(CoordinatorError::PlacementInventoryChanged);
+                for selected in &effective.selected_devices {
+                    let accepted = effective.host.devices.get(&selected.id);
+                    let published = host.devices.get(&selected.id);
+                    if accepted.and_then(|device| device.physical_gpu_uuid.as_ref())
+                        != published.and_then(|device| device.physical_gpu_uuid.as_ref())
+                        || published.is_none()
+                    {
+                        return Err(CoordinatorError::PlacementInventoryChanged);
+                    }
+                }
             }
         }
-        Ok(())
-    }
-
-    fn spec(&self, work: &InitializeWork) -> Result<AdapterSpec, CoordinatorError> {
-        self.validate_launch_prerequisites(work.effective())?;
-        self.build_spec(work, self.placement_inventory.as_ref(), false, None)
+        self.build_spec(work)
     }
 
     fn spec_retained(&self, work: &InitializeWork) -> Result<AdapterSpec, CoordinatorError> {
-        // Adoption, observation and Stop must remain possible without publication.
-        // A restart-parked wake can relaunch: only a validated current publication
-        // may authorize that descriptor, never the accepted snapshot.
-        let (publication, refusal) = match self.validate_launch_prerequisites(work.effective()) {
-            Ok(()) => (self.placement_inventory.as_ref(), None),
-            Err(CoordinatorError::PlacementInventoryChanged) => {
-                (None, Some("placement_inventory_changed"))
-            }
-            Err(_) => (None, Some("placement_inventory_unpublished")),
-        };
-        self.build_spec(work, publication, true, refusal)
+        // T22 T33: adoption keeps observation and cleanup available. A
+        // restart-parked wake relaunches with the current digest and native gate.
+        self.build_spec(work)
     }
 }
 
 impl ProfileBindings {
-    fn build_spec(
-        &self,
-        work: &InitializeWork,
-        placement_inventory: Option<&capyctl_config::effective::HostPolicy>,
-        retained: bool,
-        placement_refusal: Option<&'static str>,
-    ) -> Result<AdapterSpec, CoordinatorError> {
+    fn build_spec(&self, work: &InitializeWork) -> Result<AdapterSpec, CoordinatorError> {
         let effective = work.effective();
         let profile = &effective.profile;
         match profile.engine {
@@ -694,34 +675,21 @@ impl ProfileBindings {
                 let served_name = effective.routes.first().cloned().ok_or_else(|| {
                     CoordinatorError::Service("the deployment serves no route".into())
                 })?;
-                let mut launch_effective = if retained {
-                    effective.clone()
-                } else {
-                    self.sized(work)?
-                };
-                launch_effective.host.device_inventory_digest =
-                    placement_inventory.and_then(|host| host.device_inventory_digest.clone());
-                if let Some(host) = placement_inventory {
-                    for selected in &effective.selected_devices {
-                        if let Some(device) = host.devices.get(&selected.id) {
-                            if let Some(accepted) =
-                                launch_effective.host.devices.get_mut(&selected.id)
-                            {
-                                accepted.physical_gpu_uuid = device.physical_gpu_uuid.clone();
-                            }
-                        }
-                    }
-                }
-                let frozen = Box::new(
-                    crate::native_launch::frozen_for_launch(
-                        work,
-                        &launch_effective,
-                        served_name,
-                        inference_ref.clone(),
-                        admin_ref.clone(),
-                    )?
-                    .with_placement_refusal(placement_refusal),
-                );
+                // Discrete GPU design §6: retained wakes are sized as new launches.
+                let mut launch_effective = self.sized(work)?;
+                // T22: the accepted snapshot stays historical; no publication
+                // means no digest, never a fallback to that snapshot's digest.
+                launch_effective.host.device_inventory_digest = self
+                    .placement_inventory
+                    .as_ref()
+                    .and_then(|host| host.device_inventory_digest.clone());
+                let frozen = Box::new(crate::native_launch::frozen_for_launch(
+                    work,
+                    &launch_effective,
+                    served_name,
+                    inference_ref.clone(),
+                    admin_ref.clone(),
+                )?);
                 // SPEC §9.2 (W5): a memory-saver launch is parked and restored
                 // through the saver observation it enrolls; a restart-only one
                 // has nothing to observe and never parks.

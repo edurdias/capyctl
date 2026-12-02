@@ -38,6 +38,28 @@ class DeviceInventoryDigestMismatch(DeviceObservationError):
     """Fresh inventory differs from the frozen digest; neither value is retained."""
 
 
+class _HostnameRefused(DeviceObservationError):
+    pass
+
+
+class _ArchitectureRefused(DeviceObservationError):
+    pass
+
+
+class _NoDevices(DeviceObservationError):
+    pass
+
+
+def _publication_failure_reason(error):
+    if isinstance(error, _HostnameRefused):
+        return "device_inventory_hostname_refused"
+    if isinstance(error, _ArchitectureRefused):
+        return "device_inventory_architecture_refused"
+    if isinstance(error, _NoDevices):
+        return "device_inventory_no_devices"
+    return "device_inventory_error"
+
+
 @dataclass(frozen=True, repr=False)
 class PhysicalDevice:
     physical_gpu_uuid: str
@@ -100,21 +122,26 @@ def _read(path):
 def _collect_inventory(proc, sysfs, host, architecture):
     """Private filesystem plumbing; public collector has no path override."""
     try:
-        if (type(host) is not str or not re.fullmatch(r"[A-Za-z0-9_.-]{1,253}", host)
-                or architecture not in ("aarch64", "x86_64")):
-            raise ValueError()
+        if type(host) is not str or not re.fullmatch(r"[A-Za-z0-9_.-]{1,253}", host):
+            raise _HostnameRefused()
+        if architecture not in ("aarch64", "x86_64"):
+            raise _ArchitectureRefused()
         boot = _read(proc / "sys/kernel/random/boot_id")
         if not _BOOT.fullmatch(boot):
             raise ValueError()
         paths = []
-        with os.scandir(proc / "driver/nvidia/gpus") as entries:
+        try:
+            entries = os.scandir(proc / "driver/nvidia/gpus")
+        except FileNotFoundError:
+            raise _NoDevices() from None
+        with entries:
             for entry in entries:
                 if (len(paths) >= 256 or not _BDF.fullmatch(entry.name)
                         or not entry.is_dir(follow_symlinks=False)):
                     raise ValueError()
                 paths.append(entry.name)
         if not paths:
-            raise ValueError()
+            raise _NoDevices()
         devices = []
         for bdf in sorted(paths):
             fields = {}
@@ -150,6 +177,8 @@ def _collect_inventory(proc, sysfs, host, architecture):
                                           separators=(",", ":")).encode()).hexdigest()
         return DeviceInventory(host, architecture, boot, tuple(devices), digest,
                                time.monotonic_ns())
+    except DeviceObservationError:
+        raise
     except Exception:
         raise DeviceObservationError() from None
 
@@ -161,6 +190,8 @@ def collect_inventory():
             raise ValueError()
         return _collect_inventory(Path("/proc"), Path("/sys"), socket.gethostname(),
                                   platform.machine())
+    except DeviceObservationError:
+        raise
     except Exception:
         raise DeviceObservationError() from None
 
@@ -198,8 +229,8 @@ def publish_inventory(stream):
 if __name__ == "__main__":
     try:
         publish_inventory(sys.stdout)
-    except DeviceObservationError:
-        print("device_observation_denied", file=sys.stderr)
+    except DeviceObservationError as error:
+        print(_publication_failure_reason(error), file=sys.stderr)
         raise SystemExit(1) from None
 
 

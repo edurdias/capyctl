@@ -1835,18 +1835,50 @@ async fn an_embedded_sglang_restart_park_is_proven_quiescent_on_the_engines_gaug
     drop(processes);
 }
 
-/// A real retained reconstruction and ownership transfer, followed by the
+// T22 T33: a real retained reconstruction and ownership transfer, followed by the
 /// production Restore builder up to its protected launch boundary. No engine
 /// is started; the captured descriptor is the permission the entry receives.
 #[tokio::test]
 async fn an_adopted_restart_parked_sglang_wake_asserts_the_current_publication() {
+    adopted_restart_parked_wake(false).await;
+}
+
+// T22 T33 / ADR 0019: a role restart must not drop device-domain sizing.
+#[tokio::test]
+async fn an_adopted_restart_parked_sglang_wake_is_sized_against_its_device() {
+    adopted_restart_parked_wake(true).await;
+}
+
+async fn adopted_restart_parked_wake(discrete: bool) {
     use crate::engine_bindings::ProfileBindings;
     use capyctl_adapters::resolve::AdapterSpec;
     use capyctl_store::secrets::SecretRole;
     use std::os::unix::fs::PermissionsExt;
 
-    let configure = |host: &mut Value| {
+    let ports = capyctl_testkit::ports::free_ports(8, true);
+    let configure = |deployment: &mut Value, host: &mut Value| {
         lab_host(host);
+        host["resource_policy"]["endpoint_port_range"] = json!({
+            "start": ports[0], "end": ports[7]
+        });
+        if discrete {
+            // The parked server retains the 4 GiB KV plus its device overhead
+            // (ADR 0033 A5), so its parked GPU budget must cover both.
+            host["resource_policy"]["domains"] = json!({
+                "system": {"memory": "distinct", "managed_limit": "32GiB",
+                           "free_reserve": "12GiB", "parked_limit": "8GiB",
+                           "host_kv_limit": "8GiB"},
+                "gpu0": {"memory": "device", "device": "gpu0",
+                         "managed_limit": "14848MiB", "free_reserve": "1536MiB",
+                         "parked_limit": "8GiB"}
+            });
+            host["resource_policy"]["devices"]["gpu0"]["domain"] = json!("gpu0");
+            // Exercise restart parking even though this synthetic device is
+            // not in the live-qualified auto-parking table (ADR 0034).
+            deployment["lmcache"] = json!("required");
+            deployment.as_object_mut().unwrap().remove("resources");
+            deployment["engine_config"]["memory"] = json!({"request": "12GiB", "kv_cache": "4GiB"});
+        }
         host["runtime_profiles"]["local"]["engine"] = json!("sglang");
         host["runtime_profiles"]["local"]["build_fingerprint"] = json!("0.5.22");
         host["runtime_profiles"]["local"]["args"] = json!([]);
@@ -1854,12 +1886,27 @@ async fn an_adopted_restart_parked_sglang_wake_asserts_the_current_publication()
             json!("secret://sglang-admin");
         host["device_inventory_digest"] = json!("a".repeat(64));
     };
-    let f = fixture::fixture_with(|_, host| configure(host));
+    let f = fixture::fixture_with(|deployment, host| configure(deployment, host));
     let fence = fixture::managed_edit(&f, "cached", |deployment, host| {
-        configure(host);
+        configure(deployment, host);
         deployment["residency"] = json!("restart_only");
         deployment["lmcache_pool"] = json!("1GiB");
     });
+    if discrete {
+        // Automatic device sizing needs checkpoint evidence, not the fixture's
+        // unmeasured model label. No weights are read or engine started here.
+        f.store
+            .record_checkpoint_digest(
+                &f.session,
+                &fence.deployment_id,
+                fence.revision,
+                "lab",
+                "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+                0,
+                1700,
+            )
+            .unwrap();
+    }
     let dir = tempfile::tempdir_in(std::env::var_os("HOME").unwrap()).unwrap();
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     f.sql
@@ -1893,8 +1940,14 @@ async fn an_adopted_restart_parked_sglang_wake_asserts_the_current_publication()
         vec![live("api", 0), live("worker-0", 1)],
         vec![server.clone()],
     ));
-    let w = worker(owner.clone(), f.observations.clone(), host);
+    let w = worker(owner.clone(), f.observations.clone(), host.clone());
     ready(&w, &fence).await;
+    assert_eq!(
+        host.plans(),
+        vec![None],
+        "the fixture needs a retained cache server"
+    );
+    drop(host);
     let park = w
         .commands()
         .park(
@@ -1953,6 +2006,7 @@ async fn an_adopted_restart_parked_sglang_wake_asserts_the_current_publication()
     std::fs::set_permissions(&lmcache_root, std::fs::Permissions::from_mode(0o700)).unwrap();
     let bindings = Arc::new(
         ProfileBindings::new(dir.path().join("logs"), runtime)
+            .with_device_totals(std::collections::BTreeMap::from([(0, 16 * GIB)]))
             .with_placement_inventory(Some(publication))
             .with_lmcache_root(lmcache_root),
     );
@@ -2034,6 +2088,16 @@ async fn an_adopted_restart_parked_sglang_wake_asserts_the_current_publication()
         .take()
         .expect("adopted Restore reached protected wake spawn");
     assert_eq!(descriptor["placement_digest"], "b".repeat(64));
+    if discrete {
+        assert_eq!(
+            descriptor["public_settings"]["settings"]["memory"]["device_total_bytes"],
+            16 * GIB
+        );
+    } else {
+        assert!(descriptor["public_settings"]["settings"]["memory"]
+            .get("device_total_bytes")
+            .is_none());
+    }
     assert_eq!(
         work.effective().host.device_inventory_digest.as_deref(),
         Some("a".repeat(64).as_str())

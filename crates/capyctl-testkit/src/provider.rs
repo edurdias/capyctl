@@ -89,8 +89,7 @@ pub fn fake_bindings(
     runtime_dir: PathBuf,
 ) -> Arc<dyn EngineBindings> {
     Arc::new(FakeBindings {
-        log_dir,
-        runtime_dir,
+        profile: ProfileBindings::new(log_dir, runtime_dir).with_device_totals(fake_cards()),
         clock,
         members: None,
     })
@@ -117,8 +116,7 @@ pub fn fake_bindings_with_members(
     members: Vec<capyctl_domain::completion::ProcessIdentity>,
 ) -> Arc<dyn EngineBindings> {
     Arc::new(FakeBindings {
-        log_dir,
-        runtime_dir,
+        profile: ProfileBindings::new(log_dir, runtime_dir).with_device_totals(fake_cards()),
         clock,
         members: Some(members),
     })
@@ -221,8 +219,7 @@ impl EngineProvider for FakeProvider {
 }
 
 struct FakeBindings {
-    log_dir: PathBuf,
-    runtime_dir: PathBuf,
+    profile: ProfileBindings,
     clock: ServiceClock,
     members: Option<Vec<capyctl_domain::completion::ProcessIdentity>>,
 }
@@ -232,14 +229,7 @@ impl EngineBindings for FakeBindings {
     /// point: a test deployment that could not produce a real launch plan would
     /// pass here and refuse on the host.
     fn spec(&self, work: &InitializeWork) -> Result<AdapterSpec, CoordinatorError> {
-        // T22: a Fake has no collector or physical GPU. Its synthetic boot
-        // publication models the selected host, never real placement evidence.
-        let mut host = work.effective().host.clone();
-        host.device_inventory_digest = Some("a".repeat(64));
-        ProfileBindings::new(self.log_dir.clone(), self.runtime_dir.clone())
-            .with_device_totals(fake_cards())
-            .with_placement_inventory(Some(host))
-            .spec(work)
+        self.profile.spec(work)
     }
 
     /// Substitute the Fake while preserving the frozen deployment's API.

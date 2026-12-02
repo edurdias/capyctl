@@ -96,8 +96,6 @@ pub struct MemberHost {
     /// The fingerprint of the host's published policy, which every command a
     /// launch on that host carries.
     pub policy_fingerprint: String,
-    /// Whether this host's current publication carries its GPU inventory digest.
-    pub inventory_published: bool,
     /// `resource_policy.groups`: the peer address and, on the head, the
     /// rendezvous range.
     pub groups: GroupsPolicy,
@@ -597,16 +595,6 @@ async fn activate(
             .hosts
             .host(&host)
             .map_err(|e| GroupActivationError::Unavailable(format!("host {host}: {e}")))?;
-        // T22 T37: every SGLang member needs this boot's publication before
-        // any source work, reservation or launch on any member host.
-        if resolution.effective.profile.engine == capyctl_config::engine_policy::Engine::Sglang
-            && !published.inventory_published
-        {
-            return Err(GroupActivationError::refused(
-                "placement_inventory_unpublished",
-                format!("host {host} has no published GPU inventory"),
-            ));
-        }
         // ADR 0028 §3: every member needs its peer address.
         let peer = published.groups.peer_address.ok_or_else(|| {
             GroupActivationError::refused(

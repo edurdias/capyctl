@@ -638,7 +638,6 @@ pub struct NativeLaunch {
     unified_ready_bytes: u64,
     group: Option<crate::group::GroupMemberArgs>,
     draft_model_path: Option<String>,
-    placement_refusal: Option<&'static str>,
 }
 impl NativeLaunch {
     /// Internal cross-crate bridge. Call only with a validated persisted store read;
@@ -664,19 +663,7 @@ impl NativeLaunch {
             unified_ready_bytes: 0,
             group: None,
             draft_model_path: None,
-            placement_refusal: None,
         }
-    }
-    /// SPEC §3.2 / T22: retained reconstruction stays usable for observation
-    /// and cleanup while a relaunching wake retains its closed prerequisite.
-    #[doc(hidden)]
-    pub fn with_placement_refusal(mut self, refusal: Option<&'static str>) -> Self {
-        self.placement_refusal = refusal;
-        self
-    }
-    #[doc(hidden)]
-    pub fn placement_refusal(&self) -> Option<&str> {
-        self.placement_refusal
     }
     /// SPEC §13.3 amendment (owner decision 2026-09-25): the profile's
     /// host-approved CUDA toolkit root, for the engine's PATH and `CUDA_HOME`;

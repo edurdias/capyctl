@@ -292,18 +292,6 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     reason: 'The host’s details changed after you reviewed the change.',
     action: 'Request a new preview, review it, and confirm again.',
   },
-  placement_inventory_unpublished: {
-    reason: 'The host’s GPU inventory has not been published during its current boot.',
-    action: 'Wait for inventory publication, or resolve the inventory collection failure and restart the role on that host.',
-  },
-  placement_inventory_unavailable: {
-    reason: 'The role could not collect its GPU inventory at startup.',
-    action: 'Restore NVIDIA device visibility or recover the driver, then restart the role on that host and start the deployment again.',
-  },
-  placement_inventory_changed: {
-    reason: 'The selected GPU identities differ from the host’s current inventory.',
-    action: 'Reconcile the host’s device and memory-domain configuration with its physical GPUs, then reapply the deployment before starting again. Do not remap a selected GPU silently.',
-  },
   agent_unreachable: {
     reason: 'CapyCTL could not reach the role on the host, so the outcome is unknown.',
     action: 'Check the host’s engines list before trying again.',

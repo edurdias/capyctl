@@ -801,6 +801,7 @@ class StartupTests(LaunchFixture, unittest.TestCase):
         self.assertEqual(placements, [None])
         launch_calls[0].launch_server.assert_called_once_with(native)
 
+    # T22 T33: no boot publication keeps the existing unasserted native refusal.
     def test_unasserted_placement_fails_closed_before_engine_start(self):
         # The descriptor carries no authorized placement digest, so the
         # contract records placement_asserted=False and the audited argument

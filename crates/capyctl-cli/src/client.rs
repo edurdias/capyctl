@@ -2006,8 +2006,6 @@ mod tests {
     #[test]
     fn placement_failures_print_specific_hints() {
         for code in [
-            "placement_inventory_unpublished",
-            "placement_inventory_unavailable",
             "placement_inventory_changed",
             "placement_mapping_missing",
             "placement_digest_mismatch",

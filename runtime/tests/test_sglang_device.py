@@ -264,6 +264,41 @@ class DeviceTests(LaunchFixture, unittest.TestCase):
                 device.collect_inventory()
         self.assertEqual(str(caught.exception), "device_observation_denied")
 
+    # T21 T22 T37: boot diagnostics classify refusals, not private host values.
+    def test_boot_collection_failures_have_closed_reason_classes(self):
+        for host, architecture, reason in (
+                ("private host value", "aarch64", "device_inventory_hostname_refused"),
+                ("host-a", "private architecture", "device_inventory_architecture_refused")):
+            with self.subTest(reason=reason):
+                with self.assertRaises(device.DeviceObservationError) as caught:
+                    device._collect_inventory(self.proc, self.sys, host, architecture)
+                self.assertEqual(str(caught.exception), "device_observation_denied")
+                self.assertEqual(device._publication_failure_reason(caught.exception), reason)
+        self.info.unlink()
+        self.info.parent.rmdir()
+        for missing_directory in (False, True):
+            if missing_directory:
+                self.info.parent.parent.rmdir()
+            with self.subTest(missing_directory=missing_directory):
+                with self.assertRaises(device.DeviceObservationError) as caught:
+                    self.collect()
+                self.assertEqual(device._publication_failure_reason(caught.exception),
+                                 "device_inventory_no_devices")
+
+    # T21 T22 T37: malformed kernel data and probe errors remain generic.
+    def test_boot_collection_errors_do_not_disclose_exception_values(self):
+        self.info.write_text("private malformed inventory")
+        with self.assertRaises(device.DeviceObservationError) as caught:
+            self.collect()
+        self.assertEqual(device._publication_failure_reason(caught.exception),
+                         "device_inventory_error")
+        with mock.patch("platform.system", return_value="Linux"), \
+                mock.patch("socket.gethostname", side_effect=OSError("private-host")):
+            with self.assertRaises(device.DeviceObservationError) as caught:
+                device.collect_inventory()
+        self.assertEqual(device._publication_failure_reason(caught.exception),
+                         "device_inventory_error")
+
     def test_boot_publication_prints_the_versioned_digest_and_devices(self):
         import io
         inventory = self.collect()
@@ -291,13 +326,22 @@ class DeviceTests(LaunchFixture, unittest.TestCase):
     def test_main_module_refusal_exits_closed_with_an_empty_stdout(self):
         import io
         import runpy
-        stdout, stderr = io.StringIO(), io.StringIO()
-        # The probe seam is global, so a fresh module execution under runpy
-        # reaches the same sanitized refusal on any host, GPU or not.
-        with mock.patch("socket.gethostname", side_effect=OSError("private-host")):
-            with mock.patch("sys.stdout", stdout), mock.patch("sys.stderr", stderr):
+        import warnings
+        # Global identity seams also reach a fresh module execution under runpy.
+        for host, architecture, reason in (
+                (OSError("private-host"), "aarch64", "device_inventory_error"),
+                ("private host", "aarch64", "device_inventory_hostname_refused"),
+                ("host-a", "private architecture", "device_inventory_architecture_refused")):
+            stdout, stderr = io.StringIO(), io.StringIO()
+            probe = (mock.Mock(side_effect=host) if isinstance(host, Exception)
+                     else mock.Mock(return_value=host))
+            with self.subTest(reason=reason), warnings.catch_warnings(record=True), \
+                    mock.patch("platform.system", return_value="Linux"), \
+                    mock.patch("socket.gethostname", probe), \
+                    mock.patch("platform.machine", return_value=architecture), \
+                    mock.patch("sys.stdout", stdout), mock.patch("sys.stderr", stderr):
                 with self.assertRaises(SystemExit) as caught:
                     runpy.run_module("runtime.sglang_device", run_name="__main__")
-        self.assertEqual(caught.exception.code, 1)
-        self.assertEqual(stdout.getvalue(), "")
-        self.assertIn("device_observation_denied", stderr.getvalue())
+            self.assertEqual(caught.exception.code, 1)
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertEqual(stderr.getvalue(), reason + "\n")

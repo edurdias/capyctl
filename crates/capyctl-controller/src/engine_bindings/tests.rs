@@ -391,77 +391,34 @@ fn an_sglang_spec_builds_the_native_launch_with_both_credential_references() {
     );
 }
 
-// T22 T33 / SPEC §3.2: no new SGLang launch may use an old snapshot as a
-// substitute for this boot's missing publication.
+// T22 T33: missing publication must not restore the historical digest. The
+// runtime's unasserted-placement regression pins the native no-engine refusal.
 #[test]
-fn a_kept_sglang_launch_without_a_boot_publication_is_refused() {
-    let work = sglang_work();
-    let error = bindings()
-        .with_placement_inventory(None)
-        .spec(&work)
-        .err()
-        .expect("no publication, no launch");
-    assert!(matches!(
-        error,
-        CoordinatorError::PlacementInventoryUnavailable
-    ));
-    assert_eq!(
-        capyctl_domain::diagnostics::classify(None, &error.to_string()),
-        Some("placement_inventory_unavailable")
-    );
-}
-
-// T22 T33: retained reconstruction remains possible without publication, but
-// relaunching wakes use only this boot's publication.
-#[test]
-fn retained_sglang_specs_overlay_the_current_publication_or_refuse_wake() {
+fn new_and_retained_sglang_specs_use_only_the_boot_publication() {
     let source: Value = serde_json::from_str(include_str!(
         "../../../capyctl-config/tests/fixtures/effective-sglang-golden.json"
     ))
     .unwrap();
     let mut host = source["input"]["host"].clone();
-    let accepted = "a".repeat(64);
-    host["device_inventory_digest"] = json!(accepted);
+    host["device_inventory_digest"] = json!("a".repeat(64));
     let work = admit(&source["input"]["deployment"], &host);
     for published in [None, Some(publication("b"))] {
-        let bindings = bindings().with_placement_inventory(published.clone());
-        let AdapterSpec::Sglang { frozen, .. } = bindings
-            .spec_retained(&work)
-            .expect("an owned runtime needs no new inventory publication")
-        else {
-            panic!("the fixture profile declares sglang");
-        };
-        assert_eq!(
-            frozen.metadata().placement_digest,
-            published
-                .as_ref()
-                .and_then(|host| host.device_inventory_digest.clone())
-        );
-        assert_eq!(
-            frozen.placement_refusal(),
-            published
-                .is_none()
-                .then_some("placement_inventory_unpublished")
-        );
-        match published {
-            None => assert!(matches!(
-                bindings.spec(&work),
-                Err(CoordinatorError::PlacementInventoryUnavailable)
-            )),
-            Some(digest) => {
-                let AdapterSpec::Sglang { frozen, .. } = bindings.spec(&work).unwrap() else {
-                    panic!("the fixture profile declares sglang");
-                };
-                assert_eq!(
-                    frozen.metadata().placement_digest,
-                    digest.device_inventory_digest
-                );
-            }
+        let binding = bindings().with_placement_inventory(published.clone());
+        for spec in [binding.spec(&work), binding.spec_retained(&work)] {
+            let AdapterSpec::Sglang { frozen, .. } = spec.unwrap() else {
+                panic!("the fixture profile declares SGLang");
+            };
+            assert_eq!(
+                frozen.metadata().placement_digest,
+                published
+                    .as_ref()
+                    .and_then(|host| host.device_inventory_digest.clone())
+            );
         }
         assert_eq!(
-            work.effective().host.device_inventory_digest.as_deref(),
-            Some(accepted.as_str()),
-            "neither path changes the accepted snapshot"
+            work.effective().host.device_inventory_digest,
+            Some("a".repeat(64)),
+            "the accepted snapshot stays historical"
         );
     }
 }
@@ -488,7 +445,6 @@ fn published_selected_gpu_identity_must_match_the_accepted_pin() {
         frozen.metadata().placement_digest,
         published.device_inventory_digest
     );
-    assert_eq!(frozen.placement_refusal(), None);
     for uuid in [
         None,
         Some("GPU-19631200-fdff-a345-295f-a1a6f84b2f84".into()),
@@ -499,14 +455,6 @@ fn published_selected_gpu_identity_must_match_the_accepted_pin() {
             binding.spec(&work),
             Err(CoordinatorError::PlacementInventoryChanged)
         ));
-        let AdapterSpec::Sglang { frozen, .. } = binding.spec_retained(&work).unwrap() else {
-            panic!("SGLang fixture");
-        };
-        assert_eq!(
-            frozen.placement_refusal(),
-            Some("placement_inventory_changed")
-        );
-        assert_eq!(frozen.metadata().placement_digest, None);
     }
     published.devices.remove("gpu0");
     assert!(matches!(

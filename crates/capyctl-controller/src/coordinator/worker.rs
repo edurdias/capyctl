@@ -74,13 +74,8 @@ pub enum CoordinatorError {
     Busy,
     #[error("caller observation deadline elapsed")]
     CallerTimeout,
-    /// The enrolled host can publish inventory before the caller retries.
-    #[error("placement_inventory_unpublished: no eligible host has published its GPU inventory; retry after inventory publication")]
-    PlacementInventoryUnpublished,
-    /// Standalone publication is fixed for the lifetime of this role.
-    #[error("placement_inventory_unavailable: GPU inventory is unavailable; once NVIDIA inventory is readable, restart the standalone role")]
-    PlacementInventoryUnavailable,
-    #[error("placement_inventory_changed: selected GPU identities differ from the current inventory; deploy a new revision against the current devices")]
+    /// T22: the embedded launch no longer names its accepted physical card.
+    #[error("placement_inventory_changed: selected GPU identities differ from the current inventory; reapply the deployment against the current devices")]
     PlacementInventoryChanged,
     #[error("coordinator service failed: {0}")]
     Service(String),
@@ -250,7 +245,6 @@ struct Shared {
     clock: ServiceClock,
     /// The service observation source, also the placement eligibility source.
     observations: Arc<dyn ServiceObservation>,
-    start_prerequisites: StartPrerequisites,
     wake: Notify,
     changed: Notify,
     accepting: AtomicBool,
@@ -262,8 +256,8 @@ struct Shared {
     /// closed admission, has meanwhile signalled every task to stop.
     faulted: AtomicBool,
     initializing: AtomicBool,
-    /// Retained-only reconstruction, distinct from new remote launch admission.
-    remote_adoption: Option<DriverFactory>,
+    /// Whether this worker adopts retired sessions' remote launches at startup.
+    adopt_remote: bool,
     /// SPEC §4.3 (P3): how an embedded worker rebuilds the runtime of a Ready
     /// launch its retired session left running, so the restarted role re-attaches
     /// it instead of stranding it. Only the resolved embedded worker has one.
@@ -1046,7 +1040,7 @@ impl CoordinatorCommands {
             _ => None,
         };
         // Read before the owner lock: the source keeps its own state.
-        let mut eligible = self.shared.observations.eligible_hosts();
+        let eligible = self.shared.observations.eligible_hosts();
         // Synchronous admission holds one existing observer slot only until the
         // receipt returns. There is no task or unbounded queue per command.
         let _permit = self
@@ -1091,16 +1085,6 @@ impl CoordinatorCommands {
                 .shared
                 .not_initializing("worker is not admitting Initialize")
                 .into());
-        }
-        if let Some(configuration) = owner
-            .store()
-            .effective_configuration(deployment_id)
-            .map_err(|error| CoordinatorError::Service(error.to_string()))?
-        {
-            if configuration.revision != expected_revision {
-                return Err(LifecycleError::RevisionConflict.into());
-            }
-            (self.shared.start_prerequisites)(owner.store(), &configuration, &mut eligible)?;
         }
         let receipt = owner
             .store()
@@ -1334,25 +1318,7 @@ pub struct SettlementContext {
 /// answer, retains everything (SPEC §6.1).
 pub type SettlementExecutor = Arc<dyn Fn(SettlementContext) -> CleanupFuture + Send + Sync>;
 pub trait ExecutionBindings: Send + Sync {
-    /// Check current host publications before any start is recorded. The caller
-    /// holds the owner lock; implementations must use this store, not lock it.
-    fn validate_start_prerequisites(
-        &self,
-        _store: &capyctl_store::Store,
-        _configuration: &capyctl_store::deployments::EffectiveConfiguration,
-        _eligible: &mut Option<std::collections::BTreeSet<String>>,
-    ) -> Result<(), CoordinatorError> {
-        Ok(())
-    }
     fn resolve(&self, work: &InitializeWork) -> Result<ExecutionBinding, CoordinatorError>;
-    /// SPEC §13.2 / T33: rebuild only an already-owned runtime for observation
-    /// and cleanup. Never authorizes Initialize or a fresh process launch.
-    fn resolve_retained(
-        &self,
-        work: &InitializeWork,
-    ) -> Result<ExecutionBinding, CoordinatorError> {
-        self.resolve(work)
-    }
     /// ADR 0028 §8: the member hosts of a group, through their sessions. A
     /// resolver without enrolled hosts has none, and a group start is then
     /// refused before anything is reserved.
@@ -1499,22 +1465,13 @@ pub(super) fn spec_lmcache(
 /// launch plan a binding was admitted against. Implemented by the application,
 /// which owns credential storage.
 pub trait EngineBindings: Send + Sync {
-    /// Check boot-scoped launch evidence without constructing a launch or
-    /// resolving credentials. Refusal leaves the start entirely unrecorded.
-    fn validate_launch_prerequisites(
-        &self,
-        _effective: &capyctl_config::effective::EffectiveDeployment,
-    ) -> Result<(), CoordinatorError> {
-        Ok(())
-    }
     fn spec(
         &self,
         work: &InitializeWork,
     ) -> Result<capyctl_adapters::resolve::AdapterSpec, CoordinatorError>;
 
-    /// Reconstruct an already-owned runtime even without new-launch evidence.
-    /// `local_adoption::NoLaunch` fences ordinary Initialize, but an adopted
-    /// restart-parked runtime may relaunch on wake and needs current placement.
+    /// Reconstruct an owned runtime for observation and cleanup. Ordinary
+    /// Initialize is fenced, but a restart-parked runtime may relaunch on wake.
     fn spec_retained(
         &self,
         work: &InitializeWork,
@@ -1645,16 +1602,6 @@ fn terminate_then_prove_gone(
 type DriverFactory =
     Arc<dyn Fn(&InitializeWork) -> Result<Arc<Driver>, CoordinatorError> + Send + Sync>;
 
-type StartPrerequisites = Arc<
-    dyn Fn(
-            &capyctl_store::Store,
-            &capyctl_store::deployments::EffectiveConfiguration,
-            &mut Option<std::collections::BTreeSet<String>>,
-        ) -> Result<(), CoordinatorError>
-        + Send
-        + Sync,
->;
-
 impl OwnedCoordinator {
     pub fn commands(&self) -> CoordinatorCommands {
         CoordinatorCommands {
@@ -1672,15 +1619,13 @@ impl OwnedCoordinator {
         bindings: Arc<dyn ExecutionBindings>,
     ) -> Result<Self, CoordinatorError> {
         let groups = bindings.groups();
-        let prerequisites = bindings.clone();
-        let factory = |retained: bool| -> DriverFactory {
-            let bindings = bindings.clone();
+        Self::spawn_with(
+            owner,
+            observations,
+            clock,
+            options,
             Arc::new(move |work| {
-                let binding = if retained {
-                    bindings.resolve_retained(work)
-                } else {
-                    bindings.resolve(work)
-                }?;
+                let binding = bindings.resolve(work)?;
                 Ok(Arc::new(Driver {
                     engine: binding.engine,
                     cleanup: binding.cleanup,
@@ -1689,20 +1634,10 @@ impl OwnedCoordinator {
                     lmcache: binding.lmcache,
                     engine_tracing: binding.engine_tracing,
                 }))
-            })
-        };
-        Self::spawn_with(
-            owner,
-            observations,
-            clock,
-            options,
-            factory(false),
-            Some(factory(true)),
+            }),
+            true,
             None,
             groups,
-            Arc::new(move |store, configuration, eligible| {
-                prerequisites.validate_start_prerequisites(store, configuration, eligible)
-            }),
         )
     }
 
@@ -1729,7 +1664,6 @@ impl OwnedCoordinator {
         let cleanup_clock = clock.clone();
         let grace = options.terminate_grace;
         let factory_owner = owner.clone();
-        let prerequisites = bindings.clone();
         let adoption = local_adoption::factory(
             owner.clone(),
             bindings.clone(),
@@ -1959,16 +1893,9 @@ impl OwnedCoordinator {
                     engine_tracing,
                 }))
             }),
-            None,
+            false,
             Some(adoption),
             None,
-            Arc::new(move |_, configuration, _| {
-                let effective = capyctl_config::effective::decode_effective_snapshot(
-                    &configuration.effective.to_string(),
-                )
-                .map_err(|_| CoordinatorError::Service("invalid frozen configuration".into()))?;
-                prerequisites.validate_launch_prerequisites(&effective)
-            }),
         )
     }
 
@@ -1987,15 +1914,14 @@ impl OwnedCoordinator {
             clock,
             options,
             factory,
+            false,
             None,
             None,
-            None,
-            Arc::new(|_, _, _| Ok(())),
         )
     }
 
-    /// `remote_adoption` rebuilds retired sessions' remote launches at startup
-    /// (SPEC §13.2). `local_adoption` lets an embedded worker adopt
+    /// `adopt_remote` lets this worker adopt retired sessions' remote launches
+    /// at startup (SPEC §13.2). `local_adoption` lets an embedded worker adopt
     /// the Ready embedded launches its retired session left running (SPEC §4.3,
     /// P3); their dispatch stays closed until the local readiness supervisor
     /// collects fresh local proof.
@@ -2006,10 +1932,9 @@ impl OwnedCoordinator {
         clock: ServiceClock,
         options: CoordinatorOptions,
         factory: DriverFactory,
-        remote_adoption: Option<DriverFactory>,
+        adopt_remote: bool,
         local_adoption: Option<DriverFactory>,
         groups: Option<Arc<dyn crate::group_activation::GroupHosts>>,
-        start_prerequisites: StartPrerequisites,
     ) -> Result<Self, CoordinatorError> {
         if options.poll_interval.is_zero()
             || options.poll_interval > Duration::from_secs(1)
@@ -2057,7 +1982,6 @@ impl OwnedCoordinator {
         let shared = Arc::new(Shared {
             owner,
             observations: observations.clone(),
-            start_prerequisites,
             clock,
             wake: Notify::new(),
             changed: Notify::new(),
@@ -2066,7 +1990,7 @@ impl OwnedCoordinator {
             shutdown_requested: AtomicBool::new(false),
             faulted: AtomicBool::new(false),
             initializing: AtomicBool::new(true),
-            remote_adoption,
+            adopt_remote,
             local_adoption,
             observers: Arc::new(Semaphore::new(options.max_observers)),
             store_jobs: Arc::new(Semaphore::new(options.max_observers + 1)),
@@ -2118,7 +2042,6 @@ impl OwnedCoordinator {
         fence: &DeploymentFence,
         deadline_ms: i64,
     ) -> Result<InitializeObserver, CoordinatorError> {
-        let mut eligible = self.shared.observations.eligible_hosts();
         let permit = self
             .shared
             .observers
@@ -2134,13 +2057,6 @@ impl OwnedCoordinator {
             || !self.shared.initializing.load(Ordering::Acquire)
         {
             return Err(CoordinatorError::Stopped(format!("{:?}", self.status())));
-        }
-        if let Some(configuration) = owner
-            .store()
-            .effective_configuration(&fence.deployment_id)
-            .map_err(|error| CoordinatorError::Service(error.to_string()))?
-        {
-            (self.shared.start_prerequisites)(owner.store(), &configuration, &mut eligible)?;
         }
         let accepted = owner
             .store()
@@ -2904,8 +2820,6 @@ pub(super) fn step_code(error: &CoordinatorError) -> &'static str {
         CoordinatorError::Paused(_) => "paused",
         CoordinatorError::Busy => "busy",
         CoordinatorError::CallerTimeout => "caller_timeout",
-        CoordinatorError::PlacementInventoryUnpublished => "placement_inventory_unpublished",
-        CoordinatorError::PlacementInventoryUnavailable => "placement_inventory_unavailable",
         CoordinatorError::PlacementInventoryChanged => "placement_inventory_changed",
         CoordinatorError::Service(reason)
             if reason.starts_with("fixed_share_memory_total_changed:") =>
