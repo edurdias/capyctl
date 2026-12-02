@@ -70,7 +70,7 @@ fn proc_self_cgroup_is_parsed() {
 #[test]
 fn memory_max_is_max_or_a_number() {
     assert_eq!(parse_memory_max("max\n").unwrap(), None);
-    assert_eq!(parse_memory_max("8589934592\n").unwrap(), Some(8 * GIB));
+    assert_eq!(parse_memory_max("8589934592\n").unwrap(), Some(8 << 30));
     for invalid in ["", "-1", "8G", "max max"] {
         assert!(parse_memory_max(invalid).is_err(), "{invalid:?}");
     }
@@ -236,14 +236,17 @@ fn a_malformed_pinned_reading_is_invalid() {
 
 // T21, T26 (SPEC §§7.2, 13.3): compilation consumes the ordinary host
 // observation, including ancestor bounds and reclaimable inactive file pages.
+// Changed for #330 (11 GiB per job, the pool's free reserve held back): the
+// limits are raised so the bounded headroom (48, 48 and 56 GiB) still gives
+// distinct counts, and an 8 GiB reserve takes one job off the first.
 #[test]
 fn build_jobs_use_the_same_cgroup_headroom() {
     use crate::engine_env::toolchain_environment;
 
-    for (child_max, parent_max, current, cache, expected) in [
-        (32, 128, 16, 0, "2"),
-        (128, 32, 16, 0, "2"),
-        (32, 128, 24, 16, "3"),
+    for (child_max, parent_max, current, cache, expected, reserved) in [
+        (64, 128, 16, 0, "4", "3"),
+        (128, 64, 16, 0, "4", "3"),
+        (64, 128, 24, 16, "5", "4"),
     ] {
         let child = limited(&(child_max * GIB).to_string(), current * GIB, cache * GIB);
         let parent = limited(&(parent_max * GIB).to_string(), current * GIB, cache * GIB);
@@ -251,18 +254,23 @@ fn build_jobs_use_the_same_cgroup_headroom() {
         let sample =
             bound_by_cgroup(meminfo(512, 400), Some("0::/app/worker\n"), root.path()).unwrap();
         let available = Some(sample.memory.available_bytes as u64);
-        let (env, _) = toolchain_environment(None, &BTreeMap::new(), available, 0, 27);
+        let none = BTreeMap::new();
+        let (env, _) = toolchain_environment(None, &none, available, 0, Some(0), 27);
         assert_eq!(env["MAX_JOBS"], expected);
-        let (env, _) = toolchain_environment(None, &BTreeMap::new(), available, 0, 1);
+        let (env, _) = toolchain_environment(None, &none, available, 0, Some(8 << 30), 27);
+        assert_eq!(env["MAX_JOBS"], reserved);
+        let (env, _) = toolchain_environment(None, &none, available, 0, Some(0), 1);
         assert_eq!(env["MAX_JOBS"], "1");
         let overrides = BTreeMap::from([("MAX_JOBS".to_owned(), "9".to_owned())]);
-        let (env, _) = toolchain_environment(None, &overrides, available, 0, 1);
+        let (env, _) = toolchain_environment(None, &overrides, available, 0, Some(0), 1);
         assert_eq!(env["MAX_JOBS"], "9");
     }
 }
 
 // T21, T26: unreadable cgroups retain the observer's documented host fallback;
 // an unavailable host observation gives one job, unless explicitly overridden.
+// Changed for #330: the 40 GiB fallback less an 8 GiB reserve is 32 GiB, which
+// is 2 jobs at 11 GiB (it was 5 at 8 GiB with no reserve).
 #[test]
 fn build_jobs_preserve_unreadable_source_semantics() {
     use crate::engine_env::toolchain_environment;
@@ -275,13 +283,14 @@ fn build_jobs_preserve_unreadable_source_semantics() {
         &BTreeMap::new(),
         Some(sample.memory.available_bytes as u64),
         0,
+        Some(8 << 30),
         27,
     );
-    assert_eq!(env["MAX_JOBS"], "5");
+    assert_eq!(env["MAX_JOBS"], "2");
     assert!(parse_meminfo("unreadable", 0).is_err());
-    let (env, _) = toolchain_environment(None, &BTreeMap::new(), None, 0, 27);
+    let (env, _) = toolchain_environment(None, &BTreeMap::new(), None, 0, Some(8 << 30), 27);
     assert_eq!(env["MAX_JOBS"], "1");
     let overrides = BTreeMap::from([("MAX_JOBS".to_owned(), "9".to_owned())]);
-    let (env, _) = toolchain_environment(None, &overrides, None, 0, 1);
+    let (env, _) = toolchain_environment(None, &overrides, None, 0, None, 1);
     assert_eq!(env["MAX_JOBS"], "9");
 }

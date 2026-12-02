@@ -636,6 +636,7 @@ pub struct NativeLaunch {
     cuda_home: Option<String>,
     build_env: std::collections::BTreeMap<String, String>,
     unified_ready_bytes: u64,
+    build_reserve_bytes: Option<u64>,
     group: Option<crate::group::GroupMemberArgs>,
     draft_model_path: Option<String>,
 }
@@ -661,6 +662,7 @@ impl NativeLaunch {
             cuda_home: None,
             build_env: std::collections::BTreeMap::new(),
             unified_ready_bytes: 0,
+            build_reserve_bytes: None,
             group: None,
             draft_model_path: None,
         }
@@ -692,6 +694,19 @@ impl NativeLaunch {
     #[doc(hidden)]
     pub fn unified_ready_bytes(&self) -> u64 {
         self.unified_ready_bytes
+    }
+    /// Issue #330: the host policy's free reserve for the memory pool the JIT
+    /// compilers draw from, which the compile-job count holds back
+    /// (`capyctl_adapters::engine_env::build_pool_reserve_bytes`). `None`
+    /// when unknown, which gives one job.
+    #[doc(hidden)]
+    pub fn with_build_reserve_bytes(mut self, bytes: Option<u64>) -> Self {
+        self.build_reserve_bytes = bytes;
+        self
+    }
+    #[doc(hidden)]
+    pub fn build_reserve_bytes(&self) -> Option<u64> {
+        self.build_reserve_bytes
     }
     /// ADR 0028 §10: this member's multi-node arguments. A launch without one
     /// is a single-rank launch and renders exactly as before (T39). HOLD #10:

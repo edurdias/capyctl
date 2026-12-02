@@ -615,7 +615,8 @@ those are left unloaded, and a launch refuses a plugin from any other package.
 Names are compared upper-cased. `RUST_LOG`, `TOKENIZERS_PARALLELISM`,
 `PYTHONUNBUFFERED`, `MAX_JOBS` and `FLASHINFER_NVCC_THREADS` need no approval.
 `MAX_JOBS` and `FLASHINFER_NVCC_THREADS` must be positive integers; a value set
-here replaces the compile-job limits CapyCTL computes at launch (see
+here replaces the compile-job limits CapyCTL computes at launch, which hold back
+the pool's free reserve and budget 11 GiB a job (see
 [registering engines](install.md#registering-engines)).
 
 ## Custom engines

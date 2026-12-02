@@ -203,6 +203,10 @@ fn the_sglang_launch_carries_the_ready_charge_on_unified_memory_only() {
     let unified = on("sglang", one.clone(), "gpu0");
     // The golden deployment's Ready phase charges 8 GiB on `unified`.
     assert_eq!(frozen(&unified).unified_ready_bytes(), 8 << 30);
+    // Issue #330: and the unified domain's free reserve, which the same
+    // count holds back.
+    let reserve = unified.host.domains["unified"].free_reserve as u64;
+    assert_eq!(frozen(&unified).build_reserve_bytes(), Some(reserve));
 
     let mut discrete = on("sglang", one, "gpu0");
     discrete.host.domains.get_mut("unified").unwrap().memory = DomainMemory::Device;

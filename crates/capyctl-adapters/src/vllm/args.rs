@@ -98,6 +98,10 @@ pub struct PlanInputVllm {
     /// SPEC §7.2: the deployment's Ready charge on unified-memory domains,
     /// which sizes the JIT compile jobs (`engine_env::unified_ready_bytes`).
     pub unified_ready_bytes: u64,
+    /// Issue #330: the free reserve of the pool the JIT compilers draw from,
+    /// held back from the compile jobs (`engine_env::build_pool_reserve_bytes`);
+    /// `None` when unknown.
+    pub build_reserve_bytes: Option<u64>,
     /// Where the launcher writes the engine's stdout/stderr (diagnosability
     /// + the runbook's evidence record).
     pub engine_log: Option<String>,
@@ -171,6 +175,7 @@ impl std::fmt::Debug for PlanInputVllm {
             // ADR 0028 §2.1: values may hold tokens; names only.
             .field("build_env", &self.build_env.keys().collect::<Vec<_>>())
             .field("unified_ready_bytes", &self.unified_ready_bytes)
+            .field("build_reserve_bytes", &self.build_reserve_bytes)
             .field("engine_log", &self.engine_log)
             .field("runtime_dir", &self.runtime_dir)
             .field("cuda_namespaces", &self.cuda_namespaces)

@@ -50,6 +50,10 @@ pub struct PlanInputTensorfold {
     /// SPEC §7.2: the deployment's Ready charge on unified-memory domains,
     /// which sizes the JIT compile jobs (`engine_env::unified_ready_bytes`).
     pub unified_ready_bytes: u64,
+    /// Issue #330: the free reserve of the pool the JIT compilers draw from,
+    /// held back from the compile jobs (`engine_env::build_pool_reserve_bytes`);
+    /// `None` when unknown.
+    pub build_reserve_bytes: Option<u64>,
     pub model_path: String,
     pub served_model_name: String,
     pub port: u16,
@@ -139,6 +143,7 @@ impl std::fmt::Debug for PlanInputTensorfold {
             .field("cuda_home", &self.cuda_home)
             .field("build_env", &self.build_env.keys().collect::<Vec<_>>())
             .field("unified_ready_bytes", &self.unified_ready_bytes)
+            .field("build_reserve_bytes", &self.build_reserve_bytes)
             .field("model_path", &self.model_path)
             .field("served_model_name", &self.served_model_name)
             .field("port", &self.port)

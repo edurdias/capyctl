@@ -258,6 +258,7 @@ async fn launch(
         plan.cuda_home.as_deref(),
         crate::engine_env::mem_available_bytes(),
         plan.unified_ready_bytes,
+        plan.build_reserve_bytes,
         crate::engine_env::cpu_count(),
     );
     capyctl_domain::role_log::notice(

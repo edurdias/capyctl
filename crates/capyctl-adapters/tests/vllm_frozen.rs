@@ -595,9 +595,15 @@ fn the_plan_carries_the_ready_charge_on_unified_memory_only() {
     assert!(charged > 0);
     let plan = plan_from_effective(&unified, 8123, "l".into(), "/r".into()).unwrap();
     assert_eq!(plan.unified_ready_bytes, charged as u64);
+    // Issue #330: it also carries the unified domain's free reserve.
+    let reserve = unified.host.domains["unified"].free_reserve;
+    assert!(reserve > 0);
+    assert_eq!(plan.build_reserve_bytes, Some(reserve as u64));
     let discrete = discrete_effective();
     let plan = plan_from_effective(&discrete, 8123, "l".into(), "/r".into()).unwrap();
     assert_eq!(plan.unified_ready_bytes, 0);
+    // The compilers run in host RAM there: the system domain's 12 GiB.
+    assert_eq!(plan.build_reserve_bytes, Some(12 << 30));
 }
 
 fn effective_with_deep_park_disabled() -> EffectiveDeployment {

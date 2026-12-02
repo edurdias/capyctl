@@ -183,6 +183,7 @@ pub fn plan_from_effective(
         cuda_home: profile.cuda_home.clone(),
         build_env: effective.engine_env.values(),
         unified_ready_bytes: crate::engine_env::unified_ready_bytes(effective),
+        build_reserve_bytes: crate::engine_env::build_pool_reserve_bytes(effective),
         model_path,
         port,
         served_model_name,
