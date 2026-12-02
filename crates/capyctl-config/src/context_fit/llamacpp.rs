@@ -365,6 +365,8 @@ pub fn cache_type_block(cache_type: &str) -> Option<(u64, u64)> {
     Some(match cache_type {
         "f32" => (1, 4),
         "f16" | "bf16" => (1, 2),
+        // ADR 0029 v1.0.0 audit: GGML_TYPE_F8_E4M3 has block size 1, size 1.
+        "f8_e4m3" => (1, 1),
         "q8_0" => (32, 34),
         "q4_0" | "iq4_nl" => (32, 18),
         "q4_1" => (32, 20),

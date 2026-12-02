@@ -422,3 +422,334 @@ GPUs are identical) and `--main-gpu 0`, the device list in `CUDA_VISIBLE_DEVICES
 loopback. `--split-mode row` and `tensor`, and `--device`, stay reserved and are never
 rendered. A single-GPU launch renders none of them, as before. llama.cpp stays
 `restart_only`.
+
+## Amendment of 2026-12-01: v1.0.0 and v1.1.0 source audit
+
+Owner decision for 0.2.0: target the newest stable release, v1.1.0, and audit
+the intervening major release. This compares the actual release commits:
+
+| Release | Tag commit |
+|---|---|
+| v0.9.0 | `cd959bae99ff4bed22bef2604f45241c09bbb8c8` |
+| v1.0.0 | `b1b770d90d94cad9e9ea5b993bdbc383a522fb28` |
+| v1.1.0 | `171527522610996f5f0acf12334e185156ca8f44` |
+
+The tags were read as source data only: no upstream installation, import,
+build or server run. The comparisons cover `common/arg.cpp`, `common/common.h`,
+the environment reads and CUDA CMake definitions, and `tools/server`'s
+listener, HTTP middleware, queues, context, task/result and decision code.
+Source references below are to
+[v1.0.0](https://github.com/ggml-org/llama.cpp/tree/v1.0.0) and
+[v1.1.0](https://github.com/ggml-org/llama.cpp/tree/v1.1.0), against
+[v0.9.0](https://github.com/ggml-org/llama.cpp/tree/v0.9.0).
+CPU and Fake-engine tests are not qualification. No audited version is added
+to a verified or certified table (ADR 0018 §1).
+
+### Registration and version comparisons
+
+`RELEASE_COMMITS` recognizes both new tag commits. A build's stderr version
+line remains `version: <version> (build <number>, commit <hash>)`, and its
+fingerprint remains `<version>+<hash>`; a matching `<version>-dev` tag build
+normalizes to that release for registration, not to an arbitrary later dev
+build. The build count is still clone-dependent and excluded.
+
+The shared `EngineVersion` parser handles numeric major/minor/patch and
+hyphenated semantic prerelease suffixes, so `1.0.0`, `1.1.0` and their
+`-dev` fingerprints parse, compare and display correctly in decision minimum
+checks and embeddings certification. Prereleases remain prereleases for
+comparisons; recognizing a tag is not evidence of certification. Regression
+tests cover the major boundary, ordering within 1.x, displayed fingerprints,
+known-tag normalization, decision resolution and uncertified embeddings.
+The minimum for decisions remains 0.7.0; embeddings do not reject a version.
+
+### Every server-option change
+
+The source inventories under `crates/capyctl-config/tests/fixtures/` record
+every server long spelling and negative alias for all three releases.
+They apply `common_arg`'s server/common inclusion and exclusion rules, not
+the options of another example program. The new help-source fixture retains
+the actual argument definitions, help strings and environment mappings;
+it is not a fabricated `--help` transcript.
+
+| First release | Option | Decision and reason |
+|---|---|---|
+| 1.0.0 | `--ple`, `--shard` | Reserved, never rendered. These aliases append comma-separated GGUF shards anywhere on disk, outside the checkpoint identity and measured weights (§9). They may not replace CapyCTL's shard discovery, even in host-fixed arguments. |
+| 1.0.0 | `--moe-cache-cpu-share` | Ordinary. A fraction from 0 to 1 selects CPU computation of misses in an already configured MoE cache; default 0. It does not itself enable offloading or allocate a cache. Offloaded weights still require declared resource accounting. |
+| 1.0.0 | `--allow-unauthenticated-tools` | Reserved, never rendered. No bypass of authentication for built-in tools, MCP servers or the proxy. Those surfaces remain reserved. |
+| 1.0.0 | `--media-allow-private-urls` | Reserved, never rendered. Preserve the new default refusal of HTTP media fetches into private/local networks. `--offline` controls model downloads, not arbitrary request-media fetches. |
+| 1.0.0 | `--tts-lang` | Ordinary. Newly exposed to the server as well as the TTS example; its misleading `FNAME` help hint still takes a language string, not a file. No new CapyCTL audio API is implied. |
+| 1.0.0 | `--tts-voice` | Ordinary. Newly exposed server voice selector; no file or listener override. |
+| 1.0.0 | `--defrag-thold` | Removed upstream, not renamed. Formerly a deprecated no-op. CapyCTL's ordinary pass-through policy is unchanged; 1.x rejects the obsolete option, so remove it on upgrade. |
+| 1.1.0 | `--ui-mcp-proxy-allow-private-urls` | Reserved, never rendered. It would let anyone reaching the proxy reach private services. The proxy itself remains off/reserved. |
+| 1.1.0 | `--ui-agent` | Reserved, never rendered. It enables browser-side Llama Chat agent features even without server tools; CapyCTL serves neither that UI nor an agent. |
+
+There are no other added, removed or renamed server options in these two
+comparisons. `--tts-speaker-text` is new in 1.1.0 but belongs only to the TTS
+example, as does `--tts-speaker-file`: neither is a server option.
+`--moe-cache-mib` already existed in 0.9.0.
+
+Additional changes to existing options:
+
+- **`--cache-type-k`/`--cache-type-v`:** 1.0.0 accepts `f8_e4m3`. The typed
+  `kv_cache_dtype` accepts that exact name; `ggml.c` defines block size 1 and
+  one byte per value, used in the GGUF-derived KV estimate. The default
+  remains `f16`. Upstream rejects unsupported architectures and invalid
+  checkpoint cache scales (`src/llama-context.cpp`); an audit is not a
+  qualification of an FP8 model/backend combination. Other cache types
+  and their sizing are unchanged.
+- **`--cors-origins localhost`:** 1.0.0 replaces “any localhost origin”
+  reflection with its same-origin guard. The implementation compares the
+  Origin authority with the request Host, including its port; it does not
+  separately compare the scheme. Disallowed origins are actively rejected
+  with 403, not merely deprived of response headers. Loopback Host checks
+  also resist DNS rebinding; `Sec-Fetch-Site` guards non-navigation requests.
+  CapyCTL's fixed `localhost` and disabled credentials remain appropriate.
+- **`--ui-mcp-proxy`:** 1.0.0 refuses private proxy targets and includes the
+  proxy in the automatic localhost-CORS default. In 1.1.0 the new explicit
+  private-URL bypass exists but remains reserved. Both positive/negative
+  aliases remain reserved.
+- **`--ui`/`--webui`:** 1.1.0 names the built-in app Llama Chat; the default
+  remains on upstream and explicitly off in CapyCTL. Disabled UI still
+  serves service-worker removal code: `/sw.js` before, plus
+  `/service-worker.js` in 1.1.0. These are not inference routes.
+- **`--spec-type`:** 1.1.0 adds `draft-dflash2` and `draft-lilicorr` to the
+  existing `none`, `draft-simple`, `draft-eagle3`, `draft-mtp`,
+  `draft-dflash`, `draft-dspark`, `ngram-simple`, `ngram-map-k`,
+  `ngram-map-k4v`, `ngram-mod`, `ngram-cache` values. It stays ordinary when
+  speculation is omitted. ADR 0042's explicit `speculation: off` still
+  renders exactly one `--spec-type none` and refuses every enabling value,
+  comma-separated combination and draft-model alias. Draft paths retain
+  approval, containment and weight accounting; remote draft sources and
+  draft devices remain reserved. A `draft-*` context still needs declared
+  memory rather than an unmeasured derived cache.
+- **`--ignore-eos`:** 1.1.0 rejects it together with a grammar or JSON
+  schema; neither option's ordinary/approved classification changes.
+- **`--tensor-split`:** 1.1.0 fixes its bounds check to permit exactly the
+  device maximum rather than rejecting equality. It remains CapyCTL-owned,
+  rendered only for the already supported layer split.
+
+### Ownership, retention and defaults
+
+The existing reservations remain in force: listener/port and API prefix;
+API keys and key files; main model, projector and every remote model source;
+router/multi-model presets, limits and child modes; tunnels `--connect` and
+`--connect-code`; device and RPC selection; context, parallel slots and KV
+layout; self-sizing, host-cache size, metrics and slot endpoints; engine
+sleep; UI/CORS; logs and request-prompt logging. An underscore spelling,
+alias, negative form, host-fixed argument or final-vector injection cannot
+escape a reservation. Short and equals spellings remain refused.
+
+**Persistence correction:** `--lookup-cache-dynamic` was previously an
+approved path. `common/speculative.cpp` saves the dynamic n-gram cache,
+including generated request state, when its speculative object is destroyed
+(1.1.0 lines 2800–2811). It is now reserved at every boundary, under every
+retention setting: path approval cannot supply SPEC §12's missing per-writer
+quota, namespace, ownership and retention contract. The read-only
+`--lookup-cache-static` remains path-approved. `--slot-save-path` remains
+reserved, so slot save/restore and their disk checkpoints stay disabled.
+The completion example's `--prompt-cache`, `--prompt-cache-all` and
+`--prompt-cache-ro` are not server options.
+
+`--cache-ram 0` disables the extra RAM prompt-cache object and idle-slot
+publication, **not** ordinary slot prompt/KV retention. Prefix reuse and
+model-dependent in-memory context checkpoints can remain active. Zero
+retention does not claim to erase an engine's GPU prefix/KV cache (SPEC §12);
+stopping the owned process remains its memory-release boundary. Request
+logs, slot files and the dynamic on-disk cache are not permitted ways to
+retain request state.
+
+The 0.9.0 → 1.0.0 → 1.1.0 source defaults did **not** change for context
+(`0`, model training context), automatic parallelism (four slots with a
+unified cache), cache reuse (0), prompt caching (on), RAM cache (8192 MiB),
+reasoning format (`deepseek`), reasoning enablement (`auto`), reasoning
+budget (-1), Jinja (on), assistant prefill (on), idle sleep (-1, disabled),
+UI (on), CORS origins (`*`) or credentials (on). CapyCTL already pins its
+context, slot layout/count, f16 cache, disabled fit/host cache/context shift,
+UI and CORS, so no implicit major-version context/parallel resize is adopted.
+
+An unchanged launch can nevertheless behave differently: 1.0.0 rejects
+cross-origin requests and private-address request-media URLs; 1.1.0 changes
+template reasoning-effort handling and adds standalone progress SSE, UI
+metadata and service-worker removal routes. With `reasoning_effort: none`,
+1.1.0 forwards `none` to templates that advertise it while still disabling
+thinking; unsupported advertised efforts now fail rather than being
+forwarded unchecked (`server-common.cpp:1642–1665`). Actual prompts and
+tool/reasoning output remain model/template-dependent, not proved by an
+unchanged flag. The 1.0.0 sleep/request-lifetime race fix does not enable
+sleep in CapyCTL; the engine stays restart-only.
+
+### HTTP, metrics and API compatibility
+
+`/health` and `/v1/health` retain 503
+`{"error":{"message":"Loading model","type":"unavailable_error","code":503}}`
+while loading and 200 `{"status":"ok"}` after load. Health is public, is not
+a capacity signal and also reports ok during engine sleep; the owned sleep
+option remains refused. In 1.x CORS rejection precedes the loading gate.
+Readiness still requires the served alias in `/v1/models`, slot context
+`meta.n_ctx` capped at `meta.n_ctx_train`, `/props.total_slots` matching the
+rendered slot count, both endpoint switches true, and the API-specific probe.
+`GET /props` does not need `--props`; that option enables mutation by POST.
+Version 1.1.0 adds `/props.ui_agent`, not a new readiness condition.
+`/v1/models` has no single-model `ready`, `loaded` or sleeping flag.
+Version 1.1.0's standalone `/models/sse` loading/progress endpoint is not
+used or exposed by CapyCTL; explicit load/unload remains router-only.
+
+All Prometheus names and types are unchanged, under `llamacpp:`:
+
+- Counters: `prompt_tokens_total`, `prompt_tokens_cached_total`,
+  `prompt_seconds_total`, `tokens_predicted_total`,
+  `tokens_predicted_seconds_total`, `n_decode_total`, `n_tokens_max`,
+  `spec_decode_num_draft_tokens_total`,
+  `spec_decode_num_accepted_tokens_total`, `spec_decode_num_drafts_total`.
+- Gauges: `prompt_tokens_seconds`, `predicted_tokens_seconds`,
+  `requests_processing`, `requests_deferred`, `n_busy_slots_per_decode`.
+- Conditional counter:
+  `spec_decode_num_accepted_tokens_per_pos_total{position="…"}`.
+
+`n_tokens_max` really is exported as a counter. Throughput buckets reset on
+scrape, and no latency histogram is added. The two work gauges remain the
+idle/cancellation gate; missing gauges mean unknown work, never zero.
+Responses retain `Process-Start-Time-Unix` and
+`text/plain; version=0.0.4`. Native timings, OpenAI usage and cached-token
+fields keep their names, including the optional final streaming usage chunk.
+
+Embedding routes (`/embedding`, `/embeddings`, `/v1/embeddings`) and rerank
+aliases (`/rerank`, `/reranking`, `/v1/rerank`, `/v1/reranking`) remain.
+CapyCTL alone renders `--embeddings` for `api: embeddings`, with its existing
+batch/pooling checks; reranking switches remain reserved and no reranking
+deployment is introduced. Public/private media handling changes as above.
+`/v1/systemone` still uses the decision head and returns `answers` and
+`usage.input_tokens`/`output_tokens: 0`. Version 1.1.0 packs nonspoken
+LFM3-D1 questions and aggregates their results/token counts; spoken
+instructions now require LFM3-D1-Omni and actual audio input support.
+The fixed text decision probe and ordinary choice contract remain applicable;
+MiniCPM OCR's two-image contract remains unsupported.
+
+### Source fixtures and live rows still owed
+
+Argument inventories/help definitions, health-ready/loading literal bodies,
+and the actual model/props/metrics constructors are checked in as source
+fixtures. They are **not** live captures. Full successful `/props`,
+`/v1/models`, `/slots`, `/metrics`, decision and embedding bodies, generated
+answers, timestamps, build identities, numeric samples and timings depend
+on the actual model/backend/run and are owed from the live rows; no
+invented full body or zero metric sample stands in for them.
+
+For **each of v1.0.0 and v1.1.0, separately on aarch64 CUDA unified memory
+and x86_64 CUDA discrete memory**, the recorded rows must show:
+
+1. Tag commit, version stderr, fingerprint and binary/shared-library
+   digests; architecture, GPU, CUDA/compiler and exact build switches;
+   registered `CUSTOM yes`, no system config, closed environment and
+   loopback-only listener on the assigned port.
+2. Actual loading→ready health bodies, full model/props/slot captures,
+   exact served alias, per-slot context, parallel count, cache dtype,
+   metrics/slots enabled, UI/agent off and the API-specific bounded probe.
+3. Chat, streaming final usage/timings, concurrent slots and repeated
+   prefixes; reasoning/tool parsing with the model's actual template;
+   rejected cross-origin/private-media requests and a successful normal
+   CapyCTL-routed request with its real headers.
+4. The fixed ordinary-choice decision probe and concurrent multi-question
+   answers, plus fixed embeddings and the post-restart vector canary on
+   suitable dedicated models. Reranking remains refused, not qualified.
+5. Metrics before/during/after work, both work gauges idle only when work
+   stops, cached-token/throughput accounting and scrape resets; cancellation
+   on disconnect, bounded drain, verified stop and release, then successful
+   restart/wake with the same effective contract.
+6. Measured load/running/peak/after-stop device and host memory against the
+   context/slot/cache/weight reservation, native CUDA offload and release,
+   no model download/router/tunnel/second listener, and no request-derived
+   disk files under zero retention. FP8 needs its own model/backend row
+   before any FP8 qualification claim; source sizing is not such a row.
+
+These rows must retain immutable evidence and exact build/model pins.
+Neither this source audit nor passing CPU/Fake-engine tests satisfies them.
+
+### Environment audit and hidden-input corrections
+
+The source-only decision fixture `llama-server-1.x-env.json` records 128
+entries in 23 provenance groups: every added native input, removed/renamed
+read, changed behavior and relevant unchanged ownership gap. T42 checks
+each refused/approved classification; profile/deployment checks and the
+last launch filter cover the new boundary-changing names. Ordinary
+environment tuning still requires host approval, never ambient inheritance.
+
+| Boundary | Added/changed inputs | Decision |
+|---|---|---|
+| 0.9 → 1.0 | `LLAMA_ARG_MOE_CACHE_CPU_SHARE`, `LLAMA_ARG_SHARD`, `LLAMA_ARG_ALLOW_UNAUTHENTICATED_TOOLS`, `LLAMA_ARG_MEDIA_ALLOW_PRIVATE_URLS` | Refused by the existing `LLAMA_ARG_` family, including negative aliases where defined. |
+| 0.9 → 1.0 | `LLAMA_SERVER_DEBUG_PROXY_ALLOW_PRIVATE` | Refused by `LLAMA_SERVER_`; removed in 1.1 in favor of the reserved explicit proxy option. |
+| 0.9 → 1.0 | `LLAMA_MOE_CACHE_TRACE` | Newly refused: opens/truncates a file for per-slot selected-expert traces (`src/llama-moe-cache.cpp:493–500`), including under zero retention. |
+| 0.9 → 1.0 | `GGML_HEXAGON_LIBHTP_DIR`, `GGML_SYCL_BMG_VRAM_CHECK` | Newly refused: a backend-library search path and a switch disabling the device-memory guard. |
+| 0.9 → 1.0 | `GGML_CUDA_POOL_DEBUG`, `GGML_SYCL_MMID_SCHED`, `GGML_VK_FORCE_XE_FA` | Host-approved diagnostics/scheduling/kernel tuning, not request dumps, listener changes or physical-device selection. |
+| 1.0 → 1.1 | `LLAMA_ARG_UI_MCP_PROXY_ALLOW_PRIVATE_URLS`, `LLAMA_ARG_UI_AGENT` | Refused by `LLAMA_ARG_`. |
+| 1.0 → 1.1 | `LLAMA_MOE_RANDOM_ROUTING`, `LLAMA_MOE_AMAX_SKIP` | Newly refused: benchmark-only invalid-output expert routing and a precision/rescaling bypass. |
+| 1.0 → 1.1 | SYCL, Hexagon, Vulkan and OpenCL kernel/layout additions, all named in the fixture | Ordinary only with host approval. No claim of qualification for these non-CUDA backends. Vulkan `GGML_VK_KEEPALIVE` periodically writes a GPU buffer, not a disk file or engine sleep policy. |
+| 1.0 → 1.1 | The `GGML_OPENVINO_` registry, including new `NPU/GPU/CPU_CONFIG`, dump paths, on-demand KV and cache-bank inputs | Refused by family. Plugin overrides can redirect devices/fallback, memory and logging; a name approval is not a supported OpenVINO resource/retention integration. |
+
+OpenCL's 1.0 additions are `GGML_OPENCL_K_FLOOR_256`,
+`GGML_OPENCL_FA_DECOMPOSE`, `GGML_OPENCL_FA_KQ_P8`,
+`GGML_OPENCL_FA_KQV_DIRECT`, `GGML_OPENCL_FA_DECOMPOSE_MB`,
+`GGML_OPENCL_Q8_0_MC`, `GGML_OPENCL_Q6_K_TILED_MC` and
+`GGML_OPENCL_MOE_GEMV_MAX_TOK`. Its renamed suffixes are
+`Q4K_MC3_DQ → Q4_K_MC3_DQ`, `Q4K_MC3_LDS → Q4_K_MC3_LDS`,
+`Q40_MC3 → Q4_0_MC3`, `Q41_MC3 → Q4_1_MC3`, `Q4K_MC3 → Q4_K_MC3`,
+`Q6K_MC3 → Q6_K_MC3`, `Q5K_MC3 → Q5_K_MC3`; old names have no compatibility
+read. `GGML_OPENCL_MC3_PROBE` is removed. `F32_MC` and `Q5_K_MC3`
+become numeric overrides/default-on when eligible. In 1.1,
+`GGML_OPENCL_ADRENO_E17_QUIRKS` flips to default-off; all 16 new OpenCL
+kernel/layout names are retained in the fixture. These do not affect the
+CUDA-only helper, but are not silently mistaken for device/path settings.
+OpenVINO removes `ENABLE_CACHE` and replaces `DISABLE_KV_SLICE` with
+positive `KV_SLICE`; it now validates/caches typed settings, accepts GPU
+device lists and applies plugin configuration last. None escapes the
+new family reservation.
+
+The audit also closes **existing**, not newly introduced, hidden inputs:
+`HF_HUB_CACHE`, `HUGGINGFACE_HUB_CACHE`, `HF_HOME`, `XDG_CACHE_HOME`,
+`MODEL_ENDPOINT`, `HF_ENDPOINT`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`,
+`LLAMA_APP_CMD`, `GGML_HEXAGON_NDEV`, `GGML_DISABLE_VULKAN`,
+`GGML_OPENCL_KERNEL_CACHE_DIR`, `LLAMA_TRACE`, `MTMD_DEBUG_EMBEDDINGS` and
+`LLGUIDANCE_LOG_LEVEL`. They redirect cache/source/proxy/router/backend
+policy or expose request diagnostics; embedding debug also writes a file.
+Clearing ambient environment is insufficient if an approved deployment
+variable can explicitly reintroduce one. The existing config/cache/home,
+API-key, listener, device and backend-loader protections remain.
+The actual router-child variable is `LLAMA_SERVER_CHILD_ROLE`, not
+`CHILD_MODE`; the broad prefix already protected both spellings.
+
+`LLAMA_ARG_DEFRAG_THOLD` is removed with its option, but the family remains
+refused. `GGML_CUDA_PDL` and `GGML_CUDA_DISABLE_GRAPHS` merely move their
+read sites and remain approved tuning. The request media-marker variable
+remains approved tuning. Windows path-helper changes and the new
+`ProgramW6432` NVML lookup are not Linux runtime inputs. The new
+`VITE_PUBLIC_AGENTIC` is a UI bundle build input, not a native server
+environment bypass; test-program and tuning-script variables likewise do
+not become server runtime settings.
+
+### CUDA build helper and library boundary
+
+Both added helper cases check the release commit before building, just as
+the 0.9.0 case does; the default tag is unchanged. All helper inputs remain
+recognized in both tags: `GGML_CUDA=ON`, `LLAMA_BUILD_IS_DEV=OFF`,
+`CMAKE_CUDA_COMPILER`, explicit `CMAKE_CUDA_ARCHITECTURES=121a-real`,
+`CMAKE_BUILD_TYPE=Release`, and the `llama-server` target.
+The explicit architecture bypasses auto-selection; toolkit support for
+121a-real begins at CUDA 12.9. Version 1.1 adds 103-real to an automatic
+architecture list, irrelevant to that explicit build. CUDA graphs and NCCL
+remain enabled by upstream defaults, dynamic backend loading remains off,
+and the 1.0 Flash Attention quantization list adds the FP8 cache pairing.
+
+Shared Linux libraries remain the default, with build outputs in `bin`.
+`libllama` and ggml SONAME majors change from 0 to 1; ggml versions are
+0.29.0, 1.0.0 and **1.1.1**, independently of llama.cpp's 1.1.0.
+CapyCTL's numeric library-version detection and fingerprint over all
+adjacent/install-layout libraries do not assume major 0. Rebuilding or
+mixing any of those libraries changes the installation digest.
+
+The 1.1 UI build moves to `ui/apps/chat`; an unset UI asset version in a
+shallow clone may resolve to `latest` rather than an exact nightly tag.
+The source commit alone therefore does not make downloaded UI assets
+reproducible. CapyCTL disables the UI at runtime, fingerprints the built
+artifact, and requires the actual asset/build inputs and artifact digests
+in live evidence. The helper does not install or qualify a toolkit, CUDA
+kernel, model, driver or UI asset merely by recognizing its CMake flags.

@@ -444,10 +444,10 @@ are the restart. LMCache is off, as on 0.6.
 
 ## llama.cpp
 
-CapyCTL runs llama.cpp's `llama-server` from v0.6.0 through the newest known
-release, v0.9.0, one GGUF model per deployment. llama.cpp is a single binary,
+CapyCTL runs llama.cpp's `llama-server` from v0.6.0 through the newest audited
+release, v1.1.0, one GGUF model per deployment. llama.cpp is a single binary,
 not a Python environment: build it
-([Install an engine](install-engines.md#llamacpp-v090)) and name the binary, or
+([Install an engine](install-engines.md#llamacpp-v110)) and name the binary, or
 the directory that holds it:
 
 ```bash
@@ -481,8 +481,11 @@ the engine's configuration directory at an empty one of its own.
 
 Every llama.cpp build lists as `CUSTOM yes` for now. A build of v0.6.0 runs;
 `custom` only says this release has not finished checking llama.cpp.
-The newest known release is v0.9.0 (`cd959ba`); v0.7.0 (`620d222`) is also
-recognized. Recognition and CPU tests do not qualify a build.
+The newest audited release is v1.1.0 (`17152752`), following v1.0.0
+(`b1b770d9`), v0.9.0 (`cd959ba`) and v0.7.0 (`620d222`). Their tag builds,
+including `-dev` builds at the tag commit, are recognized; a 1.x version is
+compared numerically, not as a 0.x minor release. None of the new versions
+enters a verified or certified table. CPU and Fake-engine tests are not qualification.
 
 For `api: decisions`, llama.cpp v0.7.0 or newer is required. MiniCPM OCR
 decision models are unsupported: their two-image binary OCR contract does
@@ -490,6 +493,26 @@ not match CapyCTL's fixed text readiness and wake probe. Ordinary choice
 models retain that probe and still need live qualification. Tunnel options
 `--connect` and `--connect-code`, and router option
 `--models-memory-margin`, are refused.
+
+The 1.0.0 boundary keeps the context, slot count, cache-reuse and reasoning
+defaults, but tightens `--cors-origins localhost` to the request's own host
+and port, rather than any localhost origin, and blocks
+private-address media URLs by default. CapyCTL already fixes its context,
+slots, host cache, UI and CORS settings. Version 1.1.0 replaces the built-in
+UI with Llama Chat, still disabled by CapyCTL. See the
+[option-by-option audit and live rows owed](../design/adr/0029-llamacpp-engine.md#amendment-of-2026-12-01-v100-and-v110-source-audit).
+Extra shards, private-URL and tool-authentication bypasses, browser agent
+mode and dynamic on-disk lookup caches are refused. `--moe-cache-cpu-share`,
+`--tts-lang` and `--tts-voice` remain ordinary engine arguments.
+
+The audit also closes hidden cache/source/proxy and request-dump inputs,
+even if a profile approved their names: Hugging Face cache/endpoint
+overrides, HTTP proxy variables, router child commands, MoE trace files and
+invalid-output benchmark switches, embedding/grammar/speculation debug
+logs, and secondary backend device/library/cache/plugin overrides.
+`GGML_OPENVINO_*` is refused as a family. Ordinary CUDA kernel tuning still
+works with host approval. The amendment records all new, removed and
+renamed environment inputs and their source locations.
 
 ### A llama.cpp deployment
 
@@ -506,7 +529,7 @@ The settings llama.cpp takes from the deployment:
 |---|---|---|
 | `engine_config.context_length` | Each request's window, in tokens. Required. At most the model's training context. | none |
 | `engine_config.max_concurrent_requests` | How many requests llama.cpp decodes together (its slots). | 4 |
-| `engine_config.kv_cache_dtype` | The KV cache type: `f32`, `f16`, `bf16`, `q8_0`, `q4_0`, `q4_1`, `iq4_nl`, `q5_0` or `q5_1`. | `f16` |
+| `engine_config.kv_cache_dtype` | The KV cache type: `f32`, `f16`, `bf16`, `f8_e4m3` (1.0.0+), `q8_0`, `q4_0`, `q4_1`, `iq4_nl`, `q5_0` or `q5_1`. FP8 model/backend restrictions remain llama.cpp's. | `f16` |
 | `engine_config.llamacpp.n_gpu_layers` | How many layers run on the GPU, or `all`. | `all` |
 | `engine_config.llamacpp.gguf_file` | The GGUF file to serve, when the directory holds several. | the only one |
 | `engine_config.llamacpp.mmproj_file` | A vision model's projector. | none |
