@@ -696,7 +696,7 @@ async fn a_stalled_model_list_during_build_ends_at_the_builder_bound() {
     .unwrap_err();
     server.abort();
     assert!(
-        matches!(&result, RuntimeError::Uncertain(reason) if reason.starts_with("kernel_build_timeout:")),
+        matches!(&result, RuntimeError::Uncertain(reason) if capyctl_domain::diagnostics::is_kernel_build_timeout(reason)),
         "{result:?}"
     );
 }

@@ -475,21 +475,16 @@ Engine initialization may allocate substantial memory before readiness. Reservat
 
 Custom and patched engine builds are first-class (ADR 0008, owner decision 2026-09-23). An engine installation is fingerprinted when the host registers it: the engine package's version and a `sha256:` digest over its files. A launch that measures a different fingerprint flags the drift in the host's status and the event journal, and is refused (`installation_drift`) only when the installation's host policy says `installation_drift: refuse`; the default is `warn`. CapyCTL MUST NOT compare installation files to hard-coded hashes and applies no permission rule to them. The engine internals CapyCTL hooks are probed by shape at launch (import, attribute or signature presence, record fields, served routes); a missing capability refuses only the feature that depends on it with a closed `capability_missing:<name>` reason, and serving without that feature stays available.
 
-### 8.2 Parameter ownership
+#### 8.1.1 Kernel-build deadline diagnostics
 
-Deployment recipes contain engine tuning; host profiles contain launch context and fixed local constraints. The adapter constructs one effective command, not a blind concatenation of conflicting flags.
-
-CapyCTL controls or validates device assignment, process ownership, bind addresses, private ports, public/upstream model mapping, distributed ranks, rendezvous data, granted memory/cache settings, and required lifecycle prerequisites. Reject conflicting overrides, duplicate reserved flags, or hidden configuration-file values. Unknown ordinary engine arguments may be passed through subject to operator policy; security-sensitive code-loading or path options are not unrestricted inference-client inputs.
-
-Preserve the original engine's supported arguments where possible. Do not place every new kernel flag into the generic control-plane schema. `inspect deployment --effective-config` exposes the resolved command and provenance with secrets redacted.
-
-*Amended by ADR 0014 A27 (2026-12-02; T55):* watched vLLM, SGLang and
-Python TensorFold startup bounds with compiler processes observed in the
-owned group MUST report `kernel_build_timeout`, including restart-only wakes.
-This observation is neither readiness nor proof of build progress. The last
-500 ms poll can miss a build ending before expiry, in-process Triton/NVRTC,
-or compilers outside the group; generic tool names and stuck compilers inside
-the group count, but unrelated external compilers cannot match.
+*Amended by ADR 0014 A27 (2026-12-02; T55):* at its watched startup bound,
+a vLLM, SGLang or Python TensorFold adapter whose last owned-group observation
+contains a compiler MUST emit the local `kernel_build_timeout` reason,
+including restart-only wakes. This observation is neither readiness nor
+proof of build progress. The last 500 ms poll can miss a build ending before
+expiry, in-process Triton/NVRTC, or compilers outside the group; generic tool
+names and stuck compilers inside the group count, but unrelated external
+compilers cannot match.
 The diagnostic MUST NOT extend the deadline or release resources early:
 admission remains closed and accounting remains charged until owned cleanup
 is proven. A failed Initialize is terminal; a wake retains its existing
@@ -509,13 +504,21 @@ persistent engine cache, a new start continues finished compilation units;
 an unfinished unit restarts. An ephemeral or read-only cache offers no such
 reuse guarantee.
 
-Initialize records the typed operation `error_code`; a wake retains its
-existing uncertainty code. Its build-specific status/UI hint is exposed only
-while the wake is the latest operation: accepting the owed Stop can replace it.
-The wake journal and owning-host log retain the observation.
+Local Initialize records the typed operation `error_code`; a wake retains
+its existing uncertainty code. Its build-specific status/UI hint is exposed
+only while the wake is the latest operation: the owed Stop normally replaces
+it at once. The wake journal and owning-host log retain the observation.
 There is no new management envelope. Enrolled-server results remain generic
 until a separate wire change carries this distinction. Stop during Initialize
 retains §6.3's ownership and version-skew limitations.
+
+### 8.2 Parameter ownership
+
+Deployment recipes contain engine tuning; host profiles contain launch context and fixed local constraints. The adapter constructs one effective command, not a blind concatenation of conflicting flags.
+
+CapyCTL controls or validates device assignment, process ownership, bind addresses, private ports, public/upstream model mapping, distributed ranks, rendezvous data, granted memory/cache settings, and required lifecycle prerequisites. Reject conflicting overrides, duplicate reserved flags, or hidden configuration-file values. Unknown ordinary engine arguments may be passed through subject to operator policy; security-sensitive code-loading or path options are not unrestricted inference-client inputs.
+
+Preserve the original engine's supported arguments where possible. Do not place every new kernel flag into the generic control-plane schema. `inspect deployment --effective-config` exposes the resolved command and provenance with secrets redacted.
 
 A deployment's `engine_config` carries typed common parameters per engine family and, only when the deployment sets `accept_extra_args: true` and host policy allows it, ordinary engine arguments passed through unchanged. Reserved settings are refused at deployment and verified again after the engine's own parser resolves them. Code-loading, path, listener and egress options require the host installation to approve them by name. *Amended by ADR 0014 Amendment A3 (owner decision 2026-09-25):* vLLM `--speculative-config` is approved by name and then admitted key by key: a closed key list, scalar values, and a draft model inside the approved paths. A checkpoint is identified by a content digest recorded when the deployment is accepted and re-verified before every launch and wake (ADR 0014).
 

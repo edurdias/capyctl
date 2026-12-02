@@ -108,7 +108,7 @@ impl BuildWatch {
         }
     }
 
-    /// SPEC §8.2: distinguish a deadline during an observed
+    /// SPEC §8.1.1: distinguish a deadline during an observed
     /// build without treating compilation as readiness or releasing ownership.
     /// The watcher sees compiler presence, not completed compilation units.
     pub fn deadline_error(&self, otherwise: &str) -> crate::traits::RuntimeError {
@@ -267,13 +267,8 @@ mod tests {
         // T14 T29 T55: only an actively observed compiler explains a build timeout;
         // ending the wait does not claim any completed unit or release resources.
         let message = watch.deadline_error("ordinary deadline").to_string();
-        assert!(message.contains("kernel_build_timeout"), "{message}");
         assert!(
-            message.contains("owned compiler processes were observed"),
-            "{message}"
-        );
-        assert!(
-            message.contains("CapyCTL does not remove the engine's kernel cache"),
+            capyctl_domain::diagnostics::is_kernel_build_timeout(&message),
             "{message}"
         );
         assert!(message.len() < 256, "{message}");

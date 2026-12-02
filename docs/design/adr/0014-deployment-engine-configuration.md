@@ -2238,7 +2238,7 @@ the exact emitted diagnostic in known start/wake wrappers, never arbitrary
 engine output, logs or arguments. A failed Initialize records the typed
 operation `error_code`; a wake retains existing `wake_uncertain` state. Its
 build-specific status/UI hint is exposed only while the wake is the latest
-operation: accepting the owed Stop can replace it. The wake journal and
+operation: the owed Stop normally replaces it at once. The wake journal and
 owning-host log retain the observation. There is no new management envelope
 or wire contract. Enrolled-server results remain generic.
 

@@ -523,7 +523,7 @@ async fn a_first_request_build_is_still_bounded_by_the_startup_budget() {
             started.elapsed()
         );
         assert_eq!(
-            error.to_string().contains("kernel_build_timeout:"),
+            capyctl_domain::diagnostics::is_kernel_build_timeout(&error.to_string()),
             building
         );
         if !building {

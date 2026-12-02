@@ -65,7 +65,7 @@ async fn setup() -> (
     (dir, owner, fence, source.observations.clone())
 }
 
-struct Compiling(Arc<capyctl_testkit::ScriptedTool>, Arc<AtomicBool>);
+struct Compiling(Arc<capyctl_testkit::ScriptedTool>);
 impl OwnedProcessLaunch for Compiling {
     fn spawn_durable(
         &self,
@@ -81,7 +81,6 @@ impl OwnedProcessLaunch for Compiling {
         self.0.observe_group(api)
     }
     fn building(&self, _: &ProcessIdentity) -> bool {
-        self.1.store(true, Ordering::SeqCst);
         true
     }
     fn terminate_owned(
@@ -98,10 +97,7 @@ impl OwnedProcessLaunch for Compiling {
 async fn kernel_build_timeout_reason() -> String {
     let watch = capyctl_adapters::kernel_builds::BuildWatch::every(
         Duration::from_millis(1),
-        Arc::new(Compiling(
-            capyctl_testkit::ScriptedTool::proving(),
-            Arc::new(AtomicBool::new(false)),
-        )),
+        Arc::new(Compiling(capyctl_testkit::ScriptedTool::proving())),
         ProcessIdentity {
             role: "api".into(),
             pid: 100,
@@ -2668,86 +2664,103 @@ mod native {
         w.shutdown().await.unwrap();
     }
 
-    // T10 T31 T55: the complete local API/worker set is already associated but
-    // its readiness reply is unsettled. Stop wins that race and cleans every
-    // recorded rank without publishing Ready or calling a later canary.
+    // T10 T31 T55: pair prompt loading cancellation with a deferred builder
+    // returning a real build-timeout reason after Stop is accepted. Both settle
+    // as stopped, clean every recorded rank and permit a later Start.
     #[tokio::test]
     async fn stopping_an_associated_loading_group_settles_every_local_rank_as_stopped() {
-        let (dir, owner, fence, observations) = setup().await;
-        let id = fence.deployment_id.clone();
-        let gate = Gate::new(false);
-        *gate.association.lock().unwrap() = Some(owner.clone());
-        let tools = ScriptedTool::proving();
-        let (g, t, options) = (gate.clone(), tools.clone(), native_options());
-        let driver_options = options.clone();
-        let w = OwnedCoordinator::spawn(
-            owner.clone(),
-            Arc::new(Observations(observations)),
-            Arc::new(|| Ok(1900)),
-            options,
-            Arc::new(move |_| Ok(native_driver(g.clone(), t.clone(), &driver_options))),
-        )
-        .unwrap();
-        let start = w.start(&fence, 100_000).unwrap();
-        gate.entered().await;
-        let api = {
-            let state = owner.lock().unwrap();
-            let binding = state.store().runtime_binding(&id).unwrap().unwrap();
-            state
-                .store()
-                .runtime_binding_identities(&binding.id)
-                .unwrap()
-                .into_iter()
-                .find(|identity| identity.role == "api")
-                .unwrap()
-        };
-        let compiler_seen = Arc::new(AtomicBool::new(false));
-        let builds = capyctl_adapters::kernel_builds::BuildWatch::every(
-            Duration::from_millis(1),
-            Arc::new(Compiling(tools.clone(), compiler_seen.clone())),
-            api,
-        );
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !compiler_seen.load(Ordering::SeqCst) {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        })
-        .await
-        .expect("owned compiler was not observed during loading");
-        let stop = w
-            .commands()
-            .administrative_stop(
-                "owner",
-                &id,
-                fence.revision,
-                "stop-associated-loading",
-                10_000,
+        for build_failure in [false, true] {
+            let (dir, owner, fence, observations) = setup().await;
+            let id = fence.deployment_id.clone();
+            let gate = Gate::new(false);
+            *gate.association.lock().unwrap() = Some(owner.clone());
+            let tools = ScriptedTool::proving();
+            let (g, t, options) = (gate.clone(), tools.clone(), native_options());
+            let driver_options = options.clone();
+            let w = OwnedCoordinator::spawn(
+                owner.clone(),
+                Arc::new(Observations(observations)),
+                Arc::new(|| Ok(1900)),
+                options,
+                Arc::new(move |_| {
+                    let first = t.terminations().is_empty();
+                    let gate = if first {
+                        g.clone()
+                    } else {
+                        let fresh = Gate::new(false);
+                        fresh.release.add_permits(1);
+                        fresh
+                    };
+                    let mut driver = native_driver(gate, t.clone(), &driver_options);
+                    if first && build_failure {
+                        // The fake defers loading Stop so the builder's failure,
+                        // not cancellation, must pass through native conclusion.
+                        Arc::get_mut(&mut driver).unwrap().tools = None;
+                    }
+                    Ok(driver)
+                }),
             )
             .unwrap();
-        until_operation(&owner, stop.operation_id(), "succeeded").await;
-        let stopped = tools.terminations();
-        assert_eq!(stopped.len(), 1);
-        assert!(stopped[0].iter().any(|p| p.role == "worker-0"));
-        assert_eq!(held_bindings(&dir, &id), 0);
-        assert_eq!(
-            deployment_states(&owner, &id),
-            ("stopped".into(), "stopped".into())
-        );
-        let operation = owner
-            .lock()
-            .unwrap()
-            .store()
-            .get_operation(start.operation_id())
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            operation.state,
-            capyctl_store::deployments::OpState::Succeeded
-        );
-        assert_eq!(operation.error_code, None);
-        assert!(!gate.active.load(Ordering::SeqCst));
-        drop(builds);
-        w.shutdown().await.unwrap();
+            let start = w.start(&fence, 100_000).unwrap();
+            gate.entered().await;
+            let stop = w
+                .commands()
+                .administrative_stop(
+                    "owner",
+                    &id,
+                    fence.revision,
+                    "stop-associated-loading",
+                    10_000,
+                )
+                .unwrap();
+            if build_failure {
+                let reason = kernel_build_timeout_reason().await;
+                *gate.failure.lock().unwrap() = Some(reason);
+                gate.release.add_permits(1);
+            }
+            until_operation(&owner, stop.operation_id(), "succeeded").await;
+            let stopped = tools.terminations();
+            assert_eq!(stopped.len(), 1);
+            assert!(stopped[0].iter().any(|p| p.role == "worker-0"));
+            assert_eq!(held_bindings(&dir, &id), 0);
+            assert_eq!(
+                deployment_states(&owner, &id),
+                ("stopped".into(), "stopped".into())
+            );
+            let operation = owner
+                .lock()
+                .unwrap()
+                .store()
+                .get_operation(start.operation_id())
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                operation.state,
+                capyctl_store::deployments::OpState::Succeeded
+            );
+            assert_eq!(operation.error_code, None);
+            assert!(!gate.active.load(Ordering::SeqCst));
+            if build_failure {
+                assert_eq!(
+                    gate.release.available_permits(),
+                    0,
+                    "the builder returned its failure"
+                );
+            }
+            running(&w).await;
+            let restarted = w
+                .commands()
+                .start(
+                    "owner",
+                    &id,
+                    fence.revision,
+                    "start-after-build-stopped",
+                    10_000,
+                )
+                .unwrap();
+            until_operation(&owner, restarted.operation_id(), "succeeded").await;
+            w.shutdown().await.unwrap();
+        }
     }
 
     // T10 T38: explicit instance Stop and the role/host drain path use the

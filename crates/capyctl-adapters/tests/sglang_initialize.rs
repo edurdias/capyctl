@@ -755,13 +755,8 @@ async fn a_deadline_during_an_observed_build_reports_observations() {
     let RuntimeError::Uncertain(reason) = error else {
         panic!("build expiry must retain ownership: {error:?}");
     };
-    assert!(reason.starts_with("kernel_build_timeout:"), "{reason}");
     assert!(
-        reason.contains("owned compiler processes were observed"),
-        "{reason}"
-    );
-    assert!(
-        reason.contains("CapyCTL does not remove the engine's kernel cache"),
+        capyctl_domain::diagnostics::is_kernel_build_timeout(&reason),
         "{reason}"
     );
     assert!(reason.len() < 256, "{reason}");
