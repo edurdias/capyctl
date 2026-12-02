@@ -4,10 +4,10 @@ set -euo pipefail
 umask 077
 HERE=$(cd "$(dirname "$0")" && pwd)
 TARGET='' SSH_PORT=22 OUT='' ONLY=all SKIP_SETUP=0 KEEP=0 PURGE_ONLY=0 DRY=0
-MAX_SECONDS=28200 BINARY='' REMOTE_BINARY='' ENGINES='' FUNCTIONAL_ONLY=0
+MAX_SECONDS=28200 BINARY='' REMOTE_BINARY='' ENGINES='' FUNCTIONAL_ONLY=0 LOCAL=0
 HOST_CODE='' HOST_B_FREED=0
 SESSION_NAME=${V020_SESSION_NAME:-}
-usage() { echo 'usage: run.sh (--host a|b | --ssh TARGET) (--binary PATH | --remote-binary PATH) --out DIR [--host-b-freed] [--ssh-port N] [--only rows] [--skip-setup] [--keep] [--purge-only] [--dry-run] [--max-seconds N] [--engines FILE] [--functional-only]' >&2; exit 2; }
+usage() { echo 'usage: run.sh (--host a|b | --ssh TARGET | --local) (--binary PATH | --remote-binary PATH) --out DIR [--host-b-freed] [--ssh-port N] [--only rows] [--skip-setup] [--keep] [--purge-only] [--dry-run] [--max-seconds N] [--engines FILE] [--functional-only]' >&2; exit 2; }
 while [ $# -gt 0 ]; do
   case $1 in
     --host|--ssh|--binary|--remote-binary|--out|--ssh-port|--only|--max-seconds|--engines)
@@ -21,10 +21,12 @@ while [ $# -gt 0 ]; do
       esac; shift ;;
     --skip-setup) SKIP_SETUP=1 ;; --keep) KEEP=1 ;; --purge-only) PURGE_ONLY=1 ;;
     --host-b-freed) HOST_B_FREED=1 ;;
+    --local) LOCAL=1 ;;
     --dry-run) DRY=1 ;; --functional-only) FUNCTIONAL_ONLY=1 ;; *) usage ;;
   esac
   shift
 done
+[ "$LOCAL" = 0 ] || { [ -z "$TARGET" ] && [ -z "$HOST_CODE" ]; } || usage
 if [ -n "$HOST_CODE" ]; then
   [ -z "$TARGET" ] && [[ $HOST_CODE = a || $HOST_CODE = b ]] || usage
   [ "$HOST_CODE" != b ] || [ "$HOST_B_FREED" = 1 ] || { echo 'BLOCKED: host B requires current owner release (--host-b-freed)' >&2; exit 2; }
@@ -43,8 +45,11 @@ if [ -n "$HOST_CODE" ]; then
   . "$HERE/../matrix/lib.sh"
   TARGET=$(resolve_host "$HOST_CODE")
 fi
-[ -n "$TARGET" ] && [ -n "$OUT" ] || usage
-[[ $TARGET =~ ^([A-Za-z0-9_.-]+@)?[A-Za-z0-9_.:-]+$ ]] || usage
+[ -n "$OUT" ] || usage
+if [ "$LOCAL" = 0 ]; then
+  [ -n "$TARGET" ] || usage
+  [[ $TARGET =~ ^([A-Za-z0-9_.-]+@)?[A-Za-z0-9_.:-]+$ ]] || usage
+fi
 [[ $SESSION_NAME =~ ^[A-Za-z0-9_.-]*$ ]] || usage
 if [ "$FUNCTIONAL_ONLY" = 1 ]; then
   [ "$SKIP_SETUP" = 1 ] && [ -f "$ENGINES" ] || { echo 'functional-only requires --skip-setup --engines FILE' >&2; exit 2; }
@@ -55,8 +60,27 @@ if [ "$PURGE_ONLY" = 0 ]; then
 fi
 SSH=(ssh -p "$SSH_PORT" -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 "$TARGET")
 RSYNC_SSH="ssh -p $SSH_PORT -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=2"
-remote() { timeout --kill-after=5 210 "${SSH[@]}" "$@"; }
-copy() { timeout --kill-after=5 120 rsync --checksum --fsync --timeout=30 -e "$RSYNC_SSH" "$@"; }
+remote() {
+  if [ "$LOCAL" = 1 ]; then
+    timeout --kill-after=5 210 bash -c "$*"
+  else
+    timeout --kill-after=5 210 "${SSH[@]}" "$@"
+  fi
+}
+copy() {
+  if [ "$LOCAL" = 1 ]; then
+    local arg
+    local -a args=()
+    for arg in "$@"; do
+      # Transport paths below are all home-relative, with an empty local target.
+      case $arg in :*) arg="$HOME/${arg#:}" ;; esac
+      args+=("$arg")
+    done
+    timeout --kill-after=5 120 rsync --checksum --fsync --timeout=30 "${args[@]}"
+  else
+    timeout --kill-after=5 120 rsync --checksum --fsync --timeout=30 -e "$RSYNC_SSH" "$@"
+  fi
+}
 mkdir -p "$OUT"
 chmod 700 "$OUT"
 python3 - "$OUT" <<'PY'
