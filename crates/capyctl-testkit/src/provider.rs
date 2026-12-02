@@ -89,7 +89,10 @@ pub fn fake_bindings(
     runtime_dir: PathBuf,
 ) -> Arc<dyn EngineBindings> {
     Arc::new(FakeBindings {
-        profile: ProfileBindings::new(log_dir, runtime_dir).with_device_totals(fake_cards()),
+        profile: ProfileBindings::new(log_dir, runtime_dir)
+            .with_device_totals(fake_cards())
+            // T22: a synthetic boot publication; the Fake observes no real GPU.
+            .with_placement_inventory(Some("a".repeat(64))),
         clock,
         members: None,
     })
@@ -116,7 +119,9 @@ pub fn fake_bindings_with_members(
     members: Vec<capyctl_domain::completion::ProcessIdentity>,
 ) -> Arc<dyn EngineBindings> {
     Arc::new(FakeBindings {
-        profile: ProfileBindings::new(log_dir, runtime_dir).with_device_totals(fake_cards()),
+        profile: ProfileBindings::new(log_dir, runtime_dir)
+            .with_device_totals(fake_cards())
+            .with_placement_inventory(Some("a".repeat(64))),
         clock,
         members: Some(members),
     })

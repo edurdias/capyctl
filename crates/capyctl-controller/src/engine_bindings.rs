@@ -47,6 +47,9 @@ pub struct ProfileBindings {
     /// (`<state>/lmcache/<incarnation>`, SGLang's connector configuration).
     /// Without one a launch the store planned with a server is refused.
     lmcache: Option<capyctl_agent::rendezvous::RendezvousRoot>,
+    /// SPEC §3.2 / T22: this role boot's published placement constraint.
+    /// A kept revision's inventory digest is historical, not launch authority.
+    placement_inventory_digest: Option<String>,
 }
 
 impl ProfileBindings {
@@ -55,8 +58,8 @@ impl ProfileBindings {
     /// effective configuration, because both are properties of this installation
     /// rather than of the deployment that was admitted.
     ///
-    /// Nothing else is taken: every other input to a launch comes from the frozen
-    /// profile the deployment was admitted against.
+    /// Deployment settings come from the frozen profile. Boot-scoped placement
+    /// evidence must additionally be supplied with `with_placement_inventory`.
     pub fn new(log_dir: PathBuf, runtime_dir: PathBuf) -> Self {
         Self {
             log_dir,
@@ -72,6 +75,7 @@ impl ProfileBindings {
                 capyctl_adapters::host_memory::read_host_memory().map_err(|error| error.to_string())
             }),
             lmcache: None,
+            placement_inventory_digest: None,
         }
     }
 
@@ -80,6 +84,13 @@ impl ProfileBindings {
     /// sized against the wrong memory.
     pub fn with_device_totals(mut self, totals: std::collections::BTreeMap<u32, i64>) -> Self {
         self.device_totals = totals;
+        self
+    }
+
+    /// SPEC §3.2: supplied only after this boot's inventory publication. An
+    /// absent publication never falls back to a kept revision's digest.
+    pub fn with_placement_inventory(mut self, digest: Option<String>) -> Self {
+        self.placement_inventory_digest = digest;
         self
     }
 
@@ -548,6 +559,34 @@ impl EngineBindings for ProfileBindings {
     }
 
     fn spec(&self, work: &InitializeWork) -> Result<AdapterSpec, CoordinatorError> {
+        // SPEC §3.2 / T22 T33: only this boot's publication authorizes a
+        // new SGLang launch; the accepted revision is historical evidence.
+        let digest = if work.effective().profile.engine == Engine::Sglang {
+            Some(
+                self.placement_inventory_digest
+                    .as_deref()
+                    .ok_or(CoordinatorError::PlacementInventoryUnpublished)?,
+            )
+        } else {
+            None
+        };
+        self.build_spec(work, digest)
+    }
+
+    fn spec_retained(&self, work: &InitializeWork) -> Result<AdapterSpec, CoordinatorError> {
+        // SPEC §13.2 / T33: rebuild the already-owned runtime against its
+        // accepted placement, not a new boot's inventory. NoLaunch fences
+        // this spec from starting another engine.
+        self.build_spec(work, None)
+    }
+}
+
+impl ProfileBindings {
+    fn build_spec(
+        &self,
+        work: &InitializeWork,
+        placement_inventory_digest: Option<&str>,
+    ) -> Result<AdapterSpec, CoordinatorError> {
         let effective = work.effective();
         let profile = &effective.profile;
         match profile.engine {
@@ -629,10 +668,15 @@ impl EngineBindings for ProfileBindings {
                 let served_name = effective.routes.first().cloned().ok_or_else(|| {
                     CoordinatorError::Service("the deployment serves no route".into())
                 })?;
-                // Discrete GPU design §6: sized against the card's total.
+                // SPEC §§3.2, 13.2: new launches overlay this boot's
+                // publication; retained runtimes keep the accepted digest.
+                let mut launch_effective = self.sized(work)?;
+                if let Some(digest) = placement_inventory_digest {
+                    launch_effective.host.device_inventory_digest = Some(digest.to_owned());
+                }
                 let frozen = Box::new(crate::native_launch::frozen_for_launch(
                     work,
-                    &self.sized(work)?,
+                    &launch_effective,
                     served_name,
                     inference_ref.clone(),
                     admin_ref.clone(),

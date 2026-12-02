@@ -3940,10 +3940,13 @@ mod native {
             Arc::new(Observations(observations)),
             Arc::new(|| Ok(realtime_ms())),
             CoordinatorOptions::default(),
-            Arc::new(ProfileBindings::new(
-                log_dir.path().to_path_buf(),
-                runtime_dir.path().to_path_buf(),
-            )),
+            Arc::new(
+                ProfileBindings::new(
+                    log_dir.path().to_path_buf(),
+                    runtime_dir.path().to_path_buf(),
+                )
+                .with_placement_inventory(Some("a".repeat(64))),
+            ),
             Arc::new(move |association, _policy| {
                 *factory_tool.association.lock().unwrap() = Some(association);
                 factory_tool.clone() as Arc<dyn capyctl_adapters::traits::OwnedProcessLaunch>
@@ -4202,10 +4205,13 @@ mod native {
                 retry_cooldown: Duration::from_millis(20),
                 ..Default::default()
             },
-            Arc::new(ProfileBindings::new(
-                log_dir.path().to_path_buf(),
-                runtime_dir.path().to_path_buf(),
-            )),
+            Arc::new(
+                ProfileBindings::new(
+                    log_dir.path().to_path_buf(),
+                    runtime_dir.path().to_path_buf(),
+                )
+                .with_placement_inventory(Some("a".repeat(64))),
+            ),
             Arc::new(move |_, _| factory_tool.clone() as Arc<dyn OwnedProcessLaunch>),
         )
         .unwrap();
@@ -4423,4 +4429,118 @@ async fn an_adopted_vllm_launch_uses_only_the_keys_it_launched_with() {
         bindings.seen.lock().unwrap().pop().unwrap(),
         (Some(hex::encode(inference)), Some(hex::encode(admin))),
     );
+}
+
+// T22 T33 / SPEC §§3.2, 13.2: a failed boot inventory collector closes new
+// launches, not the adoption runtime and owned-process cleanup Stop needs.
+#[tokio::test]
+async fn an_adopted_sglang_runtime_without_boot_inventory_still_cleans_up_but_cannot_launch() {
+    use crate::engine_bindings::ProfileBindings;
+    use crate::installation_gate::{EmbeddedInstallations, InstalledBindings};
+    use capyctl_domain::completion::ProcessIdentity;
+    use capyctl_store::ordinary_lifecycle::cleanup::{CleanupExecutionContext, CleanupMode};
+    use capyctl_store::secrets::SecretRole;
+    use serde_json::{json, Value};
+
+    let (_dir, owner, _, _) = setup().await;
+    let source: Value = serde_json::from_str(include_str!(
+        "../../../capyctl-config/tests/fixtures/effective-sglang-golden.json"
+    ))
+    .unwrap();
+    let mut host = source["input"]["host"].clone();
+    host["device_inventory_digest"] = json!("a".repeat(64));
+    let work = {
+        let o = owner.lock().unwrap();
+        let receipt = o
+            .store()
+            .create_stopped_managed_configuration(
+                o.session(),
+                "owner",
+                "retained-sglang",
+                &json!({"config": source["input"]["deployment"]}).to_string(),
+                &host,
+                1700,
+            )
+            .unwrap();
+        let fence = DeploymentFence {
+            deployment_id: receipt.deployment_id,
+            revision: receipt.revision,
+            generation: receipt.generation,
+        };
+        o.store()
+            .accept_start(o.session(), &fence, 1800, 10_000)
+            .unwrap();
+        let work = o.store().next_initialize(o.session()).unwrap().unwrap();
+        for role in [SecretRole::Inference, SecretRole::Admin] {
+            o.store()
+                .store_engine_key(
+                    work.binding_id(),
+                    work.incarnation(),
+                    &capyctl_store::secrets::new_engine_key(),
+                    role,
+                )
+                .unwrap();
+        }
+        work
+    };
+    let bindings = Arc::new(InstalledBindings::new(
+        Arc::new(ProfileBindings::new(
+            std::path::PathBuf::from("/tmp/capyctl-test-logs"),
+            std::path::PathBuf::from("/tmp/capyctl-test-runtime"),
+        )),
+        EmbeddedInstallations::new(),
+    ));
+    assert!(matches!(
+        bindings.spec(&work),
+        Err(CoordinatorError::PlacementInventoryUnpublished)
+    ));
+    assert!(bindings.checkpoint_verifier().is_some());
+
+    let identity = ProcessIdentity {
+        role: "api".into(),
+        pid: 0x7FFF_FFF0,
+        boot_id: std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+            .unwrap()
+            .trim()
+            .to_owned(),
+        start_ticks: 1,
+    };
+    let tools = capyctl_testkit::ScriptedTool::proving();
+    let factory_tools = tools.clone();
+    let association = Arc::new(Mutex::new(None));
+    let captured = association.clone();
+    let factory = super::local_adoption::factory(
+        owner,
+        bindings.clone(),
+        Arc::new(move |no_launch, _| {
+            *captured.lock().unwrap() = Some(no_launch);
+            factory_tools.clone()
+        }),
+        Arc::new(|| Ok(1900)),
+        Duration::from_millis(1),
+    );
+    let driver = factory(&work)
+        .expect("missing boot inventory must not prevent an owned runtime from being rebuilt");
+    let no_launch = association.lock().unwrap().take().unwrap();
+    assert!(no_launch.persist_api_identity(&identity).is_err());
+    assert!(no_launch.persist_lmcache_identity(&identity).is_err());
+    let evidence = (driver.cleanup)(CleanupExecutionContext {
+        operation_id: work.operation_id().to_owned(),
+        step_id: "retained-stop".into(),
+        binding_id: work.binding_id().to_owned(),
+        incarnation: work.incarnation().to_owned(),
+        fence: work.fence().clone(),
+        identities: vec![identity.clone()],
+        issued_at_ms: 1900,
+        deadline_ms: 10_000,
+        mode: CleanupMode::TerminateOwned,
+    })
+    .await
+    .expect("Stop can still terminate and prove the retained process group gone");
+    assert_eq!(evidence.identities, vec![identity.clone()]);
+    assert_eq!(tools.terminations(), vec![vec![identity]]);
+    assert!(matches!(
+        bindings.spec(&work),
+        Err(CoordinatorError::PlacementInventoryUnpublished)
+    ));
 }

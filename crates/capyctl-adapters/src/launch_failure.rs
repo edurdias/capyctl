@@ -193,6 +193,27 @@ pub fn summary(engine_output: &str, exit: Option<EngineExit>) -> String {
         );
         return text;
     }
+    // T22: only closed placement codes leave the protected startup boundary.
+    // Never quote an exception, mapping, path or digest from the engine line.
+    for code in [
+        "placement_mapping_missing",
+        "placement_digest_mismatch",
+        "placement_observation_failed",
+        "placement_failed",
+    ] {
+        if engine_output.lines().any(|line| {
+            line.trim()
+                .strip_prefix("sglang_startup_failed: ")
+                .is_some_and(|tail| {
+                    tail.strip_prefix(code)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', ':']))
+                })
+        }) {
+            text.push_str("; ");
+            text.push_str(code);
+            return text;
+        }
+    }
     // Name as many refused options as the bound allows.
     let mut options = rejected_options(engine_output);
     while !options.is_empty() {
@@ -431,6 +452,36 @@ mod tests {
         );
         assert!(!text.contains("mystery") && !text.contains("42"));
         assert!(text.len() <= MAX_SUMMARY_BYTES);
+    }
+
+    // T22: placement startup summaries carry only a closed code.
+    #[test]
+    fn placement_startup_failures_do_not_quote_engine_details() {
+        for code in [
+            "placement_mapping_missing",
+            "placement_digest_mismatch",
+            "placement_observation_failed",
+            "placement_failed",
+        ] {
+            let output = format!("sglang_startup_failed: {code}: secret /private/path digest=abc");
+            let text = summary(&output, Some(EngineExit::Code(1)));
+            assert_eq!(
+                text,
+                format!("the engine exited before readiness with exit code 1; {code}")
+            );
+            assert!(text.len() <= MAX_SUMMARY_BYTES);
+            assert_eq!(
+                capyctl_domain::diagnostics::classify(Some("launch_failed"), &text),
+                Some(code)
+            );
+        }
+        assert_eq!(
+            summary(
+                "sglang_startup_failed: placement_mapping_missing_unknown",
+                None
+            ),
+            "the engine exited before readiness"
+        );
     }
 
     // T29 #198: the protected SGLang entry's import failure is named by its

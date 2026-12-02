@@ -68,7 +68,9 @@ _CODES = frozenset({"invalid_descriptor", "invalid_credentials", "descriptor_io"
                     # The composition gates' own closed categories, surfaced
                     # verbatim through LaunchError when a gate refuses.
                     "invalid_launch_spec", "plugin_closure_failed",
-                    "placement_failed",
+                    "placement_mapping_missing", "placement_digest_mismatch",
+                    "placement_observation_failed",
+                    "placement_failed",  # Compatibility classification only.
                     # ADR 0008: a capability this launch depends on is missing
                     # from the installation (engine_capabilities.py).
                     "capability_missing:core", "capability_missing:deep_park",
@@ -672,6 +674,8 @@ def _placement_mapping(spec, digest):
     public = json.loads(spec._public_json)
     device = public["device"]
     visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if not visible:
+        return None
     several = "devices" in public
     uuids = tuple(visible.split(",")) if several and type(visible) is str else ()
     return TrustedDeviceMapping(
@@ -709,11 +713,11 @@ def _verified_native_contract(spec):
         try:
             # The mapping is the placement gate's own input, so an assembly
             # failure (for example a descriptor shape this boundary does not
-            # accept) folds into the gate's closed placement_failed category,
-            # never the blanket startup_error.
+            # accept) means no trusted mapping could be assembled, never the
+            # blanket startup_error.
             mapping = _placement_mapping(spec, spec._placement_digest)
         except Exception:
-            raise composition.NativeCompositionError("placement_failed") from None
+            raise composition.NativeCompositionError("placement_mapping_missing") from None
         return composition.compose(spec, trusted_mapping=mapping,
                                    placement_digest=spec._placement_digest)
     except composition.NativeCompositionError as error:

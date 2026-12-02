@@ -67,6 +67,26 @@ const HINTS: &[(&str, &str)] = &[
         "SGLang could not be imported from its environment's site-packages; check that the environment's python3 can import sglang.srt.entrypoints.http_server, repair what it names, and start again",
     ),
     (
+        "placement_inventory_unpublished",
+        "the host's GPU inventory has not been published during this role boot; wait for inventory publication, or resolve the inventory collection failure and restart the host role",
+    ),
+    (
+        "placement_mapping_missing",
+        "the launch has no trusted logical-to-physical GPU mapping; check the host's inventory publication and selected GPU identities before starting again",
+    ),
+    (
+        "placement_digest_mismatch",
+        "the launch's GPU inventory digest differs from fresh inventory; read this boot's publication with authenticated GET /management/v1/hosts/<host>/config (settings path device_inventory_digest), check an outdated pin, then restart the host role. No CLI/API view exposes the launch-frozen digest",
+    ),
+    (
+        "placement_observation_failed",
+        "CapyCTL could not observe the selected GPUs; check the host's NVIDIA inventory, device visibility and GPU identities before starting again",
+    ),
+    (
+        "placement_failed",
+        "the launch's GPU placement could not be verified; check the host's NVIDIA inventory, selected GPUs and device_inventory_digest pin before starting again",
+    ),
+    (
         "checkpoint_mismatch",
         "the checkpoint's digest is not the one declared or recorded for this revision. A declared model.content_fingerprint of the form sha256:<64 hex> is CapyCTL's checkpoint digest over every file under the model directory, not a file hash: `capyctl status deployment <name>` shows the measured one; set the field to it, or leave it out and CapyCTL measures it. Otherwise the checkpoint changed on the host: restore it, or deploy a new revision so it is measured again",
     ),
@@ -377,6 +397,23 @@ mod tests {
         assert!(operator_hint("engine_import_failed")
             .unwrap()
             .contains("sglang.srt.entrypoints.http_server"));
+    }
+
+    // T22: placement refusals retain distinct operator actions, including old hosts.
+    #[test]
+    fn placement_startup_failures_have_specific_hints() {
+        for code in [
+            "placement_inventory_unpublished",
+            "placement_mapping_missing",
+            "placement_digest_mismatch",
+            "placement_observation_failed",
+            "placement_failed",
+        ] {
+            let reason = format!("the engine exited before readiness; {code}");
+            assert_eq!(classify(Some("launch_failed"), &reason), Some(code));
+            assert_eq!(classify(Some(code), ""), Some(code));
+            assert!(operator_hint(code).is_some());
+        }
     }
 
     // T16 (found live 2026-10-03; SPEC §13.3 amended 2026-10-08): every

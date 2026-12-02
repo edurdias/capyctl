@@ -146,8 +146,8 @@ pub(super) async fn run(
 ) -> WorkerStatus {
     // SPEC §13.2: on server restart, reconcile before dispatch. A remote worker
     // first adopts the remote launches its retired session left behind.
-    if shared.adopt_remote {
-        match native_failure::adopt_retired_remote_launches(&shared, &factory).await {
+    if let Some(adoption) = shared.remote_adoption.as_ref() {
+        match native_failure::adopt_retired_remote_launches(&shared, adoption).await {
             Ok(adopted) if !adopted.is_empty() => {
                 for launch in adopted {
                     shared.pause(launch);
@@ -168,7 +168,7 @@ pub(super) async fn run(
     }
     // W12, SPEC §13.2: resume the Stops a retired session accepted but never
     // finished, so their engines can still be stopped and released.
-    let remote_cleanups = shared.adopt_remote.then(|| factory.clone());
+    let remote_cleanups = shared.remote_adoption.clone();
     let local_cleanups = shared.local_adoption.clone();
     if remote_cleanups.is_some() || local_cleanups.is_some() {
         if let Err(error) = cleanup_adoption::adopt_retired_cleanups(

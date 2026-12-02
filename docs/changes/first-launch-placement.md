@@ -1,0 +1,17 @@
+# Status: First SGLang launch after a cold start — 2026-12-02 (branch `fix/302-first-launch-placement`)
+
+I fixed #302 for 0.2.0. Under SPEC §§3.2, 9.2 and T22/T33, a new SGLang launch freezes this role boot's inventory publication, not the digest in a kept deployment's effective snapshot. The snapshot retains the host facts recorded when the revision was accepted. Missing publication refuses before launch with the typed, retryable `placement_inventory_unpublished`; enrolled hosts use their current approved publication, and explicit operator pins remain constraints checked against fresh inventory.
+
+The publication prerequisite applies to new launches, not reconstruction of already-owned runtimes. A failed collector must not strand an existing engine or prevent Stop and verified cleanup; retained-only binding reconstruction grants no new launch authority.
+
+The boot-to-launch regression restarts a role over kept state with a changed collector digest, then builds the first launch of the kept revision through production bindings. Before the fix it froze the previous boot's digest; after the fix it uses the new publication while leaving the accepted snapshot unchanged. Publication itself was already synchronous before the coordinator starts, and managed runtime refresh precedes collection. Reapplying a document against the new publication explains the reported successful retry as an inference, not a proven history of those machines.
+
+Native placement checks remain mandatory and fresh. Refusals distinguish `placement_mapping_missing`, `placement_digest_mismatch` and `placement_observation_failed`, with matching Rust classification and CLI/web reason and action text. Digests are not credentials, but the native error channel remains code-only: neither digest nor arbitrary exception text is emitted through it. Published facts remain inspectable through authenticated host and effective-configuration views.
+
+The authenticated `GET /management/v1/hosts/<host>/config` reports the current publication in the `settings` entry whose `path` is `device_inventory_digest`. `capyctl inspect deployment <name> --effective --format json` reports the revision's acceptance snapshot at `effective.host.device_inventory_digest`, not the launch-frozen digest. There is no CLI/API view of that launch-side value today; this fix does not add one.
+
+The regression passed after failing before the fix; the runtime CI step passed 432 tests. Scoped Rust publication, remote-session, retained-recovery, diagnostic and CLI regressions passed, as did formatting and touched-crate Clippy. The locked CI-shaped gate passed every step, including workspace unit tests, workspace Clippy and 258 web tests. CPU and Fake-engine tests are not qualification. The remaining live check is to restart the role after a reboot, or in a new container with its retained host identity and state, start a kept SGLang deployment once without reapplying its document, and expect success on that first attempt. A genuinely changed standalone hostname still requires the existing `host_name_changed` recovery; this fix does not bypass it.
+
+# Release note: Fixes
+
+- **The first SGLang launch after a cold start uses the current GPU inventory (#302).** Kept deployments no longer assert a previous boot's inventory digest. A missing publication is retryable, and placement refusals name a missing mapping, a digest mismatch or a failed observation, with an action to take.

@@ -109,6 +109,20 @@ The controller decides what should run. The agent may reject an unsafe or unauth
 
 **Remote:** `capyctl start server` runs the server; `capyctl start host` runs one agent per managed host. The server may be GPU-less. An agent establishes an authenticated connection to the server and controls engines locally.
 
+For NVIDIA placement, each role boot MUST collect and publish its own inventory
+before a new SGLang launch can be built, including a launch of a kept deployment.
+The launch MUST freeze this boot's publication, not the inventory digest retained
+in the deployment's effective snapshot. That snapshot remains a record of the
+host facts at revision acceptance, not authority for another boot. If publication
+is unavailable, launch MUST remain closed with the retryable category
+`placement_inventory_unpublished`. An explicit operator `device_inventory_digest`
+pin remains a constraint, never silently replaced by an observation; it still has
+to match fresh inventory. Enrolled hosts publish their current preparation before
+they become eligible for a new launch.
+This new-launch prerequisite MUST NOT prevent reconstruction of an already-owned
+runtime for observation, Stop or verified cleanup; retained-only reconstruction
+grants no permission to launch a process.
+
 **Mixed:** the server may manage an embedded local host plus remote hosts. Client-only machines need the executable and credentials, not a running agent.
 
 ```text
@@ -570,6 +584,16 @@ The vLLM adapter wraps this in CapyCTL admission and resource checks. Waking all
 SGLang documents memory-saver startup support, release/resume APIs, no ongoing requests before release, and disk-based weight updates. Releasing KV invalidates live cache contents [S3]. Verify its actual release, retained-copy, and restoration behavior on authorized hardware rather than assigning vLLM level numbers to it.
 
 Use the same controller, launcher, resource contracts, queues, and conformance tests. SGLang is not postponed behind a dashboard, plugin marketplace, or a general cluster scheduler. Restart-only support is valid when the declared tier is `restart_only`. A build whose launch-time probe lacks the memory saver hooks or the release, resume and reload routes still serves `restart_only`; a `deep` launch or a Park on it is refused with `capability_missing:deep_park` and the launch left unchanged (§8.1).
+
+Placement remains asserted against fresh NVIDIA inventory at the native gate.
+Native startup refusals use closed categories, never exception text or input
+values: `placement_mapping_missing` for a missing trusted device mapping,
+`placement_digest_mismatch` for disagreement with the launch's published digest,
+and `placement_observation_failed` when the observation cannot be completed.
+Although inventory digests are not credentials, this code-only channel does not
+disclose either digest; the authenticated host and effective-configuration views
+remain the places to inspect published facts. The legacy `placement_failed`
+category remains readable for older runtime logs.
 
 *Amended 2026-10-22 by [ADR 0033](design/adr/0033-lmcache.md) §7 (owner decision 2026-10-21):* with LMCache (ADR 0033), a parking residency uses LMCache only on an engine version, model type and GPU combination qualified live for it; on any other combination the deployment keeps its residency and runs without LMCache. A `restart_only` deployment uses LMCache, and its LMCache server survives the restart.
 
@@ -1386,7 +1410,7 @@ Every requirement below needs an automated test where feasible; real-engine and 
 | T19 | Fairness and queue bounds | Busy A cannot reset the window forever; byte/count limits and deadlines enforced. |
 | T20 | Park/reload timeout or partial failure | No blind repeated collective; reconcile, quarantine, or verified restart. |
 | T21 | vLLM experimental-controls policy | Development controls enabled by default for deep parking and refused when the host opts out (`security.deep_park: disabled`; standalone `CAPYCTL_DEEP_PARK=off`); omitted policy enables; controls reachable only on loopback with the per-launch key; no public admin passthrough; status shows the experimental-controls surface (ADR 0012). |
-| T22 | SGLang conformance | Same domain/controller tests pass; no assumption of vLLM sleep semantics. A custom build that keeps the probed shapes launches `restart_only` and `deep`; one missing the saver hooks refuses `deep` and Park with `capability_missing:deep_park` and serves `restart_only`; installation drift is flagged, refused only under `installation_drift: refuse` (§8.1). |
+| T22 | SGLang conformance | Same domain/controller tests pass; no assumption of vLLM sleep semantics. A custom build that keeps the probed shapes launches `restart_only` and `deep`; one missing the saver hooks refuses `deep` and Park with `capability_missing:deep_park` and serves `restart_only`; installation drift is flagged, refused only under `installation_drift: refuse` (§8.1). A role restarted over kept state with a different boot inventory builds the first kept-deployment launch with this boot's published digest, without reapplying the deployment; absent publication refuses retryably before launch. Enrolled-host reattachment uses the new publication; explicit operator pins remain constraints. The fresh native gate distinguishes missing mapping, digest mismatch and failed observation using only closed codes (§§3.2, 9.2). |
 | T23 | Peak activation versus steady state | Candidate blocked when transient demand exceeds the available budget. |
 | T24 | Retained private host caches: 9 + 8 > 16 GiB | Admission blocked until supported reclamation is verified. |
 | T25 | Shared cache ownership | Physical service counted once; clients subject to their quotas; one client cannot stop all users. |

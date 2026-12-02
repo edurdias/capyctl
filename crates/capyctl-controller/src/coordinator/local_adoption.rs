@@ -67,7 +67,7 @@ pub(super) fn factory(
 ) -> DriverFactory {
     Arc::new(move |work: &InitializeWork| {
         let declared = work.effective().profile.engine;
-        let mut spec = bindings.spec(work)?;
+        let mut spec = bindings.spec_retained(work)?;
         {
             let owner = owner.lock().map_err(|error| {
                 drop(error);

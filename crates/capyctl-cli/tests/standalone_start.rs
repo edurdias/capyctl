@@ -1285,6 +1285,7 @@ impl EngineProvider for Provider {
             runtime_dir,
             Default::default(),
             support::test_memory(),
+            None,
         )
     }
 
@@ -1295,6 +1296,7 @@ impl EngineProvider for Provider {
         runtime_dir: std::path::PathBuf,
         totals: std::collections::BTreeMap<u32, i64>,
         memory: capyctl_cli::host_observation::MemoryReader,
+        _placement_inventory_digest: Option<String>,
     ) -> Arc<dyn capyctl_controller::coordinator::EngineBindings> {
         assert!(
             totals.is_empty(),
@@ -1303,7 +1305,9 @@ impl EngineProvider for Provider {
         Arc::new(Bindings {
             profile: capyctl_controller::ProfileBindings::new(log_dir.clone(), runtime_dir.clone())
                 .with_device_totals(totals)
-                .with_memory_reader(memory),
+                .with_memory_reader(memory)
+                // T52: this Fake installation supplies a synthetic publication.
+                .with_placement_inventory(Some("a".repeat(64))),
             fake: capyctl_testkit::fake_bindings(clock, log_dir, runtime_dir),
         })
     }

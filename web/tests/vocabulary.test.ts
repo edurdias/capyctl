@@ -186,6 +186,24 @@ describe('refusal vocabulary', () => {
   });
 });
 
+// T22: placement startup failures have fixed, distinct reasons and recovery actions.
+describe('placement startup vocabulary', () => {
+  it.each([
+    ['placement_inventory_unpublished', 'has not been published', 'Wait for inventory publication'],
+    ['placement_mapping_missing', 'logical-to-physical GPU mapping', 'inventory publication'],
+    ['placement_digest_mismatch', 'differs from the host’s fresh inventory', 'authenticated GET /management/v1/hosts/<host>/config'],
+    ['placement_observation_failed', 'could not observe the selected GPUs', 'device visibility'],
+    ['placement_failed', 'could not be verified', 'device_inventory_digest pin'],
+  ])('%s explains the failure without engine details', (code, reason, action) => {
+    const text = describeRefusal({
+      code, message: 'secret exception /private/path digest=abc', envelope: 'management',
+    });
+    expect(text.reason).toContain(reason);
+    expect(text.action).toContain(action);
+    expect(`${text.reason} ${text.action}`).not.toMatch(/secret|private|digest=abc/);
+  });
+});
+
 describe('state words', () => {
   it('uses the guide words for every snapshot state', () => {
     const expected: Record<ObservedState, string> = {

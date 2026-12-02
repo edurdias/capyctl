@@ -209,6 +209,7 @@ impl From<CoordinatorError> for LifecycleFault {
             CoordinatorError::Stopped(_) => Self::Unavailable(text),
             // Nothing was admitted; it clears once the stop or launch settles.
             CoordinatorError::Paused(_) => Self::Unavailable(text),
+            CoordinatorError::PlacementInventoryUnpublished => Self::Unavailable(text),
             CoordinatorError::Service(_) => Self::Unavailable(text),
             CoordinatorError::Invalid => Self::Blocked(text),
             // W5: deferred without effect; it proceeds once capacity is back.

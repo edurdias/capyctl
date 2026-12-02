@@ -1502,24 +1502,51 @@ impl RemoteProfileBindings {
     pub fn readiness(&self) -> ReadinessLedger {
         self.readiness.clone()
     }
-}
-impl crate::coordinator::ExecutionBindings for RemoteProfileBindings {
-    fn resolve(
+
+    fn resolve_binding(
         &self,
         work: &capyctl_store::ordinary_lifecycle::worker::InitializeWork,
+        retained: bool,
     ) -> Result<ExecutionBinding, CoordinatorError> {
         // #219: whether the host takes the card/host RAM startup split.
         let host_takes_split = self.sessions.supports(
             &work.effective().host.name,
             capabilities::STARTUP_HOST_BYTES,
         );
-        let launch = remote_launch(&self.owner, &self.controller_id, work, host_takes_split)?;
+        let launch = if retained {
+            remote_launch_with_inventory(
+                &self.owner,
+                &self.controller_id,
+                work,
+                host_takes_split,
+                false,
+            )
+        } else {
+            remote_launch(&self.owner, &self.controller_id, work, host_takes_split)
+        }?;
         Ok(binding(
             self.sessions.clone(),
             self.owner.clone(),
             launch,
             self.readiness.clone(),
         ))
+    }
+}
+impl crate::coordinator::ExecutionBindings for RemoteProfileBindings {
+    fn resolve(
+        &self,
+        work: &capyctl_store::ordinary_lifecycle::worker::InitializeWork,
+    ) -> Result<ExecutionBinding, CoordinatorError> {
+        self.resolve_binding(work, false)
+    }
+
+    fn resolve_retained(
+        &self,
+        work: &capyctl_store::ordinary_lifecycle::worker::InitializeWork,
+    ) -> Result<ExecutionBinding, CoordinatorError> {
+        // SPEC §13.2 / T33: adoption rebuilds an already-owned runtime for
+        // observation, cleanup and settlement, never a new Initialize.
+        self.resolve_binding(work, true)
     }
     fn groups(&self) -> Option<Arc<dyn crate::group_activation::GroupHosts>> {
         Some(Arc::new(AgentGroupHosts::new(
@@ -1541,6 +1568,19 @@ fn remote_launch(
     work: &capyctl_store::ordinary_lifecycle::worker::InitializeWork,
     host_takes_split: bool,
 ) -> Result<RemoteLaunchBinding, CoordinatorError> {
+    remote_launch_with_inventory(owner, controller_id, work, host_takes_split, true)
+}
+
+// SPEC §13.2 / T22 T33: retained runtime reconstruction skips only the
+// new-launch inventory prerequisite. It still uses the current enrolled
+// publication and the original immutable launch's binding and ownership.
+fn remote_launch_with_inventory(
+    owner: &SharedCoordinatorState,
+    controller_id: &str,
+    work: &capyctl_store::ordinary_lifecycle::worker::InitializeWork,
+    host_takes_split: bool,
+    require_current_inventory: bool,
+) -> Result<RemoteLaunchBinding, CoordinatorError> {
     let denied = || CoordinatorError::Service("remote frozen binding unavailable".into());
     let owner = owner.lock().map_err(|_| denied())?;
     let host = &work.effective().host.name;
@@ -1554,6 +1594,16 @@ fn remote_launch(
     }
     let host_config = capyctl_config::remote_roles::HostConfig::parse(&publication.config_json)
         .map_err(|_| denied())?;
+    // SPEC §3 / T22 T37: a kept revision's digest is historical evidence,
+    // never a substitute for the host's current boot publication.
+    if require_current_inventory
+        && work.effective().profile.engine == capyctl_config::engine_policy::Engine::Sglang
+        && host_config.document["device_inventory_digest"]
+            .as_str()
+            .is_none()
+    {
+        return Err(CoordinatorError::PlacementInventoryUnpublished);
+    }
     let ingress = host_config.ingress.as_ref().ok_or_else(denied)?;
     // ADR 0013 §3: the document as scoped to the host this instance was
     // placed on and (ADR 0019) to the GPU placement chose there, which the
@@ -2117,6 +2167,25 @@ mod tests {
         String,
         capyctl_store::ordinary_lifecycle::worker::InitializeWork,
     ) {
+        let golden: serde_json::Value = serde_json::from_str(include_str!(
+            "../../capyctl-config/tests/fixtures/effective-vllm-golden.json"
+        ))
+        .unwrap();
+        remote_work_from_input(topology, layout, memory, custom, golden)
+    }
+
+    fn remote_work_from_input(
+        topology: Option<serde_json::Value>,
+        layout: capyctl_domain::member_weights::CheckpointLayout,
+        memory: serde_json::Value,
+        custom: Option<capyctl_config::custom::CustomProfile>,
+        golden: serde_json::Value,
+    ) -> (
+        tempfile::TempDir,
+        SharedCoordinatorState,
+        String,
+        capyctl_store::ordinary_lifecycle::worker::InitializeWork,
+    ) {
         use serde_json::json;
         let dir = tempfile::tempdir_in(std::env::var_os("HOME").unwrap()).unwrap();
         std::fs::set_permissions(
@@ -2127,10 +2196,6 @@ mod tests {
         let owned = Arc::new(Mutex::new(
             crate::OwnedCoordinatorState::open(dir.path()).unwrap(),
         ));
-        let golden: serde_json::Value = serde_json::from_str(include_str!(
-            "../../capyctl-config/tests/fixtures/effective-vllm-golden.json"
-        ))
-        .unwrap();
         let mut host = golden["input"]["host"].clone();
         if let Some(custom) = &custom {
             let profile = &mut host["runtime_profiles"]["local"];
@@ -2397,6 +2462,359 @@ mod tests {
             launch.plan.deployment_config,
             local_source(&owned, &host, &claim.id, &work.fence().deployment_id)
         );
+    }
+
+    // T14 T22 T34 T37: the kept revision records its old host facts, but the
+    // first launch after another boot names that boot's accepted publication.
+    #[test]
+    fn a_kept_remote_sglang_revision_launches_against_the_new_boot_inventory() {
+        use capyctl_agent::profiles::{HostProfiles, ProfileSet};
+        use capyctl_config::effective::{resolve_effective_with_checkpoint, CheckpointFacts};
+        use serde_json::json;
+
+        let old_digest = "a".repeat(64);
+        let new_digest = "b".repeat(64);
+        let mut golden: serde_json::Value = serde_json::from_str(include_str!(
+            "../../capyctl-config/tests/fixtures/effective-sglang-golden.json"
+        ))
+        .unwrap();
+        golden["input"]["host"]["device_inventory_digest"] = json!(old_digest);
+        let mut deployment_input = golden["input"]["deployment"].clone();
+        for field in ["resources", "host"] {
+            deployment_input.as_object_mut().unwrap().remove(field);
+        }
+        deployment_input["devices"] = json!([]);
+        deployment_input["engine_config"] = json!({"memory": {"kv_cache": "4GiB"}});
+        deployment_input["residency"] = json!("restart_only");
+        deployment_input["instances"] = json!(1);
+        deployment_input["placement"] = json!({"hosts": ["spark"]});
+        let (_dir, owned, host, work) =
+            remote_work_from_input(None, layout(), json!({"kv_cache": "4GiB"}), None, golden);
+        assert_eq!(
+            work.effective().host.device_inventory_digest.as_deref(),
+            Some(old_digest.as_str())
+        );
+        let previous = owned
+            .lock()
+            .unwrap()
+            .store()
+            .host_publication(&host)
+            .unwrap()
+            .unwrap();
+        let mut document: serde_json::Value = serde_json::from_str(&previous.config_json).unwrap();
+        document["device_inventory_digest"] = json!(new_digest);
+        let now = capyctl_protocol::now_unix_ms();
+        let inventory = pb::ReportInventory {
+            approved_host_config_json: document.to_string(),
+            policy_fingerprint: capyctl_config::remote_resources::policy_fingerprint(&document),
+            host_boot_id: "next-boot".into(),
+            domains: ["system", "gpu0", "gpu1"]
+                .map(|domain| pb::DomainObservation {
+                    domain_id: domain.into(),
+                    device_id: if domain == "system" { "" } else { domain }.into(),
+                    kind: if domain == "system" {
+                        "system"
+                    } else {
+                        "device"
+                    }
+                    .into(),
+                    capacity_bytes: 1 << 40,
+                    available_bytes: 1 << 40,
+                    observed_at_unix_ms: now,
+                    ..Default::default()
+                })
+                .to_vec(),
+            ..Default::default()
+        };
+        crate::host_publication::publish(&owned, &host, &inventory).unwrap();
+        let publication = owned
+            .lock()
+            .unwrap()
+            .store()
+            .host_publication(&host)
+            .unwrap()
+            .unwrap();
+        assert_eq!(publication.boot_id, "next-boot");
+        assert_ne!(publication.fingerprint, previous.fingerprint);
+        assert_eq!(publication.fingerprint, inventory.policy_fingerprint);
+
+        let launch = remote_launch(&owned, "controller", &work, true).unwrap();
+        assert_eq!(launch.plan.host_policy_fingerprint, publication.fingerprint);
+        // The agent chooses the approved set by this fingerprint, then resolves
+        // the sent deployment against that set, not the server's frozen host.
+        let config =
+            capyctl_config::remote_roles::HostConfig::parse(&publication.config_json).unwrap();
+        let profiles = HostProfiles::new(ProfileSet::new(config, inventory));
+        assert!(profiles.for_fingerprint(&previous.fingerprint).is_none());
+        let approved = profiles
+            .for_fingerprint(&launch.plan.host_policy_fingerprint)
+            .unwrap();
+        let local_host =
+            capyctl_config::remote_resources::local_host_document(&approved.config.document)
+                .unwrap();
+        let deployment = serde_json::from_str(&launch.plan.deployment_config).unwrap();
+        let resolved = resolve_effective_with_checkpoint(
+            &deployment,
+            &local_host,
+            CheckpointFacts {
+                weights_bytes: launch.plan.checkpoint_weights_bytes,
+                accepted_revision: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            resolved.host.device_inventory_digest.as_deref(),
+            Some(new_digest.as_str())
+        );
+        assert_eq!(
+            work.effective().host.device_inventory_digest.as_deref(),
+            Some(old_digest.as_str()),
+            "a kept historical snapshot remains unchanged"
+        );
+
+        // Re-submitting the identical deployment with a fresh command key is
+        // not a no-op: replacement freezes current host facts in a new revision.
+        let owner = owned.lock().unwrap();
+        let (store, session) = (owner.store(), owner.session());
+        let id = &work.fence().deployment_id;
+        let revision = work.fence().revision;
+        let source = store
+            .managed_configuration_source(id, revision)
+            .unwrap()
+            .unwrap();
+        let trusted =
+            capyctl_config::remote_resources::scope_host_document(&host, &approved.config.document)
+                .unwrap();
+        let current = store.resource_policy(&host).unwrap().unwrap();
+        let target = capyctl_store::managed_configuration::HostTarget {
+            host_id: host.clone(),
+            host_name: "spark".into(),
+            trusted_host: capyctl_config::effective::compose_current_resource_controls(
+                &trusted,
+                &current.context,
+                &current.controls,
+            )
+            .unwrap(),
+            scoped: true,
+            observations: Vec::new(),
+        };
+        store
+            .replace_managed_configuration_on_hosts(
+                session,
+                "owner",
+                "replace-after-boot",
+                id,
+                &json!({"config": deployment_input, "expected_revision": revision}).to_string(),
+                &[target],
+                &[],
+                now,
+            )
+            .unwrap();
+        let replacement = store.effective_configuration(id).unwrap().unwrap();
+        assert_eq!(replacement.revision, revision + 1);
+        assert_eq!(
+            replacement.effective["host"]["device_inventory_digest"],
+            new_digest
+        );
+        assert_eq!(
+            store
+                .managed_configuration_source(id, replacement.revision)
+                .unwrap(),
+            Some(source),
+            "the deployment input itself did not change"
+        );
+    }
+
+    // T14 T22 T37: historical placement evidence cannot stand in for a
+    // missing observation at the host's current boot.
+    #[test]
+    fn a_kept_remote_sglang_digest_does_not_authorize_an_unpublished_boot() {
+        use serde_json::json;
+        let mut golden: serde_json::Value = serde_json::from_str(include_str!(
+            "../../capyctl-config/tests/fixtures/effective-sglang-golden.json"
+        ))
+        .unwrap();
+        let digest = "a".repeat(64);
+        golden["input"]["host"]["device_inventory_digest"] = json!(digest);
+        let (_dir, owned, host, work) =
+            remote_work_from_input(None, layout(), json!({"kv_cache": "4GiB"}), None, golden);
+        assert_eq!(
+            work.effective().host.device_inventory_digest.as_deref(),
+            Some(digest.as_str())
+        );
+        for explicit_null in [false, true] {
+            let owner = owned.lock().unwrap();
+            let mut publication = owner.store().host_publication(&host).unwrap().unwrap();
+            let mut document: serde_json::Value =
+                serde_json::from_str(&publication.config_json).unwrap();
+            if explicit_null {
+                document["device_inventory_digest"] = serde_json::Value::Null;
+            } else {
+                document
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("device_inventory_digest");
+            }
+            publication.config_json = document.to_string();
+            publication.fingerprint =
+                capyctl_config::remote_resources::policy_fingerprint(&document);
+            publication.boot_id = "boot-without-inventory".into();
+            owner
+                .store()
+                .publish_host_configuration(&publication)
+                .unwrap();
+            drop(owner);
+            assert!(
+                matches!(
+                    remote_launch(&owned, "controller", &work, true),
+                    Err(CoordinatorError::PlacementInventoryUnpublished)
+                ),
+                "a kept digest cannot authorize a launch without current boot publication"
+            );
+        }
+    }
+
+    // T22 T33: failed current inventory collection closes new launches, not
+    // reconstruction of an already-owned runtime for cleanup and settlement.
+    #[test]
+    fn a_retained_remote_sglang_runtime_rebuilds_without_current_inventory_or_initialize() {
+        use crate::coordinator::ExecutionBindings;
+        use capyctl_domain::{completion::OwnedLaunchReceipt, resources::MemoryLimit};
+        use capyctl_scheduler::residency::AdmissionContext;
+        use serde_json::json;
+
+        let mut golden: serde_json::Value = serde_json::from_str(include_str!(
+            "../../capyctl-config/tests/fixtures/effective-sglang-golden.json"
+        ))
+        .unwrap();
+        golden["input"]["host"]["device_inventory_digest"] = json!("a".repeat(64));
+        let (_dir, owned, host, work) =
+            remote_work_from_input(None, layout(), json!({"kv_cache": "4GiB"}), None, golden);
+        let authority = Arc::new(crate::enrollment::EnrollmentAuthority::new(
+            owned.clone(),
+            capyctl_agent::identity::CertificateAuthority::generate(100).unwrap(),
+        ));
+        let sessions = AgentSessions::new(authority);
+        let bindings = RemoteProfileBindings::new(owned.clone(), sessions, "controller".into());
+        // Persist the original launch's keys and ingress before retaining it.
+        bindings.resolve(&work).unwrap();
+        let retained_accounting = {
+            let owner = owned.lock().unwrap();
+            let controls = &work.policy().controls;
+            let observations: Vec<_> = controls
+                .domains
+                .keys()
+                .map(|domain| capyctl_domain::resources::MemoryObservation {
+                    domain: domain.clone(),
+                    capacity_bytes: 1 << 40,
+                    available_bytes: 1 << 40,
+                    sampled_at_ms: 1000,
+                    outside_processes: None,
+                })
+                .collect();
+            let limits: Vec<_> = controls
+                .domains
+                .iter()
+                .map(|(domain, limits)| MemoryLimit {
+                    domain: domain.clone(),
+                    managed_bytes: limits.managed_limit,
+                    free_reserve_bytes: limits.free_reserve,
+                    reserve_absorbs_unmanaged: limits.memory
+                        == capyctl_config::effective::DomainMemory::Device,
+                    host_kv_bytes: limits.host_kv_limit,
+                    parked_bytes: limits.parked_limit,
+                })
+                .collect();
+            owner
+                .store()
+                .arm_initialize_with_context(
+                    owner.session(),
+                    work.step_id(),
+                    AdmissionContext::new(
+                        &observations,
+                        &limits,
+                        1001,
+                        controls.observation_ttl_ms,
+                        controls.max_parked as usize,
+                    ),
+                )
+                .unwrap();
+            // Historical remote ownership evidence only: this test never
+            // invokes Initialize or starts an engine process.
+            owner
+                .store()
+                .record_owned_launch(
+                    owner.session(),
+                    work.step_id(),
+                    &OwnedLaunchReceipt {
+                        binding_id: work.binding_id().into(),
+                        incarnation: work.incarnation().into(),
+                        identities: vec![process(&observed("api", 10, "alive"))],
+                        observed_at_ms: 1001,
+                        receipt: "recorded remote ownership".into(),
+                    },
+                    1001,
+                )
+                .unwrap();
+            owner
+                .store()
+                .mark_initialize_uncertain(owner.session(), work.step_id(), 1002)
+                .unwrap();
+            owner.store().resource_snapshot().unwrap()
+        };
+        for explicit_null in [false, true] {
+            {
+                let owner = owned.lock().unwrap();
+                let mut publication = owner.store().host_publication(&host).unwrap().unwrap();
+                let mut document: serde_json::Value =
+                    serde_json::from_str(&publication.config_json).unwrap();
+                if explicit_null {
+                    document["device_inventory_digest"] = serde_json::Value::Null;
+                } else {
+                    document
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("device_inventory_digest");
+                }
+                publication.config_json = document.to_string();
+                publication.fingerprint =
+                    capyctl_config::remote_resources::policy_fingerprint(&document);
+                owner
+                    .store()
+                    .publish_host_configuration(&publication)
+                    .unwrap();
+            }
+            assert!(matches!(
+                bindings.resolve(&work),
+                Err(CoordinatorError::PlacementInventoryUnpublished)
+            ));
+            bindings
+                .resolve_retained(&work)
+                .expect("retained cleanup and settlement must not require new launch inventory");
+            let owner = owned.lock().unwrap();
+            assert_eq!(
+                owner.store().resource_snapshot().unwrap(),
+                retained_accounting
+            );
+            assert_eq!(
+                owner
+                    .store()
+                    .runtime_binding(&work.fence().deployment_id)
+                    .unwrap()
+                    .unwrap()
+                    .state,
+                "uncertain"
+            );
+            assert!(
+                owner
+                    .store()
+                    .next_initialize(owner.session())
+                    .unwrap()
+                    .is_none(),
+                "retained binding reconstruction must never schedule another Initialize"
+            );
+        }
     }
 
     // T09 T14 T26 T34 — SPEC §7.3; ADR 0014 §7; ADR 0019 §§3–4

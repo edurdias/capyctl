@@ -212,6 +212,7 @@ pub trait EngineProvider: Send + Sync {
         runtime_dir: PathBuf,
         _device_totals: std::collections::BTreeMap<u32, i64>,
         _memory: capyctl_adapters::host_memory::MemoryReader,
+        _placement_inventory_digest: Option<String>,
     ) -> Arc<dyn EngineBindings> {
         self.bindings(clock, log_dir, runtime_dir)
     }

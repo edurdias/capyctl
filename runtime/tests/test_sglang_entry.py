@@ -834,6 +834,7 @@ class StartupTests(LaunchFixture, unittest.TestCase):
                 mock.patch.object(device, "collect_inventory", side_effect=inventory),
                 mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": uuid}))
 
+    # T22 T33: only a mapping corroborated by fresh inventory reaches launch.
     def test_asserted_placement_reaches_the_guarded_boundary_and_launches(self):
         # The descriptor carries the service-authorized inventory digest; the
         # entry assembles the mapping from the descriptor's device selectors,
@@ -882,15 +883,21 @@ class StartupTests(LaunchFixture, unittest.TestCase):
         self.assertEqual(placement.cuda_index, 0)
         launch_calls[0].launch_server.assert_called_once_with(native)
 
-    def test_live_mapping_mismatch_fails_closed_through_the_placement_gate(self):
-        # The host's real inventory digest differs from the descriptor's
-        # authorized claim: observe_placement refuses, and the launch boundary
-        # is never reached.
-        for uuid in (PLACEMENT_UUID, "GPU-99999999-9999-9999-9999-999999999999"):
-            with self.subTest(uuid=uuid):
+    # T22 T33: a stale digest is not confused with an unobservable namespace;
+    # both refuse before importing the engine, and disclose no input values.
+    def test_fresh_inventory_digest_and_namespace_failures_stay_distinct(self):
+        other_uuid = "GPU-99999999-9999-9999-9999-999999999999"
+        cases = (
+            ("f" * 64, PLACEMENT_UUID, "placement_digest_mismatch"),
+            ("f" * 64, other_uuid, "placement_digest_mismatch"),
+            (PLACEMENT_DIGEST, other_uuid, "placement_observation_failed"),
+            (PLACEMENT_DIGEST, "0", "placement_observation_failed"),
+        )
+        for inventory_digest, uuid, expected in cases:
+            with self.subTest(expected=expected, uuid=uuid):
                 events = []
                 error = io.StringIO()
-                patches = (*self._asserted_placement_patches(events, "f" * 64, uuid=uuid),
+                patches = (*self._asserted_placement_patches(events, inventory_digest, uuid=uuid),
                            mock.patch.object(entry, "_import_and_launch",
                                              side_effect=AssertionError("launched")))
                 for patch in patches:
@@ -902,12 +909,32 @@ class StartupTests(LaunchFixture, unittest.TestCase):
                     for patch in reversed(patches):
                         patch.stop()
                 self.assertEqual(result, 1)
-                # The earlier gates ran green; the placement gate is what
-                # refused, before any engine import.
                 self.assertEqual(events, ["plugins"])
                 self.assertEqual(error.getvalue(),
-                                 "sglang_startup_failed: placement_failed\n")
+                                 "sglang_startup_failed: " + expected + "\n")
 
+    # T22 T33: failed inventory collection has no digest comparison to report,
+    # and arbitrary native exception text never reaches the public channel.
+    def test_inventory_observation_failure_stays_closed_before_engine_import(self):
+        for failure in (device.DeviceObservationError(),
+                        OSError(self.root + PLACEMENT_UUID + PLACEMENT_DIGEST)):
+            with self.subTest(failure=type(failure).__name__):
+                events = []
+                error = io.StringIO()
+                with mock.patch.object(composition, "enforce_closed_plugins",
+                                       side_effect=lambda: events.append("plugins")), \
+                        mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": PLACEMENT_UUID}), \
+                        mock.patch.object(device, "collect_inventory", side_effect=failure), \
+                        mock.patch.object(entry, "_import_and_launch") as launch:
+                    result = entry.main(
+                        self.argv(), self.scoped_payloads(digest=PLACEMENT_DIGEST).__getitem__, error)
+                self.assertEqual(result, 1)
+                self.assertEqual(events, ["plugins"])
+                self.assertEqual(error.getvalue(),
+                                 "sglang_startup_failed: placement_observation_failed\n")
+                launch.assert_not_called()
+
+    # T22 T33: a digest without a service-provided namespace is no mapping.
     def test_digest_without_an_inherited_namespace_fails_closed(self):
         # The digest alone is not placement: without the guarded inherited
         # CUDA namespace the mapping cannot be assembled honestly, and the
@@ -927,8 +954,9 @@ class StartupTests(LaunchFixture, unittest.TestCase):
                 patch.stop()
         self.assertEqual(result, 1)
         self.assertEqual(events, ["plugins"])
-        self.assertEqual(error.getvalue(), "sglang_startup_failed: placement_failed\n")
+        self.assertEqual(error.getvalue(), "sglang_startup_failed: placement_mapping_missing\n")
 
+    # T22 T33: a mapping assembly failure carries no exception text or values.
     def test_mapping_assembly_failure_folds_into_the_placement_category(self):
         # A mapping the entry cannot honestly assemble is a placement-gate
         # refusal, never the blanket startup category: the assembly runs
@@ -939,7 +967,7 @@ class StartupTests(LaunchFixture, unittest.TestCase):
         error = io.StringIO()
         patches = (*self._green_gate_patches(events, []),
                    mock.patch.object(entry, "_placement_mapping",
-                                     side_effect=KeyError("device")),
+                                     side_effect=KeyError(self.root + PLACEMENT_DIGEST)),
                    mock.patch.object(entry, "_import_and_launch",
                                      side_effect=AssertionError("launched")))
         for patch in patches:
@@ -953,7 +981,7 @@ class StartupTests(LaunchFixture, unittest.TestCase):
         # The assembly is refused before any gate runs; the category is the
         # placement gate's own, not the blanket startup one.
         self.assertEqual(events, [])
-        self.assertEqual(error.getvalue(), "sglang_startup_failed: placement_failed\n")
+        self.assertEqual(error.getvalue(), "sglang_startup_failed: placement_mapping_missing\n")
 
     def test_each_gate_failure_surfaces_its_own_closed_category_from_main(self):
         cases = (
@@ -1008,18 +1036,20 @@ class StartupTests(LaunchFixture, unittest.TestCase):
                 self.assertEqual((result, error.getvalue()), expected)
                 self.assertEqual(launch.called, expected[0] == 0)
 
-    def test_composition_denial_category_renders_from_main(self):
-        # compose's own categories pass through the conversion verbatim; the
-        # placement category is unreachable from today's invocation (the
-        # descriptor carries no digest), so it is exercised at the seam.
-        error = io.StringIO()
-        with mock.patch.object(composition, "compose",
-                               side_effect=composition.NativeCompositionError("placement_failed")), \
-                mock.patch.object(entry, "_import_and_launch",
-                                  side_effect=AssertionError("launched")):
-            result = entry.main(self.argv(), self.payloads().__getitem__, error)
-        self.assertEqual(result, 1)
-        self.assertEqual(error.getvalue(), "sglang_startup_failed: placement_failed\n")
+    # T22 T33: all placement categories remain closed through the entry,
+    # including the legacy category accepted for compatibility only.
+    def test_composition_denial_categories_render_from_main(self):
+        for code in ("placement_mapping_missing", "placement_digest_mismatch",
+                     "placement_observation_failed", "placement_failed"):
+            with self.subTest(code=code):
+                error = io.StringIO()
+                with mock.patch.object(composition, "compose",
+                                       side_effect=composition.NativeCompositionError(code)), \
+                        mock.patch.object(entry, "_import_and_launch") as launch:
+                    result = entry.main(self.argv(), self.payloads().__getitem__, error)
+                self.assertEqual(result, 1)
+                self.assertEqual(error.getvalue(), "sglang_startup_failed: " + code + "\n")
+                launch.assert_not_called()
 
     # #198: a failed SGLang import is its own closed category, with a fixed
     # hint and no exception detail, never the blanket startup_error.

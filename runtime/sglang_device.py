@@ -34,6 +34,10 @@ class DeviceObservationError(Exception):
         super().__init__("device_observation_denied")
 
 
+class DeviceInventoryDigestMismatch(DeviceObservationError):
+    """Fresh inventory differs from the frozen digest; neither value is retained."""
+
+
 @dataclass(frozen=True, repr=False)
 class PhysicalDevice:
     physical_gpu_uuid: str
@@ -237,13 +241,15 @@ def observe_placement(spec, trusted_mapping):
         # The inventory digest already binds the kernel hostname, boot and
         # physical devices. An alias must not replace that physical proof.
         present = {d.physical_gpu_uuid for d in before.devices}
-        if (before.digest != trusted_mapping.inventory_digest
-                or any(each not in present for each in uuids)
+        if before.digest != trusted_mapping.inventory_digest:
+            raise DeviceInventoryDigestMismatch() from None
+        if (any(each not in present for each in uuids)
                 or os.environ.get("CUDA_VISIBLE_DEVICES") != namespace):
             raise ValueError()
         after = collect_inventory()
-        if (after.digest != before.digest
-                or os.environ.get("CUDA_VISIBLE_DEVICES") != namespace):
+        if after.digest != before.digest:
+            raise DeviceInventoryDigestMismatch() from None
+        if os.environ.get("CUDA_VISIBLE_DEVICES") != namespace:
             raise ValueError()
         return ObservedPlacement(
             binding_id=public["binding_id"], incarnation=public["incarnation"],
@@ -251,5 +257,7 @@ def observe_placement(spec, trusted_mapping):
             cuda_visible_uuids=uuids, cuda_index=0,
             device_ids=(() if devices is None
                         else tuple(device["device_id"] for device in devices)))
+    except DeviceInventoryDigestMismatch:
+        raise
     except Exception:
         raise DeviceObservationError() from None

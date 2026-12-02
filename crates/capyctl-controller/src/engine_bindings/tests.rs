@@ -180,6 +180,7 @@ fn bindings() -> ProfileBindings {
         PathBuf::from("/tmp/capyctl-test-runtime"),
     )
     .with_memory_reader(memory(128 << 30, 128 << 30))
+    .with_placement_inventory(Some("b".repeat(64)))
 }
 
 fn memory(physical: i64, ceiling: i64) -> capyctl_adapters::host_memory::MemoryReader {
@@ -382,6 +383,71 @@ fn an_sglang_spec_builds_the_native_launch_with_both_credential_references() {
         log.as_deref(),
         Some(format!("/tmp/capyctl-test-logs/{deployment}/{incarnation}.log").as_str())
     );
+}
+
+// T22 T33 / SPEC §3.2: no new SGLang launch may use an old snapshot as a
+// substitute for this boot's missing publication.
+#[test]
+fn a_kept_sglang_launch_without_a_boot_publication_is_refused_retryably() {
+    let work = sglang_work();
+    let error = bindings()
+        .with_placement_inventory(None)
+        .spec(&work)
+        .err()
+        .expect("no publication, no launch");
+    assert!(matches!(
+        error,
+        CoordinatorError::PlacementInventoryUnpublished
+    ));
+    assert_eq!(
+        capyctl_domain::diagnostics::classify(None, &error.to_string()),
+        Some("placement_inventory_unpublished")
+    );
+}
+
+// T22 T33 / SPEC §§3.2, 13.2: historical inventory can reconstruct an owned
+// runtime, but never authorizes another launch, even after a fresh publication.
+#[test]
+fn retained_sglang_specs_keep_the_accepted_inventory_without_authorizing_a_launch() {
+    let source: Value = serde_json::from_str(include_str!(
+        "../../../capyctl-config/tests/fixtures/effective-sglang-golden.json"
+    ))
+    .unwrap();
+    let mut host = source["input"]["host"].clone();
+    let accepted = "a".repeat(64);
+    host["device_inventory_digest"] = json!(accepted);
+    let work = admit(&source["input"]["deployment"], &host);
+    for published in [None, Some("b".repeat(64))] {
+        let bindings = bindings().with_placement_inventory(published.clone());
+        let AdapterSpec::Sglang { frozen, .. } = bindings
+            .spec_retained(&work)
+            .expect("an owned runtime needs no new inventory publication")
+        else {
+            panic!("the fixture profile declares sglang");
+        };
+        assert_eq!(
+            frozen.metadata().placement_digest.as_deref(),
+            Some(accepted.as_str()),
+            "reconstruction must keep the accepted placement"
+        );
+        match published {
+            None => assert!(matches!(
+                bindings.spec(&work),
+                Err(CoordinatorError::PlacementInventoryUnpublished)
+            )),
+            Some(digest) => {
+                let AdapterSpec::Sglang { frozen, .. } = bindings.spec(&work).unwrap() else {
+                    panic!("the fixture profile declares sglang");
+                };
+                assert_eq!(frozen.metadata().placement_digest, Some(digest));
+            }
+        }
+        assert_eq!(
+            work.effective().host.device_inventory_digest.as_deref(),
+            Some(accepted.as_str()),
+            "neither path changes the accepted snapshot"
+        );
+    }
 }
 
 /// SPEC §§6.2, 9.2: restart-only is a first-class tier for every backend. An

@@ -605,6 +605,84 @@ fn remote_host_publication_preserves_aliases_and_explicit_pins() {
     );
 }
 
+// T14 T22 T37: boot loads host.yaml again; automatic publication belongs to
+// the running copy, while a disk pin remains an operator-owned prerequisite.
+#[test]
+fn a_remote_restart_reloads_disk_and_replaces_only_automatic_inventory_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("host.yaml");
+    let engines = dir.path().join("engines.yaml");
+    let golden: serde_json::Value = serde_json::from_str(include_str!(
+        "../../capyctl-config/tests/fixtures/effective-sglang-golden.json"
+    ))
+    .unwrap();
+    let fresh = capyctl_cli::device_inventory::InventoryPublication {
+        host_id: "kernel-host".into(),
+        digest: "b".repeat(64),
+        physical_gpu_uuids: BTreeMap::from([(0, OTHER_UUID.into())]),
+        product_names: BTreeMap::from([(0, "NVIDIA RTX A6000".into())]),
+    };
+    let previous = capyctl_cli::device_inventory::InventoryPublication {
+        digest: DIGEST.into(),
+        physical_gpu_uuids: BTreeMap::from([(0, UUID.into())]),
+        product_names: BTreeMap::from([(0, "NVIDIA GB10".into())]),
+        ..fresh.clone()
+    };
+    for pinned in [false, true] {
+        let mut disk = golden["input"]["host"].clone();
+        disk["state_dir"] = serde_json::json!(dir.path());
+        disk["identity_dir"] = serde_json::json!(dir.path().join("identity"));
+        if pinned {
+            disk["device_inventory_digest"] = serde_json::json!(DIGEST);
+            disk["resource_policy"]["devices"]["gpu0"]["physical_gpu_uuid"] =
+                serde_json::json!(UUID);
+            disk["resource_policy"]["devices"]["gpu0"]["product_name"] =
+                serde_json::json!("Stated GPU");
+        }
+        let source = disk.to_string();
+        std::fs::write(&path, &source).unwrap();
+        let load = || {
+            capyctl_config::remote_roles::HostConfig::load_with_engines(&path, &engines)
+                .expect("boot re-reads the disk host document")
+                .document
+        };
+        let mut prior_running = load();
+        capyctl_cli::device_inventory::publish_host(&mut prior_running, Some(&previous));
+        assert_eq!(prior_running["device_inventory_digest"], DIGEST);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+
+        let mut restarted = load();
+        assert_eq!(
+            restarted.get("device_inventory_digest"),
+            disk.get("device_inventory_digest"),
+            "the prior boot's automatic digest was never persisted"
+        );
+        capyctl_cli::device_inventory::publish_host(&mut restarted, Some(&fresh));
+        assert_eq!(
+            restarted["device_inventory_digest"],
+            if pinned { DIGEST } else { &fresh.digest }
+        );
+        assert_eq!(
+            restarted["resource_policy"]["devices"]["gpu0"]["physical_gpu_uuid"],
+            if pinned { UUID } else { OTHER_UUID }
+        );
+        assert_eq!(
+            restarted["resource_policy"]["devices"]["gpu0"]["product_name"],
+            if pinned {
+                "Stated GPU"
+            } else {
+                "NVIDIA RTX A6000"
+            }
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+        capyctl_cli::device_inventory::publish_host(&mut prior_running, Some(&fresh));
+        assert_eq!(
+            prior_running["device_inventory_digest"], DIGEST,
+            "publication fills nulls; boot must not reuse the previous running copy"
+        );
+    }
+}
+
 // T14 T22: adding an engine must not discard the boot's placement evidence.
 // A changed explicit pin must still reach the profiles-only rejection.
 #[test]

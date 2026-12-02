@@ -86,6 +86,8 @@ pub enum ConfigurationFailure {
     LifecycleStateChanged,
     /// ADR 0014 §7 (WE3): activation waits for the checkpoint digest.
     CheckpointDigestPending,
+    /// SPEC §3.2 / T22: no current boot inventory, so no launch was built.
+    PlacementInventoryUnpublished,
     /// ADR 0014 §7: the checkpoint is not the declared or recorded one.
     CheckpointMismatch,
     /// ADR 0014 §7: the checkpoint measured to its digest, but the revision's
@@ -335,6 +337,12 @@ impl ConfigurationFailure {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "still_stopping",
                 "A stop is still being confirmed (its engine has not yet been seen to exit), and new starts wait until it is; nothing was started. Retry after the stop finishes (`capyctl status deployment <name>` shows it), or run `capyctl start deployment <name> --wait`",
+                true,
+            ),
+            PlacementInventoryUnpublished => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "placement_inventory_unpublished",
+                "This role boot has not published its GPU inventory; nothing was started. Retry after inventory publication, or resolve the inventory collection failure and restart the host role",
                 true,
             ),
             StartupRequiresEmptyHost => (
