@@ -941,6 +941,74 @@ fn terminate_settles_a_launch_that_never_released_a_process() {
     fresh(j.accept(s, &launch("next"), 10, policy.as_ref()).unwrap());
 }
 
+// T10 T33: acceptance of an initializing stop, not completion of its grace
+// period, fences every late spawn. A role restart retains that fence and claim.
+#[test]
+fn initializing_stop_fences_spawn_before_signalling_and_survives_restart() {
+    let d = directory();
+    let policy = std::sync::Arc::new(ChildPolicy {
+        marker: d.path().join("never"),
+    });
+    let journal = HostJournal::open(d.path(), "controller", "host").unwrap();
+    let session = journal.connect().unwrap();
+    let launch = launch("loading");
+    let ticket = fresh(
+        journal
+            .accept(session, &launch, 10, policy.as_ref())
+            .unwrap(),
+    );
+    let tools = journal
+        .launch_tools(ticket, 10, policy.clone(), Default::default())
+        .unwrap();
+    let mut stop = terminate("stop-loading", "loading");
+    stop.identity.expected_state = "initializing".into();
+    stop = sign(stop);
+    drop(fresh(
+        journal.accept(session, &stop, 10, policy.as_ref()).unwrap(),
+    ));
+    let rendered = policy.render_launch(&launch).unwrap();
+    assert!(tools
+        .spawn_durable(
+            &launch.action.launch_plan().unwrap().incarnation,
+            &rendered.command,
+        )
+        .is_err());
+    assert!(!policy.marker.exists());
+    assert!(
+        journal.claimed_launches("").unwrap()[0]
+            .command
+            .identity
+            .command_id
+            == "loading"
+    );
+    assert_eq!(
+        journal.claimed_launches("").unwrap()[0].phase,
+        capyctl_agent::journal::ClaimPhase::Changing
+    );
+    drop(tools);
+    drop(journal);
+    let journal = HostJournal::open(d.path(), "controller", "host").unwrap();
+    let session = journal.connect().unwrap();
+    assert_eq!(
+        journal.claimed_launches("").unwrap()[0].phase,
+        capyctl_agent::journal::ClaimPhase::Changing
+    );
+    let mut retry = terminate("settle-loading", "loading");
+    retry.identity.expected_state = "initializing".into();
+    retry = sign(retry);
+    let ticket = fresh(
+        journal
+            .accept(session, &retry, 10, policy.as_ref())
+            .unwrap(),
+    );
+    journal.execute(ticket, 10, policy.as_ref()).unwrap();
+    let result = journal.execution_result("settle-loading", 20).unwrap();
+    assert_eq!(result.state, "completed");
+    assert!(!result.claim_retained);
+    assert!(result.processes.is_empty());
+    assert!(journal.claimed_launches("").unwrap().is_empty());
+}
+
 // G1 T09 T34: a Terminate for a launch this host never accepted is authenticated
 // evidence that nothing of it runs here, and it fences that launch permanently,
 // so a delivery still in flight can never start it afterwards.

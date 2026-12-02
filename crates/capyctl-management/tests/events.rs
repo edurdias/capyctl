@@ -672,6 +672,8 @@ async fn initialize_lifecycle_events_enforce_transition_and_commit_epoch() {
         // SPEC §6 / G1: a launch released against gone evidence, whether proven
         // locally or by a remote host's settlement, commits a new epoch.
         ("initialize_failed_released", "launch_failed"),
+        // T10: a stopped initialization commits the same verified release epoch.
+        ("initialize_stopped_released", "launch_stopped"),
     ] {
         for corruption in 0..4 {
             let source = fake(move |_, _| {
@@ -679,7 +681,10 @@ async fn initialize_lifecycle_events_enforce_transition_and_commit_epoch() {
                 e.kind = kind.into();
                 e.operation_id = Some(INCARNATION.into());
                 e.deployment_id = Some(INCARNATION.into());
-                let ready = matches!(transition, "ready" | "cleanup_completed" | "launch_failed");
+                let ready = matches!(
+                    transition,
+                    "ready" | "cleanup_completed" | "launch_failed" | "launch_stopped"
+                );
                 let epoch = if corruption == 3 {
                     serde_json::json!(0)
                 } else if ready ^ (corruption == 2) {
@@ -720,7 +725,10 @@ async fn initialize_lifecycle_events_enforce_transition_and_commit_epoch() {
                 assert_eq!(json["payload"]["transition"], transition);
                 assert_eq!(
                     json["payload"]["committed_epoch"],
-                    if matches!(transition, "ready" | "cleanup_completed" | "launch_failed") {
+                    if matches!(
+                        transition,
+                        "ready" | "cleanup_completed" | "launch_failed" | "launch_stopped"
+                    ) {
                         serde_json::json!("18446744073709551615")
                     } else {
                         serde_json::Value::Null
@@ -1256,6 +1264,7 @@ fn store_shaped(kind: &str) -> (serde_json::Value, Option<String>, Option<String
         ),
         "ready_committed" => (step("ready", Some(4)), ids),
         "initialize_failed_released" => (step("launch_failed", Some(4)), ids),
+        "initialize_stopped_released" => (step("launch_stopped", Some(4)), ids),
         "ordinary_cleanup_completed" => (step("cleanup_completed", Some(4)), ids),
         "parked_committed" => (step("parked", Some(4)), ids),
         "restored_committed" => (step("restored", Some(4)), ids),

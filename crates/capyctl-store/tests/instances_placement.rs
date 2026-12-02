@@ -1883,7 +1883,8 @@ fn a_deferred_stop_stops_ready_siblings_now() {
             |r| r.get(0),
         )
         .unwrap();
-    // The launch settles Ready while the sibling's cleanup is still in flight.
+    // T10: a final launch answer races Stop while its Ready sibling's
+    // cleanup is still in flight. Record ownership, but never publish Ready.
     let group = vec![identity("api", 300), identity("worker-0", 301)];
     t.store
         .record_owned_launch(
@@ -1899,25 +1900,31 @@ fn a_deferred_stop_stops_ready_siblings_now() {
             NOW,
         )
         .unwrap();
+    assert!(
+        t.store
+            .complete_step(
+                &t.session,
+                launch_step,
+                &CompletionEvidence {
+                    token: context.token,
+                    identities: group,
+                    observed_at_ms: NOW,
+                    control_receipt: Some("scripted host native model probe".into()),
+                    milestones: vec![
+                        Milestone::AllocationsRestored,
+                        Milestone::WeightsUsable,
+                        Milestone::CacheValid,
+                        Milestone::ModelUsable,
+                    ],
+                },
+                NOW,
+                ttl,
+            )
+            .is_err(),
+        "an accepted Stop must win the readiness race"
+    );
     t.store
-        .complete_step(
-            &t.session,
-            launch_step,
-            &CompletionEvidence {
-                token: context.token,
-                identities: group,
-                observed_at_ms: NOW,
-                control_receipt: Some("scripted host native model probe".into()),
-                milestones: vec![
-                    Milestone::AllocationsRestored,
-                    Milestone::WeightsUsable,
-                    Milestone::CacheValid,
-                    Milestone::ModelUsable,
-                ],
-            },
-            NOW,
-            ttl,
-        )
+        .mark_initialize_uncertain(&t.session, launch_step, NOW)
         .unwrap();
     let closed = t.store.resolve_deferred_stops(&t.session, NOW).unwrap();
     assert_eq!(closed, vec![receipt.operation_id().to_string()]);

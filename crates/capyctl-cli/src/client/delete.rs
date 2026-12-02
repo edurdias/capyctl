@@ -325,6 +325,7 @@ mod tests {
         stop_settled: bool,
         /// Whether the deployment holds anything a Stop acts on.
         running: bool,
+        loading: bool,
         deleted: bool,
         /// Every action received: (idempotency key, body).
         actions: Vec<(String, Value)>,
@@ -345,13 +346,15 @@ mod tests {
         } else {
             json!([{
                 "id": DEPLOYMENT, "name": "model", "revision": "1",
+                "desired_state": if stopped { "stopped" } else { "ready" },
                 "timeouts": {"stop_ms": 600_000, "initialize_ms": 600_000, "request_deadline_ms": 900_000},
                 "instances": [{"index": 0, "host_id": "h1",
-                    "observed_state": if mock.stop_settled || !mock.running { "stopped" } else { "ready" }}],
+                    "observed_state": if mock.stop_settled || !mock.running { "stopped" } else if mock.loading { "starting" } else { "ready" }}],
             }])
         };
         let operations = if stopped && mock.running {
-            json!([{"id": "op-stop", "deployment_id": DEPLOYMENT, "action": "stop", "state": stop_state}])
+            json!([{"id": "op-stop", "deployment_id": DEPLOYMENT,
+                "action": if mock.loading { "administrative_stop_deferred" } else { "stop" }, "state": stop_state}])
         } else {
             json!([])
         };
@@ -500,6 +503,44 @@ mod tests {
         let actions = mock.lock().unwrap().actions.clone();
         assert_eq!(actions.len(), 4);
         assert_eq!(actions[3], actions[2], "the same delete was replayed");
+    }
+
+    // T10: delete --stop shares the administrative loading stop, but never
+    // sends Delete on acceptance alone. Only the server's settled cleanup
+    // lets the chained command remove the deployment.
+    #[tokio::test]
+    async fn deleting_a_loading_deployment_waits_for_verified_stop_cleanup() {
+        let mock: Shared = Arc::new(Mutex::new(Mock {
+            running: true,
+            loading: true,
+            host_online: true,
+            ..Mock::default()
+        }));
+        let endpoint = serve(mock.clone()).await;
+        let root = state_dir();
+        let request = ulid::Ulid::new().to_string();
+        let verify_exit = async {
+            loop {
+                if !mock.lock().unwrap().actions.is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let mut state = mock.lock().unwrap();
+            assert!(!state.deleted, "acceptance is not verified cleanup");
+            assert_eq!(state.actions.len(), 1);
+            state.stop_settled = true;
+        };
+        let (report, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(run(&endpoint, root.path(), &request), verify_exit)
+        })
+        .await
+        .unwrap();
+        assert_eq!(report["deleted"], true, "{report}");
+        let actions = mock.lock().unwrap().actions.clone();
+        assert_eq!(actions[0].1["action"], "stop");
+        assert_eq!(actions[1].1["action"], "delete");
     }
 
     // T10: a deployment that holds nothing has nothing to stop; the refused

@@ -27,6 +27,7 @@ pub type ExecutionFuture =
     Pin<Box<dyn Future<Output = Result<pb::MemberExecutionResult, SessionError>> + Send>>;
 pub type LoadFuture = Pin<Box<dyn Future<Output = Vec<pb::ReportLoad>> + Send>>;
 pub type ExitFuture = Pin<Box<dyn Future<Output = Vec<pb::MemberExit>> + Send>>;
+pub type ProgressReporter = Arc<dyn Fn(pb::MemberExecutionResult) + Send + Sync>;
 /// The host implementation owns local policy, durable journal acceptance and
 /// native adapters. Transport cannot render commands or mint launch authority.
 pub trait SessionExecution: Send + Sync {
@@ -46,6 +47,16 @@ pub trait SessionExecution: Send + Sync {
         _trace_parent: Option<String>,
     ) -> ExecutionFuture {
         self.execute(session, command)
+    }
+    /// Nonterminal ownership reports never stand in for the final result.
+    fn execute_reporting(
+        &self,
+        session: u64,
+        command: capyctl_protocol::execution::MemberCommand,
+        trace_parent: Option<String>,
+        _progress: ProgressReporter,
+    ) -> ExecutionFuture {
+        self.execute_traced(session, command, trace_parent)
     }
     fn inventory(&self) -> Option<pb::ReportInventory> {
         None
@@ -978,7 +989,15 @@ async fn connect_once(
                 if in_flight.contains(&key) {
                     continue;
                 }
-                if effects.len() >= 8 {
+                // Reserve interrupt capacity: eight unsettled launches must
+                // not prevent the Terminates that end them from being read.
+                if effects.len() >= 16
+                    || (effects.len() >= 8
+                        && !matches!(
+                            command.action,
+                            capyctl_protocol::execution::MemberAction::Terminate { .. }
+                        ))
+                {
                     return Err(SessionEnd::fixed("local effect bound exceeded"));
                 }
                 let session = fence
@@ -986,11 +1005,16 @@ async fn connect_once(
                     .ok_or(SessionEnd::fixed("session is not connected"))?
                     .session;
                 in_flight.insert(key.clone());
+                let progress_reports = reports.clone();
+                let progress: ProgressReporter = Arc::new(move |result| {
+                    let _ = progress_reports
+                        .try_send(frame(agent_to_server::Msg::MemberResult(result)));
+                });
                 effects.spawn(async move {
                     (
                         key,
                         executor
-                            .execute_traced(session, command, trace_parent)
+                            .execute_reporting(session, command, trace_parent, progress)
                             .await
                             .map(agent_to_server::Msg::MemberResult),
                     )

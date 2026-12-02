@@ -1695,6 +1695,15 @@ async fn raw_session_reporting_capabilities(
     domains: Vec<pb::DomainObservation>,
     capabilities: Vec<String>,
 ) -> Result<RawSession, Box<tonic::Status>> {
+    raw_session_reporting_version(identity, host, domains, capabilities, String::new()).await
+}
+async fn raw_session_reporting_version(
+    identity: &PendingEnrollment,
+    host: &str,
+    domains: Vec<pb::DomainObservation>,
+    capabilities: Vec<String>,
+    binary_version: String,
+) -> Result<RawSession, Box<tonic::Status>> {
     let channel = identity
         .control_endpoint(now())
         .unwrap()
@@ -1707,6 +1716,7 @@ async fn raw_session_reporting_capabilities(
             host_id: host.into(),
             protocol_version: capyctl_protocol::PROTOCOL_VERSION.into(),
             capabilities,
+            binary_version,
             ..Default::default()
         })),
     })
@@ -1890,6 +1900,132 @@ impl capyctl_controller::agent_sessions::RemoteEvidenceObserver for SlowRetain {
             std::thread::sleep(Duration::from_millis(5));
         }
         Ok(())
+    }
+}
+
+// T10 T34: ownership progress is authenticated and retained without resolving
+// Initialize. Its Terminate has an independent pending command, so the launch
+// cannot deadlock dispatch of the very command that ends it. Old peers keep
+// their existing deferral.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn loading_ownership_does_not_settle_initialize_or_block_terminate() {
+    use capyctl_protocol::{capabilities, execution::MemberAction};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for capable in [false, true] {
+        let Enrolled {
+            sessions,
+            identity,
+            host,
+            server,
+            _dirs,
+        } = enrolled_host().await;
+        let caps = if capable {
+            vec![capabilities::STOP_DURING_INITIALIZE.into()]
+        } else {
+            vec![]
+        };
+        let mut raw = raw_session_reporting_version(
+            &identity,
+            &host,
+            vec![],
+            caps,
+            capyctl_protocol::version::BINARY_VERSION.into(),
+        )
+        .await
+        .unwrap();
+        let launch = launch_command(
+            identity.controller_id(),
+            &host,
+            capyctl_protocol::now_unix_ms() + 10_000,
+        );
+        let retained = Arc::new(AtomicBool::new(false));
+        let observer = Arc::new(SlowRetain {
+            entered: retained.clone(),
+            release: Arc::new(AtomicBool::new(true)),
+        });
+        let execution = {
+            let (sessions, launch) = (sessions.clone(), launch.clone());
+            tokio::spawn(async move { sessions.execute_observed(launch, Some(observer)).await })
+        };
+        next_command(&mut raw.stream).await;
+        let plan = launch.action.launch_plan().unwrap();
+        let progress = pb::MemberExecutionResult {
+            identity: launch.to_wire().identity,
+            state: "attempted".into(),
+            owned_handle: launch.identity.command_id.clone(),
+            binding_id: plan.binding_id.clone(),
+            incarnation: plan.incarnation.clone(),
+            claim_retained: true,
+            observed_at_unix_ms: capyctl_protocol::now_unix_ms(),
+            processes: vec![pb::OwnedProcessObservation {
+                role: "api".into(),
+                pid: 4242,
+                boot_id: "boot".into(),
+                start_ticks: 42,
+                presence: "alive".into(),
+                rank: None,
+            }],
+            ..Default::default()
+        };
+        raw.send
+            .send(pb::AgentToServer {
+                msg: Some(agent_to_server::Msg::MemberResult(progress.clone())),
+            })
+            .await
+            .unwrap();
+        eventually(|| retained.load(Ordering::SeqCst)).await;
+        assert!(!execution.is_finished(), "ownership is not readiness");
+        assert_eq!(sessions.loading_owned(&host, "launch"), capable);
+        let mut stop = launch.clone();
+        stop.identity.command_id = "stop-loading".into();
+        stop.identity.step_id = "stop-loading".into();
+        stop.identity.expected_state = if capable { "initializing" } else { "retained" }.into();
+        stop.action = MemberAction::Terminate {
+            owned_handle: "launch".into(),
+            recorded: vec![],
+        };
+        stop.identity.payload_digest = stop.canonical_digest();
+        let stopping = {
+            let (sessions, stop) = (sessions.clone(), stop.clone());
+            tokio::spawn(async move { sessions.execute(stop).await })
+        };
+        let sent = next_command(&mut raw.stream).await;
+        assert_eq!(sent.identity.unwrap().command_id, "stop-loading");
+        let mut gone = progress.clone();
+        gone.identity = stop.to_wire().identity;
+        gone.state = "completed".into();
+        gone.claim_retained = false;
+        gone.binding_id.clear();
+        gone.incarnation.clear();
+        gone.processes[0].presence = "gone".into();
+        gone.observed_at_unix_ms = capyctl_protocol::now_unix_ms();
+        raw.send
+            .send(pb::AgentToServer {
+                msg: Some(agent_to_server::Msg::MemberResult(gone.clone())),
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), stopping)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(!execution.is_finished());
+        gone.identity = launch.to_wire().identity;
+        raw.send
+            .send(pb::AgentToServer {
+                msg: Some(agent_to_server::Msg::MemberResult(gone)),
+            })
+            .await
+            .unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(2), execution)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(!result.model_usable && !result.claim_retained);
+        assert!(!sessions.loading_owned(&host, "launch"));
+        server.abort();
     }
 }
 

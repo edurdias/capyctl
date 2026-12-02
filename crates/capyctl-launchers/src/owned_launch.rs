@@ -421,13 +421,28 @@ impl DurableProcessLaunch {
                     "no {leader_role} identity recorded and the set is not proven gone"
                 )));
             };
+            // SPEC §6.3 / T10: during loading only the leader may be
+            // recorded. Match its live group too, not just its boot/start
+            // identity, before authorizing any group signal.
+            let alive = presence(&leader) == Presence::Alive;
+            if alive {
+                let pid = nix::unistd::Pid::from_raw(leader.pid as i32);
+                match nix::unistd::getpgid(Some(pid)) {
+                    Ok(group) if group == pid => {}
+                    Err(nix::errno::Errno::ESRCH) => {}
+                    _ => {
+                        return Err(uncertain(
+                            "the live leader no longer owns its recorded process group",
+                        ))
+                    }
+                }
+            }
             // SPEC §13.2: signal only a group whose id is provably ours: its
             // leader is alive (`presence` compares boot id and start ticks, so
             // a reused pid reads as Gone and is never signalled), or this
             // launcher still holds it unreaped, which pins the group id (ADR
             // 0028 §11, `pinned_leader`).
-            let provable =
-                presence(&leader) == Presence::Alive || crate::pinned_leader::is_held(&leader);
+            let provable = alive || crate::pinned_leader::is_held(&leader);
             groups.push(RecordedGroup {
                 leader,
                 members,
@@ -653,6 +668,27 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    // T10 T20: a matching PID/boot/start identity in another group does
+    // not authorize a signal, even though this caller created the process.
+    #[test]
+    fn a_live_identity_without_its_recorded_group_is_never_signalled() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let api = crate::exec::process_identity(child.id(), "api").unwrap();
+        let tool = DurableProcessLaunch::new(Arc::new(Accept));
+        let result =
+            tool.terminate_escalating(std::slice::from_ref(&api), Duration::from_millis(20));
+        let alive = child.try_wait().unwrap().is_none();
+        if alive {
+            child.kill().unwrap();
+        }
+        child.wait().unwrap();
+        assert!(result.is_err(), "group ownership was not verified");
+        assert!(alive, "an unverified group member was signalled");
     }
 
     /// The group is enumerated with the API process first and workers in start

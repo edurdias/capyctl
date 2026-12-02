@@ -115,7 +115,7 @@ fn retired(
     // they are this launch's retired requests, settled only on quiescence
     // evidence (`retired_leases`). Any other lease is its own reconciliation.
     let exact: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM instance_runtime WHERE id=?1 AND revision=?2 AND current_generation=?3 AND kind='model' AND desired_state='ready' AND suspended=0 AND (?4=0 OR observed_state IN ('ready','parked')))
+        "SELECT EXISTS(SELECT 1 FROM instance_runtime WHERE id=?1 AND revision=?2 AND current_generation=?3 AND kind='model' AND (desired_state='ready' OR (desired_state='stopped' AND (EXISTS(SELECT 1 FROM deployments WHERE id=?1 AND admin_stopped=1) OR EXISTS(SELECT 1 FROM deployment_instances WHERE deployment_id=?1 AND instance_index=?8 AND operator_stopped=1)))) AND suspended=0 AND (?4=0 OR observed_state IN ('ready','parked')))
          AND NOT EXISTS(SELECT 1 FROM lifecycle_steps s JOIN runtime_bindings b ON b.id=s.binding_id WHERE s.deployment_id=?1 AND b.instance_index=?8 AND s.id!=?5 AND s.state IN ('planned','armed','uncertain') AND NOT EXISTS(SELECT 1 FROM operations po WHERE po.id=s.operation_id AND po.kind IN ('park','restore')))
          AND NOT EXISTS(SELECT 1 FROM lifecycle_runs WHERE deployment_id=?1 AND instance_index=?8 AND operation_id!=?6 AND state NOT IN ('succeeded','failed') AND operation_id NOT IN (SELECT id FROM operations WHERE kind IN ('park','restore')))
          AND (?4=0 OR NOT EXISTS(SELECT 1 FROM request_leases WHERE deployment_id=?1 AND instance_index=?8 AND (session_id=?7 OR revision!=?2 OR generation!=?3)))

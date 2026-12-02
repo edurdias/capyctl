@@ -212,7 +212,13 @@ impl RemoteEvidenceObserver for OwnershipObserver {
     ) -> Result<(), Box<tonic::Status>> {
         let leaders: Vec<_> = ["api", capyctl_domain::completion::LMCACHE_ROLE]
             .into_iter()
-            .filter_map(|role| result.processes.iter().find(|p| p.role == role))
+            .filter_map(|role| {
+                result.processes.iter().find(|p| {
+                    p.role == role
+                        && (role != capyctl_domain::completion::LMCACHE_ROLE
+                            || p.presence != "gone")
+                })
+            })
             .collect();
         if leaders.is_empty() {
             return Ok(());
@@ -226,6 +232,27 @@ impl RemoteEvidenceObserver for OwnershipObserver {
             revision: command.identity.revision,
             generation: command.identity.generation,
         };
+        let gone_server: Vec<_> = result
+            .processes
+            .iter()
+            .filter(|p| p.presence == "gone" && process(p).is_lmcache())
+            .map(process)
+            .collect();
+        if !gone_server.is_empty()
+            && owner
+                .store()
+                .runtime_binding_identities(&self.binding)
+                .map_err(|_| Box::new(tonic::Status::internal("remote ownership unavailable")))?
+                .iter()
+                .all(ProcessIdentity::is_lmcache)
+        {
+            owner
+                .store()
+                .depart_lmcache_server(owner.session(), &fence, &self.binding, &gone_server)
+                .map_err(|_| {
+                    Box::new(tonic::Status::internal("remote server departure unproven"))
+                })?;
+        }
         for leader in leaders {
             owner
                 .store()
@@ -536,6 +563,14 @@ pub(crate) fn residency_evidence(
 
 #[async_trait::async_trait]
 impl EngineAdapter for RemoteEngine {
+    fn can_stop_initializing(&self) -> bool {
+        self.sessions
+            .supports(&self.binding.host_id, capabilities::STOP_DURING_INITIALIZE)
+            && self
+                .sessions
+                .current_session(&self.binding.host_id)
+                .is_some()
+    }
     async fn execute_persisted(
         &self,
         runtime: &RuntimeCommand,
@@ -1190,7 +1225,14 @@ async fn cleanup(
             revision: context.fence.revision,
             deadline_ms: context.deadline_ms,
             payload_digest: [0; 32],
-            expected_state: "retained".into(),
+            expected_state: if sessions
+                .supports(&binding.host_id, capabilities::STOP_DURING_INITIALIZE)
+            {
+                "initializing"
+            } else {
+                "retained"
+            }
+            .into(),
             profile_fingerprint: binding.profile_fingerprint.clone(),
             instance_index: binding.instance_index,
         },
@@ -1399,7 +1441,14 @@ async fn settle(
             revision: context.fence.revision,
             deadline_ms: context.deadline_ms,
             payload_digest: [0; 32],
-            expected_state: "retained".into(),
+            expected_state: if sessions
+                .supports(&binding.host_id, capabilities::STOP_DURING_INITIALIZE)
+            {
+                "initializing"
+            } else {
+                "retained"
+            }
+            .into(),
             profile_fingerprint: binding.profile_fingerprint.clone(),
             instance_index: binding.instance_index,
         },
@@ -1801,6 +1850,10 @@ impl crate::group_activation::GroupHosts for AgentGroupHosts {
 
     fn supports(&self, host_id: &str, capability: &str) -> bool {
         self.sessions.supports(host_id, capability)
+    }
+
+    fn loading_owned(&self, host_id: &str, handle: &str) -> bool {
+        self.sessions.loading_owned(host_id, handle)
     }
 
     fn execute(

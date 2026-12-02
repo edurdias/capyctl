@@ -2068,14 +2068,9 @@ pub fn deployment_actions(deployment: &DeploymentSnapshot) -> Vec<ActionHint> {
     } else {
         deployment.suspended.then_some(Conflict)
     };
-    // SPEC §6.3: an operator's Stop of a deployment holding nothing is
-    // recorded; refused when every instance holding a runtime is already
-    // stopping (`stop_in_transaction`).
-    let stop = (all.iter().any(|i| i.observed_state == "stopping")
-        && all
-            .iter()
-            .all(|i| is(i, &["stopping", "stopped", "failed"])))
-    .then_some(Conflict);
+    // SPEC §6.3 / T10: Stop also accepts while already stopping, joining
+    // verified cleanup without replaying termination.
+    let stop = None;
     // SPEC §6.3: a park parks every READY instance (joining a park in
     // flight); refused when no active instance is, or may be, either.
     let park = active()
@@ -2290,13 +2285,7 @@ mod action_tests {
             ),
             (
                 [("stopping", "active"), ("failed", "active")],
-                [
-                    None,
-                    Some(Conflict),
-                    Some(Conflict),
-                    None,
-                    Some(RuntimeRetained),
-                ],
+                [None, None, Some(Conflict), None, Some(RuntimeRetained)],
             ),
             (
                 [("uncertain", "active"), ("stopped", "active")],

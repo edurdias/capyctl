@@ -178,8 +178,7 @@ pub struct NativeHostExecution {
     /// #226 (SPEC §7.2): how a launch on unified memory gives back its
     /// checkpoint's page cache before its engine starts.
     page_cache: Arc<dyn crate::page_cache::PageCacheAdvice>,
-    #[cfg(test)]
-    host_memory_override: Option<crate::memory::HostMemorySample>,
+    memory: crate::memory::MemoryReader,
 }
 
 /// A GPU sample taken for one command before the journal was locked, and when.
@@ -349,21 +348,26 @@ impl NativeHostExecution {
             server_capabilities: Arc::default(),
             tracing: None,
             page_cache: Arc::new(crate::page_cache::Fadvise),
-            #[cfg(test)]
-            host_memory_override: None,
+            memory: Arc::new(|| {
+                crate::memory::read_host_memory().map_err(|error| error.to_string())
+            }),
         });
         this.prime_gpu();
         this
     }
 
-    fn read_host_memory(
-        &self,
-    ) -> Result<crate::memory::HostMemorySample, crate::memory::MemoryReadError> {
-        #[cfg(test)]
-        if let Some(sample) = &self.host_memory_override {
-            return Ok(sample.clone());
-        }
-        crate::memory::read_host_memory()
+    fn read_host_memory(&self) -> Result<crate::memory::HostMemorySample, String> {
+        (self.memory)()
+    }
+
+    /// SPEC §7.2: observe physical RAM and the process's bounded capacity
+    /// through one source, shared by resolution and native admission.
+    pub fn with_memory_reader(
+        mut self: Arc<Self>,
+        memory: crate::memory::MemoryReader,
+    ) -> Arc<Self> {
+        Arc::make_mut(&mut self).memory = memory;
+        self
     }
 
     /// Start the first device sample on a host that declares a device
@@ -660,12 +664,84 @@ impl NativeHostExecution {
         let trace = host_spans::StepTrace::new(self.tracing(), trace_parent.as_deref());
         let mut step =
             host_spans::whole_step(&command.action).map(|name| (name, trace.step(name, &command)));
-        let result = self.effect(session, command, trace).await;
+        let result = self
+            .interruptible_effect(session, command, trace, None)
+            .await;
         if let (Some((name, step)), Ok(result)) = (step.as_mut(), &result) {
             let (outcome, code) = host_spans::whole_outcome(*name, result);
             step.end(outcome, code);
         }
         result
+    }
+
+    async fn interruptible_effect(
+        self,
+        session: u64,
+        command: MemberCommand,
+        trace: host_spans::StepTrace,
+        progress: Option<crate::session::ProgressReporter>,
+    ) -> Result<pb::MemberExecutionResult, SessionError> {
+        let handle = match &command.action {
+            MemberAction::LaunchSingle(_) | MemberAction::Launch { .. } => {
+                Some(command.identity.command_id.clone())
+            }
+            MemberAction::Probe { owned_handle, .. }
+            | MemberAction::Park { owned_handle }
+            | MemberAction::Restore { owned_handle, .. } => Some(owned_handle.clone()),
+            _ => None,
+        };
+        let Some(handle) = handle else {
+            return self.effect(session, command, trace).await;
+        };
+        let journal = self.journal.clone();
+        let checked = Arc::new(command.clone());
+        let report = progress.filter(|_| {
+            command.action.launch_plan().is_some()
+                && self.server_capabilities.lock().is_ok_and(|caps| {
+                    caps.iter()
+                        .any(|cap| cap == capyctl_protocol::capabilities::STOP_DURING_INITIALIZE)
+                })
+        });
+        let effect = self.effect(session, command, trace);
+        tokio::pin!(effect);
+        let mut tick = tokio::time::interval(Duration::from_millis(100));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                result = &mut effect => return result,
+                _ = tick.tick() => {
+                    let inspect_journal = journal.clone();
+                    let inspect_command = checked.clone();
+                    let inspect_handle = handle.clone();
+                    let reporting = report.is_some();
+                    let observed = tokio::task::spawn_blocking(move || {
+                        let interrupted = inspect_journal.precheck(session, &inspect_command).is_ok_and(|fresh| !fresh)
+                            && inspect_journal.initialization_interrupted(&inspect_handle).unwrap_or(false);
+                        let ownership = if reporting && !interrupted {
+                            inspect_journal.initialization_progress(&inspect_command).ok().flatten()
+                        } else {
+                            None
+                        };
+                        (interrupted, ownership)
+                    }).await.map_err(|_| SessionError)?;
+                    if observed.0 {
+                        // Dropping the native future cancels its HTTP readiness
+                        // or canary probe. Durable launch tools remain fenced
+                        // even if a blocking spawn is still finishing.
+                        let mut result = journal.execution_result(
+                            &checked.identity.command_id, capyctl_protocol::now_unix_ms(),
+                        ).map_err(|_| SessionError)?;
+                        result.model_usable = false;
+                        result.kernel_builds.clear();
+                        result.probe_extraction = None;
+                        return Ok(result);
+                    }
+                    if let (Some(report), Some(ownership)) = (&report, observed.1) {
+                        report(ownership);
+                    }
+                }
+            }
+        }
     }
     /// SPEC §§9.1, 13.2: a launch leaving residency loses its readiness
     /// authority, so no replay of an earlier launch or probe reopens its gate.
@@ -685,7 +761,12 @@ impl NativeHostExecution {
         scope: &IngressScope,
     ) -> Result<(), SessionError> {
         let mut authority = self.authority.lock().map_err(|_| SessionError)?;
-        if authority.session != Some(session) {
+        if authority.session != Some(session)
+            || self
+                .journal
+                .initialization_interrupted(owned_handle)
+                .map_err(|_| SessionError)?
+        {
             return Err(SessionError);
         }
         self.ingress.open(scope).map_err(|_| SessionError)?;
@@ -2572,9 +2653,27 @@ impl NativeHostExecution {
                     // before the Terminate is journaled. One held back is
                     // answered unresolved and is gated again when redelivered;
                     // it never ends the session.
-                    if !self
-                        .clear_to_terminate(owned_handle, command.identity.deadline_ms)
-                        .await?
+                    let interrupting = command.identity.expected_state == "initializing"
+                        && self
+                            .journal
+                            .claimed_launches("")
+                            .map_err(|_| SessionError)?
+                            .iter()
+                            .any(|launch| {
+                                launch.command.identity.command_id == *owned_handle
+                                    && (matches!(
+                                        launch.phase,
+                                        crate::journal::ClaimPhase::Starting
+                                            | crate::journal::ClaimPhase::Changing
+                                    ) || matches!(
+                                        launch.command.action,
+                                        MemberAction::Launch { .. }
+                                    ))
+                            });
+                    if !interrupting
+                        && !self
+                            .clear_to_terminate(owned_handle, command.identity.deadline_ms)
+                            .await?
                     {
                         return self.unsignalled_terminate(&command, owned_handle);
                     }
@@ -2614,6 +2713,17 @@ impl NativeHostExecution {
             Err(JournalError::Unauthorized) => return self.refused_launch(&command, None).await,
             Err(_) => return Err(SessionError),
         };
+        if let MemberAction::Terminate { owned_handle, .. } = &command.action {
+            self.revoke_ready(owned_handle)?;
+            if let Some(scope) = self
+                .journal
+                .retained_command(owned_handle)
+                .ok()
+                .and_then(|owned| self.register_retained(&owned).ok())
+            {
+                self.ingress.close(&scope).map_err(|_| SessionError)?;
+            }
+        }
         match acceptance {
             // ADR 0028 §9 (decided 2026-10-06, OD6): the journal keeps no
             // token ids, so an exact resend of a completion probe (its first
@@ -3173,7 +3283,12 @@ impl LocalExecutionPolicy for NativeHostExecution {
                 // the sample taken just before them (`sample_before_lock`).
                 Ok(self.admit_launch(command, plan, GpuReading::BeforeLock)?)
             }
-            MemberAction::Terminate { .. } if command.identity.expected_state == "retained" => {
+            MemberAction::Terminate { .. }
+                if matches!(
+                    command.identity.expected_state.as_str(),
+                    "retained" | "initializing"
+                ) =>
+            {
                 Ok(())
             }
             // SPEC §§6.1, 13.2: a probe questions an engine this host already
@@ -3296,10 +3411,12 @@ impl LocalExecutionPolicy for NativeHostExecution {
 }
 impl SessionExecution for NativeHostExecution {
     fn execute(&self, session: u64, command: MemberCommand) -> ExecutionFuture {
-        Box::pin(
-            self.clone()
-                .effect(session, command, host_spans::StepTrace::none()),
-        )
+        Box::pin(self.clone().interruptible_effect(
+            session,
+            command,
+            host_spans::StepTrace::none(),
+            None,
+        ))
     }
     fn execute_traced(
         &self,
@@ -3308,6 +3425,28 @@ impl SessionExecution for NativeHostExecution {
         trace_parent: Option<String>,
     ) -> ExecutionFuture {
         Box::pin(self.clone().traced_effect(session, command, trace_parent))
+    }
+    fn execute_reporting(
+        &self,
+        session: u64,
+        command: MemberCommand,
+        trace_parent: Option<String>,
+        progress: crate::session::ProgressReporter,
+    ) -> ExecutionFuture {
+        let host = self.clone();
+        Box::pin(async move {
+            let trace = host_spans::StepTrace::new(host.tracing(), trace_parent.as_deref());
+            let mut step = host_spans::whole_step(&command.action)
+                .map(|name| (name, trace.step(name, &command)));
+            let result = host
+                .interruptible_effect(session, command, trace, Some(progress))
+                .await;
+            if let (Some((name, step)), Ok(result)) = (step.as_mut(), &result) {
+                let (outcome, code) = host_spans::whole_outcome(*name, result);
+                step.end(outcome, code);
+            }
+            result
+        })
     }
     fn provision(
         &self,
@@ -3869,6 +4008,19 @@ mod tests {
                 [2; 32],
             )
             .unwrap();
+        let golden: serde_json::Value = serde_json::from_str(include_str!(
+            "../../capyctl-config/tests/fixtures/effective-vllm-golden.json"
+        ))
+        .unwrap();
+        let (mut launch, _) = launch_with(&golden["input"]["deployment"], &"a".repeat(64), "");
+        launch.identity.command_id = "first".into();
+        launch.identity.step_id = "first".into();
+        launch.identity.payload_digest = launch.canonical_digest();
+        let session = executor.journal.connect().unwrap();
+        executor
+            .journal
+            .accept(session, &launch, capyctl_protocol::now_unix_ms(), &Sleeper)
+            .unwrap();
         executor.connected(1).unwrap();
         executor.publish_ready(1, "first", "first", &scope).unwrap();
         // Race the two actual authority operations. Both lock orderings must
@@ -4208,7 +4360,7 @@ mod tests {
             capyctl_protocol::now_unix_ms(),
         )
         .unwrap();
-        Arc::make_mut(&mut executor).host_memory_override = Some(sample);
+        executor = executor.with_memory_reader(Arc::new(move || Ok(sample.clone())));
         let (mut command, mut plan) = launch_with(&deployment, &policy, "sha256:model");
         plan.unified_total_bytes = Some(121 << 30);
         command.action = MemberAction::LaunchSingle(plan.clone());
@@ -4242,12 +4394,9 @@ mod tests {
             _ => unreachable!(),
         }
         // A retained claim keeps its charge if the host's capacity changes.
-        Arc::make_mut(&mut executor)
-            .host_memory_override
-            .as_mut()
-            .unwrap()
-            .memory
-            .capacity_bytes = 64 << 30;
+        let mut sample = executor.read_host_memory().unwrap();
+        sample.memory.capacity_bytes = 64 << 30;
+        executor = executor.with_memory_reader(Arc::new(move || Ok(sample.clone())));
         let retained = executor.resolve_retained(&command).unwrap();
         assert_eq!(retained.engine_config.memory().share, Some(share));
         plan.unified_total_bytes = None;
@@ -5704,6 +5853,63 @@ mod tests {
     use capyctl_domain::completion::Presence;
     fn presence_of(api: &capyctl_domain::completion::ProcessIdentity) -> Presence {
         capyctl_launchers::process_absence::presence(api)
+    }
+
+    // T10: loading is not user work. Its health endpoint may remain busy or
+    // never answer; the server-authorized stop still verifies the owned exit.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn initializing_stop_bypasses_readiness_but_not_verified_exit() {
+        let port = health_stub(false).await;
+        let (_root, _ids, executor, session, api) = owned_tensorfold(port).await;
+        let _kill = KillOnDrop(api.pid);
+        let mut command = tensorfold_terminate("loading-stop", 5_000);
+        command.identity.expected_state = "initializing".into();
+        command.identity.payload_digest = command.canonical_digest();
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            executor.execute(session, command.clone()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        capyctl_protocol::execution::validate_result(&command, &result).unwrap();
+        assert_eq!(result.state, "completed");
+        assert!(!result.claim_retained);
+        assert!(!result.model_usable);
+        assert_eq!(presence_of(&api), Presence::Gone);
+        assert!(result
+            .processes
+            .iter()
+            .all(|process| process.presence == "gone"));
+    }
+
+    // T10: the new marker does not weaken the idle gate of a ready single
+    // launch. Only an unfinished launch or residency change bypasses it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_initializing_marker_does_not_bypass_a_ready_engines_idle_gate() {
+        use capyctl_domain::completion::Milestone;
+        let port = health_stub(false).await;
+        let (_root, _ids, executor, session, api) = owned_tensorfold(port).await;
+        let _kill = KillOnDrop(api.pid);
+        let mut ready = probed(&api);
+        ready.observed_at_ms = capyctl_protocol::now_unix_ms();
+        ready.facts = vec![
+            Milestone::AllocationsRestored,
+            Milestone::WeightsUsable,
+            Milestone::CacheValid,
+            Milestone::ModelUsable,
+        ];
+        executor
+            .journal
+            .record_launch_ready(session, "launch", &ready)
+            .unwrap();
+        let mut command = tensorfold_terminate("ready-stop", 1_200);
+        command.identity.expected_state = "initializing".into();
+        command.identity.payload_digest = command.canonical_digest();
+        let result = executor.execute(session, command).await.unwrap();
+        assert_eq!(result.state, "accepted");
+        assert!(result.claim_retained);
+        assert_eq!(presence_of(&api), Presence::Alive);
     }
 
     // T41 (spec §5, ADR 0023 §6): a TensorFold launch whose process is gone is

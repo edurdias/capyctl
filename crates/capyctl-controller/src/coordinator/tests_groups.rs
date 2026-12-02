@@ -857,8 +857,9 @@ impl GroupHost {
         recorded: &[ProcessIdentity],
     ) -> Result<pb::MemberExecutionResult, HostError> {
         let id = &command.identity;
-        // ADR 0028 §11: a Terminate is authorized against a retained launch only.
-        if id.expected_state != "retained" {
+        // T10 / ADR 0028 §11: the capability-checked loading marker still
+        // names this host's exact retained journal and process identities.
+        if !matches!(id.expected_state.as_str(), "retained" | "initializing") {
             return Err(HostError::Unauthorized);
         }
         let mut state = self.state();
@@ -933,6 +934,19 @@ impl WorldHosts {
 }
 
 impl crate::group_activation::GroupHosts for WorldHosts {
+    fn loading_owned(&self, host_id: &str, handle: &str) -> bool {
+        WorldHosts::host(self, host_id).is_some_and(|host| {
+            let state = host.state();
+            state.journal.get(handle).is_some_and(|recorded| {
+                recorded.claim_retained
+                    && !recorded.identities.is_empty()
+                    && host
+                        .observed(&state, &recorded.identities)
+                        .iter()
+                        .all(|p| p.presence == "alive")
+            })
+        })
+    }
     fn controller_id(&self) -> String {
         GROUP_CONTROLLER.into()
     }
@@ -3426,6 +3440,40 @@ async fn empty_journal_reconnect_settles_on_recorded_identities_only() {
     world.group.kill_rank_process(1);
     world.wait_settled_generation("g", 1).await;
     assert!(world.generation_started_after_settlement("g", 2).await);
+}
+
+// T10 T31: a server Stop interrupts the group's unsettled head Initialize
+// and stops every member on that member's own verified exit evidence.
+#[tokio::test]
+async fn an_operator_stop_interrupts_a_loading_multi_node_group() {
+    let world = GroupWorld::hosts(&["rank-one", "rank-two"]);
+    let id = world.deploy_group("g", &["rank-one", "rank-two"]).await;
+    world.agents_saw_launch_before_head_ready("g").await;
+    world
+        .worker
+        .commands()
+        .administrative_stop(
+            "owner",
+            &id,
+            1,
+            "stop-loading-group",
+            capyctl_protocol::now_unix_ms() + 60_000,
+        )
+        .unwrap();
+    world.wait_settled_generation("g", 1).await;
+    assert!(!world.group.alive(0) && !world.group.alive(1));
+    for (rank, host) in ["rank-one", "rank-two"].iter().enumerate() {
+        assert_eq!(
+            world.owner_bytes_on(host, &member_owner_id(&id, 0, rank as u32)),
+            0
+        );
+    }
+    world.group.launch_completes();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(
+        !world.route_open("g"),
+        "a late readiness event cannot reactivate it"
+    );
 }
 
 // T30: a launch failure on one member after the other launched is compensated.

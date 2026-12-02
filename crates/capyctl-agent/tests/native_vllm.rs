@@ -2683,10 +2683,15 @@ async fn an_exposed_server_is_stopped_and_the_engine_is_ready_without_it() {
         ready
             .processes
             .iter()
-            .all(|p| !p.role.starts_with("lmcache")),
+            .filter(|p| p.role.starts_with("lmcache"))
+            .all(|p| p.presence == "gone"),
         "{ready:?}"
     );
     assert!(ready.processes.iter().any(|p| p.role == "api"));
+    assert!(ready
+        .processes
+        .iter()
+        .any(|p| p.role == "lmcache" && p.presence == "gone"));
     let owned = host.journal.inspect_owned("launch").unwrap();
     assert!(
         owned.iter().all(|(p, _)| !p.is_lmcache()),

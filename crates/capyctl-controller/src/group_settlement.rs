@@ -129,6 +129,26 @@ pub async fn stop_group(
     target: &GroupTarget,
     reason: StopReason,
 ) -> GroupSettlement {
+    stop(ctx, target, reason, false).await
+}
+
+/// SPEC §6.3 / T10: initialization has not admitted user work. A capable
+/// host cancels its private probes before the ordinary bounded stop. Older
+/// hosts keep the previous readiness-dependent termination behavior.
+pub async fn stop_initializing_group(
+    ctx: &GroupCtx,
+    target: &GroupTarget,
+    reason: StopReason,
+) -> GroupSettlement {
+    stop(ctx, target, reason, true).await
+}
+
+async fn stop(
+    ctx: &GroupCtx,
+    target: &GroupTarget,
+    reason: StopReason,
+    initializing: bool,
+) -> GroupSettlement {
     let rows = match members(ctx, target) {
         Ok(rows) => rows,
         Err(_) => {
@@ -141,7 +161,7 @@ pub async fn stop_group(
     futures::future::join_all(
         rows.into_iter()
             .filter(|row| row.state != MemberState::Settled)
-            .map(|row| settle_member(ctx, target, row)),
+            .map(|row| settle_member(ctx, target, row, initializing)),
     )
     .await;
     let settlement = match members(ctx, target) {
@@ -212,7 +232,7 @@ fn identities(result: &pb::MemberExecutionResult) -> Vec<ProcessIdentity> {
 }
 
 /// ADR 0028 §8, §11 (R23): one member, on its own host's evidence only.
-async fn settle_member(ctx: &GroupCtx, target: &GroupTarget, row: MemberRow) {
+async fn settle_member(ctx: &GroupCtx, target: &GroupTarget, row: MemberRow, initializing: bool) {
     let generation = target.plan.generation();
     let gone = |identities: Vec<ProcessIdentity>| MemberGone {
         member: MemberKey {
@@ -262,7 +282,7 @@ async fn settle_member(ctx: &GroupCtx, target: &GroupTarget, row: MemberRow) {
         uncertain();
         return;
     };
-    let reply = match terminate(ctx, target, &row, &handle).await {
+    let reply = match terminate(ctx, target, &row, &handle, initializing).await {
         Ok(reply) if reply.state == "completed" => reply,
         // ADR 0028 §11: unreachable, or no terminal answer: charged, uncertain.
         _ => {
@@ -335,6 +355,7 @@ async fn terminate(
     target: &GroupTarget,
     row: &MemberRow,
     handle: &str,
+    initializing: bool,
 ) -> Result<pb::MemberExecutionResult, String> {
     let member = target
         .plan
@@ -359,7 +380,16 @@ async fn terminate(
                 i64::try_from(MEMBER_TERMINATE_DEADLINE.as_millis()).unwrap_or(i64::MAX),
             ),
             payload_digest: [0; 32],
-            expected_state: RETAINED_STATE.into(),
+            expected_state: if initializing
+                && ctx.hosts.supports(
+                    &row.host_id,
+                    capyctl_protocol::capabilities::STOP_DURING_INITIALIZE,
+                ) {
+                "initializing"
+            } else {
+                RETAINED_STATE
+            }
+            .into(),
             profile_fingerprint: member.profile_fingerprint.clone(),
             // ADR 0028 §2: a group has one instance.
             instance_index: 0,

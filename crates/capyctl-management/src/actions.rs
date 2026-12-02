@@ -21,7 +21,7 @@ use capyctl_store::{
     events::{EventPage, EventReadError},
     lifecycle::LifecycleError,
     managed_configuration::ManagedConfigurationReceipt,
-    snapshot::Snapshot,
+    snapshot::{OperationSnapshot, Snapshot},
 };
 use serde::Deserialize;
 use std::sync::Arc;
@@ -945,12 +945,42 @@ struct Evicted {
     victims: Vec<String>,
 }
 
-fn receipt_json(mut body: serde_json::Value, evicted: Option<Evicted>) -> serde_json::Value {
+type ActionAcceptance<R> = (R, Option<Evicted>, Option<OperationSnapshot>);
+
+fn receipt_json(
+    mut body: serde_json::Value,
+    evicted: Option<Evicted>,
+    operation: Option<OperationSnapshot>,
+) -> serde_json::Value {
     if let Some(evicted) = evicted {
         body["victims"] = serde_json::json!(evicted.victims);
         body["switch_id"] = serde_json::json!(evicted.switch_id);
     }
+    // SPEC §6.4 / T10: acceptance is not verified cleanup. Keep the existing
+    // deferred operation visible without inventing a refusal or a new state.
+    if let Some(operation) = operation {
+        if operation.action == "administrative_stop_deferred" && operation.state == "pending" {
+            body["notice"] = serde_json::json!(
+                "Stop accepted; automatic activation is disabled. Cleanup waits for recorded, \
+                 verifiable process ownership, not model readiness; older hosts may defer until \
+                 initialization settles. Resources remain charged until verified exit. Check \
+                 `capyctl status deployment` for progress."
+            );
+        }
+        body["operation_kind"] = serde_json::json!(operation.action);
+    }
     body
+}
+
+/// Read only after Stop acceptance, in its existing bounded blocking worker.
+/// A failed observation must never turn a durably accepted Stop into a refusal.
+fn stop_operation(source: &dyn SnapshotSource, operation: &str) -> Option<OperationSnapshot> {
+    source
+        .snapshot()
+        .ok()?
+        .operations
+        .into_iter()
+        .find(|candidate| candidate.id == operation)
 }
 
 fn switch_failure(fault: capyctl_controller::LifecycleFault) -> ConfigurationFailure {
@@ -1083,14 +1113,14 @@ async fn accept_evicting(
 
 pub(crate) async fn accept(State(state): State<Arc<AppState>>, request: Request) -> Response {
     match accept_inner(state, request).await {
-        Ok((r, evicted)) => (StatusCode::ACCEPTED, Json(receipt_json(serde_json::json!({"api_version":"1","operation_id":r.operation_id,"deployment_id":r.deployment_id,"joined":r.joined,"revision":r.revision.to_string()}), evicted))).into_response(),
+        Ok((r, evicted, operation)) => (StatusCode::ACCEPTED, Json(receipt_json(serde_json::json!({"api_version":"1","operation_id":r.operation_id,"deployment_id":r.deployment_id,"joined":r.joined,"revision":r.revision.to_string()}), evicted, operation))).into_response(),
         Err(error) => error.response(),
     }
 }
 async fn accept_inner(
     state: Arc<AppState>,
     request: Request,
-) -> Result<(ActionReceipt, Option<Evicted>), ConfigurationFailure> {
+) -> Result<ActionAcceptance<ActionReceipt>, ConfigurationFailure> {
     use ConfigurationFailure::*;
     let id = request
         .uri()
@@ -1120,7 +1150,9 @@ async fn accept_inner(
         return Err(InvalidRequest);
     }
     let source = state.actions.clone().ok_or(Unsupported)?;
-    let (result, evicted) = if command.evict {
+    let stop = matches!(command.action, Action::Stop);
+    let snapshots = state.source.clone();
+    let (result, evicted, operation) = if command.evict {
         // The switch may drain for its whole bound: it does not hold one of
         // the bounded command slots meanwhile.
         drop(permit);
@@ -1130,15 +1162,19 @@ async fn accept_inner(
             .try_acquire_owned()
             .map_err(|_| QueueFull)?;
         let (receipt, _, evicted) = accept_evicting(source, id, None, key, command, slot).await?;
-        (receipt, Some(evicted))
+        (receipt, Some(evicted), None)
     } else {
-        (
-            configuration::accept_blocking(permit, move || {
-                source.accept_action(&id, &key, command)
-            })
-            .await?,
-            None,
-        )
+        let (receipt, operation) = configuration::accept_blocking(permit, move || {
+            let receipt = source.accept_action(&id, &key, command)?;
+            let operation = if stop {
+                stop_operation(snapshots.as_ref(), &receipt.operation_id)
+            } else {
+                None
+            };
+            Ok((receipt, operation))
+        })
+        .await?;
+        (receipt, None, operation)
     };
     if result.revision < 1
         || ![&result.operation_id, &result.deployment_id]
@@ -1150,7 +1186,7 @@ async fn accept_inner(
     {
         return Err(Internal);
     }
-    Ok((result, evicted))
+    Ok((result, evicted, operation))
 }
 
 pub(crate) async fn accept_instance(
@@ -1158,7 +1194,7 @@ pub(crate) async fn accept_instance(
     request: Request,
 ) -> Response {
     match accept_instance_inner(state, request).await {
-        Ok((r, evicted)) => (StatusCode::ACCEPTED, Json(receipt_json(serde_json::json!({"api_version":"1","operation_id":r.operation_id,"deployment_id":r.deployment_id,"instance":r.instance,"joined":r.joined,"revision":r.revision.to_string()}), evicted))).into_response(),
+        Ok((r, evicted, operation)) => (StatusCode::ACCEPTED, Json(receipt_json(serde_json::json!({"api_version":"1","operation_id":r.operation_id,"deployment_id":r.deployment_id,"instance":r.instance,"joined":r.joined,"revision":r.revision.to_string()}), evicted, operation))).into_response(),
         Err(error) => error.response(),
     }
 }
@@ -1168,7 +1204,7 @@ pub(crate) async fn accept_instance(
 async fn accept_instance_inner(
     state: Arc<AppState>,
     request: Request,
-) -> Result<(InstanceActionReceipt, Option<Evicted>), ConfigurationFailure> {
+) -> Result<ActionAcceptance<InstanceActionReceipt>, ConfigurationFailure> {
     use ConfigurationFailure::*;
     let (id, index) = request
         .uri()
@@ -1201,7 +1237,9 @@ async fn accept_instance_inner(
         return Err(InvalidRequest);
     }
     let source = state.actions.clone().ok_or(Unsupported)?;
-    let (result, evicted) = if command.evict {
+    let stop = matches!(command.action, Action::Stop);
+    let snapshots = state.source.clone();
+    let (result, evicted, operation) = if command.evict {
         drop(permit);
         let slot = state
             .evictions
@@ -1219,15 +1257,23 @@ async fn accept_instance_inner(
                 joined: receipt.joined,
             },
             Some(evicted),
-        )
-    } else {
-        (
-            configuration::accept_blocking(permit, move || {
-                source.accept_instance_action(&id, index, &key, command)
-            })
-            .await?,
             None,
         )
+    } else {
+        let (receipt, operation) = configuration::accept_blocking(permit, move || {
+            let receipt = source.accept_instance_action(&id, index, &key, command)?;
+            let operation = if stop {
+                receipt
+                    .operation_id
+                    .as_deref()
+                    .and_then(|id| stop_operation(snapshots.as_ref(), id))
+            } else {
+                None
+            };
+            Ok((receipt, operation))
+        })
+        .await?;
+        (receipt, None, operation)
     };
     if result.revision < 1
         || !result
@@ -1241,12 +1287,56 @@ async fn accept_instance_inner(
     {
         return Err(Internal);
     }
-    Ok((result, evicted))
+    Ok((result, evicted, operation))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // T10 (SPEC §6.4): a pending deferred Stop is accepted, not refused, and
+    // explains both the ownership bound and the older-host limitation.
+    #[test]
+    fn deferred_stop_acceptance_explains_why_cleanup_is_pending() {
+        let receipt = serde_json::json!({
+            "api_version": "1", "operation_id": "stop", "deployment_id": "model",
+            "joined": false, "revision": "1"
+        });
+        let mut operation = OperationSnapshot {
+            id: "stop".into(),
+            deployment_id: Some("model".into()),
+            action: "administrative_stop_deferred".into(),
+            state: "pending".into(),
+            has_error: false,
+            error_code: None,
+            accepted_at: "2026-11-30T00:00:00Z".into(),
+        };
+        let body = receipt_json(receipt.clone(), None, Some(operation.clone()));
+        assert_eq!(body["operation_id"], "stop");
+        assert_eq!(body["operation_kind"], "administrative_stop_deferred");
+        assert!(body.get("error").is_none());
+        let notice = body["notice"].as_str().unwrap();
+        for expected in [
+            "Stop accepted",
+            "automatic activation is disabled",
+            "recorded, verifiable process ownership",
+            "not model readiness",
+            "older hosts may defer until initialization settles",
+            "charged until verified exit",
+        ] {
+            assert!(notice.contains(expected), "{notice}");
+        }
+        operation.state = "succeeded".into();
+        assert!(receipt_json(receipt.clone(), None, Some(operation.clone()))
+            .get("notice")
+            .is_none());
+        operation.state = "pending".into();
+        operation.action = "stop".into();
+        assert!(receipt_json(receipt.clone(), None, Some(operation))
+            .get("notice")
+            .is_none());
+        assert_eq!(receipt_json(receipt.clone(), None, None), receipt);
+    }
 
     /// SPEC §6.4, §14: a start refused while a stop or launch is still being
     /// confirmed is a retryable `still_stopping` (503) that says what to do,

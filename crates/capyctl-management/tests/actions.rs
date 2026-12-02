@@ -485,6 +485,8 @@ async fn a_management_start_lifts_an_earlier_management_stop() {
 }
 
 #[tokio::test]
+// T10: accepted Stops expose their existing operation kind; a normal Stop
+// does not claim that cleanup is deferred behind initialization.
 async fn authenticated_actions_start_and_stop_the_owned_fake() {
     let (dir, owner, worker, id, app) = setup().await;
     let response = app
@@ -526,6 +528,10 @@ async fn authenticated_actions_start_and_stop_the_owned_fake() {
         .unwrap();
     assert_eq!(response.status(), 202);
     let stop = value(response).await;
+    assert!(stop["operation_kind"]
+        .as_str()
+        .is_some_and(|kind| !kind.is_empty()));
+    assert!(stop.get("notice").is_none(), "{stop}");
     // T18 / SPEC §6.3: an explicit management stop suppresses inference autoactivation
     // in the acceptance transaction, before asynchronous cleanup has finished.
     assert!(owner.lock().unwrap().store().is_admin_stopped(&id).unwrap());

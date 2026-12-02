@@ -371,6 +371,11 @@ impl std::fmt::Display for AdapterError {
 /// success is only ever reported when the adapter knows it happened.
 #[async_trait]
 pub trait EngineAdapter: Send + Sync {
+    /// SPEC §6.3 / T10: the process owner can interrupt Initialize using
+    /// authenticated live ownership without waiting for model readiness.
+    fn can_stop_initializing(&self) -> bool {
+        false
+    }
     /// One persisted child effect only. Implementations must not hide legacy
     /// compound Restore/reload/probe behavior behind this entry point.
     async fn execute_persisted(

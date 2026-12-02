@@ -483,8 +483,9 @@ fn current_admitted(
     admitted: bool,
 ) -> Result<(), LifecycleError> {
     check_session(tx, s)?;
-    // ADR 0013 §5: the plan's own instance must still carry its fence.
-    let valid: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM instance_runtime WHERE id=?1 AND revision=?2 AND current_generation=?3 AND instance_index=?5 AND kind='model' AND desired_state='ready' AND suspended=0 AND (?4=0 OR admission_enabled=1))", params![p.deployment_id,p.revision,p.generation,admitted,p.instance_index], |r|r.get(0))?;
+    // SPEC §6.3 / T10: a pending Stop changes intent, not ownership. The
+    // original fence must still record identities and settle its effect.
+    let valid: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM instance_runtime WHERE id=?1 AND revision=?2 AND current_generation=?3 AND instance_index=?5 AND kind='model' AND (desired_state='ready' OR (desired_state='stopped' AND (EXISTS(SELECT 1 FROM deployment_instances WHERE deployment_id=?1 AND instance_index=?5 AND operator_stopped=1) OR EXISTS(SELECT 1 FROM deployments WHERE id=?1 AND admin_stopped=1)))) AND suspended=0 AND (?4=0 OR admission_enabled=1 OR desired_state='stopped'))", params![p.deployment_id,p.revision,p.generation,admitted,p.instance_index], |r|r.get(0))?;
     let claims: bool = tx.query_row("SELECT COUNT(*)=1 AND COALESCE(SUM(deployment_id=?2 AND revision=?3 AND generation=?4),0)=1 FROM lifecycle_claims WHERE operation_id=?1",params![p.operation_id,p.deployment_id,p.revision,p.generation],|r|r.get(0))?;
     if !valid || p.session_id != s.id() || (!completed && !claims) {
         return Err(LifecycleError::Stale);
@@ -1452,6 +1453,16 @@ pub(crate) fn complete(
         return Ok(());
     }
     if state != "armed" {
+        return Err(LifecycleError::Conflict);
+    }
+    // SPEC §6.3 / T10: a loading engine nobody wants must not become Ready,
+    // including when its final readiness answer races the accepted Stop.
+    let stopped: bool = tx.query_row(
+        "SELECT (d.admin_stopped=1 OR i.operator_stopped=1) FROM deployments d JOIN deployment_instances i ON i.deployment_id=d.id WHERE d.id=?1 AND i.instance_index=?2",
+        params![p.deployment_id, p.instance_index],
+        |r| r.get(0),
+    )?;
+    if stopped {
         return Err(LifecycleError::Conflict);
     }
     // ADR 0013 §5: only this instance's leases and effects are in the way.

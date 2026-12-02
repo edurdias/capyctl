@@ -49,6 +49,13 @@ There are two ways to park:
 A **stopped** model has no engine and holds no memory. A request for it is
 refused until you start it again.
 
+You can also stop a model while it is still loading. CapyCTL disables automatic
+activation at once and stops the engine as soon as its recorded process identity
+can be verified; it does not wait for the model to answer. The stop is accepted
+before cleanup finishes, so memory stays counted until the engine is verified
+gone. [Stop, start, delete](deploy.md#stop-start-delete) explains deferred stops
+and the limitation when a host runs an older version.
+
 ## Switching
 
 When a request asks for a parked model and the GPU is full, CapyCTL parks the

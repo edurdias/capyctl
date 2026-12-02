@@ -428,6 +428,8 @@ fn step_transition(kind: &str) -> Option<(&'static str, bool)> {
         "initialize_expired_unarmed" => ("expired_unarmed", false),
         // SPEC §6: a failed launch released against gone evidence (G1 remote too).
         "initialize_failed_released" => ("launch_failed", true),
+        // SPEC §6.3 / T10: initialization stopped on verified exit, not failed.
+        "initialize_stopped_released" => ("launch_stopped", true),
         "ordinary_cleanup_accepted" => ("cleanup_accepted", false),
         "ordinary_cleanup_armed" => ("cleanup_armed", false),
         "ordinary_cleanup_completed" => ("cleanup_completed", true),

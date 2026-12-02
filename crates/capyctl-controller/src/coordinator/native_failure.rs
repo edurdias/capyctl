@@ -59,7 +59,7 @@ pub(super) async fn settle_failed_group(
     reason: &str,
     report: bool,
 ) -> Result<InitializeStatus, CoordinatorError> {
-    use crate::group_settlement::{recorded_reason, stop_group, GroupTarget};
+    use crate::group_settlement::{recorded_reason, stop_initializing_group, GroupTarget};
     let hosts = shared
         .groups
         .clone()
@@ -96,7 +96,7 @@ pub(super) async fn settle_failed_group(
                 operation_id: launch.operation_id.clone(),
                 plan: bound.plan,
             };
-            match stop_group(&ctx, &target, reason).await {
+            match stop_initializing_group(&ctx, &target, reason).await {
                 capyctl_store::groups::GroupSettlement::Complete => Ok(()),
                 capyctl_store::groups::GroupSettlement::Partial { unsettled } => Err(format!(
                     "group_member_uncertain: ranks {unsettled:?} are not proven gone"
@@ -374,6 +374,29 @@ async fn conclude(
                 .binding_lane(&readmit_binding)
                 .map_err(service)?
                 .map(|(_, instance)| instance);
+            // SPEC §6.3 / T10: an operator stopping a launch is not a failed
+            // launch, and must never trigger a connector fallback relaunch.
+            if owner
+                .store()
+                .stop_requested(&readmit_binding)
+                .map_err(service)?
+            {
+                owner
+                    .store()
+                    .release_stopped_launch(owner.session(), &step, &evidence, now, ttl)
+                    .map_err(service)?;
+                owner
+                    .store()
+                    .record_journal(
+                        None,
+                        Some(&journal_operation),
+                        Some("launch_stopped"),
+                        "initialization stopped on verified process exit",
+                    )
+                    .map_err(service)?;
+                readmit.unpause_locked(&readmit_binding);
+                return Ok(false);
+            }
             let relaunched = match &fallback {
                 // ADR 0033 §8 (lifecycle design §3): released with the sticky
                 // fallback, the `lmcache_off` event and the instance's

@@ -134,6 +134,60 @@ fn recorded(owner: &SharedCoordinatorState, fence: &DeploymentFence) -> Vec<Proc
     o.store().runtime_binding_identities(&binding.id).unwrap()
 }
 
+// T10 T32: only a capable peer interrupts an unsettled Initialize. Its
+// authenticated host alone supplies exit proof; an older peer still defers.
+#[tokio::test]
+async fn a_loading_remote_stop_uses_host_evidence_and_preserves_old_peer_deferral() {
+    for capable in [false, true] {
+        let (_dir, owner, fence, observations) = setup().await;
+        let host = ScriptedHost::new(true);
+        let gate = Gate::new(false);
+        *gate.association.lock().unwrap() = Some(owner.clone());
+        gate.api_only.store(true, Ordering::SeqCst);
+        gate.interruptible.store(capable, Ordering::SeqCst);
+        *gate.failure.lock().unwrap() = Some("Initialize settled before readiness".into());
+        let w = remote_worker(owner.clone(), observations, host.clone(), gate.clone());
+        let start = w.start(&fence, 100_000).unwrap();
+        gate.entered().await;
+        w.commands()
+            .administrative_stop(
+                "owner",
+                &fence.deployment_id,
+                fence.revision,
+                "stop-loading-remote",
+                10_000,
+            )
+            .unwrap();
+        if !capable {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            assert_eq!(host.calls.load(Ordering::SeqCst), 0);
+            assert!(owns(&owner, &fence), "an older peer keeps accounting");
+            assert!(gate.active.load(Ordering::SeqCst));
+            gate.release.add_permits(1);
+        }
+        assert!(matches!(
+            start.wait(Duration::from_secs(60)).await.unwrap(),
+            InitializeStatus::Closed | InitializeStatus::Superseded
+        ));
+        assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+        assert!(!gate.active.load(Ordering::SeqCst));
+        assert!(!owns(&owner, &fence));
+        assert_eq!(host.contexts.lock().unwrap()[0].identities.len(), 1);
+        assert_eq!(
+            owner
+                .lock()
+                .unwrap()
+                .store()
+                .get_operation(start.operation_id())
+                .unwrap()
+                .unwrap()
+                .state,
+            capyctl_store::deployments::OpState::Succeeded,
+        );
+        w.shutdown().await.unwrap();
+    }
+}
+
 /// G1: a failed remote launch is settled by the host's authenticated evidence
 /// that the owned launch is terminated and gone, exactly as a native launch is
 /// settled by local proof: released in one transaction, admission closed.

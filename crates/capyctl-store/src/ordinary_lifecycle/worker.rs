@@ -499,6 +499,19 @@ impl crate::Store {
             return Err(LifecycleError::Stale);
         }
         if state == "cancelled" {
+            // SPEC §6.3 / T10: an interrupted launch closed on verified exit
+            // is stopped, not a failed start or an expired unarmed start.
+            if operation_state == "succeeded" && run_state == "succeeded" {
+                let released: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM lifecycle_evidence WHERE step_id=?1)
+                       AND EXISTS(SELECT 1 FROM runtime_bindings WHERE id=?2 AND state='released')",
+                    params![step_id, plan.binding_id],
+                    |r| r.get(0),
+                )?;
+                if released {
+                    return Ok(InitializeStatus::Closed);
+                }
+            }
             // An observer of old work must not inspect a successor's owners or
             // reservation as though they belonged to the cancelled operation.
             let same_terminal_fence: bool = tx.query_row(

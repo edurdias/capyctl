@@ -114,6 +114,11 @@ pub trait GroupHosts: Send + Sync + 'static {
     fn preflight(&self, host_id: &str, needs: &[&str]) -> Result<(), String>;
     /// Whether the host's live session declares `capability`.
     fn supports(&self, host_id: &str, capability: &str) -> bool;
+    /// Fresh authenticated ownership while a member's Launch is unsettled.
+    /// An older transport reports none and retains the existing deferral.
+    fn loading_owned(&self, _host_id: &str, _handle: &str) -> bool {
+        false
+    }
     /// Send one command and wait for its terminal result. `Err` is no answer:
     /// nothing is known about the command's effect.
     fn execute(
@@ -163,6 +168,57 @@ pub struct GroupCtx {
     pub hosts: Arc<dyn GroupHosts>,
     pub observations: Arc<dyn ServiceObservation>,
     pub clock: ServiceClock,
+}
+
+/// SPEC §6.3 / T10: stop only after every dispatched member can be named
+/// to its capable host. Undispatched members are cancelled with activation.
+pub fn can_stop_initializing(ctx: &GroupCtx, work: &InitializeWork) -> bool {
+    can_stop_retained(
+        ctx,
+        &work.fence().deployment_id,
+        work.instance_index(),
+        work.fence().generation,
+    )
+}
+
+/// The same owned-member fence for a parked group's unsettled Park/Restore.
+pub fn can_stop_retained(
+    ctx: &GroupCtx,
+    deployment_id: &str,
+    instance_index: u32,
+    generation: i64,
+) -> bool {
+    let rows = locked(ctx, |owner| {
+        owner
+            .store()
+            .group_plan_at(deployment_id, instance_index, generation)
+            .map_err(|error| error.to_string())
+    });
+    let Ok(Some((_, rows))) = rows else {
+        return false;
+    };
+    can_stop_members(ctx.hosts.as_ref(), &rows)
+}
+
+fn can_stop_members(hosts: &dyn GroupHosts, rows: &[capyctl_store::groups::MemberRow]) -> bool {
+    let mut dispatched = false;
+    for row in rows
+        .iter()
+        .filter(|row| row.dispatched && row.state != capyctl_store::groups::MemberState::Settled)
+    {
+        dispatched = true;
+        if !hosts.supports(&row.host_id, capabilities::STOP_DURING_INITIALIZE)
+            || !row.launch_handle.as_deref().is_some_and(|handle| {
+                row.identities
+                    .as_ref()
+                    .is_some_and(|identities| !identities.is_empty())
+                    || hosts.loading_owned(&row.host_id, handle)
+            })
+        {
+            return false;
+        }
+    }
+    dispatched
 }
 
 /// How an activation that reached its Launches ended. `Failed` hands the
@@ -1463,5 +1519,135 @@ mod tests {
         }
         let same = paths(&[("host-a", "/models/a"), ("host-b", "/models/a")]);
         check_member_paths(GroupEngine::Sglang, Residency::Deep, "host-a", &same).unwrap();
+    }
+
+    struct StopHosts {
+        old: bool,
+        owned: bool,
+    }
+    impl GroupHosts for StopHosts {
+        fn controller_id(&self) -> String {
+            "controller".into()
+        }
+        fn host(&self, _: &str) -> Result<MemberHost, String> {
+            unreachable!()
+        }
+        fn preflight(&self, _: &str, _: &[&str]) -> Result<(), String> {
+            unreachable!()
+        }
+        fn supports(&self, host: &str, capability: &str) -> bool {
+            capability == capabilities::STOP_DURING_INITIALIZE && (!self.old || host != "worker")
+        }
+        fn loading_owned(&self, _: &str, handle: &str) -> bool {
+            self.owned && handle == "launch"
+        }
+        fn execute(
+            &self,
+            _: MemberCommand,
+        ) -> HostFuture<'_, Result<pb::MemberExecutionResult, String>> {
+            unreachable!()
+        }
+        fn provision_head<'a>(
+            &'a self,
+            _: &'a MemberCommand,
+        ) -> HostFuture<'a, Result<(), String>> {
+            unreachable!()
+        }
+        fn head_ready(&self, _: &str, _: &str) {
+            unreachable!()
+        }
+        fn saver_mapped<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a capyctl_store::ordinary_lifecycle::park::ArmedMember,
+        ) -> HostFuture<'a, Result<(i64, i64), String>> {
+            unreachable!()
+        }
+    }
+
+    // T10: an unset member's PID is not inferred from its peer. A fresh
+    // authenticated ownership report or its own final identities are needed;
+    // an old peer keeps deferral, and undispatched/settled members need no stop.
+    #[test]
+    fn initializing_group_stop_requires_each_unsettled_members_own_proof() {
+        use capyctl_store::groups::{MemberRow, MemberState};
+        let member = |host: &str| MemberRow {
+            rank: 0,
+            host_id: host.into(),
+            owner_id: host.into(),
+            state: MemberState::Dispatching,
+            dispatched: true,
+            launch_handle: Some("launch".into()),
+            identities: None,
+        };
+        let mut rows = vec![member("head"), member("worker")];
+        assert!(!can_stop_members(
+            &StopHosts {
+                old: false,
+                owned: false
+            },
+            &rows
+        ));
+        assert!(can_stop_members(
+            &StopHosts {
+                old: false,
+                owned: true
+            },
+            &rows
+        ));
+        assert!(!can_stop_members(
+            &StopHosts {
+                old: true,
+                owned: true
+            },
+            &rows
+        ));
+        rows[1].dispatched = false;
+        assert!(can_stop_members(
+            &StopHosts {
+                old: true,
+                owned: true
+            },
+            &rows
+        ));
+        rows[1].dispatched = true;
+        rows[1].state = MemberState::Settled;
+        assert!(can_stop_members(
+            &StopHosts {
+                old: true,
+                owned: true
+            },
+            &rows
+        ));
+        rows[0].launch_handle = None;
+        assert!(!can_stop_members(
+            &StopHosts {
+                old: false,
+                owned: true
+            },
+            &rows
+        ));
+        rows[0].launch_handle = Some("launch".into());
+        rows[0].identities = Some(vec![ProcessIdentity {
+            role: "api".into(),
+            pid: 42,
+            boot_id: "boot".into(),
+            start_ticks: 7,
+        }]);
+        assert!(can_stop_members(
+            &StopHosts {
+                old: false,
+                owned: false
+            },
+            &rows
+        ));
+        rows[0].dispatched = false;
+        assert!(!can_stop_members(
+            &StopHosts {
+                old: false,
+                owned: true
+            },
+            &rows
+        ));
     }
 }

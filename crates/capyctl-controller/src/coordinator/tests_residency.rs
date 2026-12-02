@@ -374,6 +374,9 @@ async fn an_embeddings_launch_is_ready_only_on_a_well_formed_embedding() {
 
 #[async_trait::async_trait]
 impl EngineAdapter for Residency {
+    fn can_stop_initializing(&self) -> bool {
+        true
+    }
     async fn execute_persisted(
         &self,
         command: &RuntimeCommand,
@@ -1765,6 +1768,65 @@ async fn park_and_wake_bounded(
         .unwrap()
         .unwrap()
         .operation_id
+}
+
+// T10 T20: both compound sleeping residency and stepwise deep-park reload
+// are interruptible without waiting for the reload or wake canary to answer.
+#[tokio::test]
+async fn an_operator_stop_interrupts_every_waking_residency() {
+    for (compound, canary) in [(true, false), (false, false), (false, true)] {
+        let (dir, owner, fence, observations) = setup().await;
+        let clock = Arc::new(AtomicI64::new(1900));
+        let engine = Residency::new(compound, clock.clone());
+        engine.generates(&[1, 2, 3]);
+        let w = residency_worker(
+            owner.clone(),
+            observations,
+            engine.clone(),
+            clock.clone(),
+            IdlePolicy::default(),
+        );
+        ready(&w, &fence).await;
+        if canary {
+            engine.canary_hangs.store(true, Ordering::SeqCst);
+        } else if compound {
+            *engine.restore.lock().unwrap() = Answer::Hang;
+        } else {
+            *engine.reload.lock().unwrap() = Answer::Hang;
+        }
+        // Keep the wake deadline beyond the hang detector, so an ordinary
+        // wake timeout cannot satisfy the Stop assertions.
+        park_and_wake(&w, &dir, &fence).await;
+        until("the wake is executing", || {
+            if canary {
+                engine.canaries.lock().unwrap().len() >= 2
+            } else {
+                engine.actions().contains(&if compound {
+                    RuntimeAction::Restore
+                } else {
+                    RuntimeAction::ReloadWeights
+                })
+            }
+        })
+        .await;
+        w.commands()
+            .administrative_stop(
+                "owner",
+                &fence.deployment_id,
+                fence.revision,
+                "stop-waking",
+                100_000,
+            )
+            .expect("a wake must accept Stop");
+        until("stopped", || {
+            instance(&dir, &fence.deployment_id).0 == "stopped"
+        })
+        .await;
+        assert_eq!(engine.cleanups.load(Ordering::SeqCst), 1);
+        assert!(!instance(&dir, &fence.deployment_id).1);
+        assert_eq!(last_error(&dir, &fence.deployment_id), None);
+        w.shutdown().await.unwrap();
+    }
 }
 
 /// T20 (found live 2026-10-15): a wake `script` makes fail or hang ends in

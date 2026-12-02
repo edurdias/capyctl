@@ -459,6 +459,38 @@ impl crate::Store {
         }
         command_revision(&tx, deployment, expected_revision)?;
         super::check_managed_command_target(&tx, deployment)?;
+        // SPEC §6.3 / T10: a Start may supersede a Stop before a process
+        // exists, but must not join an initialization already being killed.
+        // Retry after its verified cleanup instead of reopening its intent.
+        let instance = match start_scope {
+            super::placement::StartScope::Instance(i) => Some(i),
+            _ => None,
+        };
+        let stopping_owned: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runtime_bindings b
+               JOIN deployment_instances i ON i.deployment_id=b.deployment_id AND i.instance_index=b.instance_index
+               JOIN deployments d ON d.id=i.deployment_id
+              WHERE b.deployment_id=?1 AND (?2 IS NULL OR b.instance_index=?2)
+                AND b.state!='released' AND b.identities_json!='[]'
+                AND i.desired_state='stopped' AND (d.admin_stopped=1 OR i.operator_stopped=1))",
+            params![deployment, instance], |r| r.get(0),
+        )?;
+        if stopping_owned {
+            return Err(LifecycleError::RuntimeRetained);
+        }
+        // T10: before any process is recorded, Start can safely keep the
+        // already armed launch instead of replaying Initialize under a new
+        // generation. Restore its intent in this acceptance transaction.
+        tx.execute(
+            "UPDATE deployment_instances AS i SET desired_state='ready',admission_enabled=1,operator_stopped=0
+              WHERE i.deployment_id=?1 AND (?2 IS NULL OR i.instance_index=?2)
+                AND i.desired_state='stopped'
+                AND EXISTS(SELECT 1 FROM lifecycle_steps s JOIN runtime_bindings b ON b.id=s.binding_id
+                  JOIN operations o ON o.id=s.operation_id WHERE s.deployment_id=i.deployment_id
+                    AND b.instance_index=i.instance_index AND o.kind='initialize'
+                    AND s.state='armed' AND b.state!='released' AND b.identities_json='[]')",
+            params![deployment, instance],
+        )?;
         let accepted = Self::accept_scoped_start_in_transaction(
             &tx,
             session,
