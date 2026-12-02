@@ -18,7 +18,7 @@ from .functional import embedding, vectors
 
 ROWS = [dict(id=key, priority=2, budget=budget, measurement=True, criteria=criteria)
         for key, budget, criteria in (
-    ("EM1", 900, "Qwen3-Embedding-4B BF16/Q8_0: native 2560 dimensions, ordered batch, API/certification/LMCache evidence and memory/start/charge."),
+    ("EM1", 900, "Qwen3-Embedding-4B BF16/Q8_0: native 2560 dimensions, ordered batch, API/LMCache evidence and memory/start/charge."),
     ("EM8", 14400, "Enrolled-host embedding latency/load matrix and pinned retrieval; Qwen8B 2048-input float/base64 router memory bound."),
     ("OT8", 3000, "200 requests per tracing arm/engine, phase arrays and throughput; SGLang trace levels 1 and 3."),
     ("TF2", 900, "TensorFold cold/warm readiness, full-context eight-stream device/process/host memory and startup sizing."),
@@ -156,8 +156,8 @@ def em1(ctx, evidence):
         footprints = [json.loads(item['footprint_json']) for item in grants]
         evidence[engine] = dict(start_s=ready_s, memory=samples, status=status, models=models,
                                 settings=settings, memory_grants=grants)
-        ctx.assertion(status.get('api') == 'embeddings' and status.get('certification') in ('certified', 'uncertified'),
-                      'status lacks embeddings API/certification fields')
+        # ADR 0036, owner amendment 2026-12-02: embeddings expose their API, not a qualification label.
+        ctx.assertion(status.get('api') == 'embeddings', 'status lacks embeddings API field')
         instances = status.get('instances', [])
         ctx.assertion(bool(instances) and all(item.get('lmcache', {}).get('state') == 'off'
                       and item.get('lmcache', {}).get('reason') == 'embeddings_unsupported' for item in instances),

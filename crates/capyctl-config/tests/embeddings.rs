@@ -8,9 +8,7 @@ use capyctl_config::effective::{
     decode_effective_snapshot, deployment_command_fingerprint, resolve_effective_with_checkpoint,
     CheckpointFacts, DeploymentApi, EffectiveDeployment, Residency,
 };
-use capyctl_config::embeddings::{
-    certification, check_residency, default_residency, support, Certification, EmbeddingSupport,
-};
+use capyctl_config::embeddings::{check_residency, default_residency, support, EmbeddingSupport};
 use capyctl_config::engine_policy::{
     validate_extra_args, Engine, ExtraArgsContext, ProfileArgError,
 };
@@ -121,39 +119,35 @@ fn the_api_resolves_and_round_trips() {
     assert_eq!(DeploymentApi::Embeddings.name(), "embeddings");
 }
 
-// T47 (ADR 0036 §1, owner decision 2026-10-27 question 1): every version of
-// vLLM, SGLang and llama.cpp resolves; the qualified ones are certified and
-// the others uncertified, never refused. TensorFold has no embeddings route
-// and is `capability_missing:embeddings`.
+// T47 (SPEC §15.1, ADR 0036 §1; owner decision 2026-12-02): every version
+// of vLLM, SGLang and llama.cpp resolves without a certification label.
+// TensorFold has no embeddings route and is `capability_missing:embeddings`.
 #[test]
 fn every_engine_version_with_a_route_resolves_and_tensorfold_is_refused() {
-    for (engine, fingerprint, certified) in [
-        ("vllm", "0.32.0", true),
-        ("vllm", "0.29.0", false),
-        ("vllm", "0.31.0", false),
-        ("vllm", "vllm-build-1", false),
-        ("sglang", "0.5.22", true),
-        ("sglang", "0.5.20", false),
-        ("sglang", "0.5.21", false),
-        ("llamacpp", "0.7.0+620d222", true),
-        ("llamacpp", "0.6.0+d812350", false),
-        ("llamacpp", "1.0.0+b1b770d9", false),
-        ("llamacpp", "1.0.0-dev+b1b770d9", false),
-        ("llamacpp", "1.1.0+17152752", false),
-        ("llamacpp", "1.1.0-dev+17152752", false),
+    for (engine, fingerprint) in [
+        ("vllm", "0.32.0"),
+        ("vllm", "0.29.0"),
+        ("vllm", "0.31.0"),
+        ("vllm", "vllm-build-1"),
+        ("sglang", "0.5.22"),
+        ("sglang", "0.5.20"),
+        ("sglang", "0.5.21"),
+        ("llamacpp", "0.7.0+620d222"),
+        ("llamacpp", "0.6.0+d812350"),
+        ("llamacpp", "1.0.0+b1b770d9"),
+        ("llamacpp", "1.0.0-dev+b1b770d9"),
+        ("llamacpp", "1.1.0+17152752"),
+        ("llamacpp", "1.1.0-dev+17152752"),
     ] {
         let (deployment, host) = on(engine, fingerprint);
         let effective = resolve(&deployment, &host)
             .unwrap_or_else(|error| panic!("{engine} {fingerprint}: {error}"));
         assert_eq!(effective.api, DeploymentApi::Embeddings);
-        let expected = if certified {
-            Certification::Certified
-        } else {
-            Certification::Uncertified
-        };
-        assert_eq!(
-            certification(effective.profile.engine, fingerprint),
-            expected,
+        assert!(
+            serde_json::to_value(&effective)
+                .unwrap()
+                .get("certification")
+                .is_none(),
             "{engine} {fingerprint}"
         );
     }

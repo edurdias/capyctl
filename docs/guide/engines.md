@@ -965,8 +965,8 @@ A deployment's `api` must be the manifest's: a mismatch is refused with
 `extractions`). For a decision, embedding or extraction model, a
 `topology` or a parking `residency` is refused by that model kind's rules
 first, with their message ("runs on one machine", "restarts instead of
-parking", "runs on one GPU of one machine"). An embeddings custom engine is
-never certified ([Certified and uncertified](deploy.md#certified-and-uncertified)).
+parking", "runs on one GPU of one machine"). An embeddings custom engine
+gets the same [checks](deploy.md#checks-and-live-rows) as other embedding engines.
 
 ### Readiness
 
@@ -1685,16 +1685,30 @@ ones, and llama.cpp restarts. Parking an embedding server is checked by a
 live row on each engine; if it fails on an engine, that engine's embedding
 deployments restart instead.
 
-### Certified combinations
+### Live-row versions and models
 
-CapyCTL shows `certified` on vLLM 0.32.0, SGLang 0.5.22 and llama.cpp 0.7.0
-(b11669), and runs every other version uncertified, never refused for it
-([Certified and uncertified](deploy.md#certified-and-uncertified)). A model on
-one of these engines is certified once the embedding live rows (EM1 to EM9)
-pass for it. They cover ten open-weight embedding models at pinned revisions,
-on every engine that can run each. None has run yet, so this release
-certifies no model on any engine; the table below records what each engine's
-source supports, not what has been run.
+The 0.2.0 embedding live rows (EM1 to EM9) run on vLLM 0.34.0, SGLang
+0.5.23 and llama.cpp 1.1.0. They cover ten open-weight models at pinned
+revisions on every engine that can run each. Rows have begun; no model has
+passed all its rows yet. A model and engine pair will be named here once
+its rows pass. The table below records source audited at vLLM 0.32.0,
+SGLang 0.5.22 and llama.cpp 0.7.0 (b11669), not passed live results.
+
+CapyCTL gives embeddings deployments no certified or uncertified status.
+Nothing is refused or treated differently by engine version: every deployment
+gets the same request checks, readiness embedding and wake or restart vector
+check ([Checks and live rows](deploy.md#checks-and-live-rows)).
+
+### llama.cpp and BERT-family text
+
+On llama.cpp 1.1.0+1715275, BGE-base-en-v1.5 and all-MiniLM-L6-v2 produce
+different vectors from the reference implementation for some Korean and
+Hindi text: the engine's BERT tokenizer changes the text during normalization.
+Tested English inputs agree. This is engine behavior, not a CapyCTL rewrite;
+other BERT-family models need their own checks
+([issue 351](https://github.com/edurdias/capyctl/issues/351)).
+
+### Model source support
 
 | Model | Dimension | vLLM 0.32.0 | SGLang 0.5.22 | llama.cpp 0.7.0 |
 |---|---|---|---|---|
