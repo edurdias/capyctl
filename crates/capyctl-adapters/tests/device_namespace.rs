@@ -182,11 +182,10 @@ fn only_a_choice_or_a_discrete_gpu_pins() {
     );
 }
 
-// T21 T26, SPEC §7.2 (found live 2026-10-09 on a GB10): an SGLang launch on
-// unified memory carries its Ready charge, which the compile-job count leaves
-// out; on a discrete GPU's own domain it carries none.
+// T21 T26, SPEC §7.2: the launch carries Ready charges and the reserve on
+// the compiler pool: unified memory, or host RAM on a discrete machine.
 #[test]
-fn the_sglang_launch_carries_the_ready_charge_on_unified_memory_only() {
+fn the_sglang_launch_carries_the_compiler_pool_ready_charge() {
     let one = json!({"gpu0": {"domain": "unified", "sharing": "shared"}});
     let frozen = |effective: &EffectiveDeployment| {
         frozen_from_effective(
@@ -202,10 +201,25 @@ fn the_sglang_launch_carries_the_ready_charge_on_unified_memory_only() {
     };
     let unified = on("sglang", one.clone(), "gpu0");
     // The golden deployment's Ready phase charges 8 GiB on `unified`.
-    assert_eq!(frozen(&unified).unified_ready_bytes(), 8 << 30);
+    assert_eq!(frozen(&unified).build_ready_bytes(), 8 << 30);
+    // Issue #330: and the unified domain's free reserve, which the same
+    // count holds back.
+    let reserve = unified.host.domains["unified"].free_reserve as u64;
+    assert_eq!(frozen(&unified).build_reserve_bytes(), Some(reserve));
 
     let mut discrete = on("sglang", one, "gpu0");
     discrete.host.domains.get_mut("unified").unwrap().memory = DomainMemory::Device;
     discrete.host.domains.get_mut("unified").unwrap().device = Some("gpu0".into());
-    assert_eq!(frozen(&discrete).unified_ready_bytes(), 0);
+    let mut system = discrete.host.domains["unified"].clone();
+    system.memory = DomainMemory::Distinct;
+    system.device = None;
+    system.free_reserve = 12 << 30;
+    discrete.host.domains.insert("system".into(), system);
+    assert_eq!(frozen(&discrete).build_ready_bytes(), 0);
+    assert_eq!(frozen(&discrete).build_reserve_bytes(), Some(12 << 30));
+    let mut allocation = discrete.resources.ready.allocations[0].clone();
+    allocation.domain = "system".into();
+    allocation.bytes = 4 << 30;
+    discrete.resources.ready.allocations.push(allocation);
+    assert_eq!(frozen(&discrete).build_ready_bytes(), 4 << 30);
 }

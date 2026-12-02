@@ -32,7 +32,7 @@ B6	2	SGLang 4B: two requests in flight, load read polled, role log scanned
 B7	4	own role (managed 110GiB, reserve 11GiB): one refused start, no engine runs
 B8	6	SGLang 4B explicit: start, park, 409, start (wake), answer
 B9	22	SGLang 27B: cold start with kernel builds ~12 (--max-mamba-cache-size 8, KV 1536MiB), second start ~5 (KV 1GiB)
-B10	150	Flash-Next: ~135 GB download ~40, SGLang first start with kernel builds up to 30, TensorFold MLX download and start ~40, ~0 when no complete copy (SKIP)
+B10	210	Flash-Next: ~135 GB download ~40, SGLang first start with kernel builds up to 90, TensorFold MLX download and start ~40, ~0 when no complete copy (SKIP)
 B11	6	Qwen2.5-0.5B: 1 GB download into the run's sources directory, cold vLLM start
 B12	12	SGLang 27B with model.draft (DFlash2 drafter download ~3 GB) and DFLASH: start ~8
 B13	12	own role (plain HTTP approved for 127.0.0.1:<http port>): two tar payloads, three loopback fetches, two vLLM starts
@@ -1177,7 +1177,8 @@ step_b10() {
   phase "B10 Qwen3.8-Flash-Next with the n-gram table on disk: own role (managed 110GiB, reserve 8GiB), SGLang profile without MAX_JOBS and with empty kernel caches"
   fn_sources
   if [ -z "$FN_SG" ] && [ -z "$FN_TF" ]; then skip B10 "Flash-Next" "$FN_WHY"; return 0; fi
-  role_up s4 --set "$SYS.managed_limit=110GiB" --set "$SYS.free_reserve=8GiB" --set "$SYS.parked_limit=45GiB" ||
+  role_up s4 --set "$SYS.managed_limit=110GiB" --set "$SYS.free_reserve=8GiB" --set "$SYS.parked_limit=45GiB" \
+    --set "host.resource_policy.queue.request_deadline=5400s" ||
     { fail_ids "role" "standalone did not become ready" B10; role_down; return; }
   if [ -n "$FN_SG" ]; then b10_sglang; else skip B10 SGLang "$FN_WHY"; fi
   if [ -n "$FN_TF" ]; then b10_tensorfold; else skip B10 TensorFold "$FN_WHY"; fi
@@ -1196,10 +1197,12 @@ name: fn-sg
 engine: s21fn
 model: $FN_SG
 # The catalog recipe (capyctl-recipes sglang/qwen3.8-flash-next-nvfp4-gb10) with
-# this run's table directory, a 2700 s first-start bound (the recipe measured
-# 1745 s), and no MAX_JOBS anywhere: CapyCTL derives it.
+# this run's table directory, a 5400 s first-start window (the historical
+# 1745 s run used 2 jobs; the reserve-aware limit can give 1), and no MAX_JOBS
+# anywhere: CapyCTL derives it. The request deadline allows the full window.
 residency: restart_only
-timeouts: {initialize: 2700s}
+request_deadline: 5400s
+timeouts: {initialize: 5400s}
 engine_config:
   quantization: modelopt_fp4
   context_length: 262144
@@ -1213,7 +1216,7 @@ engine_config:
 EOF
   deploy fn-sg || { fail_ids "SGLang" "deploy refused; see cli.log" B10; return; }
   st=$(poll_sources fn-sg 14400)
-  check B10 "SGLang MAX_JOBS" "with empty kernel caches and no MAX_JOBS set, the role log's 'engine build limits: MAX_JOBS=N (MemAvailable ... less the ... Ready charge on unified memory ...)' has N <= 2, and the first start becomes Ready without an out-of-memory line in the engine log"
+  check B10 "SGLang MAX_JOBS" "with empty kernel caches and no MAX_JOBS set, the role log's 'engine build limits: MAX_JOBS=N (host available memory ... less Ready charge ... less free reserve ... leaves ... / ... per job ...)' reports the reserve and remaining build budget with N <= 2; the first start reaches Ready within its 5400 s Initialize window and request deadline without an out-of-memory line in the engine log"
   if ! startd fn-sg first-start; then
     jobs=$(grep -o 'engine build limits: MAX_JOBS=[0-9]*[^"]*' "$RES/role-s4.log" 2>/dev/null | tail -1)
     fail_ids "SGLang" "first start failed (sources $st; ${jobs:-no MAX_JOBS line}); see cli.log" B10
@@ -1226,8 +1229,10 @@ EOF
   if [ "$PLAN" = 0 ]; then
     jobs=$(grep -o 'engine build limits: MAX_JOBS=[0-9]*[^"]*' "$RES/role-s4.log" | tail -1)
     ok=fail
-    [[ $jobs =~ MAX_JOBS=([12])\ \(.*Ready\ charge ]] && [ "$(ev get "$RES/b10-sglang-facts.json" out_of_memory_lines)" = 0 ] && ok=pass
-    result B10 "SGLang MAX_JOBS" "$ok" "${jobs:-no MAX_JOBS line}; Ready in $START_S s; out-of-memory lines $(ev get "$RES/b10-sglang-facts.json" out_of_memory_lines)"
+    [[ $jobs =~ MAX_JOBS=([12])\ \(host\ available\ memory\ .*less\ Ready\ charge\ .*less\ free\ reserve\ .*leaves\ .*per\ job ]] &&
+      awk -v seconds="$START_S" 'BEGIN {exit !(seconds <= 5400)}' &&
+      [ "$(ev get "$RES/b10-sglang-facts.json" out_of_memory_lines)" = 0 ] && ok=pass
+    result B10 "SGLang MAX_JOBS" "$ok" "${jobs:-no MAX_JOBS line}; Ready in $START_S s / 5400 s Initialize window and request deadline; out-of-memory lines $(ev get "$RES/b10-sglang-facts.json" out_of_memory_lines)"
   fi
   check B10 "SGLang disk tables" "inspect --effective-config: engine_config.memory.disk_tables records the table (tables.bytes about 47.7 GiB) and memory.weights_bytes is the checkpoint less the table plus 8 GiB; started under the 110 GiB managed limit; answers"
   c inspect deployment fn-sg --effective-config --json >"$RES/b10-sglang-effective.json" 2>>"$RES/cli.log"

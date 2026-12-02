@@ -578,12 +578,11 @@ fn a_discrete_plan_sizes_utilization_from_the_device_request() {
     assert_eq!(same.engine_config.memory().device_total_bytes, None);
 }
 
-/// SPEC §7.2 (found live 2026-10-09 on a GB10): a unified launch carries its
-/// Ready charge, which the compile-job count leaves out; a discrete launch
-/// carries none, so its count is sized from free memory as before.
+/// SPEC §7.2: launches carry Ready charges on the compiler pool: unified
+/// allocations on unified memory, system allocations on discrete machines.
 // T21 T26
 #[test]
-fn the_plan_carries_the_ready_charge_on_unified_memory_only() {
+fn the_plan_carries_the_compiler_pool_ready_charge() {
     let unified = effective_with_deep_park_disabled();
     let charged: i64 = unified
         .resources
@@ -594,10 +593,25 @@ fn the_plan_carries_the_ready_charge_on_unified_memory_only() {
         .sum();
     assert!(charged > 0);
     let plan = plan_from_effective(&unified, 8123, "l".into(), "/r".into()).unwrap();
-    assert_eq!(plan.unified_ready_bytes, charged as u64);
+    assert_eq!(plan.build_ready_bytes, charged as u64);
+    // Issue #330: it also carries the unified domain's free reserve.
+    let reserve = unified.host.domains["unified"].free_reserve;
+    assert!(reserve > 0);
+    assert_eq!(plan.build_reserve_bytes, Some(reserve as u64));
     let discrete = discrete_effective();
     let plan = plan_from_effective(&discrete, 8123, "l".into(), "/r".into()).unwrap();
-    assert_eq!(plan.unified_ready_bytes, 0);
+    let system_charge: i64 = discrete
+        .resources
+        .ready
+        .allocations
+        .iter()
+        .filter(|allocation| allocation.domain == "system")
+        .map(|allocation| allocation.bytes)
+        .sum();
+    assert!(system_charge > 0);
+    assert_eq!(plan.build_ready_bytes, system_charge as u64);
+    // The compilers run in host RAM there: the system domain's 12 GiB.
+    assert_eq!(plan.build_reserve_bytes, Some(12 << 30));
 }
 
 fn effective_with_deep_park_disabled() -> EffectiveDeployment {

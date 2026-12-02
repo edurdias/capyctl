@@ -614,9 +614,24 @@ those are left unloaded, and a launch refuses a plugin from any other package.
 
 Names are compared upper-cased. `RUST_LOG`, `TOKENIZERS_PARALLELISM`,
 `PYTHONUNBUFFERED`, `MAX_JOBS` and `FLASHINFER_NVCC_THREADS` need no approval.
-`MAX_JOBS` and `FLASHINFER_NVCC_THREADS` must be positive integers; a value set
-here replaces the compile-job limits CapyCTL computes at launch (see
-[registering engines](install.md#registering-engines)).
+`MAX_JOBS` and `FLASHINFER_NVCC_THREADS` must be positive integers. The automatic
+job limit is
+`clamp(floor((availability − pool Ready charge − free reserve) / 11 GiB), 1, CPUs)`.
+The pool is unified memory, or the single system (host RAM) domain on a
+discrete-GPU machine; Ready allocations on that pool are subtracted in both
+cases. Standalone takes the reserve from its current host policy, not the
+deployment's stored snapshot; an enrolled host uses its approved host document.
+Other starts' promised but not yet resident memory is not plumbed into this
+launch layer, so do not run concurrent cold builds on one pool.
+
+An explicit `MAX_JOBS` replaces this automatic budget. Use it only when the
+host is known idle and enough memory remains for the pool Ready charge,
+reserve and compile jobs. A lower count can make the first kernel build exceed
+the Initialize window, causing the start to fail at its deadline. Raise the
+deployment's `timeouts.initialize` or use `--initialize-timeout`, and ensure
+`request_deadline` permits the window. Already compiled kernels may remain
+cached for the next start, but reuse is not guaranteed. See
+[registering engines](install.md#registering-engines).
 
 ## Custom engines
 

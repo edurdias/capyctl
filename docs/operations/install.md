@@ -924,17 +924,46 @@ detected for it. The engine then gets `<cuda_home>/bin` on its PATH and
 `cuda_home`, the engine PATH has only the engine's own `bin` and the system
 directories.
 
-Each compile job can take several GB. CapyCTL sets `MAX_JOBS` to the free memory
-at launch divided by 8 GiB, bounded by cgroup-v2 headroom when readable,
-at most the CPU count and at least 1, and
-`FLASHINFER_NVCC_THREADS=1`. The engines compile once the model is loaded, so on
-a unified-memory machine (a GB10) the memory the deployment is charged once
-Ready comes off the free memory first: with 117 GiB free and a 95 GiB Ready
-charge, `MAX_JOBS` is 2, not 14. On a discrete GPU the model sits in the card's
-memory, so the free system memory alone sets it. The host log prints the chosen
-value and the figures behind it at every launch. To choose other limits, put
-`MAX_JOBS` or `FLASHINFER_NVCC_THREADS` (positive integers) in the profile's
-`env` or the deployment's `engine_config.env`; that value is used as written.
+Each compile job can take up to about 10 GiB. CapyCTL sets `MAX_JOBS` to
+`clamp(floor((availability − pool Ready charge − free reserve) / 11 GiB), 1, CPUs)`,
+using free host memory at launch, bounded by cgroup-v2 headroom when readable,
+and sets `FLASHINFER_NVCC_THREADS=1`. The pool Ready charge is the deployment's
+Ready-phase allocation on the memory pool the compilers use: unified memory on
+a GB10, or the single system (host RAM) domain on a discrete-GPU machine.
+On a discrete GPU, device-memory allocations are not subtracted, but the
+engine's host-RAM allocations are. The reserve is that pool's `free_reserve`
+(20 % of memory by default in standalone,
+[configuration](configuration.md#standalone-memory-limits)). Standalone uses the
+current host policy at each launch, not the deployment's stored policy snapshot;
+an enrolled host uses its approved host document.
+
+With 117.9 GiB free, a 32 GiB Ready charge and a 24.2 GiB reserve, `MAX_JOBS`
+is 5: the old rule, which held nothing back and budgeted 8 GiB a job, gave 10
+and left 12.8 GiB free at the lowest point of a first start. With 117 GiB free,
+a 95 GiB Ready charge and an 8 GiB reserve, `MAX_JOBS` is 1.
+When availability or the reserve is unknown, and when little is left,
+`MAX_JOBS` is 1 (never 0), and one job can still take about 10 GiB: the floor
+does not guarantee that the reserve survives a build with too little memory.
+Memory already promised to another start on the same pool but not yet resident
+is not plumbed into this launch layer and is not subtracted, so do not start
+two cold builds at once. The host log prints the chosen value and the arithmetic
+behind it at every launch (available memory, pool Ready charge, free reserve,
+remaining build budget, the 11 GiB per job and the CPU count).
+
+Kernel builds count against the Initialize window. Fewer parallel jobs can
+make a first compile exceed it, and the start fails at the deadline, not merely
+becomes ready later. Set the deployment's `timeouts.initialize` or use
+`--initialize-timeout`, and ensure `request_deadline` permits the longer window.
+Already compiled kernels may remain cached for the next start, but cache reuse
+is engine-dependent and is not guaranteed.
+
+To choose other limits, put `MAX_JOBS` or `FLASHINFER_NVCC_THREADS` (positive
+integers) in the profile's `env` or the deployment's `engine_config.env`.
+An explicit `MAX_JOBS` bypasses the automatic memory budget, so use it only when
+the host is known idle and sufficient memory remains for the pool Ready charge,
+reserve and compile jobs. For example, `env: {MAX_JOBS: "4"}` caps the compilers
+at four jobs: a 44 GiB budget at 11 GiB per job, versus about 40 GiB if all four
+reach the largest measured job size of 9.9 GiB.
 
 **With the system units, run `capyctl engine` as root with the unit's
 `--config`.** The host unit reads `/etc/capyctl/host.yaml` and stores registered
@@ -1343,7 +1372,7 @@ the role document instead (see
 could not read under `/sys/fs/cgroup`. The JIT compile-job count (`MAX_JOBS`)
 uses this same host-memory reading, including cgroup-v2 ancestor bounds and
 reclaimable inactive page cache, less the deployment's Ready charge on unified
-memory. If the cgroup limits are unreadable, the shared reading falls back to
+memory and the pool's free reserve. If the cgroup limits are unreadable, the shared reading falls back to
 the machine's memory; set `MAX_JOBS` explicitly in a tightly limited container.
 
 Measured live on the GB10 under Docker's private cgroup namespace (the role
