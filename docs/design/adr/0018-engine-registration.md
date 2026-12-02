@@ -295,3 +295,136 @@ user, and a write needs a temporary file and `engines.yaml.lock` in the same dir
   and "a running role only reads it" are withdrawn.
 
 SPEC §15.1's table entry for the engines file changes accordingly.
+
+## Amendment A5: vLLM 0.34.0 source audit and SGLang 0.5.22 evidence (2026-12-01)
+
+This is a source audit, not engine qualification (§1, SPEC §8.2, T21).
+The upstream tags examined were v0.34.0 (`62d4bc3c`), v0.33.0
+(`4ba787ec`) and v0.32.0 (`5df63a72`). Source was read without installing,
+importing or executing the engines. CPU and Fake-engine tests are not qualification.
+
+### Parser and policy decisions
+
+Comparing `engine/arg_utils.py` and the frontend parser (moved from
+`entrypoints/launchers/cli_args.py` in 0.32 to `entrypoints/common/cli_args.py`
+in 0.33), 0.34 adds these options and removes or renames none:
+
+| Option | Policy | Reason |
+|---|---|---|
+| `--headless-client-handshake-address` | reserved | Internal frontend handshake can dial another endpoint. |
+| `--enable-extensible-kv-cache` | reserved | Changes the owned physical KV allocation strategy. |
+| `--checkpoint-prepare-on-startup` | reserved | Starts non-serving until checkpoint restore; lifecycle is owned. |
+| `--max-num-inflight-kv-loads` | ordinary | Bounds scheduler admissions, not connector selection or destination. |
+| `--cache-aware-admission-window` | ordinary | Queue look-ahead tuning, default 0. |
+| `--cache-aware-admission-threshold` | ordinary | Queue tuning, default 0.5. |
+| `--shuffle-safetensors-files` | ordinary | Changes read order only, default false. |
+
+Boolean options accept `--no-` forms. `EnableDisableAction`, introduced in
+0.33, also pairs enable/disable prefixes and retains old no-enable/no-disable
+spellings; policy normalization and installed-parser destinations protect
+these aliases and abbreviations. Nested JSON/dotted destinations remain owned.
+The 0.32-to-0.33 additions remain: `--sleep-mode-backend` and
+`--watchdog-config` reserved (registered code and dump paths), `--monokernel`
+ordinary (kernel selection), and `--reasoning-effort-map` ordinary (request
+effort mapping). Tool strictness changed from `auto` to parser-specific `None`.
+Removed historical `--device`, `--swap-space` and `--disable-log-requests`
+remain refused, not aliases reintroduced by 0.34.
+
+Listener, API key, served name, memory fraction, explicit KV bytes, sleep
+enablement, logging, development mode and collective-RPC ownership do not
+transfer to deployment arguments. The built-in sleep backend and empty
+watchdog configuration stay selected. `serve/dev` routes are unchanged except
+sleep/release-KV now default `reset_connector=true`; collective RPC and wake
+remain development-only, loopback and guarded by the per-launch key.
+Checkpoint routes remain internal controls, never router ingress.
+Upstream API-key authentication adds `/cohere` but still does not secure every
+route; it is not a substitute for CapyCTL's middleware.
+
+### Speculation, cache and telemetry
+
+Issue #239: admit `draft_lm_head_quantization` under the existing named
+`--speculative-config` approval. In 0.33 and 0.34 it is the closed
+`fp8`/`nvfp4` choice for the drafter's shared LM head; it cannot redirect a
+listener, path, key, target model or memory grant. It is absent in 0.32.
+The engine validates supported methods and head placement. Rust and Python
+allowlists agree; arbitrary quantization configs and `speculator_options`
+remain refused. 0.34 moves method validation into the speculator registry
+and permits registered method names; this does not approve custom plugin
+loading or configuration keys.
+
+`--kv-transfer-config` remains named sensitive JSON, not ordinary tuning:
+LMCache is rendered through CapyCTL's private-cache integration. The connector
+factory adds UMBPStoreConnector, splits NIXL pull/push selection and discovers
+`kv_cache_access`; LMCacheMPConnector lacking that method falls back to legacy
+IPC. These do not authorize arbitrary cache connectors or endpoints.
+The OpenTelemetry endpoint and detailed-trace settings remain reserved.
+Usage opt-outs `DO_NOT_TRACK`, `VLLM_DO_NOT_TRACK`, `VLLM_NO_USAGE_STATS`
+remain owned; new engine environment variables are not implicitly approved.
+
+The protected entry's imports (`entrypoints.cli.serve`,
+`utils.argparse_utils.FlexibleArgumentParser`,
+`entrypoints.common.startup.cli_env_setup`, with the older fallback) still
+exist. LogitsProcessor moved internally to the GPU worker sampling interface;
+CapyCTL does not import it. W8 still reads `vllm:num_requests_running` and
+`vllm:num_requests_waiting`; per-request metrics stay enabled.
+
+### Changed defaults and installation constraints
+
+`CacheConfig.DEFAULT_BLOCK_SIZE` changes 16 to 64. Extensible KV is auto-enabled
+on CUDA/ROCm unless explicit KV bytes disable it (or platform/connector
+constraints intervene); its unset utilization resolves to 1.0 instead of 0.92.
+CapyCTL renders the grant's fraction and/or explicit KV bytes when supplied;
+the explicit-bytes path disables extensible KV, while fraction-only launches
+can use the new allocator under the same fraction. Neither unset upstream
+fraction replaces a rendered grant. Fraction-only launches therefore need
+fresh allocation/sleep measurements. An omitted block-size can also change
+allocation granularity and must be measured live.
+NUMA binding changes false to automatic soft binding where supported.
+EPLB redundant experts become automatically rounded rather than fixed zero.
+The V1 runner and `VLLM_USE_V2_MODEL_RUNNER` switch disappear; layerwise NVTX
+becomes deprecated model-call markers. `VLLM_SKIP_P2P_CHECK` defaults true;
+XGrammar cache defaults to 512 MiB rather than zero. CPU KV-cache space
+becomes unset rather than zero; DP master defaults to loopback. These
+changes are not live evidence for unchanged recipes.
+
+CUDA requirements pin torch 2.14.0, torchvision 0.29.0, torchaudio 2.11.0,
+FlashInfer 0.7.3, and torchcodec >= 0.14. Common requirements raise
+OpenTelemetry API/SDK/OTLP exporter to >= 1.45.1, huggingface-hub to >= 2.0.0,
+tokenizers to >= 0.23.3, filelock to >= 4.2.4, mistral-common to >= 1.13.0;
+transformers is >= 5.16.1 and < 5.23.0. Connector extras require NIXL 1.5.2
+and Mooncake >= 0.3.14. LMCache 0.5.8 caps opentelemetry-api at 1.40.0,
+so its API requirement has no intersection with vLLM 0.34.0's >= 1.45.1.
+No ordinary resolver recipe can combine them. A test-only dependency exception
+needs separate approval; silent downgrades or resolver bypasses are refused.
+
+### Verified evidence and remaining live gate
+
+The SGLang set changes from 0.5.20/0.5.21 to
+0.5.20/0.5.21/0.5.22 only. The vLLM set stays 0.29.0–0.32.0.
+Recorded evidence in `docs/runbooks/f2-current-status.md`:
+
+- **2026-10-20, “Containers run live on a GB10”**: “Qwen3-4B on SGLang
+  0.5.22 (deep park)”, collected/streamed HTTP 200, park 2 s, wake 59 s,
+  with measured startup and parked memory.
+- **2026-10-17, “SGLang 0.5.22 launches”**: Clef-Flash “as an
+  `api: decisions` deployment was ready in 165 s”; routed decision 0.11 s.
+- **2026-10-23, “Live check”**: SGLang 0.5.22 chat and owned telemetry on
+  the lab hardware. Release notes 0.1.5 corroborate decisions; 0.1.9 records
+  five SGLang deep-park/wake cycles and three host-backed cycles on two GPUs.
+
+There is no completed EM1–EM9 evidence in that runbook: its current inherited
+capabilities section explicitly says those rows remain required. A design's
+certified-version list is not a live embeddings result. This table correction
+removes the custom-version warning; it does not modify the independent
+embeddings/decision certification predicates or deep-park capability probe.
+
+Before 0.34 enters VERIFIED, record native startup and routed chat (streamed
+and collected), key enforcement on every control path, loopback-only
+listeners and no ingress controls; explicit fraction/KV grant and measured
+startup/awake/parked memory; repeated deep park/wake with canary and actual
+release, built-in backend/no watchdog dumps, collective RPC and connector reset;
+W8/per-request metrics and telemetry opt-outs; #239 DFlash head quantization
+and prefix-cache reuse; embeddings EM1–EM9 for any embeddings claim;
+decision readiness and `/v1/systemone` before any decision certification;
+and LMCache dependency resolution plus private-cache isolation/reuse,
+park/wake and cleanup rows before any new cache-combination claim.

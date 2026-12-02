@@ -79,15 +79,19 @@ The [SGLang 0.5.23 recipe](install-engines.md#sglang-0523) uses a noneditable
 wheel. Its launch policy has CPU coverage, but it remains `CUSTOM yes`;
 these fixes do not add it to the verified version list.
 
-`CUSTOM yes` means a version other than vLLM 0.29.0 to 0.32.0, SGLang 0.5.20 and 0.5.21 or
+`CUSTOM yes` means a version other than vLLM 0.29.0 to 0.32.0, SGLang 0.5.20 to 0.5.22 or
 TensorFold 0.6.0 to 0.6.3, 0.6.5 and 0.6.6, the versions this release of CapyCTL knows; every
 llama.cpp build shows `yes` for now ([llama.cpp](#llamacpp)). CapyCTL still runs it. A custom build is
 not a [custom engine](#custom-engines): CapyCTL still knows its options. Give it its own
 name so it does not replace your main one.
 
-vLLM 0.33.0's launch interfaces have been audited, but it still shows
-`CUSTOM yes` pending live qualification (ADR 0018 §1). CPU tests do not
-qualify an engine.
+vLLM 0.33.0 and 0.34.0 have source-audited launch interfaces, but still show
+`CUSTOM yes` pending live qualification (ADR 0018 amendment A5). The
+`draft_lm_head_quantization` speculative-config key is admitted with named
+approval; upstream 0.33.0 and 0.34.0 accept it, while 0.32.0 does not.
+SGLang 0.5.22's recorded chat, deep-parking and decision runs justify its
+verified entry; this does not certify new embeddings combinations.
+CPU and Fake-engine tests are not qualification.
 
 ```bash
 capyctl engine add ~/venvs/vllm-nightly --name vllm-nightly

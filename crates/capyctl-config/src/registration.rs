@@ -611,6 +611,10 @@ pub const VERIFIED: &[(Engine, &str)] = &[
     (Engine::Vllm, "0.32.0"),
     (Engine::Sglang, "0.5.20"),
     (Engine::Sglang, "0.5.21"),
+    // ADR 0018 amendment A5: f2-current-status.md, 2026-10-20
+    // "Containers run live" (chat/deep park), 2026-10-17 "SGLang 0.5.22
+    // launches" (decisions); release-notes-0.1.5 and -0.1.9 corroborate.
+    (Engine::Sglang, "0.5.22"),
     // ADR 0023 §1.
     (Engine::Tensorfold, "0.6.0"),
     (Engine::Tensorfold, "0.6.1"),
