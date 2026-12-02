@@ -4,16 +4,13 @@ Rust controller for managing inference-engine deployments on hardware that canno
 keep all model weights resident. The primary audience is home users and prosumers
 running models on GPU machines they own.
 
-Current phase: 0.2.0 release candidate 1, prepared from `main`; its new features
-and fixes still need their live qualification gates. Earlier multi-node
-qualification covered vLLM and SGLang with deep parking and TensorFold TP2;
-earlier decision-model qualification covered `api: decisions` on llama.cpp and
-SGLang, ready on a fixed decision and served at `/v1/systemone`.
-Custom engines (ADR 0031) run from a manifest added with
-`capyctl engine add --custom`, loopback-only, confirmed and pinned, restart only
-on one machine. Releases are
-published as GitHub releases; release candidates as
-pre-releases.
+Current phase: 0.2.0-rc.2, prepared from `main`. The 0.2.0 work carries the
+web UI, embeddings, typed extraction, tracing, LMCache sleep support,
+fixed memory shares, looped-model sizing and engine compatibility audits,
+with memory, lifecycle and transport fixes. CPU checks and the full local
+suite passed; the new features and fixes still owe their live qualification
+gates. TensorRT-LLM is held out of 0.2.0. Only the owner publishes releases;
+release candidates are pre-releases.
 
 This file is the working agreement for every contributor, human or coding agent.
 
