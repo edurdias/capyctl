@@ -262,7 +262,7 @@ fn sizing_refusal_hint(
     if let Some(start) = reason.find("; weight files outside root index") {
         reason.truncate(start);
     }
-    // Leave room for the complete bounded file list and remedy link.
+    // Leave room for the complete bounded file list and documentation reference.
     if reason.len() > 768 {
         let mut end = 768;
         while !reason.is_char_boundary(end) {
@@ -285,7 +285,7 @@ fn sizing_refusal_hint(
         let _ = write!(reason, " {} ({} bytes)", file.path, file.bytes);
     }
     reason.push_str(
-            " See https://github.com/edurdias/capyctl/blob/main/docs/operations/configuration.md#selecting-model-source-files for source-file selection.",
+            " See \"Selecting model source files\" in the configuration guide (docs/operations/configuration.md) for source-file selection.",
         );
     match source {
             capyctl_config::model_source::ModelSource::HuggingFace { .. } => reason.push_str(

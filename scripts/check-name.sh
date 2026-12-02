@@ -5,6 +5,17 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
+# Compiled messages must not embed the repository owner's address. Artifact
+# privacy checks use a private denylist; this public URL shape catches accidental
+# repository/site links earlier, including when that denylist is unavailable.
+repository_urls='https?://(github\.com/[^/[:space:]"<>]+/capyctl|[^/[:space:]"<>]+\.github\.io/capyctl)'
+compiled_hits=$(git grep -n -I -E "$repository_urls" -- crates runtime web/src || true)
+if [ -n "$compiled_hits" ]; then
+  printf '%s\n' "$compiled_hits" >&2
+  echo "check-name: compiled sources contain a repository-owner address; use a documentation title and path instead" >&2
+  exit 1
+fi
+
 allowed=(
   'docs/plans/'
   'docs/specs/'

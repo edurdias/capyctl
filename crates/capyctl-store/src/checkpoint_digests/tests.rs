@@ -483,12 +483,16 @@ fn weights_that_do_not_fit_a_declared_request_make_the_revision_unusable() {
         "{diagnostic}"
     );
     assert!(
-        diagnostic.contains("configuration.md#selecting-model-source-files"),
+        diagnostic.contains("\"Selecting model source files\" in the configuration guide (docs/operations/configuration.md)"),
         "{diagnostic}"
     );
     assert!(diagnostic.contains("across the whole source (4 files, 1110 bytes)"));
     assert!(diagnostic.contains("largest:"));
-    assert!(diagnostic.find("https://").unwrap() < diagnostic.find("Remove the copies").unwrap());
+    assert!(
+        diagnostic.find("Selecting model source files").unwrap()
+            < diagnostic.find("Remove the copies").unwrap()
+    );
+    assert!(!diagnostic.contains("https://"));
     assert!(!diagnostic.contains("excluded"), "{diagnostic}");
     assert!(diagnostic.len() <= 2048);
     assert!(
@@ -528,7 +532,7 @@ fn other_weight_evidence_is_bounded_and_untrusted() {
     let bounded = super::sizing_refusal_hint(long, &parsed, &source);
     assert!(bounded.len() <= 2048);
     assert!(bounded.contains("large.bin"));
-    assert!(bounded.contains("configuration.md#selecting-model-source-files"));
+    assert!(bounded.contains("docs/operations/configuration.md"));
     for path in [
         "../escape.bin",
         "/absolute.bin",
@@ -1231,12 +1235,16 @@ fn issue_332_layout_refusal_names_instance_weight_bytes_and_whole_source_files()
         "metal/model.bin (13750886400 bytes)",
         "If the engine does not load them",
         "model.source.huggingface.files",
-        "configuration.md#selecting-model-source-files",
+        "\"Selecting model source files\" in the configuration guide (docs/operations/configuration.md)",
     ] {
         assert!(reason.contains(text), "{text}: {reason}");
     }
     assert!(!reason.contains("excluded"));
     assert!(!reason.contains("counted_weight_bytes"));
-    assert!(reason.find("https://").unwrap() < reason.find("If the engine").unwrap());
+    assert!(
+        reason.find("Selecting model source files").unwrap()
+            < reason.find("If the engine").unwrap()
+    );
+    assert!(!reason.contains("https://"));
     assert!(reason.len() <= 2048);
 }
