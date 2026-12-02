@@ -2224,3 +2224,71 @@ qualification or native-command equivalence is claimed.
 [a26-generation]: https://huggingface.co/capyctl/Inkling-2-Mini-NVFP4-FP8/raw/f3a7d6f69777e2713adaffbda1460581b1dabf60/generation_config.json
 [a26-quant]: https://huggingface.co/capyctl/Inkling-2-Mini-NVFP4-FP8/raw/f3a7d6f69777e2713adaffbda1460581b1dabf60/hf_quant_config.json
 [a26-log]: https://api.github.com/repos/edurdias/capyctl-recipes/git/blobs/5a2ec477993974593a5ab500cbcd336338826fc6
+
+## Amendment A27 — kernel-build timeout diagnostic (2026-12-02; T55)
+
+This amendment changes diagnostics, not Initialize or wake defaults, request
+deadlines, configuration resolution, frozen snapshots or snapshot decoding.
+The default-change proposal in PR #335 is not part of this amendment.
+
+At a watched vLLM, SGLang or Python TensorFold startup bound, including
+restart-only wakes, report `kernel_build_timeout` when the last owned-group
+observation contains a compiler. Use the shared domain predicate only for
+the exact emitted diagnostic in known start/wake wrappers, never arbitrary
+engine output, logs or arguments. A failed Initialize records the typed
+operation `error_code`; a wake retains existing `wake_uncertain` state. Its
+build-specific status/UI hint is exposed only while the wake is the latest
+operation: the owed Stop normally replaces it at once. The wake journal and
+owning-host log retain the observation. There is no new management envelope
+or wire contract. Enrolled-server results remain generic.
+
+The watcher samples every 500 ms and uses only its last poll. Compilation
+ending before expiry receives the generic deadline diagnostic. In-process
+Triton/NVRTC compilation and compilers outside the owned group are missed.
+Generic compiler/tool names and stuck compilers inside the group count;
+unrelated external compilers cannot match. This is observation, not readiness
+or a completed-unit/progress counter. Keep the reason observational and advice
+in the hint, without hard-coding a timeout ceiling there.
+
+The original operation is terminal and never implicitly relaunches. Once
+owned cleanup is proven, an explicit new Start or a policy-eligible future
+inference activation can retry. LMCache `auto` does not relaunch an observed
+build timeout without its connector; ordinary startup failures retain their
+once-only fallback. Deadline expiry still leaves admission closed, and no
+reservation, binding, endpoint or lease is released before gone evidence.
+Stop during Initialize retains #300's verified-ownership rule, not an
+unconditional immediacy promise: peers lacking `stop_during_initialize`
+(before 0.2.0-rc.2) may defer until Initialize settles.
+
+The vLLM/SGLang default stays
+`min(120 s + 10 s/GB + 480 s, 1800 s)`, request-bounded.
+Explicit `timeouts.initialize`, `--initialize-timeout` and `timeouts.wake`
+remain available. The host's `resource_policy.queue.request_deadline`
+defaults to 1800 s, maximum 3600 s; raising it also raises the inference-request
+waiting bound.
+
+CapyCTL does not remove the engine's kernel cache. A writable, persistent
+engine cache lets a new start continue finished compilation units, while an
+unfinished unit restarts. Cache existence and reuse are not guaranteed for
+ephemeral or read-only storage.
+
+### First-start evidence and operator expectations
+
+On 2026-12-02, 19 of 97 units sampled on GB10 with SGLang 0.5.21 implied
+5000–7000 job-seconds: estimated 83–117 minutes with one job, 42–58 with two,
+17–23 with five and 8–12 with ten. These are extrapolations, not qualification
+or total-startup guarantees; loading, graph capture and warmup add time.
+One job needs several starts at the default window, with continuation subject
+to the writable, persistent cache condition above.
+
+A separate confirmed two-job GB10 measurement has 1956.880 s kernel spans
+(MoE 1460.242 s; GEMM 439.748 s), graph compilation 44.21 s separately,
+and initialization 2072.23 s. Compiler RSS is 22,312,902,656 B and minimum
+available host memory 48,822,788,096 B. This different kernel set completed
+below the 42–58 minute two-job extrapolation above; it does not establish the
+one-job set's full build duration.
+
+T55 covers observed and unobserved deadline controls, known start/wake
+wrappers, typed operation errors, LMCache fallback discrimination, terminal
+operations and fresh activation after verified cleanup. CPU and Fake-engine
+tests are not qualification; native-engine live qualification remains separate.

@@ -139,7 +139,8 @@ impl crate::Store {
     /// `engine_listener_exposed`; ADR 0038 §16, a TensorRT-LLM launch fails
     /// `kv_cache_short`, `engine_process_escaped` or
     /// `engine_listener_exposed`; ADR 0036 §6, an embeddings restart fails
-    /// `wake_mismatch`. Any other code than these or `launch_failed` is refused.
+    /// `wake_mismatch`; a compiler-observed deadline fails `kernel_build_timeout`.
+    /// Any other code than these or `launch_failed` is refused.
     #[allow(clippy::too_many_arguments)]
     pub fn release_failed_launch_coded(
         &self,
@@ -225,6 +226,7 @@ pub(super) fn release_with_code(
     let stopped = error_code == "stopped";
     // ADR 0036 §6: a mismatch still owes verified termination.
     if error_code != "launch_failed"
+        && error_code != capyctl_domain::diagnostics::KERNEL_BUILD_TIMEOUT
         && !stopped
         && error_code != crate::wake_canary::WAKE_MISMATCH
         && !lmcache_code
@@ -480,30 +482,50 @@ mod tests {
     // T30/T34: an explicit retry is legal only after verified failed-launch cleanup.
     #[test]
     fn start_after_verified_failure_creates_a_fresh_operation() {
-        let (store, session, fence, execution) = armed_ordinary();
-        let now = execution.issued_at_ms + 10;
-        let evidence = CleanupEvidence {
-            binding_id: execution.binding_id.clone(),
-            incarnation: execution.incarnation.clone(),
-            identities: vec![],
-            observed_at_ms: now,
-            receipt: "no process was associated".into(),
-        };
-        let ttl = store
-            .observation_ttl_for_step(&execution.token.step_id)
-            .unwrap();
-        store
-            .release_failed_launch(&session, &execution.token.step_id, &evidence, now, ttl)
-            .unwrap();
-        store
-            .set_admission_enabled(&fence.deployment_id, false)
-            .unwrap();
-        let retry = store
-            .accept_start(&session, &fence, now + 1, now + 1000)
-            .unwrap();
-        assert!(!retry.joined);
-        assert_ne!(retry.operation_id, execution.token.operation_id);
-        assert_ne!(retry.binding_id, execution.binding_id);
+        for code in [
+            "launch_failed",
+            capyctl_domain::diagnostics::KERNEL_BUILD_TIMEOUT,
+        ] {
+            let (store, session, fence, execution) = armed_ordinary();
+            let now = execution.issued_at_ms + 10;
+            let evidence = CleanupEvidence {
+                binding_id: execution.binding_id.clone(),
+                incarnation: execution.incarnation.clone(),
+                identities: vec![],
+                observed_at_ms: now,
+                receipt: "no process was associated".into(),
+            };
+            let ttl = store
+                .observation_ttl_for_step(&execution.token.step_id)
+                .unwrap();
+            store
+                .release_failed_launch_coded(
+                    &session,
+                    &execution.token.step_id,
+                    &evidence,
+                    now,
+                    ttl,
+                    code,
+                )
+                .unwrap();
+            assert_eq!(
+                text(
+                    &store,
+                    "SELECT error_code FROM operations WHERE id=?1",
+                    &execution.token.operation_id,
+                ),
+                code
+            );
+            store
+                .set_admission_enabled(&fence.deployment_id, false)
+                .unwrap();
+            let retry = store
+                .accept_start(&session, &fence, now + 1, now + 1000)
+                .unwrap();
+            assert!(!retry.joined);
+            assert_ne!(retry.operation_id, execution.token.operation_id);
+            assert_ne!(retry.binding_id, execution.binding_id);
+        }
     }
 
     /// #226 (SPEC §13.3 / T21): a launch released after it failed before

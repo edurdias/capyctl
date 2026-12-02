@@ -2028,6 +2028,23 @@ mod tests {
             }
         }
     }
+    // T08 T55: a terminal build timeout retains the ordinary failed-wait
+    // exit class, while its typed operation code selects actionable guidance.
+    #[test]
+    fn a_kernel_build_timeout_wait_has_the_failed_launch_exit_class_and_hint() {
+        let snapshot = json!({
+            "operations": [{"id": "op", "state": "failed", "error_code": "kernel_build_timeout"}]
+        });
+        let message = failure_message(&snapshot, "op");
+        assert!(message.contains("kernel_build_timeout"), "{message}");
+        assert!(message
+            .contains(capyctl_domain::diagnostics::operator_hint("kernel_build_timeout").unwrap()));
+        assert_eq!(failure_code(&message), "operation_failed");
+        assert_eq!(
+            error(failure_code(&message), message).exit_code(),
+            crate::output::ExitCode::INTERNAL
+        );
+    }
 
     /// SPEC §6.4: `--wait` observes its operation through transient status
     /// failures. Two 503s from the snapshot are retried with backoff and the

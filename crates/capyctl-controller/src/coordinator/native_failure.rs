@@ -355,10 +355,14 @@ async fn conclude(
         }
         _ => None,
     };
-    let code = lmcache_unavailable(reason)
-        .or_else(|| readiness_failure(reason))
-        .or_else(|| tensorrt_llm_failure(reason))
-        .unwrap_or_else(|| "launch_failed".to_owned());
+    let code = if capyctl_domain::diagnostics::is_kernel_build_timeout(reason) {
+        capyctl_domain::diagnostics::KERNEL_BUILD_TIMEOUT.to_owned()
+    } else {
+        lmcache_unavailable(reason)
+            .or_else(|| readiness_failure(reason))
+            .or_else(|| tensorrt_llm_failure(reason))
+            .unwrap_or_else(|| "launch_failed".to_owned())
+    };
     let fallback_deployment = deployment_id.clone();
     let relaunched = shared
         .with_owner(move |owner| {

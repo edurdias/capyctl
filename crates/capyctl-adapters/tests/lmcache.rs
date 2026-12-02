@@ -141,6 +141,8 @@ struct Tool {
     server_dies_with_engine: bool,
     /// The engine exits as soon as it is spawned.
     engine_dies: bool,
+    /// Owned compiler activity persists through the Initialize deadline.
+    building: bool,
     spawned: Mutex<Vec<(String, RenderedCommand)>>,
     stopped: Mutex<Vec<Vec<ProcessIdentity>>>,
     /// Successive listings of the server's group, before `server_group`.
@@ -164,6 +166,7 @@ impl Tool {
             engine_presence: Mutex::new(Presence::Alive),
             server_dies_with_engine: false,
             engine_dies: false,
+            building: false,
             spawned: Mutex::new(Vec::new()),
             stopped: Mutex::new(Vec::new()),
             listings: Mutex::new(Default::default()),
@@ -248,6 +251,9 @@ impl OwnedProcessLaunch for Tool {
         } else {
             *self.engine_presence.lock().unwrap()
         }
+    }
+    fn building(&self, _: &ProcessIdentity) -> bool {
+        self.building
     }
     fn observe_group(&self, _: &ProcessIdentity) -> Result<Vec<ProcessIdentity>, RuntimeError> {
         Ok(self.engine_group.clone())
@@ -959,7 +965,7 @@ async fn a_server_exiting_while_the_engine_starts_is_an_engine_start_failure() {
     ));
 }
 
-// T45 T21 (ADR 0033 §8): an engine started with the connector that exits
+// T45 T21 T55 (ADR 0033 §8): an engine started with the connector that exits
 // before Ready is reported with the engine log's redacted tail; the step's
 // own error is unchanged.
 #[tokio::test]
@@ -1001,6 +1007,59 @@ async fn an_engine_failing_with_the_connector_reports_the_redacted_tail() {
     assert!(detail.contains("LMCache connector failed"), "{detail}");
     assert!(!detail.contains("hf-secret-value-123"), "{detail}");
     assert!(detail.len() <= capyctl_adapters::lmcache::MAX_DETAIL_BYTES);
+}
+
+// T55: compiler presence, not an ordinary deadline, exempts connector failure.
+#[tokio::test]
+async fn startup_deadlines_only_exempt_observed_builds_from_connector_failure() {
+    for required in [false, true] {
+        for building in [false, true] {
+            let proc = fake_proc(&[(3000, 1111), (3001, 1111)]);
+            let state = started_state(proc.path(), required).await;
+            let tool = Arc::new(Tool {
+                building,
+                ..Tool::new()
+            });
+            let port = closed_port().await;
+            let adapter = vllm_adapter(
+                port,
+                vllm_plan(port, Some(state.clone()), None),
+                tool.clone(),
+            );
+            let error = adapter
+                .execute_persisted(&initialize(4_000))
+                .await
+                .unwrap_err();
+            let RuntimeError::Uncertain(reason) = error else {
+                panic!("deadline must retain ownership: {error:?}");
+            };
+            assert_eq!(
+                capyctl_domain::diagnostics::is_kernel_build_timeout(&reason),
+                building,
+                "{reason}"
+            );
+            if building {
+                assert_eq!(state.report(), None);
+            } else {
+                assert!(matches!(
+                    state.report(),
+                    Some(LmcacheReport::Off {
+                        reason: LmcacheOffReason::EngineStartFailed,
+                        connector_failed: true,
+                        ..
+                    })
+                ));
+            }
+            assert!(matches!(state.launch(), Some(LmcacheLaunch::Start(_))));
+            assert_eq!(tool.spawned_kinds(), ["lmcache", "engine"]);
+            assert!(tool
+                .engine_command()
+                .argv
+                .contains(&"--kv-transfer-config".into()));
+            assert!(tool.stopped.lock().unwrap().is_empty());
+            assert!(tool.departed.lock().unwrap().is_empty());
+        }
+    }
 }
 
 // T45 (ADR 0033 §7): a restart-parked launch parks by stopping its engine group

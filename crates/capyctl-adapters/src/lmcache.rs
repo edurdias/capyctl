@@ -870,13 +870,16 @@ impl Connector {
 
     /// ADR 0033 §8: the engine, launched with the connector, failed before
     /// Ready: the report says so with the engine log's redacted tail, and the
-    /// step's own error is returned unchanged.
+    /// step's own error is returned unchanged. An observed kernel-build timeout
+    /// is not evidence that the connector failed (T55).
     pub(crate) fn engine_failed(
         &self,
         engine_log: Option<&str>,
         error: RuntimeError,
     ) -> RuntimeError {
-        if self.first_start {
+        if self.first_start
+            && !matches!(&error, RuntimeError::Uncertain(reason) if capyctl_domain::diagnostics::is_kernel_build_timeout(reason))
+        {
             self.state.set_report(LmcacheReport::Off {
                 reason: LmcacheOffReason::EngineStartFailed,
                 detail: bounded(&crate::launch_failure::log_tail(engine_log)),

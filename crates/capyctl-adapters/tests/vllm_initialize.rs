@@ -276,6 +276,7 @@ struct ScriptedTool {
     gone_on_spawn: bool,
     /// Presence checks the builder has made, one per readiness poll.
     present_calls: Arc<AtomicUsize>,
+    building: bool,
 }
 
 impl ScriptedTool {
@@ -288,6 +289,7 @@ impl ScriptedTool {
             spawned: Mutex::new(Vec::new()),
             gone_on_spawn: false,
             present_calls: Arc::new(AtomicUsize::new(0)),
+            building: false,
         }
     }
 
@@ -328,6 +330,9 @@ impl OwnedProcessLaunch for ScriptedTool {
 
     fn observe_group(&self, _api: &ProcessIdentity) -> Result<Vec<ProcessIdentity>, RuntimeError> {
         Ok(self.group.clone())
+    }
+    fn building(&self, _: &ProcessIdentity) -> bool {
+        self.building
     }
 
     fn terminate_owned(
@@ -659,6 +664,41 @@ async fn a_deadline_with_the_process_alive_is_reported_as_such() {
     assert!(message.contains("deadline"), "{message}");
     assert!(message.contains("alive"), "{message}");
     assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+}
+// T14 T55: an unanswering model-list request cannot consume the coordinator
+// deadline and erase the owning host's observed-build diagnostic.
+#[tokio::test]
+async fn a_stalled_model_list_during_build_ends_at_the_builder_bound() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = axum::Router::new().route(
+        "/v1/models",
+        get(|| async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            Json(json!({"data": []}))
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let tool = Arc::new(ScriptedTool {
+        building: true,
+        ..ScriptedTool::alive(api_identity(), vec![worker0()])
+    });
+    let adapter = adapter(port, Some("k3y"))
+        .with_launch(plan(port))
+        .with_tools(tool)
+        .with_engine_key("k3y".into());
+    let result = tokio::time::timeout(
+        Duration::from_millis(4_500),
+        adapter.execute_persisted(&initialize_command(5_000)),
+    )
+    .await
+    .expect("the builder must return before the coordinator deadline")
+    .unwrap_err();
+    server.abort();
+    assert!(
+        matches!(&result, RuntimeError::Uncertain(reason) if capyctl_domain::diagnostics::is_kernel_build_timeout(reason)),
+        "{result:?}"
+    );
 }
 
 /// Spec §4: every wait is bounded by the context deadline, the probe included.

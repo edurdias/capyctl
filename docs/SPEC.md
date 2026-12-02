@@ -482,6 +482,43 @@ Engine initialization may allocate substantial memory before readiness. Reservat
 
 Custom and patched engine builds are first-class (ADR 0008, owner decision 2026-09-23). An engine installation is fingerprinted when the host registers it: the engine package's version and a `sha256:` digest over its files. A launch that measures a different fingerprint flags the drift in the host's status and the event journal, and is refused (`installation_drift`) only when the installation's host policy says `installation_drift: refuse`; the default is `warn`. CapyCTL MUST NOT compare installation files to hard-coded hashes and applies no permission rule to them. The engine internals CapyCTL hooks are probed by shape at launch (import, attribute or signature presence, record fields, served routes); a missing capability refuses only the feature that depends on it with a closed `capability_missing:<name>` reason, and serving without that feature stays available.
 
+#### 8.1.1 Kernel-build deadline diagnostics
+
+*Amended by ADR 0014 A27 (2026-12-02; T55):* at its watched startup bound,
+a vLLM, SGLang or Python TensorFold adapter whose last owned-group observation
+contains a compiler MUST emit the local `kernel_build_timeout` reason,
+including restart-only wakes. This observation is neither readiness nor
+proof of build progress. The last 500 ms poll can miss a build ending before
+expiry, in-process Triton/NVRTC, or compilers outside the group; generic tool
+names and stuck compilers inside the group count, but unrelated external
+compilers cannot match.
+The diagnostic MUST NOT extend the deadline or release resources early:
+admission remains closed and accounting remains charged until owned cleanup
+is proven. A failed Initialize is terminal; a wake retains its existing
+`wake_uncertain` lifecycle state while cleanup is pending. After cleanup,
+an explicit Start or policy-eligible inference activation may start afresh;
+the failed Initialize MUST NOT implicitly relaunch. An observed build timeout
+MUST NOT trigger LMCache `auto`'s without-connector fallback; ordinary startup
+failures retain the existing once-only fallback.
+
+The existing vLLM/SGLang default remains
+`min(120 s + 10 s/GB + 480 s, 1800 s)`, bounded by the request deadline.
+Explicit Initialize and wake controls remain unchanged. The host's
+`resource_policy.queue.request_deadline` defaults to 1800 s and permits at
+most 3600 s; raising it also increases the inference-request waiting bound.
+CapyCTL does not remove the engine's kernel cache. With a writable,
+persistent engine cache, a new start continues finished compilation units;
+an unfinished unit restarts. An ephemeral or read-only cache offers no such
+reuse guarantee.
+
+Local Initialize records the typed operation `error_code`; a wake retains
+its existing uncertainty code. Its build-specific status/UI hint is exposed
+only while the wake is the latest operation: the owed Stop normally replaces
+it at once. The wake journal and owning-host log retain the observation.
+There is no new management envelope. Enrolled-server results remain generic
+until a separate wire change carries this distinction. Stop during Initialize
+retains §6.3's ownership and version-skew limitations.
+
 ### 8.2 Parameter ownership
 
 Deployment recipes contain engine tuning; host profiles contain launch context and fixed local constraints. The adapter constructs one effective command, not a blind concatenation of conflicting flags.
@@ -1499,6 +1536,7 @@ Every requirement below needs an automated test where feasible; real-engine and 
 | T52 | Fixed engine memory share | vLLM and SGLang render the declared share exactly, with no explicit KV byte grant or derived KV/state cap; raw share flags remain refused with a pointer to the typed field; a declared startup peak is the cold and Ready charge plus device/communication allowances, never replaced by stored measurements, with separate host RAM on discrete cards; both published unified fixtures fit or refuse their managed limits; below-weights and above-capacity declarations have named refusals; absent startup preserves conservative charges; discrete and unified fixtures refuse an excessive managed charge and insufficient current availability; byte grants and explicit resources conflict; unsupported engines and an omitted context are refused clearly; absent fields preserve pre-field fingerprints and encoding, and changing a share or declared peak changes declared and effective fingerprints; snapshots round-trip; runtime refuses missing or changed unified totals; both reboot-total directions and startup shapes rematerialize standalone as a new revision only when the total changed, recording both totals, while accepted server-and-host starts, role restarts and reboot reconnects refuse truthfully before admission without altering identity; discrete cards retain a policy ceiling and use a fresh observed card total at each launch; tighter cgroups remain distinct from changed totals; native capacity is reported unknown until startup while the explicit context is retained; a Fake engine's observed peak above a declared charge fails before Ready, stops through owned settlement and records no enlarged measurement. CPU and Fake-engine tests are not qualification. |
 | T53 | Inkling2 loop models | Real pinned config distinguishes 24 physical layers from 48 visits, eight global and forty local caches, a 1024-token window, BF16 convolution state and a bundled three-layer draft; retained allocation-log values agree with the formulas; SGLang fitting/rendering share the looped assessment, unknown shapes/precision refuse and fixed-share pools stay visibly engine-sized; explicit `inkling` reasoning and `inkling2` tools need no template detection; readiness/wake use checkpoint identity and `reasoning_effort: "none"`; parking defaults to `restart_only` or refuses, including deferred inspection; noneditable PR metadata registers uncertified and editable installs remain refused. Managed protected startup, actual pool/context admission, exact-OK readiness and repeated restart-only lifecycle on GB10 remain live gates. CPU and Fake-engine tests are not qualification (ADR 0014 A26). |
 | T54 | Discrete first-start host RAM | The 18.8 GB eager-loading checkpoint is not charged only 4 GiB against a 16 GiB system limit; loader-specific streaming and conservative rules, declared/measured precedence, solo first start and later 28,262,187,008-byte refusal, independent card limits, every TP worker, no duplicated CPU backup, fixed-share host accounting, exact legacy snapshots and unchanged fingerprints for unchanged charges; validation exposes the estimate. |
+| T55 | Kernel-build timeout diagnostic | Watched vLLM/SGLang/Python TensorFold startup expiry with an owned compiler reports `kernel_build_timeout` through known start/wake wrappers: Initialize records the operation code, wake preserves its existing uncertainty state and exposes the build hint; arbitrary engine/log/argument substrings do not classify; no-compiler expiry remains generic; LMCache `auto` suppresses only observed-build fallback and ordinary failure retains its once-only fallback; a failed Initialize remains terminal, cleanup stays charged until proven, and a fresh Start or policy-eligible inference activation can retry after cleanup; default windows, explicit controls and stored snapshots are unchanged (ADR 0014 A27). |
 
 T44 also pins custom-manifest versions as printable ASCII, including `+` and
 spaces, within 128 bytes, refused locally with the offending character and rule.

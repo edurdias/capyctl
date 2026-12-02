@@ -143,6 +143,31 @@ A deployment on one machine can show these codes the same way:
   request loads it fresh. A wake that keeps timing out on a large model may
   need a longer `timeouts.wake` in the deployment (as in the
   [example deployment](../examples/deployment-single.yaml)).
+- `kernel_build_timeout` (vLLM, SGLang, Python TensorFold): a startup
+  bound expired with a compiler observed in the owned process group.
+  This is not readiness or proof of compilation progress. The Initialize
+  operation fails; a wake retains its existing `wake_uncertain` lifecycle
+  state while cleanup is pending. Admission stays closed and memory remains
+  charged until owned cleanup is proven. Once cleanup completes, run
+  `capyctl start deployment <name>` again; a future inference request can also
+  trigger fresh activation under normal policy; each such retry on a shared
+  host may release neighbours again to make room. There is no implicit relaunch
+  of the failed operation, including no LMCache `auto` retry without its
+  connector for this diagnostic. Check the engine log, compile-job count and
+  cache permissions; set `timeouts.initialize` or `--initialize-timeout` for
+  start, or `timeouts.wake` for wake, within the host request deadline.
+  CapyCTL does not remove the engine's kernel cache. Finished units can be
+  continued on the next start only when the engine cache is writable and
+  persistent; an unfinished unit restarts. Ephemeral or read-only caches do
+  not guarantee reuse. Initialize records the typed operation code; wake
+  retains `wake_uncertain`. Its build-specific status/UI hint is exposed only
+  while the wake is the latest operation; the owed Stop normally replaces it
+  at once. The wake journal and owning-host log retain the observation.
+  On an enrolled host, the typed reason cannot travel while the engine is alive,
+  so the server shows a generic launch failure even though LMCache `auto`'s
+  fallback is suppressed; the host's role log (`journalctl -u capyctl-host -o cat`
+  for the system service) says the start was building kernels. See
+  [first-start estimates and observation limits](../operations/configuration.md#first-start-kernel-builds).
 - `engine_config_file` (llama.cpp): `/etc/llama.cpp/config.ini` exists on the
   machine, so llama-server would read options CapyCTL cannot check. Nothing
   starts until the file is removed.
