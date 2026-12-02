@@ -221,11 +221,10 @@ fn options() -> Vec<Vec<&'static str>> {
         .collect()
 }
 
-// T42 T43 T47: the major version is numeric, including a tag built in dev mode.
+// T42 T43: the major version is numeric, including a tag built in dev mode.
 #[test]
 fn major_releases_parse_order_and_display_without_becoming_qualified() {
     use capyctl_config::decisions::EngineVersion;
-    use capyctl_config::embeddings::{certification, Certification};
     let previous = EngineVersion::new(0, 9, 0);
     for (release, commit) in [("1.0.0", "b1b770d9"), ("1.1.0", "17152752")] {
         for suffix in ["", "-dev"] {
@@ -246,10 +245,6 @@ fn major_releases_parse_order_and_display_without_becoming_qualified() {
             );
             assert!(
                 capyctl_config::decisions::engine_refusal(Engine::Llamacpp, &fingerprint).is_none()
-            );
-            assert_eq!(
-                certification(Engine::Llamacpp, &fingerprint),
-                Certification::Uncertified
             );
             let build = LlamacppBuild::parse_version_output(&format!(
                 "version: {release}{suffix} (build 1, commit {commit})\n"

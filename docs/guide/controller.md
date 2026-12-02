@@ -300,9 +300,9 @@ every member is running; uncertain member ownership is not "already running."
 This is ledger evidence, not a new liveness probe of the host. An instance
 start describes only the targeted instance, not its siblings.
 
-Stop is asynchronous. `capyctl stop deployment <name> --wait` is refused
-before any stop is submitted, with CLI exit 2. Submit
-`capyctl stop deployment <name>` without that flag, then check
+Stop is asynchronous; `capyctl stop deployment <name>` takes no `--wait`
+option. Passing that flag is refused before any stop is submitted, with CLI
+exit 2 and "nothing was stopped". Submit the stop without that flag, then check
 `capyctl status deployment <name>` until every instance is stopped. A receipt
 is not proof of process exit or cleanup. An offline host or uncertain ownership
 can leave cleanup pending without a fixed completion bound.

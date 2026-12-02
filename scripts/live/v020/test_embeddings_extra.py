@@ -236,14 +236,15 @@ class EmbeddingProtocolTests(unittest.TestCase):
             count = len(inputs) if isinstance(inputs, list) else 1
             return dict(status=200, body=dict(model=name,
                 data=[dict(index=i, embedding=vector) for i in range(count)]))
-        for invalid in (None, 'certification', 'lmcache', 'charge'):
+        # ADR 0036, owner amendment 2026-12-03: status needs no deployment qualification label.
+        for invalid in (None, 'api', 'lmcache', 'charge'):
             with self.subTest(invalid=invalid):
-                status = dict(api='embeddings', certification='uncertified',
+                status = dict(api='embeddings',
                     instances=[dict(lmcache=dict(state='off', reason='embeddings_unsupported'))])
                 footprint = dict(phase='ready', allocations=[['host/gpu0', 55, 0], ['host/system', 0, 0]])
-                if invalid == 'certification':
-                    status.pop('certification')
-                    status['note'] = 'uncertified'
+                if invalid == 'api':
+                    status.pop('api')
+                    status['note'] = 'embeddings'
                 elif invalid == 'lmcache':
                     status['instances'][0]['lmcache']['reason'] = 'host_off'
                     status['note'] = 'embeddings_unsupported'

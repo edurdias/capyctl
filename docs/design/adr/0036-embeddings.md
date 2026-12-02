@@ -24,6 +24,23 @@ request leases), ADR 0017 (capability gating), ADR 0024 (parsers apply to chat o
 ADR 0028 (groups), ADR 0032 (settling a cancelled request), ADR 0033 (LMCache), ADR 0034
 (LMCache by default), ADR 0035 (one model across several GPUs on one host).
 
+## Amendment — 2026-12-03: no deployment certification status
+
+Owner decision for 0.2.0: "we do not want a certified or uncertified status
+for now" on embeddings deployments. This supersedes the status vocabulary
+and version-based certification requirements below, including §1, EM1 and
+the implementation notes. Text shows `API     embeddings`; status JSON and
+the management API omit the `certification` field, and the web UI omits the
+label. There is no compatibility field.
+
+The guide instead names the engine versions the embedding live rows run on.
+A model and engine pair is named in the guide once its rows pass. No model
+has passed all its rows yet. No version is refused or treated differently:
+the request checks, readiness embedding and wake or restart comparison still
+apply to every embeddings deployment. This changes no engine or sizing
+behavior. SPEC §15.1 and T47 are amended consistently.
+
+
 ## Context
 
 An embedding model turns a text into a fixed-length vector, for retrieval, search,

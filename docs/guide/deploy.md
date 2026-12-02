@@ -452,29 +452,42 @@ release an `embeddings` deployment:
   is never chosen, and naming it is refused with
   `host_capability_missing:embeddings`.
 
-Memory is sized as for any deployment of the same checkpoint. An embedding
-model holds little KV cache, since the engine keeps it only while it reads
-each input, so a deployment that states `resources` from its measured peak
-(`capyctl status deployment embedder --json`, `startup.measured`) often needs
-far less than the default.
+### Memory for an embedding model
 
-### Certified and uncertified
+Until the sizing fix planned after 0.2.0 ([issue 349](https://github.com/edurdias/capyctl/issues/349)),
+CapyCTL sizes embeddings like chat. On unified memory, when deriving the KV
+remainder from `engine_config.memory.request`, subtract the measured weights
+and the margin from the request; the result must be strictly positive.
+For small models the margin is 8 GiB, so the smallest accepted request is
+the weight size plus 8 GiB plus one byte, not just the model's measured use.
+For example, for exactly 256 MiB of weights, 8.25 GiB leaves zero and is
+refused; `memory.request: 9GiB` leaves 768 MiB and is accepted.
+For larger models the margin is the larger of 8 GiB and 15% of the weights
+plus 4 GiB. This memory budget is larger than an embedding model's actual use.
 
-`capyctl status deployment <name>` shows the API with its certification,
-`API     embeddings (certified)` or `API     embeddings (uncertified)`. CapyCTL
-shows `certified` on vLLM 0.32.0, SGLang 0.5.22 and llama.cpp 0.7.0, the
-versions the embedding live rows run on, and `uncertified` on every other
-version and on custom engines. A certified combination is a model, at a
-pinned revision, on one of those engine versions once its live rows have
-passed. Those rows have not run yet, so no model is certified on any engine
-in this release; [Embedding models on each engine](engines.md#embedding-models)
-lists the models they cover.
+An explicitly sized discrete device instead subtracts the weights and a 10%
+weight margin (computed as whole bytes divided by 100, then multiplied by
+10), not the unified-memory 8 GiB floor; the derived remainder must still
+be positive. Device and host overhead are charged separately.
+A non-positive derived remainder reports `invalid_config`
+at `engine_config.memory.kv_cache` ([errors](errors.md#resource-control-validation)).
 
-An uncertified setup is never refused for being uncertified. An older vLLM
-or SGLang that serves embeddings, another checkpoint, or a custom engine runs
-with the same request checks, readiness check and wake check, and parks as
-the certified version would. CapyCTL promises nothing more about it: a fault
-shows as a failed start, a failed request or a failed wake check.
+### Checks and live rows
+
+`capyctl status deployment <name>` shows `API     embeddings`, without a
+certified or uncertified status. Nothing is refused or treated differently
+by engine version. Every deployment gets the same
+[request checks](requests.md#embedding-requests): accepted fields and input
+shapes before dispatch, then one response vector per input, unique indexes,
+consistent dimensions and finite numbers. The fixed readiness embedding must
+be finite and nonzero; every wake or restart compares it with the saved
+reference ([below](#the-readiness-check)).
+
+The embedding live rows run on vLLM 0.32.0, SGLang 0.5.22 and llama.cpp
+0.7.0 (b11669). No model has passed all its rows yet. The guide will name
+each model and engine pair once its rows pass; the
+[engine table](engines.md#live-row-versions-and-models) describes source
+support, not a passed result. CPU and Fake-engine tests are not qualification.
 
 ### Chat checkpoints served as embeddings
 
@@ -482,7 +495,7 @@ A generative checkpoint can be served as embeddings too. vLLM converts it
 itself (it pools the last token's hidden state), and SGLang serves
 decoder-style models with `--is-embedding`. The same weights served as `chat`
 and as `embeddings` are two revisions, two deployments with their own names,
-and the embeddings one runs uncertified. Whether the vectors are any good for
+and each runs with the same checks. Whether the vectors are any good for
 retrieval depends on the model: a checkpoint trained for embeddings usually
 does far better.
 

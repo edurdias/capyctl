@@ -1824,6 +1824,50 @@ async fn effective_configuration_is_served_with_provenance_and_redacted_secrets(
     assert_eq!(unknown.status(), 404);
 }
 
+// T47 T14 (SPEC §15.1, §8.2; owner decision 2026-12-03): the management
+// projection preserves the resolved embeddings API and engine build without
+// adding a certification label, for both the old qualified build and others.
+#[tokio::test]
+async fn embeddings_effective_configuration_has_no_certification_label() {
+    for build in ["0.32.0", "0.34.0"] {
+        let (_directory, state, mut config, mut host) = fixture();
+        config["api"] = json!("embeddings");
+        host["runtime_profiles"]["local"]["build_fingerprint"] = json!(build);
+        let router = app(state, host);
+        let response = router
+            .clone()
+            .oneshot(request(
+                "POST",
+                "/management/v1/deployments",
+                "embeddings",
+                json!({"config": config, "activate": false}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 202, "{build}");
+        let created = json_response(response).await;
+        let id = created["deployment_id"].as_str().unwrap();
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/management/v1/deployments/{id}/effective-config"))
+                    .header("authorization", format!("Bearer {MANAGEMENT}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "{build}");
+        let view = json_response(response).await;
+        assert_eq!(view["effective"]["api"], "embeddings", "{view}");
+        assert_eq!(view["effective"]["profile"]["build_fingerprint"], build);
+        assert!(view["effective"].get("certification").is_none(), "{view}");
+        for host in view["hosts"].as_array().unwrap() {
+            assert!(host["effective"].get("certification").is_none(), "{view}");
+        }
+    }
+}
+
 /// SPEC §8.2: secrets in engine arguments are redacted in the effective view,
 /// whether written as `--option value` or `--option=value`.
 // T14

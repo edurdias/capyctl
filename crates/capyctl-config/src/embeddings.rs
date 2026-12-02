@@ -4,10 +4,9 @@
 //!
 //! - Every engine that has an embeddings route takes one, at every version:
 //!   vLLM, SGLang, llama.cpp and custom engines whose manifest says
-//!   `api: embeddings`. The versions qualified live are shown `certified`, any
-//!   other runs as an uncertified custom setup and is never refused for it
-//!   (owner decision 2026-10-27, question 1). TensorFold and (ADR 0038 §11)
-//!   TensorRT-LLM have no embeddings route and are refused
+//!   `api: embeddings`. Engine versions do not gate embeddings support
+//!   (SPEC §15.1, T47; owner decision 2026-12-03). TensorFold and
+//!   (ADR 0038 §11) TensorRT-LLM have no embeddings route and are refused
 //!   `capability_missing:embeddings`.
 //! - One GPU on one machine (§7.1): a deployment declaring a `topology` is
 //!   refused.
@@ -20,7 +19,6 @@
 
 use serde_json::Value;
 
-use crate::decisions::EngineVersion;
 use crate::effective::Residency;
 use crate::engine_policy::Engine;
 use crate::{ConfigError, ConfigErrorCode};
@@ -33,54 +31,8 @@ pub const CAPABILITY_MISSING: &str = "capability_missing:embeddings";
 /// ADR 0036 §2: why LMCache is off for an embeddings deployment.
 pub const LMCACHE_OFF_REASON: &str = "embeddings_unsupported";
 
-/// ADR 0036 §1 (owner decision 2026-10-27, question 1): the vLLM release
-/// certified for embeddings.
-pub const VLLM_CERTIFIED: EngineVersion = EngineVersion::new(0, 32, 0);
-/// The SGLang release certified for embeddings.
-pub const SGLANG_CERTIFIED: EngineVersion = EngineVersion::new(0, 5, 22);
-/// The llama.cpp release (v0.7.0, build b11669) certified for embeddings.
-pub const LLAMACPP_CERTIFIED: EngineVersion = EngineVersion::new(0, 7, 0);
-
 fn invalid(path: &str, detail: impl Into<String>) -> ConfigError {
     ConfigError::new(ConfigErrorCode::UnsupportedCombination, path, detail)
-}
-
-/// ADR 0036 §1: whether an engine version is one qualified live. Status only:
-/// an uncertified version is never refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Certification {
-    Certified,
-    Uncertified,
-}
-
-impl Certification {
-    /// The word status shows.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Certified => "certified",
-            Self::Uncertified => "uncertified",
-        }
-    }
-}
-
-/// ADR 0036 §1: the certification of `engine` at the build its
-/// `build_fingerprint` names. Only the certified release itself is
-/// certified (not a pre-release, an older or a newer one, nor a fingerprint
-/// that names no version); custom engines, TensorFold and TensorRT-LLM
-/// never are.
-pub fn certification(engine: Engine, build_fingerprint: &str) -> Certification {
-    let certified = match engine {
-        Engine::Vllm => VLLM_CERTIFIED,
-        Engine::Sglang => SGLANG_CERTIFIED,
-        Engine::Llamacpp => LLAMACPP_CERTIFIED,
-        Engine::Tensorfold | Engine::TensorrtLlm | Engine::Custom => {
-            return Certification::Uncertified
-        }
-    };
-    match EngineVersion::parse(build_fingerprint.trim()) {
-        Some(version) if version == certified => Certification::Certified,
-        _ => Certification::Uncertified,
-    }
 }
 
 /// ADR 0036 §1: why `engine` cannot serve embedding models, or `None` when it
@@ -192,25 +144,9 @@ pub fn check_document(deployment: &Value) -> Result<(), ConfigError> {
 mod tests {
     use super::*;
 
-    // T47: only the certified release itself is certified.
-    #[test]
-    fn certification_is_the_qualified_release_only() {
-        use Certification::*;
-        assert_eq!(certification(Engine::Vllm, "0.32.0"), Certified);
-        assert_eq!(certification(Engine::Vllm, "0.31.0"), Uncertified);
-        assert_eq!(certification(Engine::Vllm, "0.32.0rc1"), Uncertified);
-        assert_eq!(certification(Engine::Sglang, "0.5.22"), Certified);
-        assert_eq!(certification(Engine::Sglang, "0.5.21"), Uncertified);
-        assert_eq!(certification(Engine::Llamacpp, "0.7.0+620d222"), Certified);
-        assert_eq!(certification(Engine::Llamacpp, "0.6.9+abc"), Uncertified);
-        assert_eq!(certification(Engine::Llamacpp, "unknown"), Uncertified);
-        assert_eq!(certification(Engine::Custom, "0.32.0"), Uncertified);
-        assert_eq!(Certified.name(), "certified");
-    }
-
     // T47 T49 (ADR 0036 §1, ADR 0038 §11): TensorRT-LLM has no embeddings
-    // route: refused `capability_missing:embeddings`, never certified, and
-    // never parks an embeddings deployment.
+    // route: refused `capability_missing:embeddings`, and never parks an
+    // embeddings deployment.
     #[test]
     fn tensorrt_llm_serves_no_embeddings() {
         let refusal = engine_refusal(Engine::TensorrtLlm).unwrap();
@@ -220,10 +156,6 @@ mod tests {
         );
         assert!(engine_refusal(Engine::Tensorfold).is_some());
         assert!(engine_refusal(Engine::Vllm).is_none());
-        assert_eq!(
-            certification(Engine::TensorrtLlm, "1.2.1"),
-            Certification::Uncertified
-        );
         assert_eq!(support(Engine::TensorrtLlm), None);
     }
 }
