@@ -393,6 +393,37 @@ A revision accepted by an earlier release
 keeps the startup figure it was accepted with; to start one that shows this,
 deploy it with `memory.startup` equal to its request.
 
+**First-start host RAM is separate from the card.** For an unmeasured
+discrete deployment, vLLM's eager loader reserves a conservative
+`min(weights × 3.6, weights + 32 GiB)` per local worker plus 4 GiB of host
+overhead (3 GiB more per worker after the first). vLLM lazy/default and
+SGLang use the lighter conservative `weights × 2.25` per worker plus that
+overhead: their safetensors loaders map files, but automatic loading can
+also deserialize PyTorch checkpoints, and weight bytes do not prove format.
+llama.cpp mmap retains the file-backed floor; without mmap it uses the
+2.25 factor in one loading process, even across cards. TensorRT-LLM uses
+the 2.25 factor; TensorFold keeps its required explicit resources.
+The system charge is never below
+its existing steady charge; a parked CPU weight backup is not added twice.
+These are estimates, not per-format measurements. `validate config --host`
+shows the cold system allocation before anything starts.
+If the loader needs weights that have not been sized yet, start is refused
+with `checkpoint_digest_pending` until the host's stat walk supplies them;
+it does not have to wait for the full hash.
+
+An unmeasured system estimate above its managed limit runs alone if the
+steady system charge fits, reserving the whole system limit until Ready
+(`host_provenance: whole_host` in status). No engine may remain charged on
+another card either. Current free RAM and the system free reserve still
+have to pass admission. This is not an OS cap: the first measured peak may
+exceed the reservation. A later measured peak above the limit is refused,
+naming the peak, limit and setting to raise
+(`host.resource_policy.memory.system.managed_limit` on standalone).
+Ordinary declared `memory.startup` and explicit resources retain precedence;
+a fixed-share declared peak is the card's part and leaves host accounting
+independent. On upgrade, unmeasured discrete first-start charges change;
+existing measured peaks, running plans and unified-memory charges do not.
+
 A llama.cpp deployment's settings are `engine_config.context_length` (required:
 each request's window), `engine_config.max_concurrent_requests` (the slots, 4 when
 not set), `engine_config.kv_cache_dtype` (`f16` when not set) and the block

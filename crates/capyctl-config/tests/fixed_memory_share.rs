@@ -530,7 +530,8 @@ fn declared_fixed_share_peak_changes_fingerprints() {
     }
 }
 
-// T52: transported measured startup bytes cannot replace a declared charge.
+// T52 T54: transported measurements cannot replace a declared card/pool
+// peak. A discrete card's independent host RAM still uses the planned budget.
 #[test]
 fn planned_startup_does_not_replace_a_declared_fixed_share_peak() {
     use capyctl_config::effective::apply_planned_startup;
@@ -542,7 +543,16 @@ fn planned_startup_does_not_replace_a_declared_fixed_share_peak() {
             for measured in [12 * GIB, 24 * GIB] {
                 let mut planned = effective.clone();
                 apply_planned_startup(&mut planned, Some(measured), Some(20 * GIB));
-                assert_eq!(planned.resources, effective.resources);
+                if discrete {
+                    assert_eq!(
+                        planned.resources.cold.allocations[0],
+                        effective.resources.cold.allocations[0]
+                    );
+                    assert_eq!(planned.resources.cold.allocations[1].bytes, 20 * GIB);
+                    assert_eq!(planned.resources.ready, effective.resources.ready);
+                } else {
+                    assert_eq!(planned.resources, effective.resources);
+                }
             }
         }
     }

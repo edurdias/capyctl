@@ -162,7 +162,8 @@ impl Remote {
     }
 
     fn deploy(&self) -> String {
-        self.store
+        let receipt = self
+            .store
             .create_managed_configuration_on_hosts(
                 &self.session,
                 "owner",
@@ -172,8 +173,27 @@ impl Remote {
                 &[],
                 NOW,
             )
-            .unwrap()
-            .deployment_id
+            .unwrap();
+        self.record_weight_size(&receipt.deployment_id, receipt.revision);
+        receipt.deployment_id
+    }
+
+    // T54: these Fake placements have no weight payload, but need a known
+    // size before deriving a first-start host estimate.
+    fn record_weight_size(&self, id: &str, revision: i64) {
+        assert!(self
+            .store
+            .record_checkpoint_weights(
+                &self.session,
+                id,
+                revision,
+                &self.target.host_id,
+                0,
+                None,
+                None,
+                NOW,
+            )
+            .unwrap());
     }
 
     /// Every planned start: (step, instance, the device its frozen launch
@@ -578,7 +598,8 @@ fn identical_gpus(name: &str, n: u32) -> (Remote, Value) {
 
 impl Remote {
     fn deploy_config(&self, config: &Value) -> String {
-        self.store
+        let receipt = self
+            .store
             .create_managed_configuration_on_hosts(
                 &self.session,
                 "owner",
@@ -588,8 +609,9 @@ impl Remote {
                 &[],
                 NOW,
             )
-            .unwrap()
-            .deployment_id
+            .unwrap();
+        self.record_weight_size(&receipt.deployment_id, receipt.revision);
+        receipt.deployment_id
     }
 
     fn start(&self, id: &str, key: &str) -> Result<(), capyctl_store::lifecycle::LifecycleError> {

@@ -483,6 +483,19 @@ Measured peaks within the charge continue to replace derived placeholders,
 never declared startup bytes. Omitting `share` MUST preserve existing
 configuration and command fingerprints.
 
+*Amended by ADR 0019 (2026-11-30, #244; T54):* a discrete first start's
+derived system-memory charge MUST account for the engine's loader, never
+below its existing host overhead and CPU-backup charge. Estimates MUST
+distinguish vLLM's eager loader from the conservative default; mmap GGUF
+keeps its file-backed floor.
+A loader-dependent host estimate MUST wait for weight sizing when the bytes
+are unknown, but MUST NOT require the full digest to finish.
+Unmeasured system estimates above the managed limit follow ADR 0015's solo
+first-start rule when the steady system charge fits; cards never gain that
+exception. Declared budgets and stored measurements retain precedence.
+The card's declared fixed-share peak does not declare its separate host RAM.
+Validation with a host MUST expose both domain charges before launch.
+
 ### 8.3 Adapter operations
 
 | Operation | Contract |
@@ -1356,6 +1369,7 @@ Every requirement below needs an automated test where feasible; real-engine and 
 | T51 | Advisory drafter catalogs | Immutable pin and evidenced lineage validation; unsupported methods refused for deployment generation while measured-only evidence remains readable; explicit off renders llama.cpp `--spec-type none` and TensorFold `--no-drafts`, and conflicts with built-in or host-fixed speculation, including TensorFold `--drafter none` because it does not disable checkpoint MTP; generated deployments use ordinary memory and security validation; existing deployments and fingerprints unchanged; comparisons match exact target, drafter, engine build, device, context, concurrency and launch settings; show and compare print absent metrics and missing baselines as unknown, never zero or omitted; a slower drafter remains slower, and output never implies quality approval or recommends outside measured scope (ADR 0042). |
 | T52 | Fixed engine memory share | vLLM and SGLang render the declared share exactly, with no explicit KV byte grant or derived KV/state cap; raw share flags remain refused with a pointer to the typed field; a declared startup peak is the cold and Ready charge plus device/communication allowances, never replaced by stored measurements, with separate host RAM on discrete cards; both published unified fixtures fit or refuse their managed limits; below-weights and above-capacity declarations have named refusals; absent startup preserves conservative charges; discrete and unified fixtures refuse an excessive managed charge and insufficient current availability; byte grants and explicit resources conflict; unsupported engines and an omitted context are refused clearly; absent fields preserve pre-field fingerprints and encoding, and changing a share or declared peak changes declared and effective fingerprints; snapshots round-trip; runtime refuses missing or changed unified totals; both reboot-total directions and startup shapes rematerialize standalone as a new revision only when the total changed, recording both totals, while accepted server-and-host starts, role restarts and reboot reconnects refuse truthfully before admission without altering identity; discrete cards retain a policy ceiling and use a fresh observed card total at each launch; tighter cgroups remain distinct from changed totals; native capacity is reported unknown until startup while the explicit context is retained; a Fake engine's observed peak above a declared charge fails before Ready, stops through owned settlement and records no enlarged measurement. CPU and Fake-engine tests are not qualification. |
 | T53 | Inkling2 loop models | Real pinned config distinguishes 24 physical layers from 48 visits, eight global and forty local caches, a 1024-token window, BF16 convolution state and a bundled three-layer draft; retained allocation-log values agree with the formulas; SGLang fitting/rendering share the looped assessment, unknown shapes/precision refuse and fixed-share pools stay visibly engine-sized; explicit `inkling` reasoning and `inkling2` tools need no template detection; readiness/wake use checkpoint identity and `reasoning_effort: "none"`; parking defaults to `restart_only` or refuses, including deferred inspection; noneditable PR metadata registers uncertified and editable installs remain refused. Managed protected startup, actual pool/context admission, exact-OK readiness and repeated restart-only lifecycle on GB10 remain live gates. CPU and Fake-engine tests are not qualification (ADR 0014 A26). |
+| T54 | Discrete first-start host RAM | The 18.8 GB eager-loading checkpoint is not charged only 4 GiB against a 16 GiB system limit; loader-specific streaming and conservative rules, declared/measured precedence, solo first start and later 28,262,187,008-byte refusal, independent card limits, every TP worker, no duplicated CPU backup, fixed-share host accounting, exact legacy snapshots and unchanged fingerprints for unchanged charges; validation exposes the estimate. |
 
 Multi-node live rows MN1–MN9 (ADR 0028) supplement T16, T20, T22, T30–T32 on two hosts.
 

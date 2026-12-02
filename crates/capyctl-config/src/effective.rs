@@ -38,9 +38,9 @@ pub use multi_gpu::{
 };
 // Owner decision 2026-09-23: the startup memory budget.
 pub use startup::{
-    apply_planned_startup, startup_budget, startup_device_domains, startup_measure,
-    startup_over_limit, validate_declared_startup, StartupBudget, StartupMeasure, StartupOverLimit,
-    StartupProvenance,
+    apply_planned_startup, estimated_startup_host, startup_budget, startup_device_domains,
+    startup_measure, startup_over_limit, validate_declared_startup, StartupBudget, StartupMeasure,
+    StartupOverLimit, StartupProvenance,
 };
 // Owner decision 2026-09-22 (1), ADR 0014 amendment A1: lifecycle timeouts.
 pub use timeouts::{
@@ -2403,7 +2403,7 @@ fn resolve_with(
             } else {
                 ENGINE_DEVICE_OVERHEAD_PLACEHOLDER_BYTES
             };
-            let derived = engine_config::derive_resources(
+            let mut derived = engine_config::derive_resources(
                 engine_config.memory().request_bytes,
                 engine_config.memory().startup_bytes,
                 residency,
@@ -2416,6 +2416,35 @@ fn resolve_with(
                 },
                 limits,
             )?;
+            // ADR 0019 amendment 2026-11-30 / T54: only a changed cold
+            // host charge records the new derivation. mmap GGUF and ordinary
+            // declared peaks keep their fingerprints; snapshots remain exact.
+            if !facts.legacy_discrete_host_startup
+                && (engine_config.provenance().contains_key("memory.startup")
+                    || engine_config.memory().share.is_some())
+            {
+                if let Some(system) = derived.cold.allocations.iter_mut().find(|a| {
+                    host.domains
+                        .get(&a.domain)
+                        .is_some_and(|d| d.memory == DomainMemory::Distinct)
+                }) {
+                    if let Some(estimate) = startup::host_estimate(
+                        &engine_config,
+                        &profile.args,
+                        ranks,
+                        system.bytes,
+                        engine_config.memory().checkpoint_weights_bytes(),
+                    )? {
+                        if estimate > system.bytes {
+                            system.bytes = estimate;
+                            engine_config.provenance_mut().insert(
+                                "memory.startup_host".into(),
+                                capyctl_domain::launch::SettingSource::Derived,
+                            );
+                        }
+                    }
+                }
+            }
             if !facts.legacy_overhead {
                 engine_config.memory_mut().overhead_bytes = Some(overhead);
             }

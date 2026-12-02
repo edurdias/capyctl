@@ -518,6 +518,7 @@ pub(super) fn declared_engine_config(
             // #219: a placeholder startup (it records its graph allowance)
             // beside a request declared for a card is kept as frozen.
             legacy_device_placeholder: memory.get("startup_graphs_bytes").is_some(),
+            legacy_discrete_host_startup: !provenance.contains_key("memory.startup_host"),
             // #225: omission is the frozen pre-0.2.0 derived-request rule.
             // Exact snapshot equality rejects markers other than zero.
             legacy_vllm_device_floor: engine == Some("vllm")

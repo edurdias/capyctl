@@ -1731,10 +1731,9 @@ fn deep_budgets_charge_device_and_system() {
     assert_eq!(r.ready.devices.len(), 1);
 }
 
-// T26/T23: host_backed charges the pinned weights copy (1.5 times the
-// weights) in every phase, for vLLM as for SGLang. Found live on a 16 GB
-// discrete GPU: vLLM 0.29's pinned backup took 1.37 times the weights and
-// stayed allocated after the wake.
+// T26/T23/T54: host_backed keeps the pinned weights copy (1.5 times the
+// weights) in every resident phase. ADR 0019 amendment 2026-11-30: vLLM's
+// eager cold placeholder includes that copy, not a second copy on top.
 #[test]
 fn host_backed_charges_the_pinned_copy_in_every_phase() {
     for engine in ["vllm", "sglang"] {
@@ -1744,7 +1743,17 @@ fn host_backed_charges_the_pinned_copy_in_every_phase() {
         )
         .unwrap()
         .resources;
-        for p in [&r.cold, &r.ready, &r.parking, &r.parked, &r.wake] {
+        assert_eq!(
+            phase(&r.cold)[1].1,
+            ENGINE_HOST_OVERHEAD_PLACEHOLDER_BYTES
+                + if engine == "vllm" {
+                    8 * GIB * 18 / 5
+                } else {
+                    8 * GIB * 9 / 4
+                },
+            "{engine}"
+        );
+        for p in [&r.ready, &r.parking, &r.parked, &r.wake] {
             assert_eq!(
                 phase(p)[1].1,
                 ENGINE_HOST_OVERHEAD_PLACEHOLDER_BYTES + 12 * GIB,

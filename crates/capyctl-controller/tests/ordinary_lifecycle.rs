@@ -3278,7 +3278,7 @@ fn derived_on(deployment: &mut Value, devices: Value) {
 /// instances of a deployment that pins no GPU start through the coordinator;
 /// the first lands on the card with more room (gpu1), the second on gpu0, and
 /// each reaches Ready charged on its own GPU's domain.
-// T27 T16
+// T27 T16 T54
 #[tokio::test]
 async fn instances_start_on_the_gpu_with_room() {
     use std::os::unix::fs::PermissionsExt;
@@ -3299,6 +3299,30 @@ async fn instances_start_on_the_gpu_with_room() {
         .unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     let owner = Arc::new(Mutex::new(OwnedCoordinatorState::open(dir.path()).unwrap()));
+    // T54: these Fake instances have no weight payload. Supply their known
+    // size, without completing a hash, before deriving a host-loading charge.
+    {
+        let o = owner.lock().unwrap();
+        let host = o
+            .store()
+            .checkpoint_digest(&fence.deployment_id, fence.revision)
+            .unwrap()
+            .unwrap()
+            .host_id;
+        assert!(o
+            .store()
+            .record_checkpoint_weights(
+                o.session(),
+                &fence.deployment_id,
+                fence.revision,
+                &host,
+                0,
+                None,
+                None,
+                1700,
+            )
+            .unwrap());
+    }
     let observations = Arc::new(Switchable(Mutex::new(f.observations.clone())));
     let worker = capyctl_testkit::spawn_fake_coordinator(
         owner.clone(),

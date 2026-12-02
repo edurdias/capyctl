@@ -150,6 +150,31 @@ async fn a_memory_refused_deployment_starts_after_replacing_its_request() {
             .unwrap()
             .deployment_id
     };
+    // SPEC T54 / ADR 0019: a discrete loader needs its stat-walk size before
+    // admission. This Fake fixture has no checkpoint measurement service.
+    let size_checkpoint = |revision| {
+        let o = owner.lock().unwrap();
+        let host = o
+            .store()
+            .checkpoint_digest(&id, revision)
+            .unwrap()
+            .unwrap()
+            .host_id;
+        assert!(o
+            .store()
+            .record_checkpoint_weights(
+                o.session(),
+                &id,
+                revision,
+                &host,
+                256 << 20,
+                None,
+                None,
+                1900,
+            )
+            .unwrap());
+    };
+    size_checkpoint(1);
     let worker = capyctl_testkit::spawn_fake_coordinator(
         owner.clone(),
         Arc::new(Observations(observations)),
@@ -222,6 +247,7 @@ async fn a_memory_refused_deployment_starts_after_replacing_its_request() {
             )
             .unwrap();
     }
+    size_checkpoint(2);
     let mut start = request(&id, "smaller", "start");
     *start.body_mut() = Body::from(
         json!({"expected_revision": 2, "action": "start", "deadline_ms": 10000}).to_string(),
