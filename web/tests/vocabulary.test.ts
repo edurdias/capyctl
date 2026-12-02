@@ -119,9 +119,9 @@ describe('refusal vocabulary', () => {
     expect(text.reason).not.toContain('engine');
   });
 
-  // T14: keep server operands and the guide link in details, not action copy.
-  it('keeps checkpoint sizing operands and the guide link in details', () => {
-    const guide = 'https://github.com/edurdias/capyctl/blob/main/docs/operations/configuration.md#selecting-model-source-files';
+  // T14: keep server operands and the guide reference in details, not action copy.
+  it('keeps checkpoint sizing operands and the guide reference in details', () => {
+    const guide = '"Selecting model source files" in the configuration guide (docs/operations/configuration.md)';
     const message = `the derived KV cache (request_bytes=21474836480 minus weight_bytes=17179869184 minus margin_bytes=8589934592) is not positive (derived_kv_cache_bytes=-4294967296); see ${guide}. For a Hugging Face source, select files only after checking everything the loader needs.`;
     const text = describeRefusal(parseError(409, {
       api_version: '1',
