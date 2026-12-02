@@ -1,5 +1,6 @@
 use super::*;
 use capyctl_adapters::traits::*;
+use capyctl_domain::completion::{Presence, ProcessIdentity};
 use capyctl_domain::resources::ResourcePhase;
 use std::sync::{atomic::AtomicI64, Mutex};
 
@@ -62,6 +63,64 @@ async fn setup() -> (
         crate::ownership::OwnedCoordinatorState::open(dir.path()).unwrap(),
     ));
     (dir, owner, fence, source.observations.clone())
+}
+
+struct Compiling(Arc<capyctl_testkit::ScriptedTool>, Arc<AtomicBool>);
+impl OwnedProcessLaunch for Compiling {
+    fn spawn_durable(
+        &self,
+        incarnation: &str,
+        command: &RenderedCommand,
+    ) -> Result<ProcessIdentity, RuntimeError> {
+        self.0.spawn_durable(incarnation, command)
+    }
+    fn present(&self, identity: &ProcessIdentity) -> Presence {
+        self.0.present(identity)
+    }
+    fn observe_group(&self, api: &ProcessIdentity) -> Result<Vec<ProcessIdentity>, RuntimeError> {
+        self.0.observe_group(api)
+    }
+    fn building(&self, _: &ProcessIdentity) -> bool {
+        self.1.store(true, Ordering::SeqCst);
+        true
+    }
+    fn terminate_owned(
+        &self,
+        identities: &[ProcessIdentity],
+        grace: Duration,
+    ) -> Result<(), RuntimeError> {
+        self.0.terminate_owned(identities, grace)
+    }
+}
+
+/// Obtain the real adapter diagnostic using the existing scripted process tools.
+/// This remains CPU evidence for controller behavior, never engine qualification.
+async fn kernel_build_timeout_reason() -> String {
+    let watch = capyctl_adapters::kernel_builds::BuildWatch::every(
+        Duration::from_millis(1),
+        Arc::new(Compiling(
+            capyctl_testkit::ScriptedTool::proving(),
+            Arc::new(AtomicBool::new(false)),
+        )),
+        ProcessIdentity {
+            role: "api".into(),
+            pid: 100,
+            boot_id: "scripted-boot".into(),
+            start_ticks: 1,
+        },
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let RuntimeError::Uncertain(reason) = watch.deadline_error("readiness deadline") {
+                if capyctl_domain::diagnostics::is_kernel_build_timeout(&reason) {
+                    return reason;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the scripted compiler was not observed")
 }
 
 struct Gate {
@@ -2609,7 +2668,7 @@ mod native {
         w.shutdown().await.unwrap();
     }
 
-    // T10 T31: the complete local API/worker set is already associated but
+    // T10 T31 T55: the complete local API/worker set is already associated but
     // its readiness reply is unsettled. Stop wins that race and cleans every
     // recorded rank without publishing Ready or calling a later canary.
     #[tokio::test]
@@ -2631,6 +2690,30 @@ mod native {
         .unwrap();
         let start = w.start(&fence, 100_000).unwrap();
         gate.entered().await;
+        let api = {
+            let state = owner.lock().unwrap();
+            let binding = state.store().runtime_binding(&id).unwrap().unwrap();
+            state
+                .store()
+                .runtime_binding_identities(&binding.id)
+                .unwrap()
+                .into_iter()
+                .find(|identity| identity.role == "api")
+                .unwrap()
+        };
+        let compiler_seen = Arc::new(AtomicBool::new(false));
+        let builds = capyctl_adapters::kernel_builds::BuildWatch::every(
+            Duration::from_millis(1),
+            Arc::new(Compiling(tools.clone(), compiler_seen.clone())),
+            api,
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !compiler_seen.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("owned compiler was not observed during loading");
         let stop = w
             .commands()
             .administrative_stop(
@@ -2663,6 +2746,7 @@ mod native {
         );
         assert_eq!(operation.error_code, None);
         assert!(!gate.active.load(Ordering::SeqCst));
+        drop(builds);
         w.shutdown().await.unwrap();
     }
 
@@ -2917,6 +3001,212 @@ mod native {
         running(&w).await;
         assert_eq!(w.status(), WorkerStatus::Running);
         drop(start);
+        w.shutdown().await.unwrap();
+    }
+
+    // T08 T20 T30: drive the actual native conclusion, not a hand-built journal,
+    // through status and both operator and inference-triggered fresh attempts.
+    #[tokio::test]
+    async fn a_kernel_build_timeout_has_typed_status_and_can_start_again() {
+        use crate::port::LifecyclePort;
+        use capyctl_domain::diagnostics::{operator_hint, KERNEL_BUILD_TIMEOUT};
+        for on_demand in [false, true] {
+            let (dir, owner, fence, observations) = setup().await;
+            let reason = kernel_build_timeout_reason().await;
+            let failed = failing_gate(Some(owner.clone()), &reason);
+            let healthy = Gate::new(false);
+            *healthy.association.lock().unwrap() = Some(owner.clone());
+            healthy.release.add_permits(1);
+            let tools = ScriptedTool::proving();
+            let terminated = tools.clone();
+            let options = native_options();
+            let driver_options = options.clone();
+            let constructed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counted = constructed.clone();
+            let w = OwnedCoordinator::spawn(
+                owner.clone(),
+                Arc::new(Observations(observations)),
+                Arc::new(|| Ok(1900)),
+                options,
+                Arc::new(move |_| {
+                    let gate = if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                        failed.clone()
+                    } else {
+                        healthy.clone()
+                    };
+                    Ok(native_driver(gate, tools.clone(), &driver_options))
+                }),
+            )
+            .unwrap();
+            let start = w.start(&fence, 10_000).unwrap();
+            assert_eq!(
+                start.wait(Duration::from_secs(5)).await.unwrap(),
+                InitializeStatus::Closed
+            );
+            let snapshot = owner.lock().unwrap().store().snapshot().unwrap();
+            let deployment = snapshot
+                .deployments
+                .iter()
+                .find(|deployment| deployment.id == fence.deployment_id)
+                .unwrap();
+            assert_eq!(deployment.observed_state, "failed");
+            let operation = deployment.latest_operation.as_ref().unwrap();
+            assert_eq!(operation.id, start.operation_id());
+            assert_eq!(operation.error_code.as_deref(), Some(KERNEL_BUILD_TIMEOUT));
+            assert_eq!(operation.hint, operator_hint(KERNEL_BUILD_TIMEOUT));
+            assert_eq!(
+                operation.reason.as_deref(),
+                Some(format!("launch failed: runtime ownership is uncertain: {reason}").as_str())
+            );
+            assert_eq!(
+                snapshot
+                    .operations
+                    .iter()
+                    .find(|op| op.id == start.operation_id())
+                    .unwrap()
+                    .error_code
+                    .as_deref(),
+                Some(KERNEL_BUILD_TIMEOUT)
+            );
+            assert_eq!(held_bindings(&dir, &fence.deployment_id), 0);
+            assert_eq!(terminated.terminations().len(), 1);
+            assert!(owner
+                .lock()
+                .unwrap()
+                .store()
+                .resource_snapshot()
+                .unwrap()
+                .owners
+                .is_empty());
+            let port = crate::coordinator_port::CoordinatorLifecycle::new(w.commands());
+            let next = if on_demand {
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    port.activate_for_request(&fence.deployment_id),
+                )
+                .await
+                .expect("an inference-triggered retry stays bounded")
+                .expect("normal inference activation must accept a cleaned-up build timeout");
+                let snapshot = owner.lock().unwrap().store().snapshot().unwrap();
+                let operation = snapshot
+                    .deployments
+                    .into_iter()
+                    .find(|deployment| deployment.id == fence.deployment_id)
+                    .unwrap()
+                    .latest_operation
+                    .unwrap();
+                crate::operations::OperationHandle {
+                    operation_id: capyctl_domain::OperationId(operation.id),
+                    deployment_id: fence.deployment_id.clone(),
+                }
+            } else {
+                let receipt = w
+                    .commands()
+                    .start(
+                        "owner",
+                        &fence.deployment_id,
+                        fence.revision,
+                        "retry-build",
+                        10_000,
+                    )
+                    .expect("a verified build timeout must permit a direct Start");
+                crate::operations::OperationHandle {
+                    operation_id: capyctl_domain::OperationId(receipt.operation_id().to_owned()),
+                    deployment_id: fence.deployment_id.clone(),
+                }
+            };
+            assert_ne!(next.operation_id.0, start.operation_id());
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(5), port.wait_terminal(&next))
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                capyctl_domain::LifecycleState::Ready
+            );
+            assert_eq!(
+                constructed.load(Ordering::SeqCst),
+                2,
+                "a new engine was launched"
+            );
+            assert_eq!(deployment_states(&owner, &fence.deployment_id).1, "ready");
+            w.shutdown().await.unwrap();
+        }
+    }
+
+    // T08 T20: the build category never weakens the gone-proof requirement,
+    // and the short observational reason leaves termination evidence visible.
+    #[tokio::test]
+    async fn an_unproven_kernel_build_timeout_retains_accounting_and_termination_evidence() {
+        use capyctl_domain::diagnostics::{operator_hint, ELLIPSIS, KERNEL_BUILD_TIMEOUT};
+        let (dir, owner, fence, observations) = setup().await;
+        let reason = kernel_build_timeout_reason().await;
+        let gate = failing_gate(Some(owner.clone()), &reason);
+        let tools = ScriptedTool::unprovable();
+        let options = native_options();
+        let driver_options = options.clone();
+        let terminated = tools.clone();
+        let w = OwnedCoordinator::spawn(
+            owner.clone(),
+            Arc::new(Observations(observations)),
+            Arc::new(|| Ok(1900)),
+            options,
+            Arc::new(move |_| Ok(native_driver(gate.clone(), tools.clone(), &driver_options))),
+        )
+        .unwrap();
+        let start = w.start(&fence, 10_000).unwrap();
+        assert_eq!(
+            start.wait(Duration::from_secs(5)).await.unwrap(),
+            InitializeStatus::Uncertain
+        );
+        assert_eq!(held_bindings(&dir, &fence.deployment_id), 1);
+        assert!(matches!(stopped(&w).await, WorkerStatus::Uncertain { .. }));
+        let retained = owner.lock().unwrap().store().resource_snapshot().unwrap();
+        assert_eq!(retained.owners.len(), 1);
+        let snapshot = owner.lock().unwrap().store().snapshot().unwrap();
+        let deployment = snapshot
+            .deployments
+            .iter()
+            .find(|deployment| deployment.id == fence.deployment_id)
+            .unwrap();
+        let operation = deployment.latest_operation.as_ref().unwrap();
+        assert_eq!(operation.id, start.operation_id());
+        assert_eq!(
+            operation.error_code, None,
+            "uncertainty is not a settled failure"
+        );
+        assert_eq!(operation.hint, operator_hint(KERNEL_BUILD_TIMEOUT));
+        let reason = operation.reason.as_deref().unwrap();
+        assert!(
+            reason.contains("termination did not prove the recorded processes gone"),
+            "{reason}"
+        );
+        assert!(
+            reason.ends_with("a recorded process could not be proven gone"),
+            "{reason}"
+        );
+        assert!(!reason.ends_with(ELLIPSIS), "{reason}");
+        assert!(w
+            .commands()
+            .start(
+                "owner",
+                &fence.deployment_id,
+                fence.revision,
+                "retry-retained-build",
+                10_000
+            )
+            .is_err());
+        assert_eq!(held_bindings(&dir, &fence.deployment_id), 1);
+        assert_eq!(
+            owner
+                .lock()
+                .unwrap()
+                .store()
+                .resource_snapshot()
+                .unwrap()
+                .epoch,
+            retained.epoch
+        );
+        assert_eq!(terminated.terminations().len(), 1);
         w.shutdown().await.unwrap();
     }
 

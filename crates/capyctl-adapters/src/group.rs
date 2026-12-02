@@ -125,7 +125,7 @@ pub(crate) async fn worker_spawned(
     let mut identities = scan(tools.clone(), api.clone()).await?;
     while !ranks_up(&identities) {
         if now_ms()? >= stop_at {
-            return Err(RuntimeError::Uncertain(format!(
+            return Err(builds.deadline_error(&format!(
                 "group worker started {} of its {rank_processes} rank processes by the deadline",
                 identities.iter().filter(|p| **p != api).count()
             )));
@@ -194,6 +194,7 @@ mod tests {
     struct LateRank {
         spawned: Instant,
         after: Duration,
+        building: bool,
     }
 
     impl OwnedProcessLaunch for LateRank {
@@ -216,6 +217,9 @@ mod tests {
         }
         fn terminate_owned(&self, _: &[ProcessIdentity], _: Duration) -> Result<(), RuntimeError> {
             Ok(())
+        }
+        fn building(&self, _: &ProcessIdentity) -> bool {
+            self.building
         }
     }
 
@@ -272,6 +276,7 @@ mod tests {
         let tools = Arc::new(LateRank {
             spawned: Instant::now(),
             after: WORKER_TREE_SETTLE + Duration::from_millis(1500),
+            building: false,
         });
         let observed = spawned(tools, 1, Duration::from_secs(60)).await.unwrap();
         assert_eq!(
@@ -290,6 +295,7 @@ mod tests {
             Arc::new(LateRank {
                 spawned: Instant::now(),
                 after: Duration::from_secs(3600),
+                building: false,
             })
         };
         let deadline = Duration::from_millis(u64::try_from(WORKER_TREE_MARGIN_MS).unwrap() + 500);
@@ -300,5 +306,21 @@ mod tests {
         );
         let follower = spawned(never(), 0, Duration::from_secs(60)).await.unwrap();
         assert_eq!(follower.identities, [identity("api", 10)]);
+    }
+    // T31 T55: the owning host can explain an observed build even though an
+    // alive worker's detail cannot yet travel over the completion protocol.
+    #[tokio::test]
+    async fn a_worker_building_past_its_rank_bound_keeps_the_build_diagnostic() {
+        let tools = Arc::new(LateRank {
+            spawned: Instant::now(),
+            after: Duration::from_secs(3600),
+            building: true,
+        });
+        let deadline = Duration::from_millis(u64::try_from(WORKER_TREE_MARGIN_MS).unwrap() + 1_500);
+        let refused = spawned(tools, 1, deadline).await.unwrap_err();
+        assert!(
+            matches!(&refused, RuntimeError::Uncertain(reason) if capyctl_domain::diagnostics::is_kernel_build_timeout(reason)),
+            "{refused:?}"
+        );
     }
 }

@@ -13,6 +13,43 @@ pub const MAX_REASON_BYTES: usize = 512;
 /// What a reason cut to its bound ends with, so a reader sees it was cut.
 pub const ELLIPSIS: char = '…';
 
+/// Initialize reached its deadline while owned compiler processes were observed.
+pub const KERNEL_BUILD_TIMEOUT: &str = "kernel_build_timeout";
+
+/// Recognize the adapter's diagnostic, optionally inside the controller's
+/// start or wake wrappers. Engine output or rejected argument names are not
+/// diagnostic evidence.
+pub fn is_kernel_build_timeout(reason: &str) -> bool {
+    let mut reason = reason;
+    loop {
+        let unwrapped = [
+            "launch failed: ",
+            "coordinator service failed: ",
+            "runtime ownership is uncertain: ",
+        ]
+        .into_iter()
+        .find_map(|prefix| reason.strip_prefix(prefix));
+        match unwrapped {
+            Some(inner) => reason = inner,
+            None => break,
+        }
+    }
+    if let Some(wake) = reason.strip_prefix("instance ") {
+        if let Some((instance, inner)) = wake.split_once(" wake outcome unknown (wake_uncertain: ")
+        {
+            if !instance.is_empty() && instance.bytes().all(|byte| byte.is_ascii_digit()) {
+                reason = inner;
+            }
+        }
+    } else if let Some(inner) = reason.strip_prefix("wake_uncertain: ") {
+        reason = inner;
+    }
+    reason
+        .strip_prefix(KERNEL_BUILD_TIMEOUT)
+        .and_then(|tail| tail.strip_prefix(": "))
+        .is_some_and(|detail| !detail.is_empty())
+}
+
 /// `text` within `max_bytes` bytes: as it is when it fits, else cut on a
 /// character boundary and ended with [`ELLIPSIS`], the whole within the
 /// bound. Found live 2026-10-15: a reason that leads with what to do keeps
@@ -130,6 +167,10 @@ const HINTS: &[(&str, &str)] = &[
         "no allowed host has room without eviction; start it with --evict, or free capacity on an allowed host",
     ),
     (
+        KERNEL_BUILD_TIMEOUT,
+        "check that the engine's kernel cache is writable and persists between launches; CapyCTL does not remove it, but cannot guarantee cached builds survive; after cleanup is proven, retry this revision with --initialize-timeout for a longer Start, or set timeouts.initialize/timeouts.wake in a new revision; the host's request_deadline must permit the window",
+    ),
+    (
         "engine_argument_rejected",
         "the engine refused an argument the deployment passes; correct engine_config (including extra_args) and deploy a new revision",
     ),
@@ -218,7 +259,13 @@ pub fn operator_hint(code: &str) -> Option<&'static str> {
 /// the reason names, else what the reason says happened to the engine, else
 /// the operation's own error code when it has a hint.
 pub fn classify(error_code: Option<&str>, reason: &str) -> Option<&'static str> {
-    if let Some((code, _)) = HINTS.iter().find(|(code, _)| reason.contains(code)) {
+    if is_kernel_build_timeout(reason) {
+        return Some(KERNEL_BUILD_TIMEOUT);
+    }
+    if let Some((code, _)) = HINTS
+        .iter()
+        .find(|(code, _)| *code != KERNEL_BUILD_TIMEOUT && reason.contains(code))
+    {
         return Some(code);
     }
     if reason.contains("rejected argument") || reason.contains("rejected its argument") {
@@ -282,6 +329,64 @@ pub fn public_text(evidence: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // T08 T20: only emitted start/wake wrappers may carry the build diagnostic.
+    #[test]
+    fn kernel_build_timeout_requires_diagnostic_evidence() {
+        let diagnostic =
+            "kernel_build_timeout: readiness deadline reached; compiler processes observed";
+        for reason in [
+            diagnostic.to_owned(),
+            format!("runtime ownership is uncertain: {diagnostic}"),
+            format!("launch failed: runtime ownership is uncertain: {diagnostic}"),
+            format!("launch failed: coordinator service failed: runtime ownership is uncertain: {diagnostic}"),
+            format!("instance 12 wake outcome unknown (wake_uncertain: {diagnostic})"),
+            format!("instance 12 wake outcome unknown (wake_uncertain: {diagnostic}); its reservation, claim and closed gate are retained until a stop proves the group gone"),
+            format!("wake_uncertain: {diagnostic}"),
+        ] {
+            assert!(is_kernel_build_timeout(&reason), "{reason}");
+            assert_eq!(
+                classify(Some("launch_failed"), &reason),
+                Some(KERNEL_BUILD_TIMEOUT)
+            );
+        }
+        for reason in [
+            "engine rejected argument --kernel_build_timeout",
+            "engine log: kernel_build_timeout: not a controller diagnostic",
+            "kernel_build_timeout_extra: deadline",
+            "kernel_build_timeout deadline",
+            "instance N wake outcome unknown (wake_uncertain: kernel_build_timeout: deadline)",
+        ] {
+            assert!(!is_kernel_build_timeout(reason), "{reason}");
+            assert_ne!(
+                classify(Some("launch_failed"), reason),
+                Some(KERNEL_BUILD_TIMEOUT)
+            );
+        }
+        assert_eq!(
+            classify(
+                Some("launch_failed"),
+                "engine rejected argument --kernel_build_timeout"
+            ),
+            Some("engine_argument_rejected")
+        );
+        assert_eq!(
+            classify(Some(KERNEL_BUILD_TIMEOUT), ""),
+            Some(KERNEL_BUILD_TIMEOUT)
+        );
+        let hint = operator_hint(KERNEL_BUILD_TIMEOUT).unwrap();
+        for advice in [
+            "writable",
+            "persists",
+            "timeouts.initialize",
+            "--initialize-timeout",
+            "timeouts.wake",
+            "request_deadline",
+        ] {
+            assert!(hint.contains(advice), "{hint}");
+        }
+        assert!(!hint.contains("3600"));
+    }
 
     // T26 (ADR 0019, final review M4): an unobserved GPU is classified and
     // carries an operator hint naming what to check.

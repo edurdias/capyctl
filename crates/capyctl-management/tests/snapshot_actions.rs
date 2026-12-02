@@ -494,6 +494,42 @@ async fn a_suspended_deployment_refuses_start_until_resumed() {
     assert_eq!(listed, DEPLOYMENT_ACTIONS);
     s.shutdown().await;
 }
+// T55: the web action bar consumes these server hints, not a hard-coded
+// failure-code list. A build timeout offers the same direct Start retry.
+#[tokio::test]
+async fn a_cleaned_up_kernel_build_timeout_offers_and_accepts_start() {
+    for instance in [false, true] {
+        let s = in_state("failed").await;
+        {
+            let _owner = s.owner.lock().unwrap();
+            let sql = rusqlite::Connection::open(s._dir.path().join("srv.sqlite3")).unwrap();
+            sql.execute(
+                "UPDATE operations SET error_code='kernel_build_timeout'
+                 WHERE deployment_id=?1 AND kind='initialize' AND state='failed'",
+                [&s.id],
+            )
+            .unwrap();
+        }
+        let view = deployment(&s).await;
+        let (actions, path) = if instance {
+            (
+                &view["instances"][0]["actions"],
+                format!("{}/instances/0", s.id),
+            )
+        } else {
+            (&view["actions"], s.id.clone())
+        };
+        let start = hints(actions)
+            .into_iter()
+            .find(|(action, _)| action == "start")
+            .unwrap();
+        assert!(start.1.is_none(), "{start:?}");
+        let (status, answer) = send(&s, &path, "retry-build", "start", 10000).await;
+        assert_eq!(status, 202, "{answer}");
+        wait_for(&s, "ready").await;
+        s.shutdown().await;
+    }
+}
 
 // T16 / U6 / ADR 0040 §8: parity with the handlers, in both directions, for every state
 // the Fake reaches in-process. An action hinted available is accepted; an

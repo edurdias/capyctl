@@ -738,6 +738,37 @@ async fn a_compiler_seen_while_starting_is_reported_as_a_kernel_build() {
     assert!(before <= build.from_ms && build.from_ms < build.until_ms && build.until_ms <= after);
     std::fs::remove_file(&log).ok();
 }
+// T14 T29 T55: a deadline during an observed build keeps the failure distinct
+// from a hung model load; it does not claim readiness or completed units.
+#[tokio::test]
+async fn a_deadline_during_an_observed_build_reports_observations() {
+    let log = launch_log();
+    std::fs::write(&log, "").unwrap();
+    let (_stub, port) = serve_stub(MODEL, usize::MAX, INFERENCE, 0).await;
+    let tool = Arc::new(ScriptedTool::alive(api_identity(), vec![worker0()]));
+    tool.building.store(true, Ordering::SeqCst);
+    let adapter = equipped(frozen_launch(port), tool.clone(), &log);
+    let error = adapter
+        .execute_persisted(&initialize_command(4_000))
+        .await
+        .unwrap_err();
+    let RuntimeError::Uncertain(reason) = error else {
+        panic!("build expiry must retain ownership: {error:?}");
+    };
+    assert!(reason.starts_with("kernel_build_timeout:"), "{reason}");
+    assert!(
+        reason.contains("owned compiler processes were observed"),
+        "{reason}"
+    );
+    assert!(
+        reason.contains("CapyCTL does not remove the engine's kernel cache"),
+        "{reason}"
+    );
+    assert!(reason.len() < 256, "{reason}");
+    assert_eq!(tool.spawned.lock().unwrap().len(), 1);
+    assert_eq!(*tool.present.lock().unwrap(), Presence::Alive);
+    std::fs::remove_file(&log).ok();
+}
 
 /// The shape every live launch has: the process is up and its port is not
 /// listening yet. The builder must keep polling through connection refused,

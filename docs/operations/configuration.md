@@ -694,12 +694,61 @@ launch layer, so do not run concurrent cold builds on one pool.
 
 An explicit `MAX_JOBS` replaces this automatic budget. Use it only when the
 host is known idle and enough memory remains for the pool Ready charge,
-reserve and compile jobs. A lower count can make the first kernel build exceed
-the Initialize window, causing the start to fail at its deadline. Raise the
-deployment's `timeouts.initialize` or use `--initialize-timeout`, and ensure
-`request_deadline` permits the window. Already compiled kernels may remain
-cached for the next start, but reuse is not guaranteed. See
-[registering engines](install.md#registering-engines).
+reserve and compile jobs. See [registering engines](install.md#registering-engines).
+
+### First-start kernel builds
+
+On 2026-12-02, a GB10 SGLang 0.5.21 sample covering 19 of 97 compilation
+units implied 5000–7000 job-seconds for the full build. These are extrapolated
+kernel-build estimates, not startup guarantees:
+
+| Compile jobs | Estimated kernel-build time |
+|---|---|
+| 1 | 83–117 minutes |
+| 2 | 42–58 minutes |
+| 5 | 17–23 minutes |
+| 10 | 8–12 minutes |
+
+Loading, warmup and graph capture add time; even five jobs can exceed a
+30-minute window. A separate confirmed two-job GB10 run recorded 1956.880 s
+of kernel spans (MoE 1460.242 s, GEMM 439.748 s), graph compilation separately
+44.21 s, and initialization 2072.23 s. Compiler RSS reached 22,312,902,656 B;
+minimum available host memory was 48,822,788,096 B. This different kernel set
+completed below the two-job extrapolation above; neither observation establishes
+the same behavior for another engine build or checkpoint.
+
+The vLLM/SGLang derived Initialize window remains
+`min(120 s + 10 s/GB + 480 s, 1800 s)`, bounded by the request deadline.
+Set `timeouts.initialize` or pass `--initialize-timeout` for an explicit
+start window; use `timeouts.wake` for wake. The host setting
+`resource_policy.queue.request_deadline` defaults to 1800 s and has a
+3600 s maximum. It must permit the requested window; raising it also
+increases the inference-request waiting bound.
+
+At one compile job, a cold build needs several starts at the default window.
+CapyCTL does not remove the engine's kernel cache. When that cache is writable
+and persistent, each new start continues finished compilation units; an
+unfinished unit restarts. Cache existence or reuse is not guaranteed with an
+ephemeral or read-only cache. Check the engine's cache location and permissions.
+After owned cleanup completes, use `capyctl start deployment <name>` again;
+the failed operation itself never relaunches automatically.
+
+`kernel_build_timeout` means the last 500 ms poll observed a compiler in the
+owned process group at expiry, not readiness or build progress. A build ending
+before the deadline gets the generic diagnostic; in-process Triton/NVRTC and
+compilers outside the group are missed. Unreadable `/proc` entries and
+boot-identity mismatches can hide builds. The observed interval is only the
+current contiguous compiler-present span, not total build duration. Generic
+tool names or a stuck compiler within the group count; an unrelated external
+compiler cannot match.
+LMCache `auto` does not retry an observed build timeout without its connector;
+ordinary startup failures retain their once-only fallback.
+
+No deadline or release rule changes: resources stay charged until owned
+processes are proven gone. Stop during Initialize uses the #300 ownership
+checks; peers without `stop_during_initialize` (before 0.2.0-rc.2) may defer
+Stop until Initialize settles. Enrolled-server diagnostics remain generic
+until a separate wire change. See [error recovery](../guide/errors.md).
 
 ## Custom engines
 

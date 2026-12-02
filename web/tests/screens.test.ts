@@ -152,6 +152,52 @@ describe('U20 model detail', () => {
     expect(why.querySelector('pre')?.textContent).toBe('ERROR checkpoint missing');
     expect(server.calls.filter((c) => c.url.includes('/engine-log?'))).toHaveLength(1);
   });
+  // T55: a typed operation code uses the existing status hint and Start
+  // availability; it is not a new management refusal envelope.
+  it('shows a build-timeout hint and permits the offered Start retry', async () => {
+    const reason = 'Owned compiler processes were observed at the startup bound.';
+    const hint = 'Check that the engine kernel cache is writable and persistent, then start again.';
+    const server = role({
+      snapshots: [snapshotWith([deployment({
+        observed_state: 'failed',
+        latest_operation: { id: 'build-op', kind: 'initialize', state: 'failed', error_code: 'kernel_build_timeout', reason, hint },
+        actions: [{ action: 'start', available: true }],
+      })])],
+      route: (call) => call.url.includes('/engine-log?')
+        ? json({ instance: 0, host_id: STANDALONE_HOST.host_id, truncated: false, text: '' })
+        : undefined,
+    });
+    await open(`/models/${DEPLOYMENT_ID}`);
+    const why = document.querySelector('[aria-label="Why this model failed"]')!;
+    expect(why.textContent).toContain(reason);
+    expect(why.textContent).toContain(hint);
+    expect(button('Start').disabled).toBe(false);
+    button('Start').click();
+    await tick();
+    expect(server.calls.some((call) => JSON.parse(call.body ?? '{}').action === 'start')).toBe(true);
+  });
+  // T55: real wake uncertainty has a hint but no operation error_code.
+  it('shows the supplied build hint while a wake is uncertain', async () => {
+    const reason = 'instance 0 wake outcome unknown (wake_uncertain: kernel_build_timeout: owned compiler processes were observed at the startup bound); its reservation, claim and closed gate are retained until a stop proves the group gone';
+    const hint = 'Check that the engine kernel cache is writable and persistent.';
+    role({
+      snapshots: [snapshotWith([deployment({
+        observed_state: 'uncertain',
+        latest_operation: { id: 'wake-op', kind: 'restore', state: 'running', reason, hint },
+        instances: [{ ...instance(0, 'uncertain'), last_error: 'wake_uncertain' }],
+      })])],
+      route: (call) => call.url.includes('/engine-log?')
+        ? json({ instance: 0, host_id: STANDALONE_HOST.host_id, truncated: false, text: '' })
+        : undefined,
+    });
+    await open(`/models/${DEPLOYMENT_ID}`);
+    const why = document.querySelector('[aria-label="Why this model needs attention"]')!;
+    expect(why.textContent).toContain(reason);
+    expect(why.textContent).toContain(hint);
+    expect(why.textContent).toContain('retained until a stop proves the group gone');
+  });
+
+
 
   it('humanises latency, preserves sources, samples trends and avoids duplicate single-instance actions', async () => {
     const server = role({ snapshots: [snapshotWith([deployment({ actions: [{ action: 'park', available: true }] })])], route: (call) => call.url.includes('/metrics/latency?') ? json({ deployments: [{ deployment_id: DEPLOYMENT_ID, instances: [{ instance: 0, generation: 1, host_id: 'gpu-box', engine: 'vllm', series: [

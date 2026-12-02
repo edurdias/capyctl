@@ -17,6 +17,7 @@ enum Answer {
     Proven,
     Refused,
     Uncertain,
+    BuildTimeout(Arc<Semaphore>, String),
     /// Never answers, as a reload or probe that hangs in the engine.
     Hang,
     /// The engine answers that the weight reload failed.
@@ -688,6 +689,10 @@ impl EngineAdapter for Residency {
         match answer {
             Answer::Refused => Err(RuntimeError::Unsupported),
             Answer::Uncertain => Err(RuntimeError::Uncertain("scripted: outcome lost".into())),
+            Answer::BuildTimeout(release, reason) => {
+                release.acquire().await.unwrap().forget();
+                Err(RuntimeError::Uncertain(reason))
+            }
             Answer::Hang => std::future::pending().await,
             Answer::ReloadFailed => Err(RuntimeError::ReloadFailed(
                 "scripted: reload_weights raised".into(),
@@ -2209,6 +2214,79 @@ async fn an_uncertain_wake_is_stopped_and_starts_fresh() {
         "wake_uncertain",
     )
     .await;
+}
+
+// T08 T20: a real worker wake failure keeps the wake uncertainty contract,
+// while status recognizes the build diagnostic inside its journal wrapper.
+#[tokio::test]
+async fn a_kernel_build_timeout_during_wake_has_a_status_hint() {
+    use capyctl_domain::diagnostics::{operator_hint, KERNEL_BUILD_TIMEOUT};
+    let (dir, owner, fence, observations) = setup().await;
+    let clock = Arc::new(AtomicI64::new(1900));
+    let engine = Residency::new(true, clock.clone());
+    let w = residency_worker(
+        owner.clone(),
+        observations,
+        engine.clone(),
+        clock.clone(),
+        IdlePolicy::default(),
+    );
+    ready(&w, &fence).await;
+    let release = Arc::new(Semaphore::new(0));
+    let reason = kernel_build_timeout_reason().await;
+    *engine.restore.lock().unwrap() = Answer::BuildTimeout(release.clone(), reason);
+    let wake = park_and_wake_bounded(&w, &dir, &fence, &clock).await;
+    // Saturated command-observer capacity temporarily refuses the owed Stop,
+    // leaving the actual wake journal as the latest status until capacity returns.
+    let permits = w
+        .shared
+        .observers
+        .clone()
+        .try_acquire_many_owned(u32::try_from(w.shared.options.max_observers).unwrap())
+        .unwrap();
+    release.add_permits(1);
+    until("wake uncertainty journaled", || {
+        owner
+            .lock()
+            .unwrap()
+            .store()
+            .journal_evidence(&wake)
+            .unwrap()
+            .iter()
+            .any(|entry| entry.contains("wake outcome unknown"))
+    })
+    .await;
+    let snapshot = owner.lock().unwrap().store().snapshot().unwrap();
+    let deployment = snapshot
+        .deployments
+        .iter()
+        .find(|deployment| deployment.id == fence.deployment_id)
+        .unwrap();
+    let operation = deployment.latest_operation.as_ref().unwrap();
+    assert_eq!(operation.id, wake);
+    assert_eq!(operation.error_code, None);
+    assert_eq!(operation.hint, operator_hint(KERNEL_BUILD_TIMEOUT));
+    let reason = operation.reason.as_deref().unwrap();
+    assert!(
+        reason
+            .starts_with("instance 0 wake outcome unknown (wake_uncertain: kernel_build_timeout:"),
+        "{reason}"
+    );
+    assert_eq!(
+        last_error(&dir, &fence.deployment_id).as_deref(),
+        Some("wake_uncertain")
+    );
+    assert!(phase(&owner, &fence.deployment_id).is_some());
+    assert!(!instance(&dir, &fence.deployment_id).1);
+    assert_eq!(engine.cleanups.load(Ordering::SeqCst), 0);
+    drop(permits);
+    w.shared.wake.notify_one();
+    until("wake cleanup released", || {
+        phase(&owner, &fence.deployment_id).is_none()
+    })
+    .await;
+    assert_eq!(engine.cleanups.load(Ordering::SeqCst), 1);
+    w.shutdown().await.unwrap();
 }
 
 // T20 (owner decision 2026-10-09): a controller restart between the first

@@ -225,7 +225,7 @@ pub(super) async fn initialize(
             }
         }
         if now_ms()? >= stop_at {
-            return Err(RuntimeError::Uncertain(if native {
+            let reason: String = if native {
                 // ADR 0039 §9: a 503 that lasts to the start bound fails the
                 // launch with its body.
                 match &unavailable {
@@ -238,10 +238,14 @@ pub(super) async fn initialize(
                         .into(),
                 }
             } else if warm && stop_at < deadline {
-                "the ordinary startup bound passed with the engine alive (its kernels were already built)".into()
+                "the ordinary startup bound passed with the engine alive".into()
             } else {
                 "readiness deadline reached with the engine alive (the first start builds CUDA kernels)".into()
-            }));
+            };
+            return Err(match &builds {
+                Some(builds) => builds.deadline_error(&reason),
+                None => RuntimeError::Uncertain(reason),
+            });
         }
         tokio::time::sleep(READINESS_POLL).await;
     }
@@ -260,7 +264,11 @@ pub(super) async fn initialize(
     let answer = crate::forward::startup_probe(adapter, &body.into(), budget)
         .await
         .ok_or_else(|| {
-            RuntimeError::Uncertain("probe deadline reached with the engine alive".into())
+            let reason = "probe deadline reached with the engine alive";
+            builds.as_ref().map_or_else(
+                || RuntimeError::Uncertain(reason.into()),
+                |builds| builds.deadline_error(reason),
+            )
         })?
         .map_err(|e| {
             RuntimeError::Uncertain(redact_text(&format!(

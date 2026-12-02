@@ -200,10 +200,10 @@ const KERNEL_BUILD_TOOLS: &[&str] = &[
     "cmake",
 ];
 
-/// ADR 0014 amendment A12: whether a compiler runs now in the process group
-/// `api` leads. A best-effort reading for the startup peak only, never for
-/// ownership: anything unreadable answers `false`, which counts the sample
-/// as the engine's, as before this amendment.
+/// ADR 0014 amendments A12/A27: whether a compiler runs now in the process group
+/// `api` leads. Best-effort evidence for the startup peak and bound-expiry
+/// diagnostic, never ownership or progress. Unreadable observations answer
+/// `false`: the sample counts as engine memory and no build is diagnosed.
 pub fn group_building(api: &ProcessIdentity) -> bool {
     if api.pid == 0 || read_boot().ok().as_deref() != Some(api.boot_id.as_str()) {
         return false;

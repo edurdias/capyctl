@@ -40,6 +40,7 @@ struct ScriptedTool {
     present: Mutex<Presence>,
     group: Vec<ProcessIdentity>,
     spawned: Mutex<Vec<RenderedCommand>>,
+    building: bool,
 }
 
 impl ScriptedTool {
@@ -50,6 +51,7 @@ impl ScriptedTool {
             present: Mutex::new(Presence::Alive),
             group,
             spawned: Mutex::new(Vec::new()),
+            building: false,
         }
     }
 }
@@ -70,6 +72,9 @@ impl OwnedProcessLaunch for ScriptedTool {
 
     fn observe_group(&self, _api: &ProcessIdentity) -> Result<Vec<ProcessIdentity>, RuntimeError> {
         Ok(self.group.clone())
+    }
+    fn building(&self, _: &ProcessIdentity) -> bool {
+        self.building
     }
 
     fn terminate_owned(
@@ -497,21 +502,34 @@ async fn a_first_request_that_builds_kernels_is_waited_out() {
     assert!(observation.facts.contains(&Milestone::ModelUsable));
 }
 
-// T41 (ADR 0023 §4): the probe still ends with the startup budget.
+// T41 T55 (ADR 0023 §4): both probes still end with the startup budget.
 #[tokio::test]
 async fn a_first_request_build_is_still_bounded_by_the_startup_budget() {
-    let port = first_request_builds(Duration::from_secs(3_600)).await;
-    let started = Instant::now();
-    let error = cold_adapter(port)
-        .execute_persisted(&initialize_command(4_000))
-        .await
-        .unwrap_err();
-    assert!(
-        started.elapsed() < Duration::from_secs(4),
-        "{:?}",
-        started.elapsed()
-    );
-    assert!(error.to_string().contains("probe deadline"), "{error}");
+    for building in [false, true] {
+        let port = first_request_builds(Duration::from_secs(3_600)).await;
+        let tool = Arc::new(ScriptedTool {
+            building,
+            ..ScriptedTool::alive(api_identity(), vec![])
+        });
+        let started = Instant::now();
+        let error = cold_adapter(port)
+            .with_tools(tool)
+            .execute_persisted(&initialize_command(4_000))
+            .await
+            .unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            error.to_string().contains("kernel_build_timeout:"),
+            building
+        );
+        if !building {
+            assert!(error.to_string().contains("probe deadline"), "{error}");
+        }
+    }
 }
 
 /// A pip venv as `engine add` registers it: `<venv>/bin/tensorfold`, with the

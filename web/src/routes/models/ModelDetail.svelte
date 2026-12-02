@@ -13,7 +13,7 @@
   let { id }: { id: string } = $props();
   const deployment = $derived($snapshot?.deployments.find((d) => d.id === id));
   const live = $derived(deployment?.observed_state === 'ready');
-  const why = $derived(deployment?.observed_state === 'failed' || Boolean(deployment?.latest_operation?.error_code));
+  const why = $derived(deployment?.observed_state === 'failed' || Boolean(deployment?.latest_operation?.error_code) || Boolean(deployment?.latest_operation?.hint));
   const since = $derived($snapshot?.operations.find((o) => o.id === deployment?.latest_operation?.id)?.accepted_at);
   let busy = $state<string | null>(null);
   let engines = $state<EngineRow[]>([]);
@@ -108,7 +108,7 @@
     </div>
 
     {#if why}
-      <section class="why-panel panel" aria-label="Why this model failed">
+      <section class="why-panel panel" aria-label={deployment.observed_state === 'failed' ? 'Why this model failed' : 'Why this model needs attention'}>
         <h2>Why?</h2>
         {#if deployment.latest_operation?.reason}<p class="reason">{deployment.latest_operation.reason}</p>{:else if deployment.latest_operation?.error_code}<p class="reason">{deployment.latest_operation.error_code.replaceAll('_', ' ')}</p>{/if}
         {#if deployment.latest_operation?.hint}<p>{deployment.latest_operation.hint}</p>{/if}

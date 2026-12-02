@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use capyctl_domain::completion::{KernelBuild, ProcessIdentity};
+use capyctl_domain::diagnostics::KERNEL_BUILD_TIMEOUT;
 
 use crate::traits::OwnedProcessLaunch;
 
@@ -68,6 +69,7 @@ impl Spans {
 pub struct BuildWatch {
     spans: Arc<Mutex<Spans>>,
     task: tokio::task::JoinHandle<()>,
+    api: Arc<ProcessIdentity>,
 }
 
 impl BuildWatch {
@@ -83,6 +85,8 @@ impl BuildWatch {
             ..Spans::default()
         }));
         let shared = spans.clone();
+        let watched_api = Arc::new(api);
+        let api = watched_api.clone();
         let task = tokio::spawn(async move {
             loop {
                 tokio::time::sleep(poll).await;
@@ -97,7 +101,36 @@ impl BuildWatch {
                 }
             }
         });
-        Self { spans, task }
+        Self {
+            spans,
+            task,
+            api: watched_api,
+        }
+    }
+
+    /// SPEC §8.2: distinguish a deadline during an observed
+    /// build without treating compilation as readiness or releasing ownership.
+    /// The watcher sees compiler presence, not completed compilation units.
+    pub fn deadline_error(&self, otherwise: &str) -> crate::traits::RuntimeError {
+        let building_since = self.spans.lock().ok().and_then(|spans| spans.open);
+        let reason = match building_since {
+            Some(since) => format!(
+                "{KERNEL_BUILD_TIMEOUT}: owned compiler processes were observed at the startup bound \
+                 (observed interval {}s); CapyCTL does not remove the engine's kernel cache",
+                now_ms().saturating_sub(since) / 1000
+            ),
+            None => return crate::traits::RuntimeError::Uncertain(otherwise.to_owned()),
+        };
+        // An enrolled host cannot send alive-build detail in the current
+        // protocol's gone-only launch_failure field. Keep it in the host log.
+        capyctl_domain::role_log::notice(
+            capyctl_domain::role_log::Level::Warning,
+            &format!(
+                "{reason} (engine pid {}, boot {}, start ticks {})",
+                self.api.pid, self.api.boot_id, self.api.start_ticks
+            ),
+        );
+        crate::traits::RuntimeError::Uncertain(reason)
     }
 
     /// Stop watching and report the builds seen. A build still running is
@@ -231,8 +264,25 @@ mod tests {
         let before = now_ms();
         let watch = BuildWatch::every(Duration::from_millis(5), tool.clone(), api.clone());
         tokio::time::sleep(Duration::from_millis(50)).await;
+        // T14 T29 T55: only an actively observed compiler explains a build timeout;
+        // ending the wait does not claim any completed unit or release resources.
+        let message = watch.deadline_error("ordinary deadline").to_string();
+        assert!(message.contains("kernel_build_timeout"), "{message}");
+        assert!(
+            message.contains("owned compiler processes were observed"),
+            "{message}"
+        );
+        assert!(
+            message.contains("CapyCTL does not remove the engine's kernel cache"),
+            "{message}"
+        );
+        assert!(message.len() < 256, "{message}");
         tool.0.store(false, std::sync::atomic::Ordering::SeqCst);
         tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            watch.deadline_error("ordinary deadline after compilation"),
+            crate::traits::RuntimeError::Uncertain("ordinary deadline after compilation".into())
+        );
         let builds = watch.finish();
         assert_eq!(builds.len(), 1, "{builds:?}");
         assert!(before <= builds[0].from_ms && builds[0].from_ms < builds[0].until_ms);
@@ -242,6 +292,10 @@ mod tests {
             api,
         );
         tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(
+            idle.deadline_error("ordinary deadline"),
+            crate::traits::RuntimeError::Uncertain("ordinary deadline".into())
+        );
         assert!(idle.finish().is_empty());
     }
 }

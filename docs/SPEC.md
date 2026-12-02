@@ -483,6 +483,40 @@ CapyCTL controls or validates device assignment, process ownership, bind address
 
 Preserve the original engine's supported arguments where possible. Do not place every new kernel flag into the generic control-plane schema. `inspect deployment --effective-config` exposes the resolved command and provenance with secrets redacted.
 
+*Amended by ADR 0014 A27 (2026-12-02; T55):* watched vLLM, SGLang and
+Python TensorFold startup bounds with compiler processes observed in the
+owned group MUST report `kernel_build_timeout`, including restart-only wakes.
+This observation is neither readiness nor proof of build progress. The last
+500 ms poll can miss a build ending before expiry, in-process Triton/NVRTC,
+or compilers outside the group; generic tool names and stuck compilers inside
+the group count, but unrelated external compilers cannot match.
+The diagnostic MUST NOT extend the deadline or release resources early:
+admission remains closed and accounting remains charged until owned cleanup
+is proven. A failed Initialize is terminal; a wake retains its existing
+`wake_uncertain` lifecycle state while cleanup is pending. After cleanup,
+an explicit Start or policy-eligible inference activation may start afresh;
+the failed Initialize MUST NOT implicitly relaunch. An observed build timeout
+MUST NOT trigger LMCache `auto`'s without-connector fallback; ordinary startup
+failures retain the existing once-only fallback.
+
+The existing vLLM/SGLang default remains
+`min(120 s + 10 s/GB + 480 s, 1800 s)`, bounded by the request deadline.
+Explicit Initialize and wake controls remain unchanged. The host's
+`resource_policy.queue.request_deadline` defaults to 1800 s and permits at
+most 3600 s; raising it also increases the inference-request waiting bound.
+CapyCTL does not remove the engine's kernel cache. With a writable,
+persistent engine cache, a new start continues finished compilation units;
+an unfinished unit restarts. An ephemeral or read-only cache offers no such
+reuse guarantee.
+
+Initialize records the typed operation `error_code`; a wake retains its
+existing uncertainty code. Its build-specific status/UI hint is exposed only
+while the wake is the latest operation: accepting the owed Stop can replace it.
+The wake journal and owning-host log retain the observation.
+There is no new management envelope. Enrolled-server results remain generic
+until a separate wire change carries this distinction. Stop during Initialize
+retains §6.3's ownership and version-skew limitations.
+
 A deployment's `engine_config` carries typed common parameters per engine family and, only when the deployment sets `accept_extra_args: true` and host policy allows it, ordinary engine arguments passed through unchanged. Reserved settings are refused at deployment and verified again after the engine's own parser resolves them. Code-loading, path, listener and egress options require the host installation to approve them by name. *Amended by ADR 0014 Amendment A3 (owner decision 2026-09-25):* vLLM `--speculative-config` is approved by name and then admitted key by key: a closed key list, scalar values, and a draft model inside the approved paths. A checkpoint is identified by a content digest recorded when the deployment is accepted and re-verified before every launch and wake (ADR 0014).
 
 <a id="checkpoint-sizing-diagnostics"></a>
@@ -1492,6 +1526,7 @@ Every requirement below needs an automated test where feasible; real-engine and 
 | T52 | Fixed engine memory share | vLLM and SGLang render the declared share exactly, with no explicit KV byte grant or derived KV/state cap; raw share flags remain refused with a pointer to the typed field; a declared startup peak is the cold and Ready charge plus device/communication allowances, never replaced by stored measurements, with separate host RAM on discrete cards; both published unified fixtures fit or refuse their managed limits; below-weights and above-capacity declarations have named refusals; absent startup preserves conservative charges; discrete and unified fixtures refuse an excessive managed charge and insufficient current availability; byte grants and explicit resources conflict; unsupported engines and an omitted context are refused clearly; absent fields preserve pre-field fingerprints and encoding, and changing a share or declared peak changes declared and effective fingerprints; snapshots round-trip; runtime refuses missing or changed unified totals; both reboot-total directions and startup shapes rematerialize standalone as a new revision only when the total changed, recording both totals, while accepted server-and-host starts, role restarts and reboot reconnects refuse truthfully before admission without altering identity; discrete cards retain a policy ceiling and use a fresh observed card total at each launch; tighter cgroups remain distinct from changed totals; native capacity is reported unknown until startup while the explicit context is retained; a Fake engine's observed peak above a declared charge fails before Ready, stops through owned settlement and records no enlarged measurement. CPU and Fake-engine tests are not qualification. |
 | T53 | Inkling2 loop models | Real pinned config distinguishes 24 physical layers from 48 visits, eight global and forty local caches, a 1024-token window, BF16 convolution state and a bundled three-layer draft; retained allocation-log values agree with the formulas; SGLang fitting/rendering share the looped assessment, unknown shapes/precision refuse and fixed-share pools stay visibly engine-sized; explicit `inkling` reasoning and `inkling2` tools need no template detection; readiness/wake use checkpoint identity and `reasoning_effort: "none"`; parking defaults to `restart_only` or refuses, including deferred inspection; noneditable PR metadata registers uncertified and editable installs remain refused. Managed protected startup, actual pool/context admission, exact-OK readiness and repeated restart-only lifecycle on GB10 remain live gates. CPU and Fake-engine tests are not qualification (ADR 0014 A26). |
 | T54 | Discrete first-start host RAM | The 18.8 GB eager-loading checkpoint is not charged only 4 GiB against a 16 GiB system limit; loader-specific streaming and conservative rules, declared/measured precedence, solo first start and later 28,262,187,008-byte refusal, independent card limits, every TP worker, no duplicated CPU backup, fixed-share host accounting, exact legacy snapshots and unchanged fingerprints for unchanged charges; validation exposes the estimate. |
+| T55 | Kernel-build timeout diagnostic | Watched vLLM/SGLang/Python TensorFold startup expiry with an owned compiler reports `kernel_build_timeout` through known start/wake wrappers: Initialize records the operation code, wake preserves its existing uncertainty state and exposes the build hint; arbitrary engine/log/argument substrings do not classify; no-compiler expiry remains generic; LMCache `auto` suppresses only observed-build fallback and ordinary failure retains its once-only fallback; a failed Initialize remains terminal, cleanup stays charged until proven, and a fresh Start or policy-eligible inference activation can retry after cleanup; default windows, explicit controls and stored snapshots are unchanged (ADR 0014 A27). |
 
 Multi-node live rows MN1–MN9 (ADR 0028) supplement T16, T20, T22, T30–T32 on two hosts.
 
