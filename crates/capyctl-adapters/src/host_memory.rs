@@ -349,17 +349,6 @@ fn read_small(path: &Path) -> Result<String, MemoryReadError> {
 }
 
 pub fn read_host_memory() -> Result<HostMemorySample, MemoryReadError> {
-    read_memory(true)
-}
-
-/// ADR 0014 A25 / T52: the host-wide capacity engine memory profilers see.
-/// Fixed shares must refuse a tighter cgroup ceiling rather than promise a
-/// charge those profilers cannot honour.
-pub fn read_physical_host_memory() -> Result<HostMemorySample, MemoryReadError> {
-    read_memory(false)
-}
-
-fn read_memory(apply_cgroup: bool) -> Result<HostMemorySample, MemoryReadError> {
     // Timestamp before reading: a delayed read cannot make old data look newer.
     let sampled_at_ms = i64::try_from(
         SystemTime::now()
@@ -380,9 +369,6 @@ fn read_memory(apply_cgroup: bool) -> Result<HostMemorySample, MemoryReadError> 
         .take(65_537)
         .read_to_string(&mut input)?;
     let host = parse_meminfo(&input, sampled_at_ms)?;
-    if !apply_cgroup {
-        return Ok(host);
-    }
     let membership = match read_small(Path::new("/proc/self/cgroup")) {
         Ok(raw) => Some(raw),
         Err(MemoryReadError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => None,

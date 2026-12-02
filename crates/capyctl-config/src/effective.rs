@@ -866,37 +866,42 @@ impl EffectiveDeployment {
     /// does not see the checkpoint (a server whose host holds it) cannot read
     /// its family; the host that launches it refuses it.
     pub fn deep_wake_refusal(&self) -> Option<&'static str> {
-        if !self.residency.parks() {
+        Self::deep_wake_refusal_for(
+            self.residency,
+            self.profile.engine,
+            self.model.resolved_path.as_deref(),
+            self.engine_config.common().quantization.as_deref(),
+            matches!(&self.engine_config, capyctl_domain::launch::LaunchSettings::Sglang(settings)
+                if settings.weight_restore == "resident"),
+        )
+    }
+
+    fn deep_wake_refusal_for(
+        residency: Residency,
+        engine: Engine,
+        model_path: Option<&str>,
+        quantization: Option<&str>,
+        resident: bool,
+    ) -> Option<&'static str> {
+        if !residency.parks() {
             return None;
         }
-        let config = self
-            .model
-            .resolved_path
-            .as_deref()
-            .and_then(|root| crate::context_fit::read_model_config(Path::new(root)).ok());
+        let config =
+            model_path.and_then(|root| crate::context_fit::read_model_config(Path::new(root)).ok());
         // A26: resident weights do not qualify the looped state for parking.
         if config.as_ref().is_some_and(inkling_loop_config) {
             return Some(INKLING_LOOP_RESIDENCY);
         }
-        let resident = matches!(
-            &self.engine_config,
-            capyctl_domain::launch::LaunchSettings::Sglang(settings)
-                if settings.weight_restore == "resident"
-        );
         if resident {
             return None;
         }
-        let modelopt = self.profile.engine == Engine::Sglang
-            && self
-                .engine_config
-                .common()
-                .quantization
-                .as_deref()
+        let modelopt = engine == Engine::Sglang
+            && quantization
                 .map(str::to_ascii_lowercase)
                 .is_some_and(|method| method.starts_with("modelopt") || method == "nvfp4");
         let broken_family = config
             .as_ref()
-            .is_some_and(|config| deep_wake_broken(self.profile.engine, config));
+            .is_some_and(|config| deep_wake_broken(engine, config));
         (modelopt || broken_family).then_some("capability_missing:deep_park")
     }
 
@@ -2244,40 +2249,6 @@ fn resolve_with(
             .filter(|a| !discrete || on_device(&a.domain))
             .fold(0_i64, |total, a| total.saturating_add(a.bytes))
     });
-    let mut engine_config = engine_config::normalize_engine_config(
-        d.engine_config,
-        engine_config::EngineInputs {
-            engine: profile.engine,
-            api: d.api,
-            line: profile.line,
-            residency,
-            security: &profile.security,
-            profile_args: &profile.args,
-            checkpoint_root: model.resolved_path.as_deref().map(Path::new),
-            declared_ready_total,
-            facts: sizing,
-            device: match &declared_resources {
-                Some(_) => None,
-                None => device_sizing,
-            },
-            domain_limit: core::single_domain(&devices, &host).map(|domain| domain.managed_limit),
-            domain_total: core::single_domain(&devices, &host).and_then(|domain| {
-                // ADR 0014 A25 / T52: a policy budget is not physical capacity.
-                // Unified shares use the fresh observation admission uses.
-                if domain.memory == DomainMemory::Unified {
-                    facts.unified_total_bytes
-                } else {
-                    domain.managed_limit.checked_add(domain.free_reserve)
-                }
-            }),
-            draft_declared: model.draft.is_some(),
-        },
-    )?;
-    // ADR 0030 §1, ADR 0036 §1 (amending ADR 0024 §1): parsers apply to chat
-    // deployments.
-    if d.api != DeploymentApi::Chat {
-        crate::decisions::check_parsers(&engine_config, d.api)?;
-    }
     // ADR 0033 §9, §14: `lmcache: required` is refused here when the
     // deployment and its profile alone keep LMCache off; what the host
     // decides (its settings, its capabilities, the GPU) is placement's.
@@ -2311,6 +2282,79 @@ fn resolve_with(
     {
         return Err(invalid("lmcache", code));
     }
+    // SPEC §15.3: finish checks independent of sizing before reporting that
+    // an offline fixed share needs a physical memory observation.
+    let deadline_ceiling_ms = if raw_profile.engine == Engine::Tensorfold && !native {
+        host.queue
+            .request_deadline_ms
+            .max(timeouts::TENSORFOLD_FIRST_BUILD_MS)
+    } else {
+        host.queue.request_deadline_ms
+    };
+    let request_deadline_ms = d
+        .request_deadline
+        .as_deref()
+        .map(parse_duration_ms)
+        .transpose()?
+        .unwrap_or(deadline_ceiling_ms);
+    core::validate_identity_intrinsic(&model, &d.recipe, &devices, request_deadline_ms)?;
+    core::validate_device_policy(&devices, residency, &host)?;
+    if request_deadline_ms > deadline_ceiling_ms {
+        return Err(invalid(
+            "request_deadline",
+            "deployment deadline may only shorten host limit",
+        ));
+    }
+    let timeouts = timeouts::resolve_timeouts(
+        d.timeouts.as_ref(),
+        request_deadline_ms,
+        facts,
+        raw_profile.engine,
+        raw_profile.line,
+        residency,
+    )?;
+    if instance_spec.group.is_some() {
+        if let Some(reason) = EffectiveDeployment::deep_wake_refusal_for(
+            residency,
+            profile.engine,
+            model.resolved_path.as_deref(),
+            d.engine_config.quantization(),
+            sglang_speculative && residency == Residency::Deep,
+        ) {
+            return Err(invalid("residency", reason));
+        }
+    }
+    let mut engine_config = engine_config::normalize_engine_config(
+        d.engine_config,
+        engine_config::EngineInputs {
+            engine: profile.engine,
+            api: d.api,
+            line: profile.line,
+            residency,
+            security: &profile.security,
+            profile_args: &profile.args,
+            checkpoint_root: model.resolved_path.as_deref().map(Path::new),
+            declared_ready_total,
+            facts: sizing,
+            device: match &declared_resources {
+                Some(_) => None,
+                None => device_sizing,
+            },
+            domain_limit: core::single_domain(&devices, &host).map(|domain| domain.managed_limit),
+            domain_total: core::single_domain(&devices, &host).and_then(|domain| {
+                // ADR 0014 A25 / T52: a policy budget is not physical capacity.
+                // Unified shares use the fresh observation admission uses.
+                if domain.memory == DomainMemory::Unified {
+                    facts.unified_total_bytes
+                } else {
+                    domain.managed_limit.checked_add(domain.free_reserve)
+                }
+            }),
+            observed_total_required: core::single_domain(&devices, &host)
+                .is_some_and(|domain| domain.memory == DomainMemory::Unified),
+            draft_declared: model.draft.is_some(),
+        },
+    )?;
     if let Some(topology) = member_of {
         let known = facts.weights_bytes.is_some();
         engine_config.memory_mut().member = Some(capyctl_domain::member_weights::MemberWeights {
@@ -2382,17 +2426,6 @@ fn resolve_with(
             derived
         }
     };
-    // ADR 0023 §4: the first build's bound must not be lowered by
-    // the request deadline, so a TensorFold deployment's deadline, undeclared,
-    // is at least that bound, and may be declared up to it. ADR 0039 §6: the
-    // native line builds nothing at start, so it gets no such floor.
-    let deadline_ceiling_ms = if raw_profile.engine == Engine::Tensorfold && !native {
-        host.queue
-            .request_deadline_ms
-            .max(timeouts::TENSORFOLD_FIRST_BUILD_MS)
-    } else {
-        host.queue.request_deadline_ms
-    };
     let recipe = core::NormalizedRecipe {
         api: d.api,
         speculation: d.speculation,
@@ -2405,25 +2438,12 @@ fn resolve_with(
         recovery: d.recovery,
         devices,
         resources,
-        request_deadline_ms: d
-            .request_deadline
-            .as_deref()
-            .map(parse_duration_ms)
-            .transpose()?
-            .unwrap_or(deadline_ceiling_ms),
+        request_deadline_ms,
     };
-    core::validate_recipe(&recipe, &host, deadline_ceiling_ms)?;
+    core::validate_recipe_resources(&recipe, &host)?;
     if !facts.accepted_revision {
         core::validate_device_coverage(&recipe.resources)?;
     }
-    let timeouts = timeouts::resolve_timeouts(
-        d.timeouts.as_ref(),
-        recipe.request_deadline_ms,
-        facts,
-        raw_profile.engine,
-        raw_profile.line,
-        recipe.residency,
-    )?;
     let recipe_fingerprint =
         core::recipe_fingerprint(&recipe, &profile, &engine_config, &engine_env, &host)?;
     Ok(EffectiveDeployment {

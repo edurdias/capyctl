@@ -268,7 +268,8 @@ fn lost_launch_ack_and_restart_keep_one_owned_process() {
     let ticket = fresh(j.accept(s, &c, 10, &policy).unwrap());
     j.execute(ticket, 10, &policy).unwrap();
     for _ in 0..100 {
-        if policy.marker.exists() {
+        // T09: creation can precede the shell's write; await its full effect.
+        if std::fs::read(&policy.marker).is_ok_and(|contents| contents == b"x") {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));

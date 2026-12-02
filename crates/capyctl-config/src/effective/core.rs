@@ -855,24 +855,12 @@ fn domain_phase(
     }
 }
 
-pub(super) fn validate_recipe(
+pub(super) fn validate_recipe_resources(
     d: &NormalizedRecipe,
     host: &HostPolicy,
-    deadline_ceiling_ms: i64,
 ) -> Result<(), ConfigError> {
-    validate_recipe_intrinsic(d)?;
+    validate_resources_intrinsic(&d.resources, &d.devices)?;
     let resources = &d.resources;
-    for claim in &d.devices {
-        let policy = host
-            .devices
-            .get(&claim.id)
-            .ok_or_else(|| invalid("devices", "unknown device"))?;
-        if host.device_sharing == Sharing::Exclusive && claim.sharing == Sharing::Shared
-            || policy.sharing == Sharing::Exclusive && claim.sharing == Sharing::Shared
-        {
-            return Err(invalid("devices", "sharing claim exceeds policy"));
-        }
-    }
     for p in [
         &resources.cold,
         &resources.ready,
@@ -906,18 +894,38 @@ pub(super) fn validate_recipe(
         }
     }
     check_host_backed_room(d, host)?;
-    if d.request_deadline_ms > deadline_ceiling_ms {
-        return Err(invalid(
-            "request_deadline",
-            "deployment deadline may only shorten host limit",
-        ));
-    }
     Ok(())
 }
 
-pub(super) fn validate_recipe_intrinsic(d: &NormalizedRecipe) -> Result<(), ConfigError> {
-    validate_identity_intrinsic(&d.model, &d.recipe, &d.devices, d.request_deadline_ms)?;
-    validate_resources_intrinsic(&d.resources, &d.devices)
+/// SPEC §7 / §15.3: device and residency policy is independent of sizing.
+pub(super) fn validate_device_policy(
+    devices: &[DeviceClaim],
+    residency: Residency,
+    host: &HostPolicy,
+) -> Result<(), ConfigError> {
+    for claim in devices {
+        let policy = host
+            .devices
+            .get(&claim.id)
+            .ok_or_else(|| invalid("devices", "unknown device"))?;
+        if (host.device_sharing == Sharing::Exclusive || policy.sharing == Sharing::Exclusive)
+            && claim.sharing == Sharing::Shared
+        {
+            return Err(invalid("devices", "sharing claim exceeds policy"));
+        }
+        if residency == Residency::HostBacked
+            && host
+                .domains
+                .get(&policy.domain)
+                .is_some_and(|domain| domain.memory == DomainMemory::Unified)
+        {
+            return Err(invalid(
+                "residency",
+                format!("host_backed_unavailable: host_backed retains weights in host memory, but domain '{}' declares device and host memory as one pool, so it would free nothing; use deep or restart_only", policy.domain),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The intrinsic rules that do not depend on resource phases. ADR 0014 §5: a

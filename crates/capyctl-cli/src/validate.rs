@@ -240,7 +240,13 @@ fn resolve_on_host(
     host_file: &Path,
     name: &str,
     host_document: &Value,
-) -> Result<(Value, capyctl_config::effective::EffectiveDeployment), StructuredError> {
+) -> Result<
+    (
+        Value,
+        Option<capyctl_config::effective::EffectiveDeployment>,
+    ),
+    StructuredError,
+> {
     let kind = ConfigKind::Deployment;
     let group = instances.group.is_some();
     // ADR 0028 §2: a named host of a group that cannot resolve refuses the
@@ -333,6 +339,29 @@ fn resolve_on_host(
     );
     let (effective, provisional) =
         resolve_for_acceptance(&source, host_document).map_err(refused)?;
+    let Some(effective) = effective else {
+        // SPEC §15.3 / ADR 0014 A25: a host document is not a memory
+        // observation. Never substitute this CLI machine's total, or a policy
+        // budget, and never show fabricated resource charges.
+        let mut remaining = REQUIRES_SERVER.to_vec();
+        remaining.push("at deploy: observe the host's memory total and cgroup ceiling, derive the fixed-share charge, and check the declared startup peak, managed limit, free reserve and current availability");
+        return Ok((
+            json!({
+                "valid": true,
+                "kind": kind.as_str(),
+                "file": file.display().to_string(),
+                "resolved_against": name,
+                "provisional": true,
+                "document": source,
+                "effective": {
+                    "memory_fit": "not checked here: needs the host's memory total",
+                    "memory": source["engine_config"]["memory"],
+                },
+                "requires_server": remaining,
+            }),
+            None,
+        ));
+    };
     let mut out = json!({
         "valid": true,
         "kind": kind.as_str(),
@@ -391,7 +420,7 @@ fn resolve_on_host(
     if !notes.is_empty() {
         out["notes"] = json!(notes);
     }
-    Ok((out, effective))
+    Ok((out, Some(effective)))
 }
 
 /// What a group's offline validation cannot judge: whether each host's model
@@ -458,12 +487,40 @@ fn resolve_group(
     let checked: Vec<(&str, &capyctl_config::effective::EffectiveDeployment)> = members
         .iter()
         .zip(&resolved)
-        .map(|((_, name, _), (_, effective))| (name.as_str(), effective))
+        .filter_map(|((_, name, _), (_, effective))| {
+            effective
+                .as_ref()
+                .map(|effective| (name.as_str(), effective))
+        })
         .collect();
     capyctl_config::topology::check_group_members(&checked)
         .map_err(|e| named(file, Some(ConfigKind::Deployment), &e))?;
     let mut requires_server: Vec<&str> = REQUIRES_SERVER.to_vec();
     requires_server.push(GROUP_REQUIRES_ACTIVATION);
+    // ADR 0028 §2: build agreement is knowable even when no member's
+    // fixed-share charge can be sized offline.
+    if checked.len() != members.len() {
+        let mut head_profile = None;
+        for ((_, name, document), (report, _)) in members.iter().zip(&resolved) {
+            let requested = report["document"]["runtime_profile"]
+                .as_str()
+                .unwrap_or_default();
+            let profile_name =
+                capyctl_config::deployment_defaults::profile_on_host(requested, document)
+                    .expect("successful option validation selected a published profile");
+            let profile = &document["runtime_profiles"][profile_name];
+            let key = (&profile["engine"], &profile["build_fingerprint"]);
+            if let Some(head) = head_profile {
+                if head != key {
+                    return Err(invalid(format!(
+                    "group_profile_mismatch: runtime profile build on host `{name}` differs from the head"
+                )));
+                }
+            } else {
+                head_profile = Some(key);
+            }
+        }
+    }
     Ok(json!({
         "valid": true,
         "kind": ConfigKind::Deployment.as_str(),
@@ -577,9 +634,15 @@ fn scoped_resolution(
 fn resolve_for_acceptance(
     deployment: &Value,
     host: &Value,
-) -> Result<(capyctl_config::effective::EffectiveDeployment, bool), ConfigError> {
+) -> Result<(Option<capyctl_config::effective::EffectiveDeployment>, bool), ConfigError> {
     match capyctl_config::effective::resolve_effective(deployment, host) {
-        Ok(effective) => Ok((effective, false)),
+        Ok(effective) => Ok((Some(effective), false)),
+        Err(error)
+            if error.code == ConfigErrorCode::NotMaterializable
+                && error.path == "engine_config.memory.share" =>
+        {
+            Ok((None, true))
+        }
         Err(error)
             if error.code == ConfigErrorCode::NotMaterializable
                 && error.path.starts_with("engine_config.memory") =>
@@ -589,7 +652,7 @@ fn resolve_for_acceptance(
                 host,
                 capyctl_config::effective::CheckpointFacts::provisional(),
             )
-            .map(|effective| (effective, true))
+            .map(|effective| (Some(effective), true))
         }
         Err(error) => Err(error),
     }

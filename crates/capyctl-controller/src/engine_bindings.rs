@@ -497,7 +497,7 @@ fn check_engine_share_total(
 ) -> Result<(), CoordinatorError> {
     if physical > ceiling {
         return Err(CoordinatorError::Service(format!(
-            "fixed_share_total_exceeds_ceiling: engine memory total {physical} bytes exceeds the current {ceiling}-byte memory ceiling"
+            "fixed_share_total_exceeds_ceiling: engine memory total {physical} bytes exceeds the current {ceiling}-byte memory ceiling; run the role outside the tighter memory limit, or remove engine_config.memory.share and let the engine size itself"
         )));
     }
     if physical != frozen {
