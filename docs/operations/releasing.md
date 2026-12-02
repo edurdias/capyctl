@@ -26,6 +26,13 @@ Only the owner publishes a release. Contributors and automation stop at a draft.
    whole: order the sections, merge repeated ones, drop the `Unreleased.`
    line, and commit the result with the version bump.
 
+   Every release, including a release candidate, must carry a remarks section
+   near the top of its notes: what someone trying it should know. State the
+   behavior that changed, known limits, what is not yet verified live, and
+   what to report. Check statements and numbers against the merged changes,
+   issues and documentation; distinguish measurements from estimates and
+   CPU checks from native qualification.
+
    Merge the pull request once the verification in `CONTRIBUTING.md` passes.
 
 2. **Build both architectures** from the merged `main`, in one of two ways:

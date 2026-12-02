@@ -22,11 +22,139 @@ memory reserve when limiting kernel-build jobs
 fixed-share management test without changing production behavior
 ([#328](https://github.com/edurdias/capyctl/pull/328)), and explains checkpoint
 sizing refusals without narrowing the counted files
-([#332](https://github.com/edurdias/capyctl/issues/332)).
+([#332](https://github.com/edurdias/capyctl/issues/332)). The diagnostic names
+the configuration guide without embedding a repository address
+([#336](https://github.com/edurdias/capyctl/pull/336)).
+Host profile and optional diagnostic text no longer disagree across roles
+([#338](https://github.com/edurdias/capyctl/issues/338),
+[#345](https://github.com/edurdias/capyctl/pull/345)).
+Kernel-build deadlines now explain the observed compiler activity and allow
+a fresh Start after cleanup
+([#346](https://github.com/edurdias/capyctl/pull/346)).
+Memory, configuration, request-deadline and lifecycle diagnostics, plus
+stop-wait and engine-removal CLI behavior, address reported operator rough edges
+([#341](https://github.com/edurdias/capyctl/issues/341),
+[#342](https://github.com/edurdias/capyctl/issues/342),
+[#343](https://github.com/edurdias/capyctl/issues/343),
+[#344](https://github.com/edurdias/capyctl/issues/344),
+[#347](https://github.com/edurdias/capyctl/pull/347)).
 
 The certification campaign on rc.2 is in progress. Rows are passing on two
 GB10 hosts; findings so far produced #330 and #332. This is partial coverage,
 not qualification of rc.2 or rc.3, and does not replace this candidate's live checks.
+
+## Remarks for people trying this candidate
+
+- **Cold kernel builds can need several starts, not just one retry.** The
+  automatic compile-job limit now holds back the build pool's Ready charge
+  and free reserve and budgets 11 GiB per job (#330). It cannot guarantee the
+  reserve when memory is scarce: it always permits at least one job, which
+  can take about 10 GiB. Do not run concurrent cold builds on one pool.
+  Fewer jobs make the first build slower. A GB10 SGLang 0.5.21 sample covering
+  19 of 97 units extrapolated to 83–117 minutes at one job, 42–58 at two,
+  17–23 at five and 8–12 at ten, before loading, graphs and warmup. These
+  are estimates, not measured full-build times or startup guarantees; a
+  different two-job kernel set completed below that estimate.
+- **A build deadline is a failed start, not automatic continuation.**
+  Local vLLM/SGLang and Python TensorFold starts can report
+  `kernel_build_timeout` when the last poll observes a compiler in the owned
+  process group at expiry. This is not readiness or proof of progress;
+  in-process compilers and builds ending before expiry can be missed.
+  After owned cleanup is proven, run `capyctl start deployment <name>` again.
+  Finished units can be reused only if the engine cache is writable and
+  persistent; unfinished units restart. The failed operation never relaunches,
+  and LMCache `auto` does not retry this observed timeout without its connector.
+  Normal on-demand activation may start it again and may release neighbouring
+  models again to make room. A wake keeps `wake_uncertain`; its journal and
+  owning-host log retain the observation even when the owed Stop replaces the
+  UI hint. An enrolled server still reports a generic launch failure; inspect
+  the host role log for the build diagnostic. After rolling back to an older
+  binary whose retry whitelist refuses Start, explicitly Stop, then Start.
+- **Set the start window and the host deadline together.** Use
+  `timeouts.initialize` or `--initialize-timeout` for a start and
+  `timeouts.wake` for wake. The host's
+  `resource_policy.queue.request_deadline` defaults to 1800 s and is capped at
+  3600 s; it must allow the requested window. Raising it also raises the
+  inference-request waiting bound. Change role settings in the role document,
+  or with `--set path=value` on the role start, then restart the role; `--set`
+  is not a deployment-field override. Validation now names the exact field,
+  supplied value and allowed range or relationship. An explicit `MAX_JOBS`
+  in the engine environment bypasses the automatic budget: use it only on
+  a known-idle host with room for Ready allocations, reserve and compilers.
+  See [first-start guidance](../operations/configuration.md#first-start-kernel-builds).
+- A first start of a new model on a discrete GPU may now refuse with
+  `startup_requires_empty_host` while another model is resident, once per model
+  on each machine. It applies when the model has no startup measurement on that
+  machine and its estimated loading peak in host RAM exceeds the system managed
+  limit (by default half of RAM): for example a 10 GB checkpoint is estimated at
+  25 GiB with vLLM's default loader or SGLang, 37.5 GiB with vLLM's eager loader,
+  and 4 GiB with llama.cpp's default mapping. After an upgrade from 0.1.12 it
+  applies once to every such model, because earlier startup measurements are kept
+  but not reused for admission. `capyctl start deployment <name> --evict`, or a
+  request for the model, releases the other models through normal cleanup; a
+  deployment that declares its measured budgets in `resources` is not affected.
+- A new connection is opened per request on both inference hops. This adds
+  connection setup cost; uncertain work is not replayed. In a micro-benchmark
+  against a trivial local server the cost was about 0.5 ms per hop (3.4 ms at 64
+  concurrent requests). Between a server and a host on another machine, default
+  Linux settings sustain roughly 470 new connections per second per pair before
+  ephemeral ports run out; sustained higher request rates need batching (for
+  embeddings) or more than one host.
+- **Checkpoint copies are explained, not automatically excluded (#332).**
+  A source carrying several weight formats can still receive
+  `checkpoint_unusable`. Its sizing refusal prints the operands and can
+  identify files outside a safe root index, without claiming the engine
+  ignores them. Select the files the engine needs with
+  `model.source.huggingface.files`; for local or HTTP sources, remove unused
+  copies from the model directory or adjust memory limits. See
+  [Selecting model source files](../operations/configuration.md#selecting-model-source-files).
+- **Upgrade the server before the hosts (#338).** New custom-engine versions
+  accept printable ASCII, including spaces and `+`; new non-ASCII versions
+  are refused locally with the field and character. Existing registrations
+  keep loading on standalone; a host skips unpublishable registrations with
+  their file and recovery instructions. Older candidate readers can refuse
+  spaces or Unicode. Invalid optional process and memory-source diagnostics
+  are dropped rather than taking down attachment or republishing; invalid
+  identity, protocol and non-optional inventory still fail closed.
+- **Request deadlines now have a distinct answer (#343).** A forwarded
+  request missing its deadline returns HTTP 504 `deadline_exceeded` before
+  headers, or a typed SSE error on an already-open chat stream. It is
+  `retryable: false`, sends no `Retry-After`, and is not proof that the engine
+  did no work or has stopped. Disable automatic client/proxy retries while
+  cancellation settles; work is not replayed. On enrolled hosts the independent
+  900-second response-head bound can fire first, still giving HTTP 500
+  `engine_error` with uncertain work. Deadlines before forwarding retain
+  `429 queue_full` for a slot and `503 unavailable` for activation.
+- **CLI recovery messages are more specific (#341–#344).** Small memory
+  amounts no longer round to zero GiB; fractional bytes suggest an integral-MiB
+  alternative without silently rounding an allocation. `stop deployment
+  <name> --wait` exits nonzero before submitting: stop asynchronously and
+  inspect status instead. Engine removal accepts `--yes` as a no-op and
+  remains direct; custom registration still requires its existing consent.
+  Repeated operator starts distinguish `deployment_already_running` from
+  `runtime_retained`, and a retained deployment name gives retry, replacement
+  or deletion commands.
+- **Embeddings are not yet confirmed by this campaign.** Certification rows
+  are still in progress. Two findings are diagnosed: llama.cpp's tokenizer
+  for BERT-family models makes vectors for text in some scripts, including
+  Korean and Hindi, differ from the reference; and small embeddings models
+  need larger memory reservations than they use on unified-memory machines
+  because the planner sizes them like chat models. The over-limit refusal
+  finding is recorded separately. The three "certified" labels on embeddings
+  status are not yet confirmed by this campaign.
+- **The store schema is unchanged from rc.2.** A database opened by rc.2
+  or rc.3 cannot be opened by 0.1.12 again. Do not upgrade state you cannot
+  afford to re-initialise.
+- **Still owed live:** GPU checks of #302's first retained SGLang start after
+  reboot or a new container and #330's cold-build reserve, job count, compiler
+  memory and time to Ready, plus native observation/cleanup/cache-continuation
+  checks for the build-timeout diagnostic. Reports from a setup that previously
+  showed #302 are welcome on that issue. The rc.2 campaign remains partial;
+  CPU and Fake-engine tests are not qualification.
+- **What to report:** the command and its output, `capyctl --version`, engine
+  name and version, and a failed deployment's status output. For a cold-build
+  timeout include the role-log diagnostic, compile-job count, configured start
+  window and host request deadline, and whether the cache is persistent.
 
 ## Known limits of this candidate
 
@@ -53,27 +181,9 @@ not qualification of rc.2 or rc.3, and does not replace this candidate's live ch
 - The store schema moves forward. A database opened by this candidate cannot
   be opened by 0.1.12 again. Do not upgrade state you cannot afford to
   re-initialise.
-- A first start of a new model on a discrete GPU may now refuse with
-  `startup_requires_empty_host` while another model is resident, once per model
-  on each machine. It applies when the model has no startup measurement on that
-  machine and its estimated loading peak in host RAM exceeds the system managed
-  limit (by default half of RAM): for example a 10 GB checkpoint is estimated at
-  25 GiB with vLLM's default loader or SGLang, 37.5 GiB with vLLM's eager loader,
-  and 4 GiB with llama.cpp's default mapping. After an upgrade from 0.1.12 it
-  applies once to every such model, because earlier startup measurements are kept
-  but not reused for admission. `capyctl start deployment <name> --evict`, or a
-  request for the model, releases the other models through normal cleanup; a
-  deployment that declares its measured budgets in `resources` is not affected.
-- A new connection is opened per request on both inference hops. This adds
-  connection setup cost; uncertain work is not replayed. In a micro-benchmark
-  against a trivial local server the cost was about 0.5 ms per hop (3.4 ms at 64
-  concurrent requests). Between a server and a host on another machine, default
-  Linux settings sustain roughly 470 new connections per second per pair before
-  ephemeral ports run out; sustained higher request rates need batching (for
-  embeddings) or more than one host.
 - The reserve-aware build-job limit can make the first kernel build slower.
-  With little spare memory it can exceed the start window once; cached kernels
-  may help the next attempt, but reuse is not guaranteed. Raise
+  With little spare memory it can exceed the start window several times;
+  cached finished units may help later starts, but reuse is not guaranteed. Raise
   `timeouts.initialize` or use `--initialize-timeout`, with a `request_deadline`
   that allows the longer window. An explicit `MAX_JOBS` bypasses the automatic
   budget; use it only on a known-idle host with enough memory. Even one job can
@@ -247,4 +357,57 @@ not qualification of rc.2 or rc.3, and does not replace this candidate's live ch
 - **The first SGLang launch after a cold start uses the current GPU inventory (#302).** Kept deployments and adopted restart-parked wakes no longer assert a previous boot's digest. New embedded launches refuse changed physical GPU identities, and placement failures and empty boot inventory publications explain what to check.
 - **Kernel builds budget for the host's free memory reserve.** The automatic limit holds back the build pool's Ready allocations and current reserve, and budgets 11 GiB per job instead of 8 GiB. Discrete-GPU hosts include the engine's host-RAM allocations. Fewer jobs can make a first compile exceed the Initialize deadline; raise `timeouts.initialize` or use `--initialize-timeout` with a sufficient `request_deadline`. An explicit `MAX_JOBS` still wins; use it only on a known-idle host with enough memory. Launch logs show the arithmetic.
 - **Checkpoint sizing refusal explained, with a documented remedy (#332).** Refusals print the memory operands and, when a safe root index is available, identify weight files outside its named shards. The configuration guide explains how `model.source.huggingface.files` selects the files an engine needs. Weight counting is unchanged; automatic narrowing remains a follow-up.
+- **Checkpoint sizing guidance names the documentation without a repository address.** The refusal points to "Selecting model source files" in the configuration guide (`docs/operations/configuration.md`); memory accounting and the file-selection remedy are unchanged.
+- **Host profile and diagnostic text no longer disagree across roles.** Custom versions keep printable punctuation such as `+`; new non-ASCII versions are refused locally with the field and character. Existing registrations keep loading on standalone; hosts skip unpublishable registrations with a named file and recovery instruction. Invalid optional process and memory-source diagnostics no longer reject attachment or republishing, including from older hosts. Invalid handwritten publication fields fail locally with an explanation.
+- **Kernel-build deadlines explain what was observed.** Local vLLM, SGLang
+  and Python TensorFold Initialize failures can report `kernel_build_timeout`
+  with a status/UI recovery hint. A restart-only wake keeps `wake_uncertain`;
+  its build-specific hint is normally replaced at once by the owed Stop.
+  The wake journal and owning-host log retain the compiler observation.
+  On an enrolled host, the typed reason cannot travel while the engine is alive,
+  so the server shows a generic launch failure even though LMCache `auto`'s
+  fallback is suppressed; the host's role log (`journalctl -u capyctl-host -o cat`
+  for the system service) says the start was building kernels.
+  This is not readiness or proof of progress: the last
+  500 ms poll misses builds ending before expiry, in-process Triton/NVRTC and
+  compilers outside the group; generic tool names and stuck compilers inside
+  the group count, but unrelated external compilers cannot match. No timeout
+  default, snapshot or early-release behavior changes. LMCache `auto` no
+  longer automatically retries an observed build timeout without its
+  connector; ordinary startup failures retain their once-only fallback.
+  After cleanup is proven, retry with a new Start; normal inference policy
+  may also trigger a fresh activation, but each such retry on a shared host may
+  release neighbours again to make room; the failed operation never relaunches.
+  The model detail's Why panel now opens for any latest operation with a hint,
+  including an operation that is still running.
+- **Retry after a binary rollback.** An older retry whitelist may refuse an
+  affected deployment's direct Start. Explicitly Stop, then Start that deployment.
+- **Plan cold builds around the compile-job count.** A 2026-12-02 GB10
+  SGLang 0.5.21 sample of 19/97 units extrapolates to 5000–7000 job-seconds:
+  83–117 minutes at one job, 42–58 at two, 17–23 at five, and 8–12 at ten,
+  before loading, graphs and warmup. A separate confirmed two-job GB10 run
+  recorded 1956.880 s of kernel spans (MoE 1460.242 s, GEMM 439.748 s),
+  graph compilation separately 44.21 s and initialization 2072.23 s; compiler
+  RSS reached 22,312,902,656 B with minimum available memory 48,822,788,096 B.
+  That different kernel set completed below the two-job extrapolation above.
+  One job needs several starts at the default window. CapyCTL does not remove
+  the engine's kernel cache. Each new start continues finished units only
+  when the engine cache is writable and persistent; an unfinished unit restarts.
+  Ephemeral or read-only caches do not guarantee reuse. Explicit Initialize
+  and wake controls remain available within the host request deadline
+  (default 1800 s, maximum 3600 s); raising that host setting also increases
+  the inference-request waiting bound. See
+  [first-start configuration guidance](../operations/configuration.md#first-start-kernel-builds).
+- **Readable memory quantities:** small shortfalls use MiB, KiB or bytes instead of zero GiB; managed-limit suggestions are printed only when the current snapshot proves them admissible and the setting is settable; reported by a user (#341).
+- **Actionable configuration errors:** resource-control validation names the field, supplied value and allowed range or relationship; reported by a user (#342).
+- **Typed request deadlines:** forwarded requests that miss their request deadline return `deadline_exceeded` with HTTP 504 before headers, or a typed error on an already-open chat stream, without releasing uncertain work or replaying it; reported by a user (#343). Enrolled-host ingress retains its independent 900-second response-head bound: if it fires first, the router still reports 500 `engine_error` and uncertain work. No `Retry-After` is sent for request deadlines; clients must disable automatic retries while work is being cancelled or settled.
+- **Stop-wait guidance:** `stop deployment --wait` refuses before submitting, explains asynchronous stopping and gives the status command, with a nonzero exit; reported by a user (#344).
+- **Engine removal flag:** removal accepts `--yes` as a no-op and remains direct, without a new confirmation requirement; custom-engine registration keeps ADR 0031's existing consent rule; reported by a user (#344).
+- **Integral memory hints:** fractional-byte quantities suggest an integral-MiB alternative computed from the value, without silently rounding allocations; reported by a user (#344).
+- **Accurate repeated-start refusal:** operator starts identify instances recorded as running rather than needing runtime cleanup, in text and JSON; on-demand inference starts retain their previous behaviour. A healthy sibling no longer masks a different sibling's capacity or eligibility refusal; deferred-start recording and admission are unchanged; reported by a user (#344).
+- **Retained-name recovery:** a name held by an earlier failed deployment is identified with commands to retry, replace or delete the existing deployment; reported by a user (#344).
+
+Follow-up: extend retained-name recovery guidance to a failed deployment that holds only a route, not the requested name. Stop-wait rejection remains a CLI usage error (including under `--json`), consistent with other unsupported usage; it does not submit an operation.
+
+Follow-up from the second review: distinguish whole host-RAM reserve from remaining device reserve, align near-unit CLI/web precision, document suspended-deployment hint changes and the instance-hint prerequisite, remove the unused remove-command consent field, drain terminal-test output concurrently, and refine pending-restart and deploy-activation wording. These do not change inference admission or retained-work accounting.
 
