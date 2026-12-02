@@ -1,5 +1,113 @@
 # Current implementation and launch status
 
+## Explain checkpoint sizing refusals — 2026-12-02 (branch `fix/332-checkpoint-sizing`)
+
+Checkpoint sizing in this release counts exactly what it counted before: every recognized weight file in the checkpoint tree, plus the existing drafter accounting. The source digest, disk charge, admission inputs, derived KV, layout and table facts are unchanged. There is no schema migration or change to existing revision records. The reported source in #332 still needs an explicit file selection to avoid counting alternative-format copies.
+
+A non-positive derived-KV `checkpoint_unusable` refusal prints the request, `weight_bytes` (the weights this instance is sized with), margin and result. Optional diagnostics describe files outside the root safetensors index without claiming that an engine ignores them; their count and bytes are explicitly for the whole source, not the instance. The message names up to three large, safely displayed relative paths. Hugging Face sources get `model.source.huggingface.files` guidance; local and HTTP sources get advice to remove copies the engine does not load from the model directory or adjust memory limits. The guide link precedes the remedy.
+
+Diagnostic reads use confined checkpoint descriptors and a 32 MiB index bound. The parser retains only unique shard values, ignoring tensor keys. Diagnostics and deployment-named notices are produced only by control-plane measurement/sizing, never launch, wake or park verification. Missing or invalid diagnostics cannot reject a measurement. The displayed path list is limited to ASCII letters, digits and `._-/+=@`; other paths remain counted without being listed. The guide examples are checked by the configuration parser.
+
+### Follow-up: exact narrowing
+
+Narrowing is not part of 0.2.0. The review establishes the starting rule: exclude a file only after proving it is a copy of the indexed set; for safetensors, that requires inspecting its tensor names against the index, not just recognizing a suffix. Never narrow when a consolidated file or weight-affecting options are present. Any future option policy must be a closed allow-list matched by the existing policy parser, including abbreviations. Weight totals, layout and table facts must use one proven file set, and auxiliary weights such as `mtp.safetensors` must remain counted. The issue stays open for that design work.
+
+Further non-blocking follow-ups are to share the diagnostic shape and limits across crates, persist the optional hint atomically with the unusable measurement, and pin the guide link to a release version. This fix returns before writing an empty diagnostic; it does not redesign the store measurement API for those larger changes.
+
+Regression coverage includes whole-source accounting, large values-only indexes, unsafe names and traversal, source-specific remedies, instance-weight terminology, parser-validated guide examples and concise web guidance.
+
+Focused verification passed: 150 Rust tests, including both parser-validated guide examples, touched-crate clippy with warnings denied, and all 104 vocabulary tests. The existing throughput benchmark remained ignored.
+
+The locked CI-shaped gate passed all nine steps: fmt, name, workspace clippy, unit, runtime, shellcheck, installer, changes and web. No deep suite was run in this task.
+
+CPU and Fake-engine tests are not qualification. The live check still owed is the issue's published recipe, with the source fetched by CapyCTL, showing the diagnostic and then starting and serving with an explicit file selection that matches the engine's needs.
+
+## Engine build-job reserve — 2026-12-02
+
+Issue #330; SPEC §13.3 and §7.2; ADR 0025 (`free_reserve`); ADR 0028 §2.1
+(an explicit `MAX_JOBS` in the resolved engine environment wins).
+
+The automatic kernel-build limit is
+`clamp(floor((availability − pool Ready charge − free reserve) / 11 GiB), 1, CPUs)`.
+It previously divided availability less the unified Ready charge by 8 GiB,
+without holding back the reserve.
+
+The 2026-12-02 measurement in the 0.2.0 certification campaign used SGLang
+0.5.23, a 32 GiB deployment on a 121 GiB unified-memory GB10, and no other
+work: 117.9 GiB available before launch, `MAX_JOBS=10`, nine `cicc` jobs of
+7.12–10.61 GB each (up to 9.9 GiB), 80.7 GB in compilers, and a minimum
+12.8 GiB available. The 11 GiB per-job budget adds margin to that measured
+maximum. On the same figures with a 24.2 GiB reserve, the new count is 5;
+about 35 GiB minimum availability is an estimate, not a new measurement.
+With 117 GiB available, a 95 GiB Ready charge and an 8 GiB reserve, the count
+is 1, not 2.
+
+The Ready charge and reserve come from the pool the compilers use:
+
+- On unified-memory hosts, Ready allocations on unified domains and that
+  pool's reserve are subtracted.
+- On discrete-GPU hosts, Ready allocations on the single `distinct` system
+  domain, including the engine's host-RAM allocations, and that domain's
+  reserve are subtracted. Device-memory allocations are not subtracted.
+- Standalone uses the current host policy's reserve at launch, not the
+  deployment's frozen policy snapshot. An enrolled host uses its approved
+  host document.
+
+Unknown availability or reserve gives 1 job, and the count never falls
+below 1. One job can still take about 10 GiB, so the floor cannot guarantee
+the reserve when memory is scarce. Other starts' promised but not yet
+resident memory is not plumbed into this launch layer; do not run concurrent
+cold builds on one pool. The launch log reports availability, pool Ready
+charge, reserve, remaining build budget, per-job budget and CPU count.
+
+Fewer parallel jobs can make the first compile exceed the Initialize
+window; the start fails at that deadline. Set `timeouts.initialize` or
+`--initialize-timeout` and a `request_deadline` that permits the longer
+window. Already compiled kernels may remain cached for the next start;
+reuse is not guaranteed. An explicit `MAX_JOBS` still wins and bypasses
+the automatic budget: use it only when the host is known idle and enough
+memory remains for Ready allocations, reserve and build jobs.
+`FLASHINFER_NVCC_THREADS` is unchanged.
+
+CPU and Fake-engine tests are not qualification. The owed live check is a
+first start with empty compilation caches on a GPU machine, recording the
+automatic `MAX_JOBS` and reserve/budget log, compilers' peak resident memory,
+minimum available memory, and time to Ready against the configured Initialize
+window and request deadline. The Flash-Next SGLang release check allows
+5400 s, rather than the former 2700 s bound based on a 1745 s two-job run;
+the one-job time remains to be measured.
+
+## First SGLang launch after a cold start — 2026-12-02 (branch `fix/302-first-launch-placement`)
+
+I fixed #302 for 0.2.0. A kept revision recorded an earlier boot's GPU inventory digest, and a new embedded SGLang launch reused it instead of the current synchronous boot publication. New launches now freeze the current publication while the accepted snapshot remains historical. Explicit operator pins stay constraints checked against fresh inventory. Retained reconstruction also overlays the current digest, so an adopted restart-parked deployment wakes with current placement evidence and the same device-domain sizing as on `main`.
+
+I added one bounded physical-device protection for new embedded launches: spec construction compares each selected device's accepted UUID with the current publication and fails with the typed `placement_inventory_changed` ordinary launch error if the device is missing, its UUID differs, or this boot could not corroborate its identity. The refusal is terminal for the role's lifetime: the start gives up after one attempt, and its fault class is a definite failure rather than a retryable one (that mapping is unreachable today, because the error arises only inside the worker). The hint gives both recoveries: apply the deployment again when the cards changed, or fix the disagreement between the driver's inventory and the sample and restart the role when this boot could not corroborate a device. It neither remaps domains nor copies an equal UUID over itself. Known gaps: placement does not avoid a card whose identity changed, so an unpinned deployment placed there fails although another card would work; and an enrolled host resolves the deployment against its own current approved document and does not compare its selected UUIDs with the kept revision; after a card replacement or reordered driver indices it can therefore select a different physical card under the same device/domain key if the fresh native gate corroborates that current mapping.
+
+I considered and withdrew the missing-publication Start, wake and group refusals: collection finishes before coordinator startup, and an empty publication already fails closed at the existing native gate. A launch with no publication carries no digest: the entry process starts and refuses at the argument mapper before the server is launched, with `placement_mismatch` when its engine import and capability probe pass; no engine starts unasserted. Collection now emits one role-log boot warning with a closed reason class for missing Python, an untrusted runtime, timeout, refused hostname or architecture, or other collection failure. A host with no NVIDIA devices, a supported shape, gets a plain notice instead.
+
+Native diagnostics distinguish `placement_mapping_missing`, `placement_digest_mismatch` and `placement_observation_failed`, with `placement_mismatch` also classified. Status supplies operator hints to CLI and web without duplicate management vocabulary. The dated SPEC amendment records the decision to keep errors code-only: neither digest nor arbitrary exception text leaves that channel. The authenticated web host page's Host configuration view shows `device_inventory_digest`; effective deployment configuration remains the acceptance snapshot, not a launch-side digest view. Unused snapshot-freezing code, digest-dropping provider defaults and unproduced diagnostic vocabulary are removed.
+
+Regression coverage (a changed identity gives up after one attempt, a snapshot without a UUID against a published one, and the no-devices notice are included) drives the standalone retained-state launch and explicit pin to the protected Initialize descriptor, adopts then wakes restart-parked SGLang on unified and device-domain hosts, checks selected UUID changes, pins the no-publication native refusal, and captures the collector warning. Python runtime, touched-crate, formatting, warnings-denied Clippy, web tests and the locked CI-shaped gate are the verification gates; the deep suite remains the parent's pre-merge check.
+
+The live check still owed is to reboot, or create a new container with retained host identity and state, then start a kept SGLang deployment once without reapplying. The first attempt should succeed with unchanged physical devices; an adopted restart-parked deployment should wake too, including on a discrete GPU. Existing `host_name_changed` recovery remains mandatory if the hostname genuinely changes. CPU and Fake-engine tests are not qualification.
+
+### Follow-ups
+
+- The explicit-pin test builds a pinned embedded host that standalone cannot produce.
+- No test boots over kept state with a failing collector.
+- Status does not display the boot warning.
+- `bindings_for_host` takes `Option<HostPolicy>`, but production always passes `Some`.
+
+## Stabilize the fixed-share management test — 2026-12-02 (branch `fix/flaky-fixed-share-lock-test`)
+
+The T52 fixed-share management test (SPEC §8.2) failed intermittently for two independent reasons, both in the test. Production code is unchanged.
+
+First, its observation callback asserted with an immediate `try_lock()` that the observation I/O holds no store lock. The background coordinator can own that mutex independently at that instant, so the assertion failed although the caller had released it. The callback now waits up to five seconds for another thread to acquire the mutex while the callback is still blocked; a caller retaining the lock across observation I/O still fails.
+
+Second, embedded acceptance also compares the role's physical RAM with its cgroup memory ceiling (`fixed_share_total_exceeds_ceiling`, SPEC §8.2), and the test used the real host reader. Inside any memory limit below the machine's RAM, such as CI's 16 GB limit, acceptance refused every request with that code, so the test's `fixed_share_capacity_unobserved` assertion failed (reproduced deterministically with `systemd-run --user --scope -p MemoryMax=16G`). The test now injects a memory reading whose physical total equals its ceiling, so it proves the observation rules wherever it runs. The refusal itself stays covered by `tighter_cgroup_refuses_submission_without_deployment_or_operation`. The assertion message now prints the refusal body.
+
+The test lives in the `configuration` integration target, not the library target. CPU and Fake-engine tests are not qualification. No live check is needed for this test-only correction.
+
 ## Bounded local transport for the live-row harness — 2026-12-01 (branch `stack/20-harness-local-transport`)
 
 The live-row harness can run rows on the local machine through a bounded local
