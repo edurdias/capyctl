@@ -706,7 +706,7 @@ async fn action_rejections_are_typed_before_any_new_receipt() {
     assert!(refused["error"]["message"]
         .as_str()
         .unwrap()
-        .contains("already running"));
+        .contains("targeted instances are recorded as running"));
     assert_eq!(refused["error"]["retryable"], false);
     assert_eq!(count(), before, "a repeated start accepts no new work");
     // A deployment whose profile named no qualification catalog entry was once

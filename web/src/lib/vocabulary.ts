@@ -43,16 +43,8 @@ export interface Refusal {
 // drain.rs, enrollment.rs, metrics.rs, hosts.rs), plus `origin_refused`
 // from ADR 0040's request checks (plan KTD5).
 export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
-  declined: {
-    reason: 'The requested engine change was not confirmed.',
-    action: 'Review the change and confirm it only if intended; nothing was changed.',
-  },
-  not_interactive: {
-    reason: 'This command needs a terminal to choose or confirm the engine change.',
-    action: 'Name an installation to add; for custom add or removal, review the change and pass --yes without a terminal.',
-  },
   deployment_already_running: {
-    reason: 'The deployment is already running.',
+    reason: 'The targeted instances are recorded as running.',
     action: 'No start is needed; inspect status, or stop before starting again.',
   },
   failed_deployment_name_held: {

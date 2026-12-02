@@ -369,7 +369,6 @@ pub fn apply_stated_memory(
     capacity_bytes: i64,
 ) -> Result<(), String> {
     use capyctl_config::standalone::{MemoryShare, STATED_MEMORY_LIMITS};
-    const GIB: f64 = (1u64 << 30) as f64;
     if let Some(text) = stated_host["resource_policy"]["parked_growth_limit"]
         .as_str()
         .filter(|text| *text != "auto")
@@ -417,23 +416,23 @@ pub fn apply_stated_memory(
     if sum > i128::from(capacity_bytes) {
         return Err(format!(
             "host.resource_policy.memory.system: resource policy domain `{domain_id}`: \
-             managed_limit {managed} bytes ({:.1} GiB) + free_reserve {reserve} bytes \
-             ({:.1} GiB) exceeds observed capacity {capacity_bytes} bytes ({:.1} GiB) \
+             managed_limit {managed} bytes ({}) + free_reserve {reserve} bytes \
+             ({}) exceeds observed capacity {capacity_bytes} bytes ({}) \
              by {} bytes",
-            managed as f64 / GIB,
-            reserve as f64 / GIB,
-            capacity_bytes as f64 / GIB,
+            capyctl_domain::resources::gib(managed),
+            capyctl_domain::resources::gib(reserve),
+            capyctl_domain::resources::gib(capacity_bytes),
             sum - i128::from(capacity_bytes),
         ));
     }
     if let Some((_, parked)) = shares.iter().find(|(field, _)| *field == "parked_limit") {
         if *parked > managed {
             return Err(format!(
-                "host.resource_policy.memory.system.parked_limit: the parked limit ({:.1} GiB) \
-                 is above the managed limit ({:.1} GiB); raise the managed limit or lower the \
+                "host.resource_policy.memory.system.parked_limit: the parked limit ({}) \
+                 is above the managed limit ({}); raise the managed limit or lower the \
                  parked limit",
-                *parked as f64 / GIB,
-                managed as f64 / GIB,
+                capyctl_domain::resources::gib(*parked),
+                capyctl_domain::resources::gib(managed),
             ));
         }
     }

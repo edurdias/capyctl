@@ -1096,6 +1096,11 @@ async fn a_cut_answered_by_an_engine_error_settles_on_the_idle_reading() {
 // finishes within the bound after it settles the lease on its answer.
 #[tokio::test]
 async fn an_idle_cut_reads_on_from_the_cut() {
+    idle_cut_reads_on_from_the_cut(false).await;
+    idle_cut_reads_on_from_the_cut(true).await;
+}
+
+async fn idle_cut_reads_on_from_the_cut(remote: bool) {
     let gate = Arc::new(tokio::sync::Notify::new());
     let (head, rest) = halves();
     let (endpoint, seen) = engine(Reply::Paused {
@@ -1104,18 +1109,32 @@ async fn an_idle_cut_reads_on_from_the_cut() {
         gate: gate.clone(),
     })
     .await;
-    let ingress = host_ingress::HostIngress::start(
-        &endpoint,
-        DEPLOYMENT,
-        SERVED,
-        GENERATION,
+    let ingress = if remote {
+        Some(
+            host_ingress::HostIngress::start(
+                &endpoint,
+                DEPLOYMENT,
+                SERVED,
+                GENERATION,
+                DeploymentApi::Embeddings,
+            )
+            .await,
+        )
+    } else {
+        None
+    };
+    let mut authority = authority(
         DeploymentApi::Embeddings,
-    )
-    .await;
-    let mut authority = authority(DeploymentApi::Embeddings, "vllm", &ingress.endpoint);
-    let configured = Arc::get_mut(&mut authority).unwrap();
-    configured.remote = true;
-    configured.engine_key = host_ingress::gate_key();
+        "vllm",
+        ingress
+            .as_ref()
+            .map_or(endpoint.as_str(), |host| host.endpoint.as_str()),
+    );
+    if remote {
+        let configured = Arc::get_mut(&mut authority).unwrap();
+        configured.remote = true;
+        configured.engine_key = host_ingress::gate_key();
+    }
     let (authority, deps, router) = stack_on(authority);
     deps.inflight
         .waiting
@@ -1142,11 +1161,13 @@ async fn an_idle_cut_reads_on_from_the_cut() {
         0,
         "the engine connection stays open after the cut"
     );
-    assert_eq!(
-        ingress.current_requests(),
-        1,
-        "host keeps reading after the client cut"
-    );
+    if let Some(ingress) = &ingress {
+        assert_eq!(
+            ingress.current_requests(),
+            1,
+            "host keeps reading after the client cut"
+        );
+    }
     gate.notify_one();
     until("the lease settles on the answer", || {
         authority.settled() == vec!["0".to_owned()]

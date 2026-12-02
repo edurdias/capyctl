@@ -115,7 +115,7 @@ export async function streamChat(model: string, messages: ChatMessage[], handler
       }
       // A refusal after the stream began arrives as an error envelope.
       if (typeof chunk.code === 'string' || (typeof chunk.error === 'object' && chunk.error !== null)) {
-        failure = parseError(response.status, chunk);
+        failure = parseError(response.status, chunk.error ?? chunk);
         return;
       }
       if (typeof chunk.usage?.completion_tokens === 'number') {

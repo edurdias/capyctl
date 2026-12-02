@@ -288,7 +288,7 @@ impl ConfigurationFailure {
             AlreadyRunning => (
                 StatusCode::CONFLICT,
                 "deployment_already_running",
-                "The deployment is already running; no start is needed. Inspect its status, or stop it before starting again",
+                "The targeted instances are recorded as running; no start is needed. Inspect their status, or stop them before starting again",
                 false,
             ),
             RuntimeRetained => (

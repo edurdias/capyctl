@@ -437,7 +437,15 @@ fn stop_wait_refusal_explains_how_to_observe_cleanup() {
     assert!(error.contains("nothing was stopped"), "{error}");
 }
 
-// T37 T44: removal accepts the same explicit noninteractive consent as custom add.
+#[test]
+fn unsupported_stop_wait_is_hidden_from_help() {
+    let capyctl_cli::grammar::CliError::Clap(help) =
+        parse_invocation(["capyctl", "stop", "deployment", "--help"]).unwrap_err();
+    assert_eq!(help.exit_code(), 0);
+    assert!(!help.to_string().contains("--wait"));
+}
+
+// T37 T44: removal accepts --yes as a compatibility no-op.
 #[test]
 fn engine_remove_accepts_yes() {
     let command = parse(["capyctl", "engine", "remove", "sample", "--yes"]).unwrap();

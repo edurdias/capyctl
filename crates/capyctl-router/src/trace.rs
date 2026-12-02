@@ -189,6 +189,7 @@ pub(crate) fn outcome_of(status: u16, code: Option<&str>) -> Outcome {
         (200..=299, _) => Outcome::Completed,
         // `backend completion unverified`: the engine may have the request.
         (500, Some("engine_error")) => Outcome::Uncertain,
+        (504, Some("deadline_exceeded")) => Outcome::Cancelling,
         (500, Some("activation_uncertain")) | (503, Some("activation_uncertain")) => {
             Outcome::Uncertain
         }
@@ -302,6 +303,11 @@ mod tests {
         assert_eq!(outcome_of(503, Some("unavailable")), Outcome::Refused);
         assert_eq!(outcome_of(502, Some("engine_error")), Outcome::Failed);
         assert_eq!(outcome_of(500, Some("engine_error")), Outcome::Uncertain);
+        assert_eq!(
+            outcome_of(504, Some("deadline_exceeded")),
+            Outcome::Cancelling
+        );
+        assert_eq!(outcome_of(504, Some("engine_error")), Outcome::Failed);
         assert_eq!(outcome_of(500, Some("activation_failed")), Outcome::Failed);
     }
 }

@@ -1,7 +1,8 @@
 // ADR 0040 §8 (plan U14, KTD16): lifecycle actions, drain and revoke,
 // driven through the mounted App against the management API's shapes.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { waitForStop } from '../src/lib/operate';
+import { retryable, waitForStop } from '../src/lib/operate';
+import { parseError } from '../src/lib/api';
 import { navigate } from '../src/lib/router';
 import type { Call } from './helpers';
 import { cursor, json, managementError } from './helpers';
@@ -41,6 +42,14 @@ async function confirmStopAndDelete(): Promise<void> {
   button('Stop and delete', dialog()).click();
   await tick();
 }
+
+describe('deadline retryability', () => {
+  it('offers same-key management retry but does not retry inference deadlines', () => {
+    const error = { code: 'deadline_exceeded', message: 'deadline expired', retryable: false };
+    expect(retryable(parseError(504, { api_version: '1', error }))).toBe(true);
+    expect(retryable(parseError(504, error))).toBe(false);
+  });
+});
 
 describe('lifecycle actions', () => {
   // SPEC R16, R17, F3 (plan KTD16)
@@ -291,7 +300,7 @@ describe('lifecycle actions', () => {
           return undefined;
         }
         actions.push(call);
-        return actions.length === 1 ? managementError(504, 'deadline_exceeded', true) : accepted();
+        return actions.length === 1 ? managementError(504, 'deadline_exceeded', false) : accepted();
       },
     });
     await open('/');

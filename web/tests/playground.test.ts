@@ -408,6 +408,33 @@ describe('playground chat', () => {
     await refused;
   });
 
+  it('reads an SSE deadline error as an inference refusal, not a management change', async () => {
+    const server = chatRole();
+    const result = streamChat('chat', [], { onContent: () => {} });
+    const refused = expect(result).rejects.toMatchObject({
+      code: 'deadline_exceeded',
+      retryable: false,
+      envelope: 'router',
+    });
+    await tick();
+    server.answers[0].raw('data: {"error":{"code":"deadline_exceeded","message":"completion unverified","retryable":false}}\n\n');
+    server.answers[0].end();
+    await refused;
+  });
+
+  it('shows inference deadline guidance for an SSE error without saving an answer', async () => {
+    const server = chatRole();
+    await open('/playground');
+    await say('Hello');
+    server.answers[0].raw('data: {"error":{"code":"deadline_exceeded","message":"completion unverified","retryable":false}}\n\n');
+    server.answers[0].end();
+    await tick();
+    expect(document.body.textContent).toContain('may still be working');
+    expect(document.body.textContent).not.toContain('The change may already have happened');
+    expect(loadConversation(DEPLOYMENT_ID)).toEqual([{ role: 'user', content: 'Hello' }]);
+    expect(messages()).toEqual(['Hello']);
+  });
+
   // SPEC R15, R29, R32: a refused stream is not a completed assistant message.
   it('shows an in-band refusal without saving its partial answer', async () => {
     const server = chatRole();

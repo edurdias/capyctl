@@ -2021,16 +2021,13 @@ Removed vllm-nightly
   Published      yes
 ```
 
-Removal asks `remove engine profile vllm-nightly? [y/N]` on a terminal.
-Only `y` or `yes` proceeds; any other answer leaves it unchanged
-(`declined`). Without a terminal it refuses `not_interactive`: review the
-profile with `engine list`, then pass `--yes` to remove it. This uses the
-same confirmation rule as custom-engine registration; ordinary engine add
-still needs no custom-program consent.
+Removal is direct and needs no confirmation, with or without a terminal.
+It accepts `--yes` as a no-op for scripts. Custom-engine registration still
+requires ADR 0031's confirmation (or `--yes`); ordinary engine add needs no
+custom-program consent.
 
-Scripts pass `--yes` to custom add and removal, and add `--json` to get the
-JSON result, for example `"published":"published"` in the record of
-`engine add` and `engine remove`.
+Add `--json` for the JSON result, for example `"published":"published"` in
+the record of `engine add` and `engine remove`.
 
 A profile a deployment still uses is not removed; the command names the
 deployment. `--drain` stops those deployments first. Removing needs CapyCTL

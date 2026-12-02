@@ -891,7 +891,7 @@ alternative, not an exact conversion or a silently rounded allocation.
 | `queue.max_buffered_bytes_total` | 1–536,870,912 bytes (512 MiB) |
 | `queue.request_deadline` | 1–3,600,000 ms (1 hour) |
 | `queue.admission_window` | 1–30,000 ms, and no greater than `queue.request_deadline` |
-| `queue.stream_idle` | 1,000–3,600,000 ms |
+| `queue.stream_idle_timeout` | 1,000–3,600,000 ms |
 | `parked_growth_limit` | `auto`, `off`, 0%–10,000%, or 0–9,223,372,036,854,775,807 bytes |
 | `endpoint_port_range.start`, `endpoint_port_range.end` | 1–65,535, with `end` no smaller than `start` |
 
@@ -903,9 +903,11 @@ allocation. The usual capacity and admission checks still apply.
 Operator messages use MiB below 1 GiB and KiB or bytes below 1 MiB; JSON
 byte fields are unchanged. A headroom warning's remaining reserve is what
 is still required after unmanaged use absorbs the configured reserve.
-Its suggested managed limit uses the current available memory, charged
-deployment memory and remaining reserve, rounded down to integral MiB.
-It does not promise future admission or change the distinction between
+A numeric managed-limit suggestion is shown only when current observations
+prove it admissible, rounded down to integral MiB; otherwise the message
+asks the operator to inspect charges and unmanaged use without proposing
+an unsafe number. Standalone GPU limits are derived, not settable.
+This does not promise future admission or change the distinction between
 structural capacity validation and current free-memory admission.
 
 Standalone YAML uses `host.resource_policy`: it accepts the queue bounds above,

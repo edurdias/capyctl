@@ -495,10 +495,9 @@ fn add_custom_without_a_terminal_needs_yes() {
     );
 }
 
-// T37 T44: refusing noninteractive removal must leave the registered profile
-// intact, just as refusing custom add leaves it unwritten.
+// T37 T44: removal remains noninteractive; --yes is a compatibility no-op.
 #[tokio::test]
-async fn remove_without_a_terminal_needs_yes() {
+async fn remove_without_a_terminal_does_not_need_yes() {
     let dir = private_dir();
     let marker = dir.path().join("ran");
     let venv = venv(dir.path(), &marker);
@@ -512,7 +511,6 @@ async fn remove_without_a_terminal_needs_yes() {
     .await
     .unwrap();
     let custom = custom_engines_beside(&capyctl_config::test_support::host_engines_path(&document));
-    let before = std::fs::read(&custom).unwrap();
     let out = support::capyctl()
         .args([
             "engine",
@@ -525,10 +523,18 @@ async fn remove_without_a_terminal_needs_yes() {
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(23), "{stderr}");
-    assert!(stderr.contains("not_interactive"), "{stderr}");
-    assert!(stderr.contains("--yes"), "{stderr}");
-    assert_eq!(std::fs::read(&custom).unwrap(), before);
+    assert!(out.status.success(), "{stderr}");
+    assert!(!EnginesFile::load(&custom)
+        .unwrap()
+        .profiles
+        .contains_key("sample"));
+    execute(
+        &add_custom(&venv.executable, "sample", &manifest),
+        Some(&document),
+        dir.path(),
+    )
+    .await
+    .unwrap();
     let out = support::capyctl()
         .args([
             "engine",
@@ -553,10 +559,9 @@ async fn remove_without_a_terminal_needs_yes() {
     assert!(!marker.exists());
 }
 
-// T37 T44: the real terminal path prints a default-no question and honors
-// both refusal and explicit consent, for add and remove alike.
+// T37 T44: custom add alone requires explicit terminal consent.
 #[tokio::test]
-async fn custom_add_and_remove_confirm_on_a_terminal() {
+async fn custom_add_confirms_on_a_terminal_but_remove_does_not() {
     use std::io::{Read, Write};
     use std::os::fd::FromRawFd;
     use std::process::Stdio;
@@ -639,13 +644,8 @@ async fn custom_add_and_remove_confirm_on_a_terminal() {
     let (status, text) = answer(add(), "yes");
     assert!(status.success(), "{text}");
     let (status, text) = answer(remove(), "no");
-    assert_eq!(status.code(), Some(2), "{text}");
-    assert!(
-        text.contains("remove engine profile sample? [y/N]"),
-        "{text}"
-    );
-    let (status, text) = answer(remove(), "y");
     assert!(status.success(), "{text}");
+    assert!(!text.contains("[y/N]"), "{text}");
     assert!(!marker.exists());
 }
 

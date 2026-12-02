@@ -627,8 +627,7 @@ enum EngineArgs {
         /// Stop the deployments on this machine that use it first.
         #[arg(long)]
         drain: bool,
-        /// Confirm removal without a terminal. Otherwise asks [y/N] on a
-        /// terminal and refuses without one, like custom-engine add.
+        /// Accepted for compatibility; removal does not ask for confirmation.
         #[arg(long)]
         yes: bool,
     },
@@ -1032,7 +1031,7 @@ enum StopTarget {
         deployment: String,
         /// Stop is asynchronous; --wait is refused. Submit without it, then
         /// use `capyctl status deployment <name>` to observe verified cleanup.
-        #[arg(long)]
+        #[arg(long, hide = true)]
         wait: bool,
     },
     // Owner decision Q7 (kept out of the help text, which users read).

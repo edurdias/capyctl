@@ -209,15 +209,7 @@ pub async fn execute_with(
             add_custom(&target, &request, *yes).await
         }
         Command::EngineList => list(&resolve_target(config, state_dir, env)?).await,
-        Command::EngineRemove { name, drain, yes } => {
-            if !*yes {
-                confirm(
-                    false,
-                    &format!("engine remove {name}"),
-                    &format!("remove engine profile {name}"),
-                    "remove it",
-                )?;
-            }
+        Command::EngineRemove { name, drain, .. } => {
             let target = write_target(config, state_dir, env)?;
             Ok(host_admin::remove(&target, name, *drain, &ControlSocket(&target.socket)).await?)
         }
@@ -429,15 +421,6 @@ async fn add_custom(
 /// ADR 0031 §8: `engine add --custom` asks on a terminal (stdin and stderr,
 /// as [`pick`] checks); without one it needs `--yes`, else `not_interactive`.
 fn confirm_custom(yes: bool) -> Result<(), StructuredError> {
-    confirm(
-        yes,
-        "engine add --custom",
-        "register this custom engine",
-        "register it",
-    )
-}
-
-fn confirm(yes: bool, command: &str, question: &str, action: &str) -> Result<(), StructuredError> {
     use std::io::{BufRead, IsTerminal, Write};
     if yes {
         return Ok(());
@@ -445,23 +428,21 @@ fn confirm(yes: bool, command: &str, question: &str, action: &str) -> Result<(),
     if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
         return Err(error(
             "not_interactive",
-            format!(
-                "{command} asks for confirmation on a terminal; review the requested change \
-                     and pass --yes to {action} without one; nothing was changed"
-            ),
+            "engine add --custom asks for confirmation on a terminal; review the summary \
+             above and pass --yes to register it without one; nothing was written",
         ));
     }
     let mut stderr = std::io::stderr();
-    let _ = write!(stderr, "{question}? [y/N] ");
+    let _ = write!(stderr, "register this custom engine? [y/N] ");
     let _ = stderr.flush();
     let mut line = String::new();
     std::io::stdin()
         .lock()
         .read_line(&mut line)
-        .map_err(|_| error("not_interactive", "no answer; nothing was changed"))?;
+        .map_err(|_| error("not_interactive", "no answer; nothing was written"))?;
     match line.trim().to_ascii_lowercase().as_str() {
         "y" | "yes" => Ok(()),
-        _ => Err(error("declined", "not confirmed; nothing was changed")),
+        _ => Err(error("declined", "not registered; nothing was written")),
     }
 }
 

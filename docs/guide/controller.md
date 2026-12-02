@@ -286,7 +286,7 @@ start a request set off; `operation_id` is then that one.
 
 | Action | What it does | Refused with |
 |---|---|---|
-| `start` | Starts stopped instances and wakes parked ones. Lifts an earlier `stop`. | `503 checkpoint_digest_pending` while the model's files are measured after a create; `503 still_stopping` right after a stop; `409 deployment_already_running` when every targeted instance is already ready and running. Uncertain retained ownership still requires cleanup (`409 runtime_retained`). |
+| `start` | Starts stopped instances and wakes parked ones. Lifts an earlier `stop`. | `503 checkpoint_digest_pending` while the model's files are measured after a create; `503 still_stopping` right after a stop; `409 deployment_already_running` when every targeted instance is recorded as ready and running. Uncertain retained ownership still requires cleanup (`409 runtime_retained`). |
 | `stop` | Stops every instance. Requests are then refused (`409 deployment_stopped`) until a `start`. | |
 | `park` | Parks every ready instance ([Parking](parking.md#park-and-wake)). | `503 unsupported_capability` for `residency: restart_only`. |
 | `preinitialize` | Starts, checks and parks each instance in turn, so the first request only wakes it. | `503 unsupported_capability` for `residency: restart_only`. |
@@ -297,6 +297,8 @@ reports `command_rejected` and exits 2, in text and JSON alike. It creates no
 new operation. Ready siblings do not prevent starting a stopped sibling;
 parked instances wake in place. For groups, an active plan is normal while
 every member is running; uncertain member ownership is not "already running."
+This is ledger evidence, not a new liveness probe of the host. An instance
+start describes only the targeted instance, not its siblings.
 
 Stop is asynchronous. `capyctl stop deployment <name> --wait` is refused
 before any stop is submitted, with CLI exit 2. Submit
@@ -424,6 +426,10 @@ every event about it carry.
 the same key and body, after a pause (a second or two, longer each time).
 When it is `false`, sending it again gets the same answer: fix the request or
 stop.
+
+These are management answers. Inference `504 deadline_exceeded` is instead
+`retryable: false`: work may still be running and must not be automatically
+retried ([Request deadlines](requests.md#when-a-request-is-cut-short)).
 
 | Status | Code | What to do |
 |---|---|---|

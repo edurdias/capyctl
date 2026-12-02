@@ -94,7 +94,9 @@ impl std::fmt::Display for AvailableShortfall {
 pub fn gib(bytes: i64) -> String {
     let bytes = bytes.max(0);
     for (unit, scale) in [("GiB", 1 << 30), ("MiB", 1 << 20), ("KiB", 1 << 10)] {
-        if bytes >= scale {
+        // Promote values whose one-decimal display would round to 1024.
+        if bytes >= scale || (scale > (1 << 10) && bytes >= scale - scale / 20480) {
+            let bytes = bytes.max(scale);
             if scale < (1 << 30) && bytes % scale == 0 {
                 return format!("{} {unit}", bytes / scale);
             }
@@ -189,16 +191,33 @@ pub fn headroom_warning(
     };
     let mut warning = format!(
         "{} memory has {} available{held}, less than its {} managed limit plus its {} remaining \
-         reserve ({}): a deployment near the limit cannot be admitted until {} more is free; \
-         lower the managed limit to at most {}MiB at this snapshot",
+         reserve ({}): a deployment near the limit cannot be admitted until {} more is free",
         local_domain(&limit.domain),
         gib(observation.available_bytes),
         gib(limit.managed_bytes),
         gib(reserve),
         gib(needed),
-        gib(needed - covered),
-        covered.saturating_sub(reserve).max(0) / (1 << 20)
+        gib(needed - covered)
     );
+    let enrolled = limit.domain.starts_with("host/");
+    let suggested_mib = observation.available_bytes.saturating_sub(reserve).max(0) / (1 << 20);
+    if !enrolled && limit.reserve_absorbs_unmanaged {
+        warning.push_str("; a card's limit is derived from the card and is not settable");
+    } else if charged_bytes == 0 && suggested_mib > 0 {
+        let setting = if enrolled {
+            format!(
+                "the host's resource_policy.domains.{}.managed_limit",
+                local_domain(&limit.domain)
+            )
+        } else {
+            "host.resource_policy.memory.system.managed_limit".into()
+        };
+        write!(
+            warning,
+            "; lower {setting} to at most {suggested_mib}MiB at this snapshot"
+        )
+        .expect("writing to a string");
+    }
     if let Some(reason) = outside_processes_reason(observation.outside_processes.as_ref()) {
         write!(warning, "; {reason}").expect("writing to a string");
     }
@@ -522,9 +541,10 @@ fn operator_quantities_preserve_small_nonzero_values() {
         (1, "1 B"),
         (1023, "1023 B"),
         (1024, "1 KiB"),
-        ((1 << 20) - 1, "1024.0 KiB"),
+        ((1 << 20) - 1, "1 MiB"),
         (1 << 20, "1 MiB"),
         (43 << 20, "43 MiB"),
+        ((1 << 30) - 1, "1.0 GiB"),
         (1 << 30, "1.0 GiB"),
     ] {
         assert_eq!(gib(bytes), expected);
@@ -534,7 +554,7 @@ fn operator_quantities_preserve_small_nonzero_values() {
 #[test]
 fn headroom_names_remaining_reserve_and_current_integral_mib_limit() {
     let limit = MemoryLimit {
-        domain: "gpu0".into(),
+        domain: "host/1:h/domain/gpu0".into(),
         managed_bytes: 7936 << 20,
         free_reserve_bytes: 256 << 20,
         reserve_absorbs_unmanaged: true,
@@ -552,15 +572,12 @@ fn headroom_names_remaining_reserve_and_current_integral_mib_limit() {
     assert!(warning.contains("0 B remaining reserve"), "{warning}");
     assert!(warning.contains("43 MiB more"), "{warning}");
     assert!(
-        warning.contains("lower the managed limit to at most 7893MiB at this snapshot"),
+        warning.contains("managed_limit to at most 7893MiB at this snapshot"),
         "{warning}"
     );
     observation.available_bytes += (1 << 20) - 1;
     let warning = headroom_warning(&limit, &observation, 2 << 20).unwrap();
-    assert!(
-        warning.contains("lower the managed limit to at most 7895MiB at this snapshot"),
-        "{warning}"
-    );
+    assert!(!warning.contains("to at most"), "{warning}");
     let limit = MemoryLimit {
         reserve_absorbs_unmanaged: false,
         ..limit
@@ -568,9 +585,20 @@ fn headroom_names_remaining_reserve_and_current_integral_mib_limit() {
     let warning = headroom_warning(&limit, &observation, 0).unwrap();
     assert!(warning.contains("256 MiB remaining reserve"), "{warning}");
     assert!(
-        warning.contains("lower the managed limit to at most 7637MiB at this snapshot"),
+        warning.contains("managed_limit to at most 7637MiB at this snapshot"),
         "{warning}"
     );
+    observation.available_bytes = 0;
+    let warning = headroom_warning(&limit, &observation, 0).unwrap();
+    assert!(!warning.contains("to at most"), "{warning}");
+    let standalone = MemoryLimit {
+        domain: "gpu0".into(),
+        reserve_absorbs_unmanaged: true,
+        ..limit
+    };
+    let warning = headroom_warning(&standalone, &observation, 0).unwrap();
+    assert!(warning.contains("not settable"), "{warning}");
+    assert!(!warning.contains("to at most"), "{warning}");
 }
 
 #[test]

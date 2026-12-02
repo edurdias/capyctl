@@ -332,7 +332,7 @@ role_down() {
   say "role $ROLE down: delete its deployments (--stop), remove its engines, TERM its own PID"
   for d in $DEPLOYS; do c delete deployment "$d" --stop >>"$RES/cli.log" 2>&1; done
   waitgone
-  for d in $PROFILES; do c engine remove "$d" --yes >>"$RES/cli.log" 2>&1; done
+  for d in $PROFILES; do c engine remove "$d" >>"$RES/cli.log" 2>&1; done
   if [ "$PLAN" = 0 ] && [ -f "$ATTEMPT/role.pid" ] && pid=$(cat "$ATTEMPT/role.pid") && [ -r "/proc/$pid/cmdline" ] &&
      tr '\0' ' ' <"/proc/$pid/cmdline" | grep -qF -- "$SD"; then
     kill -TERM "$pid"

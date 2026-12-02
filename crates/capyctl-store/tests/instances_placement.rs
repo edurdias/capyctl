@@ -524,6 +524,34 @@ fn repeated_start_distinguishes_all_ready_from_retained_uncertainty() {
     );
 }
 
+#[test]
+fn an_on_demand_start_racing_readiness_keeps_the_capacity_recheck() {
+    let t = two_hosts("32GiB");
+    let id = t.deploy("deploy", json!({"instances": 2})).deployment_id;
+    all_ready(&t, &id, "start");
+    let error = t
+        .store
+        .accept_scoped_start_command(
+            &t.session,
+            "owner",
+            &id,
+            StartScope::OnDemand,
+            t.revision(&id),
+            "on-demand",
+            NOW,
+            DEADLINE,
+            None,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            capyctl_store::lifecycle::LifecycleError::CapacityBlocked(None)
+        ),
+        "{error}"
+    );
+}
+
 // #344: snapshot hints must use the same ownership evidence as start, not
 // just the Ready label. Reading hints and refused starts release nothing.
 #[test]
@@ -635,8 +663,7 @@ fn a_ready_sibling_does_not_turn_a_partial_start_into_cleanup_guidance() {
     assert!(
         matches!(
             refused,
-            capyctl_store::lifecycle::LifecycleError::CapacityBlocked(_)
-                | capyctl_store::lifecycle::LifecycleError::HostIneligible
+            capyctl_store::lifecycle::LifecycleError::CapacityBlocked(Some(_))
         ),
         "{refused}"
     );

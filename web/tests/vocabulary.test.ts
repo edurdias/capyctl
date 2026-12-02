@@ -198,7 +198,7 @@ describe('refusal vocabulary', () => {
       api_version: '1',
       error: { code: 'deployment_already_running', message: 'already running', retryable: false, operation_id: null, details: {} },
     }));
-    expect(text.reason).toBe('The deployment is already running.');
+    expect(text.reason).toBe('The targeted instances are recorded as running.');
     expect(text.action).toContain('No start is needed');
     expect(text.action).not.toMatch(/cleanup|retry/i);
   });
@@ -211,18 +211,6 @@ describe('refusal vocabulary', () => {
     expect(text.reason).toBe('An earlier failed deployment still owns this name.');
     expect(text.action).toContain('current revision');
     expect(text.action).toContain('--stop');
-  });
-
-  // T37 T44: CLI confirmation refusals use the same plain reason/action
-  // vocabulary if surfaced in an operator-facing error.
-  it.each(['declined', 'not_interactive'])('explains confirmation refusal %s', (code) => {
-    const text = describeRefusal(parseError(400, {
-      api_version: '1',
-      error: { code, message: 'nothing was changed', retryable: false, operation_id: null, details: {} },
-    }));
-    expect(text.reason).not.toBe('nothing was changed');
-    expect(text.reason).toContain('confirm');
-    expect(text.action).toBeTruthy();
   });
 
   // T14: the server's exact field/value/range and decimal-quantity hint stay

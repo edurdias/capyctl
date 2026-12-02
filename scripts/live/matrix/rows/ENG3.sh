@@ -22,10 +22,10 @@ row_main() {
   step add-vllm eng_add "$host" "$(vllm_venv "$host")/bin/vllm" || return 1
   step deploy deploy "$vfix" --activate --wait || return 1
   step owned keep_owned "$dep" ready
-  step remove-in-use refused_with profile_in_use eng_remote "$host" remove vllm --yes || rc=1
+  step remove-in-use refused_with profile_in_use eng_remote "$host" remove vllm || rc=1
   step still-ready wait_state "$dep" ready 30 || rc=1
   step infer infer "$dep" "What is 17+25? Answer with only the number." --expect 42 --max-tokens 1024 || rc=1
-  step remove-drain timed remove-drain eng_remote "$host" remove vllm --drain --yes || rc=1
+  step remove-drain timed remove-drain eng_remote "$host" remove vllm --drain || rc=1
   step stopped wait_state "$dep" stopped 900 || rc=1
   sleep 3
   step cleanup cleanup_check "$dep" "$host" "$EVID/owned-$dep-ready.json" "$EVID/accounting-$dep-ready.json" || rc=1

@@ -12,7 +12,7 @@ export function primaryAction(state: ObservedState): HintedAction | null {
 export function gib(bytes: number): string {
   bytes = Math.max(0, bytes);
   for (const [unit, scale] of [['GiB', 1024 ** 3], ['MiB', 1024 ** 2], ['KiB', 1024]] as const) {
-    if (bytes >= scale) {
+    if (bytes >= scale || (scale > 1024 && Number((bytes / (scale / 1024)).toFixed(1)) >= 1024)) {
       if (unit !== 'GiB' && bytes % scale === 0) return `${bytes / scale} ${unit}`;
       return `${(bytes / scale).toFixed(1)} ${unit}`;
     }

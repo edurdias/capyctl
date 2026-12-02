@@ -1264,7 +1264,9 @@ impl crate::Store {
         let gate = gated.flatten();
         match first {
             Some(start) => Ok(start),
-            None if all_running => Err(LifecycleError::AlreadyRunning),
+            None if all_running && scope != StartScope::OnDemand => {
+                Err(LifecycleError::AlreadyRunning)
+            }
             None if blocked && refusal.is_none() && needs_empty_host => {
                 Err(LifecycleError::StartupRequiresEmptyHost)
             }

@@ -129,7 +129,7 @@ export async function send(attempt: Attempt): Promise<Receipt> {
 // Whether a Retry with the same attempt is offered: the answer was lost, ran
 // out of time, or the server said trying again may help.
 export function retryable(error: ApiError): boolean {
-  return error.status === 0 || error.code === 'deadline_exceeded' || error.retryable;
+  return error.status === 0 || (error.envelope === 'management' && error.code === 'deadline_exceeded') || error.retryable;
 }
 
 // SPEC §§4.1, 6.4: revoking is idempotent on the server (an already revoked

@@ -51,8 +51,8 @@ fn check_bound(path: &str, value: i64, min: i64, max: i64, unit: &str) -> Result
     if !(min..=max).contains(&value) {
         return Err(bound_error(
             path,
-            value,
-            format_args!("{min}..={max}{unit}"),
+            format_args!("{value}{unit}"),
+            format_args!("{min} to {max}{unit}"),
         ));
     }
     Ok(())
@@ -98,7 +98,7 @@ impl ResourceControls {
                 "resource_policy.endpoint_port_range.end",
                 context.endpoint_port_range.end,
                 format_args!(
-                    "{}..={} (resource_policy.endpoint_port_range.start = {})",
+                    "{} to {} (resource_policy.endpoint_port_range.start = {})",
                     context.endpoint_port_range.start,
                     u16::MAX,
                     context.endpoint_port_range.start,
@@ -116,32 +116,33 @@ impl ResourceControls {
             return Err(invalid("resource controls do not match immutable context"));
         }
         for (id, domain) in &self.domains {
+            let id = capyctl_domain::resources::local_domain(id);
             if domain.managed_limit <= 0 {
                 return Err(bound_error(
                     format!("resource_policy.domains.{id}.managed_limit"),
-                    domain.managed_limit,
-                    format_args!("1..={} bytes", i64::MAX),
+                    format_args!("{} bytes", domain.managed_limit),
+                    format_args!("1 to {} bytes", i64::MAX),
                 ));
             }
             if domain.free_reserve < 0 {
                 return Err(bound_error(
                     format!("resource_policy.domains.{id}.free_reserve"),
-                    domain.free_reserve,
-                    format_args!("0..={} bytes", i64::MAX),
+                    format_args!("{} bytes", domain.free_reserve),
+                    format_args!("0 to {} bytes", i64::MAX),
                 ));
             }
             if let Some(value) = domain.host_kv_limit.filter(|value| *value < 0) {
                 return Err(bound_error(
                     format!("resource_policy.domains.{id}.host_kv_limit"),
-                    value,
-                    format_args!("0..={} bytes", i64::MAX),
+                    format_args!("{value} bytes"),
+                    format_args!("0 to {} bytes", i64::MAX),
                 ));
             }
             if let Some(value) = domain.parked_limit.filter(|value| *value < 0) {
                 return Err(bound_error(
                     format!("resource_policy.domains.{id}.parked_limit"),
-                    value,
-                    format_args!("0..={} bytes", i64::MAX),
+                    format_args!("{value} bytes"),
+                    format_args!("0 to {} bytes", i64::MAX),
                 ));
             }
         }
@@ -151,6 +152,10 @@ impl ResourceControls {
                 .iter()
                 .find(|(_, sharing)| **sharing == Sharing::Shared)
             {
+                let id = id
+                    .strip_prefix("host/")
+                    .and_then(|key| key.rsplit_once("/device/"))
+                    .map_or(id.as_str(), |(_, local)| local);
                 return Err(ConfigError::new(
                     ConfigErrorCode::UnsupportedCombination,
                     format!("resource_policy.devices.{id}.sharing"),
@@ -200,7 +205,7 @@ impl ResourceControls {
                 "resource_policy.queue.max_pending_per_deployment",
                 self.queue.max_pending_per_deployment,
                 format_args!(
-                    "0..={} (resource_policy.queue.max_pending_total = {})",
+                    "0 to {} (resource_policy.queue.max_pending_total = {})",
                     self.queue.max_pending_total, self.queue.max_pending_total,
                 ),
             ));
@@ -233,13 +238,13 @@ impl ResourceControls {
                 "resource_policy.queue.admission_window",
                 format_args!("{} ms", self.queue.admission_window_ms),
                 format_args!(
-                    "1..={} ms (resource_policy.queue.request_deadline = {} ms)",
+                    "1 to {} ms (resource_policy.queue.request_deadline = {} ms)",
                     self.queue.request_deadline_ms, self.queue.request_deadline_ms,
                 ),
             ));
         }
         check_bound(
-            "resource_policy.queue.stream_idle",
+            "resource_policy.queue.stream_idle_timeout",
             self.queue.stream_idle_ms,
             1_000,
             3_600_000,
@@ -250,14 +255,14 @@ impl ResourceControls {
                 return Err(bound_error(
                     "resource_policy.parked_growth_limit",
                     format_args!("{percent}%"),
-                    format_args!("0%..={MAX_PERCENT}%"),
+                    format_args!("0% to {MAX_PERCENT}%"),
                 ));
             }
             ParkedGrowthLimit::Bytes(bytes) if bytes < 0 => {
                 return Err(bound_error(
                     "resource_policy.parked_growth_limit",
-                    bytes,
-                    format_args!("0..={} bytes", i64::MAX),
+                    format_args!("{bytes} bytes"),
+                    format_args!("0 to {} bytes", i64::MAX),
                 ));
             }
             _ => {}
