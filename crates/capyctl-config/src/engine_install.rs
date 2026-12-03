@@ -1710,7 +1710,7 @@ fn preview_inner(
     let destination = host.install_root.join(operation.unwrap_or(&spec_digest));
     let source_dir = destination.join("source");
     let downloads_dir = destination.join("downloads");
-    let mut env = BTreeMap::new();
+    let mut env: BTreeMap<String, String> = BTreeMap::new();
     let mut tool_directories = if host.tool_directories.is_empty() {
         vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")]
     } else {
