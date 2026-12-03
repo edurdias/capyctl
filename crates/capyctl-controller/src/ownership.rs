@@ -9,7 +9,7 @@ use capyctl_store::{
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Shared application ownership; guards must never cross an external await.
 pub type SharedCoordinatorState = std::sync::Arc<std::sync::Mutex<OwnedCoordinatorState>>;
@@ -24,22 +24,143 @@ pub enum OwnedStateError {
     Session(#[from] DispatchError),
 }
 
+/// Startup ownership before configuration generation or the first SQLite open.
+/// The same persistent lock inode is reused; dropping a guard never unlinks it.
+pub struct CoordinatorStateLock {
+    state_dir: PathBuf,
+    _lock: ControllerLock,
+}
+
+impl CoordinatorStateLock {
+    /// Validate existing ancestors before creating only missing private
+    /// directories needed to hold `controller.lock` (SPEC §§13.2, 15.2).
+    pub fn bootstrap(state_dir: &Path) -> Result<Self, OwnedStateError> {
+        match fs::symlink_metadata(state_dir) {
+            Ok(_) => return Self::acquire(state_dir),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        let uid = fs::metadata("/proc/self")?.uid();
+        validate_directory_name(state_dir)?;
+        capyctl_launchers::validate_controller_lock_path(&state_dir.join("controller.lock"))?;
+        let mut missing = Vec::new();
+        for ancestor in state_dir.ancestors() {
+            match fs::symlink_metadata(ancestor) {
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => missing.push(ancestor),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        use std::os::unix::fs::DirBuilderExt;
+        for directory in missing.into_iter().rev() {
+            match fs::DirBuilder::new().mode(0o700).create(directory) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.into()),
+            }
+            validate_directory(directory, uid)?;
+        }
+        Self::acquire(state_dir)
+    }
+
+    fn acquire(state_dir: &Path) -> Result<Self, OwnedStateError> {
+        validate_directory(state_dir, fs::metadata("/proc/self")?.uid())?;
+        let lock = ControllerLock::acquire(&state_dir.join("controller.lock"))?;
+        Ok(Self {
+            state_dir: state_dir.to_path_buf(),
+            _lock: lock,
+        })
+    }
+
+    /// Open and migrate once, still without advancing the coordinator session.
+    pub fn open(self) -> Result<LockedCoordinatorStore, OwnedStateError> {
+        let uid = fs::metadata("/proc/self")?.uid();
+        for name in [
+            "srv.sqlite3",
+            "srv.sqlite3-wal",
+            "srv.sqlite3-shm",
+            "srv.sqlite3-journal",
+        ] {
+            validate_database_file(&self.state_dir.join(name), uid)?;
+        }
+        let store = Store::open(&self.state_dir.join("srv.sqlite3"))?;
+        Ok(LockedCoordinatorStore { store, lock: self })
+    }
+}
+
+/// Preparation keeps the connection before its guard in drop order, including
+/// every error before session creation (SPEC §13.2, ADR 0002).
+pub struct LockedCoordinatorStore {
+    store: Store,
+    lock: CoordinatorStateLock,
+}
+
+impl LockedCoordinatorStore {
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    pub fn begin_session(
+        mut self,
+        secrets: SecretsKey,
+    ) -> Result<OwnedCoordinatorState, OwnedStateError> {
+        self.store.set_secrets_key(secrets);
+        let session = self.store.begin_coordinator_session()?;
+        Ok(OwnedCoordinatorState {
+            store: self.store,
+            session,
+            worker_claimed: false,
+            _lock: self.lock,
+        })
+    }
+}
+
+/// A role's additional observation or browser-session connection. Keeping it
+/// alive also keeps the primary owner alive; SQLite always drops first.
+pub struct OwnedStoreConnection {
+    store: Store,
+    _owner: SharedCoordinatorState,
+}
+
+impl OwnedStoreConnection {
+    pub fn open(owner: SharedCoordinatorState) -> Result<Self, OwnedStateError> {
+        let store = {
+            let owned = owner
+                .lock()
+                .map_err(|_| io::Error::other("ownership mutex poisoned"))?;
+            Store::open(&owned._lock.state_dir.join("srv.sqlite3"))?
+        };
+        Ok(Self {
+            store,
+            _owner: owner,
+        })
+    }
+}
+
+impl std::ops::Deref for OwnedStoreConnection {
+    type Target = Store;
+
+    fn deref(&self) -> &Store {
+        &self.store
+    }
+}
+
 /// One store/session pair whose process lock outlives its SQLite connection.
 /// Fields are private, non-extractable, and drop in declaration order.
 pub struct OwnedCoordinatorState {
     store: Store,
     session: CoordinatorSession,
     worker_claimed: bool,
-    _lock: ControllerLock,
+    _lock: CoordinatorStateLock,
 }
 
 impl OwnedCoordinatorState {
     /// For tests only: opens the state directory under an identity key that is
     /// generated here and dies with the process. Nothing it seals can be opened
     /// again after a restart, so a store opened this way could hold engine keys
-    /// that S1r can never recover. `open_with_secrets` is the product
-    /// constructor; this one is hidden rather than renamed because the name is
-    /// spelled in a great many tests.
+    /// that S1r can never recover. Product startup instead acquires a
+    /// `CoordinatorStateLock` and supplies the durable identity key to
+    /// `LockedCoordinatorStore::begin_session`.
     ///
     /// The directory must already exist, be canonical, service-owned and 0700.
     /// Existing SQLite files must be service-owned, single-link regular 0600
@@ -52,39 +173,10 @@ impl OwnedCoordinatorState {
         // caller that never launches an engine still needs one installed rather
         // than a store that fails the first time it is asked. An ephemeral key
         // lives only for this process, so nothing it seals survives a restart;
-        // a server that must outlive one opens with `open_with_secrets`.
-        Self::open_with_secrets(state_dir, SecretsKey::generate_ephemeral())
-    }
-
-    /// Open the state directory and install the identity key that seals every
-    /// per-launch engine key (Spec §3). The key is read from a file outside the
-    /// database, so the database alone never recovers an engine key.
-    pub fn open_with_secrets(
-        state_dir: &Path,
-        secrets: SecretsKey,
-    ) -> Result<Self, OwnedStateError> {
-        let uid = fs::metadata("/proc/self")?.uid();
-        validate_directory(state_dir, uid)?;
-        let lock = ControllerLock::acquire(&state_dir.join("controller.lock"))?;
-        // Only the lock winner may open SQLite (including migrations) or change
-        // the durable session. Validate every SQLite leaf before any DB effect.
-        for name in [
-            "srv.sqlite3",
-            "srv.sqlite3-wal",
-            "srv.sqlite3-shm",
-            "srv.sqlite3-journal",
-        ] {
-            validate_database_file(&state_dir.join(name), uid)?;
-        }
-        let mut store = Store::open(&state_dir.join("srv.sqlite3"))?;
-        store.set_secrets_key(secrets);
-        let session = store.begin_coordinator_session()?;
-        Ok(Self {
-            store,
-            session,
-            worker_claimed: false,
-            _lock: lock,
-        })
+        // product startup supplies the durable identity key instead.
+        CoordinatorStateLock::acquire(state_dir)?
+            .open()?
+            .begin_session(SecretsKey::generate_ephemeral())
     }
 
     /// SPEC §10 (owner decision 2026-10-18): a standalone role, whose engines
@@ -133,7 +225,7 @@ fn unsafe_path(at: &Path, why: &str) -> io::Error {
     )
 }
 
-fn validate_directory(path: &Path, uid: u32) -> io::Result<()> {
+fn validate_directory_name(path: &Path) -> io::Result<()> {
     let text = path
         .to_str()
         .ok_or_else(|| unsafe_path(path, "the path is not valid UTF-8"))?;
@@ -149,6 +241,11 @@ fn validate_directory(path: &Path, uid: u32) -> io::Result<()> {
             "the path must be absolute and normalized",
         ));
     }
+    Ok(())
+}
+
+fn validate_directory(path: &Path, uid: u32) -> io::Result<()> {
+    validate_directory_name(path)?;
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_dir() || metadata.uid() != uid {
         return Err(unsafe_path(path, "not a directory owned by you"));

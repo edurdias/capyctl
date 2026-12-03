@@ -44,6 +44,17 @@ fn from_newer_version(message: String) -> StructuredError {
         message,
     }
 }
+
+fn owned_state_refused(failure: capyctl_controller::OwnedStateError) -> StructuredError {
+    match failure {
+        // SPEC §13.2 / T33: say what happened and how to recover.
+        capyctl_controller::OwnedStateError::Store(
+            incompatible @ (capyctl_store::StoreError::FromNewerVersion { .. }
+            | capyctl_store::StoreError::IncompatiblePrereleaseSchema { .. }),
+        ) => from_newer_version(incompatible.to_string()),
+        _ => error("Controller state is unsafe or already owned"),
+    }
+}
 /// SPEC §4.1, ADR 0016 (owner decision 2026-09-24): the one line a host role
 /// logs when the controller answers that its certificate is revoked, before it
 /// exits with [`crate::output::ExitCode::HOST_REVOKED`] instead of retrying.
@@ -355,6 +366,8 @@ fn initialize(root: &Path, role: InitTarget, output: &Path) -> Result<Value, Str
         }
     }
     // SPEC §15.3: complete semantic validation before creating any state.
+    capyctl_launchers::validate_controller_lock_path(&root.join("identity/identity.lock"))
+        .map_err(|failure| error(&failure.to_string()))?;
     private_dir(root)?;
     private_dir(&root.join("identity"))?;
     let storage = IdentityDirectory::open(&root.join("identity"))
@@ -518,13 +531,16 @@ pub(crate) fn load_source(
 /// keeps every commit `synchronous=FULL`: a lost grant would leave an engine
 /// running a request no lease accounts for.
 fn server_owned_state(
-    state_dir: &Path,
+    ownership: capyctl_controller::ownership::CoordinatorStateLock,
     secrets: capyctl_store::secrets::SecretsKey,
 ) -> Result<OwnedCoordinatorState, capyctl_controller::OwnedStateError> {
-    OwnedCoordinatorState::open_with_secrets(state_dir, secrets)
+    ownership.open()?.begin_session(secrets)
 }
 
-async fn serve_server(config: ServerConfig) -> Result<Value, StructuredError> {
+async fn serve_server(
+    config: ServerConfig,
+    ownership: capyctl_controller::ownership::CoordinatorStateLock,
+) -> Result<Value, StructuredError> {
     let storage = IdentityDirectory::open(&config.identity_dir).map_err(|e| {
         identity_refused(
             "Server identity",
@@ -556,14 +572,7 @@ async fn serve_server(config: ServerConfig) -> Result<Value, StructuredError> {
     )
     .map_err(|_| unavailable())?;
     let owner = Arc::new(Mutex::new(
-        server_owned_state(&config.state_dir, secrets).map_err(|failure| match failure {
-            // SPEC §13.2 / T33: say what happened and how to recover.
-            capyctl_controller::OwnedStateError::Store(
-                incompatible @ (capyctl_store::StoreError::FromNewerVersion { .. }
-                | capyctl_store::StoreError::IncompatiblePrereleaseSchema { .. }),
-            ) => from_newer_version(incompatible.to_string()),
-            _ => error("Controller state is unsafe or already owned"),
-        })?,
+        server_owned_state(ownership, secrets).map_err(owned_state_refused)?,
     ));
     let ca_pem = ca.certificate_pem().to_owned();
     let authority = Arc::new(EnrollmentAuthority::new(owner.clone(), ca));
@@ -802,9 +811,9 @@ async fn serve_server(config: ServerConfig) -> Result<Value, StructuredError> {
     // ADR 0040 §§2, 7: the role's one session verifier, on its own
     // connection to the store the owner holds. Opening it deletes the
     // sessions and sign-in links another admin token issued.
-    let session_verifier = capyctl_management::ui_sessions::SessionVerifier::open(
+    let session_verifier = capyctl_management::ui_sessions::SessionVerifier::open_owned(
         management_credentials(&credentials)?,
-        capyctl_store::Store::open(&config.state_dir.join("srv.sqlite3"))
+        capyctl_controller::ownership::OwnedStoreConnection::open(owner.clone())
             .map_err(|_| unavailable())?,
     )
     .map_err(|_| unavailable())?;
@@ -1059,6 +1068,7 @@ async fn serve_host(
     mut config: HostConfig,
     document: PathBuf,
     engines: PathBuf,
+    storage: IdentityDirectory,
 ) -> Result<Value, StructuredError> {
     let resource_policy = config
         .document
@@ -1093,14 +1103,6 @@ async fn serve_host(
         capyctl_agent::device_domains::check_device_policy(policy, &shape)
             .map_err(|message| error(&message))?;
     }
-    let storage = IdentityDirectory::open(&config.identity_dir).map_err(|e| {
-        identity_refused(
-            "Host identity",
-            &config.identity_dir,
-            &e,
-            "; run join host before startup",
-        )
-    })?;
     let identity = PendingEnrollment::load(&storage).map_err(|_| {
         error(
             "Host is not enrolled or its identity needs recovery; run join host with an invitation",
@@ -1516,24 +1518,20 @@ pub async fn execute(invocation: &Invocation, root: &Path) -> Result<Value, Stru
             })?;
             let named = crate::engine::named_role_document(invocation.config.as_deref(), &role_env);
             let path = named.clone().unwrap_or_else(|| implicit(root, label));
-            if named.is_none()
+            let missing_config = named.is_none()
                 && fs::symlink_metadata(&path)
-                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-            {
-                initialize(
-                    root,
-                    if *role == Role::Server {
-                        InitTarget::Server
-                    } else {
-                        InitTarget::Host
-                    },
-                    &path,
-                )?;
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+            // SPEC §15.2: server defaults are resolved without generating
+            // identity or configuration before controller ownership.
+            let source = if missing_config {
                 if *role == Role::Host {
+                    initialize(root, InitTarget::Host, &path)?;
                     return Err(error("Created an offline host template; run join host with an invitation before starting"));
                 }
-            }
-            let source = read_config(&path)?;
+                ServerConfig::template(root)
+            } else {
+                read_config(&path)?
+            };
             if *role == Role::Server {
                 // Design §9: a bad `--listen` or CAPYCTL_INFERENCE_ADDR refuses
                 // before the document is touched.
@@ -1614,11 +1612,38 @@ pub async fn execute(invocation: &Invocation, root: &Path) -> Result<Value, Stru
                         ))
                     })?;
                 }
+                let ownership = capyctl_controller::ownership::CoordinatorStateLock::bootstrap(
+                    &config.state_dir,
+                )
+                .map_err(owned_state_refused)?;
+                if missing_config {
+                    initialize(root, InitTarget::Server, &path)?;
+                }
                 // Owner decision 2026-09-26: client commands run later on
                 // this machine without --config find this server.
                 crate::local_role::record_document(root, "server", named.as_deref());
-                serve_server(config).await
+                serve_server(config, ownership).await
             } else {
+                // SPEC §§4.1, 13.2 / T04: the host uses its existing identity
+                // flock, not a controller session. Take it before registration
+                // migration, environment probes and managed-runtime refresh.
+                let document = capyctl_config::parse_document(&source)
+                    .and_then(|document| overrides.apply_and_validate(document))
+                    .and_then(|document| HostConfig::parse(&document.to_string()))
+                    .map_err(|failure| error(&format!("Invalid host configuration: {failure}")))?;
+                let document = match state_dir_override(invocation, &document.state_dir) {
+                    Some(dir) => document.with_state_dir(dir),
+                    None => document,
+                };
+                let storage =
+                    IdentityDirectory::open(&document.identity_dir).map_err(|failure| {
+                        identity_refused(
+                            "Host identity",
+                            &document.identity_dir,
+                            &failure,
+                            "; run join host before startup",
+                        )
+                    })?;
                 // ADR 0018 §2: the host document merged with its `engines.yaml`,
                 // resolved by the same rule as `capyctl engine`; the document
                 // itself was already read above for the size and existence
@@ -1677,7 +1702,7 @@ pub async fn execute(invocation: &Invocation, root: &Path) -> Result<Value, Stru
                 // machine without --config (`capyctl engine`, `config show`)
                 // finds this host's document.
                 crate::local_role::record_document(root, "host", named.as_deref());
-                serve_host(host, path.clone(), engines).await
+                serve_host(host, path.clone(), engines, storage).await
             }
         }
         Command::Join { join_file, recover } => {
@@ -1978,7 +2003,7 @@ mod ledger_tests {
         let root = tempfile::tempdir_in(std::env::var_os("HOME").unwrap()).unwrap();
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let owned = server_owned_state(
-            root.path(),
+            capyctl_controller::ownership::CoordinatorStateLock::bootstrap(root.path()).unwrap(),
             capyctl_store::secrets::SecretsKey::generate_ephemeral(),
         )
         .unwrap();

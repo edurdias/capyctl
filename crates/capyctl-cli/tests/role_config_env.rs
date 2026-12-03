@@ -62,6 +62,8 @@ fn a_host_named_by_capyctl_config_reads_the_state_engines_file() {
     let root = private_dir();
     mkdir(&root.path().join("home"));
     mkdir(&root.path().join("state"));
+    // SPEC §§4.1, 13.1 / T01: registry reads now follow identity custody.
+    mkdir(&root.path().join("state/identity"));
     let dir = root.path().join("etc");
     mkdir(&dir);
     let document = dir.join("x.yaml");
@@ -83,6 +85,8 @@ fn a_host_without_a_named_document_reads_the_state_engines_file() {
     let state = root.path().join("state");
     mkdir(&root.path().join("home"));
     mkdir(&state.join("config"));
+    // SPEC §§4.1, 13.1 / T01: registry reads now follow identity custody.
+    mkdir(&state.join("identity"));
     // The implicit host document, as `init host` writes it.
     std::fs::write(
         state.join("config/host.yaml"),

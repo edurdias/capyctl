@@ -97,13 +97,29 @@ enum Revocation {
     All,
 }
 
+enum SessionStore {
+    Direct(Store),
+    Owned(capyctl_controller::ownership::OwnedStoreConnection),
+}
+
+impl std::ops::Deref for SessionStore {
+    type Target = Store;
+
+    fn deref(&self) -> &Store {
+        match self {
+            Self::Direct(store) => store,
+            Self::Owned(store) => store,
+        }
+    }
+}
+
 /// ADR 0040 §2: the role's one session verifier, shared by every router of
 /// its management listener.
 pub struct SessionVerifier {
     admin: ManagementCredentials,
     /// ADR 0040 §7: the fingerprint of the admin token's digest.
     fingerprint: Digest,
-    store: Arc<Mutex<Store>>,
+    store: Arc<Mutex<SessionStore>>,
     table: RwLock<HashMap<Digest, UiSession>>,
     revocations: broadcast::Sender<Revocation>,
     exchanges: Arc<Semaphore>,
@@ -121,6 +137,22 @@ impl SessionVerifier {
     /// to the role's store. Deletes every session and sign-in link issued
     /// under another admin token, then loads the session table.
     pub fn open(admin: ManagementCredentials, store: Store) -> Result<Arc<Self>, StoreError> {
+        Self::open_store(admin, SessionStore::Direct(store))
+    }
+
+    /// Keep controller ownership through the browser connection's destruction,
+    /// even when a management router outlives its role handle (SPEC §13.2).
+    pub fn open_owned(
+        admin: ManagementCredentials,
+        store: capyctl_controller::ownership::OwnedStoreConnection,
+    ) -> Result<Arc<Self>, StoreError> {
+        Self::open_store(admin, SessionStore::Owned(store))
+    }
+
+    fn open_store(
+        admin: ManagementCredentials,
+        store: SessionStore,
+    ) -> Result<Arc<Self>, StoreError> {
         let fingerprint: Digest = sha256(&admin.digest);
         store.sweep_ui_credentials(&fingerprint)?;
         let table = store.ui_session_digests()?.into_iter().collect();
@@ -608,6 +640,39 @@ mod tests {
             Store::open_in_memory().unwrap(),
         )
         .unwrap()
+    }
+
+    // T04 T33: an outstanding browser write owns its connection after the
+    // verifier/router has dropped, so controller ownership must outlive it.
+    #[test]
+    fn browser_connection_retains_the_controller_guard_until_its_last_user_drops() {
+        use capyctl_controller::ownership::{CoordinatorStateLock, OwnedStoreConnection};
+        use capyctl_controller::OwnedCoordinatorState;
+        let root = tempfile::tempdir_in(std::env::var_os("HOME").unwrap()).unwrap();
+        let owner = Arc::new(Mutex::new(
+            OwnedCoordinatorState::open(root.path()).unwrap(),
+        ));
+        let verifier = SessionVerifier::open_owned(
+            ManagementCredentials::from_trusted_resolver(
+                "management-credential-012345678901234567890",
+                "inference-credential-0123456789012345678901",
+            )
+            .unwrap(),
+            OwnedStoreConnection::open(owner.clone()).unwrap(),
+        )
+        .unwrap();
+        let pending_write = verifier.store.clone();
+        drop(verifier);
+        drop(owner);
+        assert!(CoordinatorStateLock::bootstrap(root.path()).is_err());
+        assert!(pending_write
+            .lock()
+            .unwrap()
+            .ui_session_digests()
+            .unwrap()
+            .is_empty());
+        drop(pending_write);
+        assert!(CoordinatorStateLock::bootstrap(root.path()).is_ok());
     }
 
     // ADR 0040 §§5–6 / KTD7 / T16: concurrent exchanges and revoke-all

@@ -56,44 +56,64 @@ pub enum LoadOutcome {
     },
 }
 
-/// Resolve startup config for `kind` (SPEC §15.2 matrix).
-///
-/// `explicit` is the `--config` path when given; otherwise the implicit
-/// role config at `<state_dir>/config/<kind>.yaml` is loaded or generated.
+/// A validated startup document, resolved without creating state (SPEC §15.2).
+pub struct StartupDocument {
+    pub path: PathBuf,
+    pub text: String,
+    pub needs_generation: bool,
+}
+
+/// Read existing configuration or render the implicit default without writing.
+pub fn read_startup_document(
+    kind: ConfigKind,
+    explicit: Option<&Path>,
+    state_dir: &Path,
+) -> Result<StartupDocument, ConfigError> {
+    let path = explicit
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| implicit_config_path(kind, state_dir));
+    let (text, needs_generation) = if let Some(explicit) = explicit {
+        if !explicit.exists() {
+            return Err(ConfigError::new(
+                ConfigErrorCode::Io,
+                "config",
+                format!(
+                    "explicit config path `{}` does not exist",
+                    explicit.display()
+                ),
+            ));
+        }
+        (read_config(&path)?, false)
+    } else if path.exists() {
+        (read_config(&path)?, false)
+    } else {
+        (render_default(kind, state_dir)?, true)
+    };
+    crate::strict_yaml::validate(&text, kind)?;
+    Ok(StartupDocument {
+        path,
+        text,
+        needs_generation,
+    })
+}
+
+/// Resolve startup config for `kind`, generating only an implicit default.
 pub fn resolve_startup(
     kind: ConfigKind,
     explicit: Option<&Path>,
     state_dir: &Path,
 ) -> Result<LoadOutcome, ConfigError> {
-    match explicit {
-        Some(path) => {
-            if !path.exists() {
-                return Err(ConfigError::new(
-                    ConfigErrorCode::Io,
-                    "config",
-                    format!("explicit config path `{}` does not exist", path.display()),
-                ));
-            }
-            let text = read_config(path)?;
-            crate::strict_yaml::validate(&text, kind)?;
-            Ok(LoadOutcome::Loaded(path.to_string_lossy().into_owned()))
-        }
-        None => {
-            let config_path = implicit_config_path(kind, state_dir);
-            if config_path.exists() {
-                let text = read_config(&config_path)?;
-                crate::strict_yaml::validate(&text, kind)?;
-                Ok(LoadOutcome::Loaded(
-                    config_path.to_string_lossy().into_owned(),
-                ))
-            } else {
-                let (config_path, created_identity, _bytes) = create_default(kind, state_dir)?;
-                Ok(LoadOutcome::Generated {
-                    config_path,
-                    created_identity,
-                })
-            }
-        }
+    let document = read_startup_document(kind, explicit, state_dir)?;
+    if document.needs_generation {
+        let (config_path, created_identity, _) = create_default(kind, state_dir)?;
+        Ok(LoadOutcome::Generated {
+            config_path,
+            created_identity,
+        })
+    } else {
+        Ok(LoadOutcome::Loaded(
+            document.path.to_string_lossy().into_owned(),
+        ))
     }
 }
 
@@ -109,14 +129,7 @@ pub fn generate_default(
     create_default(kind, state_dir).map(|(path, _created_identity, bytes)| (path, bytes))
 }
 
-/// Shared generation pipeline: kind check, private state root, render and
-/// validate (no side effects yet), credentials (once), atomic config write.
-///
-/// Returns `(config_path, created_identity, config_bytes)`.
-fn create_default(
-    kind: ConfigKind,
-    state_dir: &Path,
-) -> Result<(PathBuf, bool, Vec<u8>), ConfigError> {
+fn render_default(kind: ConfigKind, state_dir: &Path) -> Result<String, ConfigError> {
     if kind != ConfigKind::Standalone {
         return Err(ConfigError::new(
             ConfigErrorCode::UnsupportedCombination,
@@ -127,12 +140,18 @@ fn create_default(
             ),
         ));
     }
-    ensure_private_dir(state_dir).map_err(io_err)?;
-    let yaml = render_standalone(state_dir);
-    // Integration check: a generated document must pass Task 3 validation
-    // before any file or directory is created (validate before side
-    // effects, SPEC §15.3).
+    Ok(render_standalone(state_dir))
+}
+
+/// Shared generation pipeline: render and validate before the first write,
+/// credentials once, then atomic config creation (SPEC §§15.2, 15.3).
+fn create_default(
+    kind: ConfigKind,
+    state_dir: &Path,
+) -> Result<(PathBuf, bool, Vec<u8>), ConfigError> {
+    let yaml = render_default(kind, state_dir)?;
     crate::strict_yaml::validate(&yaml, kind)?;
+    ensure_private_dir(state_dir).map_err(io_err)?;
 
     // Credential-once: if a concurrent start already wrote them, this is a
     // no-op. The generated config references `identity_dir`, not secrets.
@@ -325,6 +344,35 @@ mod tests {
             std::env::temp_dir().join(format!("capyctl-defaults-{}-{nanos}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    // T02 T03: document validation before ownership generates nothing and
+    // preserves the explicit-file refusal used by ordinary startup.
+    #[test]
+    fn startup_resolution_is_non_writing_and_preserves_explicit_errors() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("absent");
+        let document = read_startup_document(ConfigKind::Standalone, None, &state).unwrap();
+        assert!(document.needs_generation);
+        assert_eq!(document.path, state.join("config/standalone.yaml"));
+        assert!(!state.exists());
+        let missing = root.path().join("missing.yaml");
+        let error = read_startup_document(ConfigKind::Standalone, Some(&missing), &state)
+            .err()
+            .unwrap();
+        assert_eq!(error.code, ConfigErrorCode::Io);
+        assert_eq!(
+            error.detail,
+            format!(
+                "explicit config path `{}` does not exist",
+                missing.display()
+            )
+        );
+        assert!(!state.exists());
+        let (_, bytes) = generate_default(ConfigKind::Standalone, &state).unwrap();
+        let document = read_startup_document(ConfigKind::Standalone, None, &state).unwrap();
+        assert!(!document.needs_generation);
+        assert_eq!(document.text.as_bytes(), bytes);
     }
 
     // T02 T03 (SPEC §15.3): the generated standalone document states nothing the

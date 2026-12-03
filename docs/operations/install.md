@@ -275,6 +275,55 @@ who can write there could replace the lock. That rules out `/tmp`; for a test
 run, use a directory under your home, such as `mkdir -m 700 ~/capyctl-test` with
 `--state-dir ~/capyctl-test/state`.
 
+### Startup ownership and duplicate starts
+
+I stop the running role before replacing its binary or preparing its state for
+an upgrade. Standalone now acquires the existing
+`<state root>/server/controller.lock` before generating defaults or credentials,
+opening or migrating SQLite, copying legacy registrations, refreshing runtime
+helpers, probing configured installations, creating the sealing key or starting
+a coordinator session. The server takes `<state_dir>/controller.lock` before
+its default generation, identity preparation and discovery records. A host uses
+its existing `<state_dir>/identity/identity.lock` before registration migration,
+installation probes and runtime preparation; its journal lock remains unchanged.
+
+On an already prepared root, a refused duplicate start leaves the state tree
+unchanged. A genuinely new root needs one exception: after validating existing
+protected ancestors, startup creates only the missing private directories needed
+to hold the same lock and, when absent, its empty lock file. It never repairs an
+existing directory's permissions to obtain ownership. Ordinary single-owner
+startup still generates and prepares the same files and uses the same sessions
+(SPEC §§13.2, 15.2; ADR 0002).
+
+I never delete or recreate `controller.lock` to clear a stale owner, and I do
+not hold that exact lock in an outer launcher that then starts CapyCTL: the
+role's separate open would conflict. The lock is a non-blocking exclusive
+advisory `flock`, not a PID marker. An empty file does not prove a live owner.
+The kernel releases the flock when its process exits; the next start reuses the
+same inode. The role keeps it until its SQLite connections have dropped,
+including preparation failures and retained observation or management handles.
+
+If startup crashes immediately after locking, before preparation, only the
+minimal directories and lock file remain. Later preparation before SQLite opens
+may already have generated configuration and credentials. If it fails after
+generation but before starting a session, I keep those files and start again
+after fixing the reported cause: startup reuses the credentials and does not
+advance a session until preparation succeeds. Once SQLite has opened, its normal
+transactional crash recovery still applies. Neither window needs a lock or identity replaced.
+
+This is ownership of cooperating role startup, not a sandbox against the service
+user or arbitrary SQLite and registration writers. A supervisor that prepares
+registrations itself still serializes those writes with its own private outer
+lock across preparation and the role lifetime. A separate compatibility preflight
+does not reserve ownership or make an older store reader safe.
+
+The regression tests exercise refused starts of the **same binary**, including a
+helper that would otherwise need repair; they do not establish different-binary
+or different-runtime-manifest contention. Older contenders, including 0.1.12 and
+0.2.0, retain their old pre-lock writes even when the new winner locks early.
+I upgrade every possible contender and stop the old role before an upgrade;
+upgrading only one executable cannot repair another executable's ordering.
+
 ### The managed runtime directory
 
 The engine imports CapyCTL's own Python from the runtime directory, so a module
@@ -1463,6 +1512,12 @@ Running engines imported the previous runtime helpers when they launched; the
 new helpers apply to launches from the restart on. If a release's notes say
 its helpers or the engine control contract changed incompatibly, drain the
 host before upgrading instead.
+
+I also replace or disable older copies used by supervisors and direct launches.
+The early-lock fix uses the same lock location, inode and flock semantics as
+older releases, but an old contender can still write before attempting it. I
+never rely on the new winner to make an old duplicate start safe. The fix changes
+no protocol, migration stamp, schema or durable session format (ADR 0017 §2).
 
 After a restart, check that each deployment is back to its prior state
 (`capyctl status deployment <id>`). If one is not, read its status reason before

@@ -1034,6 +1034,13 @@ fn a_started_host_serves_its_control_socket() {
 fn a_host_whose_device_domain_no_gpu_backs_refuses_to_start() {
     let temp = root();
     let state = temp.path().join("host-state");
+    // SPEC §4.1 / T22: take real identity custody before device admission.
+    let initialized = cli(&state, &["init", "host"]);
+    assert!(
+        initialized.status.success(),
+        "{}",
+        String::from_utf8_lossy(&initialized.stderr)
+    );
     let golden: serde_json::Value = serde_json::from_str(include_str!(
         "../../capyctl-config/tests/fixtures/effective-vllm-golden.json"
     ))

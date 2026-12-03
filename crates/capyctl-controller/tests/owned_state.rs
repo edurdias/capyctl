@@ -172,3 +172,77 @@ fn child_process_cannot_start_a_second_session() {
     assert!(status.success());
     assert_eq!(snapshot(dir.path()), before);
 }
+
+// T02 T04 T33: the pre-store crash window leaves only private directories and
+// the same lock inode. No configuration, key, store or session is generated.
+#[test]
+fn early_ownership_bootstraps_only_missing_directories_and_reuses_the_inode() {
+    use capyctl_controller::ownership::CoordinatorStateLock;
+    let root = state_dir();
+    let directory = root.path().join("new/server");
+    let guard = CoordinatorStateLock::bootstrap(&directory).unwrap();
+    assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+    assert!(!directory.join("srv.sqlite3").exists());
+    let lock = directory.join("controller.lock");
+    let inode = fs::metadata(&lock).unwrap().ino();
+    assert!(CoordinatorStateLock::bootstrap(&directory).is_err());
+    drop(guard);
+    let next = CoordinatorStateLock::bootstrap(&directory).unwrap();
+    assert_eq!(fs::metadata(lock).unwrap().ino(), inode);
+    assert_eq!(fs::metadata(&directory).unwrap().mode() & 0o777, 0o700);
+    drop(next);
+}
+
+// T03 T37: no mkdir or chmod is allowed before the existing ancestor chain
+// has passed the protected-path rule.
+#[test]
+fn bootstrap_refuses_unsafe_ancestors_before_creating_anything() {
+    use capyctl_controller::ownership::CoordinatorStateLock;
+    let root = state_dir();
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o770)).unwrap();
+    assert!(CoordinatorStateLock::bootstrap(&root.path().join("absent/server")).is_err());
+    assert!(!root.path().join("absent").exists());
+    assert_eq!(fs::metadata(root.path()).unwrap().mode() & 0o777, 0o770);
+}
+
+// T04 T33: preparation is still ownership, but not yet a coordinator session.
+// An early failure drops SQLite before releasing the lock and a retry starts
+// the first session, not an extra recovery epoch.
+#[test]
+fn preparation_failure_keeps_ownership_until_its_connection_drops() {
+    use capyctl_controller::ownership::CoordinatorStateLock;
+    let root = state_dir();
+    let preparing = CoordinatorStateLock::bootstrap(root.path())
+        .unwrap()
+        .open()
+        .unwrap();
+    assert!(CoordinatorStateLock::bootstrap(root.path()).is_err());
+    let db = rusqlite::Connection::open(root.path().join("srv.sqlite3")).unwrap();
+    assert_eq!(
+        db.query_row("SELECT epoch FROM coordinator_session", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    drop(db);
+    drop(preparing);
+    let owner = OwnedCoordinatorState::open(root.path()).unwrap();
+    assert_eq!(owner.session().epoch(), 1);
+}
+
+// T04 T33: every role-owned extra connection extends the process guard,
+// including when its original role/owner handle has already gone away.
+#[test]
+fn additional_connection_retains_ownership_through_sqlite_destruction() {
+    use capyctl_controller::ownership::{CoordinatorStateLock, OwnedStoreConnection};
+    let root = state_dir();
+    let owner = std::sync::Arc::new(std::sync::Mutex::new(
+        OwnedCoordinatorState::open(root.path()).unwrap(),
+    ));
+    let connection = OwnedStoreConnection::open(owner.clone()).unwrap();
+    drop(owner);
+    assert_eq!(connection.deployment_count().unwrap(), 0);
+    assert!(CoordinatorStateLock::bootstrap(root.path()).is_err());
+    drop(connection);
+    assert!(CoordinatorStateLock::bootstrap(root.path()).is_ok());
+}

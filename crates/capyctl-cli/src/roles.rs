@@ -18,7 +18,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use capyctl_config::defaults::{resolve_startup, LoadOutcome};
+use capyctl_config::defaults::resolve_startup;
 use capyctl_config::effective::ModelSource;
 use capyctl_config::engine_policy::Engine;
 pub use capyctl_config::model_settings::ModelOverrides;
@@ -172,7 +172,7 @@ pub struct App {
     _coordinator: OwnedCoordinator,
     /// A separate read-only connection for direct observation in tests. It never
     /// writes: the coordinator is the only writer.
-    pub store: Rc<Store>,
+    pub store: Rc<capyctl_controller::ownership::OwnedStoreConnection>,
     /// ADR 0018 §5: the embedded host's installations and the host document
     /// they publish. Deployments are qualified against that document, so it is
     /// kept rather than recomposed per request — recomposing risks declaring
@@ -1926,13 +1926,10 @@ async fn start_standalone_inner(
 /// the engine work they account for; its request ledger commits with
 /// `synchronous=NORMAL` ([`capyctl_store::RequestLedgerSync::LocalEnginesOnly`]).
 fn standalone_owned_state(
-    state_dir: &Path,
+    preparing: capyctl_controller::ownership::LockedCoordinatorStore,
     secrets: SecretsKey,
 ) -> Result<OwnedCoordinatorState, capyctl_controller::OwnedStateError> {
-    Ok(
-        OwnedCoordinatorState::open_with_secrets(&state_dir.join("server"), secrets)?
-            .with_local_engines_only(),
-    )
+    Ok(preparing.begin_session(secrets)?.with_local_engines_only())
 }
 
 /// SPEC §15.2 (existing identity mismatched: fail for recovery): a standalone
@@ -1980,7 +1977,11 @@ async fn start_standalone_in(
     //
     // SPEC §15.2 (R13): an explicit `--config` that is missing or invalid is an
     // error here; it is never replaced by a generated default.
-    let outcome = resolve_startup(ConfigKind::Standalone, config, state_dir)?;
+    let capyctl_config::defaults::StartupDocument {
+        path,
+        text,
+        needs_generation,
+    } = capyctl_config::defaults::read_startup_document(ConfigKind::Standalone, config, state_dir)?;
     // SPEC §10 (W10): the switch drain bound, `server.switching.drain_timeout`
     // of the standalone document; 30 s when it names none.
     let (
@@ -1995,14 +1996,10 @@ async fn start_standalone_in(
         group_stall_timeout,
         (server_tracing, host_tracing),
     ) = {
-        let path = match &outcome {
-            LoadOutcome::Loaded(path) => PathBuf::from(path),
-            LoadOutcome::Generated { config_path, .. } => config_path.clone(),
-        };
+        // SPEC §§15.2–15.3: resolve and validate without generating defaults.
         let absolute = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
         let config_dir = absolute(path.parent().unwrap_or(Path::new(".")));
         let load = || -> Result<_, StartError> {
-            let text = std::fs::read_to_string(&path)?;
             let invalid =
                 |error: capyctl_config::ConfigError| StartError::Config(overrides.annotate(error));
             // Owner decision 2026-09-25: the generic overrides are applied to
@@ -2116,7 +2113,7 @@ async fn start_standalone_in(
     {
         capyctl_config::defaults::create_standalone_credentials(state_dir)?;
     }
-    let store = Rc::new(Store::open(&db_path)?);
+    let preparing = ownership.open()?;
     let api_key = read_api_key(state_dir)?;
 
     // SPEC §8 (amended 2026-10-01): what this host publishes about its engines
@@ -2217,12 +2214,10 @@ async fn start_standalone_in(
         normalize_standalone_host_policy(&host)?
     };
 
-    // SPEC §15.2 (existing identity mismatched: fail for recovery): state
-    // created under another hostname is refused here, before the secrets
-    // key, the owned state or any policy is written, instead of failing later
-    // as an opaque resource policy revision conflict.
+    // SPEC §15.2: check the existing host identity before key creation or
+    // session advancement, using the already-owned preparation connection.
     check_host_name(
-        &store,
+        preparing.store(),
         inventory
             .as_ref()
             .map(|published| published.host_id.as_str()),
@@ -2232,11 +2227,12 @@ async fn start_standalone_in(
     // file beside the database, not in it, and it has to outlive the process or a
     // restart could not authenticate against an engine it left running.
     let secrets = SecretsKey::load_or_create(&state_dir.join("identity").join("secrets.key"))?;
-    // The coordinator opens the durable state itself and holds the controller lock
-    // for as long as it runs, so nothing else may act as an authority over it.
     let owner = Arc::new(std::sync::Mutex::new(standalone_owned_state(
-        state_dir, secrets,
+        preparing, secrets,
     )?));
+    let store = Rc::new(capyctl_controller::ownership::OwnedStoreConnection::open(
+        owner.clone(),
+    )?);
     // SPEC §8.2 / T21 (owner decision 2026-09-25): the private rendezvous root,
     // swept of directories no retained launch owns before any launch runs.
     {
@@ -2418,10 +2414,10 @@ async fn start_standalone_in(
     // ADR 0040 §§2, 7: the role's one session verifier, on its own store
     // connection. Opening it deletes the sessions and sign-in links another
     // admin token issued, then loads the session table.
-    let session_verifier = capyctl_management::ui_sessions::SessionVerifier::open(
+    let session_verifier = capyctl_management::ui_sessions::SessionVerifier::open_owned(
         capyctl_management::ManagementCredentials::from_trusted_resolver(admin, &api_key)
             .map_err(|_| StartError::MissingCredentials)?,
-        Store::open(&db_path)?,
+        capyctl_controller::ownership::OwnedStoreConnection::open(owner.clone())?,
     )?;
     // SPEC §4.3 (P3): the Ready engines a previous run left running are adopted
     // by the coordinator at start; this supervisor re-proves each one locally
@@ -2610,10 +2606,7 @@ async fn start_standalone_in(
     let host_admin: Arc<dyn capyctl_management::host_admin::HostAdminSource> =
         match (&engines, &engine_control) {
             (Some(engines), Some(control)) => {
-                let role_document = match &outcome {
-                    LoadOutcome::Loaded(path) => PathBuf::from(path),
-                    LoadOutcome::Generated { config_path, .. } => config_path.clone(),
-                };
+                let role_document = path.clone();
                 Arc::new(crate::standalone_engines::StandaloneAdmin {
                     control: control.clone(),
                     target: capyctl_agent::host_admin::Target {
@@ -3043,7 +3036,11 @@ mod tests {
         let server = root.path().join("server");
         std::fs::create_dir(&server).unwrap();
         std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let owned = standalone_owned_state(root.path(), SecretsKey::generate_ephemeral()).unwrap();
+        let preparing = capyctl_controller::ownership::CoordinatorStateLock::bootstrap(&server)
+            .unwrap()
+            .open()
+            .unwrap();
+        let owned = standalone_owned_state(preparing, SecretsKey::generate_ephemeral()).unwrap();
         assert_eq!(
             owned.store().request_ledger_sync(),
             capyctl_store::RequestLedgerSync::LocalEnginesOnly
