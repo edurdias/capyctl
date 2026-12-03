@@ -1103,7 +1103,7 @@ mod install_receipt_tests {
 
     // T58: only the chosen output's validated completed receipt becomes provenance.
     #[test]
-    fn t56_completed_receipt_matches_chosen_output_and_manual_is_absent() {
+    fn t58_completed_receipt_matches_chosen_output_and_manual_is_absent() {
         let (_temp, root, executable) = fixture();
         let receipt = install_receipt(&executable).unwrap().unwrap();
         assert_eq!(receipt.operation_id, "install-a");
@@ -1120,7 +1120,7 @@ mod install_receipt_tests {
 
     // T58: metadata-only discovery never follows receipt or ancestor symlinks.
     #[test]
-    fn t56_receipt_and_parent_symlinks_are_not_provenance() {
+    fn t58_receipt_and_parent_symlinks_are_not_provenance() {
         let (temp, root, executable) = fixture();
         let receipt = root.join("receipt.complete.json");
         let other = root.join("other.json");
@@ -1135,7 +1135,7 @@ mod install_receipt_tests {
 
     // T58: a copied, failed or identity-mismatched receipt is not an installation.
     #[test]
-    fn t56_receipt_identity_and_success_are_required() {
+    fn t58_receipt_identity_and_success_are_required() {
         let (_temp, root, executable) = fixture();
         let path = root.join("receipt.complete.json");
         let original: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -1154,7 +1154,7 @@ mod install_receipt_tests {
 
     // T58: registration writes provenance beside an unchanged build fingerprint.
     #[test]
-    fn t56_registration_writer_keeps_fingerprint_and_local_usage() {
+    fn t58_registration_writer_keeps_fingerprint_and_local_usage() {
         let (temp, root, executable) = fixture();
         let target = Target {
             role_document: temp.path().join("host.yaml"),

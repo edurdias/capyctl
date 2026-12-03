@@ -73,7 +73,7 @@ fn setup() -> crate::Store {
 
 // T58: a real resource owner is visible to deployment admission, not a side ledger.
 #[test]
-fn t56_real_ledger_keeps_uncertain_builds_and_persistent_disk() {
+fn t58_real_ledger_keeps_uncertain_builds_and_persistent_disk() {
     let store = setup();
     let before = store.resource_snapshot().unwrap().epoch;
     store
@@ -128,7 +128,7 @@ fn t56_real_ledger_keeps_uncertain_builds_and_persistent_disk() {
 
 // T58: deployment and build commitments compete atomically; no eviction.
 #[test]
-fn t56_build_admission_counts_existing_deployment_and_install_owners() {
+fn t58_build_admission_counts_existing_deployment_and_install_owners() {
     let store = setup();
     store.conn.execute("INSERT INTO deployments(id,name,kind,desired_state,admission_enabled,suspended,current_generation,schema_version) VALUES('deployment','deployment','model','stopped',0,0,1,1)", []).unwrap();
     let footprint = PhaseFootprint {
@@ -161,7 +161,7 @@ fn t56_build_admission_counts_existing_deployment_and_install_owners() {
 
 // T58: no stale observation fallback and no disk release on worker uncertainty.
 #[test]
-fn t56_fresh_observations_and_disk_commitments_are_required() {
+fn t58_fresh_observations_and_disk_commitments_are_required() {
     let store = setup();
     store
         .conn
@@ -207,7 +207,7 @@ fn t56_fresh_observations_and_disk_commitments_are_required() {
 
 // T58: real stored publication + frozen binding ownership survive profile removal.
 #[test]
-fn t56_usage_reads_registered_profiles_and_retained_uncertain_bindings() {
+fn t58_usage_reads_registered_profiles_and_retained_uncertain_bindings() {
     let store = setup();
     let directory = Path::new("/home/me/installs/build-a");
     let profile = serde_json::json!({"executable":"/home/me/installs/build-a/venv/bin/python3",
@@ -265,7 +265,7 @@ fn t56_usage_reads_registered_profiles_and_retained_uncertain_bindings() {
 
 // T58: path-boundary matching catches manual adds without attaching provenance.
 #[test]
-fn t56_usage_matches_manual_paths_not_similar_prefixes() {
+fn t58_usage_matches_manual_paths_not_similar_prefixes() {
     let store = setup();
     store
         .record_engine_install_profiles(
@@ -287,7 +287,7 @@ fn t56_usage_matches_manual_paths_not_similar_prefixes() {
 
 // T58: the uninstall claim closes the usage-check/new-registration race durably.
 #[test]
-fn t56_uninstall_claim_fences_publication_and_frozen_revisions() {
+fn t58_uninstall_claim_fences_publication_and_frozen_revisions() {
     let store = setup();
     let directory = Path::new("/home/me/installs/build-a");
     let document = serde_json::json!({"runtime_profiles":{"installed":{
@@ -351,7 +351,7 @@ fn t56_uninstall_claim_fences_publication_and_frozen_revisions() {
 // T58 / ADR 0044 §5: verified refusal restores publication and binding admission,
 // whereas confirmed removal cannot be reopened by a delayed refusal.
 #[test]
-fn t56_refused_uninstall_releases_only_pending_fences() {
+fn t58_refused_uninstall_releases_only_pending_fences() {
     let store = setup();
     let directory = Path::new("/home/me/installs/build-a");
     let document = serde_json::json!({
@@ -408,7 +408,7 @@ fn t56_refused_uninstall_releases_only_pending_fences() {
 
 // T58: pre-S4 completed jobs do not invent a reservation or release other owners.
 #[test]
-fn t56_settling_unreserved_legacy_job_is_neutral() {
+fn t58_settling_unreserved_legacy_job_is_neutral() {
     let store = setup();
     let before = store.resource_snapshot().unwrap();
     store
@@ -423,7 +423,7 @@ fn t56_settling_unreserved_legacy_job_is_neutral() {
 
 // T58: v65 preserves ordinary/member owners while introducing installer identity.
 #[test]
-fn t56_migration_preserves_existing_ledger_owners() {
+fn t58_migration_preserves_existing_ledger_owners() {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
     crate::migrations::apply_through(&conn, 64).unwrap();
@@ -452,7 +452,7 @@ fn t56_migration_preserves_existing_ledger_owners() {
 
 // T58: a lost uninstall acknowledgement remains fenced across store restart.
 #[test]
-fn t56_pending_uninstall_survives_restart_and_keeps_removed_path_fenced() {
+fn t58_pending_uninstall_survives_restart_and_keeps_removed_path_fenced() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("store.db");
     let store = crate::Store::open(&path).unwrap();
@@ -503,7 +503,7 @@ fn t56_pending_uninstall_survives_restart_and_keeps_removed_path_fenced() {
 
 // T58: uncertain member ownership with missing configuration cannot prove idle.
 #[test]
-fn t56_usage_retains_uncertain_group_members() {
+fn t58_usage_retains_uncertain_group_members() {
     let store = setup();
     store.conn.execute("INSERT INTO deployments(id,name,kind,desired_state,admission_enabled,suspended,current_generation,schema_version) VALUES('deployment','deployment','model','stopped',0,0,1,1)", []).unwrap();
     store.conn.execute("INSERT INTO group_plans(deployment_id,instance_index,generation,plan_json,rendezvous_host,rendezvous_port,state) VALUES('deployment',0,1,'{}','host-a',20000,'active')",[]).unwrap();

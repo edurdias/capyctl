@@ -432,12 +432,8 @@ fn validate(spec: &EngineInstall) -> Result<()> {
         Engine::Tensorfold => crate::engine_policy::Engine::Tensorfold,
         Engine::TensorrtLlm => crate::engine_policy::Engine::TensorrtLlm,
     };
-    crate::registration::check_release_availability(engine).map_err(|error| {
-        InstallError(format!(
-            "engine_unavailable_in_release:{}: {error}",
-            engine.name()
-        ))
-    })?;
+    crate::registration::check_release_availability(engine)
+        .map_err(|error| InstallError(format!("{}: {}", error.code, error.detail)))?;
     if spec.schema_version != 1 || spec.kind != "engine_install" {
         return refuse("expected kind engine_install, schema_version 1");
     }
