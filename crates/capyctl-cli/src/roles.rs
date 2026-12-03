@@ -908,7 +908,7 @@ fn declared_kv_cache(installation: &EngineInstallation) -> Result<Option<i64>, S
         })
 }
 
-fn startup_ownership_error(
+pub(crate) fn startup_ownership_error(
     error: capyctl_controller::OwnedStateError,
     preparing_new_state: bool,
 ) -> StartError {

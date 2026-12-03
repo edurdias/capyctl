@@ -384,6 +384,7 @@ dependencies = [
  "clap",
  "clap-markdown",
  "libc",
+ "nix",
  "qrcode",
  "reqwest",
  "rusqlite",

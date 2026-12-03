@@ -21,6 +21,7 @@ pub mod managed_runtime;
 pub mod open_ui;
 pub mod output;
 pub mod policy_migration;
+pub mod preflight;
 // SPEC §6.3, ADR 0008: `capyctl prune sources`.
 pub mod prune;
 pub mod remote_roles;

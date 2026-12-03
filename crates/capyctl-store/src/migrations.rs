@@ -130,6 +130,66 @@ pub fn latest_version() -> i64 {
     MIGRATIONS.len() as i64
 }
 
+/// The only store facts needed for compatibility, not an integrity audit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SchemaMetadata {
+    pub stamp: i64,
+    pub released_v59: bool,
+}
+
+/// Read only migration stamps and the released browser-auth lineage markers.
+/// Live inspectors must call this within one SQLite read transaction.
+pub fn schema_metadata(conn: &Connection) -> Result<SchemaMetadata, StoreError> {
+    let migrations_table = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
+            [],
+            |_| Ok(true),
+        )
+        .optional()?
+        .is_some();
+    let stamp = if migrations_table {
+        conn.query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |r| r.get(0),
+        )?
+    } else {
+        0
+    };
+    // Newer stamps are refused without interpreting an unknown schema.
+    let released_v59 = (59..=latest_version()).contains(&stamp)
+        && conn.query_row(
+            "SELECT COUNT(*)=2 FROM sqlite_master
+          WHERE type='table' AND name IN ('ui_sessions','ui_signin_links')",
+            [],
+            |r| r.get(0),
+        )?;
+    Ok(SchemaMetadata {
+        stamp,
+        released_v59,
+    })
+}
+
+/// SPEC §13.2 / T33: startup and offline inspection share this pure decision.
+pub fn check_compatibility(metadata: SchemaMetadata) -> Result<(), StoreError> {
+    if metadata.stamp > latest_version() {
+        return Err(StoreError::FromNewerVersion {
+            found: metadata.stamp,
+            supported: latest_version(),
+        });
+    }
+    // Released v59 is browser auth. Pre-release extraction builds used v59
+    // for embeddings and v60–62 for other changes, so their stamps cannot
+    // safely select this migration sequence. Refuse before any write.
+    if metadata.stamp >= 59 && !metadata.released_v59 {
+        return Err(StoreError::IncompatiblePrereleaseSchema {
+            found: metadata.stamp,
+        });
+    }
+    Ok(())
+}
+
 /// Applies every migration newer than the recorded schema version.
 /// Each migration runs in its own transaction together with its
 /// version stamp, so a failed apply leaves the store untouched.
@@ -148,43 +208,9 @@ pub fn apply(conn: &Connection) -> Result<(), StoreError> {
 /// [`apply`], stopping after version `last`. Tests use it to build a store as
 /// an older binary left it.
 pub(crate) fn apply_through(conn: &Connection, last: i64) -> Result<(), StoreError> {
-    let migrations_table: bool = conn
-        .query_row(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
-            [],
-            |_| Ok(true),
-        )
-        .optional()?
-        .is_some();
-    let current: i64 = if migrations_table {
-        conn.query_row(
-            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
-            [],
-            |row| row.get(0),
-        )?
-    } else {
-        0
-    };
-    if current > latest_version() {
-        return Err(StoreError::FromNewerVersion {
-            found: current,
-            supported: latest_version(),
-        });
-    }
-    // Released v59 is browser auth. Pre-release extraction builds used v59
-    // for embeddings and v60–62 for other changes, so their stamps cannot
-    // safely select this migration sequence. Refuse before any write.
-    if current >= 59 {
-        let has_released_v59: bool = conn.query_row(
-            "SELECT COUNT(*)=2 FROM sqlite_master
-              WHERE type='table' AND name IN ('ui_sessions','ui_signin_links')",
-            [],
-            |r| r.get(0),
-        )?;
-        if !has_released_v59 {
-            return Err(StoreError::IncompatiblePrereleaseSchema { found: current });
-        }
-    }
+    let metadata = schema_metadata(conn)?;
+    check_compatibility(metadata)?;
+    let current = metadata.stamp;
     for (index, sql) in MIGRATIONS.iter().enumerate() {
         let version = (index + 1) as i64;
         if version <= current || version > last {

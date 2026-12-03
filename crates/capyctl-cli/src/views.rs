@@ -79,6 +79,7 @@ pub fn render(command: &Command, value: &Value, context: &Context) -> String {
                 .unwrap_or("not recorded in this build")
         ),
         Command::EngineFlags { .. } => engine_flags(value),
+        Command::Preflight { .. } => crate::preflight::render(value),
     }
 }
 

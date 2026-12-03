@@ -276,12 +276,21 @@ fn validate_leaf(meta: &Metadata, uid: u32, allow_empty: bool) -> Result<(), Sto
 /// on. The checks are the ones `validate_directory` applies, run again only to
 /// name the first that fails; the refusal itself never depends on this text.
 pub fn describe_refusal(path: &Path, error: &StorageError) -> String {
+    describe_refusal_with(path, error, &|path| fs::symlink_metadata(path))
+}
+
+/// The same operator explanation through a caller-selected metadata resolver.
+pub fn describe_refusal_with(
+    path: &Path,
+    error: &StorageError,
+    metadata_at: &impl Fn(&Path) -> std::io::Result<Metadata>,
+) -> String {
     let shown = path.display();
     match error {
         StorageError::Busy => format!("{shown} is in use by another capyctl process"),
         StorageError::Invalid => {
             let uid = unsafe { libc::geteuid() };
-            match fs::symlink_metadata(path) {
+            match metadata_at(path) {
                 Err(_) => return format!("{shown} does not exist"),
                 Ok(meta) if !meta.is_dir() => return format!("{shown} is not a directory"),
                 Ok(meta) if meta.uid() != uid => {
@@ -296,7 +305,7 @@ pub fn describe_refusal(path: &Path, error: &StorageError) -> String {
                 Ok(_) => {}
             }
             for ancestor in path.ancestors().skip(1) {
-                if let Ok(meta) = fs::symlink_metadata(ancestor) {
+                if let Ok(meta) = metadata_at(ancestor) {
                     if ![0, uid].contains(&meta.uid()) || meta.mode() & 0o022 != 0 {
                         return format!(
                             "{} (a parent of {shown}) can be written by other users; \
@@ -315,6 +324,18 @@ pub fn describe_refusal(path: &Path, error: &StorageError) -> String {
 
 /// SPEC §13.1 / T03: the identity directory's shared non-writing path rule.
 pub fn validate_directory(path: &Path, uid: u32) -> Result<(), StorageError> {
+    validate_directory_with(path, uid, &|path| fs::symlink_metadata(path), &|path| {
+        path.canonicalize().map(|canonical| canonical == path)
+    })
+}
+
+/// Startup's identity path decision without choosing how metadata is resolved.
+pub fn validate_directory_with(
+    path: &Path,
+    uid: u32,
+    metadata_at: &impl Fn(&Path) -> std::io::Result<Metadata>,
+    is_canonical: &impl Fn(&Path) -> std::io::Result<bool>,
+) -> Result<(), StorageError> {
     let text = path.to_str().ok_or(StorageError::Invalid)?;
     if !path.is_absolute()
         || text.len() > 4000
@@ -322,16 +343,16 @@ pub fn validate_directory(path: &Path, uid: u32) -> Result<(), StorageError> {
         || text[1..]
             .split('/')
             .any(|part| matches!(part, "" | "." | ".."))
-        || path.canonicalize().map_err(unavailable)? != path
+        || !is_canonical(path).map_err(unavailable)?
     {
         return Err(StorageError::Invalid);
     }
-    let meta = fs::symlink_metadata(path).map_err(unavailable)?;
+    let meta = metadata_at(path).map_err(unavailable)?;
     if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o7777 != 0o700 {
         return Err(StorageError::Invalid);
     }
     for ancestor in path.ancestors() {
-        let meta = fs::symlink_metadata(ancestor).map_err(unavailable)?;
+        let meta = metadata_at(ancestor).map_err(unavailable)?;
         if !meta.is_dir() || ![0, uid].contains(&meta.uid()) || meta.mode() & 0o022 != 0 {
             return Err(StorageError::Invalid);
         }

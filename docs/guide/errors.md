@@ -3,6 +3,10 @@
 Every CapyCTL command exits 0 on success. On failure it prints one line to
 standard error, `error [<code>]: <message>`, and exits with the status below.
 With `--format json` the error is a JSON object with `code` and `message`.
+`preflight` is different: negative results and inspection failures still print
+their complete report to standard output, with `code`, `checks[]` and
+`refusals[]` in JSON. I use its exit status together with that report, not a
+missing JSON/error line.
 
 TensorRT-LLM is held out of 0.2.0.
 Registration reports exit 5 with the reason below. Explicit local-engine
@@ -45,7 +49,7 @@ warning rather than stopping unrelated profiles.
 | 4 | `service_port_in_use:<port>` | Another program holds the head's engine port, or a SGLang worker's local port. | Retry; if it persists, find the program holding the port. |
 | 4 | `host_tuning_missing:<item>` | With `require_rdma: true`, a machine lacks `memlock` (unlimited locked memory) or `infiniband` (read-write `/dev/infiniband/uverbs*`). | Fix the item as root on that machine, or set `require_rdma: false`. |
 | 5 | `unsupported` | The request is valid but this release cannot do it. | Read the message; it names the missing capability. |
-| 5 | `store_from_newer_version` | The state directory was written by a newer CapyCTL. | Run the newer binary, or restore a backup taken before the upgrade. |
+| 5 | `store_from_newer_version` | The store is newer than this binary, or a stamp at least 59 lacks the released browser-auth lineage. The explanations are distinct. | Run the newer binary or restore a pre-upgrade backup. For incompatible prerelease lineage, back up first and follow the message's cleanup/recreation instructions; never edit migration stamps. |
 | 5 | `multi_gpu_unsupported` | The deployment names two or more GPUs without a `topology`, or asks for several GPUs on a machine with one unified-memory GPU (such as a GB10) or on an engine that runs on one GPU only (TensorFold, TensorRT-LLM, a custom engine). | Add `topology: {tensor_parallel: N}` with N the number of GPUs you named ([One model on several GPUs](deploy.md#one-model-on-several-gpus)); otherwise use one GPU, or several machines with `placement.hosts`. |
 | 5 | `multi_gpu_mixed_devices` | The GPUs a deployment names differ in product or memory. | Name identical GPUs (`nvidia-smi -L` shows them). |
 | 5 | `tensor_parallel_indivisible` | On vLLM or SGLang, `tensor_parallel` does not divide the model's attention heads; the message names the head count and the numbers that divide it. | Use one of the numbers the message names, or `topology: auto`. |
@@ -98,6 +102,7 @@ warning rather than stopping unrelated profiles.
 | 25 | `still_stopping` | A `start` came right after a `stop`, before the engine finished going away, or while CapyCTL was still confirming that a slow stop's engine exited; nothing was started. | Retry in a moment, or run `capyctl start deployment <name> --wait`, which waits for the stop and then starts. |
 | 26 | `toolchain_missing` | `capyctl engine add` found a TensorFold installation, but `ninja`, `nvcc` or a C++ compiler is not on the engine's PATH (its `bin`, the CUDA toolkit's `bin`, then `/usr/local/bin`, `/usr/bin`, `/bin`). TensorFold builds CUDA kernels on its first start. Nothing was written. | Install what the message names into one of those directories, or set `CUDA_HOME` to a toolkit that has `nvcc`, then add the engine again. |
 | 27 | `custom_manifest_invalid` | `capyctl engine add --custom` could not use the manifest: it is unreadable, larger than 64 KiB, has an unknown field, uses an unknown placeholder or leaves out `{host}`, `{port}` or `{model_dir}`, puts a placeholder in `health` or `idle` or `{api_key}` outside `args` and `env`, has a `health` or `idle.url` that is not a path, or an `environment` that is not an absolute directory. Also a hand-written custom engine profile whose `manifest_digest` does not match. Nothing was written. | Fix what the message names ([The manifest](engines.md#the-manifest)), then add the engine again. |
+| 28 | `preflight_unavailable` | The non-writing state preflight cannot determine startup acceptance in this environment or before store recovery. This new status does not reuse an existing exit-table number; 9 remains unused. | Leave registrations alone and follow the [supervisor action](../operations/install.md#exit-status-and-supervisor-action), rather than looping on unknown. |
 
 The systemd units restart CapyCTL when it fails, except on exits a restart cannot
 fix: 2, 3 and 5, and 14 for a host.
@@ -680,3 +685,40 @@ first item. Each new request tries a fresh start.
 of 0.1.0 stops the engines an earlier release started and re-sizes their
 deployments; the next request starts each again
 ([Install](install.md#upgrade)).
+
+## Preflight results
+
+I use `capyctl preflight --state-dir /home/me/.local/state/capyctl --role standalone`
+before a supervisor prepares state, with `--json` for machine-readable output.
+It does not start a role, reserve ownership, recover SQLite or authorize models.
+The [installation guide](../operations/install.md#non-writing-state-preflight-for-a-supervisor)
+describes the non-writing checks and their instant-of-check guarantee.
+
+| Exit | Preflight code | Meaning and next step |
+|---|---|---|
+| 0 | `store_new`, `store_compatible`, `store_upgrade_needed` | The inspected startup checks passed. An older store reports the pending migration count; no migration ran. This is only a snapshot. |
+| 2 | `invalid_config` | I fix the named document/path rule. Server also retains startup's existing `invalid_config` mapping for other controller-state faults; standalone reports store faults as `internal`/13. Missing directories and planned repairs are never performed by preflight. |
+| 5 | `store_from_newer_version` | I use the distinct newer-store or incompatible-v59-lineage explanation above. |
+| 6 | `controller_owned` | `/proc/locks` positively identifies a held flock. I stop or coordinate with its owner; I never unlink the lock. |
+| 6 | `ownership_changed`, `inspection_changed`, `inspection_not_quiescent` | Ownership, database, sidecar or directory custody changed, or ownership was held. I coordinate with the owner and retry a stable stopped snapshot. |
+| 28 | `ownership_visibility_restricted`, `ownership_unavailable` | Kernel visibility is incomplete, inaccessible or ambiguous, including a matching Btrfs inode across subvolumes. No record is not proof of no owner. Retrying unchanged conditions does not resolve this. |
+| 28 | `inspection_requires_recovery` | A stable nonempty WAL or rollback journal requires normal startup recovery; preflight neither recovers nor ignores it. |
+| 28 | `inspection_unavailable`, `inspection_inaccessible`, `inspection_document_link` | The filesystem, no-follow kernel boundary or file access cannot support this inspection. A role-document link is named as a link, not a no-atime failure. |
+| 28 | `registration_presence_unknown` | A relevant registration path cannot be inspected safely; its would-copy decision is unknown. |
+| 13 | `internal` | Verdict `refused` predicts a startup store failure, including invalid SQLite; verdict `failed` means an unexpected I/O/internal failure occurred inside preflight. I investigate the named path and cause, without treating an inspection failure as a startup prediction. |
+| 0 | `inspection_atime_may_change` | A readable non-owned file required an ordinary read-only fallback. Its exact path is listed in `access.atime_may_have_changed`; only access time is excluded from the no-modification guarantee there. |
+
+Exit 28 emits top-level `code: preflight_unavailable`, distinct from retry
+status 6; the checks retain the specific unavailable cause. I follow the
+[supervisor action](../operations/install.md#exit-status-and-supervisor-action)
+for environments where a determinate preflight result is unreachable: I
+leave registrations alone, start normally under my outer lock, and read
+startup's result instead of looping on unknown.
+
+Later phases can remain unobserved after an earlier startup refusal. For
+independent failures observed together the precedence is **13, then 5, 2, 6,
+28**. A clean result predicts neither migration success nor disk capacity,
+credentials, `host_name_changed`, engine/hardware readiness, profile
+acceptance or admission. Startup must recheck; this command never reserves
+ownership.
+
