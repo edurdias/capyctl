@@ -1119,7 +1119,7 @@ inference endpoint.
 
 ### Registering a TensorRT-LLM environment
 
-**Unavailable in 0.2.0; returns in 0.2.x**. CapyCTL requires TensorRT-LLM's single-process mode. Its `/metrics`
+**Not supported by CapyCTL**. CapyCTL requires TensorRT-LLM's single-process mode. Its `/metrics`
 iteration statistics are empty in 1.2.1 and 1.4.0rc3, so the KV pool cannot
 be proven. Registration, local-engine configuration, deployment admission
 and launch refuse `engine_unavailable_in_release:tensorrt_llm` before probes,
@@ -1131,8 +1131,8 @@ A release-candidate user's existing `engines.yaml` or host
 The warning names the profile and `capyctl engine remove <name>`; other
 profiles continue. Deployments naming it receive the same refusal. The
 saved file is not rewritten and stored/protocol values remain readable.
-Use another engine in 0.2.0. The instructions below describe the retained
-implementation for its future return, not a way around the release gate.
+Use another engine. The instructions below describe the retained
+implementation, not a way around the release gate.
 
 TensorRT-LLM needs two system packages that its Python
 environment does not carry. Install them once, as an administrator:

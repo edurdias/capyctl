@@ -1,7 +1,7 @@
 # Add an engine
 
 CapyCTL runs the vLLM, SGLang, TensorFold or llama.cpp you already have.
-TensorRT-LLM is held out of 0.2.0 and returns in 0.2.x. CapyCTL does not
+TensorRT-LLM is not supported by CapyCTL. CapyCTL does not
 install engines. To install one first, see
 [Install an engine](install-engines.md). An executable outside those built-in
 launch or API contracts can run as a [custom engine](#custom-engines).
@@ -668,7 +668,7 @@ llama.cpp has run on a discrete NVIDIA GPU so far; a GB10 has not run it yet.
 
 ## TensorRT-LLM
 
-TensorRT-LLM is **unavailable in CapyCTL 0.2.0** and returns in 0.2.x.
+TensorRT-LLM is **not supported by CapyCTL**.
 CapyCTL requires its single-process mode, which leaves `/metrics` iteration
 statistics empty in 1.2.1 and 1.4.0rc3, so the KV pool cannot be proven.
 
@@ -676,7 +676,7 @@ Registration, local-engine configuration, deployment admission and launch
 refuse `engine_unavailable_in_release:tensorrt_llm` before probes,
 fingerprinting or writes. This includes custom versions and deep-park
 requests. Detection and the interactive picker do not offer it. Use another
-engine in 0.2.0.
+engine.
 
 If a release candidate saved a TensorRT-LLM profile in `engines.yaml` or a
 host's `runtime_profiles`, start, publication and reload skip it with a
@@ -685,8 +685,8 @@ profiles continue; the saved file is not rewritten. A deployment naming
 that profile receives the holdout refusal. Stored and protocol engine
 values remain readable.
 
-The implementation is retained. The settings below describe that retained
-integration for its future return, not an available 0.2.0 engine.
+The retained TensorRT-LLM instructions below describe an engine CapyCTL does
+not support and that will be removed in the next minor release.
 
 ### A TensorRT-LLM deployment
 

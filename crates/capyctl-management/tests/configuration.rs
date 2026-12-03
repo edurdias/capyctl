@@ -453,7 +453,7 @@ async fn a_tensorrt_llm_deployment_is_refused_before_embedded_admission() {
                     message.contains("engine_unavailable_in_release:tensorrt_llm"),
                     "{body}"
                 );
-                assert!(message.contains("0.2.x"), "{body}");
+                assert!(message.contains("not supported"), "{body}");
                 assert_eq!(body["error"]["retryable"], false);
                 assert!(body["error"]["operation_id"].is_null());
             }

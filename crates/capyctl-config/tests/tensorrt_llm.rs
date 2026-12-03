@@ -136,7 +136,7 @@ fn release_holdout_retains_normalization_and_skips_registered_profiles() {
     assert!(error
         .to_string()
         .contains("engine_unavailable_in_release:tensorrt_llm"));
-    assert!(error.detail.contains("0.2.x"));
+    assert!(error.detail.contains("not supported"));
 
     let file = EnginesFile::parse(
         std::path::Path::new("/srv/config/engines.yaml"),

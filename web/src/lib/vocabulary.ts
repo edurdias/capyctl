@@ -279,8 +279,8 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
   },
   // SPEC R01/T49; ADR 0038: held out of 0.2.0, not removed from history.
   'engine_unavailable_in_release:tensorrt_llm': {
-    reason: 'TensorRT-LLM is not available in CapyCTL 0.2.0.',
-    action: 'Choose another engine. TensorRT-LLM returns in a later 0.2.x release.',
+    reason: 'TensorRT-LLM is not supported by CapyCTL.',
+    action: 'Choose another engine. Remove a saved profile with `capyctl engine remove <name>`.',
   },
   host_admin_busy: {
     reason: 'The host is busy with other configuration changes.',

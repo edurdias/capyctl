@@ -2188,7 +2188,7 @@ async fn add_refuses_tensorrt_llm_in_this_release_before_any_writes() {
                     error.code, "engine_unavailable_in_release:tensorrt_llm",
                     "{version}: {error:?}"
                 );
-                assert!(error.message.contains("0.2.x"), "{error:?}");
+                assert!(error.message.contains("not supported"), "{error:?}");
                 let encoded: Value = serde_json::from_str(&error.to_json()).unwrap();
                 assert_eq!(
                     encoded["code"],
@@ -2317,7 +2317,7 @@ async fn add_tensorrt_llm_on_a_fresh_home_writes_nothing() {
             .await
             .unwrap_err();
         assert_eq!(error.code, "engine_unavailable_in_release:tensorrt_llm");
-        assert!(error.message.contains("0.2.x"), "{error:?}");
+        assert!(error.message.contains("not supported"), "{error:?}");
         assert!(!state.exists(), "the state directory was created");
         assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0);
         assert!(!marker.exists(), "an installation program ran");

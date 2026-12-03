@@ -299,7 +299,7 @@ block.
 | Engine port range (loopback) | `resource_policy.endpoint_port_range` (`start`, `end`) | `--engine-ports <start-end>` | `CAPYCTL_ENGINE_PORTS` (`CAPYCTL_STANDALONE_ENGINE_PORTS` still read, with a warning) | `8100-8199` | host, standalone |
 | CUDA toolkit for engine kernel builds (vLLM's FlashInfer, TensorFold's first start) | `local_engine.cuda_home` | `--cuda-home <dir>` | `CAPYCTL_CUDA_HOME` | none (the engine PATH stays minimal) | host, standalone |
 
-TensorRT-LLM is held out of 0.2.0 and returns in 0.2.x.
+TensorRT-LLM is not supported by CapyCTL.
 Explicit flags, environment variables and `local_engine`
 document settings refuse `engine_unavailable_in_release:tensorrt_llm`
 before probing or fingerprinting. CapyCTL requires its single-process mode,

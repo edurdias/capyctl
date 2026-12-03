@@ -5,9 +5,9 @@ question on 2026-10-27, and the answers are recorded below ("Owner decisions of
 2026-10-27"). Three answers differ from the recommendations: Open MPI and the CUDA 13.1
 toolkit are installed system-wide on host A (decision 4), the 1.3 and 1.4 pre-releases were
 originally intended for qualification in 0.2.0 (decision 7, §2a), and the engine kind is
-`tensorrt-llm` (decision 8). **Target release: 0.2.x, not 0.2.0**, by the
-accepted owner amendment of 2026-11-11, confirmed 2026-11-30. The implementation
-is retained, but the release holdout applies even to uncertified installations.
+`tensorrt-llm` (decision 8). **Not supported by CapyCTL**, by the owner
+decision of 2026-12-03; removal is planned for the next minor release.
+The implementation is retained in 0.2.x, but no installation is accepted.
 **Amends (with the implementation):** `SPEC.md` §1.1 (R01, supported engines), §9.4 (later
 backends), §20 (T49, live rows TR1–TR11 for 1.2.1, TR1a–TR11a for the 1.3 pre-release and
 TR1b–TR11b for the 1.4 pre-release); ADR 0018 §1 (a sixth installation kind: detection, the
@@ -26,9 +26,9 @@ ADR 0037 (trace context).
 
 ### Accepted amendment: owner decision of 2026-11-11 — release holdout
 
-This ADR remains **Accepted**. TensorRT-LLM is unavailable in CapyCTL 0.2.0
-and returns in 0.2.x. This supersedes the original target and permission to
-run uncertified TensorRT-LLM installations in 0.2.0 (SPEC R01, §9.4, T49).
+This ADR remains **Accepted** as the record of the retained implementation.
+The owner decision of 2026-12-03 supersedes the earlier return target:
+TensorRT-LLM is not supported by CapyCTL and will be removed in the next minor release.
 
 CapyCTL requires `TLLM_WORKER_USE_SINGLE_PROCESS=1`. In TensorRT-LLM 1.2.1
 and 1.4.0rc3, this mode leaves the iteration statistics consumed by
@@ -53,8 +53,7 @@ profile and `capyctl engine remove <name>`. Other profiles continue. A
 deployment naming a held-out profile is refused with the same reason.
 Source files are not rewritten. Protocol and stored engine kinds remain
 decodable for mixed-version operation and release-candidate databases.
-Low-level integration tests remain meaningful; the TR rows still gate the
-0.2.x return.
+Low-level integration tests remain meaningful for the retained implementation.
 
 ## Context
 
