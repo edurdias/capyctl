@@ -388,19 +388,19 @@ fn role_scalar_bounds_are_invalid_config() {
             "server",
             "switching.drain_timeout",
             "601s",
-            "given \"601s\"; allowed range: 1s to 600s",
+            "given 601s; allowed range: 1s to 600s",
         ),
         (
             "standalone",
             "server.switching.drain_timeout",
             "601s",
-            "given \"601s\"; allowed range: 1s to 600s",
+            "given 601s; allowed range: 1s to 600s",
         ),
         (
             "host",
             "load_report_interval",
             "6s",
-            "given \"6s\"; allowed range: 250ms to 5s",
+            "given 6s; allowed range: 250ms to 5s",
         ),
     ] {
         for source in ["yaml", "set", "env", "named_env"] {
