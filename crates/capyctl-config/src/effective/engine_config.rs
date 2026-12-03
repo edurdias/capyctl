@@ -1284,7 +1284,7 @@ fn derive_discrete(inputs: DiscreteInputs<'_>) -> Result<RecipeFootprints, Confi
                          context and graphs), above the {limit} bytes the device domain manages"
                     )
                 },
-                placement,
+                placement.filter(|_| weights_bytes.is_some_and(|weights| weights > limit)),
             ));
         }
     }
@@ -1959,6 +1959,7 @@ pub(super) fn normalize_engine_config(
             layers,
             inputs.profile_args,
             &extra_args,
+            false,
         )
     } else {
         None
@@ -2204,11 +2205,7 @@ pub(super) fn normalize_engine_config(
             (Some(total), Some(weights)) if weights >= total => {
                 return Err(crate::llamacpp::whole_model_refusal(
                     "resources",
-                    if inputs.llamacpp_placement.is_some() {
-                        "the checkpoint's weights fill the declared Ready allocation"
-                    } else {
-                        "the checkpoint's weights fill the declared Ready allocation; raise it"
-                    },
+                    "the checkpoint's weights fill the declared Ready allocation; raise it",
                     inputs.llamacpp_placement,
                 ));
             }

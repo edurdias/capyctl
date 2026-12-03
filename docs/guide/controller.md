@@ -444,7 +444,7 @@ retried ([Request deadlines](requests.md#when-a-request-is-cut-short)).
 | 503 | `host_ineligible`, `reconciliation_required` | Retry: no machine can take it now (offline, drained, reconnecting). The message names each machine and why. |
 | 400 | `invalid_request` | Fix the request: a missing header, a bad body, a deadline out of range. |
 | 400 | `invalid_config` | Fix the field `details.path` names. |
-| 400 | `llamacpp_split_memory_unsupported` | Declare a memory budget for built-in llama.cpp sizing, or use a custom engine with measured GPU and RAM resources for a real CPU/GPU split on a discrete card. Read `details.path` and `message` for the setting and sizing bound. |
+| 400 | `llamacpp_split_memory_unsupported` | Declare a memory budget for built-in llama.cpp sizing; if the whole-model bound fails, raise the GPU budget so it holds the whole model, or use a custom engine with measured GPU and RAM resources for a real CPU/GPU split on a discrete card. Read `details.path` and `message` for the setting and sizing bound. |
 | 409 | `revision_conflict` | Read the snapshot and decide again ([Revisions](#revisions)). |
 | 409 | `idempotency_conflict` | A key was reused for a different change; use a new key. |
 | 409 | `route_conflict` | The name is taken. |

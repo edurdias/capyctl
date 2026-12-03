@@ -331,13 +331,14 @@ built-in GPU bound still reserves room for the whole model. Budgeted CPU placeme
 is accepted with a note that host memory for the CPU part counts only through
 `resources.ram`, not `engine_config.memory.*` alone. CPU-only layer count zero
 follows the same rules. When that existing whole-model bound fails with a placement
-setting, report `llamacpp_split_memory_unsupported` with the custom-engine remedy;
-do so before hashing only where the exact loaded model size is already known.
-Unknown local files may still finish measurement before this corrected typed
-refusal; pre-hash fact collection for those files is outside this change.
-Whole-checkpoint totals are not the selected GGUF load size: the web preview
-reports an unknown fit rather than promoting such aggregate bytes to a typed
-whole-model sizing refusal.
+setting, report `llamacpp_split_memory_unsupported` with both remedies:
+raise the GPU budget so it holds the whole model, or use a custom engine
+with measured GPU and RAM resources for a real split. For a new deployment
+with a declared budget on a discrete card, this refusal comes after the
+first checkpoint measurement, not before hashing or at offline validation.
+With a placement setting, whole-checkpoint totals are not the selected GGUF
+load size: the web preview reports an unknown fit rather than promoting
+such aggregate bytes to a typed whole-model sizing refusal.
 This changes neither sizing nor charges nor placement. Accepted revisions
 retain their accepted rules and remain readable and launchable.
 

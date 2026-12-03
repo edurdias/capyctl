@@ -1005,8 +1005,8 @@ fn accepted_llamacpp_placements_pending_without_a_budget_keep_migration_and_stop
 }
 
 // T42 T14 T26: SPEC §7.2 and ADR 0029 §9 keep the whole-model discrete
-// bound. First measurement of an accepted provisional split retains Unusable,
-// but names the typed refusal and custom-engine remedy rather than "raise it".
+// bound. First measurement keeps closed capacity codes leading, with both
+// the whole-model budget and custom-engine remedies in the stored message.
 #[test]
 fn accepted_llamacpp_placements_with_declared_budget_keep_measurement_refusal_code() {
     const GIB: i64 = 1 << 30;
@@ -1108,13 +1108,19 @@ fn accepted_llamacpp_placements_with_declared_budget_keep_measurement_refusal_co
         );
         let diagnostic = record.diagnostic.unwrap();
         for expected in [
-            "llamacpp_split_memory_unsupported",
+            "Raise the GPU budget so it holds the whole model",
             "whole model",
             "capyctl engine add --custom",
             "resources.gpu",
             "resources.ram",
         ] {
             assert!(diagnostic.contains(expected), "{name}: {diagnostic}");
+        }
+        if kv_only {
+            assert!(
+                diagnostic.starts_with("insufficient_device_memory:"),
+                "{diagnostic}"
+            );
         }
         match store.accept_scoped_start_command(
             &session,
@@ -1127,7 +1133,10 @@ fn accepted_llamacpp_placements_with_declared_budget_keep_measurement_refusal_co
             100_102,
             None,
         ) {
-            Err(LifecycleError::CheckpointUnusableConfig(reason)) => {
+            Err(LifecycleError::CheckpointUnusable(reason)) if kv_only => {
+                assert_eq!(reason, diagnostic, "{name}");
+            }
+            Err(LifecycleError::CheckpointUnusableConfig(reason)) if !kv_only => {
                 assert_eq!(reason, diagnostic, "{name}");
             }
             other => panic!("{name}: expected measured configuration refusal, got {other:?}"),

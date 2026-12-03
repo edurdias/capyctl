@@ -175,7 +175,7 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
   // T14 T44 / ADR 0029 §9: placement cannot bypass whole-model GPU sizing.
   llamacpp_split_memory_unsupported: {
     reason: 'This llama.cpp placement needs an explicit budget that meets built-in whole-model sizing.',
-    action: 'Declare a memory budget for built-in sizing, or use a custom engine with measured GPU and RAM resources for a real split on a discrete card.',
+    action: 'Declare or raise the GPU memory budget so it holds the whole model, or use a custom engine with measured GPU and RAM resources for a real split on a discrete card.',
   },
   // SPEC §8.2 / ADR 0014 A25: a fixed share keeps its admitted denominator.
   fixed_share_memory_total_changed: {

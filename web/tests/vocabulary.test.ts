@@ -203,7 +203,7 @@ describe('refusal vocabulary', () => {
     [
       'selected-GGUF sizing',
       'resources',
-      'Invalid deployment configuration: llamacpp_split_memory_unsupported at `resources`: the checkpoint\'s weights fill the declared Ready allocation; `--override-tensor` sets weight or KV-cache placement. The built-in llama.cpp engine reserves GPU memory for the whole model; CPU placement does not reduce that bound. Host memory for the CPU part counts only through `resources.ram`. For CPU/GPU offload, register a custom engine with `capyctl engine add --custom`, then declare both `resources.gpu` and `resources.ram`; see docs/guide/engines.md#example-llamacpp-cpu-offload',
+      'Invalid deployment configuration: llamacpp_split_memory_unsupported at `resources`: the checkpoint\'s weights fill the declared Ready allocation; raise it; `--override-tensor` sets weight or KV-cache placement. The built-in llama.cpp engine reserves GPU memory for the whole model; CPU placement does not reduce that bound. Host memory for the CPU part counts only through `resources.ram`. Raise the GPU budget so it holds the whole model. For CPU/GPU offload, register a custom engine with `capyctl engine add --custom`, then declare both `resources.gpu` and `resources.ram`; see docs/guide/engines.md#example-llamacpp-cpu-offload',
     ],
   ])('explains the typed llama.cpp refusal (%s)', (_source, path, message) => {
     const text = describeRefusal(parseError(400, {
@@ -211,14 +211,17 @@ describe('refusal vocabulary', () => {
       error: { code: 'llamacpp_split_memory_unsupported', message, retryable: false, operation_id: null, details: { path } },
     }));
     expect(text.reason).toBe('This llama.cpp placement needs an explicit budget that meets built-in whole-model sizing.');
-    expect(text.action).toContain('Declare a memory budget');
+    expect(text.action).toContain('Declare or raise the GPU memory budget so it holds the whole model');
     expect(text.action).toContain('custom engine');
     expect(text.action).toContain('GPU and RAM');
     expect(text.action).toContain('discrete card');
-    expect(text.action).not.toMatch(/retry|try again|raise/i);
+    expect(text.action).not.toMatch(/retry|try again/i);
     expect(text.details).toBe(message);
     expect(text.details).toContain('resources.ram');
     expect(text.details).toContain('docs/guide/engines.md#example-llamacpp-cpu-offload');
+    if (_source === 'selected-GGUF sizing') {
+      expect(text.details).toContain('Raise the GPU budget so it holds the whole model.');
+    }
   });
 
   // T14 T44: aggregate checkpoint bytes cannot prove selected-GGUF fit.

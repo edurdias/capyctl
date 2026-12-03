@@ -692,7 +692,7 @@ pub(super) fn resolve_auto(
             AutoChoice::Unmeasured => (1, vec![gpus[0].id.clone()]),
             AutoChoice::NoFit => {
                 let placement = if !facts.accepted_revision || facts.provisional_measurement {
-                    crate::llamacpp::placement_reason_on_host(document, host)
+                    crate::llamacpp::placement_reason_on_host(document, host, true)
                         .map(|(reason, _)| reason)
                 } else {
                     None

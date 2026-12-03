@@ -548,6 +548,7 @@ pub(crate) fn placement_reason(
     document: &serde_json::Value,
     engine: crate::engine_policy::Engine,
     profile_args: &[String],
+    cpu_only: bool,
 ) -> Option<(String, &'static str)> {
     use crate::context_fit::llamacpp::{launch_derivation_refusal, DerivationRefusal};
     if engine != crate::engine_policy::Engine::Llamacpp {
@@ -559,7 +560,7 @@ pub(crate) fn placement_reason(
         .and_then(|count| u32::try_from(count).ok())
         .map(LlamacppGpuLayers::Count)
         .unwrap_or_default();
-    match launch_derivation_refusal(layers, profile_args, &document_args(document)) {
+    match launch_derivation_refusal(layers, profile_args, &document_args(document), cpu_only) {
         Some((DerivationRefusal::Placement(reason), path)) => Some((reason, path)),
         _ => None,
     }
@@ -591,7 +592,7 @@ pub(crate) fn whole_model_refusal(
                 "{detail}; {reason}. The built-in llama.cpp engine reserves GPU memory \
                  for the whole model; CPU placement does not reduce that bound. \
                  Host memory for the CPU part counts only through `resources.ram`. \
-                 {SPLIT_MEMORY_REMEDY}"
+                 Raise the GPU budget so it holds the whole model. {SPLIT_MEMORY_REMEDY}"
             ),
         ),
         None => {
@@ -633,7 +634,7 @@ pub fn check_split_memory(
     if engine != crate::engine_policy::Engine::Llamacpp || declares_budget(document) {
         return Ok(());
     }
-    if let Some((reason, path)) = placement_reason(document, engine, profile_args) {
+    if let Some((reason, path)) = placement_reason(document, engine, profile_args, false) {
         return Err(missing_placement_budget(path, &reason));
     }
     Ok(())
@@ -648,7 +649,7 @@ pub fn check_split_memory_on_host(
     if declares_budget(document) {
         return Ok(());
     }
-    if let Some((reason, path)) = placement_reason_on_host(document, host) {
+    if let Some((reason, path)) = placement_reason_on_host(document, host, false) {
         return Err(missing_placement_budget(path, &reason));
     }
     Ok(())
@@ -657,6 +658,7 @@ pub fn check_split_memory_on_host(
 pub(crate) fn placement_reason_on_host(
     document: &serde_json::Value,
     host: &serde_json::Value,
+    cpu_only: bool,
 ) -> Option<(String, &'static str)> {
     let requested = document
         .get("engine")
@@ -664,7 +666,7 @@ pub(crate) fn placement_reason_on_host(
         .as_str()?;
     let Some(name) = crate::deployment_defaults::profile_on_host(requested, host) else {
         let engine = crate::engine_policy::Engine::from_name(requested)?;
-        return placement_reason(document, engine, &[]);
+        return placement_reason(document, engine, &[], cpu_only);
     };
     let profile = &host["runtime_profiles"][name];
     let engine = profile["engine"]
@@ -680,7 +682,7 @@ pub(crate) fn placement_reason_on_host(
         .filter_map(serde_json::Value::as_str)
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    placement_reason(document, engine, &args)
+    placement_reason(document, engine, &args, cpu_only)
 }
 
 /// With a budget, placement remains accepted. On a discrete card this note
@@ -690,7 +692,7 @@ pub fn split_memory_warning(
     engine: crate::engine_policy::Engine,
     profile_args: &[String],
 ) -> Option<String> {
-    let (reason, _) = placement_reason(document, engine, profile_args)?;
+    let (reason, _) = placement_reason(document, engine, profile_args, true)?;
     Some(format!(
         "{reason}. The built-in llama.cpp engine reserves GPU memory for the whole \
          model even with CPU placement. On a discrete GPU, host memory for the CPU \

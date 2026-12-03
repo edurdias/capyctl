@@ -599,20 +599,19 @@ to hold the whole model. CPU-placement settings with a budget remain
 accepted with a note: the card is reserved for the whole model, and host
 memory for the CPU part is counted only through `resources.ram`, not
 through `engine_config.memory.*` alone. This also applies to CPU-only
-`n_gpu_layers: 0`. If the existing whole-model bound fails,
-`llamacpp_split_memory_unsupported` explains the limitation rather than
-suggesting a larger GPU budget as the only remedy. With a declared budget,
-this failure is reported before hashing only where the exact loaded model
-size is already known. Unknown local files may still finish checkpoint
-measurement before the corrected typed refusal is reported; declaring a
-budget does not promise a pre-hash check.
-The web fit preview does not substitute repository totals or previously
-recorded whole-checkpoint bytes for the selected GGUF files' loaded size.
-Without those exact facts, it reports the fit as unknown.
+`n_gpu_layers: 0`. If the existing whole-model bound fails, the new deployment
+is refused after its first checkpoint measurement, not during offline
+validation or before hashing. `llamacpp_split_memory_unsupported` explains
+both remedies: raise the GPU budget so it holds the whole model, or use a
+[custom engine with measured GPU and RAM resources](#example-llamacpp-cpu-offload)
+for a real CPU/GPU split.
+For deployments with a placement setting, the web fit preview does not
+substitute repository totals or previously recorded whole-checkpoint bytes
+for the selected GGUF files' loaded size. Without those exact facts, it
+reports the fit as unknown.
 
-The two remedies are to declare a budget for built-in sizing, or, for a
-real CPU/GPU split on a discrete card, use a
-[custom engine with measured GPU and RAM resources](#example-llamacpp-cpu-offload).
+Without a budget, declare one for built-in sizing, or use the custom-engine
+path for a real split.
 Existing accepted revisions retain their accepted rules; these early checks
 do not make stored deployments unreadable.
 

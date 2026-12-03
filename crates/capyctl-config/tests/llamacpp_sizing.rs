@@ -1346,12 +1346,6 @@ fn known_device_whole_model_failures_name_the_custom_engine_remedy() {
             "insufficient_device_memory",
             17 * GIB,
         ),
-        (
-            json!({"engine_config": {"memory": {"request": "7GiB", "kv_cache": "1GiB"}}}),
-            "engine_config.memory.request",
-            "insufficient_device_memory",
-            GIB,
-        ),
     ] {
         let mut declared = deployment.clone();
         declared
@@ -1399,7 +1393,12 @@ fn known_device_whole_model_failures_name_the_custom_engine_remedy() {
                 error.detail.contains("only through `resources.ram`"),
                 "{error}"
             );
-            assert!(!error.detail.contains("raise it"), "{error}");
+            assert!(
+                error
+                    .detail
+                    .contains("Raise the GPU budget so it holds the whole model"),
+                "{error}"
+            );
             let accepted = CheckpointFacts {
                 accepted_revision: true,
                 ..known
@@ -1415,6 +1414,83 @@ fn known_device_whole_model_failures_name_the_custom_engine_remedy() {
             assert_eq!(first_measurement, error);
         }
     }
+}
+
+// T14 T26: a request above the card limit is not caused by CPU placement.
+#[test]
+fn a_declared_request_above_the_card_keeps_its_original_capacity_refusal() {
+    let (mut deployment, mut host) = fixture();
+    discrete(&mut host);
+    host["resource_policy"]["domains"]["gpu0"]["managed_limit"] = json!("7GiB");
+    host["resource_policy"]["domains"]["gpu0"]["free_reserve"] = json!("1GiB");
+    deployment["engine_config"]["memory"] = json!({"request": "7GiB", "kv_cache": "1GiB"});
+    let facts = CheckpointFacts {
+        weights_bytes: Some(GIB),
+        ..CheckpointFacts::default()
+    };
+    let baseline = resolve_effective_with_checkpoint(&deployment, &host, facts).unwrap_err();
+    assert_eq!(baseline.code, ConfigErrorCode::UnsupportedCombination);
+    assert!(baseline.detail.starts_with("insufficient_device_memory:"));
+    for placement in [
+        json!({"llamacpp": {"n_gpu_layers": 20}}),
+        json!({"extra_args": ["--cpu-moe"], "accept_extra_args": true}),
+    ] {
+        let mut placed = deployment.clone();
+        placed["engine_config"]
+            .as_object_mut()
+            .unwrap()
+            .extend(placement.as_object().unwrap().clone());
+        assert_eq!(
+            resolve_effective_with_checkpoint(&placed, &host, facts).unwrap_err(),
+            baseline
+        );
+    }
+}
+
+// T14 T26: values that explicitly leave placement on the GPU add no split remedy.
+#[test]
+fn no_cpu_placement_values_keep_the_whole_model_budget_remedy() {
+    let (mut deployment, mut host) = fixture();
+    discrete(&mut host);
+    deployment["resources"] = json!({"gpu": "7GiB", "ram": "12GiB"});
+    let facts = CheckpointFacts {
+        weights_bytes: Some(17 * GIB),
+        ..CheckpointFacts::default()
+    };
+    let baseline = resolve_effective_with_checkpoint(&deployment, &host, facts).unwrap_err();
+    for placement in [
+        json!({"llamacpp": {"n_gpu_layers": "all"}}),
+        json!({"extra_args": ["--n-cpu-moe", "0"], "accept_extra_args": true}),
+        json!({"extra_args": ["--n-cpu-ffn", "0"], "accept_extra_args": true}),
+        json!({"extra_args": ["--override-tensor", "exps=CUDA0"], "accept_extra_args": true}),
+    ] {
+        let mut placed = deployment.clone();
+        placed["engine_config"]
+            .as_object_mut()
+            .unwrap()
+            .extend(placement.as_object().unwrap().clone());
+        assert_eq!(
+            resolve_effective_with_checkpoint(&placed, &host, facts).unwrap_err(),
+            baseline
+        );
+        if let Some(args) = placement["extra_args"].as_array() {
+            let args: Vec<String> = args
+                .iter()
+                .map(|value| value.as_str().unwrap().to_owned())
+                .collect();
+            let mut fixed = host.clone();
+            fixed["runtime_profiles"]["local"]["args"] =
+                Value::Array(args.iter().cloned().map(Value::String).collect());
+            assert_eq!(
+                resolve_effective_with_checkpoint(&deployment, &fixed, facts).unwrap_err(),
+                baseline
+            );
+        }
+    }
+    deployment["engine_config"]["llamacpp"] = json!({"n_gpu_layers": 999});
+    let uncertain = resolve_effective_with_checkpoint(&deployment, &host, facts).unwrap_err();
+    assert!(uncertain.detail.contains("Raise the GPU budget"));
+    assert!(uncertain.detail.contains("capyctl engine add --custom"));
 }
 
 // T42 T26 #337: only the first measurement of a pending revision selects the

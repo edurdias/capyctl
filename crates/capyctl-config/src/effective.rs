@@ -2345,7 +2345,7 @@ fn resolve_with(
         && on_device
         && (declared_ready_total.is_some() || d.engine_config.states_memory())
     {
-        crate::llamacpp::placement_reason(deployment, profile.engine, &profile.args)
+        crate::llamacpp::placement_reason(deployment, profile.engine, &profile.args, true)
             .map(|(reason, _)| reason)
     } else {
         None

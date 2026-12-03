@@ -33,8 +33,11 @@ budget. For built-in llama.cpp, placement settings require
 `resources`; without any of these, they are refused before checkpoint work.
 With a budget, unified memory uses the shared pool, while discrete-GPU
 sizing still reserves the whole model on the card and counts the CPU part
-only through `resources.ram`. A real split on a discrete card needs a
-[custom engine](engines.md#example-llamacpp-cpu-offload).
+only through `resources.ram`. If that whole-model bound fails, the new
+deployment is refused after its first checkpoint measurement, not before
+hashing. Raise the GPU budget so it holds the whole model, or use a
+[custom engine](engines.md#example-llamacpp-cpu-offload) for a real split
+on a discrete card.
 
 ## The ownership table
 

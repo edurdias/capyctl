@@ -446,6 +446,14 @@ pub fn derivation_refusal(
     n_gpu_layers: LlamacppGpuLayers,
     args: &[String],
 ) -> Option<DerivationRefusal> {
+    derivation_refusal_with_cpu_placement(n_gpu_layers, args, false)
+}
+
+fn derivation_refusal_with_cpu_placement(
+    n_gpu_layers: LlamacppGpuLayers,
+    args: &[String],
+    cpu_only: bool,
+) -> Option<DerivationRefusal> {
     if let LlamacppGpuLayers::Count(layers) = n_gpu_layers {
         return Some(DerivationRefusal::Placement(if layers == 0 {
             "engine_config.llamacpp.n_gpu_layers 0 requests CPU-only execution".to_owned()
@@ -454,10 +462,27 @@ pub fn derivation_refusal(
         }));
     }
     let options = parse_options(args).ok()?;
-    if let Some(option) = options
-        .iter()
-        .find(|option| OFFLOADING.contains(&option.name.as_str()))
-    {
+    if let Some(option) = options.iter().find(|option| {
+        if !OFFLOADING.contains(&option.name.as_str()) {
+            return false;
+        }
+        if !cpu_only {
+            return true;
+        }
+        match (option.name.as_str(), option.value.as_deref()) {
+            ("--n-cpu-moe" | "--n-cpu-ffn", Some(value)) => value.parse::<u32>() != Ok(0),
+            ("--override-tensor", Some(value)) => value.split(',').any(|assignment| {
+                // CUDA device buffers are known GPU targets. Other backend
+                // buffer names stay conservative without loading model facts.
+                assignment.rsplit_once('=').is_none_or(|(_, target)| {
+                    !target.strip_prefix("CUDA").is_some_and(|device| {
+                        !device.is_empty() && device.bytes().all(|byte| byte.is_ascii_digit())
+                    })
+                })
+            }),
+            _ => true,
+        }
+    }) {
         return Some(DerivationRefusal::Placement(format!(
             "`{}` sets weight or KV-cache placement",
             option.name
@@ -493,8 +518,9 @@ pub(crate) fn launch_derivation_refusal(
     layers: LlamacppGpuLayers,
     profile_args: &[String],
     extra_args: &[String],
+    cpu_only: bool,
 ) -> Option<(DerivationRefusal, &'static str)> {
-    let profile = derivation_refusal(layers, profile_args);
+    let profile = derivation_refusal_with_cpu_placement(layers, profile_args, cpu_only);
     if matches!(profile, Some(DerivationRefusal::Placement(_))) {
         let path = if matches!(layers, LlamacppGpuLayers::Count(_)) {
             "engine_config.llamacpp.n_gpu_layers"
@@ -503,7 +529,7 @@ pub(crate) fn launch_derivation_refusal(
         };
         return profile.map(|reason| (reason, path));
     }
-    let extra = derivation_refusal(LlamacppGpuLayers::All, extra_args);
+    let extra = derivation_refusal_with_cpu_placement(LlamacppGpuLayers::All, extra_args, cpu_only);
     if matches!(extra, Some(DerivationRefusal::Placement(_))) {
         return extra.map(|reason| (reason, "engine_config.extra_args"));
     }
