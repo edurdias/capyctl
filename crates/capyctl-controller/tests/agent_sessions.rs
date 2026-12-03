@@ -240,7 +240,7 @@ async fn outbound_reconnect_fences_old_stream_and_revocation_closes_current() {
     })
     .await
     .unwrap();
-    let mut old = AgentControlClient::new(channel)
+    let mut old = AgentControlClient::new(channel.clone())
         .session(ReceiverStream::new(recv))
         .await
         .unwrap()
@@ -337,6 +337,21 @@ async fn outbound_reconnect_fences_old_stream_and_revocation_closes_current() {
         "{ended:?}"
     );
     drop(stop);
+    // T33: an authenticated client cannot start another stream after
+    // shutdown has joined the old sessions and cleared hooks.
+    sessions.shutdown(Duration::from_secs(1)).await;
+    let (_send, receive) = tokio::sync::mpsc::channel::<pb::AgentToServer>(1);
+    let refused = tokio::time::timeout(
+        Duration::from_secs(2),
+        AgentControlClient::new(channel).session(ReceiverStream::new(receive)),
+    )
+    .await
+    .unwrap();
+    let Err(status) = refused else {
+        panic!("a closed server accepted a session");
+    };
+    assert_eq!(status.code(), tonic::Code::Unavailable);
+    assert_eq!(status.message(), "server is shutting down");
     server.abort();
 }
 

@@ -1751,6 +1751,8 @@ declare it compatible.
 A normal standalone or server stop closes its store and removes or empties
 its WAL. After a graceful server stop with 0.2.2 or newer, I can use
 `preflight --role server` for a definite answer about initialized state.
+A refused server start, such as a listener address already in use, also
+closes any state it opened without leaving a nonempty WAL.
 A server stopped by an older version can leave a nonempty WAL and report
 exit 28 even after a successful stop. For that state, I leave registrations
 alone and let a normal start recover the log under my supervisor's outer

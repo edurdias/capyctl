@@ -549,6 +549,15 @@ impl Drop for AbortOnDrop {
     }
 }
 
+/// SPEC §4.3 / T33: release the administration callback cycle on every role
+/// return, including an ingress failure or a revoked control session.
+struct HostAdminOnDrop(Arc<capyctl_agent::session::ProfileUpdates>);
+impl Drop for HostAdminOnDrop {
+    fn drop(&mut self) {
+        self.0.stop_host_admin();
+    }
+}
+
 /// SPEC §10 step 1, §16.2 (W10 gap b): the router's waiting-request bounds
 /// from a host queue policy. The deadline a waiting request is given is the
 /// policy's request deadline.
@@ -778,32 +787,10 @@ async fn serve_server(
         authority.controller_id(),
         readiness,
     );
-    // SPEC §4.3: a host's drain notice closes dispatch to its engines before
-    // the host is acknowledged and closes its ingress.
-    {
-        let supervisor = supervisor.clone();
-        sessions.on_host_draining(Arc::new(move |host: &str| supervisor.suspend_host(host)));
-    }
-    // Owner decision 2026-09-23: a host silent past the suspend bound has its
-    // dispatch suspended and its readiness re-proven when it is heard again.
-    {
-        let supervisor = supervisor.clone();
-        sessions.on_host_unresponsive(Arc::new(move |host: &str| {
-            supervisor.suspend_unresponsive_host(host)
-        }));
-    }
-    // SPEC §13.2 (W13): a host's report that an owned engine exited closes that
-    // instance's dispatch and settles it with verified cleanup.
-    {
-        let exits = capyctl_controller::engine_exit::EngineExits::new(coordinator.commands());
-        sessions.on_member_exit(Arc::new(move |host: &str, exit| {
-            exits.remote(host, exit);
-        }));
-    }
     // ADR 0015 invariant 6: the server's supervisors share one cancel signal
     // and are joined at shutdown (`crate::shutdown::Supervision`).
     let mut supervision = crate::shutdown::Supervision::new();
-    supervision.supervise(supervisor.spawn_until(supervision.cancel_signal()));
+    supervision.supervise(supervisor.clone().spawn_until(supervision.cancel_signal()));
     // ADR 0014 §7 (WE3): pending checkpoint digests are measured by the host
     // that holds each checkpoint and recorded here, one measurement per host.
     supervision.supervise(
@@ -854,9 +841,8 @@ async fn serve_server(
             .map_err(|_| unavailable())?
             .with_switcher(switcher.clone()),
     );
-    // ADR 0018 §4: retiring a host's runtime profile through the ordinary stop path.
-    sessions.with_profile_retirements(Arc::new(
-        capyctl_management::engines::StoreRetirements::new(actions.clone()),
+    let profile_retirements = Arc::new(capyctl_management::engines::StoreRetirements::new(
+        actions.clone(),
     ));
     // ADR 0013 §10 (I3, D9): the router balances across instances on host
     // liveness and the engine load each host agent reports. ADR 0028 §11
@@ -1078,6 +1064,31 @@ async fn serve_server(
             "state_dir":config.state_dir,
             "credentials":config.identity_dir.join("server-credentials.json")}))
     );
+    // SPEC §4.3 / T04 T33: install back-edges only after every fallible
+    // startup step, so a refused start can drop its store without teardown.
+    // SPEC §4.3: a host's drain notice closes dispatch to its engines before
+    // the host is acknowledged and closes its ingress.
+    {
+        let supervisor = supervisor.clone();
+        sessions.on_host_draining(Arc::new(move |host: &str| supervisor.suspend_host(host)));
+    }
+    // Owner decision 2026-09-23: a host silent past the suspend bound has its
+    // dispatch suspended and its readiness re-proven when it is heard again.
+    {
+        let supervisor = supervisor.clone();
+        sessions.on_host_unresponsive(Arc::new(move |host: &str| {
+            supervisor.suspend_unresponsive_host(host)
+        }));
+    }
+    // SPEC §13.2 (W13): a host's report that an owned engine exited closes that
+    // instance's dispatch and settles it with verified cleanup.
+    {
+        let exits = capyctl_controller::engine_exit::EngineExits::new(coordinator.commands());
+        sessions.on_member_exit(Arc::new(move |host: &str, exit| {
+            exits.remote(host, exit);
+        }));
+    }
+    sessions.with_profile_retirements(profile_retirements);
     // SPEC §3: remote and embedded modes share the ordinary lifecycle/router.
     let management_stopped = stopped.clone();
     let mut listeners = tokio::spawn(async move {
@@ -1131,10 +1142,9 @@ async fn serve_server(
     }
     // ADR 0015 invariant 6: release this task's lifecycle/session handles too.
     queue_limits.join().await;
-    // ADR 0015 invariant 6: nothing the role started outlives it. The
-    // supervisors finish their pass and are joined, then every host session
-    // ends through its teardown (claims retained, SPEC §13), then the
-    // switcher's follow-ups, then the coordinator's worker.
+    // ADR 0015 invariant 6: join the tracked supervisors, host session tasks,
+    // switcher follow-ups and coordinator worker. Detached HTTP/gRPC
+    // connections and retirement relays release their handles at runtime drop.
     supervision
         .join(crate::shutdown::SUPERVISION_JOIN_BOUND)
         .await;
@@ -1501,6 +1511,7 @@ async fn serve_host(
             ),
         },
     ));
+    let _host_admin = HostAdminOnDrop(updates.clone());
     // ADR 0018 §3: the local control channel, bound only inside the role's
     // 0700 state directory. A socket that cannot be bound (unsafe directory,
     // path too long, another role) is reported and the role runs without it.
@@ -1613,7 +1624,6 @@ async fn serve_host(
         None => session.await,
     }
     .map_err(|_| host_revoked(&host))?;
-    updates.stop_host_admin();
     // ADR 0037 §8: a stopping role flushes its spans for at most 2 seconds.
     capyctl_agent::host_tracing::get().shutdown().await;
     Ok(
@@ -2241,6 +2251,57 @@ mod concurrency_tests {
                 capabilities::required(&launch(Some(count))),
                 capabilities::required(&launch(None)),
                 "the pre-existing engine setting adds no wire feature"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod host_admin_lifetime_tests {
+    use super::*;
+
+    struct RetainsUpdates {
+        _updates: Arc<capyctl_agent::session::ProfileUpdates>,
+    }
+    impl capyctl_agent::host_admin_remote::HostAdminHandler for RetainsUpdates {
+        fn handle(
+            self: Arc<Self>,
+            _: pb::HostAdminRequest,
+        ) -> capyctl_agent::host_admin_remote::ReplyFuture {
+            panic!("the ownership test does not run administration requests");
+        }
+    }
+
+    fn role_return(
+        updates: Arc<capyctl_agent::session::ProfileUpdates>,
+        fail: bool,
+    ) -> Result<(), ()> {
+        updates.serve_host_admin(Arc::new(RetainsUpdates {
+            _updates: updates.clone(),
+        }));
+        let _host_admin = HostAdminOnDrop(updates);
+        if fail {
+            return Err(());
+        }
+        Ok(())
+    }
+
+    // T04 T33: the callback back-edge must be removed on an error return too,
+    // not only on the graceful host-session path.
+    #[test]
+    fn host_admin_guard_releases_the_cycle_on_success_and_error() {
+        for fail in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let config = HostConfig::parse(&HostConfig::template(root.path())).unwrap();
+            let profiles = capyctl_agent::profiles::HostProfiles::new(
+                capyctl_agent::profiles::ProfileSet::new(config, Default::default()),
+            );
+            let updates = capyctl_agent::session::ProfileUpdates::new(profiles);
+            let weak = Arc::downgrade(&updates);
+            assert_eq!(role_return(updates, fail).is_err(), fail);
+            assert!(
+                weak.upgrade().is_none(),
+                "host callback retained after fail={fail}"
             );
         }
     }
