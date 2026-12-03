@@ -5,9 +5,9 @@ umask 077
 HERE=$(cd "$(dirname "$0")" && pwd)
 TARGET='' OUT='' SSH_PORT=22 RELEASE_VERSION=0.2.1 MAX_SECONDS=13800
 LOCAL_ASSETS='' SSH_KEY='' REBOOT_MODE=guest INSTANCE=''
-WITH_INSTALL=0 WITH_ADOPT=0 FEATURE='' CONFIRMED=0 REBOOT_OK=0 DRY=0 PURGE=0 RESUME_STAGE=0
+WITH_INSTALL=0 WITH_ADOPT=0 FEATURE='' CONFIRMED=0 REBOOT_OK=0 DRY=0 PURGE=0 RESUME_STAGE=0 PROBE_ONLY=0
 usage() {
-  echo 'run.sh --ssh SSH_ALIAS --out DIR --owner-confirmed --persistent-reboot [--release-version 0.2.1] [--local-assets DIR] [--ssh-key FILE] [--reboot-mode guest|shade] [--instance UUID] [--adopt] [--install-binary FILE] [--purge-only] [--resume-stage] [--dry-run]' >&2
+  echo 'run.sh --ssh SSH_ALIAS --out DIR --owner-confirmed [--probe-only | --persistent-reboot] [--release-version 0.2.1] [--local-assets DIR] [--ssh-key FILE] [--reboot-mode guest|shade] [--instance UUID] [--adopt] [--install-binary FILE] [--purge-only] [--resume-stage] [--dry-run]' >&2
   exit 2
 }
 while [ $# -gt 0 ]; do
@@ -27,6 +27,7 @@ while [ $# -gt 0 ]; do
     --install-binary) FEATURE=${2:?}; WITH_INSTALL=1; shift 2 ;;
     --purge-only) PURGE=1; shift ;;
     --resume-stage) RESUME_STAGE=1; shift ;;
+    --probe-only) PROBE_ONLY=1; shift ;;
     --dry-run) DRY=1; shift ;;
     *) usage ;;
   esac
@@ -43,6 +44,8 @@ verify_release() {
   local dir=$1 version=$2
   python3 "$HERE/session.py" assets-check "$dir" "$version" >/dev/null
 }
+[ "$PROBE_ONLY" != 1 ] || [ "$PURGE" != 1 ] || usage
+if [ "$PROBE_ONLY" = 0 ]; then
 if [ -n "$LOCAL_ASSETS" ]; then verify_release "$LOCAL_ASSETS" "$RELEASE_VERSION"; fi
 if [ -n "$OUT" ]; then
   for version in 0.1.12 0.2.0 "$RELEASE_VERSION"; do
@@ -53,14 +56,22 @@ if [ -n "$OUT" ]; then
     (cd "$OUT/assets"; sha256sum --status -c "$uv.sha256")
   fi
 fi
+fi
 if [ "$DRY" = 1 ]; then
+  if [ "$PROBE_ONLY" = 1 ]; then
+    echo 'No connection: run the complete read-only image preflight; install, upload and launch nothing.'
+    exit
+  fi
   printf '%s\n' 'No connection: prepare published release archives and optional feature binary on this workstation.' \
     "setup -> A old Ready/stop -> reboot -> old plain start twice -> reapply Ready -> stopped-state backup -> $RELEASE_VERSION Ready/stop -> reboot -> first plain start Ready" \
     "optional adopted wake=$WITH_ADOPT -> B release=$RELEASE_VERSION smoke and preflight -> C four isolated-network arms -> optional installer=$WITH_INSTALL -> collect -> cleanup proof" \
     'Reboots require persisted stage evidence, unchanged disk/state/hostname, and no remaining GPU process.'
   exit
 fi
-[ "$CONFIRMED" = 1 ] && [ "$REBOOT_OK" = 1 ] || { echo 'Confirm AGENTS paragraph and provider persistent guest-reboot support first' >&2; exit 2; }
+if [ "$CONFIRMED" != 1 ] || { [ "$PROBE_ONLY" = 0 ] && [ "$REBOOT_OK" != 1 ]; }; then
+  echo 'Owner authorization is required; a live session also requires --persistent-reboot' >&2
+  exit 2
+fi
 [[ $TARGET =~ ^[A-Za-z0-9_.@:-]+$ && $TARGET != -* ]] || usage
 [ -n "$OUT" ] || usage
 mkdir -p "$OUT/assets" "$OUT/results"
@@ -116,6 +127,7 @@ trap finish EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
 if [ "$PURGE" = 1 ]; then INITIALIZED=1; exit; fi
+if [ "$PROBE_ONLY" = 0 ]; then
 # Download only published assets; a selected local release never reaches gh.
 # Credentials stay on the workstation and are never written to evidence.
 GH_TOKEN="$(printf 'protocol=https\nhost=github.com\n\n' | git credential fill 2>/dev/null | sed -n 's/^password=//p')" || true
@@ -147,18 +159,25 @@ if [ "$WITH_INSTALL" = 1 ]; then
   [ -x "$FEATURE" ] && [ -f "$(dirname "$FEATURE")/source-commit" ] || { echo 'Feature binary and sibling source-commit required; see PLAN.md'; exit 1; }
   grep -qx b29a0f402d09b851c0d0f6d7a2f23ceacfefbf46 "$(dirname "$FEATURE")/source-commit" || { echo 'Feature commit differs from prepared description'; exit 1; }
 fi
+fi
 # Refuse a busy or unsuitable machine before installing anything. No package changes.
 # Run before even the resume probe: published binaries need Ubuntu 24.04's libc.
 # A provider reports a machine active before its SSH server answers: wait up to
 # ten minutes for a connection, and tell a failed connection (status 255) from
 # an old libc (status 3) instead of reporting both as the latter.
 GLIBC_STATUS=255
+GLIBC_DEADLINE=$((SECONDS + 600))
 for ((attempt = 0; attempt < 60; attempt++)); do
+  connection_left=$((GLIBC_DEADLINE - SECONDS))
+  [ "$connection_left" -gt 0 ] || break
+  connection_timeout=$((connection_left < 20 ? connection_left : 20))
   GLIBC_STATUS=0
   # shellcheck disable=SC2016
-  GLIBC_VALUE=$(timeout --kill-after=2 20 "${SSH[@]}" 'python3 -c '\''import os, re, sys; value = os.confstr("CS_GNU_LIBC_VERSION") or ""; print(value); match = re.fullmatch(r"glibc ([0-9]+)\.([0-9]+)", value); sys.exit(0 if match and tuple(map(int, match.groups())) >= (2, 39) else 3)'\''' 2>/dev/null) || GLIBC_STATUS=$?
+  GLIBC_VALUE=$(timeout --kill-after=2 "$connection_timeout" "${SSH[@]}" 'python3 -c '\''import os, re, sys; value = os.confstr("CS_GNU_LIBC_VERSION") or ""; print(value); match = re.fullmatch(r"glibc ([0-9]+)\.([0-9]+)", value); sys.exit(0 if match and tuple(map(int, match.groups())) >= (2, 39) else 3)'\''' 2>/dev/null) || GLIBC_STATUS=$?
   if [ "$GLIBC_STATUS" = 0 ] || [ "$GLIBC_STATUS" = 3 ]; then break; fi
-  sleep 10
+  connection_left=$((GLIBC_DEADLINE - SECONDS))
+  [ "$connection_left" -gt 0 ] || break
+  sleep "$((connection_left < 10 ? connection_left : 10))"
 done
 if [ "$GLIBC_STATUS" = 3 ]; then
   echo "glibc 2.39 or newer required by selected CapyCTL binaries (found: ${GLIBC_VALUE:-unknown}); choose Ubuntu24.04; no system change attempted" >&2
@@ -169,10 +188,19 @@ elif [ "$GLIBC_STATUS" != 0 ]; then
 fi
 EXISTING=0
 if timeout 20 "${SSH[@]}" "test -f \"\$HOME/$REMOTE/session.json\""; then EXISTING=1; fi
-if [ "$EXISTING" = 0 ]; then
-# shellcheck disable=SC2016
-timeout --kill-after=2 30 "${SSH[@]}" 'set -eu; test "$(uname -m)" = x86_64 || { echo "not x86_64: $(uname -m)" >&2; exit 1; }; missing=; for c in bash python3 curl tar gzip xz sha256sum findmnt nvidia-smi timeout setsid rsync git cc c++ make strace unshare ip jq; do command -v "$c" >/dev/null || missing="$missing $c"; done; [ -z "$missing" ] || { echo "missing commands on the machine:$missing" >&2; exit 1; }; sudo -n true || { echo "no passwordless sudo" >&2; exit 1; }; test -z "$(nvidia-smi --query-compute-apps=pid --format=csv,noheader)" || { echo "the GPU is in use" >&2; exit 1; }; python3 -c '\''import shutil, sys; free = shutil.disk_usage(".").free; sys.exit(0 if free >= 120*1024**3 else "120 GiB free required in the home directory, found %d GiB" % (free // 1024**3))'\''; nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | awk '\''NR==1 {if ($1<24000) exit 1} END {if (NR!=1) exit 1}'\'' || { echo "one GPU of at least 24 GB required" >&2; exit 1; }'
+image_preflight() {
+  # Send code on stdin: no uploaded file, environment or package is installed.
+  # shellcheck disable=SC2016
+  timeout --kill-after=2 90 "${SSH[@]}" "python3 - preflight \"\$HOME/$REMOTE\"" \
+    <"$HERE/probe.py" >"$OUT/image-preflight.json"
+  cat "$OUT/image-preflight.json"
+}
+if [ "$PROBE_ONLY" = 1 ]; then
+  image_preflight
+  echo 'Image preflight complete; no software installed or session started.'
+  exit
 fi
+if [ "$EXISTING" = 0 ]; then image_preflight; fi
 # Record ownership before mkdir: a disconnected mkdir can still have created it.
 if [ "$EXISTING" = 0 ]; then ROOT_OWNED=1; fi
 timeout --kill-after=2 30 "${SSH[@]}" "umask 077; mkdir -m 700 -p \"\$HOME/$REMOTE/live\" \"\$HOME/$REMOTE/assets\""

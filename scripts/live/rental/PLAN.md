@@ -33,9 +33,9 @@ The [GPU-specific guide](https://www.scaleway.com/en/docs/gpu/how-to/use-scratch
 also says a simple reboot keeps H100/L40S scratch while a full stop/start erases
 it. The [H100 datasheet](https://www.scaleway.com/en/docs/instances/reference-content/instances-datasheet/#h100-instances)
 names AMD EPYC 9334/x64. I still require an idle GPU, root or passwordless sudo,
-the installed driver/toolkit reporting CUDA 13.0 or newer, and 120 GiB free on
-the filesystem actually containing the private root; advertised disk is not proof
-that the home filesystem has that space.
+the installed driver reporting CUDA 13.0 or newer, and 120 GiB free on the root
+filesystem containing the private home-directory root. I do not use `/scratch`,
+even when its advertised capacity is larger: a provider may erase it on stop.
 
 ### Read-only offer comparison
 
@@ -74,14 +74,19 @@ provider-specific mapping preserves state. For the recommended offer the launch
 command below explicitly uses `--reboot-mode guest`.
 
 I reserve **150 GB disk, at least 120 GiB free**. My estimate is 30 GB for the
-SGLang/vLLM environments and their shared downloads, 2 GB for the model, 15 GB
+SGLang/vLLM environments, session-private CUDA toolkit and their shared downloads, 2 GB for the model, 15 GB
 for Python, kernels and caches, 10 GB for releases/state/backups/evidence, and
 about 60 GB spare for optional adoption/installation, build scratch and resolver
 variation. I do not install drivers, system packages or a system CUDA toolkit.
-The image must already provide Bash, Python 3, curl, tar/gzip/xz, sha256sum,
-findmnt (filesystem UUID available), timeout, setsid, rsync, Git >=2.37, C/C++
-compilers, make, NVIDIA tools, strace, unshare, ip and jq. Optional D also needs
-bubblewrap (`bwrap`). No tokens are needed on the machine; the model is public.
+If `nvcc` is absent, I use pinned NVIDIA CUDA 13 wheels in another private
+managed-Python environment, with compiler, headers, NVVM, runtime and libraries
+under the session root. I record the wheel freeze and toolkit fingerprints.
+I use copied uv and managed Python for every fresh environment; the image does
+not need uv, `python3-venv` or ensurepip. It must provide Bash, Python 3,
+curl, tar/gzip/xz, sha256sum, findmnt (root-filesystem UUID available), timeout,
+setsid, rsync, Git >=2.37, C/C++ compilers, make, NVIDIA tools, strace, unshare,
+ip and jq. Missing bubblewrap or restricted unprivileged namespaces block D's
+strict probe, not its standard installation. No tokens are needed on the machine.
 
 | Stage | Expected time | Stop boundary |
 |---|---:|---|
@@ -256,6 +261,25 @@ systemd-run --user --unit="capyctl-rental-$RUN_ID" --collect \
 # --adopt --install-binary "$HOME/.cache/capyctl-agent-tmp/rental-prep/bin/capyctl"
 ```
 
+For a cheap image-only validation, I keep the same creation auto-delete guard
+and deleting wrapper but run only the image probe:
+
+```bash
+python3 scripts/live/shade_session.py --instance "$INSTANCE_UUID" \
+  --out "$OUT" --max-seconds 900 -- \
+  bash scripts/live/rental/run.sh --ssh "$SSH_TARGET" --ssh-port "$SSH_PORT" \
+  --ssh-key "$SSH_KEY" --out "$OUT" --owner-confirmed --probe-only
+```
+
+`--probe-only` waits for SSH, streams the complete read-only prerequisite check
+over stdin and keeps `image-preflight.json` locally. It downloads, uploads,
+installs and starts nothing; the wrapper still deletes the machine when it
+exits. Namespace probes are disposable and change no host interfaces or policy.
+The normal first invocation runs that same image check before creating its root.
+I record cloud-init's hostname policy but never change it: only the unchanged
+hostname guard after each real reboot establishes continuity.
+
+
 I requery the offer and inspect the creation response's auto-delete configuration
 before proceeding. Provisioning precedes the local wrapper, so the provider
 deadline is already active during that wait. If provisioning fails, I do not
@@ -372,14 +396,18 @@ park/wake, obtain another answer, and capture text/JSON status before clean stop
 ### C — #371, both engines with outbound networking denied
 
 I use a full already-fetched local source and stopped serving role. Each engine
-runs twice under the release binary, in its own disposable network/user
-namespace with loopback up but no external interface: first without offline
+runs twice under the release binary, in its own disposable network namespace
+with loopback up but no external interface: first without offline
 switches, then with both approved environment values `HF_HUB_OFFLINE=1` and
 `TRANSFORMERS_OFFLINE=1`. I do not inject unapproved flags. strace follows role
 and engine descendants for `connect` attempts; the trace and engine tails
 identify actual targets/errors and separate loopback from outbound attempts.
 I verify namespace isolation and GPU access; failure is blocked evidence, never
 a successful offline startup. C does not touch host SSH networking.
+I prefer an unprivileged user/network namespace. If Ubuntu's AppArmor policy
+refuses it, passwordless sudo creates only the disposable network namespace,
+raises its loopback and drops back to the original UID before tracing and
+starting the engine. I do not relax AppArmor or any user-namespace sysctl.
 
 For each arm I keep profile approval, source file manifest, exact environment
 switch choice, trace, start exit/elapsed time/status/engine log and chat if
@@ -397,15 +425,17 @@ separately `engine add`, deploy and serve the model. I request uninstall while
 in use and retain the refusal; I cancel a second admitted installation while
 running and inspect accounting/worker exit/retained bytes before cleanup.
 
-I check user namespaces and exercise the pinned bubblewrap sandbox path, recording
-read-only inputs, writable build and denied outbound access. **A full strict
-engine installation remains blocked until a complete valid strict artifact lock
-is available.** The pinned branch requires a hash-locked Python interpreter as
-an uncompressed POSIX tar over HTTPS, plus complete dependency artifacts;
-ordinary compressed Python distributions are not accepted. I do not invent an
-artifact origin, upload a Python archive or describe a sandbox probe as strict
-installation qualification. The exact needed lock/origin is an offline-unresolved
-input, surfaced as a blocked D row; A–C do not depend on it.
+I check user namespaces and exercise the pinned bubblewrap sandbox path only
+when it is available. A stock image without bwrap and with
+`kernel.apparmor_restrict_unprivileged_userns=1` records the exact blocked
+confinement reason; I install no system package and change no policy. Standard
+mode does not require that strict sandbox. **A full strict engine installation
+also remains blocked until a complete valid strict artifact lock is available.**
+The pinned branch requires a hash-locked Python interpreter as an uncompressed
+POSIX tar over HTTPS, plus complete dependency artifacts; ordinary compressed
+Python distributions are not accepted. I do not invent an artifact origin,
+upload a Python archive or call a probe strict-install qualification. A–C and
+D's standard-mode main row do not depend on it.
 
 ## Issue-comment templates — fill, review, do not auto-post
 

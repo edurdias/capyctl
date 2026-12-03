@@ -9,18 +9,20 @@ adopted restart-parked wake and the ADR 0044 standard installer remain optional.
 I recommend the available Scaleway H100 Ubuntu 24.04/CUDA 13 image at $3.30/hour
 ($13.20 for four hours), with its documented guest-reboot storage preservation.
 The runner checks glibc 2.39 before remote mutation: the cheaper Ubuntu 22.04
-images cannot run these release binaries. Host-name continuity stays a live guard.
+images cannot run these release binaries. I accept a driver-only CUDA 13 image
+and prepare the compiler/runtime from pinned session-private NVIDIA wheels;
+system Python does not need venv support. `--probe-only` checks the whole image
+without uploading or installing anything. A sudo-created disposable network
+namespace handles Ubuntu's restricted unprivileged namespaces without changing
+host interfaces or security policy. Host-name continuity stays a live guard.
 
 I add offline tests for stage ordering, fake-state reboot resume, disk/state/host
 continuity, cleanup-manifest containment and ambiguous-command non-repetition,
-plus stage fixtures. The initial state tests failed while their helper was absent;
-the integrated 45 tests now pass, as do Bash syntax, pinned ShellCheck 0.11.0,
-Python byte-compilation and the no-connection dry run against the real local
-draft assets. New regressions cover asset tampering/missing assets, glibc rejection,
-process-group shutdown, resume mismatch preservation, and cleanup before supervised
-deletion on success, failure and deadline. Create/restart request previews used
-the CLI's no-network dry-run mode only. No instance was created, restarted or
-deleted, and no rented machine or GPU was used.
+plus stage fixtures. I check Bash syntax, pinned ShellCheck 0.11.0, Python
+byte-compilation and executable offline driver regressions, including asset
+tampering, glibc rejection, process-group shutdown, resume mismatch preservation,
+image-only probing and cleanup before supervised deletion on success, failure
+and deadline. I do not treat an image probe as engine or reboot qualification.
 CPU and Fake-engine tests are not qualification. The actual reboot, first-start,
 offline engine, preflight and installer results remain live checks. A complete
 strict installer run needs a valid full artifact lock; the prepared sandbox

@@ -35,6 +35,12 @@ if name == 'git': sys.exit(0)
 if name == 'rsync':
     if os.environ.get('FAIL_COPY') and '/export/' in args: sys.exit(1)
     sys.exit(0)
+if 'python3 - preflight' in args:
+    if os.environ.get('FAIL_IMAGE_PREFLIGHT'):
+        print('image preflight: insufficient root-filesystem space', file=sys.stderr)
+        sys.exit(1)
+    print('{"cuda_toolkit": "session_private_planned"}')
+    sys.exit(0)
 if 'CS_GNU_LIBC_VERSION' in args and os.environ.get('OLD_GLIBC'): sys.exit(3)
 if 'CS_GNU_LIBC_VERSION' in args and os.environ.get('NO_SSH'): sys.exit(255)
 if 'test -f' in args and 'session.json' in args: sys.exit(0 if os.environ.get('EXISTING') else 1)
@@ -90,6 +96,7 @@ if args.endswith(' purge'): print('CLEANUP_OK')
         calls = self.calls()
         self.assertNotIn('gh ', calls)
         self.assertTrue((self.out / 'assets/0.2.1/install.sh').exists())
+        self.assertLess(calls.index('python3 - preflight'), calls.index('mkdir -m'))
         self.assertLess(calls.index(' quiesce'), calls.rindex(' export'))
         self.assertLess(calls.rindex('/export/'), calls.index(' purge'))
         self.assertIn('UPGRADE_VERSION=0.2.1', (self.out / 'settings.env').read_text())
@@ -186,6 +193,35 @@ if args.endswith(' purge'): print('CLEANUP_OK')
         self.assertNotIn('rsync ', self.calls())
         self.assertNotIn(' quiesce', self.calls())
         self.assertNotIn(' purge', self.calls())
+
+    def test_probe_only_checks_image_without_downloading_or_installing(self):
+        result = self.run_driver('--probe-only', '--out', str(self.root / 'probe'),
+                                 '--local-assets', str(self.root / 'does-not-exist'))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = self.calls()
+        self.assertIn('python3 - preflight', calls)
+        for forbidden in ('gh ', 'rsync ', 'mkdir -m', ' init', ' launch', ' quiesce', ' purge'):
+            self.assertNotIn(forbidden, calls)
+        self.assertTrue((self.root / 'probe/image-preflight.json').exists())
+
+    def test_probe_only_dry_run_never_connects(self):
+        result = self.run_driver('--probe-only', '--dry-run')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.calls(), '')
+
+    def test_probe_only_does_not_need_reboot_permission(self):
+        result = subprocess.run(
+            ['bash', str(HERE / 'run.sh'), '--ssh', 'fake-host', '--out', str(self.out),
+             '--owner-confirmed', '--probe-only'], env=self.env, capture_output=True,
+            text=True, timeout=12)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_image_preflight_failure_does_not_own_or_create_remote_root(self):
+        result = self.run_driver(FAIL_IMAGE_PREFLIGHT='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('insufficient root-filesystem space', result.stdout + result.stderr)
+        for forbidden in ('rsync ', 'mkdir -m', ' init', ' quiesce', ' purge', 'rm -rf --'):
+            self.assertNotIn(forbidden, self.calls())
 
 if __name__ == '__main__':
     unittest.main()

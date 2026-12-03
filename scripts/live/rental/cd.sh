@@ -25,10 +25,127 @@ cd_scope() {
     chmod 700 "$ROOT" "$HOME" "$XDG_RUNTIME_DIR" "$TMPDIR"
 }
 
+cd_c_environment() {
+    # sudo deliberately starts with an empty environment. Do not carry tokens,
+    # shell startup hooks or the invoking host's Python configuration across it.
+    local key
+    CD_C_ENV=()
+    for key in SESSION_ROOT SESSION_PYTHON ORIGINAL_HOME ROOT EVIDENCE \
+        OLD_BIN NEW_BIN RELEASE_BIN INSTALL_BIN SG_ENV VLLM_ENV SG_ADOPT_ENV \
+        MODEL_REPO MODEL_REV MODEL_PATH UPGRADE_VERSION RELEASE_VERSION \
+        HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME XDG_RUNTIME_DIR \
+        TMPDIR UV_CACHE_DIR UV_PYTHON_INSTALL_DIR HF_HOME TORCH_HOME TRITON_CACHE_DIR \
+        CUDA_CACHE_PATH CUDA_HOME PATH LD_LIBRARY_PATH CAPYCTL_MODELS_ROOT CAPYCTL_MODEL_SOURCES_ROOT \
+        CD_C_UID CD_C_GID CD_C_GROUPS CD_C_HOST_NETNS CD_C_PATH; do
+        [[ ! -v $key ]] || CD_C_ENV+=("$key=${!key}")
+    done
+}
+
+cd_c_namespace_exec() {
+    local -a drop=()
+    cd_c_environment
+    case $CD_C_PATH in
+        userns)
+            unshare --user --map-current-user --net bash -c \
+                'set -e; ip link set lo up; exec "$@"' rental-netns \
+                env -i "${CD_C_ENV[@]}" "$@"
+            ;;
+        sudo-setpriv|sudo-user)
+            if [[ $CD_C_PATH == sudo-setpriv ]]; then
+                drop=(setpriv --reuid "$CD_C_UID" --regid "$CD_C_GID" --groups "$CD_C_GROUPS")
+            else
+                # sudo initializes the target account's groups. Verification
+                # below refuses execution if they differ from the caller's.
+                drop=(sudo -n -u "#$CD_C_UID" -g "#$CD_C_GID" --)
+            fi
+            # sudo is OUTSIDE strace; no traced setuid transition can suppress
+            # its elevation. Only loopback initialization executes as root.
+            sudo -n -- unshare --net bash -c \
+                'set -e; ip link set lo up; exec "$@"' rental-netns \
+                "${drop[@]}" env -i "${CD_C_ENV[@]}" "$@"
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+cd_c_verify() {
+    "${SESSION_PYTHON:?managed Python required}" - <<'PY'
+import json, os
+assert os.getuid() == os.geteuid() == int(os.environ['CD_C_UID']) != 0, 'original UID not restored'
+assert os.getgid() == os.getegid() == int(os.environ['CD_C_GID']), 'original GID not restored'
+assert set(os.getgroups()) | {os.getgid()} == set(map(int, os.environ['CD_C_GROUPS'].split(','))), 'original groups not restored'
+assert os.readlink('/proc/self/ns/net') != os.environ['CD_C_HOST_NETNS'], 'still in host network namespace'
+print(json.dumps({'path_used': os.environ['CD_C_PATH'], 'verified_original_uid': os.getuid(), 'verified_original_gid': os.getgid(), 'verified_original_groups': sorted(set(os.getgroups()) | {os.getgid()}), 'netns_differs_from_host': True}))
+PY
+}
+
+cd_c_select_namespace() {
+    local runner=$1 candidate
+    export CD_C_UID CD_C_GID CD_C_GROUPS CD_C_HOST_NETNS CD_C_PATH
+    CD_C_UID=$(id -u)
+    CD_C_GID=$(id -g)
+    CD_C_GROUPS=$(id -G | tr ' ' '\n' | sort -nu | paste -sd,)
+    CD_C_HOST_NETNS=$(readlink /proc/self/ns/net)
+    [[ $CD_C_UID != 0 ]] || return 1
+    CD_C_PATH=userns
+    if cd_capture c-probe-userns cd_c_namespace_exec bash "$runner" probe; then return 0; fi
+    command -v sudo >/dev/null || return 1
+    candidate=sudo-user
+    if command -v setpriv >/dev/null; then candidate=sudo-setpriv; fi
+    CD_C_PATH=$candidate
+    cd_capture "c-probe-$candidate" cd_c_namespace_exec bash "$runner" probe
+}
+
+cd_c_trace() {
+    local engine=$1 offline=$2 runner=$3
+    cd_scope "$SESSION_ROOT/c/$engine-$offline"
+    cd_capture "c-$engine-$offline-identity" cd_c_verify
+    # This PID becomes strace via exec and survives the arm shell while any
+    # traced engine descendants remain. Never journal a root sudo supervisor.
+    "$SESSION_PYTHON" - "$ROOT/namespace.json" "$BASHPID" <<'PY'
+import json, os, sys
+from pathlib import Path
+manifest = Path(sys.argv[1])
+pid = int(sys.argv[2])
+start = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
+manifest.with_name('cleanup.json').unlink(missing_ok=True)
+manifest.write_text(json.dumps({'boot': Path('/proc/sys/kernel/random/boot_id').read_text().strip(), 'netns': os.readlink('/proc/self/ns/net'), 'uid': os.getuid(), 'path_used': os.environ['CD_C_PATH'], 'verified_original_uid': os.getuid(), 'members': [{'pid': pid, 'start': start}]}))
+PY
+    # Keep one independently verifiable user-owned anchor across worker process
+    # group cancellation. It holds only this anonymous namespace and is removed
+    # by cleanup_c, including when strace/arm shells have already been killed.
+    rm -f "$ROOT/guardian.ready"
+    setsid "$SESSION_PYTHON" - "$ROOT/namespace.json" <<'PY' >"$ROOT/guardian.log" 2>&1 &
+import json, os, signal, sys
+from pathlib import Path
+manifest = Path(sys.argv[1])
+data = json.loads(manifest.read_text())
+pid = os.getpid()
+start = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
+data['members'].append({'pid': pid, 'start': start})
+manifest.with_suffix('.new').write_text(json.dumps(data))
+manifest.with_suffix('.new').replace(manifest)
+manifest.with_name('guardian.ready').touch()
+# A lost worker must not retain even this private namespace indefinitely.
+signal.alarm(4 * 60 * 60)
+while True:
+    signal.pause()
+PY
+    local attempt
+    for ((attempt=0; attempt<50; attempt++)); do
+        [[ ! -f $ROOT/guardian.ready ]] || break
+        sleep .1
+    done
+    [[ -f $ROOT/guardian.ready ]] || return 1
+    exec strace -ff -qq -s 256 \
+        -e trace=socket,connect,sendto,sendmsg,sendmmsg -e raw=sendto,sendmsg,sendmmsg \
+        -o "$EVIDENCE/c-$engine-$offline-connect" bash "$runner" arm "$engine" "$offline"
+}
+
 cleanup_c() {
-    # The only outside-root changes are anonymous user/network namespaces.
-    # No named namespace, host route, firewall rule or OS account is ever created.
-    python3 - "$SESSION_ROOT/c" <<'PY'
+    # Only verified original-user processes are ours. sudo's supervisor stays
+    # in the host namespace; namespace initialization execs the dropped user.
+    "${SESSION_PYTHON:?managed Python required}" - "$SESSION_ROOT/c" <<'PY'
 import glob, json, os, signal, sys, time
 from pathlib import Path
 root = Path(sys.argv[1])
@@ -43,15 +160,17 @@ for manifest in root.glob('*/namespace.json'):
         (manifest.parent / 'cleanup.json').write_text(json.dumps({'removed': True, 'reason': 'previous_boot'}))
         continue
     inode = data['netns']
+    if data.get('uid', os.getuid()) != os.getuid():
+        raise RuntimeError('namespace manifest belongs to another user')
     recorded = {entry['pid']: entry['start'] for entry in data.get('members', [])}
     def members():
         found = []
         for name in glob.glob('/proc/[0-9]*/ns/net'):
             try:
+                pid = int(name.split('/')[2])
+                if os.stat('/proc/' + str(pid)).st_uid != os.getuid():
+                    continue
                 if os.readlink(name) == inode:
-                    pid = int(name.split('/')[2])
-                    if os.stat('/proc/' + str(pid)).st_uid != os.getuid():
-                        raise RuntimeError('namespace has an unexpected owner')
                     stat = Path('/proc/' + str(pid) + '/stat').read_text().rsplit(')', 1)[1].split()
                     found.append((pid, stat[19]))
             except (FileNotFoundError, ProcessLookupError):
@@ -104,27 +223,27 @@ cd_c_arm() (
     # shellcheck disable=SC2030
     export BIN=$RELEASE_BIN
     trap 'rc=$?; trap - EXIT; if cd_capture "$arm-final-exists" cli status deployment "$name" --format json; then cd_capture "$arm-stop-final" cli stop deployment "$name" || :; ready "$name" "$arm-final-stopped" stopped || :; fi; role_down || :; exit "$rc"' EXIT
-    ip link set lo up
-    # These facts precede any role/engine launch. GPU devices remain in the
-    # original mount/device namespace; NVML is checked in this exact netns.
-    python3 - "$ROOT/namespace.json" "$BASHPID" <<'PY'
-import json, os, sys
-from pathlib import Path
-manifest = Path(sys.argv[1])
-pid = int(sys.argv[2])
-start = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
-manifest.with_name('cleanup.json').unlink(missing_ok=True)
-manifest.write_text(json.dumps({'boot': Path('/proc/sys/kernel/random/boot_id').read_text().strip(), 'netns': os.readlink('/proc/self/ns/net'), 'uid': os.getuid(), 'members': [{'pid': pid, 'start': start}]}))
-PY
+    # Loopback was brought up before dropping namespace capabilities/root.
+    # Prove the exact arm's boundary before launching any role or engine.
+    cd_capture "$arm-identity" cd_c_verify
     cd_capture "$arm-links" ip -j address show
     cd_capture "$arm-routes" ip -j route show table all
+    cd_capture "$arm-routes6" ip -j -6 route show table all
+    cd_capture "$arm-boundary" "$SESSION_PYTHON" - "$EVIDENCE/$arm-links.out" "$EVIDENCE/$arm-routes.out" "$EVIDENCE/$arm-routes6.out" <<'PY'
+import json, sys
+links, routes, routes6 = (json.load(open(path)) for path in sys.argv[1:])
+assert len(links) == 1 and links[0]['ifname'] == 'lo', 'external interface present'
+assert 'UP' in links[0]['flags'], 'loopback is down'
+assert all(route.get('dev') == 'lo' and route.get('type', 'unicast') in ('local', 'broadcast', 'unicast') for route in routes + routes6), 'external route present'
+print('only active loopback and local routes; no external interface or route')
+PY
     if ! cd_capture "$arm-gpu" nvidia-smi --query-gpu=index,name,memory.total --format=csv,noheader; then
         record C "$engine-$offline" blocked 'GPU/NVML unavailable inside the namespace; no offline startup claim'
         return 1
     fi
     # Prove both loopback availability and that a public connection is denied.
-    cd_capture "$arm-denial" python3 - <<'PY'
-import socket
+    cd_capture "$arm-denial" "$SESSION_PYTHON" - <<'PY'
+import errno, socket
 with socket.socket() as listener:
     listener.bind(('127.0.0.1', 0))
     listener.listen()
@@ -136,14 +255,15 @@ try:
         raise SystemExit('unexpected outbound connectivity')
 except OSError as error:
     print('loopback reachable; outbound denied:', error.errno)
+    assert error.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EACCES, errno.EPERM), error
 PY
     unset HF_HUB_OFFLINE TRANSFORMERS_OFFLINE
     role_up
     local env_path=$SG_ENV
     [[ $engine != vllm ]] || env_path=$VLLM_ENV
-    local -a env_args=()
+    local -a env_args=(--env "CUDA_HOME=$CUDA_HOME" --env "PATH=$PATH" --env "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}")
     if [[ $offline == on ]]; then
-        env_args=(--env HF_HUB_OFFLINE=1 --env TRANSFORMERS_OFFLINE=1)
+        env_args+=(--env HF_HUB_OFFLINE=1 --env TRANSFORMERS_OFFLINE=1)
     fi
     cd_capture "$arm-add" cli engine add "$env_path" --name "$profile" "${env_args[@]}"
     write_deployment "$ROOT/deployment.json" "$name" "$profile" "$MODEL_PATH"
@@ -154,7 +274,7 @@ PY
     local started=0
     cd_capture "$arm-start" cli start deployment "$name" --wait || started=$?
     evidence "$arm" "$name" || :
-    cd_capture "$arm-process-map" python3 - "$ROOT/namespace.json" <<'PY'
+    cd_capture "$arm-process-map" "$SESSION_PYTHON" - "$ROOT/namespace.json" <<'PY'
 import glob, json, os, sys
 from pathlib import Path
 manifest = Path(sys.argv[1])
@@ -163,16 +283,18 @@ namespace = data['netns']
 rows = []
 for entry in glob.glob('/proc/[0-9]*/ns/net'):
     try:
+        pid = int(entry.split('/')[2])
+        if os.stat(f'/proc/{pid}').st_uid != data['uid']:
+            continue
         if os.readlink(entry) != namespace:
             continue
-        pid = int(entry.split('/')[2])
         status = dict(line.split(':', 1) for line in Path(f'/proc/{pid}/status').read_text().splitlines() if ':' in line)
         start = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
         rows.append({'pid': pid, 'start': start, 'ppid': int(status['PPid']), 'name': status['Name'].strip(), 'executable': os.readlink(f'/proc/{pid}/exe')})
     except (FileNotFoundError, PermissionError, ProcessLookupError):
         pass
 print(json.dumps(rows))
-data['members'] = [{'pid': row['pid'], 'start': row['start']} for row in rows]
+data['members'] = list({(item['pid'], item['start']): item for item in data['members'] + [{'pid': row['pid'], 'start': row['start']} for row in rows]}.values())
 manifest.with_suffix('.new').write_text(json.dumps(data))
 manifest.with_suffix('.new').replace(manifest)
 PY
@@ -194,6 +316,21 @@ stage_c() (
     mkdir -p "$SESSION_ROOT/c"
     trap 'cleanup_c' EXIT
     local engine offline arm rc runner vllm_ready=1
+    runner="$SESSION_ROOT/c/netns-runner.sh"
+    {
+        printf '#!/usr/bin/env bash\nset -Eeuo pipefail\numask 077\n'
+        declare -f
+        # The generated runner, not this writer, expands its argv.
+        # shellcheck disable=SC2016
+        printf '%s\n' 'case $1 in probe) cd_c_verify ;; trace) shift; cd_c_trace "$@" ;; arm) shift; cd_c_arm "$@" ;; *) exit 2 ;; esac'
+    } >"$runner"
+    chmod 700 "$runner"
+    local namespace_ready=1
+    if ! command -v strace >/dev/null || ! command -v unshare >/dev/null || ! command -v ip >/dev/null || ! command -v setsid >/dev/null; then
+        namespace_ready=0
+    elif ! cd_c_select_namespace "$runner"; then
+        namespace_ready=0
+    fi
     if ! cd_capture c-vllm-environment ensure_vllm_environment; then
         vllm_ready=0
     fi
@@ -205,15 +342,13 @@ stage_c() (
                 record C "$engine-$offline" blocked 'Pinned vLLM environment preparation failed; SGLang observations remain independent'
                 continue
             fi
-            if ! command -v strace >/dev/null || ! command -v unshare >/dev/null || ! command -v ip >/dev/null; then
-                record C "$engine-$offline" blocked 'Image must already contain strace, unshare and ip; no package installation attempted'
+            if (( ! namespace_ready )); then
+                record C "$engine-$offline" blocked 'No verified loopback-only anonymous namespace path: unprivileged probe and passwordless-sudo fallback unavailable; no host policy changes attempted'
                 continue
             fi
             # Persist intent BEFORE anonymous namespace creation. The namespace
             # itself is manifested inside the child before role startup.
-            printf '%s\n' 'create anonymous user+network namespace; loopback only; undo by verified process exit; no host firewall/routes/accounts' >"$SESSION_ROOT/c/$engine-$offline/mutations.txt"
-            runner="$SESSION_ROOT/c/$engine-$offline/run.sh"
-            { printf '#!/usr/bin/env bash\n'; declare -f; printf 'cd_c_arm %q %q\n' "$engine" "$offline"; } >"$runner"
+            printf '%s\n' "anonymous network namespace via $CD_C_PATH; loopback only; original UID/GID/groups verified; undo by verified process exit; no host firewall/routes/accounts" >"$SESSION_ROOT/c/$engine-$offline/mutations.txt"
             rc=0
             # Raw send arguments expose pointers/counts, never request buffers
             # or engine keys; include unconnected UDP/DNS attempts too.
@@ -221,14 +356,12 @@ stage_c() (
                 record C "$engine-$offline" blocked 'Could not record namespace intent in the session cleanup manifest'
                 continue
             fi
-            cd_capture "$arm-run" strace -ff -qq -s 256 \
-                -e trace=socket,connect,sendto,sendmsg,sendmmsg -e raw=sendto,sendmsg,sendmmsg -o "$EVIDENCE/$arm-connect" \
-                unshare --user --map-current-user --net bash "$runner" || rc=$?
+            cd_capture "$arm-run" cd_c_namespace_exec bash "$runner" trace "$engine" "$offline" "$runner" || rc=$?
             if (( rc != 0 )); then
                 if [[ -f $SESSION_ROOT/c/$engine-$offline/namespace.json ]]; then
                     record C "$engine-$offline" observed "Incomplete arm exited $rc; see $arm-run.out; no inferred pass"
                 else
-                    record C "$engine-$offline" blocked "User/network namespace or loopback initialization failed; exit=$rc; see $arm-run.out"
+                    record C "$engine-$offline" blocked "Network namespace or verified user initialization failed; exit=$rc; see $arm-run.out"
                 fi
             fi
             if cleanup_c; then
@@ -300,7 +433,7 @@ cd_d_cancel() {
         record D cancel-mid-install observed 'Incomplete cancellation: no observed active build cancellation; inspect actual terminal outcome, never count preview cancellation as build cancellation'
     fi
     cd_capture d-cancel-after cli engine installs --format json || return
-    cd_capture d-cancel-leftovers python3 - "$XDG_DATA_HOME/capyctl/engine-installs/$operation" <<'PY'
+    cd_capture d-cancel-leftovers "$SESSION_PYTHON" - "$XDG_DATA_HOME/capyctl/engine-installs/$operation" <<'PY'
 import json, os, sys
 from pathlib import Path
 root = Path(sys.argv[1])
@@ -313,10 +446,18 @@ print(json.dumps({'retained': root.exists(), 'files': rows}))
 PY
 }
 
+cd_d_bwrap_available() { [[ -x /usr/bin/bwrap ]]; }
+
+cd_d_userns_policy() {
+    local policy=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+    if [[ -r $policy ]]; then cat "$policy"; else printf 'unknown\n'; fi
+}
+
 cd_d_sandbox_probe() {
-    local probe="$ROOT/sandbox-probe" base rc=0 path
-    if [[ ! -x /usr/bin/bwrap ]]; then
-        record D strict-sandbox blocked 'Image lacks /usr/bin/bwrap; no package or namespace-policy changes attempted'
+    local probe="$ROOT/sandbox-probe" base rc=0 path policy
+    policy=$(cd_d_userns_policy)
+    if ! cd_d_bwrap_available; then
+        record D strict-sandbox blocked "Image lacks /usr/bin/bwrap; apparmor_restrict_unprivileged_userns=$policy; strict confinement unavailable; no package or namespace-policy changes attempted"
         record D strict-install blocked 'Complete independently pinned interpreter/dependency artifact lock also required; no strict installation attempted'
         return 0
     fi
@@ -439,7 +580,7 @@ stage_d() (
         return 1
     fi
     jq -e '[.. | objects | select(has("registration_available")) | .registration_available] | any(. == true)' "$EVIDENCE/d-install-final.json" >/dev/null
-    cd_capture d-downloaded-artifacts python3 - "$destination/receipt.complete.json" "$SESSION_ROOT" <<'PY'
+    cd_capture d-downloaded-artifacts "$SESSION_PYTHON" - "$destination/receipt.complete.json" "$SESSION_ROOT" <<'PY'
 import hashlib, json, sys
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
@@ -464,7 +605,8 @@ PY
     path="$destination/venv"
     # Preserve the supplied handoff rather than eval'ing its shell text.
     cd_capture d-handoff cli engine install status "$operation"
-    cd_capture d-register cli engine add "$path" --name "$name" --format json
+    cd_capture d-register cli engine add "$path" --name "$name" \
+        --env "CUDA_HOME=$CUDA_HOME" --env "PATH=$PATH" --env "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" --format json
     cd_capture d-profile cli engine list --format json
     write_deployment "$ROOT/deployment.json" install-canary "$name" "$MODEL_PATH"
     cd_capture d-deploy cli deploy model --file "$ROOT/deployment.json"

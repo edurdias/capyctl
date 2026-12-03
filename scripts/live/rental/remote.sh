@@ -26,6 +26,11 @@ export SG_ENV=$ROOT/envs/sglang VLLM_ENV=$ROOT/envs/vllm SG_ADOPT_ENV=$ROOT/envs
 export MODEL_REPO=Qwen/Qwen3-0.6B MODEL_REV=c1899de289a04d12100db370d81485cdf75e47ca
 export MODEL_PATH=$ROOT/models/qwen
 BIN=$OLD_BIN
+# Stable session-wide compiler environment, also inherited by scoped roles.
+export CUDA_HOME=$SESSION_ROOT/cuda
+export PATH=$SESSION_ROOT/cuda/bin:$SESSION_ROOT/cuda-env/bin:$PATH
+export LD_LIBRARY_PATH=$SESSION_ROOT/cuda/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+export SESSION_PYTHON=$SESSION_ROOT/cuda-env/bin/python3
 mkdir -p "$ROOT/home" "$ROOT/home/run" "$ROOT/tmp" "$ROOT/cache" "$ROOT/results" "$ROOT/config"
 session() { python3 "$SESSION_ROOT/live/session.py" "$1" "$SESSION_ROOT" "${@:2}"; }
 cli() { "$BIN" --config "$ROOT/config/standalone.yaml" --state-dir "$ROOT/state" "$@"; }
@@ -143,6 +148,34 @@ fingerprint() {
   "$ROOT/tools/uv" pip freeze --python "$env/bin/python3" >"$EVIDENCE/$label-freeze.txt"
   "$env/bin/python3" -I "$SESSION_ROOT/live/probe.py" fingerprint >"$EVIDENCE/$label-fingerprint.json"
 }
+setup_toolkit() {
+  local system_home
+  system_home=$(python3 - "$SESSION_ROOT" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1] + '/live')
+from probe import toolkit_plan
+plan = toolkit_plan(sys.argv[1])
+print(plan['cuda_home'] if plan['source'] == 'system' else '')
+PY
+)
+  if [ ! -x "$SESSION_PYTHON" ]; then
+    "$SESSION_ROOT/tools/uv" venv --python 3.12.12 --managed-python "$SESSION_ROOT/cuda-env"
+  fi
+  if [ -n "$system_home" ] && [ "$system_home" != "$CUDA_HOME" ]; then
+    if [ ! -e "$CUDA_HOME" ]; then ln -s "$system_home" "$CUDA_HOME"; fi
+  elif [ ! -x "$CUDA_HOME/bin/nvcc" ]; then
+    "$SESSION_ROOT/tools/uv" pip install --python "$SESSION_PYTHON" \
+      'nvidia-cuda-nvcc==13.0.88' 'nvidia-cuda-crt==13.0.88' \
+      'nvidia-nvvm==13.0.88' 'nvidia-cuda-cccl==13.0.85' \
+      'nvidia-cuda-runtime==13.0.96' 'nvidia-cublas==13.1.0.3' 'nvidia-curand==10.4.0.35'
+    "$SESSION_PYTHON" "$SESSION_ROOT/live/probe.py" assemble-toolkit "$CUDA_HOME"
+  fi
+  fingerprint "$SESSION_ROOT/cuda-env" toolkit
+  "$SESSION_PYTHON" "$SESSION_ROOT/live/probe.py" toolkit-fingerprint "$CUDA_HOME" >"$EVIDENCE/toolkit-files.json"
+  "$CUDA_HOME/bin/nvcc" --version >"$EVIDENCE/nvcc-version.txt"
+  gcc --version >"$EVIDENCE/gcc-version.txt"
+  g++ --version >"$EVIDENCE/gxx-version.txt"
+}
 ensure_adopt_environment() {
   # Called only by the optional stage, never a prerequisite of core A/B.
   if [ -f "$EVIDENCE/adopt-environment-complete.txt" ]; then return; fi
@@ -165,7 +198,7 @@ ensure_vllm_environment() {
 stage_setup() {
   local version archive
   [ "$(uname -m)" = x86_64 ] || { echo 'x86_64 required'; return 1; }
-  python3 "$SESSION_ROOT/live/probe.py" preflight >"$EVIDENCE/image-preflight.json"
+  python3 "$SESSION_ROOT/live/probe.py" preflight "$SESSION_ROOT" >"$EVIDENCE/image-preflight.json"
   for version in 0.1.12 0.2.0 "$RELEASE_VERSION"; do
     [ -x "$ROOT/installs/$version/bin/capyctl" ] && continue
     archive=$ROOT/assets/$version
@@ -181,6 +214,7 @@ stage_setup() {
   tar -xzf "$ROOT/assets/uv-x86_64-unknown-linux-gnu.tar.gz" -C "$ROOT/tools" --strip-components=1 uv-x86_64-unknown-linux-gnu/uv
   "$ROOT/tools/uv" --version >"$EVIDENCE/uv-version.txt"
   sha256sum "$ROOT/tools/uv" >"$EVIDENCE/uv.sha256"
+  setup_toolkit
   if [ ! -f "$EVIDENCE/sglang-environment-complete.txt" ]; then
     "$ROOT/tools/uv" venv --python 3.12.12 --managed-python --seed "$SG_ENV"
     "$ROOT/tools/uv" pip install --python "$SG_ENV/bin/python3" --prerelease=allow 'sglang==0.5.21'
