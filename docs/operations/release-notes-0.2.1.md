@@ -30,7 +30,7 @@ from 0.2.0, so a store opened or created by 0.2.1 can be opened by 0.2.0 again.
   Never delete a lock file to clear an owner; process exit releases the lock.
   For a single start, these three differences also apply:
 - **Missing parent directories are private at creation.** Startup creates each missing lock-parent level at 0700 instead of leaving parent modes to the process umask.
-- **Permissions that prevent lock access need an explicit repair.** I run the refusal's exact `chmod u+x` or `chmod u+w` command before retrying; 0.2.0 repaired these standalone modes before taking ownership.
+- **Permissions that prevent lock access need an explicit repair.** Run the refusal's exact `chmod u+x` or `chmod u+w` command before retrying; 0.2.0 repaired these standalone modes before taking ownership.
 - **A refused host start can leave an empty identity directory and lock.** Merged-document, policy and device refusals now follow identity custody, so an unsafe identity can be reported first; preserving the earlier order would require separating validation from guarded registration/runtime preparation.
 - **Use `capyctl preflight` to inspect state without preparing it.** Run
   `capyctl preflight --state-dir <directory> --role standalone` or use
@@ -77,16 +77,16 @@ from 0.2.0, so a store opened or created by 0.2.1 can be opened by 0.2.0 again.
   ([#350](https://github.com/edurdias/capyctl/issues/350)), and the observed
   llama.cpp BERT tokenizer differences for Korean and Hindi
   ([#351](https://github.com/edurdias/capyctl/issues/351)) remain open.
-- **The first SGLang launch after a restart still needs a real-machine check.**
+- **The first SGLang launch after a machine reboot still needs a real-machine check.**
   [#302](https://github.com/edurdias/capyctl/issues/302)'s fix is tested, but
-  not yet confirmed on a real machine. The stored GPU-inventory fingerprint
-  includes the host name and boot identity. A new container with a changed
-  host name changes that fingerprint just as a reboot changes its boot
-  identity, so either can expose the old stale-fingerprint failure.
+  not yet confirmed on a real machine. A deployment's stored GPU-inventory
+  fingerprint includes the kernel's boot identity, so before 0.2.0 the first
+  launch after a reboot presented a stale fingerprint and was refused.
   CapyCTL 0.2.0 and later use the current start's fingerprint instead of the
-  old deployment's copy. Keep a standalone container's host name stable when
-  reusing its state; a genuine `host_name_changed` refusal is a separate
-  identity check, not bypassed by this fix.
+  old deployment's copy. A standalone role still refuses a changed host name
+  with `host_name_changed`: keep a container's host name stable when reusing
+  its state. If a first launch after a restart fails on 0.2.x, the refusal
+  names which placement check failed; please report it on the issue.
 - A first start of a new model on a discrete GPU may now refuse with
   `startup_requires_empty_host` while another model is resident, once per model
   on each machine. It applies when the model has no startup measurement on that
