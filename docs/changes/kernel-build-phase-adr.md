@@ -1,0 +1,9 @@
+# Status: Proposed kernel-build phase — 2026-12-03 (branch `docs/adr-build-phase`)
+
+I propose [ADR 0049](../design/adr/0049-kernel-build-phase.md) for owner approval in the next minor release. I separate observed kernel compilation from the load/readiness clock and inference request deadline, with honest output/CPU progress, a ten-minute inactivity default, an eight-hour cumulative safety bound and conservative one-build-per-memory-pool admission. The record covers owned cleanup, retained cache, installation exclusion, negotiated host reports, restart recovery, every status surface, wake/groups/LMCache, held startup, read-only admission estimates and the recommended explicit preparation/measurement action. These choices are proposed, not implemented; 0.2.0/0.2.1 defaults and behavior are unchanged.
+
+I follow AGENTS.md §Documentation rules: one change file, with no runbook or release-note edits. I cite governing SPEC requirements and the existing acceptance-matrix IDs for a later implementation. This documentation-only proposal has no failing-before/passing-after runtime claim. ADRs and change files are not published by the site's page map. CPU and Fake-engine tests are not qualification; the record requires each supported Python engine family on both memory classes, stalled builds, owned cleanup and surviving-engine role restart checks before release. I performed no engine or remote-host work.
+
+I checked all seven local links/anchors, the required proposal sections and neutral home paths. `scripts/test-assemble-changes.sh` passed all 20 cases, and `scripts/assemble-changes.sh --dry-run 0.3.0` accepted the change file without writing the runbook or release notes. The site's explicit page map excludes both changed documents, so the full site/voice and fast CPU gates are not applicable to this branch; I cancelled the queued locked check before it ran.
+
+# Release note: none
