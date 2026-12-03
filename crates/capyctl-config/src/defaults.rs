@@ -264,7 +264,7 @@ fn write_credentials_from(state_dir: &Path, entropy: &str) -> Result<bool, Confi
 /// left out because the standalone listeners serve plain HTTP. Design §9:
 /// inference binds every interface (the API key stays required); management
 /// stays on loopback.
-fn render_standalone(state_dir: &Path) -> String {
+pub fn render_standalone(state_dir: &Path) -> String {
     // SPEC §16.5: relative paths in the document would resolve against the
     // configuration file, not the working directory, so state them absolute.
     let state_dir = std::path::absolute(state_dir).unwrap_or_else(|_| state_dir.to_path_buf());

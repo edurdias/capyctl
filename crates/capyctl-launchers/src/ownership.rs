@@ -39,7 +39,7 @@ fn missing_directory_permission(at: &Path, permission: &str, mode: &str) -> io::
 /// SPEC §13.3: the same non-writing path rule for startup and inspection.
 /// Missing ancestors are skipped, but the nearest existing chain is checked.
 pub fn validate_controller_lock_path(path: &Path) -> io::Result<()> {
-    validate_lock_path(path, None)
+    validate_controller_lock_path_with(path, None, &|path| std::fs::symlink_metadata(path))
 }
 
 /// The same rule, except that `repairable_root` and the directories below it
@@ -50,10 +50,20 @@ pub fn validate_controller_lock_path_with_repairable_root(
     path: &Path,
     repairable_root: &Path,
 ) -> io::Result<()> {
-    validate_lock_path(path, Some(repairable_root))
+    validate_controller_lock_path_with(
+        path,
+        Some(repairable_root),
+        &|path| std::fs::symlink_metadata(path),
+    )
 }
 
-fn validate_lock_path(path: &Path, repairable_root: Option<&Path>) -> io::Result<()> {
+/// The startup path decision with a caller-selected non-writing resolver.
+/// `repairable_root` is the same boundary passed to guarded startup repairs.
+pub fn validate_controller_lock_path_with(
+    path: &Path,
+    repairable_root: Option<&Path>,
+    metadata_at: &impl Fn(&Path) -> io::Result<std::fs::Metadata>,
+) -> io::Result<()> {
     let text = path
         .to_str()
         .ok_or_else(|| reject(path, "the path is not valid UTF-8"))?;
@@ -81,7 +91,7 @@ fn validate_lock_path(path: &Path, repairable_root: Option<&Path>) -> io::Result
     // Only a directory whose immediate required child is absent needs write
     // permission before the flock. Existing-lock owners may repair searchable,
     // unreadable and unwritable directories after they acquire it.
-    let mut missing_child = match std::fs::symlink_metadata(path) {
+    let mut missing_child = match metadata_at(path) {
         Ok(_) => false,
         Err(error) if error.kind() == io::ErrorKind::NotFound => true,
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => false,
@@ -89,7 +99,7 @@ fn validate_lock_path(path: &Path, repairable_root: Option<&Path>) -> io::Result
     };
     for component in parent.ancestors() {
         let repairable = repairable_root.is_some_and(|root| component.starts_with(root));
-        let metadata = match std::fs::symlink_metadata(component) {
+        let metadata = match metadata_at(component) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 missing_child = true;
@@ -156,7 +166,7 @@ fn validate_lock_path(path: &Path, repairable_root: Option<&Path>) -> io::Result
 }
 
 /// The existing lock-file metadata rule, without opening or locking it.
-fn validate_controller_lock_metadata(
+pub fn validate_controller_lock_metadata(
     path: &Path,
     metadata: &std::fs::Metadata,
     uid: u32,
@@ -195,7 +205,11 @@ impl ControllerLock {
     fn acquire_checked(path: &Path, repairable_root: Option<&Path>) -> io::Result<Self> {
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
-        validate_lock_path(path, repairable_root)?;
+        validate_controller_lock_path_with(
+            path,
+            repairable_root,
+            &|path| std::fs::symlink_metadata(path),
+        )?;
         let service_uid = std::fs::metadata("/proc/self")?.uid();
 
         let file = std::fs::OpenOptions::new()

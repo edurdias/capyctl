@@ -708,6 +708,30 @@ pub fn check_honoured(
     Ok(ignored)
 }
 
+/// Pure server settings the standalone role resolves before preparing its host.
+/// The document must already have passed strict parsing and [`check_honoured`].
+pub struct RuntimeSettings {
+    pub switch_drain_timeout: std::time::Duration,
+    pub idle: crate::remote_roles::IdleTimeouts,
+    pub timing_header: bool,
+    pub groups: crate::remote_roles::ServerGroups,
+}
+
+/// Resolve the same runtime bounds for startup and non-writing preflight.
+/// `env` supplies only named setting values; no runtime or filesystem is consulted.
+pub fn runtime_settings(
+    document: &Value,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<RuntimeSettings, ConfigError> {
+    let server = &document["server"];
+    Ok(RuntimeSettings {
+        switch_drain_timeout: crate::remote_roles::switch_drain_timeout(server)?,
+        idle: crate::remote_roles::idle_timeouts(server)?,
+        timing_header: crate::remote_roles::timing_header(server)?,
+        groups: crate::remote_roles::server_groups(server)?.with_overrides(None, env)?,
+    })
+}
+
 /// ADR 0033 §9, §10, §13: the embedded host publishes its stated `lmcache`
 /// and `retention` in the host document deployments resolve against, so
 /// placement sees them as it would a host's. Copied as stated (checked by

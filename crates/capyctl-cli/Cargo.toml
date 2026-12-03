@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 serde_json = "1"
+rusqlite = { workspace = true }
 capyctl-domain = { workspace = true }
 clap = { workspace = true }
 thiserror = { workspace = true }

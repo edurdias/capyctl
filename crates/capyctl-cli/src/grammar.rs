@@ -24,6 +24,13 @@ pub enum Role {
     Standalone,
 }
 
+/// Issue #360: only coordinator-owning roles have this state inspection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum PreflightRole {
+    Standalone,
+    Server,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
 pub enum InitTarget {
     /// Write a starter server configuration.
@@ -74,6 +81,10 @@ pub enum Resource {
 pub enum Command {
     Start(Role),
     Init(InitTarget),
+    /// Issue #360: local, strictly non-writing state compatibility inspection.
+    Preflight {
+        role: PreflightRole,
+    },
     /// ADR 0040 §5: issue a one-time browser sign-in link.
     OpenUi {
         address: Option<String>,
@@ -258,6 +269,7 @@ impl Command {
         match self {
             Command::Start(role) => format!("start {role:?}").to_lowercase(),
             Command::Init(target) => format!("init {target:?}").to_lowercase(),
+            Command::Preflight { .. } => "preflight".into(),
             Command::OpenUi { .. } => "open ui".into(),
             Command::Invite { name, recover } => {
                 format!(
@@ -389,6 +401,13 @@ struct Cli {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 enum CliCommand {
+    /// Inspect state compatibility without writes, ownership, or engine execution.
+    Preflight {
+        #[arg(long, value_enum)]
+        role: PreflightRole,
+        #[command(flatten)]
+        overrides: SetArgs,
+    },
     /// Start the server, a host, standalone, or a deployment.
     Start {
         #[command(subcommand)]
@@ -1247,6 +1266,7 @@ enum DeploymentWord {
 impl From<CliCommand> for Command {
     fn from(cli: CliCommand) -> Self {
         match cli {
+            CliCommand::Preflight { role, .. } => Command::Preflight { role },
             CliCommand::Start { target } => match target {
                 StartTarget::Server { .. } => Command::Start(Role::Server),
                 StartTarget::Host { .. } => Command::Start(Role::Host),
@@ -1582,6 +1602,14 @@ where
 {
     let matches = cli_command().try_get_matches_from(args)?;
     let mut cli = <Cli as clap::FromArgMatches>::from_arg_matches(&matches)?;
+    // ADR 0021 / T01: preflight never guesses which state root a script means.
+    // Validate this here: generated subcommand help has no inherited globals.
+    if matches!(&cli.command, CliCommand::Preflight { .. }) && cli.state_dir.is_none() {
+        return Err(CliError::Clap(clap::Error::raw(
+            clap::error::ErrorKind::MissingRequiredArgument,
+            "--state-dir is required for preflight",
+        )));
+    }
     // T08 / SPEC §6.4: an offline host can retain cleanup indefinitely.
     // Do not mistake a durable stop receipt for a bounded completion wait.
     if let CliCommand::Stop {
@@ -1687,7 +1715,9 @@ where
                 | StartTarget::Host { overrides, .. }
                 | StartTarget::Standalone { overrides, .. },
         } => overrides.sets.clone(),
-        CliCommand::Join { overrides, .. } => overrides.sets.clone(),
+        CliCommand::Join { overrides, .. } | CliCommand::Preflight { overrides, .. } => {
+            overrides.sets.clone()
+        }
         CliCommand::Validate {
             resource: ValidateArgs::Config { sets, .. },
         }

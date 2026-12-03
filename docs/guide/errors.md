@@ -3,6 +3,9 @@
 Every CapyCTL command exits 0 on success. On failure it prints one line to
 standard error, `error [<code>]: <message>`, and exits with the status below.
 With `--format json` the error is a JSON object with `code` and `message`.
+`preflight` is different: normal negative results still print their complete
+report to standard output, with `checks[]` and `refusals[]` in JSON. I use its
+exit status together with that report, not a missing JSON/error line.
 
 TensorRT-LLM is held out of 0.2.0.
 Registration reports exit 5 with the reason below. Explicit local-engine
@@ -45,7 +48,7 @@ warning rather than stopping unrelated profiles.
 | 4 | `service_port_in_use:<port>` | Another program holds the head's engine port, or a SGLang worker's local port. | Retry; if it persists, find the program holding the port. |
 | 4 | `host_tuning_missing:<item>` | With `require_rdma: true`, a machine lacks `memlock` (unlimited locked memory) or `infiniband` (read-write `/dev/infiniband/uverbs*`). | Fix the item as root on that machine, or set `require_rdma: false`. |
 | 5 | `unsupported` | The request is valid but this release cannot do it. | Read the message; it names the missing capability. |
-| 5 | `store_from_newer_version` | The state directory was written by a newer CapyCTL. | Run the newer binary, or restore a backup taken before the upgrade. |
+| 5 | `store_from_newer_version` | The store is newer than this binary, or a stamp at least 59 lacks the released browser-auth lineage. The explanations are distinct. | Run the newer binary or restore a pre-upgrade backup. For incompatible prerelease lineage, back up first and follow the message's cleanup/recreation instructions; never edit migration stamps. |
 | 5 | `multi_gpu_unsupported` | The deployment names two or more GPUs without a `topology`, or asks for several GPUs on a machine with one unified-memory GPU (such as a GB10) or on an engine that runs on one GPU only (TensorFold, TensorRT-LLM, a custom engine). | Add `topology: {tensor_parallel: N}` with N the number of GPUs you named ([One model on several GPUs](deploy.md#one-model-on-several-gpus)); otherwise use one GPU, or several machines with `placement.hosts`. |
 | 5 | `multi_gpu_mixed_devices` | The GPUs a deployment names differ in product or memory. | Name identical GPUs (`nvidia-smi -L` shows them). |
 | 5 | `tensor_parallel_indivisible` | On vLLM or SGLang, `tensor_parallel` does not divide the model's attention heads; the message names the head count and the numbers that divide it. | Use one of the numbers the message names, or `topology: auto`. |
@@ -680,3 +683,30 @@ first item. Each new request tries a fresh start.
 of 0.1.0 stops the engines an earlier release started and re-sizes their
 deployments; the next request starts each again
 ([Install](install.md#upgrade)).
+
+## Preflight results
+
+I use `capyctl preflight --state-dir /home/me/.local/state/capyctl --role standalone`
+before a supervisor prepares state, with `--json` for machine-readable output.
+It does not start a role, reserve ownership, recover SQLite or authorize models.
+The [installation guide](../operations/install.md#non-writing-state-preflight-for-a-supervisor)
+describes the non-writing checks and their instant-of-check guarantee.
+
+| Exit | Preflight code | Meaning and next step |
+|---|---|---|
+| 0 | `store_new`, `store_compatible`, `store_upgrade_needed` | Every requested check completed without a predicted refusal. `upgrade_needed` reports the pending count; no migration ran. This is still only a snapshot. |
+| 2 | `invalid_config`, `unsafe_state_path` | I fix the named document/path rule before starting. Missing directories are reported without creation; unsafe permissions and links are never repaired. |
+| 5 | `store_from_newer_version` | I use the distinct newer-store or incompatible-v59-lineage explanation above. |
+| 6 | `controller_owned` | `/proc/locks` shows a held flock on the existing controller-lock device/inode. I stop or coordinate with the owner; I do not unlink its lock. |
+| 6 | `ownership_visibility_restricted`, `ownership_unavailable`, `ownership_changed` | Kernel visibility or path identity is insufficient. An absent record in a restricted namespace is not proof of no owner. |
+| 6 | `inspection_not_quiescent` | A role appears to be running or the store was not closed cleanly: ownership was held, WAL/journal data exists, or database/sidecar/ownership observations changed. I stop or coordinate with the owner and let normal startup recover if needed; inspection neither recovers nor silently ignores WAL. |
+| 6 | `inspection_noatime_unavailable`, `inspection_inaccessible`, `inspection_unavailable`, `inspection_changed` | I cannot obtain a guaranteed no-atime read, a file is inaccessible, or a consistent unchanging inspection could not be obtained. The command did not fall back to a potentially writing open. |
+| 6 | `registration_presence_unknown` | A current or legacy registration path cannot be inspected safely, so its would-copy decision is unknown. I inspect that path under the supervisor's outer lock; preflight neither follows the link nor copies it. |
+| 13 | `inspection_io`, `inspection_internal` | An unexpected I/O/internal failure prevented inspection. I investigate that failure rather than treating it as compatibility or ownership evidence. |
+
+When failures overlap, I get all observable checks and the fixed exit precedence
+**13, then 5, 2, 6**. A clean result predicts neither future migration success nor
+disk capacity, credentials, engine/hardware readiness, profile acceptance or
+admission. Startup must recheck; another process can win ownership after this
+observation, and programs can ignore advisory locks.
+

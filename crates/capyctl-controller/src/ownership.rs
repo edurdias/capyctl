@@ -287,7 +287,8 @@ fn unsafe_path(at: &Path, why: &str) -> io::Error {
     )
 }
 
-fn validate_directory_name(path: &Path) -> io::Result<()> {
+/// SPEC §13.3: validate the name even when inspection must not create it.
+pub fn validate_directory_name(path: &Path) -> io::Result<()> {
     let text = path
         .to_str()
         .ok_or_else(|| unsafe_path(path, "the path is not valid UTF-8"))?;
@@ -332,8 +333,18 @@ fn validate_directory(path: &Path, uid: u32) -> io::Result<()> {
     Ok(())
 }
 
-fn validate_database_file(path: &Path, uid: u32) -> io::Result<()> {
-    let metadata = match fs::symlink_metadata(path) {
+/// The startup SQLite leaf rule; a missing leaf is allowed, never created.
+pub fn validate_database_file(path: &Path, uid: u32) -> io::Result<()> {
+    validate_database_file_with(path, uid, &|path| fs::symlink_metadata(path))
+}
+
+/// Apply startup's SQLite rules with a caller-selected metadata resolver.
+pub fn validate_database_file_with(
+    path: &Path,
+    uid: u32,
+    metadata_at: &impl Fn(&Path) -> io::Result<fs::Metadata>,
+) -> io::Result<()> {
+    let metadata = match metadata_at(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),

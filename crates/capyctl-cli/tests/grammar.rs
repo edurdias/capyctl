@@ -1076,3 +1076,96 @@ fn output_help_is_shown_only_where_it_means_something() {
     let inv = parse_invocation(["capyctl", "invite", "host", "a", "--output", "i.json"]).unwrap();
     assert_eq!(inv.output.as_deref(), Some("i.json"));
 }
+
+// T01: preflight has a required explicit root, only coordinator roles, and
+// ADR 0021's ordinary text-default / explicit JSON command output.
+#[test]
+fn preflight_grammar_is_local_and_bounded() {
+    use capyctl_cli::grammar::PreflightRole;
+    for role in ["standalone", "server"] {
+        let invocation = parse_invocation([
+            "capyctl",
+            "preflight",
+            "--state-dir",
+            "/home/me/state",
+            "--role",
+            role,
+        ])
+        .unwrap();
+        assert!(matches!(invocation.command, Command::Preflight { .. }));
+        assert_eq!(invocation.format, None);
+    }
+    let invocation = parse_invocation([
+        "capyctl",
+        "preflight",
+        "--state-dir",
+        "/home/me/state",
+        "--role",
+        "standalone",
+        "--format",
+        "json",
+        "--config",
+        "/home/me/standalone.yaml",
+    ])
+    .unwrap();
+    assert_eq!(invocation.format.as_deref(), Some("json"));
+    assert!(matches!(
+        invocation.command,
+        Command::Preflight {
+            role: PreflightRole::Standalone,
+        }
+    ));
+    assert!(parse(["capyctl", "preflight", "--role", "standalone"]).is_err());
+    assert!(parse([
+        "capyctl",
+        "preflight",
+        "--state-dir",
+        "/home/me/state",
+        "--role",
+        "host"
+    ])
+    .is_err());
+    assert!(parse(["capyctl", "preflight", "--state-dir", "/home/me/state"]).is_err());
+}
+
+#[test]
+fn preflight_parses_role_overrides_without_relaxing_explicit_root() {
+    for role in ["standalone", "server"] {
+        let invocation = parse_invocation([
+            "capyctl",
+            "preflight",
+            "--role",
+            role,
+            "--state-dir",
+            "/home/me/state",
+            "--set",
+            "shutdown.drain_timeout=0s",
+            "--set",
+            "name=local",
+        ])
+        .unwrap();
+        assert_eq!(invocation.sets, ["shutdown.drain_timeout=0s", "name=local"]);
+        assert!(parse_invocation([
+            "capyctl",
+            "preflight",
+            "--role",
+            role,
+            "--set",
+            "name=local",
+        ])
+        .is_err());
+        for malformed in ["novalue", "=value", "name="] {
+            assert!(parse_invocation([
+                "capyctl",
+                "preflight",
+                "--role",
+                role,
+                "--state-dir",
+                "/home/me/state",
+                "--set",
+                malformed,
+            ])
+            .is_err());
+        }
+    }
+}

@@ -1604,7 +1604,9 @@ The server store is SQLite with forward-only migrations: a new release upgrades 
 first start and no release migrates it back. An older binary refuses a store
 a newer one migrated: the role exits with code 5 and error
 `store_from_newer_version`, naming the store's schema version and the newest
-one the binary supports, and writes nothing. The host journal is refused the
+one the binary supports, and applies no migrations. Startup preparation can
+already have created directories or changed permissions or SQLite sidecars;
+this is not the non-writing check below. The host journal is refused the
 same way. The packaged units do not restart on exit code 5; the fix is the
 newer binary or a restored backup. Releases before this guard did not refuse,
 so rolling back to one of them runs silently against a schema it does not
@@ -1628,3 +1630,94 @@ Role documents under `/etc/capyctl` are operator configuration; CapyCTL never
 rewrites them, with one exception: the one-time inference listener update
 described in "Upgrading to 0.1.0". Validate them with the new binary
 (`capyctl validate config`) before restarting.
+
+### Non-writing state preflight for a supervisor
+
+Before I replace a standalone root's engine registrations, I can inspect it
+without starting a role:
+
+```sh
+capyctl preflight --state-dir /home/me/.local/state/capyctl --role standalone
+capyctl preflight --state-dir /home/me/.local/state/capyctl --role standalone \
+  --config /home/me/capyctl/standalone.yaml --format json
+capyctl preflight --state-dir /home/me/.local/state/capyctl-server --role server --json
+```
+
+Text is the default, including in a pipe; JSON is explicit (ADR 0021).
+Standalone inspects `<root>/server/srv.sqlite3` and
+`<root>/server/controller.lock`; server uses those names directly under its
+effective state directory. `--state-dir` is required; startup's normal
+state-setting agreement rules still apply. Configuration selection follows
+`--config`, then `CAPYCTL_CONFIG`, then the implicit role document. Relative
+paths resolve lexically against the working directory without following
+symbolic links. I supply the same `--set` options and environment overrides
+that I will give startup. An absent implicit document is validated from its
+real template in memory, without generating it.
+
+I get the binary version, supported store range and maximum, existence,
+maximum migration stamp, released-v59 lineage, compatibility, pending count
+and read basis. Older supported state says “would migrate from N to M” with the
+number of migrations; an absent store is `new` with a null stamp, not an
+inspected empty schema. Newer stores and stamps at least 59 missing
+`ui_sessions` or `ui_signin_links` retain `store_from_newer_version` with
+different explanations. This checks lineage markers, not full integrity.
+The report also checks startup's normalized path, ancestor, symlink,
+ownership, mode and link-count rules. Missing directories are listed as
+would-need-creation. Current and legacy registration paths and would-copy
+decisions are shown without reading their contents or copying them. A symbolic
+link leaves its copy decision unknown; inspection does not follow it.
+
+The command creates or changes no directories, files, temporary files,
+permissions, migrations, sessions, secrets, registrations or runtime helpers.
+It runs no engine/version probes and contacts no hosts. SQLite reads use an
+enforced read-only VFS, no-atime descriptors, fixed metadata queries and
+in-memory temporary storage. If no-atime access cannot be guaranteed, the
+command refuses that inspection instead of falling back to ordinary reads.
+The strict guarantee currently accepts ext2/3/4, XFS, Btrfs, tmpfs, ramfs and
+F2FS. I get `inspection_noatime_unavailable` before data reads on NFS, CIFS,
+FUSE, overlay or an unrecognized filesystem: a successful `O_NOATIME` open
+alone cannot prove that a server or stacked implementation preserves atime.
+It does not acquire the controller lock. I get `held` only from a matching
+device/inode flock in Linux `/proc/locks`, `observed_unheld` only with complete
+visibility, or `unknown` for restricted namespaces, inaccessible information
+or identity races. A lock file's existence is not liveness, and a visible PID
+is diagnostic, not an authorization token. I do not delete or recreate a
+lock file to clear an owner.
+
+On subvolume filesystems, I use the kernel mount device rather than assume
+that `stat()` and `/proc/locks` use the same device number. If a matching
+kernel inode could belong to another subvolume, ownership stays `unknown`;
+I do not guess which state root owns it. Inaccessible mount information also
+makes that observation inconclusive.
+
+I inspect the normal stopped-role WAL shape directly: when `-wal` is absent
+or empty, the main database is authoritative unless a nonempty rollback
+journal needs recovery. SQLite reads that main image with `mode=ro` and
+`immutable=1`: no locking, sidecar creation or checkpoint. I compare database
+and sidecar existence, size, inode and timestamps before and after reading,
+and compare controller ownership observations before and after too.
+
+A nonempty WAL/journal, held ownership or changing observations yields
+`inspection_not_quiescent`: “a role appears to be running or the store was
+not closed cleanly,” with unknown compatibility and exit 6. Restricted or
+unavailable `/proc/locks` visibility also remains inconclusive; I do not
+guess that ownership is free. The answer is for the instant of the check,
+not a reservation. I proceed with preparation only after exit 0, while
+holding my supervisor's outer lock; a refusal or unknown stops preparation.
+
+Normal negative results still print the full report, including JSON.
+Exits are 0 only when every check is determinate and predicts no refusal,
+2 for unsafe paths/configuration, 5 for incompatible stores, 6 for a held
+owner or indeterminate inspection, and 13 for unexpected I/O/internal failure.
+All observed failures are reported; precedence is **13, then 5, 2, 6**.
+The [errors guide](../guide/errors.md#preflight-results) describes the codes.
+
+I treat this as a snapshot, not a reservation or permission to start models.
+Startup still rechecks everything. Preflight cannot predict migration success,
+disk capacity, credentials/decryption, engine or hardware readiness, profile
+acceptance or admission; an advisory lock cannot constrain a program that
+ignores it. I still serialize the supervisor's preparation and startup with
+its own outer lock, and stop old roles before replacing registrations or
+runtime files. I never hold `controller.lock` externally while starting a role:
+startup must acquire that same existing lock itself.
+

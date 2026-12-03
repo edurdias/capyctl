@@ -2048,21 +2048,14 @@ async fn start_standalone_in(
             Ok((document, ignored))
         };
         let (document, ignored) = load()?;
-        let server_invalid = |mut error: capyctl_config::ConfigError| {
-            if !error.path.starts_with("CAPYCTL_") {
-                error.path.insert_str(0, "server.");
-            }
-            StartError::Config(overrides.annotate(error))
-        };
+        let runtime = capyctl_config::standalone::runtime_settings(&document, &|name| {
+            std::env::var(name).ok()
+        })
+        .map_err(|error| StartError::Config(overrides.annotate(error)))?;
         (
-            capyctl_config::remote_roles::switch_drain_timeout(&document["server"])
-                .map_err(server_invalid)?,
-            // SPEC §6.5 (W5): `server.lifecycle_defaults`, off unless named.
-            capyctl_config::remote_roles::idle_timeouts(&document["server"])
-                .map_err(server_invalid)?,
-            // SPEC §17 (M80): `server.observability.timing_header`, off unless set.
-            capyctl_config::remote_roles::timing_header(&document["server"])
-                .map_err(server_invalid)?,
+            runtime.switch_drain_timeout,
+            runtime.idle,
+            runtime.timing_header,
             ignored.iter().map(ToString::to_string).collect::<Vec<_>>(),
             // Design §9: validated by `check_honoured` above. An explicit bind
             // is always honoured (owner decision 2026-09-29).
@@ -2082,10 +2075,7 @@ async fn start_standalone_in(
             // CAPYCTL_GROUP_STALL_TIMEOUT are honoured as on a server (a
             // malformed or zero value refuses the start); standalone never
             // runs a group, so no request of it is watched.
-            capyctl_config::remote_roles::server_groups(&document["server"])
-                .and_then(|groups| groups.with_overrides(None, &|name| std::env::var(name).ok()))
-                .map_err(server_invalid)?
-                .stall_timeout,
+            runtime.groups.stall_timeout,
             // ADR 0037 §12, T03: `server.observability.tracing` covers the
             // whole process; `host.observability.tracing` takes only
             // `engines`, exporting to the server block's loopback endpoint.

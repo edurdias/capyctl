@@ -21,6 +21,41 @@ fn main() -> ExitCode {
         Ok(invocation) => invocation,
         Err(err) => return report_cli_error(&err),
     };
+    // Issue #360 / ADR 0021: route before even the ordinary state/config
+    // resolver, whose file reads do not promise unchanged access metadata.
+    if let Command::Preflight { role } = &invocation.command {
+        // ADR 0018 / T01: use startup's lexical path and named-document
+        // selection without invoking any ordinary filesystem reader.
+        invocation.state_dir = invocation
+            .state_dir
+            .as_deref()
+            .map(capyctl_cli::engine::absolute);
+        invocation.config =
+            capyctl_cli::engine::named_role_document(invocation.config.as_deref(), &|key| {
+                std::env::var(key).ok()
+            });
+        let format = OutputFormat::resolve(
+            invocation.format.as_deref(),
+            invocation.output.as_deref(),
+            false,
+            false,
+        );
+        let (value, status) = capyctl_cli::preflight::execute(
+            invocation
+                .state_dir
+                .as_deref()
+                .unwrap_or(std::path::Path::new("")),
+            *role,
+            invocation.config.as_deref(),
+            &invocation,
+        );
+        let context = capyctl_cli::views::Context {
+            names: &HostNames::default(),
+            deployment_name: None,
+        };
+        emit(&invocation.command, &value, format, &context);
+        return ExitCode::from(status);
+    }
     // ADR 0018 §2: `--config` is resolved against the working directory once,
     // here, so every command and role names the same absolute document (and
     // the engines file beside it) whatever it does later.
