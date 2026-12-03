@@ -1,4 +1,4 @@
-//! T54 / SPEC §15.3, ADR 0044: CPU-only previews execute no upstream code.
+//! T56 / SPEC §15.3, ADR 0044: CPU-only previews execute no upstream code.
 
 mod support;
 
@@ -110,7 +110,29 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     files
 }
 
-// T56: --yes cannot authorize execution without a reviewed plan digest.
+#[tokio::test] // T49 T56: release refusal survives the local preview boundary.
+async fn held_out_engine_refuses_before_preview_effects() {
+    let fixture = Fixture::new();
+    let contents = std::fs::read_to_string(&fixture.file).unwrap();
+    std::fs::write(
+        &fixture.file,
+        contents.replace("engine: vllm", "engine: tensorrt_llm"),
+    )
+    .unwrap();
+    let before = snapshot(fixture.dir.path());
+    let refusal = execute_in(
+        &fixture.command(),
+        None,
+        &fixture.dir.path().join("state"),
+        &|key| fixture.env(key),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refusal.code, "engine_unavailable_in_release:tensorrt_llm");
+    assert_eq!(snapshot(fixture.dir.path()), before);
+}
+
+// T58: --yes cannot authorize execution without a reviewed plan digest.
 #[tokio::test]
 async fn execution_requires_digest_before_reading_any_inputs() {
     let dir = tempfile::tempdir().unwrap();
@@ -134,7 +156,7 @@ async fn execution_requires_digest_before_reading_any_inputs() {
     assert!(snapshot(dir.path()).is_empty());
 }
 
-// T54: real parser/planner, sentinel executable, full tree before/after evidence.
+// T56: real parser/planner, sentinel executable, full tree before/after evidence.
 #[tokio::test]
 async fn preview_is_read_only_and_text_discloses_every_plan_field() {
     let fixture = Fixture::new();
@@ -175,7 +197,7 @@ async fn preview_is_read_only_and_text_discloses_every_plan_field() {
     assert_eq!(snapshot(fixture.dir.path()), before);
 }
 
-// T54: missing or incomplete exact interpreter facts refuse without probing.
+// T56: missing or incomplete exact interpreter facts refuse without probing.
 #[tokio::test]
 async fn missing_python_facts_refuse_without_execution_or_state() {
     let fixture = Fixture::new();
@@ -206,7 +228,7 @@ async fn missing_python_facts_refuse_without_execution_or_state() {
     assert_eq!(snapshot(fixture.dir.path()), before);
 }
 
-// T54: XDG destinations outside HOME, including symlink escapes, never write.
+// T56: XDG destinations outside HOME, including symlink escapes, never write.
 #[tokio::test]
 async fn external_xdg_root_is_refused() {
     let fixture = Fixture::new();
@@ -235,7 +257,7 @@ async fn external_xdg_root_is_refused() {
     assert!(snapshot(outside.path()).is_empty());
 }
 
-// T54: binary dispatch and both output modes stay local, offline and read-only.
+// T56: binary dispatch and both output modes stay local, offline and read-only.
 #[test]
 fn binary_preview_outputs_json_and_text_without_role_state() {
     let fixture = Fixture::new();
@@ -277,7 +299,7 @@ fn binary_preview_outputs_json_and_text_without_role_state() {
     assert_eq!(snapshot(fixture.dir.path()), before);
 }
 
-// T54: malformed input is refused before reading any local host facts.
+// T56: malformed input is refused before reading any local host facts.
 #[tokio::test]
 async fn invalid_spec_is_refused_without_host_discovery() {
     let fixture = Fixture::new();
@@ -405,7 +427,7 @@ impl ScriptedManagement {
     }
 }
 
-// T56 / ADR 0044 §§3–4: default preview uploads bounded immutable data to the
+// T58 / ADR 0044 §§3–4: default preview uploads bounded immutable data to the
 // running role; no subprocess, dependency fetch or registration runs in the CLI.
 #[tokio::test]
 async fn default_preview_uploads_content_addressed_chunks_to_selected_host() {
@@ -459,7 +481,7 @@ async fn default_preview_uploads_content_addressed_chunks_to_selected_host() {
     assert!(!fixture.dir.path().join("executed").exists());
 }
 
-// T56 / ADR 0044 §3: confirmation uses the retained digest, never re-previews,
+// T58 / ADR 0044 §3: confirmation uses the retained digest, never re-previews,
 // uploads, registers, approves or deploys; reconnect uses the same operation ID.
 #[tokio::test]
 async fn confirmed_start_and_lifecycle_use_management_without_new_preview() {
@@ -562,7 +584,7 @@ async fn confirmed_start_and_lifecycle_use_management_without_new_preview() {
     assert!(!fixture.dir.path().join("executed").exists());
 }
 
-// T56: auxiliary bytes are verified locally, transferred under their own hash
+// T58: auxiliary bytes are verified locally, transferred under their own hash
 // and referenced by safe spec-relative names, not the CLI's absolute paths.
 #[tokio::test]
 async fn preview_uploads_verified_patch_and_refuses_changed_pin() {
@@ -611,7 +633,7 @@ async fn preview_uploads_verified_patch_and_refuses_changed_pin() {
     assert_eq!(api.requests.lock().unwrap().len(), 3);
 }
 
-// T56 / ADR 0044 §3: a partial or malformed digest is never execution authority.
+// T58 / ADR 0044 §3: a partial or malformed digest is never execution authority.
 #[tokio::test]
 async fn malformed_confirmation_is_rejected_before_input_or_role_access() {
     let dir = tempfile::tempdir().unwrap();
@@ -636,7 +658,7 @@ async fn malformed_confirmation_is_rejected_before_input_or_role_access() {
     assert!(snapshot(dir.path()).is_empty());
 }
 
-// T56 / ADR 0044 §3: the server compares confirmed input hashes with the
+// T58 / ADR 0044 §3: the server compares confirmed input hashes with the
 // retained preview; the CLI never re-uploads or re-previews stale content.
 #[tokio::test]
 async fn changed_spec_confirmation_is_refused_through_server_snapshot_contract() {
@@ -682,7 +704,7 @@ async fn changed_spec_confirmation_is_refused_through_server_snapshot_contract()
     assert!(!fixture.dir.path().join("executed").exists());
 }
 
-// T56: a complete list follows the server's retained-operation cursor and
+// T58: a complete list follows the server's retained-operation cursor and
 // combines all summary pages without expanding the full receipt manifests.
 #[tokio::test]
 async fn installs_follows_cursors_and_returns_all_summaries() {
@@ -721,7 +743,7 @@ async fn installs_follows_cursors_and_returns_all_summaries() {
     );
 }
 
-// T56: pagination bounds fail explicitly rather than publishing a partial list.
+// T58: pagination bounds fail explicitly rather than publishing a partial list.
 #[tokio::test]
 async fn installs_refuses_overall_entry_limit_and_repeated_cursor() {
     for (host, message, count) in [

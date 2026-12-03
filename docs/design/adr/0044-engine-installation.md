@@ -1,7 +1,7 @@
 # ADR 0044 — Owner-confirmed user-local engine installation
 
 **Status:** Accepted (owner decisions 2026-11-30); S2–S4 provide declarative preview, the user-local worker, CLI/API durable jobs and the separate registration handoff.
-**Amends:** SPEC §§1.2, 4.2, 14, 15.1–15.3 and §20 (T54–T56); ADR 0008 (receipt provenance), ADR 0018 (separate install/uninstall), ADR 0017 (`engine_install_v1`), ADR 0040 (install confirmation), ADR 0014 amendment A27 (persisted build/JIT settings).
+**Amends:** SPEC §§1.2, 4.2, 14, 15.1–15.3 and §20 (T56–T58); ADR 0008 (receipt provenance), ADR 0018 (separate install/uninstall), ADR 0017 (`engine_install_v1`), ADR 0040 (install confirmation), ADR 0014 amendment A28 (persisted build/JIT settings).
 **Related:** ADR 0031 remains unchanged. Binding design: [Engine installation and model bundles](../../specs/2026-11-30-engine-install-and-bundles.md) §§A, F–H.
 
 ## Context
@@ -107,13 +107,13 @@ Install upgrades side by side, register a new name and explicitly revise deploym
 
 ADR 0031's whole-command custom manifest, pinning and confirmation gate is unchanged. Installation v1 introduces no generic executable backend and cannot bypass that gate.
 
-### 6. Persisted build/JIT settings (ADR 0014 amendment A27)
+### 6. Persisted build/JIT settings (ADR 0014 amendment A28)
 
-Persist bounded build/JIT parallelism and cache locations as installation settings and expose them in registration and effective launch. They do not make resource, listener, key or device flags bundle-owned or override host ceilings and adapter-reserved settings. Cold-start JIT is charged to ordinary startup reservations; use available cgroup limits and repeat the no-enforced-memory-ceiling warning when only parallelism is bounded. Strict recipes requiring cold JIT require strict launch confinement too; standard mode is not refused solely because that confinement is unavailable. A25 and A26 remain reserved for their independent work.
+Persist bounded build/JIT parallelism and cache locations as installation settings and expose them in registration and effective launch. They do not make resource, listener, key or device flags bundle-owned or override host ceilings and adapter-reserved settings. Cold-start JIT is charged to ordinary startup reservations; use available cgroup limits and repeat the no-enforced-memory-ceiling warning when only parallelism is bounded. Strict recipes requiring cold JIT require strict launch confinement too; standard mode is not refused solely because that confinement is unavailable. A25–A27 remain unchanged.
 
 ## Delivery and evidence
 
-S2 delivers the closed declarative parser, standard/optional strict input contracts and read-only preview under T54. S3 adds the host-local worker, durable jobs, receipts, cancellation/reconciliation and receipt-only uninstall under T55. S4 adds CLI/API controls, capability negotiation, real-store accounting and usage, and receipt provenance on explicit registration under T56. Bundles, registries and installation web pages remain separate work. All these steps belong to the release after 0.2.0.
+S2 delivers the closed declarative parser, standard/optional strict input contracts and read-only preview under T56. S3 adds the host-local worker, durable jobs, receipts, cancellation/reconciliation and receipt-only uninstall under T57. S4 adds CLI/API controls, capability negotiation, real-store accounting and usage, and receipt provenance on explicit registration under T58. Bundles, registries and installation web pages remain separate work. All these steps belong to the release after 0.2.0.
 
 Commands are `engine install --file FILE [--host HOST]`, `engine install status|cancel OPERATION`, `engine installs`, and `engine uninstall INSTALL_ID`. Installation and uninstall execute only with their own preview digest and terminal confirmation, or `--yes` with the digest. ADR 0021 applies: text by default, complete JSON on request. Success prints the exact separate registration command and describes required option/path/environment/remote-code approvals; it never registers, approves or deploys.
 
@@ -139,4 +139,4 @@ Removal reconciliation must also exclude a delayed confirmation still in flight.
 
 Uninstall preview and confirmation do not rehash installed payloads. Their digest binds a bounded path, size and symlink-target inventory alongside the receipt's recorded output manifest; receipt hashes describe installation completion, not a new integrity measurement at removal. Inventory and descriptor-relative removal run on the blocking pool, with a five-second traversal deadline, 100,000 entries, depth 64, 64 MiB of metadata and 1 TiB of apparent file bytes. Partial deletion or unavailable completion evidence retains the removal intent and fence; a bounded refusal before deletion does not.
 
-T54 requires hostile-input rejection, honest missing-versus-mismatched hash handling, complete strict locks, warning/mode disclosure and no preview execution or input mutation. T55 exercises tiny offline wheel and patched-source installs, stale confirmation, clean environments, deadlines, cancellation, crash reconciliation, duplicate operations, in-use uninstall and no-follow cleanup. Tests needing unavailable cgroup delegation or strict confinement name their skip reason. CPU and Fake-engine tests are not qualification. Real pinned-wheel/patched-source installation, cold JIT, enforced-limit and warned-fallback paths, actual tool/interpreter payloads and remote confirmation still need live evidence.
+T56 requires hostile-input rejection, honest missing-versus-mismatched hash handling, complete strict locks, warning/mode disclosure and no preview execution or input mutation. T57 exercises tiny offline wheel and patched-source installs, stale confirmation, clean environments, deadlines, cancellation, crash reconciliation, duplicate operations, in-use uninstall and no-follow cleanup. Tests needing unavailable cgroup delegation or strict confinement name their skip reason. CPU and Fake-engine tests are not qualification. Real pinned-wheel/patched-source installation, cold JIT, enforced-limit and warned-fallback paths, actual tool/interpreter payloads and remote confirmation still need live evidence.

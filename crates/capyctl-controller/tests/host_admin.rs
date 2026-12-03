@@ -309,7 +309,7 @@ async fn a_host_without_the_capability_is_refused_and_sent_nothing() {
     h.server.abort();
 }
 
-// T56 / ADR 0017: older hosts retain administration but never receive installs.
+// T58 / ADR 0017: older hosts retain administration but never receive installs.
 #[tokio::test]
 async fn engine_install_requires_its_named_capability() {
     let h = enrolled().await;

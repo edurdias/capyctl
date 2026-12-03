@@ -1,4 +1,4 @@
-//! T56 / SPEC §14 / ADR 0044: authenticated resource and short-job contracts.
+//! T58 / SPEC §14 / ADR 0044: authenticated resource and short-job contracts.
 mod support;
 use axum::{
     body::{to_bytes, Body},
@@ -62,7 +62,7 @@ async fn call(
     let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
     (status, serde_json::from_slice(&bytes).unwrap())
 }
-// T56: exact host/operation identity survives every frontend resource.
+// T58: exact host/operation identity survives every frontend resource.
 #[tokio::test]
 async fn resources_dispatch_bounded_controls_not_synchronous_builds() {
     let source = Arc::new(Recorder::default());
@@ -136,7 +136,7 @@ async fn resources_dispatch_bounded_controls_not_synchronous_builds() {
         );
     }
 }
-// T56: installation is management authority, not inference authority or a way
+// T58: installation is management authority, not inference authority or a way
 // to inject authoritative usage/accounting through a browser request.
 #[tokio::test]
 async fn installation_routes_keep_authentication_and_usage_boundary() {
@@ -170,7 +170,7 @@ async fn installation_routes_keep_authentication_and_usage_boundary() {
     }
     assert!(source.0.lock().unwrap().is_empty());
 }
-// T56 / ADR 0017: a server without execution support refuses by capability name.
+// T58 / ADR 0017: a server without execution support refuses by capability name.
 #[tokio::test]
 async fn unavailable_server_names_the_missing_install_capability() {
     let (status, value) = call(

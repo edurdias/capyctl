@@ -1,4 +1,4 @@
-//! T55: leaf-worker ownership and confinement evidence, always temporary/offline.
+//! T57: leaf-worker ownership and confinement evidence, always temporary/offline.
 use super::*;
 
 fn job(path: &Path) -> Job {
@@ -55,7 +55,7 @@ fn worker(home: &Path) -> Worker {
         0,
     )
 }
-#[test] // T55
+#[test] // T57
 fn uncertain_spawn_retains_its_charge_and_incomplete_output_is_never_installed() {
     let home = tempfile::tempdir().unwrap();
     let worker = worker(home.path());
@@ -76,7 +76,7 @@ fn uncertain_spawn_retains_its_charge_and_incomplete_output_is_never_installed()
     assert!(worker.receipt("test").is_err());
     assert!(worker.uninstall_preview("test", &Usage::default()).is_err());
 }
-#[tokio::test] // T55
+#[tokio::test] // T57
 async fn owned_log_is_bounded_and_redacted() {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("test");
@@ -112,7 +112,7 @@ async fn owned_log_is_bounded_and_redacted() {
     assert!(String::from_utf8_lossy(&runner.log).contains("failure-tail-window"));
     assert!(log_truncated(&runner.log));
 }
-#[tokio::test] // T55
+#[tokio::test] // T57
 #[ignore = "requires delegated cgroup-v2 memory/swap/CPU/pids controllers and cgroup.kill; run explicitly on a delegated host"]
 async fn cgroup_oom_stops_only_the_install_worker() {
     let parent = limits::delegated_parent()
@@ -156,7 +156,7 @@ async fn cgroup_oom_stops_only_the_install_worker() {
     assert!(result.unwrap_err().to_string().contains("oom"));
     assert!(runner.job.process.is_none());
 }
-#[tokio::test] // T55
+#[tokio::test] // T57
 #[ignore = "requires delegated cgroup-v2 controllers, cgroup.kill and offline filesystem/network confinement; run explicitly on a delegated host"]
 async fn strict_scope_denies_network_and_outside_writes() {
     let parent = limits::delegated_parent()
@@ -207,7 +207,7 @@ async fn strict_scope_denies_network_and_outside_writes() {
     assert_eq!(std::fs::read(outside).unwrap(), b"canary");
 }
 
-#[test] // T55
+#[test] // T57
 fn exact_context_preserves_header_like_content_and_line_endings() {
     let home = tempfile::tempdir().unwrap();
     let dir = safe_fs::Directory::create(&home.path().join("receipt")).unwrap();
@@ -233,7 +233,7 @@ fn exact_context_preserves_header_like_content_and_line_endings() {
         .contains("patch_context_mismatch"));
 }
 
-#[test] // T55
+#[test] // T57
 fn a_crash_before_the_first_command_still_produces_a_failure_receipt() {
     let home = tempfile::tempdir().unwrap();
     let worker = worker(home.path());
@@ -269,7 +269,7 @@ fn a_crash_before_the_first_command_still_produces_a_failure_receipt() {
     assert!(worker.receipt("test").is_err());
 }
 
-#[test] // T55
+#[test] // T57
 fn source_links_resolve_from_pinned_text_without_following_host_paths() {
     fn link(path: &str, target: &str) -> ManifestEntry {
         ManifestEntry {
@@ -295,7 +295,7 @@ fn source_links_resolve_from_pinned_text_without_following_host_paths() {
     );
 }
 
-#[test] // T55
+#[test] // T57
 fn installer_reports_are_reconciled_in_numeric_operation_order() {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("receipt");
@@ -360,7 +360,7 @@ fn installer_reports_are_reconciled_in_numeric_operation_order() {
     assert_eq!(unknown.observed_sha256, "a".repeat(64));
 }
 
-#[test] // T55
+#[test] // T57
 fn uncertain_and_charged_installations_refuse_uninstall() {
     let home = tempfile::tempdir().unwrap();
     let worker = worker(home.path());
@@ -381,7 +381,7 @@ fn uncertain_and_charged_installations_refuse_uninstall() {
     }
 }
 
-#[test] // T55
+#[test] // T57
 fn exact_patch_context_rejects_existing_context_at_a_different_offset() {
     let home = tempfile::tempdir().unwrap();
     let dir = safe_fs::Directory::create(&home.path().join("job")).unwrap();
@@ -404,7 +404,7 @@ fn exact_patch_context_rejects_existing_context_at_a_different_offset() {
     );
 }
 
-#[test] // T55
+#[test] // T57
 fn final_metadata_requires_every_declared_build_package_pin() {
     let home = tempfile::tempdir().unwrap();
     let dir = safe_fs::Directory::create(&home.path().join("job")).unwrap();
@@ -457,7 +457,7 @@ fn final_metadata_requires_every_declared_build_package_pin() {
     inspect_distribution_metadata(&dir, &verified.document, &mut receipt).unwrap();
 }
 
-#[test] // T55
+#[test] // T57
 fn patches_with_overlapping_suffixes_are_checked_by_declared_index() {
     let home = tempfile::tempdir().unwrap();
     let dir = safe_fs::Directory::create(&home.path().join("job")).unwrap();
@@ -488,7 +488,7 @@ fn patches_with_overlapping_suffixes_are_checked_by_declared_index() {
     assert!(inspect_patch_context(&dir, &verified, 0).is_err());
 }
 
-#[test] // T55
+#[test] // T57
 fn a_crash_before_any_job_record_is_inspectable_and_never_adopted() {
     let home = tempfile::tempdir().unwrap();
     let worker = worker(home.path());
@@ -517,7 +517,7 @@ fn a_crash_before_any_job_record_is_inspectable_and_never_adopted() {
     );
 }
 
-#[tokio::test] // T55
+#[tokio::test] // T57
 async fn cancellation_wait_for_a_wedged_owner_is_bounded() {
     let home = tempfile::tempdir().unwrap();
     let worker = worker(home.path());
@@ -538,7 +538,7 @@ async fn cancellation_wait_for_a_wedged_owner_is_bounded() {
     assert!(dir.open_file(Path::new("cancel.request")).is_ok());
 }
 
-#[test] // T55
+#[test] // T57
 fn a_reused_process_identity_is_never_signalled_or_cleaned_up() {
     use std::os::unix::process::CommandExt;
     let home = tempfile::tempdir().unwrap();

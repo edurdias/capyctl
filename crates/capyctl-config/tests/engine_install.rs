@@ -1,4 +1,4 @@
-//! T54 / ADR 0044: CPU-only declaration and preview evidence, not qualification.
+//! T56 / ADR 0044: CPU-only declaration and preview evidence, not qualification.
 use capyctl_config::engine_install::{self as install, *};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -56,7 +56,30 @@ fn digest(value: &Value) -> String {
     install::preview(&verified(value), &host()).unwrap().digest
 }
 
-#[test] // T54
+#[test] // T49 T56: the shared release holdout applies before any install plan exists.
+fn held_out_engine_cannot_be_parsed_or_previewed() {
+    let mut value = package();
+    value["engine"] = json!("tensorrt_llm");
+    let code = "engine_unavailable_in_release:tensorrt_llm";
+    assert!(install::parse(&value.to_string())
+        .unwrap_err()
+        .to_string()
+        .starts_with(code));
+    let mut retained = verified(&package());
+    retained.document.engine = Engine::TensorrtLlm;
+    assert!(install::preview(&retained, &host())
+        .unwrap_err()
+        .to_string()
+        .starts_with(code));
+    assert!(
+        install::preview_for_operation(&retained, &host(), "held-out")
+            .unwrap_err()
+            .to_string()
+            .starts_with(code)
+    );
+}
+
+#[test] // T56
 fn closed_document_rejects_unknown_and_duplicate_fields() {
     for path in [
         "/hook",
@@ -99,7 +122,7 @@ fn closed_document_rejects_unknown_and_duplicate_fields() {
         assert!(install::parse(&spec.to_string()).is_err());
     }
 }
-#[test] // T54
+#[test] // T56
 fn exact_pins_and_https_indexes_only() {
     for version in [
         "latest",
@@ -150,7 +173,7 @@ fn exact_pins_and_https_indexes_only() {
     value["package"]["index"] = json!("undeclared");
     assert!(install::parse(&value.to_string()).is_err());
 }
-#[test] // T54
+#[test] // T56
 fn document_paths_are_relative_normalised_and_bounded() {
     for path in [
         "../patch.diff",
@@ -209,7 +232,7 @@ fn patched_root(patches: &[(&str, &[u8])]) -> (tempfile::TempDir, PathBuf) {
     let path = write_spec(tmp.path(), &value);
     (tmp, path)
 }
-#[test] // T54
+#[test] // T56
 fn every_patch_target_is_checked_including_later_targets() {
     assert_eq!(
         install::patch_targets(GOOD.as_bytes(), 1).unwrap(),
@@ -251,7 +274,7 @@ fn every_patch_target_is_checked_including_later_targets() {
         ["new.py"]
     );
 }
-#[test] // T54
+#[test] // T56
 fn patch_hashes_and_order_bind_the_preview() {
     let second = GOOD.replace("first.py", "second.py");
     let (_root, spec) = patched_root(&[
@@ -296,7 +319,7 @@ fn patch_hashes_and_order_bind_the_preview() {
         .contains("SHA-256 mismatch"));
 }
 #[cfg(unix)]
-#[test] // T54
+#[test] // T56
 fn no_symlink_or_special_file_can_supply_a_patch_or_spec() {
     use std::os::unix::fs::symlink;
     let (root, spec) = patched_root(&[("patches/first.diff", GOOD.as_bytes())]);
@@ -327,7 +350,7 @@ fn no_symlink_or_special_file_can_supply_a_patch_or_spec() {
         .to_string()
         .contains("regular file"));
 }
-#[test] // T54
+#[test] // T56
 fn published_patch_fixture_is_one_exact_multi_target_file() {
     let parsed = install::load(&fixture()).unwrap();
     assert_eq!(
@@ -372,7 +395,7 @@ fn published_patch_fixture_is_one_exact_multi_target_file() {
         .iter()
         .all(|d| d.destination.starts_with(&plan.destination)));
 }
-#[test] // T54
+#[test] // T56
 fn unavailable_platform_python_roots_and_strict_confinement_refuse() {
     let parsed = verified(&package());
     let facts = host();
@@ -423,7 +446,7 @@ fn strict_spec(root: &Path, lock: &Value) -> PathBuf {
     spec["lock"] = json!({"path":"engine.lock.json","sha256":sha(&bytes)});
     write_spec(root, &spec)
 }
-#[test] // T54
+#[test] // T56
 fn strict_mode_requires_complete_hashed_matching_lock_and_offline_limits() {
     let tmp = tempfile::tempdir().unwrap();
     let path = strict_spec(tmp.path(), &lock_for_package());
@@ -477,7 +500,7 @@ fn strict_mode_requires_complete_hashed_matching_lock_and_offline_limits() {
         .to_string()
         .contains("lock SHA-256 mismatch"));
 }
-#[test] // T54
+#[test] // T56
 fn missing_independent_hash_is_not_a_mismatch() {
     let observed = install::verify_artifact(b"payload", None).unwrap();
     assert!(observed.expected.is_none());
@@ -495,7 +518,7 @@ fn missing_independent_hash_is_not_a_mismatch() {
     );
     assert_eq!(plan.downloads[0].hash_status, "expected SHA-256");
 }
-#[test] // T54
+#[test] // T56
 fn host_policy_clamps_limits_and_every_supported_parallelism_knob() {
     let mut value = package();
     value["build"]["env"] = json!({"MAX_JOBS":"64","NVCC_THREADS":"64","CARGO_BUILD_JOBS":"64","NINJA_NUM_JOBS":"64","CMAKE_BUILD_PARALLEL_LEVEL":"64","OMP_NUM_THREADS":"64"});
@@ -529,7 +552,7 @@ fn host_policy_clamps_limits_and_every_supported_parallelism_knob() {
         .iter()
         .any(|w| w.contains("no enforced memory ceiling")));
 }
-#[test] // T54
+#[test] // T56
 fn digest_binds_each_material_document_and_host_field() {
     let base = package();
     let original = digest(&base);
@@ -604,7 +627,7 @@ fn digest_binds_each_material_document_and_host_field() {
         );
     }
 }
-#[test] // T54
+#[test] // T56
 fn digest_is_stable_under_yaml_key_reordering() {
     let base = package();
     let compact = base.to_string();
@@ -626,7 +649,7 @@ fn digest_is_stable_under_yaml_key_reordering() {
         install::preview(&parsed, &host()).unwrap().digest
     );
 }
-#[test] // T54
+#[test] // T56
 fn non_python_backends_have_closed_distinct_plans() {
     let mut cmake = package();
     cmake.as_object_mut().unwrap().remove("package");
@@ -658,9 +681,9 @@ fn non_python_backends_have_closed_distinct_plans() {
 }
 
 #[cfg(target_os = "linux")]
-#[test] // T54: syscall tripwire proves preview cannot open, connect or spawn.
+#[test] // T56: syscall tripwire proves preview cannot open, connect or spawn.
 fn preview_has_no_network_process_or_filesystem_calls() {
-    const CHILD: &str = "CAPYCTL_T54_PREVIEW_TRIPWIRE";
+    const CHILD: &str = "CAPYCTL_T56_PREVIEW_TRIPWIRE";
     if std::env::var_os(CHILD).is_none() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
@@ -747,7 +770,7 @@ fn preview_has_no_network_process_or_filesystem_calls() {
     }
 }
 
-#[test] // T54, T55
+#[test] // T56, T57
 fn strict_source_lock_covers_tools_submodules_and_staged_interpreter() {
     let tmp = tempfile::tempdir().unwrap();
     let fixture_spec = install::load(&fixture()).unwrap();
@@ -867,7 +890,7 @@ fn strict_source_lock_covers_tools_submodules_and_staged_interpreter() {
     assert!(install::load(&write(&mut spec, &duplicate)).is_err());
 }
 
-#[test] // T54
+#[test] // T56
 fn json_schemas_cover_the_closed_document_fields() {
     let schema: Value =
         serde_json::from_str(include_str!("../../../schemas/engine-install.schema.json")).unwrap();
@@ -926,7 +949,7 @@ fn source_spec() -> Value {
     spec
 }
 
-#[test] // T55 / ADR 0044: nested checkouts require explicit closed pins.
+#[test] // T57 / ADR 0044: nested checkouts require explicit closed pins.
 fn explicit_submodules_require_closed_full_pins_and_safe_unique_paths() {
     let base = source_spec();
     install::parse(&base.to_string()).unwrap();
@@ -970,7 +993,7 @@ fn explicit_submodules_require_closed_full_pins_and_safe_unique_paths() {
     assert!(install::parse(&spec.to_string()).is_err());
 }
 
-#[test] // T55: material submodule pins and binary policy bind consent.
+#[test] // T57: material submodule pins and binary policy bind consent.
 fn submodules_and_binary_policy_bind_plan_digest() {
     let base = source_spec();
     let original = digest(&base);
@@ -999,7 +1022,7 @@ fn submodules_and_binary_policy_bind_plan_digest() {
     assert_eq!(original, digest(&changed));
 }
 
-#[test] // T55 / SPEC §15.3: Git never follows repository configuration.
+#[test] // T57 / SPEC §15.3: Git never follows repository configuration.
 fn rendered_git_uses_isolated_config_explicit_bundles_and_parent_first_paths() {
     let plan = install::preview(&verified(&source_spec()), &host()).unwrap();
     assert_eq!(
@@ -1093,7 +1116,7 @@ fn rendered_git_uses_isolated_config_explicit_bundles_and_parent_first_paths() {
     .contains(&a.as_str())));
 }
 
-#[test] // T55 / ADR 0044: pip uses one selected index, reports every install.
+#[test] // T57 / ADR 0044: pip uses one selected index, reports every install.
 fn pip_install_reports_and_only_binary_never_replace_the_source_build() {
     let mut spec = source_spec();
     spec["install"] = json!({"only_binary":true});
@@ -1170,7 +1193,7 @@ fn pip_install_reports_and_only_binary_never_replace_the_source_build() {
     assert_eq!(decoded.digest, plan.digest);
 }
 
-#[test] // T54 / ADR 0044 §3: operation, final destination and environment bind consent.
+#[test] // T56 / ADR 0044 §3: operation, final destination and environment bind consent.
 fn operation_confirmation_binds_final_paths_and_complete_environment() {
     let parsed = verified(&package());
     let facts = host();
@@ -1210,7 +1233,7 @@ fn operation_confirmation_binds_final_paths_and_complete_environment() {
     assert!(first.warnings.iter().any(|w| w.contains("setsid")));
 }
 
-#[test] // T54 / SPEC §15.3: PATH is host-selected, normalized and digest-bound.
+#[test] // T56 / SPEC §15.3: PATH is host-selected, normalized and digest-bound.
 fn tool_directories_render_exact_path_and_reject_ambiguous_entries() {
     let parsed = verified(&package());
     let mut facts = host();
@@ -1244,7 +1267,7 @@ fn tool_directories_render_exact_path_and_reject_ambiguous_entries() {
 }
 
 #[cfg(unix)]
-#[test] // T54 / ADR 0044 §2: measured tool paths must be protected existing directories.
+#[test] // T56 / ADR 0044 §2: measured tool paths must be protected existing directories.
 fn tool_directory_preflight_checks_type_owner_permissions_and_sandbox() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let tmp = tempfile::tempdir().unwrap();
@@ -1275,7 +1298,7 @@ fn tool_directory_preflight_checks_type_owner_permissions_and_sandbox() {
     assert!(install::validate_tool_directories(&facts, uid, Mode::Standard).is_err());
 }
 
-#[test] // T54 / SPEC §15.3: transport rendering must agree with parsed URL policy.
+#[test] // T56 / SPEC §15.3: transport rendering must agree with parsed URL policy.
 fn origins_reject_controls_and_backslashes_and_render_canonical_urls() {
     for url in [
         " https://example.invalid/simple",
@@ -1302,7 +1325,7 @@ fn origins_reject_controls_and_backslashes_and_render_canonical_urls() {
     assert!(remote.iter().any(|a| a == "fetch.fsckObjects=true"));
 }
 
-#[test] // T54 / ADR 0044 §2: private mirrors need explicit, digest-bound host policy.
+#[test] // T56 / ADR 0044 §2: private mirrors need explicit, digest-bound host policy.
 fn origins_and_resolved_addresses_default_to_public_only() {
     let mut facts = host();
     for url in [
@@ -1361,7 +1384,7 @@ fn origins_and_resolved_addresses_default_to_public_only() {
     assert!(install::remote_origin_allowed("https://example.invalid/simple", &facts).is_err());
 }
 
-#[test] // T54 / ADR 0044 §2: wheel identity is checked before any declared install.
+#[test] // T56 / ADR 0044 §2: wheel identity is checked before any declared install.
 fn artifact_wheel_identity_inspection_is_rendered_before_pip() {
     let mut spec = package();
     spec["package"]["artifact"] = json!({
@@ -1427,7 +1450,7 @@ fn artifact_wheel_identity_inspection_is_rendered_before_pip() {
     assert!(inspections[0].argv[6].ends_with("/vllm-0.30.0-py3-none-any.whl"));
 }
 
-#[test] // T54 / SPEC §15.3: origin policy covers every declared and locked fetch.
+#[test] // T56 / SPEC §15.3: origin policy covers every declared and locked fetch.
 fn private_origins_are_checked_beyond_package_indexes() {
     let facts = host();
     let parsed = verified(&source_spec());

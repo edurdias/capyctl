@@ -1227,7 +1227,7 @@ fn migration_copies_from_read_only_directory_and_later_state_wins() {
     std::fs::set_permissions(old, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
-// T56 / ADR 0044 §4: provenance is optional and cannot replace the build identity.
+// T58 / ADR 0044 §4: provenance is optional and cannot replace the build identity.
 #[test]
 fn t56_receipt_provenance_is_optional_closed_and_validated() {
     let mut profile = profile_document(&spec(Engine::Vllm));
@@ -1235,7 +1235,7 @@ fn t56_receipt_provenance_is_optional_closed_and_validated() {
     let fingerprint = profile["build_fingerprint"].clone();
     profile["install_receipt"] = serde_json::json!(InstallReceipt {
         operation_id: "install-a".into(),
-        directory: "/home/u/installs/install-a".into(),
+        directory: "/home/me/installs/install-a".into(),
         spec_digest: "a".repeat(64),
         plan_digest: "b".repeat(64),
         receipt_sha256: "c".repeat(64),

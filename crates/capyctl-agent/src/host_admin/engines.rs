@@ -1101,7 +1101,7 @@ mod install_receipt_tests {
         (temp, root, executable)
     }
 
-    // T56: only the chosen output's validated completed receipt becomes provenance.
+    // T58: only the chosen output's validated completed receipt becomes provenance.
     #[test]
     fn t56_completed_receipt_matches_chosen_output_and_manual_is_absent() {
         let (_temp, root, executable) = fixture();
@@ -1118,7 +1118,7 @@ mod install_receipt_tests {
         assert!(install_receipt(&executable).unwrap().is_none());
     }
 
-    // T56: metadata-only discovery never follows receipt or ancestor symlinks.
+    // T58: metadata-only discovery never follows receipt or ancestor symlinks.
     #[test]
     fn t56_receipt_and_parent_symlinks_are_not_provenance() {
         let (temp, root, executable) = fixture();
@@ -1133,7 +1133,7 @@ mod install_receipt_tests {
         assert!(install_receipt(&temp.path().join("alias/prefix/bin/llama-server")).is_err());
     }
 
-    // T56: a copied, failed or identity-mismatched receipt is not an installation.
+    // T58: a copied, failed or identity-mismatched receipt is not an installation.
     #[test]
     fn t56_receipt_identity_and_success_are_required() {
         let (_temp, root, executable) = fixture();
@@ -1152,7 +1152,7 @@ mod install_receipt_tests {
         }
     }
 
-    // T56: registration writes provenance beside an unchanged build fingerprint.
+    // T58: registration writes provenance beside an unchanged build fingerprint.
     #[test]
     fn t56_registration_writer_keeps_fingerprint_and_local_usage() {
         let (temp, root, executable) = fixture();
@@ -1214,7 +1214,7 @@ mod install_receipt_tests {
         assert!(root.join("receipt.complete.json").is_file());
         assert!(root.join("prefix/bin/llama-server").is_file());
 
-        // T56: an uninstall intent wins even when the receipt remains intact.
+        // T58: an uninstall intent wins even when the receipt remains intact.
         let pending = target
             .state_dir
             .join("engine-install-service/previews/install-a");

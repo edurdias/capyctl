@@ -289,7 +289,7 @@ pub fn confine(invocation: Invocation, root: &Path) -> Result<Invocation> {
 mod tests {
     use super::*;
 
-    #[test] // T55: redirects fail before artifact bytes or hash checks.
+    #[test] // T57: redirects fail before artifact bytes or hash checks.
     fn only_http_success_is_an_artifact() {
         for code in 200..300 {
             require_success(reqwest::StatusCode::from_u16(code).unwrap()).unwrap();
@@ -309,7 +309,7 @@ mod tests {
         }
     }
 
-    #[test] // T55: missing optional library directories never disable strict mode.
+    #[test] // T57: missing optional library directories never disable strict mode.
     fn confinement_binds_only_existing_library_directories() {
         let invocation = confine(
             Invocation {
@@ -340,7 +340,7 @@ mod tests {
         }
     }
 
-    #[tokio::test] // T55: deny private endpoints before any network I/O.
+    #[tokio::test] // T57: deny private endpoints before any network I/O.
     async fn default_transport_refuses_private_and_loopback_origins() {
         let inputs = HttpInputs::new().unwrap();
         for origin in [

@@ -1,4 +1,4 @@
-//! T56 / ADR 0044: tiny offline archives, never real engine qualification.
+//! T58 / ADR 0044: tiny offline archives, never real engine qualification.
 use super::*;
 use crate::engine_install::{InputProvider, LocalInputs};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -115,7 +115,7 @@ fn archive() -> Vec<u8> {
     bytes
 }
 
-#[tokio::test] // T56
+#[tokio::test] // T58
 async fn inert_preview_retains_operation_inputs_and_resolves_by_host_bound_digest() {
     let fixture = Fixture::new().await;
     assert!(!fixture.host.install_root.exists());
@@ -161,7 +161,7 @@ async fn inert_preview_retains_operation_inputs_and_resolves_by_host_bound_diges
     assert!(fixture.plan.get("registration_command").is_none());
 }
 
-#[test] // T56
+#[test] // T58
 fn uploads_are_bounded_verified_resumable_and_no_follow() {
     let home = tempfile::tempdir().unwrap();
     let target = Target {
@@ -207,7 +207,7 @@ fn uploads_are_bounded_verified_resumable_and_no_follow() {
     assert_eq!(std::fs::read(canary).unwrap(), b"untouched");
 }
 
-#[tokio::test] // T56
+#[tokio::test] // T58
 async fn changed_facts_or_retained_bytes_refuse_before_admission() {
     let fixture = Fixture::new().await;
     let dir = state(&fixture.target).unwrap();
@@ -289,7 +289,7 @@ async fn entered(calls: &AtomicUsize) {
     .unwrap();
 }
 
-#[tokio::test] // T56
+#[tokio::test] // T58
 async fn admission_returns_before_artifact_and_reconnect_never_duplicates_or_registers() {
     let fixture = Fixture::new().await;
     let dir = state(&fixture.target).unwrap();
@@ -428,7 +428,7 @@ async fn admission_returns_before_artifact_and_reconnect_never_duplicates_or_reg
     assert!(uncertain.get("registration_command").is_none());
 }
 
-#[tokio::test] // T56
+#[tokio::test] // T58
 async fn durable_cancel_reaps_download_owner_and_never_exposes_handoff() {
     let fixture = Fixture::new().await;
     let dir = state(&fixture.target).unwrap();
@@ -476,7 +476,7 @@ async fn durable_cancel_reaps_download_owner_and_never_exposes_handoff() {
     assert!(!fixture.target.engines.exists());
 }
 
-#[tokio::test] // T56
+#[tokio::test] // T58
 async fn uninstall_never_accepts_usage_from_the_request_body() {
     let fixture = Fixture::new().await;
     let missing = execute(
@@ -564,7 +564,7 @@ async fn uninstall_never_accepts_usage_from_the_request_body() {
     assert!(!fixture.target.engines.exists());
 }
 
-#[test] // T56
+#[test] // T58
 fn capacity_and_explicit_host_facts_are_read_only() {
     let home = tempfile::tempdir().unwrap();
     let host = host_facts(&|key| match key {
@@ -590,7 +590,7 @@ fn capacity_and_explicit_host_facts_are_read_only() {
     assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
 }
 
-#[tokio::test] // T56
+#[tokio::test] // T58
 async fn cli_current_input_refs_and_typed_name_are_checked_before_admission() {
     let fixture = Fixture::new().await;
     let dir = state(&fixture.target).unwrap();
@@ -652,7 +652,7 @@ async fn cli_current_input_refs_and_typed_name_are_checked_before_admission() {
     assert!(!fixture.host.install_root.exists());
 }
 
-#[tokio::test] // T56
+#[tokio::test] // T58
 async fn aggregate_staging_limit_refuses_without_pruning_confirmed_inputs() {
     let fixture = Fixture::new().await;
     let dir = state(&fixture.target).unwrap();
@@ -679,7 +679,7 @@ async fn aggregate_staging_limit_refuses_without_pruning_confirmed_inputs() {
     assert!(!fixture.host.install_root.exists());
 }
 
-#[tokio::test] // T56
+#[tokio::test] // T58
 async fn large_results_are_immutable_verified_bounded_chunk_snapshots() {
     let fixture = Fixture::new().await;
     let small = json!({"small":true});
@@ -752,7 +752,7 @@ async fn large_results_are_immutable_verified_bounded_chunk_snapshots() {
     assert_eq!(std::fs::read(canary).unwrap(), b"untouched");
 }
 
-#[tokio::test] // T56
+#[tokio::test] // T58
 async fn oversized_or_over_quota_results_refuse_without_unbounded_publication() {
     let fixture = Fixture::new().await;
     let error = result_envelope(
@@ -775,7 +775,7 @@ async fn oversized_or_over_quota_results_refuse_without_unbounded_publication() 
     assert!(!fixture.host.install_root.exists());
 }
 
-#[tokio::test] // T56
+#[tokio::test] // T58
 async fn installation_list_pages_ids_before_loading_receipt_summaries() {
     let fixture = Fixture::new().await;
     let dir = state(&fixture.target).unwrap();
@@ -862,7 +862,7 @@ async fn installation_list_pages_ids_before_loading_receipt_summaries() {
     assert!(!fixture.target.engines.exists());
 }
 
-#[tokio::test] // T56 / ADR 0044 §4
+#[tokio::test] // T58 / ADR 0044 §4
 async fn missing_status_and_cancel_durably_close_admission_across_reopen() {
     for cancel in [false, true] {
         let fixture = Fixture::new().await;
@@ -906,7 +906,7 @@ async fn missing_status_and_cancel_durably_close_admission_across_reopen() {
     }
 }
 
-#[tokio::test] // T56
+#[tokio::test] // T58
 async fn wrong_name_does_not_burn_consent_and_backend_selects_prefix_with_both_outputs() {
     let fixture = Fixture::new().await;
     let dir = state(&fixture.target).unwrap();
@@ -947,7 +947,7 @@ async fn wrong_name_does_not_burn_consent_and_backend_selects_prefix_with_both_o
     assert!(!command.contains("/venv'"));
 }
 
-#[test] // T56
+#[test] // T58
 fn torn_upload_tail_resumes_only_matching_overlap() {
     let home = tempfile::tempdir().unwrap();
     let target = Target {
@@ -968,7 +968,7 @@ fn torn_upload_tail_resumes_only_matching_overlap() {
     assert_eq!(blob(&dir, &hash).unwrap(), bytes);
 }
 
-#[tokio::test] // T56
+#[tokio::test] // T58
 async fn stale_uninstall_clears_intent_and_removed_reply_recovers_after_restart() {
     let fixture = Fixture::new().await;
     let dir = state(&fixture.target).unwrap();
@@ -1040,14 +1040,14 @@ async fn stale_uninstall_clears_intent_and_removed_reply_recovers_after_restart(
     assert_eq!(recovered["charged"], false);
 }
 
-#[test] // T56
+#[test] // T58
 fn measured_headroom_refusals_are_busy() {
     for reason in ["insufficient_memory_headroom", "insufficient_disk_headroom"] {
         assert_eq!(admin_error(Error::refuse(reason)).code, "installation_busy");
     }
 }
 
-#[tokio::test] // T56
+#[tokio::test] // T58
 async fn abandoned_operation_remains_closed_after_host_process_restart() {
     let fixture = Fixture::new().await;
     assert_eq!(fixture.status().await["charged"], false);
@@ -1077,7 +1077,7 @@ async fn abandoned_operation_remains_closed_after_host_process_restart() {
     assert!(!fixture.host.install_root.exists());
 }
 
-#[tokio::test] // T56: subprocess half of the actual host-restart regression.
+#[tokio::test] // T58: subprocess half of the actual host-restart regression.
 async fn abandoned_restart_child() {
     let Some(home) = std::env::var_os("CAPYCTL_T56_RESTART_HOME") else {
         return;
@@ -1126,7 +1126,7 @@ fn expire(file: std::fs::File) {
         .unwrap();
 }
 
-#[tokio::test] // T56
+#[tokio::test] // T58
 async fn staging_expiry_abandons_only_unstarted_payloads_and_does_not_cap_authority() {
     let fixture = Fixture::new().await;
     let dir = state(&fixture.target).unwrap();
@@ -1206,7 +1206,7 @@ async fn staging_expiry_abandons_only_unstarted_payloads_and_does_not_cap_author
     .unwrap();
 }
 
-#[tokio::test] // T56
+#[tokio::test] // T58
 async fn uninstall_inventory_checks_recorded_size_without_rehashing_payload() {
     let fixture = Fixture::new().await;
     let dir = state(&fixture.target).unwrap();
@@ -1246,7 +1246,7 @@ async fn uninstall_inventory_checks_recorded_size_without_rehashing_payload() {
     );
 }
 
-#[tokio::test] // T56 / ADR 0044 §4
+#[tokio::test] // T58 / ADR 0044 §4
 async fn uninstall_reconciliation_revokes_queued_consent_but_allows_fresh_preview() {
     let fixture = Fixture::new().await;
     let dir = state(&fixture.target).unwrap();
@@ -1343,7 +1343,7 @@ async fn uninstall_reconciliation_revokes_queued_consent_but_allows_fresh_previe
     assert_eq!(done["state"], "uninstalled");
 }
 
-#[tokio::test] // T56
+#[tokio::test] // T58
 async fn uncertain_removal_retains_intent_and_does_not_allow_a_second_delete() {
     let fixture = Fixture::new().await;
     let dir = state(&fixture.target).unwrap();
@@ -1404,4 +1404,13 @@ async fn uncertain_removal_retains_intent_and_does_not_allow_a_second_delete() {
     .unwrap_err();
     assert_eq!(error.to_string(), "outcome_unknown");
     assert!(snapshot.open_file(Path::new("uninstall-intent")).is_ok());
+}
+
+#[test] // T49 T58: the release gate's document refusal keeps its wire code.
+fn held_out_engine_document_keeps_the_release_refusal() {
+    let code = "engine_unavailable_in_release:tensorrt_llm";
+    let refusal = admin_error(Error::Spec(spec::InstallError(format!(
+        "{code}: unavailable in this release"
+    ))));
+    assert_eq!(refusal.code, code);
 }

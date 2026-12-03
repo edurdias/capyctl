@@ -233,8 +233,13 @@ fn directory_destination(path: &Path) -> super::Result<PathBuf> {
 }
 fn admin_error(error: Error) -> HostAdminError {
     let message = error.to_string();
-    let reason = message.split(':').next().unwrap_or("");
+    let detail = match &error {
+        Error::Spec(error) => error.0.as_str(),
+        _ => message.as_str(),
+    };
+    let reason = detail.split(':').next().unwrap_or("");
     let code = match reason {
+        "engine_unavailable_in_release" => "engine_unavailable_in_release:tensorrt_llm",
         "confirmation_stale" => "confirmation_stale",
         "confirmation_required" => "confirmation_required",
         "operation_conflict" => "operation_conflict",

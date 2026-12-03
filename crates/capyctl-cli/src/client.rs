@@ -799,6 +799,9 @@ pub(crate) fn refusal(status: reqwest::StatusCode, value: &Value) -> StructuredE
             "server_capability_missing:engine_install_v1"
         }
         "host_capability_missing:engine_install_v1" => "host_capability_missing:engine_install_v1",
+        "engine_unavailable_in_release:tensorrt_llm" => {
+            "engine_unavailable_in_release:tensorrt_llm"
+        }
         "not_found" => "not_found",
         "invalid_config"
         | "invalid_request"
@@ -2541,7 +2544,7 @@ mod tests {
 mod installer_route_tests {
     use super::*;
 
-    // T56: missing feature routes are named, but missing durable identities
+    // T58: missing feature routes are named, but missing durable identities
     // and host selectors retain the management API's actual refusal.
     #[test]
     fn capability_absence_is_not_receipt_absence() {

@@ -9,6 +9,10 @@ launch or API contracts can run as a [custom engine](#custom-engines).
 You register each installation once per machine; CapyCTL calls it an engine
 profile, and a deployment names the profile in `engine`.
 
+TensorRT-LLM installation is refused before preview with
+`engine_unavailable_in_release:tensorrt_llm`, using the same release restriction
+as registration and launch. It is not an available installation choice.
+
 ## Prepare an engine
 
 This feature is for the release after 0.2.0. Installation, registration with

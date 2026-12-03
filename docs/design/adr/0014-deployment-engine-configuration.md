@@ -2292,11 +2292,11 @@ T55 covers observed and unobserved deadline controls, known start/wake
 wrappers, typed operation errors, LMCache fallback discrimination, terminal
 operations and fresh activation after verified cleanup. CPU and Fake-engine
 tests are not qualification; native-engine live qualification remains separate.
-## Amendment A27: persisted installation build/JIT settings
+## Amendment A28: persisted installation build/JIT settings
 
 **Accepted:** owner decisions 2026-11-30, [ADR 0044](0044-engine-installation.md) §6.
 This is a following-release contract, not implemented installation or launch
-behavior in S2. A25 and A26 belong to independent work.
+behavior in S2. A25–A27 remain unchanged.
 
 Persist bounded build/JIT parallelism and cache locations as installation
 settings, visible at registration and in the effective launch. These settings

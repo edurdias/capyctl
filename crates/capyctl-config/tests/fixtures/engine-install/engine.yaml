@@ -1,4 +1,4 @@
-# T54: hand translation of the published patched SGLang installer. The one
+# T56: hand translation of the published patched SGLang installer. The one
 # published patch is retained byte-for-byte and changes three source files.
 # The script checks only Python 3.12; this fixture selects an exact 3.12.12.
 # Not expressible: nice/ionice re-exec; arbitrary shell/environment helper;

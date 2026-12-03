@@ -238,7 +238,6 @@ pub fn server_capabilities() -> Vec<String> {
         FIXED_SHARE_MEMORY_TOTAL_CHANGED.to_owned(),
         STOP_DURING_INITIALIZE.to_owned(),
         INFERENCE_BODY_LIMITS.to_owned(),
-        ENGINE_INSTALL_V1.to_owned(),
     ]
 }
 
@@ -742,11 +741,11 @@ mod initializing_stop_tests {
 mod engine_install_tests {
     use super::*;
 
-    // T56 / ADR 0017: optional installation must not change old-host placement.
+    // T58 / ADR 0017: optional installation must not change old-host placement.
     #[test]
-    fn engine_install_is_explicit_optional_and_advertised_by_both_peers() {
+    fn engine_install_is_explicit_optional_and_advertised_by_the_host() {
         assert!(agent_capabilities().iter().any(|c| c == ENGINE_INSTALL_V1));
-        assert!(server_capabilities().iter().any(|c| c == ENGINE_INSTALL_V1));
+        assert!(!server_capabilities().iter().any(|c| c == ENGINE_INSTALL_V1));
         assert!(!PLACEMENT_REQUIRED.contains(&ENGINE_INSTALL_V1));
         assert!(!declared(&pb::Connect::default())
             .unwrap()

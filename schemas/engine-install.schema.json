@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "engine-install.schema.json",
-  "title": "Engine installation v1 (ADR 0044 / T54)",
+  "title": "Engine installation v1 (ADR 0044 / T56)",
   "type": "object",
   "additionalProperties": false,
   "properties": {

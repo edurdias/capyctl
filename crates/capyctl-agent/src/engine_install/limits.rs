@@ -207,7 +207,7 @@ impl ScopeIdentity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] // T55: run explicitly on an account with delegated cgroup-v2 controls.
+    #[test] // T57: run explicitly on an account with delegated cgroup-v2 controls.
     #[ignore = "requires writable delegated cgroup-v2 memory, swap, CPU, process controls and cgroup.kill"]
     fn delegated_scope_has_enforced_limits_when_available() {
         let parent = delegated_parent().expect("required cgroup-v2 delegation unavailable");
@@ -234,7 +234,7 @@ mod tests {
         );
     }
 
-    #[test] // T55: ordinary directories cannot impersonate cgroup.kill support.
+    #[test] // T57: ordinary directories cannot impersonate cgroup.kill support.
     fn scope_without_kill_support_is_refused() {
         let parent = tempfile::tempdir().unwrap();
         let limits = Limits {
@@ -254,7 +254,7 @@ mod tests {
 }
 
 #[cfg(test)]
-#[test] // T55: synthetic controller facts test admission, not real enforcement.
+#[test] // T57: synthetic controller facts test admission, not real enforcement.
 fn parent_cgroup_headroom_is_not_mistaken_for_global_free_memory() {
     let home = tempfile::tempdir().unwrap();
     let child = home.path().join("worker-parent");

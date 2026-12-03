@@ -79,7 +79,7 @@ fn policy(owner: &SharedCoordinatorState) {
         .unwrap();
 }
 
-// T56 / ADR 0044 §4: lost and refused start replies retain the real owner until
+// T58 / ADR 0044 §4: lost and refused start replies retain the real owner until
 // host evidence proves exit. A future host clock cannot poison sample freshness.
 #[tokio::test]
 async fn start_refusal_and_lost_reply_reconcile_without_replaying() {
@@ -148,7 +148,7 @@ async fn start_refusal_and_lost_reply_reconcile_without_replaying() {
         assert_eq!(*starts.lock().unwrap(), 1);
     }
 }
-// T56 / ADR 0044 §4: wrong consent never reaches status, capacity or admission.
+// T58 / ADR 0044 §4: wrong consent never reaches status, capacity or admission.
 #[tokio::test]
 async fn wrong_confirmation_does_not_inspect_or_burn_preview() {
     let (_temp, owner) = owner();
@@ -187,7 +187,7 @@ async fn wrong_confirmation_does_not_inspect_or_burn_preview() {
         .is_empty());
 }
 
-// T56 / ADR 0044 §5: restart reconciliation clears a refused removal only
+// T58 / ADR 0044 §5: restart reconciliation clears a refused removal only
 // from authoritative host status; lost status retains the publication fence.
 #[tokio::test]
 async fn resume_reconciles_refusal_but_retains_lost_reply() {
@@ -237,7 +237,7 @@ async fn resume_reconciles_refusal_but_retains_lost_reply() {
     }
 }
 
-// T56: only explicit terminal charged:false evidence settles; a running status
+// T58: only explicit terminal charged:false evidence settles; a running status
 // and an unknown removal outcome cannot clear a durable removal fence.
 #[tokio::test]
 async fn uncertain_status_retains_fence_and_tombstone_finishes_it() {
@@ -286,7 +286,7 @@ async fn uncertain_status_retains_fence_and_tombstone_finishes_it() {
         .is_err());
 }
 
-// T56: definitive uninstall refusals release the claim, transport uncertainty
+// T58: definitive uninstall refusals release the claim, transport uncertainty
 // retains it, and a verified removal leaves the deleted directory fenced.
 #[tokio::test]
 async fn uninstall_transport_outcomes_control_fences() {
@@ -347,7 +347,7 @@ async fn uninstall_transport_outcomes_control_fences() {
     }
 }
 
-// T56: duplicate starts share one durable owner; a different preview cannot
+// T58: duplicate starts share one durable owner; a different preview cannot
 // stack a reservation while that host's original build remains charged.
 #[tokio::test]
 async fn duplicate_start_and_repreview_do_not_stack_charges() {
@@ -395,7 +395,7 @@ async fn duplicate_start_and_repreview_do_not_stack_charges() {
     assert_eq!(guard.store().resource_snapshot().unwrap().owners.len(), 1);
 }
 
-// T56: the durable-owner watchdog settles authoritative no-job abandonment,
+// T58: the durable-owner watchdog settles authoritative no-job abandonment,
 // without issuing a second execution request.
 #[tokio::test]
 async fn watchdog_releases_abandoned_build() {
@@ -445,7 +445,7 @@ async fn watchdog_releases_abandoned_build() {
         .is_empty());
 }
 
-// T56: consent racing a correct start cannot release the correct request's
+// T58: consent racing a correct start cannot release the correct request's
 // memory owner or consume its immutable operation.
 #[tokio::test]
 async fn correct_and_wrong_confirmation_race_keeps_running_owner() {
@@ -496,7 +496,7 @@ async fn correct_and_wrong_confirmation_race_keeps_running_owner() {
         .contains_key("engine-install:host-a:build-a"));
 }
 
-// T56: cancellation after admission but before dispatch is a host-verified
+// T58: cancellation after admission but before dispatch is a host-verified
 // abandonment. A later start cannot recreate the cancelled operation.
 #[tokio::test]
 async fn cancel_before_start_closes_operation_without_replay() {
@@ -562,7 +562,7 @@ async fn cancel_before_start_closes_operation_without_replay() {
         .is_empty());
 }
 
-// T56: the actual coordinator/database is reopened after admission-before-send.
+// T58: the actual coordinator/database is reopened after admission-before-send.
 // A disconnected/restarting host retains the owner, then authoritative host
 // abandonment releases it without any start being sent by recovery.
 #[tokio::test]
@@ -647,7 +647,7 @@ async fn reopened_server_retains_charge_until_host_restart_resolves_it() {
         .is_empty());
 }
 
-// T56 / ADR 0044 §5: a lost removal can still be queued at the host.
+// T58 / ADR 0044 §5: a lost removal can still be queued at the host.
 // Reconciliation revokes that precise consent before restoring publication;
 // its late delivery cannot remove bytes, but fresh consent can.
 #[tokio::test]

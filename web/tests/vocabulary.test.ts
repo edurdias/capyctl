@@ -21,6 +21,7 @@ const agentSourceDirectory = new URL('capyctl-agent/src/', sourceRoot);
 const managementSources = [
   ...rustSources(new URL('capyctl-management/src/', sourceRoot)),
   ...rustSources(new URL('host_admin/', agentSourceDirectory)),
+  ...rustSources(new URL('engine_install/', agentSourceDirectory)),
   ...readdirSync(agentSourceDirectory, { withFileTypes: true })
     .filter((entry) => entry.isFile() && /^host_admin.*\.rs$/.test(entry.name))
     .map((entry) => readFileSync(new URL(entry.name, agentSourceDirectory), 'utf8')),
@@ -63,6 +64,12 @@ const MANAGEMENT_CODES = [...new Set([
   'fixed_share_memory_total_changed',
   'engine_unavailable_in_release:tensorrt_llm',
   'llamacpp_split_memory_unsupported',
+  'host_capability_missing:engine_install_v1',
+  'server_capability_missing:engine_install_v1',
+  // T58 / ADR 0044: grouped/default installer conversions are not identity arms.
+  'installation_busy',
+  'python_unavailable',
+  'invalid_engine_install',
 ])].sort();
 
 // Every code the router envelope carries (crates/capyctl-router/src/chat.rs).

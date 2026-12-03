@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "engine-install-lock.schema.json",
-  "title": "Complete engine installation lock v1 (ADR 0044 / T54)",
+  "title": "Complete engine installation lock v1 (ADR 0044 / T56)",
   "type": "object",
   "additionalProperties": false,
   "properties": {

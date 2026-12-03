@@ -862,7 +862,7 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::{symlink, MetadataExt};
 
-    // T55: cleanup unlinks planted symlinks, preserving outside data.
+    // T57: cleanup unlinks planted symlinks, preserving outside data.
     #[test]
     fn t55_cleanup_never_follows_planted_symlinks() {
         let temporary = tempfile::tempdir().unwrap();
@@ -882,7 +882,7 @@ mod tests {
         assert_eq!(fs::read(outside.join("canary")).unwrap(), b"untouched");
     }
 
-    // T55: all relative operations reject lexical escapes and symlink ancestors.
+    // T57: all relative operations reject lexical escapes and symlink ancestors.
     #[test]
     fn t55_unsafe_paths_and_unprotected_roots_are_refused() {
         let temporary = tempfile::tempdir().unwrap();
@@ -907,7 +907,7 @@ mod tests {
         assert!(Directory::open(&path).is_err());
     }
 
-    // T55: atomic replacement leaves open readers on the old inode, not partial bytes.
+    // T57: atomic replacement leaves open readers on the old inode, not partial bytes.
     #[test]
     fn t55_atomic_private_files_and_bounded_reads() {
         let temporary = tempfile::tempdir().unwrap();
@@ -937,7 +937,7 @@ mod tests {
         assert_eq!(fs::read_dir(&path).unwrap().count(), 2);
     }
 
-    // T55: regular files are hashed; system-Python venv links retain only text.
+    // T57: regular files are hashed; system-Python venv links retain only text.
     #[test]
     fn t55_manifest_streams_hashes_without_following_links() {
         let temporary = tempfile::tempdir().unwrap();
@@ -981,7 +981,7 @@ mod tests {
             .contains("/usr/bin/python3"));
     }
 
-    // T55: bounded streamed writes publish only complete files; provider output
+    // T57: bounded streamed writes publish only complete files; provider output
     // uses exclusive mode-0600 files and refuses planted links.
     #[test]
     fn t55_streamed_and_exclusive_file_operations() {
@@ -1028,7 +1028,7 @@ mod tests {
         assert_eq!(fs::read_dir(path).unwrap().count(), 3);
     }
 
-    // T55: hostile special files and excessive tree depth fail explicitly.
+    // T57: hostile special files and excessive tree depth fail explicitly.
     #[test]
     fn t55_special_files_and_excessive_depth_are_refused() {
         let temporary = tempfile::tempdir().unwrap();
@@ -1049,7 +1049,7 @@ mod tests {
         assert!(directory.remove(Path::new("d")).is_err());
     }
 
-    // T55: entry, metadata and aggregate-byte caps fail without huge fixtures.
+    // T57: entry, metadata and aggregate-byte caps fail without huge fixtures.
     #[test]
     fn t55_traversal_budgets_are_explicit_errors() {
         let mut entries = Budget {
@@ -1063,7 +1063,7 @@ mod tests {
         assert!(bytes.bytes(MAX_FILE_BYTES + 1).is_err());
     }
 
-    #[test] // T56
+    #[test] // T58
     fn uninstall_inventory_does_not_hash_and_deadline_is_explicit() {
         let temporary = tempfile::tempdir().unwrap();
         let directory = Directory::create(&temporary.path().join("receipt")).unwrap();

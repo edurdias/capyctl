@@ -71,7 +71,7 @@ fn setup() -> crate::Store {
     store
 }
 
-// T56: a real resource owner is visible to deployment admission, not a side ledger.
+// T58: a real resource owner is visible to deployment admission, not a side ledger.
 #[test]
 fn t56_real_ledger_keeps_uncertain_builds_and_persistent_disk() {
     let store = setup();
@@ -126,7 +126,7 @@ fn t56_real_ledger_keeps_uncertain_builds_and_persistent_disk() {
     assert!(store.engine_install_charges("host-a").unwrap().is_empty());
 }
 
-// T56: deployment and build commitments compete atomically; no eviction.
+// T58: deployment and build commitments compete atomically; no eviction.
 #[test]
 fn t56_build_admission_counts_existing_deployment_and_install_owners() {
     let store = setup();
@@ -159,7 +159,7 @@ fn t56_build_admission_counts_existing_deployment_and_install_owners() {
         .contains_key("deployment"));
 }
 
-// T56: no stale observation fallback and no disk release on worker uncertainty.
+// T58: no stale observation fallback and no disk release on worker uncertainty.
 #[test]
 fn t56_fresh_observations_and_disk_commitments_are_required() {
     let store = setup();
@@ -205,7 +205,7 @@ fn t56_fresh_observations_and_disk_commitments_are_required() {
     ));
 }
 
-// T56: real stored publication + frozen binding ownership survive profile removal.
+// T58: real stored publication + frozen binding ownership survive profile removal.
 #[test]
 fn t56_usage_reads_registered_profiles_and_retained_uncertain_bindings() {
     let store = setup();
@@ -263,7 +263,7 @@ fn t56_usage_reads_registered_profiles_and_retained_uncertain_bindings() {
     );
 }
 
-// T56: path-boundary matching catches manual adds without attaching provenance.
+// T58: path-boundary matching catches manual adds without attaching provenance.
 #[test]
 fn t56_usage_matches_manual_paths_not_similar_prefixes() {
     let store = setup();
@@ -285,7 +285,7 @@ fn t56_usage_matches_manual_paths_not_similar_prefixes() {
     );
 }
 
-// T56: the uninstall claim closes the usage-check/new-registration race durably.
+// T58: the uninstall claim closes the usage-check/new-registration race durably.
 #[test]
 fn t56_uninstall_claim_fences_publication_and_frozen_revisions() {
     let store = setup();
@@ -348,7 +348,7 @@ fn t56_uninstall_claim_fences_publication_and_frozen_revisions() {
         .is_err());
 }
 
-// T56 / ADR 0044 §5: verified refusal restores publication and binding admission,
+// T58 / ADR 0044 §5: verified refusal restores publication and binding admission,
 // whereas confirmed removal cannot be reopened by a delayed refusal.
 #[test]
 fn t56_refused_uninstall_releases_only_pending_fences() {
@@ -406,7 +406,7 @@ fn t56_refused_uninstall_releases_only_pending_fences() {
         .is_err());
 }
 
-// T56: pre-S4 completed jobs do not invent a reservation or release other owners.
+// T58: pre-S4 completed jobs do not invent a reservation or release other owners.
 #[test]
 fn t56_settling_unreserved_legacy_job_is_neutral() {
     let store = setup();
@@ -421,7 +421,7 @@ fn t56_settling_unreserved_legacy_job_is_neutral() {
     assert!(store.engine_install_charges("host-a").unwrap().is_empty());
 }
 
-// T56: v65 preserves ordinary/member owners while introducing installer identity.
+// T58: v65 preserves ordinary/member owners while introducing installer identity.
 #[test]
 fn t56_migration_preserves_existing_ledger_owners() {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
@@ -450,7 +450,7 @@ fn t56_migration_preserves_existing_ledger_owners() {
     assert!(conn.execute("INSERT INTO resource_owners(owner_id,footprint_json,deployment_id) VALUES('arbitrary',?1,'deployment')",[&footprint]).is_err());
 }
 
-// T56: a lost uninstall acknowledgement remains fenced across store restart.
+// T58: a lost uninstall acknowledgement remains fenced across store restart.
 #[test]
 fn t56_pending_uninstall_survives_restart_and_keeps_removed_path_fenced() {
     let temp = tempfile::tempdir().unwrap();
@@ -501,7 +501,7 @@ fn t56_pending_uninstall_survives_restart_and_keeps_removed_path_fenced() {
         .is_err());
 }
 
-// T56: uncertain member ownership with missing configuration cannot prove idle.
+// T58: uncertain member ownership with missing configuration cannot prove idle.
 #[test]
 fn t56_usage_retains_uncertain_group_members() {
     let store = setup();

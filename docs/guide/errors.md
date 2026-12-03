@@ -730,3 +730,32 @@ credentials, `host_name_changed`, engine/hardware readiness, profile
 acceptance or admission. Startup must recheck; this command never reserves
 ownership.
 
+## Engine installation
+
+Installation errors retain the server code in the message. Inspect the same
+operation after an uncertain reply; a new preview is not a build retry.
+Installation, registration and deployment each require separate confirmation.
+
+| Code | What it means and what to do |
+|---|---|
+| `host_capability_missing:engine_install_v1`, `server_capability_missing:engine_install_v1` | Upgrade the named role and restart it before requesting an installation preview. Existing engine commands remain available. |
+| `invalid_engine_install` | Correct the input field or prerequisite named in the details, then preview again. |
+| `operation_conflict` | The ID belongs to different inputs. Inspect that operation before making a separate request. |
+| `operation_not_found`, `invalid_operation_id` | Check the selected host and use the exact operation ID from its preview. |
+| `install_root_unavailable` | Supply a protected writable installation directory under the executing user's home. Do not use sudo or another identity. |
+| `python_unavailable` | Make the exact declared interpreter available outside CapyCTL, then preview again. |
+| `installation_busy` | Check the existing operation, free memory and disk space. CapyCTL never evicts models to install an engine. |
+| `input_staging_full`, `input_staging_busy` | Inspect existing operations and wait for active transfers or unused-input expiry before uploading again. |
+| `input_limit`, `invalid_list_limit` | Use the size, file count or page-size bounds named in the details. |
+| `upload_digest_mismatch`, `upload_offset_mismatch` | Check the unchanged input file and upload it from the beginning before previewing again. |
+| `result_limit` | Inspect the operation and its completion record on the host; its result cannot be transferred within the limit. |
+| `result_digest_mismatch`, `invalid_result_offset` | Read the same operation again from the beginning. Do not start another build. |
+| `engine_install_accounting` | The host's answer could not be recorded safely. Inspect the same operation before making another request. |
+| `confirmation_required`, `confirmation_stale` | Review a fresh preview and confirm its digest. `--yes` never replaces the digest. |
+| `installation_in_use` | Stop deployments using the installation and remove its engine registration before uninstalling. Retained deployment bindings must no longer use it. |
+| `usage_unavailable` | CapyCTL cannot prove that removal is safe. Restore the host connection and inspect its usage before trying again. |
+| `invalid_install_receipt` | The completion record is missing or invalid. Inspect the installation; repair it or install a separate copy before registration. |
+| `outcome_unknown`, `agent_unreachable` | The change may have happened. Restore the connection and inspect the same operation rather than starting another build. |
+
+See [Prepare an engine](engines.md#prepare-an-engine) for the confirmation,
+resource-limit and download warnings.

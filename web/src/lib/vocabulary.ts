@@ -307,6 +307,78 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     action: 'Request a new preview, review it, and confirm again.',
   },
   // ADR 0044: engine installation refusals.
+  'host_capability_missing:engine_install_v1': {
+    reason: 'This host cannot prepare engines through CapyCTL.',
+    action: 'Upgrade CapyCTL on the host and restart it before requesting a new preview.',
+  },
+  'server_capability_missing:engine_install_v1': {
+    reason: 'This server cannot prepare engines through CapyCTL.',
+    action: 'Upgrade the management role and restart it before requesting a new preview.',
+  },
+  invalid_engine_install: {
+    reason: 'The engine installation input or its prerequisites are not valid.',
+    action: 'Correct the field or prerequisite named in the details, then request a new preview.',
+  },
+  operation_conflict: {
+    reason: 'This operation ID already belongs to a different installation request.',
+    action: 'Inspect the existing operation; request a new preview only for a separate installation.',
+  },
+  operation_not_found: {
+    reason: 'The host has no installation operation with that ID.',
+    action: 'Check the selected host and the operation ID returned by the preview.',
+  },
+  install_root_unavailable: {
+    reason: 'The role cannot use its selected home-directory installation location.',
+    action: 'Provide a protected writable directory under the same user’s home; do not use sudo.',
+  },
+  python_unavailable: {
+    reason: 'The exact Python interpreter declared by the installation is unavailable.',
+    action: 'Supply the declared interpreter outside CapyCTL, then request a new preview.',
+  },
+  input_staging_full: {
+    reason: 'The host has reached its temporary installation input limit.',
+    action: 'Inspect existing operations and allow unused inputs to expire before uploading again.',
+  },
+  input_staging_busy: {
+    reason: 'Another request is changing the host’s temporary installation inputs.',
+    action: 'Wait for that request to finish, then inspect the operation before trying again.',
+  },
+  result_limit: {
+    reason: 'The installation result is too large to transfer.',
+    action: 'Inspect the operation and its completion record on the host.',
+  },
+  result_digest_mismatch: {
+    reason: 'The transferred installation result failed its integrity check.',
+    action: 'Read the same operation again; do not start another build.',
+  },
+  invalid_result_offset: {
+    reason: 'The requested result chunk is outside the retained result.',
+    action: 'Read the same operation again from the beginning.',
+  },
+  invalid_list_limit: {
+    reason: 'The requested installation list size is outside the allowed range.',
+    action: 'Use the default list size or the range named in the details.',
+  },
+  upload_digest_mismatch: {
+    reason: 'The uploaded installation input failed its integrity check.',
+    action: 'Check the local file and upload it again before requesting a new preview.',
+  },
+  upload_offset_mismatch: {
+    reason: 'The uploaded chunk does not match the retained input.',
+    action: 'Upload the unchanged file from the beginning, then request a new preview.',
+  },
+  input_limit: {
+    reason: 'The installation input exceeds the allowed size or file count.',
+    action: 'Reduce the input to the bounds named in the details.',
+  },
+  invalid_operation_id: {
+    reason: 'The installation operation ID is not valid.',
+    action: 'Use the exact operation ID returned by the preview.',
+  },
+  installation_busy: {
+    reason: 'The host lacks build room or another installation change holds its directory.',
+    action: 'Check the operation status and available memory and disk space before trying again.',
+  },
   installation_in_use: {
     reason: 'The installation is still used by a registered engine, a running process or a parked model.',
     action: 'Stop the deployments that use it and remove its engine registration, then uninstall it again.',

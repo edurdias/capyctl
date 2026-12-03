@@ -1,4 +1,4 @@
-//! T55 / ADR 0044: offline worker evidence, not real-engine qualification.
+//! T57 / ADR 0044: offline worker evidence, not real-engine qualification.
 #![cfg(target_os = "linux")]
 use capyctl_agent::engine_install::{Cancellation, LocalInputs, State, Usage, Worker};
 use capyctl_config::engine_install::{
@@ -85,7 +85,7 @@ impl Fixture {
                 })
             })
             .collect();
-        // T55: prerequisites use an explicitly selected protected directory;
+        // T57: prerequisites use an explicitly selected protected directory;
         // never relax host policy for an ambient group-writable PATH.
         let tool_bin = home.path().join("tool-bin");
         std::fs::create_dir(&tool_bin).unwrap();
@@ -248,7 +248,7 @@ impl Fixture {
     }
 }
 
-#[tokio::test] // T55
+#[tokio::test] // T57
 async fn tiny_wheel_has_atomic_receipt_and_missing_hash_is_not_a_mismatch() {
     let mut fixture = Fixture::new();
     fixture.wheel(false);
@@ -347,7 +347,7 @@ async fn tiny_wheel_has_atomic_receipt_and_missing_hash_is_not_a_mismatch() {
     assert!(!job.directory.exists());
     fixture.canary();
 }
-#[tokio::test] // T55
+#[tokio::test] // T57
 async fn patched_source_builds_and_stale_confirmation_has_no_effects() {
     let mut fixture = Fixture::new();
     fixture.source(false, false);
@@ -383,7 +383,7 @@ async fn patched_source_builds_and_stale_confirmation_has_no_effects() {
     assert!(receipt.toolchain.contains_key("cmake"));
     fixture.canary();
 }
-#[tokio::test] // T55
+#[tokio::test] // T57
 async fn timeout_kills_owned_group_and_removes_partial_output() {
     let mut fixture = Fixture::new();
     fixture.source(true, false);
@@ -403,7 +403,7 @@ async fn timeout_kills_owned_group_and_removes_partial_output() {
     assert!(worker.receipt("timeout").is_err());
     fixture.canary();
 }
-#[tokio::test] // T55
+#[tokio::test] // T57
 async fn cancellation_and_reconnect_do_not_duplicate_builds() {
     let mut fixture = Fixture::new();
     fixture.source(true, false);
@@ -456,7 +456,7 @@ async fn cancellation_and_reconnect_do_not_duplicate_builds() {
     assert!(!job.directory.join("source").exists());
     fixture.canary();
 }
-#[test] // T55: isolate hostile inherited variables from other concurrently running tests.
+#[test] // T57: isolate hostile inherited variables from other concurrently running tests.
 fn inherited_environment_is_cleaned() {
     let output = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "clean_environment_child", "--nocapture"])
@@ -475,7 +475,7 @@ fn inherited_environment_is_cleaned() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
-#[tokio::test] // T55
+#[tokio::test] // T57
 async fn clean_environment_child() {
     if std::env::var_os("CAPYCTL_FIXTURE_CHILD").is_none() {
         return;
@@ -493,7 +493,7 @@ async fn clean_environment_child() {
     fixture.canary();
 }
 
-#[test] // T55: a killed client cannot cause a second build or speculative cleanup.
+#[test] // T57: a killed client cannot cause a second build or speculative cleanup.
 fn crash_then_reconcile_retains_uncertain_charges() {
     let mut fixture = Fixture::new();
     fixture.source(true, false);
@@ -564,7 +564,7 @@ fn crash_then_reconcile_retains_uncertain_charges() {
     fixture.canary();
     assert_eq!(verified.document.source.unwrap().commit.len(), 40);
 }
-#[tokio::test] // T55
+#[tokio::test] // T57
 async fn crash_worker_child() {
     let Some(host) = std::env::var_os("CAPYCTL_CRASH_HOST") else {
         return;
@@ -585,7 +585,7 @@ async fn crash_worker_child() {
         .unwrap();
 }
 
-#[tokio::test] // T55
+#[tokio::test] // T57
 async fn durable_cancellation_and_symlink_cleanup_preserve_outside_canary() {
     let mut fixture = Fixture::new();
     fixture.source(true, false);
@@ -620,7 +620,7 @@ async fn durable_cancellation_and_symlink_cleanup_preserve_outside_canary() {
     fixture.canary();
 }
 
-#[tokio::test] // T55
+#[tokio::test] // T57
 async fn changed_host_policy_requires_a_new_confirmation() {
     let mut fixture = Fixture::new();
     fixture.wheel(true);
@@ -639,7 +639,7 @@ async fn changed_host_policy_requires_a_new_confirmation() {
     assert!(!fixture.host.install_root.exists());
     fixture.canary();
 }
-#[tokio::test] // T55
+#[tokio::test] // T57
 async fn a_mismatched_artifact_keeps_observed_failure_evidence() {
     let mut fixture = Fixture::new();
     fixture.wheel(true);
@@ -663,7 +663,7 @@ async fn a_mismatched_artifact_keeps_observed_failure_evidence() {
     assert!(!job.directory.join("downloads").exists());
     fixture.canary();
 }
-#[tokio::test] // T55
+#[tokio::test] // T57
 async fn source_patch_offsets_are_refused_and_manual_bytes_are_untouched() {
     let mut fixture = Fixture::new();
     fixture.source(false, false);
@@ -706,7 +706,7 @@ async fn measured_plan(
     spec::preview_for_operation(verified, &facts, operation).unwrap()
 }
 
-#[tokio::test] // T55
+#[tokio::test] // T57
 async fn directories_without_job_records_do_not_block_admission_or_get_deleted() {
     let mut fixture = Fixture::new();
     fixture.wheel(true);
@@ -745,7 +745,7 @@ async fn directories_without_job_records_do_not_block_admission_or_get_deleted()
     assert!(!stray.join("job.json").exists());
 }
 
-#[tokio::test] // T55
+#[tokio::test] // T57
 async fn local_wheel_metadata_must_match_the_declared_name_and_version() {
     for field in ["version", "name"] {
         let mut fixture = Fixture::new();

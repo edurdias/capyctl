@@ -450,7 +450,7 @@ fn observe_exit(pid: u32) -> Result<bool> {
 mod tests {
     use super::*;
 
-    #[tokio::test] // T55: retain setup and final failure, after redaction.
+    #[tokio::test] // T57: retain setup and final failure, after redaction.
     async fn redacted_log_preserves_head_tail_and_marks_truncation() {
         let mut bytes = b"initial diagnostic\n".to_vec();
         for _ in 0..4000 {
@@ -467,7 +467,7 @@ mod tests {
         assert!(!String::from_utf8_lossy(&log).contains("do-not-retain"));
     }
 
-    #[tokio::test] // T55: unchecked long lines cannot expose secret fragments.
+    #[tokio::test] // T57: unchecked long lines cannot expose secret fragments.
     async fn oversized_lines_are_redacted_and_disclose_lost_output() {
         let mut bytes = vec![b'x'; 9000];
         bytes.extend_from_slice(b"token=do-not-retain\nlast failure\n");
@@ -479,7 +479,7 @@ mod tests {
         assert!(!String::from_utf8_lossy(&log).contains("do-not-retain"));
     }
 
-    #[tokio::test] // T55: setsid escapes standard-mode groups; never claim containment.
+    #[tokio::test] // T57: setsid escapes standard-mode groups; never claim containment.
     async fn setsid_escape_remains_outside_the_original_group() {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         let mut command = Command::new("/usr/bin/python3");
@@ -537,7 +537,7 @@ mod tests {
         stopped.unwrap();
     }
 
-    #[test] // T55: isolate hostile parent variables from the parallel test runner.
+    #[test] // T57: isolate hostile parent variables from the parallel test runner.
     fn clean_environment_for_pip_git_and_venv_invocations() {
         const CHILD: &str = "CAPYCTL_ENGINE_INSTALL_ENV_TEST_CHILD";
         if std::env::var_os(CHILD).is_none() {

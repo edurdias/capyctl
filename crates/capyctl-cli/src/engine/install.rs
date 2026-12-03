@@ -124,7 +124,7 @@ pub(super) async fn execute(
                     .get_mut("installations")
                     .and_then(Value::as_array_mut)
                     .ok_or_else(|| error("internal", "Invalid installation list response"))?;
-                // ADR 0044 §4 / T56: receipts are paginated summaries, but the
+                // ADR 0044 §4 / T58: receipts are paginated summaries, but the
                 // command must never silently print only the first page.
                 if installations.len().saturating_add(rows.len()) > 8192 {
                     return Err(error("internal", "Installation list exceeds 8192 metadata entries; no partial result was printed"));
@@ -351,7 +351,13 @@ async fn upload(
 }
 
 fn install_error(refusal: engine_install::InstallError) -> StructuredError {
-    error("invalid_engine_install", refusal.to_string())
+    let message = refusal.to_string();
+    let code = if message.starts_with("engine_unavailable_in_release:tensorrt_llm:") {
+        "engine_unavailable_in_release:tensorrt_llm"
+    } else {
+        "invalid_engine_install"
+    };
+    error(code, message)
 }
 
 fn root_error(message: impl Into<String>) -> StructuredError {
@@ -474,7 +480,7 @@ fn directory_destination(path: &Path) -> Result<PathBuf, StructuredError> {
 mod tests {
     use super::*;
 
-    // T54: facts are explicit, conservative and do not create the destination.
+    // T56: facts are explicit, conservative and do not create the destination.
     #[test]
     fn local_facts_are_read_only_and_have_conservative_caps() {
         let dir = tempfile::tempdir().unwrap();
@@ -508,7 +514,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
-    // T54: an explicitly selected data root under HOME is honored, not created.
+    // T56: an explicitly selected data root under HOME is honored, not created.
     #[test]
     fn local_xdg_destination_is_read_only() {
         let dir = tempfile::tempdir().unwrap();
@@ -530,7 +536,7 @@ mod tests {
         assert!(!data.exists());
     }
 
-    // T54: a service account without a suitable home cannot select another root.
+    // T56: a service account without a suitable home cannot select another root.
     #[test]
     fn unavailable_home_and_relative_interpreter_are_refused() {
         assert_eq!(

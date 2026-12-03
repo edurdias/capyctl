@@ -597,7 +597,7 @@ mod tests {
     use sha2::{Digest, Sha256};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    // T56 / ADR 0044 §4: a large result crosses bounded verified frames,
+    // T58 / ADR 0044 §4: a large result crosses bounded verified frames,
     // without repeating the operation that produced it.
     #[tokio::test]
     async fn large_results_are_verified_without_replaying_the_operation() {
@@ -631,7 +631,7 @@ mod tests {
         assert_eq!(starts.load(Ordering::SeqCst), 1);
     }
 
-    // T56: corrupt result data is a refusal, not a reason to restart a build.
+    // T58: corrupt result data is a refusal, not a reason to restart a build.
     #[tokio::test]
     async fn corrupt_or_lost_chunks_do_not_retry_start() {
         for lost in [false, true] {

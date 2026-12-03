@@ -120,7 +120,7 @@ mod tests {
         bytes.resize(2048, 0);
         bytes
     }
-    #[test] // T55
+    #[test] // T57
     fn bounded_native_archive_extracts_regular_files_and_rejects_links_and_escape() {
         let home = tempfile::tempdir().unwrap();
         let dir = Directory::create(&home.path().join("receipt")).unwrap();

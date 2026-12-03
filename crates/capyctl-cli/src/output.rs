@@ -294,7 +294,7 @@ const GROUP_CODES: &[(&str, Named, Option<ExitCode>)] = &[
         Named::Bare,
         Some(ExitCode::UNSUPPORTED),
     ),
-    // ADR 0044 §§3–5 / T56: installer capability, admission and confirmation
+    // ADR 0044 §§3–5 / T58: installer capability, admission and confirmation
     // refusals keep their named reason through management's generic classes.
     (
         "host_capability_missing:engine_install_v1",
@@ -923,7 +923,7 @@ mod format_tests {
 mod installer_errors {
     use super::*;
 
-    // T56 / ADR 0044 §§3–5: machine/text errors preserve the installer reason
+    // T58 / ADR 0044 §§3–5: machine/text errors preserve the installer reason
     // whether it arrived directly or under a management refusal class.
     #[test]
     fn installer_refusals_keep_named_codes_and_existing_exit_classes() {

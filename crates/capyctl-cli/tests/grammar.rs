@@ -2,7 +2,7 @@ use capyctl_cli::grammar::{
     parse, parse_invocation, Command, InitTarget, LifecycleAction, ListResource, Resource, Role,
 };
 
-// T54/T56: explicit local preview remains compatible; default preview uses the role.
+// T56/T58: explicit local preview remains compatible; default preview uses the role.
 #[test]
 fn engine_install_preview_grammar() {
     let invocation = parse_invocation([
@@ -55,7 +55,7 @@ fn engine_install_preview_grammar() {
     .is_err());
 }
 
-// T56 / ADR 0044 §3: confirmation requires a digest; status/cancel retain identity.
+// T58 / ADR 0044 §3: confirmation requires a digest; status/cancel retain identity.
 #[test]
 fn engine_install_execution_grammar() {
     let digest = "a".repeat(64);

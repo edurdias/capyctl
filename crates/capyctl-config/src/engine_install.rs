@@ -423,6 +423,21 @@ fn validate_package(p: &Package, indexes: &BTreeSet<&str>) -> Result<()> {
     Ok(())
 }
 fn validate(spec: &EngineInstall) -> Result<()> {
+    // SPEC R01/T49; ADR 0038: installation cannot offer a release-held engine.
+    // Keep its decoder/backend, but share the gate lifted for registration.
+    let engine = match spec.engine {
+        Engine::Sglang => crate::engine_policy::Engine::Sglang,
+        Engine::Vllm => crate::engine_policy::Engine::Vllm,
+        Engine::Llamacpp => crate::engine_policy::Engine::Llamacpp,
+        Engine::Tensorfold => crate::engine_policy::Engine::Tensorfold,
+        Engine::TensorrtLlm => crate::engine_policy::Engine::TensorrtLlm,
+    };
+    crate::registration::check_release_availability(engine).map_err(|error| {
+        InstallError(format!(
+            "engine_unavailable_in_release:{}: {error}",
+            engine.name()
+        ))
+    })?;
     if spec.schema_version != 1 || spec.kind != "engine_install" {
         return refuse("expected kind engine_install, schema_version 1");
     }

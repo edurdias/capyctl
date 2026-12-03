@@ -611,7 +611,7 @@ mod tests {
         }
     }
 
-    // T56 / ADR 0044 §5: a stale removal fence withholds publication, not
+    // T58 / ADR 0044 §5: a stale removal fence withholds publication, not
     // the reconciliation channel; once verified refusal clears it, retry works.
     #[test]
     fn fenced_startup_publication_is_distinguishable_and_retryable() {

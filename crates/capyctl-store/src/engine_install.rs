@@ -1,4 +1,4 @@
-//! ADR 0044 §§4–5 / T56: installer owners share admission, not deployment identity.
+//! ADR 0044 §§4–5 / T58: installer owners share admission, not deployment identity.
 mod usage;
 use crate::resource_ledger::{encode, read_snapshot, ResourceStoreError};
 use crate::resource_policy::{read_selected_policy, ResourcePolicyError};
