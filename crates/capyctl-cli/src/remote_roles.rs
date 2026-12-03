@@ -252,15 +252,17 @@ fn read_config(path: &Path) -> Result<String, StructuredError> {
 fn role_env(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|value| !value.is_empty())
 }
-/// ADR 0018 amendment A4: migrate before loading, using the effective host
-/// state directory, including generic and named state-directory overrides.
-fn host_engines(
-    invocation: &Invocation,
-    named: Option<&Path>,
+/// SPEC §15.3 / T03: the host document with this run's overrides, parsed and
+/// its queue bounds checked. Pure: nothing is created, so every host command
+/// refuses an invalid document before it takes identity custody, and names the
+/// document in the refusal. Whole-policy validation follows model defaults and
+/// engine merging, which need the registrations (see [`host_engines`]).
+fn validated_host_document(
     document: &Path,
+    source: &str,
     overrides: &capyctl_config::setting_overrides::SettingOverrides,
-) -> Result<PathBuf, StructuredError> {
-    let value = capyctl_config::parse_document(&read_config(document)?)
+) -> Result<HostConfig, StructuredError> {
+    let value = capyctl_config::parse_document(source)
         .and_then(|value| overrides.apply_and_validate(value))
         .and_then(|value| HostConfig::parse(&value.to_string()))
         .map_err(|e| {
@@ -271,21 +273,53 @@ fn host_engines(
                 e.detail
             ))
         })?;
-    // SPEC §15.3 / T03: reject queue bounds before the engines lock creates
-    // state. Whole-policy validation follows model defaults and engine merging.
     capyctl_config::effective::validate_host_queue(&value.document).map_err(|e| {
         error(&format!(
             "Invalid host configuration: {}: {}",
             e.path, e.detail
         ))
     })?;
-    let state = invocation
-        .state_dir
-        .clone()
-        .or_else(|| role_env("CAPYCTL_STATE_DIR").map(PathBuf::from))
-        .unwrap_or(value.state_dir);
-    crate::engine::role_engines(&state, named, &role_env)
+    Ok(value)
+}
+/// ADR 0018 amendment A4: migrate the legacy registration files into the
+/// effective host state directory (the engines lock, the one-time copy).
+/// SPEC §§4.1, 13.1 / T04: this writes, so the caller already holds the host's
+/// identity custody.
+fn host_engines(named: Option<&Path>, state: &Path) -> Result<PathBuf, StructuredError> {
+    crate::engine::role_engines(state, named, &role_env)
         .map_err(|e| error(&format!("{}: {}", e.path, e.detail)))
+}
+/// SPEC §§4.1, 13.1 / T03 T04: the only state taken before identity custody is
+/// the identity directory that holds `identity.lock`, when it is genuinely
+/// absent. The existing ancestor chain is validated first, and every missing
+/// directory is created 0700 at `mkdir` time. An existing directory is never
+/// touched here; `IdentityDirectory::open` validates it and refuses an unsafe
+/// one. Returns whether this call created the directory.
+fn bootstrap_identity_directory(path: &Path) -> Result<bool, StructuredError> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(unavailable()),
+    }
+    capyctl_launchers::validate_controller_lock_path(&path.join("identity.lock"))
+        .map_err(|failure| error(&failure.to_string()))?;
+    let mut missing = Vec::new();
+    for ancestor in path.ancestors() {
+        match fs::symlink_metadata(ancestor) {
+            Ok(_) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing.push(ancestor),
+            Err(_) => return Err(unavailable()),
+        }
+    }
+    let mut created = false;
+    for directory in missing.into_iter().rev() {
+        match fs::DirBuilder::new().mode(0o700).create(directory) {
+            Ok(()) => created = directory == path,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return Err(unavailable()),
+        }
+    }
+    Ok(created)
 }
 /// Final review I8-bis (every setting three ways, standalone's precedence): a
 /// server's or host's state directory is `--state-dir`, else
@@ -349,7 +383,12 @@ fn host_template(root: &Path) -> Result<String, StructuredError> {
     serde_json::to_string_pretty(&document).map_err(|_| unavailable())
 }
 
-fn initialize(root: &Path, role: InitTarget, output: &Path) -> Result<Value, StructuredError> {
+fn initialize(
+    root: &Path,
+    role: InitTarget,
+    output: &Path,
+    held: Option<&IdentityDirectory>,
+) -> Result<Value, StructuredError> {
     if fs::symlink_metadata(output).is_ok() {
         return Err(error("Output already exists; nothing was overwritten"));
     }
@@ -369,9 +408,18 @@ fn initialize(root: &Path, role: InitTarget, output: &Path) -> Result<Value, Str
     capyctl_launchers::validate_controller_lock_path(&root.join("identity/identity.lock"))
         .map_err(|failure| error(&failure.to_string()))?;
     private_dir(root)?;
-    private_dir(&root.join("identity"))?;
-    let storage = IdentityDirectory::open(&root.join("identity"))
-        .map_err(|e| identity_refused("Role identity", &root.join("identity"), &e, ""))?;
+    // SPEC §§4.1, 13.1 / T04: a start that already holds the identity lock
+    // generates through that guard; reopening it would refuse as busy.
+    let opened;
+    let storage = match held {
+        Some(storage) => storage,
+        None => {
+            private_dir(&root.join("identity"))?;
+            opened = IdentityDirectory::open(&root.join("identity"))
+                .map_err(|e| identity_refused("Role identity", &root.join("identity"), &e, ""))?;
+            &opened
+        }
+    };
     if role == InitTarget::Server {
         if storage
             .read_bundle("server-credentials.json")
@@ -382,7 +430,7 @@ fn initialize(root: &Path, role: InitTarget, output: &Path) -> Result<Value, Str
                 "Server identity already exists; use its saved configuration",
             ));
         }
-        enrollment::initialize_controller_ca(&storage, now())
+        enrollment::initialize_controller_ca(storage, now())
             .map_err(|_| error("Server CA already exists or cannot be initialized"))?;
         let credentials = Credentials {
             version: 1,
@@ -537,18 +585,127 @@ fn server_owned_state(
     ownership.open()?.begin_session(secrets)
 }
 
+/// SPEC §§4.1, 13.1, 13.2 / T04: take an existing identity lock first to
+/// preserve the server's identity refusal. Creating a missing identity lock
+/// requires controller custody, even when the identity directory exists.
+fn server_custody(
+    config: &ServerConfig,
+    generating: bool,
+) -> Result<
+    (
+        IdentityDirectory,
+        capyctl_controller::ownership::CoordinatorStateLock,
+    ),
+    StructuredError,
+> {
+    let open = || {
+        IdentityDirectory::open(&config.identity_dir).map_err(|e| {
+            identity_refused(
+                "Server identity",
+                &config.identity_dir,
+                &e,
+                "; run init server first",
+            )
+        })
+    };
+    let bootstrap = || {
+        capyctl_controller::ownership::CoordinatorStateLock::bootstrap(&config.state_dir).map_err(
+            |failure| {
+                if matches!(
+                    &failure,
+                    capyctl_controller::OwnedStateError::Ownership(cause)
+                        if cause.kind() == std::io::ErrorKind::WouldBlock
+                ) {
+                    return identity_refused(
+                        "Server identity",
+                        &config.identity_dir,
+                        &capyctl_agent::identity_storage::StorageError::Busy,
+                        "; run init server first",
+                    );
+                }
+                owned_state_refused(failure)
+            },
+        )
+    };
+    let missing_identity = fs::symlink_metadata(&config.identity_dir)
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    if !generating || !missing_identity {
+        // SPEC §13.1 / T03 T04: preserve IdentityDirectory::open's pure
+        // directory refusals before controller bootstrap can repair or create
+        // state. There is no read-only directory validator in that API.
+        let validate = || {
+            use capyctl_agent::identity_storage::StorageError;
+            let path = &config.identity_dir;
+            let text = path.to_str().ok_or(StorageError::Invalid)?;
+            if !path.is_absolute()
+                || text.len() > 4000
+                || text.bytes().any(|b| b.is_ascii_control())
+                || text[1..]
+                    .split('/')
+                    .any(|part| matches!(part, "" | "." | ".."))
+                || path.canonicalize().map_err(|_| StorageError::Unavailable)? != *path
+            {
+                return Err(StorageError::Invalid);
+            }
+            let uid = unsafe { libc::geteuid() };
+            let metadata = fs::symlink_metadata(path).map_err(|_| StorageError::Unavailable)?;
+            if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o7777 != 0o700 {
+                return Err(StorageError::Invalid);
+            }
+            for ancestor in path.ancestors() {
+                let metadata =
+                    fs::symlink_metadata(ancestor).map_err(|_| StorageError::Unavailable)?;
+                if !metadata.is_dir()
+                    || ![0, uid].contains(&metadata.uid())
+                    || metadata.mode() & 0o022 != 0
+                {
+                    return Err(StorageError::Invalid);
+                }
+            }
+            Ok(())
+        };
+        validate().map_err(|failure| {
+            identity_refused(
+                "Server identity",
+                &config.identity_dir,
+                &failure,
+                "; run init server first",
+            )
+        })?;
+    }
+    // SPEC §13.2 / T04: while generating, every contender takes controller
+    // ownership first, including one that observes a just-created identity
+    // lock. A loser must not borrow that identity lock from the first winner.
+    if generating {
+        let ownership = bootstrap()?;
+        if missing_identity {
+            bootstrap_identity_directory(&config.identity_dir)?;
+        }
+        return Ok((open()?, ownership));
+    }
+    match fs::symlink_metadata(config.identity_dir.join("identity.lock")) {
+        Ok(_) => {
+            let storage = open()?;
+            Ok((storage, bootstrap()?))
+        }
+        Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => {
+            let ownership = bootstrap()?;
+            Ok((open()?, ownership))
+        }
+        Err(_) => Err(identity_refused(
+            "Server identity",
+            &config.identity_dir,
+            &capyctl_agent::identity_storage::StorageError::Unavailable,
+            "; run init server first",
+        )),
+    }
+}
+
 async fn serve_server(
     config: ServerConfig,
     ownership: capyctl_controller::ownership::CoordinatorStateLock,
+    storage: IdentityDirectory,
 ) -> Result<Value, StructuredError> {
-    let storage = IdentityDirectory::open(&config.identity_dir).map_err(|e| {
-        identity_refused(
-            "Server identity",
-            &config.identity_dir,
-            &e,
-            "; run init server first",
-        )
-    })?;
     let credentials = load_credentials(&config)?;
     // ADR 0037 §§1, 8: the server's tracing, from its own settings only; off
     // unless the document names an endpoint.
@@ -1069,6 +1226,7 @@ async fn serve_host(
     document: PathBuf,
     engines: PathBuf,
     storage: IdentityDirectory,
+    identity_created: bool,
 ) -> Result<Value, StructuredError> {
     let resource_policy = config
         .document
@@ -1104,9 +1262,20 @@ async fn serve_host(
             .map_err(|message| error(&message))?;
     }
     let identity = PendingEnrollment::load(&storage).map_err(|_| {
-        error(
-            "Host is not enrolled or its identity needs recovery; run join host with an invitation",
-        )
+        if identity_created {
+            // Custody needed an empty lock directory; preserve the refusal
+            // from the previously absent identity, before enrollment.
+            identity_refused(
+                "Host identity",
+                &config.identity_dir,
+                &capyctl_agent::identity_storage::StorageError::Unavailable,
+                "; run join host before startup",
+            )
+        } else {
+            error(
+                "Host is not enrolled or its identity needs recovery; run join host with an invitation",
+            )
+        }
     })?;
     let host = identity
         .host_id()
@@ -1484,7 +1653,7 @@ pub async fn execute(invocation: &Invocation, root: &Path) -> Result<Value, Stru
                         },
                     )
                 });
-            initialize(root, *role, &output)
+            initialize(root, *role, &output, None)
         }
         Command::Start(role @ (Role::Server | Role::Host)) => {
             let label = if *role == Role::Server {
@@ -1525,7 +1694,7 @@ pub async fn execute(invocation: &Invocation, root: &Path) -> Result<Value, Stru
             // identity or configuration before controller ownership.
             let source = if missing_config {
                 if *role == Role::Host {
-                    initialize(root, InitTarget::Host, &path)?;
+                    initialize(root, InitTarget::Host, &path, None)?;
                     return Err(error("Created an offline host template; run join host with an invitation before starting"));
                 }
                 ServerConfig::template(root)
@@ -1612,43 +1781,47 @@ pub async fn execute(invocation: &Invocation, root: &Path) -> Result<Value, Stru
                         ))
                     })?;
                 }
-                let ownership = capyctl_controller::ownership::CoordinatorStateLock::bootstrap(
-                    &config.state_dir,
-                )
-                .map_err(owned_state_refused)?;
+                // SPEC §§4.1, 13.1, 13.2 / T04: custody before defaults,
+                // identity generation or the discovery record.
+                let (storage, ownership) = server_custody(&config, missing_config)?;
                 if missing_config {
-                    initialize(root, InitTarget::Server, &path)?;
+                    initialize(
+                        root,
+                        InitTarget::Server,
+                        &path,
+                        (config.identity_dir == root.join("identity")).then_some(&storage),
+                    )?;
                 }
                 // Owner decision 2026-09-26: client commands run later on
                 // this machine without --config find this server.
                 crate::local_role::record_document(root, "server", named.as_deref());
-                serve_server(config, ownership).await
+                serve_server(config, ownership, storage).await
             } else {
-                // SPEC §§4.1, 13.2 / T04: the host uses its existing identity
-                // flock, not a controller session. Take it before registration
+                // SPEC §§4.1, 13.1, 13.2 / T03 T04: the host uses its existing
+                // identity flock, not a controller session. Pure validation
+                // comes first (the document with this run's overrides, its
+                // queue bounds, the effective state directory and its one
+                // notice); then identity custody; only then registration
                 // migration, environment probes and managed-runtime refresh.
-                let document = capyctl_config::parse_document(&source)
-                    .and_then(|document| overrides.apply_and_validate(document))
-                    .and_then(|document| HostConfig::parse(&document.to_string()))
-                    .map_err(|failure| error(&format!("Invalid host configuration: {failure}")))?;
-                let document = match state_dir_override(invocation, &document.state_dir) {
-                    Some(dir) => document.with_state_dir(dir),
-                    None => document,
+                let validated = validated_host_document(&path, &source, &overrides)?;
+                let state_override = state_dir_override(invocation, &validated.state_dir);
+                let validated = match &state_override {
+                    Some(dir) => validated.with_state_dir(dir.clone()),
+                    None => validated,
                 };
+                let identity_created = bootstrap_identity_directory(&validated.identity_dir)?;
                 let storage =
-                    IdentityDirectory::open(&document.identity_dir).map_err(|failure| {
+                    IdentityDirectory::open(&validated.identity_dir).map_err(|failure| {
                         identity_refused(
                             "Host identity",
-                            &document.identity_dir,
+                            &validated.identity_dir,
                             &failure,
                             "; run join host before startup",
                         )
                     })?;
                 // ADR 0018 §2: the host document merged with its `engines.yaml`,
-                // resolved by the same rule as `capyctl engine`; the document
-                // itself was already read above for the size and existence
-                // checks.
-                let engines = host_engines(invocation, named.as_deref(), &path, &overrides)?;
+                // resolved by the same rule as `capyctl engine`.
+                let engines = host_engines(named.as_deref(), &validated.state_dir)?;
                 // Owner rule 2026-09-25: a deprecated variable name is
                 // warned about once.
                 for warning in capyctl_config::engine_settings::deprecation_warnings(&|key| {
@@ -1674,8 +1847,8 @@ pub async fn execute(invocation: &Invocation, root: &Path) -> Result<Value, Stru
                     &overrides,
                 )?;
                 // Final review I8-bis: `--state-dir` > CAPYCTL_STATE_DIR > the
-                // document.
-                if let Some(dir) = state_dir_override(invocation, &host.state_dir) {
+                // document, resolved once above.
+                if let Some(dir) = state_override {
                     host = host.with_state_dir(dir);
                 }
                 // Owner decision 2026-10-20: `engine_logs` holds for every
@@ -1702,7 +1875,7 @@ pub async fn execute(invocation: &Invocation, root: &Path) -> Result<Value, Stru
                 // machine without --config (`capyctl engine`, `config show`)
                 // finds this host's document.
                 crate::local_role::record_document(root, "host", named.as_deref());
-                serve_host(host, path.clone(), engines, storage).await
+                serve_host(host, path.clone(), engines, storage, identity_created).await
             }
         }
         Command::Join { join_file, recover } => {
@@ -1710,7 +1883,7 @@ pub async fn execute(invocation: &Invocation, root: &Path) -> Result<Value, Stru
             let path = named.clone().unwrap_or_else(|| implicit(root, "host"));
             // ADR 0018 §2: `read_config` keeps the existing size/existence
             // checks; the host document is loaded merged with `engines.yaml`.
-            read_config(&path)?;
+            let source = read_config(&path)?;
             // Owner decision 2026-09-25: the generic overrides apply here as
             // at `start host` (final review I8: `join host --set` too), so
             // both find the same identity.
@@ -1724,18 +1897,15 @@ pub async fn execute(invocation: &Invocation, root: &Path) -> Result<Value, Stru
                     crate::settings::describe(&e)
                 ))
             })?;
-            let engines = host_engines(invocation, named.as_deref(), &path, &overrides)?;
-            let mut config = load_host(
-                &path,
-                &engines,
-                &Default::default(),
-                &Default::default(),
-                &overrides,
-            )?;
-            // Final review I8-bis: the identity `start host` will use.
-            if let Some(dir) = state_dir_override(invocation, &config.state_dir) {
-                config = config.with_state_dir(dir);
-            }
+            // SPEC §§4.1, 15.3 / T03: pure validation, then the effective
+            // state directory (final review I8-bis: the identity `start host`
+            // will use) with its one notice.
+            let validated = validated_host_document(&path, &source, &overrides)?;
+            let state_override = state_dir_override(invocation, &validated.state_dir);
+            let validated = match state_override {
+                Some(dir) => validated.with_state_dir(dir),
+                None => validated,
+            };
             let invitation: JoinInvitation = serde_json::from_slice(&private_read(join_file)?)
                 .map_err(|_| error("Invalid join invitation"))?;
             // ADR 0016: recovery is explicit on both sides. A recovery
@@ -1754,14 +1924,25 @@ pub async fn execute(invocation: &Invocation, root: &Path) -> Result<Value, Stru
                 }
                 _ => {}
             }
-            let storage = IdentityDirectory::open(&config.identity_dir).map_err(|e| {
+            let storage = IdentityDirectory::open(&validated.identity_dir).map_err(|e| {
                 identity_refused(
                     "Host identity",
-                    &config.identity_dir,
+                    &validated.identity_dir,
                     &e,
                     "; stop the host role first",
                 )
             })?;
+            // SPEC §§4.1, 13.1 / T04: the legacy registration copy and the
+            // merged load run under the identity lock, still before the
+            // enrollment transaction.
+            let engines = host_engines(named.as_deref(), &validated.state_dir)?;
+            load_host(
+                &path,
+                &engines,
+                &Default::default(),
+                &Default::default(),
+                &overrides,
+            )?;
             let mut pending = if *recover {
                 PendingEnrollment::prepare_recovery(&storage, &invitation).map_err(|_| {
                     error("Recovery invitation conflicts with the retained host identity")

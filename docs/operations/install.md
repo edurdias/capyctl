@@ -290,10 +290,18 @@ installation probes and runtime preparation; its journal lock remains unchanged.
 On an already prepared root, a refused duplicate start leaves the state tree
 unchanged. A genuinely new root needs one exception: after validating existing
 protected ancestors, startup creates only the missing private directories needed
-to hold the same lock and, when absent, its empty lock file. It never repairs an
-existing directory's permissions to obtain ownership. Ordinary single-owner
-startup still generates and prepares the same files and uses the same sessions
+to hold the same lock and, when absent, its empty lock file. Standalone's winner
+keeps its existing first-run root and server/database permission repairs, now
+under the guard. Server keeps its existing strict permission requirements.
+Protected ancestors above the repairable state root must still be safe.
+Single-owner startup otherwise prepares the same files and sessions
 (SPEC §§13.2, 15.2; ADR 0002).
+
+A directory whose own permissions prevent reaching or creating the lock is the
+one permission repair that ownership-first startup cannot make. The refusal
+names the directory and the exact `chmod u+x` (search) or `chmod u+w` (creation)
+command. I run it and start again. 0.2.0 repaired these standalone modes before
+ownership; no ordinary installation creates them. Other ordinary repairs are unchanged.
 
 I never delete or recreate `controller.lock` to clear a stale owner, and I do
 not hold that exact lock in an outer launcher that then starts CapyCTL: the
@@ -308,8 +316,10 @@ minimal directories and lock file remain. Later preparation before SQLite opens
 may already have generated configuration and credentials. If it fails after
 generation but before starting a session, I keep those files and start again
 after fixing the reported cause: startup reuses the credentials and does not
-advance a session until preparation succeeds. Once SQLite has opened, its normal
-transactional crash recovery still applies. Neither window needs a lock or identity replaced.
+advance a session until preparation succeeds. On standalone, a crash during the
+first SQLite open can leave 0644 database or sidecar files under a normal umask;
+the next owner tightens them under the held lock before validation and SQLite's
+transactional recovery. None of these windows needs a lock or identity replaced.
 
 This is ownership of cooperating role startup, not a sandbox against the service
 user or arbitrary SQLite and registration writers. A supervisor that prepares
@@ -317,10 +327,9 @@ registrations itself still serializes those writes with its own private outer
 lock across preparation and the role lifetime. A separate compatibility preflight
 does not reserve ownership or make an older store reader safe.
 
-The regression tests exercise refused starts of the **same binary**, including a
-helper that would otherwise need repair; they do not establish different-binary
-or different-runtime-manifest contention. Older contenders, including 0.1.12 and
-0.2.0, retain their old pre-lock writes even when the new winner locks early.
+This change protects a losing start of the new binary. Older contenders,
+including 0.1.12 and 0.2.0, retain their old pre-lock writes even when the new
+winner locks early.
 I upgrade every possible contender and stop the old role before an upgrade;
 upgrading only one executable cannot repair another executable's ordering.
 

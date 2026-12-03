@@ -1,5 +1,6 @@
--- SPEC §13.2 / T04 T33: empty released 0.1.12 schema at stamp 58.
--- Captured from the unchanged migration prefix, including Rust-side DDL.
+-- SPEC §13.2 / T04 T33: empty stamp-58 schema compatible with 0.1.12.
+-- Captured with today's unchanged migrations::apply_through(..., 58),
+-- including Rust-side DDL; this is not a dump from a released binary.
 -- The event incarnation is a fixed test value; application tables are empty.
 BEGIN TRANSACTION;
 CREATE TABLE active_switches(

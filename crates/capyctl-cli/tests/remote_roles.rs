@@ -1034,13 +1034,6 @@ fn a_started_host_serves_its_control_socket() {
 fn a_host_whose_device_domain_no_gpu_backs_refuses_to_start() {
     let temp = root();
     let state = temp.path().join("host-state");
-    // SPEC §4.1 / T22: take real identity custody before device admission.
-    let initialized = cli(&state, &["init", "host"]);
-    assert!(
-        initialized.status.success(),
-        "{}",
-        String::from_utf8_lossy(&initialized.stderr)
-    );
     let golden: serde_json::Value = serde_json::from_str(include_str!(
         "../../capyctl-config/tests/fixtures/effective-vllm-golden.json"
     ))
@@ -1068,4 +1061,167 @@ fn a_host_whose_device_domain_no_gpu_backs_refuses_to_start() {
     assert_eq!(refused.status.code(), Some(2), "{stderr}");
     assert!(stderr.contains("device_policy_mismatch: gpu7"), "{stderr}");
     assert!(!stderr.contains("join host"), "{stderr}");
+}
+
+/// A host document `init host` wrote, repointed at `state` (a directory that
+/// need not exist), as JSON the tests can edit.
+fn generated_host_document(temp: &Path, state: &Path) -> serde_json::Value {
+    let output = temp.join("generated.json");
+    let template = temp.join("template-state");
+    let initialized = cli(
+        &template,
+        &["init", "host", "--output", output.to_str().unwrap()],
+    );
+    assert!(
+        initialized.status.success(),
+        "{}",
+        String::from_utf8_lossy(&initialized.stderr)
+    );
+    let mut document: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&output).unwrap()).unwrap();
+    document["state_dir"] = serde_json::json!(state);
+    document["identity_dir"] = serde_json::json!(state.join("identity"));
+    document
+}
+
+// T03 (SPEC §15.3): an invalid host document or queue bound is refused before
+// identity custody, so a state directory that does not exist is not created;
+// an invalid document names its path, and a queue bound names its field.
+#[test]
+fn an_invalid_host_document_is_refused_before_identity_custody() {
+    for (case, expected) in [
+        (
+            "load_report_interval",
+            "Invalid host configuration at load_report_interval",
+        ),
+        ("queue", "given 16385; allowed range: 1 to 16384"),
+    ] {
+        let temp = root();
+        let state = temp.path().join("host-state");
+        let mut document = generated_host_document(temp.path(), &state);
+        if case == "queue" {
+            document["resource_policy"]["queue"]["max_pending_total"] = serde_json::json!(16385);
+        } else {
+            document[case] = serde_json::json!("6s");
+        }
+        let config = temp.path().join("host.json");
+        fs::write(&config, document.to_string()).unwrap();
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+        let refused = refused_start(
+            &state,
+            &["start", "host", "--config", config.to_str().unwrap()],
+        );
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(2), "{case}: {stderr}");
+        assert!(stderr.contains(expected), "{case}: {stderr}");
+        if case != "queue" {
+            assert!(
+                stderr.contains(&config.display().to_string()),
+                "{case}: {stderr}"
+            );
+        }
+        assert!(!state.exists(), "{case}: custody created {state:?}");
+    }
+}
+
+// T04 (SPEC §§4.1, 13.1): a second server is still refused by its identity
+// lock, with the identity message and the old exit, and writes nothing.
+#[test]
+fn a_losing_server_start_names_the_identity_in_use() {
+    let temp = root();
+    let state = temp.path().join("server-state");
+    let initialized = cli(&state, &["init", "server"]);
+    assert!(
+        initialized.status.success(),
+        "{}",
+        String::from_utf8_lossy(&initialized.stderr)
+    );
+    let owner =
+        capyctl_agent::identity_storage::IdentityDirectory::open(&state.join("identity")).unwrap();
+    let refused = refused_start(&state, &["start", "server"]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("Server identity refused:"), "{stderr}");
+    assert!(
+        stderr.contains("is in use by another capyctl process"),
+        "{stderr}"
+    );
+    assert!(!state.join("controller.lock").exists());
+    drop(owner);
+}
+
+// T02 T04 (SPEC §§4.1, 13.1, ADR 0018 A4): `join host` copies the legacy
+// registration files only while it holds the identity lock; a loser leaves
+// the state registry untouched, and the owner still migrates once.
+#[test]
+fn join_host_migrates_registrations_only_under_identity_custody() {
+    let temp = root();
+    let state = temp.path().join("host-state");
+    let config = temp.path().join("host.yaml");
+    let initialized = cli(
+        &state,
+        &["init", "host", "--output", config.to_str().unwrap()],
+    );
+    assert!(
+        initialized.status.success(),
+        "{}",
+        String::from_utf8_lossy(&initialized.stderr)
+    );
+    let legacy = temp.path().join("engines.yaml");
+    fs::write(
+        &legacy,
+        "# capyctl-document-revision: 7\nschema_version: 1\nkind: engines\nruntime_profiles: {}\n",
+    )
+    .unwrap();
+    fs::set_permissions(&legacy, fs::Permissions::from_mode(0o600)).unwrap();
+    let invitation = temp.path().join("host.join");
+    fs::write(
+        &invitation,
+        serde_json::json!({
+            "version": 1,
+            "server_address": "127.0.0.1:1",
+            "control_address": "127.0.0.1:1",
+            "server_ca": "-",
+            "invitation_id": "-",
+            "invitation_secret": "-",
+            "host_name": "late",
+            "expires_unix": 0
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::set_permissions(&invitation, fs::Permissions::from_mode(0o600)).unwrap();
+    let join = || {
+        cli(
+            &state,
+            &[
+                "join",
+                "host",
+                "--join-file",
+                invitation.to_str().unwrap(),
+                "--config",
+                config.to_str().unwrap(),
+            ],
+        )
+    };
+    let owner =
+        capyctl_agent::identity_storage::IdentityDirectory::open(&state.join("identity")).unwrap();
+    let refused = join();
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success(), "{stderr}");
+    assert!(stderr.contains("Host identity refused:"), "{stderr}");
+    assert!(
+        stderr.contains("is in use by another capyctl process"),
+        "{stderr}"
+    );
+    assert!(!state.join("engines.yaml").exists());
+    assert!(!state.join("engines.yaml.lock").exists());
+    drop(owner);
+    // Without the competing owner the join reaches (and fails) enrollment, but
+    // only after the one-time copy.
+    assert!(!join().status.success());
+    assert_eq!(
+        fs::read(state.join("engines.yaml")).unwrap(),
+        fs::read(&legacy).unwrap()
+    );
 }

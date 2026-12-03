@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -94,6 +94,19 @@ fn refuse(command: &mut Command) -> String {
     String::from_utf8(output.stderr).unwrap()
 }
 
+fn refuse_owned(command: &mut Command, exit: i32, code: &str) -> String {
+    let output = output_within(command.arg("--json"), Duration::from_secs(5));
+    let context = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.status.code(), Some(exit), "{context}");
+    let error: serde_json::Value = serde_json::from_slice(&output.stderr).expect(&context);
+    assert_eq!(error["code"], code, "{context}");
+    error["message"].as_str().expect(&context).to_owned()
+}
+
 fn private_file(path: &Path, bytes: &[u8]) {
     fs::write(path, bytes).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
@@ -146,11 +159,13 @@ fn refused_same_binary_start_preserves_the_prepared_state_tree() {
     let lock = state.join("server/controller.lock");
     let inode = fs::metadata(&lock).unwrap().ino();
     let before = tree(&state);
-    let message = refuse(
+    let message = refuse_owned(
         standalone(&state)
             .arg("--config")
             .arg(state.join("config/standalone.yaml"))
             .env("CAPYCTL_VLLM_BIN", executable),
+        13,
+        "internal",
     );
     assert!(message.contains("controller ownership"), "{message}");
     assert_eq!(tree(&state), before);
@@ -173,7 +188,7 @@ fn fresh_state_refusal_and_pre_store_crash_recover_without_unlinking() {
     let server = state.join("server");
     let ownership = CoordinatorStateLock::bootstrap(&server).unwrap();
     let before = tree(&state);
-    assert!(refuse(&mut standalone(&state)).contains("controller ownership"));
+    assert!(refuse_owned(&mut standalone(&state), 13, "internal").contains("controller ownership"));
     assert_eq!(tree(&state), before);
     assert!(!state.join("identity").exists());
     assert!(!server.join("srv.sqlite3").exists());
@@ -265,7 +280,7 @@ fn pending_migration_waits_for_controller_ownership() {
     drop(db);
     let owner = CoordinatorStateLock::bootstrap(&state.join("server")).unwrap();
     let before = tree(&state);
-    assert!(refuse(&mut standalone(&state)).contains("controller ownership"));
+    assert!(refuse_owned(&mut standalone(&state), 13, "internal").contains("controller ownership"));
     assert_eq!(tree(&state), before);
     drop(owner);
     let mut next = start(&state);
@@ -360,11 +375,32 @@ fn server_and_host_refuse_before_their_preparation_writes() {
     let server = root.path().join("server");
     let owner = CoordinatorStateLock::bootstrap(&server).unwrap();
     let before = tree(&server);
-    refuse(
+    let message = refuse_owned(
         support::capyctl()
             .args(["start", "server", "--state-dir"])
             .arg(&server),
+        2,
+        "invalid_config",
     );
+    assert!(message.starts_with("Server identity refused:"), "{message}");
+    assert!(
+        message.contains("is in use by another capyctl process"),
+        "{message}"
+    );
+    assert_eq!(tree(&server), before);
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(server.join("identity"))
+        .unwrap();
+    let before = tree(&server);
+    let message = refuse_owned(
+        support::capyctl()
+            .args(["start", "server", "--state-dir"])
+            .arg(&server),
+        2,
+        "invalid_config",
+    );
+    assert!(message.starts_with("Server identity refused:"), "{message}");
     assert_eq!(tree(&server), before);
     drop(owner);
     let host = root.path().join("host");
@@ -378,19 +414,23 @@ fn server_and_host_refuse_before_their_preparation_writes() {
     let identity =
         capyctl_agent::identity_storage::IdentityDirectory::open(&host.join("identity")).unwrap();
     let before = tree(&host);
-    let message = refuse(
+    let message = refuse_owned(
         support::capyctl()
             .args(["start", "host", "--state-dir"])
             .arg(&host),
+        2,
+        "invalid_config",
     );
     assert!(message.contains("Host identity"), "{message}");
     assert_eq!(tree(&host), before);
     fs::remove_file(host.join("config/host.yaml")).unwrap();
     let before = tree(&host);
-    let message = refuse(
+    let message = refuse_owned(
         support::capyctl()
             .args(["start", "host", "--state-dir"])
             .arg(&host),
+        2,
+        "invalid_config",
     );
     assert!(message.contains("identity"), "{message}");
     assert_eq!(tree(&host), before);
@@ -538,4 +578,59 @@ fn concurrent_first_bootstrap_has_one_owner_and_recovers_after_exit() {
         fs::metadata(server.join("controller.lock")).unwrap().ino(),
         inode
     );
+}
+
+// SPEC §§13.2,15.2 / T02 T04 T33: acquiring ownership must not remove the
+// permission repair and first-open crash recovery of an ordinary 0.2.0 start.
+#[test]
+fn ordinary_starts_repair_permissions_and_first_open_crash_leaves() {
+    let root = support::safe_state_dir();
+    for case in ["state-root", "server", "database", "first-open-crash"] {
+        let state = root.path().join(case);
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&state)
+            .unwrap();
+        let server = state.join("server");
+        let database = server.join("srv.sqlite3");
+        if case == "state-root" {
+            fs::set_permissions(&state, fs::Permissions::from_mode(0o777)).unwrap();
+        } else {
+            fs::DirBuilder::new().mode(0o700).create(&server).unwrap();
+            if case == "server" {
+                fs::set_permissions(&server, fs::Permissions::from_mode(0o755)).unwrap();
+            } else {
+                if case == "database" {
+                    drop(capyctl_store::Store::open(&database).unwrap());
+                }
+                for name in ["srv.sqlite3", "srv.sqlite3-wal", "srv.sqlite3-shm"] {
+                    let path = server.join(name);
+                    if !path.exists() {
+                        fs::write(&path, []).unwrap();
+                    }
+                    fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+                }
+            }
+        }
+        let mut running = start(&state);
+        assert_eq!(
+            fs::metadata(&state).unwrap().mode() & 0o777,
+            0o700,
+            "{case}"
+        );
+        assert_eq!(
+            fs::metadata(&server).unwrap().mode() & 0o777,
+            0o700,
+            "{case}"
+        );
+        for name in ["srv.sqlite3", "srv.sqlite3-wal", "srv.sqlite3-shm"] {
+            assert_eq!(
+                fs::metadata(server.join(name)).unwrap().mode() & 0o777,
+                0o600,
+                "{case}: {name}"
+            );
+        }
+        stop(&mut running);
+    }
 }

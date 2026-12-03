@@ -823,7 +823,7 @@ pub enum StartError {
     #[error("{0}")]
     ProfileExists(String),
     #[error("controller ownership: {0}")]
-    Ownership(#[from] capyctl_controller::OwnedStateError),
+    Ownership(capyctl_controller::OwnedStateError),
     #[error("coordinator: {0}")]
     Coordinator(#[from] capyctl_controller::coordinator::CoordinatorError),
     #[error("deploy: {0}")]
@@ -906,6 +906,33 @@ fn declared_kv_cache(installation: &EngineInstallation) -> Result<Option<i64>, S
         .ok_or_else(|| {
             StartError::Setting(format!("{KV_CACHE_BYTES} is not a byte size: {stated}"))
         })
+}
+
+fn startup_ownership_error(
+    error: capyctl_controller::OwnedStateError,
+    preparing_new_state: bool,
+) -> StartError {
+    match error {
+        capyctl_controller::OwnedStateError::Ownership(error)
+            if preparing_new_state && error.kind() == std::io::ErrorKind::ReadOnlyFilesystem =>
+        {
+            StartError::Config(capyctl_config::ConfigError::new(
+                capyctl_config::ConfigErrorCode::Io,
+                "config",
+                format!("failed to prepare state: {error}"),
+            ))
+        }
+        error => StartError::from(error),
+    }
+}
+
+impl From<capyctl_controller::OwnedStateError> for StartError {
+    fn from(error: capyctl_controller::OwnedStateError) -> Self {
+        match error {
+            capyctl_controller::OwnedStateError::Store(error) => Self::Store(error),
+            error => Self::Ownership(error),
+        }
+    }
 }
 
 impl From<ProviderError> for StartError {
@@ -2098,19 +2125,37 @@ async fn start_standalone_in(
     if tracing.is_on() {
         capyctl_agent::host_tracing::install(tracing.clone());
     }
-    let db_path = state_dir.join("server").join("srv.sqlite3");
+    let server_dir = state_dir.join("server");
+    let db_path = server_dir.join("srv.sqlite3");
+    let needs_credentials = config.is_some()
+        && !db_path.try_exists()?
+        && !state_dir
+            .join("identity")
+            .join("credentials")
+            .try_exists()?;
+    // SPEC §15.2 / T02: only the first-run generation paths repaired the
+    // outer root in 0.2.0; an existing ordinary root keeps its permissions.
+    let repairable_root = if needs_generation || needs_credentials {
+        state_dir
+    } else {
+        server_dir.as_path()
+    };
+    // SPEC §13.2 / T04: every pure configuration refusal above precedes
+    // ownership; every generation, repair and store open below retains it.
+    let ownership = capyctl_controller::ownership::CoordinatorStateLock::bootstrap_with_root(
+        &server_dir,
+        repairable_root,
+    )
+    .map_err(|error| startup_ownership_error(error, needs_generation || needs_credentials))?;
+    if needs_generation {
+        resolve_startup(ConfigKind::Standalone, config, state_dir)?;
+    }
     // SPEC §15.2: an explicit document is operator configuration, not state,
     // so it does not bring the credentials a generated default would. A state
     // root that has never served (no store, no credentials) gets them now, once,
     // exactly as a first implicit start would. A root that has served and lost
     // its credentials is not repaired: it refuses below (MissingCredentials).
-    if config.is_some()
-        && !db_path.try_exists()?
-        && !state_dir
-            .join("identity")
-            .join("credentials")
-            .try_exists()?
-    {
+    if needs_credentials {
         capyctl_config::defaults::create_standalone_credentials(state_dir)?;
     }
     let preparing = ownership.open()?;
@@ -3122,6 +3167,23 @@ mod tests {
                 read_api_key(dir.path()),
                 Err(StartError::MissingCredentials)
             ));
+        }
+    }
+
+    // SPEC §15.2 / T03 T37: a fresh read-only root keeps the generation
+    // refusal class; a prepared root's genuine ownership I/O fault is internal.
+    #[test]
+    fn read_only_startup_keeps_the_existing_fresh_and_prepared_exit_classes() {
+        for (fresh, exit, code) in [(true, 2, "invalid_config"), (false, 13, "internal")] {
+            let error = startup_ownership_error(
+                capyctl_controller::OwnedStateError::Ownership(std::io::Error::from_raw_os_error(
+                    libc::EROFS,
+                )),
+                fresh,
+            );
+            let structured = StructuredError::from(error);
+            assert_eq!(structured.code, code);
+            assert_eq!(structured.exit_code().0, exit);
         }
     }
 }

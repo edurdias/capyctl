@@ -187,17 +187,15 @@ fn read_config(path: &Path) -> Result<String, ConfigError> {
     })
 }
 
-/// Create `path` (and parents) with owner-only `0700` permissions on
-/// `path` itself.
-///
-/// `create_dir_all` may leave newly created directories at the process
-/// umask (typically `0755`), so `path` is chmod'd to `0700` explicitly.
-/// The state root is passed here first (see [`create_default`]), so the
-/// `config`/`identity` subdirectories are always nested inside an already
-/// owner-only root; shared ancestors outside the state root are never
-/// touched.
+/// Create every missing directory with owner-only `0700` permissions at
+/// creation (SPEC §15.2 / T03), independent of the process umask. Repair only
+/// `path` itself; existing ancestors outside the state root are not changed.
 fn ensure_private_dir(path: &Path) -> std::io::Result<PathBuf> {
-    fs::create_dir_all(path)?;
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     Ok(path.to_path_buf())
 }

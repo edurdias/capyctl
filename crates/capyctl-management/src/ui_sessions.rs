@@ -648,7 +648,9 @@ mod tests {
     fn browser_connection_retains_the_controller_guard_until_its_last_user_drops() {
         use capyctl_controller::ownership::{CoordinatorStateLock, OwnedStoreConnection};
         use capyctl_controller::OwnedCoordinatorState;
+        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir_in(std::env::var_os("HOME").unwrap()).unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let owner = Arc::new(Mutex::new(
             OwnedCoordinatorState::open(root.path()).unwrap(),
         ));

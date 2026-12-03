@@ -32,37 +32,59 @@ pub struct CoordinatorStateLock {
 }
 
 impl CoordinatorStateLock {
-    /// Validate existing ancestors before creating only missing private
-    /// directories needed to hold `controller.lock` (SPEC §§13.2, 15.2).
+    /// SPEC §13.2: server/direct callers require existing protected state,
+    /// without repairing it. Only genuinely absent lock directories are made.
     pub fn bootstrap(state_dir: &Path) -> Result<Self, OwnedStateError> {
-        match fs::symlink_metadata(state_dir) {
-            Ok(_) => return Self::acquire(state_dir),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
-        let uid = fs::metadata("/proc/self")?.uid();
         validate_directory_name(state_dir)?;
         capyctl_launchers::validate_controller_lock_path(&state_dir.join("controller.lock"))?;
-        let mut missing = Vec::new();
-        for ancestor in state_dir.ancestors() {
-            match fs::symlink_metadata(ancestor) {
-                Ok(_) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => missing.push(ancestor),
-                Err(error) => return Err(error.into()),
-            }
-        }
-        use std::os::unix::fs::DirBuilderExt;
-        for directory in missing.into_iter().rev() {
-            match fs::DirBuilder::new().mode(0o700).create(directory) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error.into()),
-            }
-            validate_directory(directory, uid)?;
-        }
+        create_missing_directories(state_dir, fs::metadata("/proc/self")?.uid())?;
         Self::acquire(state_dir)
     }
 
+    /// SPEC §§13.2, 15.2: take the controller lock for `state_dir`, which is
+    /// `repairable_root` or lies below it (standalone: `ROOT/server` and
+    /// `ROOT`).
+    ///
+    /// Until the flock is won this only reads, apart from creating the
+    /// genuinely absent directories needed to hold `controller.lock`, made
+    /// private at `mkdir` time. Ancestors above the root must already satisfy
+    /// the protected-path rule and no component may be a symbolic link. The
+    /// root and the directories below it may carry loose modes; they and the
+    /// SQLite files are tightened only after the lock is won, as 0.2.0 did on
+    /// every start: those directories to 0700 and the database, WAL, shared
+    /// memory and journal files to 0600 (a crash during the first store open
+    /// leaves them 0644 under a permissive umask). Directory permissions that
+    /// prevent reaching or creating the lock require the operator to restore
+    /// owner search/write first. A losing start therefore changes nothing.
+    pub fn bootstrap_with_root(
+        state_dir: &Path,
+        repairable_root: &Path,
+    ) -> Result<Self, OwnedStateError> {
+        let uid = fs::metadata("/proc/self")?.uid();
+        validate_directory_name(state_dir)?;
+        // Match components against the already normalized state path: ROOT/
+        // is the same repair boundary as ROOT, with no owned normalization.
+        let repairable_root = state_dir
+            .ancestors()
+            .find(|ancestor| ancestor.components().eq(repairable_root.components()))
+            .ok_or_else(|| unsafe_path(state_dir, "it is not inside its repairable state root"))?;
+        let lock_path = state_dir.join("controller.lock");
+        capyctl_launchers::validate_controller_lock_path_with_repairable_root(
+            &lock_path,
+            repairable_root,
+        )?;
+        create_missing_directories(state_dir, uid)?;
+        let lock = ControllerLock::acquire_with_repairable_root(&lock_path, repairable_root)?;
+        let database_files = DATABASE_FILES.map(|name| state_dir.join(name));
+        lock.repair_private_state(&lock_path, repairable_root, &database_files)?;
+        validate_directory(state_dir, uid)?;
+        Ok(Self {
+            state_dir: state_dir.to_path_buf(),
+            _lock: lock,
+        })
+    }
+
+    /// Strict, repair-free acquisition for an already protected directory.
     fn acquire(state_dir: &Path) -> Result<Self, OwnedStateError> {
         validate_directory(state_dir, fs::metadata("/proc/self")?.uid())?;
         let lock = ControllerLock::acquire(&state_dir.join("controller.lock"))?;
@@ -73,19 +95,53 @@ impl CoordinatorStateLock {
     }
 
     /// Open and migrate once, still without advancing the coordinator session.
+    /// A database path that is a directory is not refused here: opening it is a
+    /// genuine store fault, reported as [`OwnedStateError::Store`].
     pub fn open(self) -> Result<LockedCoordinatorStore, OwnedStateError> {
         let uid = fs::metadata("/proc/self")?.uid();
-        for name in [
-            "srv.sqlite3",
-            "srv.sqlite3-wal",
-            "srv.sqlite3-shm",
-            "srv.sqlite3-journal",
-        ] {
-            validate_database_file(&self.state_dir.join(name), uid)?;
+        for name in DATABASE_FILES {
+            let path = self.state_dir.join(name);
+            let main_file_is_a_directory = name == DATABASE_FILES[0]
+                && fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir());
+            if !main_file_is_a_directory {
+                validate_database_file(&path, uid)?;
+            }
         }
-        let store = Store::open(&self.state_dir.join("srv.sqlite3"))?;
+        let store = Store::open(&self.state_dir.join(DATABASE_FILES[0]))?;
         Ok(LockedCoordinatorStore { store, lock: self })
     }
+}
+
+/// The database and its sidecars, main file first.
+const DATABASE_FILES: [&str; 4] = [
+    "srv.sqlite3",
+    "srv.sqlite3-wal",
+    "srv.sqlite3-shm",
+    "srv.sqlite3-journal",
+];
+
+fn create_missing_directories(state_dir: &Path, uid: u32) -> io::Result<()> {
+    let mut missing = Vec::new();
+    for ancestor in state_dir.ancestors() {
+        match fs::symlink_metadata(ancestor) {
+            Ok(_) => break,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => missing.push(ancestor),
+            Err(error) => return Err(error),
+        }
+    }
+    use std::os::unix::fs::DirBuilderExt;
+    for directory in missing.into_iter().rev() {
+        match fs::DirBuilder::new().mode(0o700).create(directory) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+        let created = fs::symlink_metadata(directory)?;
+        if !created.is_dir() || created.uid() != uid {
+            return Err(unsafe_path(directory, "not a directory owned by you"));
+        }
+    }
+    Ok(())
 }
 
 /// Preparation keeps the connection before its guard in drop order, including
