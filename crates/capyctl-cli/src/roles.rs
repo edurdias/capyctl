@@ -914,7 +914,7 @@ fn startup_ownership_error(
 ) -> StartError {
     match error {
         capyctl_controller::OwnedStateError::Ownership(error)
-            if preparing_new_state && error.kind() == std::io::ErrorKind::ReadOnlyFilesystem =>
+            if preparing_new_state && error.kind() != std::io::ErrorKind::WouldBlock =>
         {
             StartError::Config(capyctl_config::ConfigError::new(
                 capyctl_config::ConfigErrorCode::Io,
@@ -3170,21 +3170,31 @@ mod tests {
         }
     }
 
-    // SPEC §15.2 / T03 T37: a fresh read-only root keeps the generation
-    // refusal class; a prepared root's genuine ownership I/O fault is internal.
+    // SPEC §15.2 / T03 T37: fresh-root preparation I/O failures keep the
+    // generation refusal class, while lock contention remains an internal fault.
     #[test]
-    fn read_only_startup_keeps_the_existing_fresh_and_prepared_exit_classes() {
-        for (fresh, exit, code) in [(true, 2, "invalid_config"), (false, 13, "internal")] {
-            let error = startup_ownership_error(
-                capyctl_controller::OwnedStateError::Ownership(std::io::Error::from_raw_os_error(
-                    libc::EROFS,
-                )),
-                fresh,
-            );
-            let structured = StructuredError::from(error);
-            assert_eq!(structured.code, code);
-            assert_eq!(structured.exit_code().0, exit);
+    fn startup_io_keeps_the_existing_fresh_and_prepared_exit_classes() {
+        for errno in [libc::EROFS, libc::ENOSPC, libc::EIO] {
+            for (fresh, exit, code) in [(true, 2, "invalid_config"), (false, 13, "internal")] {
+                let error = startup_ownership_error(
+                    capyctl_controller::OwnedStateError::Ownership(
+                        std::io::Error::from_raw_os_error(errno),
+                    ),
+                    fresh,
+                );
+                let structured = StructuredError::from(error);
+                assert_eq!(structured.code, code);
+                assert_eq!(structured.exit_code().0, exit);
+            }
         }
+        let busy = StructuredError::from(startup_ownership_error(
+            capyctl_controller::OwnedStateError::Ownership(std::io::Error::from(
+                std::io::ErrorKind::WouldBlock,
+            )),
+            true,
+        ));
+        assert_eq!(busy.code, "internal");
+        assert_eq!(busy.exit_code().0, 13);
     }
 }
 

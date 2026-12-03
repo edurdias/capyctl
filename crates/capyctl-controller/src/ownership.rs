@@ -86,8 +86,14 @@ impl CoordinatorStateLock {
 
     /// Strict, repair-free acquisition for an already protected directory.
     fn acquire(state_dir: &Path) -> Result<Self, OwnedStateError> {
-        validate_directory(state_dir, fs::metadata("/proc/self")?.uid())?;
+        let uid = fs::metadata("/proc/self")?.uid();
+        validate_directory(state_dir, uid)?;
         let lock = ControllerLock::acquire(&state_dir.join("controller.lock"))?;
+        // SPEC §13.2 / T03: server/direct acquisition retains its original
+        // strict leaf refusals; standalone preparation uses bootstrap_with_root.
+        for name in DATABASE_FILES {
+            validate_database_file(&state_dir.join(name), uid)?;
+        }
         Ok(Self {
             state_dir: state_dir.to_path_buf(),
             _lock: lock,

@@ -1,6 +1,6 @@
 # Status: Acquire role ownership before startup writes — 2026-12-02 (branch `fix/standalone-lock-before-writes`)
 
-I moved standalone ownership ahead of startup preparation (#361; SPEC §§13.2, 15.2; ADR 0002). Configuration and role-setting refusals still precede every write. After validating protected ancestors, I create only missing lock-parent directories with private modes at creation, take the existing lock, and perform generation, permission repairs, SQLite opening and migrations, legacy registration copying, runtime preparation, key creation and session initialization under it. SQLite and any retained observation or browser connections drop before their guards.
+I moved standalone ownership ahead of startup preparation (#361; SPEC §§13.2, 15.2; ADR 0002). Its configuration and debug/tracing refusals still precede every write. After validating protected ancestors, I create only missing lock-parent directories with private modes at creation, take the existing lock, and perform generation, permission repairs, SQLite opening and migrations, legacy registration copying, runtime preparation, key creation and session initialization under it. SQLite and any retained observation or browser connections drop before their guards.
 
 I checked the other foreground roles too. The server previously initialized defaults and recorded its document before controller ownership; it now takes its existing `controller.lock` first. A host previously migrated registrations, probed environment installations and prepared its runtime before opening its identity directory; it now retains its existing `identity.lock` before those steps. I did not introduce another host lock or change its journal ownership.
 
@@ -14,4 +14,7 @@ Operator remark: I stop the old role before upgrading and upgrade every possible
 
 # Release note: Fixes
 
-- **A losing second role start no longer changes state.** I kept ordinary single-start behavior, including permission repairs and existing refusal messages. I stop the old role before upgrading every possible contender; older binaries retain their old pre-lock writes.
+- **A losing second role start no longer changes prepared state.** I stop the old role before upgrading every possible contender; older binaries retain their old pre-lock writes.
+- **Missing parent directories are private at creation.** Startup creates each missing lock-parent level at 0700 instead of leaving parent modes to the process umask.
+- **Permissions that prevent lock access need an explicit repair.** I run the refusal's exact `chmod u+x` or `chmod u+w` command before retrying; 0.2.0 repaired these standalone modes before taking ownership.
+- **A refused host start can leave an empty identity directory and lock.** Merged-document, policy and device refusals now follow identity custody, so an unsafe identity can be reported first; preserving the earlier order would require separating validation from guarded registration/runtime preparation.

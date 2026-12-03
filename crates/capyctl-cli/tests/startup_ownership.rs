@@ -602,7 +602,10 @@ fn ordinary_starts_repair_permissions_and_first_open_crash_leaves() {
                 fs::set_permissions(&server, fs::Permissions::from_mode(0o755)).unwrap();
             } else {
                 if case == "database" {
-                    drop(capyctl_store::Store::open(&database).unwrap());
+                    let mut previous = start(&state);
+                    stop(&mut previous);
+                    assert!(database.is_file());
+                    assert!(state.join("config/standalone.yaml").is_file());
                 }
                 for name in ["srv.sqlite3", "srv.sqlite3-wal", "srv.sqlite3-shm"] {
                     let path = server.join(name);

@@ -283,9 +283,10 @@ an upgrade. Standalone now acquires the existing
 opening or migrating SQLite, copying legacy registrations, refreshing runtime
 helpers, probing configured installations, creating the sealing key or starting
 a coordinator session. The server takes `<state_dir>/controller.lock` before
-its default generation, identity preparation and discovery records. A host uses
-its existing `<state_dir>/identity/identity.lock` before registration migration,
-installation probes and runtime preparation; its journal lock remains unchanged.
+its default generation, identity preparation and discovery records. A host takes
+`<state_dir>/identity/identity.lock` before registration migration, installation
+probes and runtime preparation, creating a private identity directory and lock
+when absent. A refused host start can leave these behind; its journal lock is unchanged.
 
 On an already prepared root, a refused duplicate start leaves the state tree
 unchanged. A genuinely new root needs one exception: after validating existing

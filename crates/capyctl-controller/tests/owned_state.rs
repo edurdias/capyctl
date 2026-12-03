@@ -123,23 +123,13 @@ fn unsafe_database_and_sidecars_are_rejected_without_following_or_chmod() {
                 }
             }
             let before_mode = fs::symlink_metadata(&path).unwrap().mode();
-            // A directory at the database path is a genuine store fault, not an
-            // ownership refusal; every other unsafe leaf fails before SQLite.
-            let opened = OwnedCoordinatorState::open(dir.path());
-            if (name, kind) == ("srv.sqlite3", "directory") {
-                assert!(
-                    matches!(opened, Err(capyctl_controller::OwnedStateError::Store(_))),
-                    "{name}/{kind} is a store fault"
-                );
-            } else {
-                assert!(
-                    matches!(
-                        opened,
-                        Err(capyctl_controller::OwnedStateError::Ownership(_))
-                    ),
-                    "{name}/{kind} must fail before opening SQLite"
-                );
-            }
+            assert!(
+                matches!(
+                    OwnedCoordinatorState::open(dir.path()),
+                    Err(capyctl_controller::OwnedStateError::Ownership(_))
+                ),
+                "{name}/{kind} must fail before opening SQLite"
+            );
             assert_eq!(fs::read(&target).unwrap(), b"must remain unchanged");
             assert_eq!(fs::metadata(&target).unwrap().mode() & 0o777, 0o600);
             assert_eq!(fs::symlink_metadata(&path).unwrap().mode(), before_mode);

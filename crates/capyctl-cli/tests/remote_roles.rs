@@ -1150,6 +1150,30 @@ fn a_losing_server_start_names_the_identity_in_use() {
     drop(owner);
 }
 
+// SPEC §15.2 / T02 T03: first-run root refusal keeps its original text and
+// never changes the root's permissions or creates controller/identity state.
+#[test]
+fn first_server_start_keeps_the_specific_unsafe_root_refusal() {
+    let temp = root();
+    for mode in [0o755, 0o777] {
+        let state = temp.path().join(format!("server-{mode:o}"));
+        fs::create_dir(&state).unwrap();
+        fs::set_permissions(&state, fs::Permissions::from_mode(mode)).unwrap();
+        let refused = refused_start(&state, &["start", "server"]);
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(2), "{stderr}");
+        assert!(
+            stderr.contains("Existing role state directory is unsafe; no permissions were changed"),
+            "{stderr}"
+        );
+        assert_eq!(
+            fs::metadata(&state).unwrap().permissions().mode() & 0o777,
+            mode
+        );
+        assert_eq!(fs::read_dir(&state).unwrap().count(), 0);
+    }
+}
+
 // T02 T04 (SPEC §§4.1, 13.1, ADR 0018 A4): `join host` copies the legacy
 // registration files only while it holds the identity lock; a loser leaves
 // the state registry untouched, and the owner still migrates once.

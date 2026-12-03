@@ -313,7 +313,8 @@ pub fn describe_refusal(path: &Path, error: &StorageError) -> String {
     }
 }
 
-fn validate_directory(path: &Path, uid: u32) -> Result<(), StorageError> {
+/// SPEC §13.1 / T03: the identity directory's shared non-writing path rule.
+pub fn validate_directory(path: &Path, uid: u32) -> Result<(), StorageError> {
     let text = path.to_str().ok_or(StorageError::Invalid)?;
     if !path.is_absolute()
         || text.len() > 4000

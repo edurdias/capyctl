@@ -598,6 +598,11 @@ fn server_custody(
     ),
     StructuredError,
 > {
+    // SPEC §15.2 / T02 T03: preserve initialization's specific refusal for
+    // an existing unsafe root before controller bootstrap creates anything.
+    if generating && fs::symlink_metadata(&config.state_dir).is_ok() {
+        private_dir(&config.state_dir)?;
+    }
     let open = || {
         IdentityDirectory::open(&config.identity_dir).map_err(|e| {
             identity_refused(
@@ -630,41 +635,11 @@ fn server_custody(
     let missing_identity = fs::symlink_metadata(&config.identity_dir)
         .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
     if !generating || !missing_identity {
-        // SPEC §13.1 / T03 T04: preserve IdentityDirectory::open's pure
-        // directory refusals before controller bootstrap can repair or create
-        // state. There is no read-only directory validator in that API.
-        let validate = || {
-            use capyctl_agent::identity_storage::StorageError;
-            let path = &config.identity_dir;
-            let text = path.to_str().ok_or(StorageError::Invalid)?;
-            if !path.is_absolute()
-                || text.len() > 4000
-                || text.bytes().any(|b| b.is_ascii_control())
-                || text[1..]
-                    .split('/')
-                    .any(|part| matches!(part, "" | "." | ".."))
-                || path.canonicalize().map_err(|_| StorageError::Unavailable)? != *path
-            {
-                return Err(StorageError::Invalid);
-            }
-            let uid = unsafe { libc::geteuid() };
-            let metadata = fs::symlink_metadata(path).map_err(|_| StorageError::Unavailable)?;
-            if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o7777 != 0o700 {
-                return Err(StorageError::Invalid);
-            }
-            for ancestor in path.ancestors() {
-                let metadata =
-                    fs::symlink_metadata(ancestor).map_err(|_| StorageError::Unavailable)?;
-                if !metadata.is_dir()
-                    || ![0, uid].contains(&metadata.uid())
-                    || metadata.mode() & 0o022 != 0
-                {
-                    return Err(StorageError::Invalid);
-                }
-            }
-            Ok(())
-        };
-        validate().map_err(|failure| {
+        // SPEC §13.1 / T03 T04: use the same pure rule as identity opening.
+        capyctl_agent::identity_storage::validate_directory(&config.identity_dir, unsafe {
+            libc::geteuid()
+        })
+        .map_err(|failure| {
             identity_refused(
                 "Server identity",
                 &config.identity_dir,
