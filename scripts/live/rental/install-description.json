@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "kind": "engine_install",
+  "engine": "sglang",
+  "platform": {"os": "linux", "arch": "x86_64"},
+  "python": {"version": "3.12.12"},
+  "package": {"name": "sglang", "version": "0.5.21", "index": "primary"},
+  "package_indexes": [{"id": "primary", "url": "https://pypi.org/simple"}],
+  "install": {"mode": "standard", "only_binary": true},
+  "build": {
+    "backend": "python_wheel",
+    "env": {"MAX_JOBS": "2", "NVCC_THREADS": "1", "OMP_NUM_THREADS": "2"},
+    "limits": {"memory": "12GiB", "swap": "0GiB", "cpus": 2, "timeout": "60m", "disk": "30GiB", "processes": 256},
+    "tools": [],
+    "packages": []
+  }
+}

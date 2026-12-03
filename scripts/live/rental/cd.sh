@@ -1,0 +1,487 @@
+#!/usr/bin/env bash
+# Sourced by remote.sh. No provider, firewall, package, user or driver operations.
+
+cd_json() {
+    # CLI success JSON is unwrapped; tolerate its documented result envelope too.
+    jq -er --arg key "$2" '[.. | objects | select(has($key)) | .[$key] | select(. != null)] | first' "$1"
+}
+
+cd_capture() {
+    # Only explicit harness argv: never environment dumps, credentials, or
+    # engine argv. Installer-internal commands remain in the retained preview.
+    { printf '# %q\n' "$1"; printf '%q ' "${@:2}"; printf '\n'; } >>"$EVIDENCE/cd-commands.sh"
+    capture "$@"
+}
+
+cd_scope() {
+    ROOT=$1
+    export ROOT HOME="$ROOT/home" XDG_CONFIG_HOME="$ROOT/home/config"
+    export XDG_DATA_HOME="$ROOT/home/data" XDG_STATE_HOME="$ROOT/home/state"
+    export XDG_CACHE_HOME="$ROOT/home/cache" XDG_RUNTIME_DIR="$ROOT/home/run"
+    export HF_HOME="$ROOT/home/cache/huggingface" TORCH_HOME="$ROOT/home/cache/torch"
+    export TRITON_CACHE_DIR="$ROOT/home/cache/triton" CUDA_CACHE_PATH="$ROOT/home/cache/cuda"
+    export TMPDIR="$ROOT/tmp" UV_CACHE_DIR="$ROOT/home/cache/uv"
+    mkdir -p "$ROOT/config" "$ROOT/state" "$HOME" "$XDG_RUNTIME_DIR" "$TMPDIR"
+    chmod 700 "$ROOT" "$HOME" "$XDG_RUNTIME_DIR" "$TMPDIR"
+}
+
+cleanup_c() {
+    # The only outside-root changes are anonymous user/network namespaces.
+    # No named namespace, host route, firewall rule or OS account is ever created.
+    python3 - "$SESSION_ROOT/c" <<'PY'
+import glob, json, os, signal, sys, time
+from pathlib import Path
+root = Path(sys.argv[1])
+boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+failed = False
+for manifest in root.glob('*/namespace.json'):
+    data = json.loads(manifest.read_text())
+    cleanup = manifest.parent / 'cleanup.json'
+    if cleanup.exists() and json.loads(cleanup.read_text()).get('removed'):
+        continue
+    if data['boot'] != boot:
+        (manifest.parent / 'cleanup.json').write_text(json.dumps({'removed': True, 'reason': 'previous_boot'}))
+        continue
+    inode = data['netns']
+    recorded = {entry['pid']: entry['start'] for entry in data.get('members', [])}
+    def members():
+        found = []
+        for name in glob.glob('/proc/[0-9]*/ns/net'):
+            try:
+                if os.readlink(name) == inode:
+                    pid = int(name.split('/')[2])
+                    if os.stat('/proc/' + str(pid)).st_uid != os.getuid():
+                        raise RuntimeError('namespace has an unexpected owner')
+                    stat = Path('/proc/' + str(pid) + '/stat').read_text().rsplit(')', 1)[1].split()
+                    found.append((pid, stat[19]))
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            except PermissionError:
+                pid = int(name.split('/')[2])
+                if pid in recorded:
+                    try:
+                        start = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
+                    except (FileNotFoundError, ProcessLookupError):
+                        continue
+                    if start == recorded[pid]:
+                        raise RuntimeError('cannot inspect a recorded namespace process')
+                # An unrelated inaccessible process is not evidence that it
+                # belongs to this namespace, even when it has the same UID.
+        return found
+    observed = members()
+    known = {(entry['pid'], entry['start']) for entry in data.get('members', [])}
+    if observed and not known.intersection(observed):
+        # An inode can be reused after the original namespace disappears.
+        # Without a surviving recorded process identity it is not ours to kill.
+        cleanup.write_text(json.dumps({'removed': False, 'reason': 'no_verified_owner', 'remaining_pids': [p for p, _ in observed]}))
+        failed = True
+        continue
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for pid, start in members():
+            try:
+                current = Path('/proc/' + str(pid) + '/stat').read_text().rsplit(')', 1)[1].split()[19]
+                if current == start and os.readlink('/proc/' + str(pid) + '/ns/net') == inode:
+                    os.kill(pid, sig)
+            except (FileNotFoundError, ProcessLookupError):
+                pass
+        deadline = time.monotonic() + 5
+        while members() and time.monotonic() < deadline:
+            time.sleep(.1)
+        if not members():
+            break
+    remaining = members()
+    (manifest.parent / 'cleanup.json').write_text(json.dumps({'removed': not remaining, 'remaining_pids': [p for p, _ in remaining]}))
+    failed |= bool(remaining)
+sys.exit(1 if failed else 0)
+PY
+}
+
+cd_c_arm() (
+    set -Eeuo pipefail
+    local engine=$1 offline=$2 arm="c-$1-$2" name="offline-$1-$2" profile="offline-$1-$2"
+    cd_scope "$SESSION_ROOT/c/$engine-$offline"
+    # Per-arm subshell intentionally selects its binary; the parent is unchanged.
+    # shellcheck disable=SC2030
+    export BIN=$RELEASE_BIN
+    trap 'rc=$?; trap - EXIT; if cd_capture "$arm-final-exists" cli status deployment "$name" --format json; then cd_capture "$arm-stop-final" cli stop deployment "$name" || :; ready "$name" "$arm-final-stopped" stopped || :; fi; role_down || :; exit "$rc"' EXIT
+    ip link set lo up
+    # These facts precede any role/engine launch. GPU devices remain in the
+    # original mount/device namespace; NVML is checked in this exact netns.
+    python3 - "$ROOT/namespace.json" "$BASHPID" <<'PY'
+import json, os, sys
+from pathlib import Path
+manifest = Path(sys.argv[1])
+pid = int(sys.argv[2])
+start = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
+manifest.with_name('cleanup.json').unlink(missing_ok=True)
+manifest.write_text(json.dumps({'boot': Path('/proc/sys/kernel/random/boot_id').read_text().strip(), 'netns': os.readlink('/proc/self/ns/net'), 'uid': os.getuid(), 'members': [{'pid': pid, 'start': start}]}))
+PY
+    cd_capture "$arm-links" ip -j address show
+    cd_capture "$arm-routes" ip -j route show table all
+    if ! cd_capture "$arm-gpu" nvidia-smi --query-gpu=index,name,memory.total --format=csv,noheader; then
+        record C "$engine-$offline" blocked 'GPU/NVML unavailable inside the namespace; no offline startup claim'
+        return 1
+    fi
+    # Prove both loopback availability and that a public connection is denied.
+    cd_capture "$arm-denial" python3 - <<'PY'
+import socket
+with socket.socket() as listener:
+    listener.bind(('127.0.0.1', 0))
+    listener.listen()
+    with socket.create_connection(listener.getsockname(), timeout=2):
+        conn, _ = listener.accept()
+        conn.close()
+try:
+    with socket.create_connection(('192.0.2.1', 443), timeout=2):
+        raise SystemExit('unexpected outbound connectivity')
+except OSError as error:
+    print('loopback reachable; outbound denied:', error.errno)
+PY
+    unset HF_HUB_OFFLINE TRANSFORMERS_OFFLINE
+    role_up
+    local env_path=$SG_ENV
+    [[ $engine != vllm ]] || env_path=$VLLM_ENV
+    local -a env_args=()
+    if [[ $offline == on ]]; then
+        env_args=(--env HF_HUB_OFFLINE=1 --env TRANSFORMERS_OFFLINE=1)
+    fi
+    cd_capture "$arm-add" cli engine add "$env_path" --name "$profile" "${env_args[@]}"
+    write_deployment "$ROOT/deployment.json" "$name" "$profile" "$MODEL_PATH"
+    cd_capture "$arm-deploy" cli deploy model --file "$ROOT/deployment.json"
+    cd_capture "$arm-before-start" cli status deployment "$name" --format json
+    # A newly deployed fixture is stopped. The model is a complete, already
+    # fetched local snapshot; no online warm start contaminates this arm.
+    local started=0
+    cd_capture "$arm-start" cli start deployment "$name" --wait || started=$?
+    evidence "$arm" "$name" || :
+    cd_capture "$arm-process-map" python3 - "$ROOT/namespace.json" <<'PY'
+import glob, json, os, sys
+from pathlib import Path
+manifest = Path(sys.argv[1])
+data = json.loads(manifest.read_text())
+namespace = data['netns']
+rows = []
+for entry in glob.glob('/proc/[0-9]*/ns/net'):
+    try:
+        if os.readlink(entry) != namespace:
+            continue
+        pid = int(entry.split('/')[2])
+        status = dict(line.split(':', 1) for line in Path(f'/proc/{pid}/status').read_text().splitlines() if ':' in line)
+        start = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
+        rows.append({'pid': pid, 'start': start, 'ppid': int(status['PPid']), 'name': status['Name'].strip(), 'executable': os.readlink(f'/proc/{pid}/exe')})
+    except (FileNotFoundError, PermissionError, ProcessLookupError):
+        pass
+print(json.dumps(rows))
+data['members'] = [{'pid': row['pid'], 'start': row['start']} for row in rows]
+manifest.with_suffix('.new').write_text(json.dumps(data))
+manifest.with_suffix('.new').replace(manifest)
+PY
+    if (( started == 0 )) && ready "$name" "$arm-ready"; then
+        if chat "$name" "$arm-chat"; then
+            record C "$engine-$offline" observed 'Ready/chat succeeded with network denied; inspect connect traces for attempts; not a universal offline qualification'
+        else
+            record C "$engine-$offline" observed 'Ready under denial; authenticated canary failed'
+        fi
+    else
+        record C "$engine-$offline" observed "Plain start/ready failed; start exit=$started; inspect logs and connect traces"
+    fi
+    cd_capture "$arm-stop" cli stop deployment "$name"
+    ready "$name" "$arm-stopped" stopped
+)
+
+stage_c() (
+    set -uo pipefail
+    mkdir -p "$SESSION_ROOT/c"
+    trap 'cleanup_c' EXIT
+    local engine offline arm rc runner vllm_ready=1
+    if ! cd_capture c-vllm-environment ensure_vllm_environment; then
+        vllm_ready=0
+    fi
+    for engine in sglang vllm; do
+        for offline in off on; do
+            arm="c-$engine-$offline"
+            mkdir -p "$SESSION_ROOT/c/$engine-$offline"
+            if [[ $engine == vllm && $vllm_ready == 0 ]]; then
+                record C "$engine-$offline" blocked 'Pinned vLLM environment preparation failed; SGLang observations remain independent'
+                continue
+            fi
+            if ! command -v strace >/dev/null || ! command -v unshare >/dev/null || ! command -v ip >/dev/null; then
+                record C "$engine-$offline" blocked 'Image must already contain strace, unshare and ip; no package installation attempted'
+                continue
+            fi
+            # Persist intent BEFORE anonymous namespace creation. The namespace
+            # itself is manifested inside the child before role startup.
+            printf '%s\n' 'create anonymous user+network namespace; loopback only; undo by verified process exit; no host firewall/routes/accounts' >"$SESSION_ROOT/c/$engine-$offline/mutations.txt"
+            runner="$SESSION_ROOT/c/$engine-$offline/run.sh"
+            { printf '#!/usr/bin/env bash\n'; declare -f; printf 'cd_c_arm %q %q\n' "$engine" "$offline"; } >"$runner"
+            rc=0
+            # Raw send arguments expose pointers/counts, never request buffers
+            # or engine keys; include unconnected UDP/DNS attempts too.
+            if ! manifest_namespace "$arm"; then
+                record C "$engine-$offline" blocked 'Could not record namespace intent in the session cleanup manifest'
+                continue
+            fi
+            cd_capture "$arm-run" strace -ff -qq -s 256 \
+                -e trace=socket,connect,sendto,sendmsg,sendmmsg -e raw=sendto,sendmsg,sendmmsg -o "$EVIDENCE/$arm-connect" \
+                unshare --user --map-current-user --net bash "$runner" || rc=$?
+            if (( rc != 0 )); then
+                if [[ -f $SESSION_ROOT/c/$engine-$offline/namespace.json ]]; then
+                    record C "$engine-$offline" observed "Incomplete arm exited $rc; see $arm-run.out; no inferred pass"
+                else
+                    record C "$engine-$offline" blocked "User/network namespace or loopback initialization failed; exit=$rc; see $arm-run.out"
+                fi
+            fi
+            if cleanup_c; then
+                record C "$engine-$offline-cleanup" pass 'No remaining process references any created network namespace; no persistent host rule was installed'
+            else
+                record C "$engine-$offline-cleanup" fail 'Namespace processes remain; stop optional work and run cleanup-c'
+                return 1
+            fi
+        done
+    done
+    # Observational engine failures never gate the core reboot/upgrade rows.
+)
+
+cd_d_poll() {
+    local operation=$1 label=$2 expected=$3 state i
+    for ((i=0; i<750; i++)); do
+        cd_capture "$label-$i" cli engine install status "$operation" --format json || return
+        state=$(cd_json "$EVIDENCE/$label-$i.out" state) || return
+        cp "$EVIDENCE/$label-$i.out" "$EVIDENCE/$label-final.json"
+        case $state in
+            installed|failed|cancelled|outcome_unknown|abandoned|uninstalled)
+                [[ $state == "$expected" ]]
+                return
+                ;;
+        esac
+        sleep 5
+    done
+    record D "$label" fail 'Timeout: status did not reach a terminal state within 3750 seconds'
+    return 1
+}
+
+cd_d_negative() {
+    local label=$1 code=$2 rc=0
+    shift 2
+    cd_capture "$label" "$@" || rc=$?
+    if (( rc != 0 )) && grep -Fq "$code" "$EVIDENCE/$label.out"; then
+        record D "$label" pass "Real command refused with $code; exit=$rc"
+    else
+        record D "$label" fail "Expected $code refusal; actual exit=$rc"
+        return 1
+    fi
+}
+
+cd_d_cancel() {
+    local spec=$1 digest operation state i active=0
+    cd_capture d-cancel-before cli engine installs --format json || return
+    cd_capture d-cancel-preview cli engine install --file "$spec" --format json || return
+    digest=$(cd_json "$EVIDENCE/d-cancel-preview.out" digest) || return
+    operation=$(cd_json "$EVIDENCE/d-cancel-preview.out" operation_id) || return
+    printf '%s\n' "$operation" >>"$ROOT/operations"
+    cd_capture d-cancel-confirm cli engine install --file "$spec" --confirm "$digest" --yes --format json || return
+    for ((i=0; i<600; i++)); do
+        cd_capture "d-cancel-active-$i" cli engine install status "$operation" --format json || return
+        state=$(cd_json "$EVIDENCE/d-cancel-active-$i.out" state) || return
+        case $state in
+            downloading|building) active=1; break ;;
+            installed|failed|cancelled|outcome_unknown|abandoned) break ;;
+        esac
+        sleep .1
+    done
+    cd_capture d-cancel-request cli engine install cancel "$operation" --format json || return
+    if (( active )) && cd_d_poll "$operation" d-cancel cancelled; then
+        if jq -e '[.. | objects | select(has("charged")) | .charged] | length > 0 and all(. == false)' "$EVIDENCE/d-cancel-final.json" >/dev/null; then
+            record D cancel-mid-install pass 'Observed downloading/building, cancelled, worker charge released; retained disk bytes remain explicit in status'
+        else
+            record D cancel-mid-install fail 'Cancelled but charged status did not prove memory release'
+        fi
+    else
+        record D cancel-mid-install observed 'Incomplete cancellation: no observed active build cancellation; inspect actual terminal outcome, never count preview cancellation as build cancellation'
+    fi
+    cd_capture d-cancel-after cli engine installs --format json || return
+    cd_capture d-cancel-leftovers python3 - "$XDG_DATA_HOME/capyctl/engine-installs/$operation" <<'PY'
+import json, os, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+rows = []
+if root.exists():
+    for path in sorted(root.rglob('*')):
+        st = path.lstat()
+        rows.append({'path': str(path.relative_to(root)), 'bytes': st.st_size, 'blocks': st.st_blocks, 'symlink': path.is_symlink()})
+print(json.dumps({'retained': root.exists(), 'files': rows}))
+PY
+}
+
+cd_d_sandbox_probe() {
+    local probe="$ROOT/sandbox-probe" base rc=0 path
+    if [[ ! -x /usr/bin/bwrap ]]; then
+        record D strict-sandbox blocked 'Image lacks /usr/bin/bwrap; no package or namespace-policy changes attempted'
+        record D strict-install blocked 'Complete independently pinned interpreter/dependency artifact lock also required; no strict installation attempted'
+        return 0
+    fi
+    mkdir -p "$probe/build" "$probe/home" "$probe/tmp"
+    printf 'read-only input\n' >"$probe/input"
+    base=$("$SG_ENV/bin/python3" -c 'import sys; print(sys.base_prefix)') || return
+    [[ $base == "$SESSION_ROOT/"* ]] || return 1
+    # Match pinned inputs.rs::confine, adding read-only mappings of the real
+    # interpreter/installed dependencies instead of inventing a strict lock.
+    local -a args=(--unshare-net --unshare-pid --unshare-ipc --unshare-uts
+        --die-with-parent --new-session --ro-bind /usr /usr)
+    for path in /lib /lib64 /bin /sbin; do
+        [[ ! -e $path ]] || args+=(--ro-bind "$path" "$path")
+    done
+    args+=(--proc /proc --dev /dev --tmpfs /tmp
+        --ro-bind "$probe" "$probe" --ro-bind "$SG_ENV" "$SG_ENV"
+        --ro-bind "$base" "$base" --bind "$probe/build" "$probe/build"
+        --bind "$probe/home" "$probe/home" --bind "$probe/tmp" "$probe/tmp"
+        --chdir "$probe" -- "$SG_ENV/bin/python3" -B - "$probe")
+    printf '%s\n' 'probe exact installer bwrap namespace/filesystem boundary; private writable build dirs only; undo by command exit' >>"$ROOT/mutations.txt"
+    cd_capture d-strict-sandbox env -i PATH=/usr/bin:/bin HOME="$probe/home" \
+        /usr/bin/bwrap "${args[@]}" <<'PY' || rc=$?
+import errno, importlib.metadata, json, socket, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+assert importlib.metadata.version('sglang') == '0.5.21'
+try:
+    (root / 'input').write_text('must not be writable')
+except OSError as error:
+    assert error.errno == errno.EROFS, error
+else:
+    raise SystemExit('input mount was writable')
+(root / 'build' / 'probe').write_text('private build output')
+try:
+    with socket.create_connection(('192.0.2.1', 443), timeout=2):
+        raise SystemExit('outbound network reachable')
+except OSError as error:
+    assert error.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH), error
+print(json.dumps({'sglang': '0.5.21', 'inputs_read_only': True, 'build_writable': True, 'outbound_denied': True}))
+PY
+    if (( rc == 0 )); then
+        record D strict-sandbox pass 'Actual pinned bwrap confinement with real SGLang dependencies: offline/read-only inputs/private writes; not a strict installation or enforced-resource qualification'
+    else
+        record D strict-sandbox blocked "Actual bwrap confinement probe exit=$rc; inspect refusal; no policy changes attempted"
+    fi
+    # Full strict execution additionally needs a complete lock with a real
+    # HTTPS uncompressed interpreter tar and all runtime/build artifacts.
+    record D strict-install blocked 'No complete independently pinned interpreter/dependency artifact lock supplied; sandbox probe is not a strict installation pass'
+}
+
+stage_d() (
+    set -Eeuo pipefail
+    if [[ ! -x ${INSTALL_BIN:-} ]]; then
+        record D optional skip 'No supplied workstation-built feature binary'
+        return 0
+    fi
+    local pinned=b29a0f402d09b851c0d0f6d7a2f23ceacfefbf46
+    if [[ ! -f $SESSION_ROOT/bin/install-feature/source-commit ]] || [[ $(<"$SESSION_ROOT/bin/install-feature/source-commit") != "$pinned" ]]; then
+        record D provenance blocked 'Feature binary needs the workstation-verified pinned source-commit manifest'
+        return 1
+    fi
+    cd_scope "$SESSION_ROOT/d"
+    # D selects an independent binary/state in its own subshell, never C's BIN.
+    # shellcheck disable=SC2031
+    export BIN=$INSTALL_BIN
+    export CAPYCTL_INSTALL_PYTHON_EXECUTABLE="$SG_ENV/bin/python3"
+    export CAPYCTL_INSTALL_PYTHON_VERSION=3.12.12
+    trap 'rc=$?; trap - EXIT; if [[ -f $ROOT/operations ]]; then while IFS= read -r operation; do cd_capture "d-exit-cancel-$operation" cli engine install cancel "$operation" --format json || :; cd_d_poll "$operation" "d-exit-settled-$operation" cancelled || :; done <"$ROOT/operations"; fi; if cd_capture d-exit-exists cli status deployment install-canary --format json; then cd_capture d-exit-stop cli stop deployment install-canary || :; ready install-canary d-exit-stopped stopped || :; fi; role_down || :; exit "$rc"' EXIT
+    cd_capture d-binary sha256sum "$BIN"
+    cd_capture d-version "$BIN" --version
+    cd_capture d-python "$CAPYCTL_INSTALL_PYTHON_EXECUTABLE" -c 'import sys; print(sys.version); assert sys.version_info[:3] == (3, 12, 12)'
+    local spec="$SESSION_ROOT/scripts/install-description.json"
+    [[ -f $spec ]] || spec="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/install-description.json"
+    cd_capture d-description sha256sum "$spec"
+    cp "$spec" "$ROOT/install-description.json"
+    spec="$ROOT/install-description.json"
+    local ns_rc=0
+    # Disposable namespaces only. No sysctl, cgroup delegation or packages are
+    # changed to make strict prerequisites appear available.
+    printf '%s\n' 'probe anonymous user+mount+network namespaces; undo by command exit; no persistent namespace or host rule' >"$ROOT/mutations.txt"
+    manifest_namespace d-probes
+    cd_capture d-user-namespaces unshare --user --map-current-user --mount --net true || ns_rc=$?
+    if (( ns_rc == 0 )); then
+        record D strict-namespaces observed 'Anonymous namespaces available: probe succeeded; not proof of full strict installer enforcement'
+    else
+        record D strict-namespaces blocked "Anonymous namespaces unavailable: probe exit=$ns_rc; no host changes attempted"
+    fi
+    cd_d_sandbox_probe
+    role_up
+    # A real closed strict description with no lock must refuse; no pretend
+    # lock or no-op strict build is substituted for full strict qualification.
+    jq '.install.mode = "strict"' "$spec" >"$ROOT/strict-no-lock.json"
+    cd_d_negative d-strict-no-lock strict cli engine install --file "$ROOT/strict-no-lock.json" --format json
+    cd_d_negative d-no-digest confirmation_required cli engine install --file "$spec" --yes --format json
+    cd_capture d-preview cli engine install --file "$spec" --format json
+    local digest operation destination name path
+    digest=$(cd_json "$EVIDENCE/d-preview.out" digest)
+    operation=$(cd_json "$EVIDENCE/d-preview.out" operation_id)
+    destination=$(cd_json "$EVIDENCE/d-preview.out" destination)
+    [[ $destination == "$XDG_DATA_HOME/capyctl/engine-installs/"* ]]
+    printf '%s\n' "$operation" >>"$ROOT/operations"
+    # Never status a pending preview: that abandons its confirmation.
+    # Use a real retained digest with changed bytes, not an invented digest
+    # whose absence would test I/O lookup rather than stale confirmation.
+    jq '.build.env.OMP_NUM_THREADS = "1"' "$spec" >"$ROOT/changed-description.json"
+    cd_d_negative d-stale-digest confirmation_stale cli engine install --file "$ROOT/changed-description.json" --confirm "$digest" --yes --format json
+    # The pinned service rejects changed bytes before dispatching start. Close
+    # that negative-test preview explicitly, then obtain separate fresh consent
+    # for the real build; never reuse potentially abandoned preview authority.
+    cd_capture d-negative-preview-cancel cli engine install cancel "$operation" --format json
+    cd_capture d-preview-confirmable cli engine install --file "$spec" --format json
+    digest=$(cd_json "$EVIDENCE/d-preview-confirmable.out" digest)
+    operation=$(cd_json "$EVIDENCE/d-preview-confirmable.out" operation_id)
+    destination=$(cd_json "$EVIDENCE/d-preview-confirmable.out" destination)
+    [[ $destination == "$XDG_DATA_HOME/capyctl/engine-installs/"* ]]
+    printf '%s\n' "$operation" >>"$ROOT/operations"
+    cd_capture d-confirm cli engine install --file "$spec" --confirm "$digest" --yes --format json
+    if ! cd_d_poll "$operation" d-install installed; then
+        record D installation fail 'Confirmed installation did not finish installed; inspect actual job result'
+        return 1
+    fi
+    jq -e '[.. | objects | select(has("registration_available")) | .registration_available] | any(. == true)' "$EVIDENCE/d-install-final.json" >/dev/null
+    cd_capture d-downloaded-artifacts python3 - "$destination/receipt.complete.json" "$SESSION_ROOT" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
+raw = Path(sys.argv[1]).read_bytes()
+receipt = json.loads(raw)
+def origin(value):
+    if value is None:
+        return None
+    value = value.replace(sys.argv[2], '/home/me/rental')
+    parsed = urlsplit(value)
+    if parsed.scheme in ('http', 'https'):
+        host = parsed.hostname or ''
+        if parsed.port:
+            host += ':' + str(parsed.port)
+        return urlunsplit((parsed.scheme, host, parsed.path, '', ''))
+    return value
+inputs = [{key: item.get(key) for key in ('identity', 'expected_sha256', 'observed_sha256', 'hash_coverage')} | {'origin': origin(item['origin'])} for item in receipt['inputs']]
+packages = [{key: item.get(key) for key in ('name', 'version', 'sha256')} | {'origin': origin(item.get('origin'))} for item in receipt['installed_packages']]
+print(json.dumps({'receipt_sha256': hashlib.sha256(raw).hexdigest(), 'inputs': inputs, 'installed_packages': packages, 'build_log_sha256': receipt['build_log_sha256'], 'result': receipt['result']}))
+PY
+    name=$(cd_json "$EVIDENCE/d-install-final.json" registration_name)
+    path="$destination/venv"
+    # Preserve the supplied handoff rather than eval'ing its shell text.
+    cd_capture d-handoff cli engine install status "$operation"
+    cd_capture d-register cli engine add "$path" --name "$name" --format json
+    cd_capture d-profile cli engine list --format json
+    write_deployment "$ROOT/deployment.json" install-canary "$name" "$MODEL_PATH"
+    cd_capture d-deploy cli deploy model --file "$ROOT/deployment.json"
+    cd_capture d-start cli start deployment install-canary --wait
+    ready install-canary d-ready
+    evidence d-install-canary install-canary
+    chat install-canary d-chat
+    record D installation pass 'Pinned standard installation completed; explicitly registered, deployed, Ready and authenticated canary answered'
+    cd_d_negative d-uninstall-in-use installation_in_use cli engine uninstall "$operation" --format json
+    cd_capture d-stop cli stop deployment install-canary
+    ready install-canary d-stopped stopped
+    cd_capture d-delete cli delete deployment install-canary --stop
+    cd_capture d-remove cli engine remove "$name"
+    cd_d_cancel "$spec"
+    cd_capture d-uninstall-preview cli engine uninstall "$operation" --format json
+    digest=$(cd_json "$EVIDENCE/d-uninstall-preview.out" digest)
+    cd_capture d-uninstall-confirm cli engine uninstall "$operation" --confirm "$digest" --yes --format json
+    cd_capture d-uninstall-absent test ! -e "$destination"
+    record D uninstall pass 'Fresh receipt-owned preview confirmed after deployment deletion/profile removal; destination absent'
+)
