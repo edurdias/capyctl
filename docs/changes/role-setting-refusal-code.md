@@ -42,7 +42,7 @@ qualification remains separate.
   allowed range or rule, consistently for YAML, `--set` and environment overrides.
   The shipped services do not restart on this configuration error. Real internal
   failures still use exit 13.
-  `capyctl validate` now uses `invalid_value` for an out-of-range value;
+  `capyctl validate config` now uses `invalid_value` for an out-of-range value;
   conflicting settings retain `unsupported_combination`.
 - **Hosts validate before connecting.** Whenever a `resource_policy` block
   exists, host startup now validates the whole published document, including

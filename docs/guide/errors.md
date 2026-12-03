@@ -112,7 +112,7 @@ A single out-of-range role setting reports `invalid value`, not
 `unsupported combination`, and its message has no `deploy:` prefix. Genuine
 conflicting settings still report `unsupported combination`; genuine internal,
 storage and I/O failures still report `internal` (exit 13). Invalid explicit
-configuration fails rather than falling back to defaults. `capyctl validate`
+configuration fails rather than falling back to defaults. `capyctl validate config`
 uses the diagnostic codes `invalid_value` and `unsupported_combination`,
 respectively; role starts use `invalid_config` for both.
 
