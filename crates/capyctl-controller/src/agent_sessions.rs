@@ -1042,7 +1042,9 @@ impl AgentSessions {
     /// running after `bound`. Each session is cancelled first and ends
     /// through its ordinary teardown (marked offline; SPEC §13: every claim
     /// is retained), after any hook it is running has finished. For the
-    /// server role's shutdown, once its listeners have stopped.
+    /// server role's shutdown, once its listeners have stopped. Installed
+    /// callbacks are released only after those tasks end, breaking their
+    /// ownership cycles through readiness and lifecycle command handles.
     pub async fn shutdown(&self, bound: Duration) {
         if let Ok(sessions) = self.sessions.lock() {
             for session in sessions.values() {
@@ -1050,6 +1052,21 @@ impl AgentSessions {
             }
         }
         self.tasks.join_within(bound).await;
+        // SPEC §4.3 / T04 T33: callbacks can own services which themselves
+        // retain these sessions and the primary store. No session can call
+        // them now; let SQLite close naturally before custody is released.
+        if let Ok(mut installed) = self.drain_hook.lock() {
+            installed.take();
+        }
+        if let Ok(mut installed) = self.unresponsive_hook.lock() {
+            installed.take();
+        }
+        if let Ok(mut installed) = self.exit_hook.lock() {
+            installed.take();
+        }
+        if let Ok(mut installed) = self.retirements.lock() {
+            installed.take();
+        }
     }
     /// Owner decision 2026-09-23: what suspends dispatch to a host whose
     /// heartbeats went silent past the suspend bound. Without one the readiness

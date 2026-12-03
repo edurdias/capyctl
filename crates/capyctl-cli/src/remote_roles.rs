@@ -537,6 +537,12 @@ const QUEUE_POLICY_REFRESH: Duration = Duration::from_secs(5);
 
 /// Aborts a supervision task when dropped, so it ends with the role.
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
+impl AbortOnDrop {
+    async fn join(mut self) {
+        self.0.abort();
+        let _ = (&mut self.0).await;
+    }
+}
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
         self.0.abort();
@@ -887,7 +893,7 @@ async fn serve_server(
     // SPEC §10 step 1, §16.2 (W10 gap b): waiting requests are bounded by the
     // hosts' published `resource_policy.queue` (the tightest of them), read
     // again as hosts enroll and publish.
-    let _queue_limits = {
+    let queue_limits = {
         let (controller, inflight, sessions) =
             (controller.clone(), inflight.clone(), sessions.clone());
         AbortOnDrop(tokio::spawn(async move {
@@ -1097,6 +1103,7 @@ async fn serve_server(
     };
     if let Some(result) = failed {
         listeners.abort();
+        queue_limits.join().await;
         supervision
             .join(crate::shutdown::SUPERVISION_JOIN_BOUND)
             .await;
@@ -1115,8 +1122,15 @@ async fn serve_server(
     let started = std::time::Instant::now();
     let drain = admission.drain_unless(bound, signals.forced()).await;
     stop.send_replace(true);
-    let _ = crate::shutdown::join_listeners(&mut listeners).await;
-    listeners.abort();
+    if crate::shutdown::join_listeners(&mut listeners)
+        .await
+        .is_none()
+    {
+        listeners.abort();
+        let _ = listeners.await;
+    }
+    // ADR 0015 invariant 6: release this task's lifecycle/session handles too.
+    queue_limits.join().await;
     // ADR 0015 invariant 6: nothing the role started outlives it. The
     // supervisors finish their pass and are joined, then every host session
     // ends through its teardown (claims retained, SPEC §13), then the
@@ -1599,6 +1613,7 @@ async fn serve_host(
         None => session.await,
     }
     .map_err(|_| host_revoked(&host))?;
+    updates.stop_host_admin();
     // ADR 0037 §8: a stopping role flushes its spans for at most 2 seconds.
     capyctl_agent::host_tracing::get().shutdown().await;
     Ok(

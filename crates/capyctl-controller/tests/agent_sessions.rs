@@ -106,6 +106,48 @@ impl capyctl_agent::session::SessionExecution for JournalExecutor {
         })
     }
 }
+
+// T04 T33: joining sessions must release callback-owned readiness and custody,
+// not just stop work while retaining an owner cycle until process exit.
+#[tokio::test]
+async fn shutdown_releases_readiness_callbacks_and_primary_owner() {
+    let directory = directory();
+    let owner = Arc::new(Mutex::new(
+        OwnedCoordinatorState::open(directory.path()).unwrap(),
+    ));
+    let weak_owner = Arc::downgrade(&owner);
+    let authority = Arc::new(EnrollmentAuthority::new(
+        owner.clone(),
+        CertificateAuthority::generate(now()).unwrap(),
+    ));
+    let sessions = AgentSessions::new(authority.clone());
+    let supervisor = capyctl_controller::remote_readiness::RemoteReadiness::new(
+        owner.clone(),
+        sessions.clone(),
+        authority.controller_id(),
+        Default::default(),
+    );
+    let weak_supervisor = Arc::downgrade(&supervisor);
+    let draining = supervisor.clone();
+    sessions.on_host_draining(Arc::new(move |host| draining.suspend_host(host)));
+    let unresponsive = supervisor.clone();
+    sessions.on_host_unresponsive(Arc::new(move |host| {
+        unresponsive.suspend_unresponsive_host(host);
+    }));
+    sessions.shutdown(Duration::from_secs(1)).await;
+    drop(supervisor);
+    drop(sessions);
+    drop(authority);
+    drop(owner);
+    assert!(
+        weak_supervisor.upgrade().is_none(),
+        "readiness callback cycle"
+    );
+    assert!(
+        weak_owner.upgrade().is_none(),
+        "store must close before custody drops"
+    );
+}
 // T05 T06 T33 T34: actual mTLS, persistent identity, fencing, active revocation.
 #[tokio::test]
 async fn outbound_reconnect_fences_old_stream_and_revocation_closes_current() {
