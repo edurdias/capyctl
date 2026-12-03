@@ -234,6 +234,16 @@ pub(super) fn check(
         );
         return false;
     }
+    if !before.is_file() {
+        report.check(
+            "configuration",
+            "refused",
+            "invalid_config",
+            format!("role document {} is not a regular file", path.display()),
+            2,
+        );
+        return false;
+    }
     let opened = match readonly::open_readonly(path) {
         Ok(opened) => opened,
         Err(error) => {

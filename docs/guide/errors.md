@@ -3,9 +3,10 @@
 Every CapyCTL command exits 0 on success. On failure it prints one line to
 standard error, `error [<code>]: <message>`, and exits with the status below.
 With `--format json` the error is a JSON object with `code` and `message`.
-`preflight` is different: normal negative results still print their complete
-report to standard output, with `checks[]` and `refusals[]` in JSON. I use its
-exit status together with that report, not a missing JSON/error line.
+`preflight` is different: negative results and inspection failures still print
+their complete report to standard output, with `code`, `checks[]` and
+`refusals[]` in JSON. I use its exit status together with that report, not a
+missing JSON/error line.
 
 TensorRT-LLM is held out of 0.2.0.
 Registration reports exit 5 with the reason below. Explicit local-engine
@@ -704,10 +705,11 @@ describes the non-writing checks and their instant-of-check guarantee.
 | 28 | `inspection_requires_recovery` | A stable nonempty WAL or rollback journal requires normal startup recovery; preflight neither recovers nor ignores it. |
 | 28 | `inspection_unavailable`, `inspection_inaccessible`, `inspection_document_link` | The filesystem, no-follow kernel boundary or file access cannot support this inspection. A role-document link is named as a link, not a no-atime failure. |
 | 28 | `registration_presence_unknown` | A relevant registration path cannot be inspected safely; its would-copy decision is unknown. |
-| 13 | `internal` | A store or unexpected I/O/internal failure occurred. Invalid SQLite is a predicted store failure, not temporary unavailability. I investigate the named path and cause. |
+| 13 | `internal` | Verdict `refused` predicts a startup store failure, including invalid SQLite; verdict `failed` means an unexpected I/O/internal failure occurred inside preflight. I investigate the named path and cause, without treating an inspection failure as a startup prediction. |
 | 0 | `inspection_atime_may_change` | A readable non-owned file required an ordinary read-only fallback. Its exact path is listed in `access.atime_may_have_changed`; only access time is excluded from the no-modification guarantee there. |
 
-Exit 28 is `preflight_unavailable`, distinct from retry status 6. I follow the
+Exit 28 emits top-level `code: preflight_unavailable`, distinct from retry
+status 6; the checks retain the specific unavailable cause. I follow the
 [supervisor action](../operations/install.md#exit-status-and-supervisor-action)
 for environments where a determinate preflight result is unreachable: I
 leave registrations alone, start normally under my outer lock, and read

@@ -1644,9 +1644,10 @@ capyctl preflight --state-dir /home/me/.local/state/capyctl-server --role server
 ```
 
 Text is the default, including in a pipe; JSON is explicit (ADR 0021). Both
-formats start with an overall verdict: `accepted`, `refused`, `retry`, or
-`unavailable`. Accepted means the inspected startup checks passed at that
-instant, not that a role is certain to finish starting.
+formats start with an overall verdict: `accepted`, `refused`, `retry`,
+`unavailable`, or `failed`. Refused predicts a startup refusal; failed means
+preflight itself failed to complete an inspection. Accepted means the inspected
+startup checks passed at that instant, not that a role is certain to finish starting.
 
 Standalone inspects `<root>/server/srv.sqlite3` and
 `<root>/server/controller.lock`; server uses those names directly under its
@@ -1715,7 +1716,7 @@ record therefore remains `unknown`/exit 28 rather than `held` when the exact
 state root cannot be established. Inaccessible mount information also
 makes ownership unavailable.
 
-I inspect a normal stopped-role WAL store directly: absent or empty `-wal`
+I inspect a cleanly closed WAL store directly: absent or empty `-wal`
 makes the main database authoritative unless a nonempty rollback journal
 needs recovery. SQLite reads that image with `mode=ro&immutable=1`, without
 locking, sidecars or checkpointing. Database and sidecar signatures,
@@ -1724,6 +1725,16 @@ Held ownership or changed observations mean `retry`/exit 6. A stable
 nonempty WAL or journal without a positively identified owner means
 `unavailable`/exit 28: normal startup must recover it; preflight cannot
 declare it compatible.
+
+A normal standalone stop closes its store and removes or empties its WAL.
+**The current server shutdown retains store connections until process exit:
+an initialized server leaves a nonempty WAL after a normal stop, so its
+preflight reports exit 28 even though the role stopped successfully.** I
+still use `--role server` for the path and configuration checks it can answer.
+For initialized server state, I leave registrations alone and read the
+server's result from its normal start under my supervisor's outer lock;
+another normal stop does not make preflight return 0. I do not delete or
+truncate the WAL to force an inspection result.
 
 #### Exit status and supervisor action
 
@@ -1735,7 +1746,7 @@ Normal negative results still print the report, including JSON:
 | 2 | `refused` | The named configuration/path rule refuses, or server startup maps a controller-state fault to its existing `invalid_config` class. |
 | 5 | `refused` | The store is newer or has incompatible released-v59 lineage. |
 | 6 | `retry` | Ownership is positively held, or evidence changed during this inspection. |
-| 13 | `refused` | A store, unexpected I/O or internal failure occurred, including invalid SQLite. |
+| 13 | `refused` or `failed` | `refused` predicts a startup store failure, including invalid SQLite; `failed` identifies an unexpected I/O/internal failure in preflight itself. |
 | 28 | `unavailable` | `preflight_unavailable`: the environment or unrecovered store prevents a decision here. |
 
 Checks stop where startup would refuse; later facts can remain unknown.
@@ -1759,7 +1770,8 @@ Null means unobserved or indeterminate, never false:
 
 | Field | Meaning |
 |---|---|
-| `schema_version`, `verdict` | Report schema and overall `accepted`, `refused`, `retry` or `unavailable` decision. |
+| `schema_version`, `verdict` | Report schema and overall `accepted`, `refused`, `retry`, `unavailable` or `failed` decision. |
+| `code` | Overall negative code, or null on acceptance. Exit 28 always emits `preflight_unavailable`; `checks[]` and `refusals[]` retain its specific cause. |
 | `binary.version`, `binary.store_min`, `binary.store_max` | Binary version and supported migration-stamp range. |
 | `state_dir`, `role` | Effective root and selected `standalone` or `server` role. |
 | `store.path`, `store.exists`, `store.stamp` | Database path, observed presence and maximum migration stamp. |

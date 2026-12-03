@@ -6,9 +6,11 @@ I report the binary's store range, migration stamp, released-v59 lineage,
 compatibility and pending migrations, startup path rules, registration
 presence/would-copy decisions and kernel controller-lock observations. Normal
 refusals still produce the report, with `schema_version: 1` and an overall
-accepted, refused, retry or unavailable verdict. I reserve exit 6 for a
-positively held owner or changing evidence; exit 28 (`preflight_unavailable`)
-means the environment or unrecovered store prevents a decision here.
+accepted, refused, retry, unavailable or failed verdict. An internal preflight
+failure is `failed`, not a predicted startup refusal. I reserve exit 6 for a
+positively held owner or changing evidence; exit 28 emits the top-level
+`preflight_unavailable` code when the environment or unrecovered store prevents
+a decision here, while checks retain its specific cause.
 I apply startup's configuration selection and override precedence, including
 `CAPYCTL_CONFIG` and `--set`, using the same pure setting checks.
 Missing implicit defaults are validated in memory, not generated.
@@ -21,6 +23,11 @@ decision; I compare database, sidecar, directory-custody and ownership
 observations before and after reading. Nonempty WAL/journals, held ownership
 or changing observations remain unknown, with recovery-required and retry
 results kept distinct. The answer is for that instant, not a reservation.
+An initialized server currently leaves a nonempty WAL after a normal stop,
+so its preflight reports 28. I keep `--role server` for its path and
+configuration checks and read acceptance from the normal server start,
+without replacing registrations first. A normal standalone stop closes its
+store and removes or empties its WAL.
 I neither take controller ownership nor create, repair, chmod, migrate,
 copy registrations, initialize sessions, refresh runtime helpers, probe engines
 or contact hosts. The existing newer-store and prerelease-lineage messages
@@ -40,6 +47,9 @@ missing, empty, older/current/newer, lineage, unsafe-path, held-lock, live WAL,
 hot-journal and planned-permission cases, plus a read-only mount check when
 private mounts are permitted. CPU and Fake-engine tests are not engine or
 hardware qualification.
+The local fast gate provisions protected scratch and runs the preflight
+integration target explicitly. Missing supported scratch fails unless an
+explicit test-only opt-out is set; capability-specific probes remain optional.
 I still need the release's live engine and hardware checks; this offline
 inspection changes neither their status nor their qualification requirements.
 

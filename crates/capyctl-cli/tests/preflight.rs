@@ -1,5 +1,12 @@
 //! Issue #360 / T01 T03 T04 T33 T37: subprocess inspection must leave the
 //! complete state tree and its private parent unchanged, including sidecars.
+//!
+//! CAPYCTL_PREFLIGHT_TEST_ROOT selects scratch on ext4/XFS/Btrfs/tmpfs/ramfs/F2FS,
+//! with no symlink or group/other-writable ancestors (for example /home/me).
+//! Missing usable supported scratch fails by default. Set
+//! CAPYCTL_PREFLIGHT_ALLOW_MISSING_TEST_ROOT=1 only to explicitly skip those
+//! cases on unsuitable hosts. Unsupported-filesystem and capability probes
+//! remain optional. scripts/ci-local.sh supplies fresh protected scratch.
 mod support;
 
 use std::collections::BTreeMap;
@@ -20,7 +27,7 @@ macro_rules! fixture {
         match protected_fixture(true) {
             Some(directory) => directory,
             None => {
-                eprintln!("SKIP: no protected supported test scratch; set CAPYCTL_PREFLIGHT_TEST_ROOT to ext4/XFS/Btrfs/tmpfs/ramfs/F2FS storage");
+                eprintln!("SKIP: no protected supported test scratch (CAPYCTL_PREFLIGHT_ALLOW_MISSING_TEST_ROOT=1)");
                 return;
             }
         }
@@ -49,7 +56,34 @@ fn protected_fixture(supported: bool) -> Option<tempfile::TempDir> {
         Some(PathBuf::from(env!("CARGO_TARGET_TMPDIR"))),
         Some(std::env::temp_dir()),
     ];
-    for base in bases.into_iter().flatten() {
+    let directory = protected_fixture_in(supported, bases.into_iter().flatten());
+    require_supported_fixture(
+        directory,
+        supported,
+        std::env::var_os("CAPYCTL_PREFLIGHT_ALLOW_MISSING_TEST_ROOT").as_deref()
+            == Some(std::ffi::OsStr::new("1")),
+    )
+}
+
+fn require_supported_fixture(
+    directory: Option<tempfile::TempDir>,
+    supported: bool,
+    allow_missing: bool,
+) -> Option<tempfile::TempDir> {
+    assert!(
+        directory.is_some() || !supported || allow_missing,
+        "no protected supported test scratch; set CAPYCTL_PREFLIGHT_TEST_ROOT to \
+         protected ext4/XFS/Btrfs/tmpfs/ramfs/F2FS storage, or explicitly opt out \
+         with CAPYCTL_PREFLIGHT_ALLOW_MISSING_TEST_ROOT=1"
+    );
+    directory
+}
+
+fn protected_fixture_in(
+    supported: bool,
+    bases: impl IntoIterator<Item = PathBuf>,
+) -> Option<tempfile::TempDir> {
+    for base in bases {
         let Ok(directory) = tempfile::Builder::new()
             .prefix("capyctl-preflight-")
             .tempdir_in(base)
@@ -74,6 +108,25 @@ fn protected_fixture(supported: bool) -> Option<tempfile::TempDir> {
         }
     }
     None
+}
+
+#[test]
+#[should_panic(expected = "no protected supported test scratch")]
+fn missing_supported_fixture_fails_by_default() {
+    let directory = protected_fixture_in(true, []);
+    require_supported_fixture(directory, true, false);
+}
+
+#[test]
+fn missing_supported_fixture_allows_explicit_opt_out() {
+    let directory = protected_fixture_in(true, []);
+    assert!(require_supported_fixture(directory, true, true).is_none());
+}
+
+#[test]
+fn missing_unsupported_filesystem_probe_remains_optional() {
+    let directory = protected_fixture_in(false, []);
+    assert!(require_supported_fixture(directory, false, false).is_none());
 }
 fn mkdir(path: &Path) {
     let mut missing = Vec::new();
@@ -245,6 +298,7 @@ fn assert_not_quiescent(value: &Value, status: i32) {
 fn assert_requires_recovery(value: &Value, status: i32) {
     assert_eq!(status, 28, "{value}");
     assert_eq!(value["verdict"], "unavailable");
+    assert_eq!(value["code"], "preflight_unavailable", "{value}");
     assert_eq!(value["store"]["stamp"], Value::Null);
     assert_eq!(value["store"]["compatibility"], "unknown");
     if complete_visibility() {
@@ -281,6 +335,7 @@ fn inspection_visible(value: &Value, status: i32) -> bool {
         assert_eq!(value["store"]["stamp"], Value::Null);
         assert_eq!(value["store"]["compatibility"], "unknown");
         assert_eq!(status, 28);
+        assert_eq!(value["code"], "preflight_unavailable", "{value}");
         assert!(
             code(value, "ownership_visibility_restricted") || code(value, "ownership_unavailable")
         );
@@ -291,6 +346,7 @@ fn inspection_visible(value: &Value, status: i32) -> bool {
 fn determinate_exit(value: &Value, status: i32) {
     if inspection_visible(value, status) {
         assert_eq!(status, 0);
+        assert_eq!(value["code"], Value::Null, "{value}");
     }
 }
 

@@ -1066,7 +1066,10 @@ the read. Nonempty WAL/journal data, held ownership or changing evidence
 MUST leave compatibility unknown. Inaccessible or ambiguous evidence MUST
 remain unknown, not imply acceptance. Text is the default and JSON is
 explicit (ADR 0021); both MUST include an overall verdict and normal negative
-results MUST still print a report with `schema_version: 1`.
+results MUST still print a report with `schema_version: 1`. An inspection
+failure MUST have verdict `failed`, distinct from a predicted startup
+refusal's `refused`. Exit 28 MUST emit top-level `code: preflight_unavailable`
+while preserving the specific unavailable cause in its checks.
 
 Preflight exits are 0 for completed inspected checks with no predicted
 refusal, 2 for startup's `invalid_config` refusals, 5 for incompatible stores, 6 for

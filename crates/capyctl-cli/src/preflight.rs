@@ -26,11 +26,15 @@ const UNAVAILABLE: u8 = crate::output::ExitCode::PREFLIGHT_UNAVAILABLE.0 as u8;
 struct Report {
     value: Value,
     exit: u8,
+    inspection_failed: bool,
 }
 
 impl Report {
     fn check(&mut self, name: &str, result: &str, code: &str, detail: impl Into<String>, exit: u8) {
         let detail = detail.into();
+        if exit == 13 && result == "unknown" {
+            self.inspection_failed = true;
+        }
         if exit != 0
             && self.value["refusals"].as_array().is_some_and(|refusals| {
                 refusals.iter().any(|refusal| {
@@ -107,8 +111,17 @@ impl Report {
             0 => "accepted",
             6 => "retry",
             UNAVAILABLE => "unavailable",
+            13 if self.inspection_failed => "failed",
             _ => "refused",
         });
+        self.value["code"] = if self.exit == UNAVAILABLE {
+            json!("preflight_unavailable")
+        } else {
+            self.value["refusals"]
+                .as_array()
+                .and_then(|refusals| refusals.iter().find(|refusal| refusal["exit"] == self.exit))
+                .map_or(Value::Null, |refusal| refusal["code"].clone())
+        };
         (self.value, self.exit)
     }
 }
@@ -719,6 +732,7 @@ pub fn execute(
             ]
         }),
         exit: 0,
+        inspection_failed: false,
     };
     let standalone = role == PreflightRole::Standalone;
     // Use the most permissive real repair boundary until configuration tells
@@ -838,7 +852,7 @@ pub fn render(value: &Value) -> String {
         ),
         &json!({
             "binary_version":value["binary"]["version"],"store_min":value["binary"]["store_min"],"store_max":value["binary"]["store_max"],
-            "verdict":value["verdict"],"schema_version":value["schema_version"],
+            "verdict":value["verdict"],"code":value["code"],"schema_version":value["schema_version"],
             "state_dir":value["state_dir"],"role":value["role"],"store":value["store"],
             "path":value["path"],"ownership":value["ownership"],"registrations":value["registrations"],"access":value["access"],
         }),
@@ -875,6 +889,7 @@ mod tests {
         let mut report = Report {
             value: json!({"checks":[],"refusals":[]}),
             exit: 0,
+            inspection_failed: false,
         };
         for (index, (exit, expected)) in
             [(28, 28), (6, 6), (2, 2), (5, 5), (13, 13), (5, 13), (2, 13)]
@@ -899,6 +914,7 @@ mod tests {
         let mut report = Report {
             value: json!({"checks":[],"refusals":[]}),
             exit: 0,
+            inspection_failed: false,
         };
         for check in ["state", "database", "wal"] {
             report.check(
@@ -914,6 +930,57 @@ mod tests {
         assert_eq!(exit, 2);
         assert_eq!(value["schema_version"], 1);
         assert_eq!(value["verdict"], "refused");
+    }
+
+    // T03 T33: an inspection fault is not a prediction that startup refuses.
+    #[test]
+    fn internal_inspection_failure_is_distinct_from_predicted_store_failure() {
+        for predicted in [true, false] {
+            let mut report = Report {
+                value: json!({"checks":[],"refusals":[]}),
+                exit: 0,
+                inspection_failed: false,
+            };
+            if predicted {
+                report.check("store", "refused", "internal", "startup would fail", 13);
+            } else {
+                report.io("store", io::Error::other("inspection read failed"));
+            }
+            let (value, exit) = report.finish();
+            assert_eq!(exit, 13);
+            assert_eq!(
+                value["verdict"],
+                if predicted { "refused" } else { "failed" }
+            );
+            assert_eq!(value["code"], "internal");
+            assert!(render(&value).starts_with(&format!(
+                "State preflight: {} (snapshot only)",
+                value["verdict"].as_str().unwrap()
+            )));
+        }
+    }
+
+    // T03 T37: the summary uses the documented code without losing its cause.
+    #[test]
+    fn unavailable_report_emits_its_exit_code_and_specific_cause() {
+        let mut report = Report {
+            value: json!({"checks":[],"refusals":[]}),
+            exit: 0,
+            inspection_failed: false,
+        };
+        report.check(
+            "store",
+            "unknown",
+            "inspection_requires_recovery",
+            "nonempty WAL",
+            28,
+        );
+        let (value, exit) = report.finish();
+        assert_eq!(exit, 28);
+        assert_eq!(value["verdict"], "unavailable");
+        assert_eq!(value["code"], "preflight_unavailable");
+        assert_eq!(value["refusals"][0]["code"], "inspection_requires_recovery");
+        assert!(render(&value).contains("preflight_unavailable"));
     }
 
     // T03 T33: absence and inaccessible evidence are distinct; a changed

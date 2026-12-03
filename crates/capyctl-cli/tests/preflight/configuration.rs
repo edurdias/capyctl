@@ -668,6 +668,34 @@ fn compare_start(
     Some(value)
 }
 
+// T03 T37: document type is a startup configuration refusal, not an I/O fault
+// inside inspection. The preflight snapshot must remain completely unchanged.
+#[test]
+fn directory_role_documents_match_actual_start_invalid_config() {
+    for role in ["standalone", "server"] {
+        let parent = fixture!();
+        let root = parent.path().join("state");
+        let config = parent.path().join("role-directory");
+        mkdir(&config);
+        age_access(&config);
+        age_access(parent.path());
+        let (value, status) = checked_invocation(
+            parent.path(),
+            &mut invocation(parent.path(), &root, &config, role),
+        );
+        assert_eq!(status, 2, "{value}");
+        assert_eq!(value["verdict"], "refused", "{value}");
+        assert_eq!(value["code"], "invalid_config", "{value}");
+        assert!(code(&value, "invalid_config"), "{value}");
+        startup::run(
+            startup::invocation(parent.path(), &root, role).env("CAPYCTL_CONFIG", &config),
+            role,
+            2,
+            Some("invalid_config"),
+        );
+    }
+}
+
 // T01 T03 T37: predictions are checked against a real role, not another
 // invocation of a validator. Both commands see the same initially absent root.
 #[test]

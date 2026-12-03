@@ -2057,8 +2057,10 @@ async fn start_standalone_in(
         (
             capyctl_config::remote_roles::switch_drain_timeout(&document["server"])
                 .map_err(server_invalid)?,
+            // SPEC §6.5 (W5): `server.lifecycle_defaults`, off unless named.
             capyctl_config::remote_roles::idle_timeouts(&document["server"])
                 .map_err(server_invalid)?,
+            // SPEC §17 (M80): `server.observability.timing_header`, off unless set.
             capyctl_config::remote_roles::timing_header(&document["server"])
                 .map_err(server_invalid)?,
             ignored.iter().map(ToString::to_string).collect::<Vec<_>>(),

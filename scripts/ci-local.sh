@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Run the CI "CPU checks" job locally, in CI's order and with CI's shape
-# (4 cores, 16 GB when systemd-run is usable, pinned shellcheck, fixture archive).
-# --deep adds the integration suites, unlimited by default; --ci-shape limits them too.
+# Run CI "CPU checks" locally, plus the state-preflight integration target,
+# in CI's shape (4 cores, 16 GB when systemd-run is usable, pinned fixtures).
+# --deep adds the other integration suites, unlimited by default; --ci-shape limits them too.
 #
 # Usage: scripts/ci-local.sh [--deep] [--ci-shape] [--no-limits] [--only STEP] [--list]
 set -euo pipefail
@@ -52,6 +52,62 @@ if [ -n "$only" ]; then
   found=0
   for s in "${STEPS[@]}"; do [ "$s" = "$only" ] && found=1; done
   [ "$found" = 1 ] || { echo "unknown step: $only (see --list)" >&2; exit 2; }
+fi
+
+if [ -z "$only" ] || [ "$only" = unit ] || is_deep "$only"; then
+# Never repair caller directories or use /tmp: even a 0700 child there has an
+# unsafe ancestor. A caller-selected root is authoritative; otherwise try only
+# existing protected bases. Python is already required by the runtime step.
+preflight_scratch="$(python3 - <<'PY'
+import os
+from pathlib import Path
+import stat
+import subprocess
+import tempfile
+
+def accepted(base):
+    if not base.is_absolute() or any(part == ".." for part in base.parts):
+        return False
+    for path in (base, *base.parents):
+        info = path.lstat()
+        if (not stat.S_ISDIR(info.st_mode)
+                or info.st_uid not in (0, os.getuid())
+                or info.st_mode & 0o022
+                or (info.st_uid == os.getuid() and not info.st_mode & 0o100)):
+            return False
+    magic = subprocess.check_output(
+        ["stat", "-f", "-c", "%t", "--", str(base)], text=True
+    ).strip()
+    return int(magic, 16) in (
+        0xef53, 0x58465342, 0x9123683e, 0x01021994, 0x858458f6, 0xf2f52010
+    )
+
+selected = os.environ.get("CAPYCTL_PREFLIGHT_TEST_ROOT")
+bases = [selected] if selected is not None else [
+    os.environ.get("XDG_RUNTIME_DIR"), os.environ.get("HOME"),
+    f"/run/user/{os.getuid()}", os.getcwd(),
+]
+for base in filter(None, bases):
+    try:
+        if accepted(Path(base)):
+            scratch = tempfile.mkdtemp(prefix="capyctl-preflight-ci-", dir=str(Path(base)))
+            os.chmod(scratch, 0o700)
+            print(scratch)
+            break
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        continue
+else:
+    raise SystemExit(
+        "ci-local: no protected supported scratch base; set "
+        "CAPYCTL_PREFLIGHT_TEST_ROOT to an existing writable directory on "
+        "ext4/XFS/Btrfs/tmpfs/ramfs/F2FS with protected, non-symlink ancestors"
+    )
+PY
+)" || exit 1
+trap 'rm -rf -- "$preflight_scratch"' EXIT
+export CAPYCTL_PREFLIGHT_TEST_ROOT="$preflight_scratch"
+# A verification gate must not inherit an opt-out that hides missing coverage.
+unset CAPYCTL_PREFLIGHT_ALLOW_MISSING_TEST_ROOT
 fi
 
 # Limits: taskset to 4 cores, systemd-run scope with MemoryMax=16G when usable.
@@ -113,7 +169,10 @@ pinned_shellcheck() {
 step_fmt() { limited cargo fmt --all --check; }
 step_name() { scripts/check-name.sh; }
 step_clippy() { limited cargo clippy --workspace --all-targets --locked -- -D warnings; }
-step_unit() { limited cargo test --workspace --lib --bins --locked --no-fail-fast; }
+step_unit() {
+  limited cargo test --workspace --lib --bins --locked --no-fail-fast &&
+    limited cargo test -p capyctl-cli --test preflight --locked --no-fail-fast -- --nocapture
+}
 step_core() {
   deep_limited cargo test "${CORE_PKGS[@]}" --all-targets --no-fail-fast --locked -- --test-threads=4
 }
