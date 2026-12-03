@@ -584,17 +584,18 @@ fn source_creation_separates_readable_content_and_private_state_under_umask() {
             assert_eq!(reused.materialize(&source).await.unwrap(), bytes);
             assert_eq!(f.requests("/api/models/").len(), listings);
             let narrowed = hf(vec!["*.json"], false);
+            let controls_before =
+                [".verified", ".lock", ".manifest"].map(|suffix| (suffix, f.state_files(suffix)));
             reused.materialize(&narrowed).await.unwrap();
             assert_source_tree(&reused.directory(&narrowed).unwrap(), false);
-            for suffix in [".verified", ".lock", ".manifest"] {
+            for (suffix, before) in controls_before {
+                let after = f.state_files(suffix);
                 assert!(
-                    f.state_files(suffix)
-                        .iter()
-                        .any(|path| !existing.iter().any(|(old, _)| old == path)),
+                    after.iter().any(|path| !before.contains(path)),
                     "a new {suffix} is created in the legacy store"
                 );
-                for path in f.state_files(suffix) {
-                    if !existing.iter().any(|(old, _)| old == &path) {
+                for path in after {
+                    if !before.contains(&path) {
                         assert_eq!(
                             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
                             0o600,

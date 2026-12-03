@@ -568,6 +568,9 @@ I run `capyctl prune sources` as the account that manages the store, including
 for a dry-run: it must read the private control files. A different account that
 can read model weights can still be refused permission to inspect or prune the
 store.
+A role running under a different account cannot read a new store's private
+control files or recognize those downloads as verified, so I give it its own
+store for fetches instead (as was already necessary under the packaged units).
 
 ### User services
 
