@@ -212,7 +212,7 @@ curl -fsSL https://edurdias.github.io/capyctl/install.sh | sudo sh -s -- --syste
 A downloaded copy takes the same options: `sh install.sh --version <version>`.
 
 **Choosing a release.** `--version` is optional (for example
-`--version v0.2.0`; the leading `v` is optional). GitHub's "latest release"
+`--version v0.2.1`; the leading `v` is optional). GitHub's "latest release"
 never resolves to a pre-release or a draft, so a release candidate is
 installed only by naming it.
 
@@ -295,8 +295,7 @@ to hold the same lock and, when absent, its empty lock file. Standalone's winner
 keeps its existing first-run root and server/database permission repairs, now
 under the guard. Server keeps its existing strict permission requirements.
 Protected ancestors above the repairable state root must still be safe.
-Single-owner startup otherwise prepares the same files and sessions
-(SPEC §§13.2, 15.2; ADR 0002).
+Single-owner startup otherwise prepares the same files and sessions.
 
 A directory whose own permissions prevent reaching or creating the lock is the
 one permission repair that ownership-first startup cannot make. The refusal
@@ -1506,7 +1505,7 @@ tar -C /var/lib/capyctl -czf /var/backups/capyctl-host-$(date +%Y%m%d%H%M).tar.g
   --warning=no-file-ignored host
 
 # Replace the binary (and refresh the installed unit).
-sh install.sh --system --version 0.2.0 --systemd host
+sh install.sh --system --version 0.2.1 --systemd host
 capyctl validate config --file /etc/capyctl/host.yaml
 
 systemctl start capyctl-host                      # re-attaches running engines
@@ -1527,7 +1526,7 @@ I also replace or disable older copies used by supervisors and direct launches.
 The early-lock fix uses the same lock location, inode and flock semantics as
 older releases, but an old contender can still write before attempting it. I
 never rely on the new winner to make an old duplicate start safe. The fix changes
-no protocol, migration stamp, schema or durable session format (ADR 0017 §2).
+no protocol, migration stamp, schema or durable session format.
 
 After a restart, check that each deployment is back to its prior state
 (`capyctl status deployment <id>`). If one is not, read its status reason before
@@ -1643,7 +1642,7 @@ capyctl preflight --state-dir /home/me/.local/state/capyctl --role standalone \
 capyctl preflight --state-dir /home/me/.local/state/capyctl-server --role server --json
 ```
 
-Text is the default, including in a pipe; JSON is explicit (ADR 0021). Both
+Text is the default, including in a pipe; JSON is explicit. Both
 formats start with an overall verdict: `accepted`, `refused`, `retry`,
 `unavailable`, or `failed`. Refused predicts a startup refusal; failed means
 preflight itself failed to complete an inspection. Accepted means the inspected
