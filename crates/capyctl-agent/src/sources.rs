@@ -655,8 +655,14 @@ impl SourceStore {
 
     async fn run(&self, key: &str, source: &ModelSource, job: &Job) -> Result<u64, SourceFailure> {
         let id = Self::id(key);
-        // SPEC §13.3 / ADR 0014 §7: only this account writes the sources store.
-        // Set modes only on directories we create; preserve existing stores.
+        // SPEC §13.3 / ADR 0014 §7: content is not writable by other accounts;
+        // bookkeeping is private. Preserve modes on existing directories.
+        let sources = self.store.join(capyctl_config::model_source::SOURCES_DIR);
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o755)
+            .create(&sources)
+            .map_err(|error| self.store_failure("creating", "store directory", &sources, error))?;
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -954,7 +960,7 @@ impl SourceStore {
         let tree = partial.join("tree");
         fs::DirBuilder::new()
             .recursive(true)
-            .mode(0o700)
+            .mode(0o755)
             .create(&tree)
             .map_err(|error| self.store_failure("creating", "store directory", &tree, error))?;
         let (bytes, files, fetched) = match source {
@@ -1125,7 +1131,7 @@ impl SourceStore {
         if let Some(parent) = destination.parent() {
             fs::DirBuilder::new()
                 .recursive(true)
-                .mode(0o700)
+                .mode(0o755)
                 .create(parent)
                 .map_err(|error| {
                     io_failure("creating", &payload_object(Some(&file.path)), error)
@@ -1225,7 +1231,7 @@ impl SourceStore {
                     .create(true)
                     .write(true)
                     .truncate(true)
-                    .mode(0o600)
+                    .mode(0o644)
                     .open(part)
                     .map_err(|error| {
                         io_failure("creating", &payload_object(repository_path), error)
@@ -1261,7 +1267,7 @@ impl SourceStore {
             .write(true)
             .truncate(offset == 0)
             .append(offset > 0)
-            .mode(0o600)
+            .mode(0o644)
             .open(part)
             .map_err(|error| io_failure("creating", &payload_object(repository_path), error))?;
         let mut stream = response.bytes_stream();
@@ -1434,7 +1440,7 @@ impl SourceStore {
         })?;
         fs::DirBuilder::new()
             .recursive(true)
-            .mode(0o700)
+            .mode(0o755)
             .create(parent)
             .map_err(|error| self.store_failure("creating", "store directory", parent, error))?;
         let manifest_path = self.state_dir().join(format!("{id}.manifest"));

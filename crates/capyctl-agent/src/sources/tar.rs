@@ -66,8 +66,8 @@ fn safe_relative(name: &str) -> Result<PathBuf, TarError> {
 /// bytes of regular files written. `limit` bounds the total written.
 pub fn extract(archive: &Path, target: &Path, limit: u64) -> Result<u64, TarError> {
     let mut input = io::BufReader::new(File::open(archive)?);
-    // SPEC §13.3 / ADR 0014 §7: extracted checkpoints stay in the account's store.
-    fs::DirBuilder::new().mode(0o700).create(target)?;
+    // SPEC §13.3 / ADR 0014 §7: content must not be writable by other accounts.
+    fs::DirBuilder::new().mode(0o755).create(target)?;
     let mut written = 0_u64;
     let mut header = [0_u8; BLOCK];
     let mut zero_blocks = 0;
@@ -122,13 +122,13 @@ pub fn extract(archive: &Path, target: &Path, limit: u64) -> Result<u64, TarErro
                 if let Some(parent) = destination.parent() {
                     fs::DirBuilder::new()
                         .recursive(true)
-                        .mode(0o700)
+                        .mode(0o755)
                         .create(parent)?;
                 }
                 let mut file = fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
-                    .mode(0o600)
+                    .mode(0o644)
                     .open(&destination)
                     .map_err(|error| match error.kind() {
                         io::ErrorKind::AlreadyExists => TarError::Unsafe,
@@ -149,7 +149,7 @@ pub fn extract(archive: &Path, target: &Path, limit: u64) -> Result<u64, TarErro
                 }
                 fs::DirBuilder::new()
                     .recursive(true)
-                    .mode(0o700)
+                    .mode(0o755)
                     .create(&destination)?;
             }
             // Links, devices, FIFOs, pax and GNU extension headers.
@@ -187,8 +187,8 @@ pub(crate) mod tests {
         out
     }
 
-    // T14 T37: explicit and implicit archive directories and files stay private
-    // even when a permissive umask would otherwise expose them.
+    // T14 T37: explicit and implicit archive directories and files are readable
+    // but never group- or other-writable, even under a permissive umask.
     #[test]
     fn extracts_files_and_directories() {
         use std::os::unix::fs::PermissionsExt;
@@ -218,6 +218,12 @@ pub(crate) mod tests {
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
+            assert!(
+                String::from_utf8_lossy(&output.stdout)
+                    .contains("test result: ok. 1 passed; 0 failed;"),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
             return;
         }
 
@@ -240,7 +246,7 @@ pub(crate) mod tests {
         for directory in [&target, &target.join("model"), &target.join("model/nested")] {
             assert_eq!(
                 fs::metadata(directory).unwrap().permissions().mode() & 0o777,
-                0o700,
+                0o755,
                 "{directory:?}"
             );
         }
@@ -251,7 +257,7 @@ pub(crate) mod tests {
                     .permissions()
                     .mode()
                     & 0o777,
-                0o600,
+                0o644,
                 "{name}"
             );
         }

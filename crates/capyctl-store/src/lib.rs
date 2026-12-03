@@ -241,6 +241,12 @@ mod tests {
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                stdout.contains("\nrunning 1 test\n")
+                    && stdout.contains("test result: ok. 1 passed;"),
+                "{stdout}"
+            );
             return;
         }
         let dir = tempfile::tempdir().unwrap();

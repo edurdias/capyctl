@@ -437,10 +437,10 @@ async fn huggingface_source_materializes_verified_into_the_store() {
     assert!(!narrow_dir.join("model.safetensors").exists());
 }
 
-// T14 T37 (SPEC §13.3, ADR 0014 §7): new source trees and bookkeeping are
-// private under umask 000; existing stores keep their modes and remain reusable.
+// T14 T37 (SPEC §13.3, ADR 0014 §7): under umask 000, content is readable
+// but not writable by other accounts; bookkeeping stays private and old modes stay.
 #[test]
-fn source_paths_are_private_under_permissive_umask() {
+fn source_creation_separates_readable_content_and_private_state_under_umask() {
     use std::os::unix::process::CommandExt;
 
     if std::env::var_os("CAPYCTL_SOURCE_UMASK_CHILD").is_none() {
@@ -448,7 +448,7 @@ fn source_paths_are_private_under_permissive_umask() {
         child
             .args([
                 "--exact",
-                "source_paths_are_private_under_permissive_umask",
+                "source_creation_separates_readable_content_and_private_state_under_umask",
                 "--test-threads=1",
             ])
             .env("CAPYCTL_SOURCE_UMASK_CHILD", "1");
@@ -467,16 +467,37 @@ fn source_paths_are_private_under_permissive_umask() {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+        assert!(
+            String::from_utf8_lossy(&output.stdout)
+                .contains("test result: ok. 1 passed; 0 failed;"),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
         return;
     }
 
-    fn assert_private_tree(path: &Path) {
+    fn assert_source_tree(path: &Path, private: bool) {
         let metadata = std::fs::symlink_metadata(path).unwrap();
-        let expected = if metadata.is_dir() { 0o700 } else { 0o600 };
+        let private = private || path.file_name().is_some_and(|name| name == ".capyctl");
+        let content = path
+            .ancestors()
+            .skip(1)
+            .any(|ancestor| ancestor.file_name().is_some_and(|name| name == "partial"));
+        let control_note = private
+            && !metadata.is_dir()
+            && path
+                .file_name()
+                .is_some_and(|name| name == "verified.jsonl");
+        let expected = match (metadata.is_dir(), control_note || private && !content) {
+            (true, true) => 0o700,
+            (false, true) => 0o600,
+            (true, false) => 0o755,
+            (false, false) => 0o644,
+        };
         assert_eq!(metadata.permissions().mode() & 0o777, expected, "{path:?}");
         if metadata.is_dir() {
             for entry in std::fs::read_dir(path).unwrap() {
-                assert_private_tree(&entry.unwrap().path());
+                assert_source_tree(&entry.unwrap().path(), private);
             }
         }
     }
@@ -508,7 +529,7 @@ fn source_paths_are_private_under_permissive_umask() {
             );
             assert_eq!(f.state_files(".verified").len(), 1);
             assert_eq!(f.state_files(".lock").len(), 1);
-            assert_private_tree(&f._root.path().join("new"));
+            assert_source_tree(&f._root.path().join("new"), false);
             assert_eq!(
                 std::fs::metadata(f._root.path())
                     .unwrap()
@@ -537,17 +558,18 @@ fn source_paths_are_private_under_permissive_umask() {
             assert!(failure.reservation_retained);
             assert_eq!(f.state_files(".reservation").len(), 1);
             assert!(!f.partial_empty());
-            assert_private_tree(&f._root.path().join("new"));
+            assert_source_tree(&f._root.path().join("new"), false);
             let restarted = f.source_store(1 << 30);
             assert_eq!(
                 restarted.materialize(&interrupted).await.unwrap(),
                 payload.len() as u64
             );
-            assert_private_tree(&f._root.path().join("new"));
+            assert_source_tree(&f._root.path().join("new"), false);
 
             // Legacy stores and copies remain usable across same-account roles.
             let existing = [
                 (f.store.clone(), 0o775),
+                (directory.join("config.json"), 0o640),
                 (f.store.join("sources"), 0o755),
                 (f.store.join("sources/.capyctl"), 0o755),
                 (directory, 0o755),
@@ -561,10 +583,34 @@ fn source_paths_are_private_under_permissive_umask() {
             let listings = f.requests("/api/models/").len();
             assert_eq!(reused.materialize(&source).await.unwrap(), bytes);
             assert_eq!(f.requests("/api/models/").len(), listings);
-            reused
-                .materialize(&hf(vec!["*.json"], false))
-                .await
-                .unwrap();
+            let narrowed = hf(vec!["*.json"], false);
+            reused.materialize(&narrowed).await.unwrap();
+            assert_source_tree(&reused.directory(&narrowed).unwrap(), false);
+            for suffix in [".verified", ".lock", ".manifest"] {
+                assert!(
+                    f.state_files(suffix)
+                        .iter()
+                        .any(|path| !existing.iter().any(|(old, _)| old == path)),
+                    "a new {suffix} is created in the legacy store"
+                );
+                for path in f.state_files(suffix) {
+                    if !existing.iter().any(|(old, _)| old == &path) {
+                        assert_eq!(
+                            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                            0o600,
+                            "{path:?}"
+                        );
+                    }
+                }
+            }
+            assert_eq!(
+                std::fs::metadata(f.store.join("sources/.capyctl/partial"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700
+            );
             for (path, mode) in existing {
                 assert_eq!(
                     std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
@@ -622,7 +668,7 @@ async fn filesystem_failure_explains_the_operation_without_private_paths() {
     let serialized = serde_json::to_value(&failure).unwrap();
     assert_eq!(
         serialized["detail"],
-        "creating store directory sources/.capyctl/partial: not_a_directory (os error 20)"
+        "creating store directory sources: already_exists (os error 17)"
     );
     let log = logs.lock().unwrap().join("\n");
     assert!(log.contains(serialized["detail"].as_str().unwrap()));

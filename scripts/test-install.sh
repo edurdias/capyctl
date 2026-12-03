@@ -37,6 +37,8 @@ arch=$(uname -m)
 case $arch in amd64) arch=x86_64 ;; arm64) arch=aarch64 ;; esac
 
 # --- the release fixture -----------------------------------------------------
+# Build the fixture with release modes, independently of the runner's umask.
+umask 022
 release=$work/release
 mkdir -p "$release"
 if [ $# -ge 1 ]; then

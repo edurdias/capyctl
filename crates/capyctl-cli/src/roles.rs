@@ -1905,7 +1905,7 @@ fn standalone_models(
         use std::os::unix::fs::DirBuilderExt;
         std::fs::DirBuilder::new()
             .recursive(true)
-            .mode(0o700)
+            .mode(0o755)
             .create(&settings.models_root)?;
     } else if !settings.models_root.is_dir() {
         return Err(StartError::Setting(format!(

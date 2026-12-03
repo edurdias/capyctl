@@ -62,7 +62,10 @@ fn standalone(state: &Path) -> Command {
 }
 
 fn start(state: &Path) -> Guarded {
-    let mut command = standalone(state);
+    start_command(standalone(state))
+}
+
+fn start_command(mut command: Command) -> Guarded {
     command.stdout(Stdio::piped()).stderr(Stdio::inherit());
     let mut child = Guarded::spawn(&mut command);
     let output = child.child().stdout.take().unwrap();
@@ -121,36 +124,26 @@ fn first_cli_start_creates_private_missing_parents_under_umask_002() {
     let state = root.path().join("absent/parents/state");
     let mut command = standalone(&state);
     command.env("HOME", root.path());
-    command.stdout(Stdio::piped()).stderr(Stdio::inherit());
     unsafe {
         command.pre_exec(|| {
             libc::umask(0o002);
             Ok(())
         });
     }
-    let mut child = Guarded::spawn(&mut command);
-    let output = child.child().stdout.take().unwrap();
-    let (sent, received) = mpsc::channel();
-    std::thread::spawn(move || {
-        for line in BufReader::new(output).lines().map_while(Result::ok) {
-            if line.contains("\"role\":\"standalone\"") {
-                let _ = sent.send(());
-            }
-        }
-    });
-    received
-        .recv_timeout(Duration::from_secs(10))
-        .expect("first standalone start under umask 002");
+    let mut child = start_command(command);
     for directory in [
         root.path().join("absent"),
         root.path().join("absent/parents"),
         state.clone(),
         state.join("server"),
         state.join("identity"),
-        root.path().join("models"),
     ] {
         assert_eq!(fs::metadata(directory).unwrap().mode() & 0o777, 0o700);
     }
+    assert_eq!(
+        fs::metadata(root.path().join("models")).unwrap().mode() & 0o777,
+        0o755
+    );
     stop(&mut child);
 }
 

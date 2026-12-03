@@ -553,6 +553,22 @@ into the host document it publishes, so the server plans against exactly what
 the host enforces. `capyctl prune sources --host-config <host.yaml>` reclaims
 downloads no deployment references.
 
+New default models and download directories are created with mode 0755, and
+downloaded files with mode 0644, subject to the process umask and default ACLs.
+This permits read access where the operator allows it, but never group or other
+write access. New source control files (locks, verification markers,
+reservations and manifests) use mode 0600; source control directories
+(`.capyctl` and `partial`) use mode 0700 (SPEC §13.3).
+These creation rules also apply to new downloads into an existing store.
+These rules do not change permissions on existing model-source files or directories.
+For private downloads, I restrict the models directory itself, for example
+`chmod 0700 /home/me/models`, rather than changing downloaded files individually.
+
+I run `capyctl prune sources` as the account that manages the store, including
+for a dry-run: it must read the private control files. A different account that
+can read model weights can still be refused permission to inspect or prune the
+store.
+
 ### User services
 
 `packaging/systemd/user/` holds the same three roles for the per-user manager,

@@ -79,7 +79,17 @@ fn registration_creation_is_private_under_a_permissive_umask() {
                 Ok(())
             });
         }
-        assert!(command.status().unwrap().success());
+        let output = command.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            stdout.contains("\nrunning 1 test\n") && stdout.contains("test result: ok. 1 passed;"),
+            "{stdout}"
+        );
         return;
     }
     let root = tempfile::tempdir().unwrap();
