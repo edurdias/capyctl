@@ -784,7 +784,7 @@ With `topology: {tensor_parallel: N}` llama.cpp spreads one model over N GPUs of
 
 TensorRT-LLM's `trtllm-serve` (kind `tensorrt-llm`) begins this way too: one Hugging Face checkpoint on the PyTorch backend, on one GPU of one host, `restart_only` (`deep` and `host_backed` fail resolution with `capability_missing:deep_park`): its 1.2.1 sleep is a prototype its server cannot reach, and the 1.4 pre-release's sleep is not qualified. It reports no idle signal, so a cancelled request settles at the instance's next verified stop or restart (ADR 0031 §6, ADR 0032 item 7). It runs as one process with its MPI runtime pinned to an isolated singleton (`TLLM_WORKER_USE_SINGLE_PROCESS=1`, `OMPI_MCA_ess_singleton_isolated=1`), and every launch checks that no descendant left its process group and that no owned process listens off loopback. A `topology` is `multi_gpu_unsupported`.
 
-> **Accepted amendment, 2026-11-11, confirmed 2026-11-30 (ADR 0038):**
+> **Accepted amendment, 2026-11-11, confirmed 2026-11-30 (ADR 0038) (return target superseded 2026-12-03, see below):**
 > TensorRT-LLM is unavailable in 0.2.0 and returns in 0.2.x. CapyCTL requires
 > its single-process mode; in 1.2.1 and 1.4.0rc3 that mode leaves `/metrics`
 > iteration statistics empty, so the KV pool cannot be proven. Registration,
@@ -1670,10 +1670,12 @@ Live rows MG1–MG14 (ADR 0035) supplement T46 on one rented machine with two id
 
 Live rows EM1–EM9 (ADR 0036) supplement T47 on host A with vLLM 0.34.0, SGLang 0.5.23 and llama.cpp 1.1.0. The guide names a model and engine pair once its applicable rows pass; rows have begun, and no pair has passed all its rows yet. The guide table records source audited at vLLM 0.32.0, SGLang 0.5.22 and llama.cpp 0.7.0, not the live-row versions. EM6 is vLLM-only (accepted ADR 0036 amendment, owner decision 2026-11-11): SGLang's protected entry skips the approved observational hook, and llama.cpp is not an ASGI server. vLLM EM6 evidence does not qualify either other engine.
 Live rows OT1–OT11 (ADR 0037) supplement T48 on host A (and host B for the remote rows) with an OpenTelemetry Collector on loopback.
-The retained live rows TR1–TR11 and their version-specific variants (ADR 0038)
-describe historical TensorRT-LLM qualification requirements. They do not permit
-an uncertified custom setup: TensorRT-LLM is not supported in 0.2.x and will
-be removed in the next minor release (owner decision 2026-12-03).
+The retained live rows TR1–TR11 (ADR 0038) supplement T49 on host A with
+TensorRT-LLM 1.2.1 in `~/tensorrt-llm-1.2.1-venv` and Qwen3-4B in BF16;
+TR1a–TR11a and TR1b–TR11b repeat them for the 1.3 and 1.4 pre-releases in
+their own environments. These historical qualification requirements do not
+permit an uncertified custom setup: TensorRT-LLM is not supported in 0.2.x
+and will be removed in the next minor release (owner decision 2026-12-03).
 
 The first real-hardware proof is two managed deployments sharing one exclusive pool with correct restart-only service, a live-verified deep-park path where permitted, and repeated recovery tests. The second proof adds mixed-engine concurrent serving when capacity permits, sequential preinitialization, and pressure-driven warm switching without changing the controller model. Remote and two-Spark certification follow their explicit gates.
 
