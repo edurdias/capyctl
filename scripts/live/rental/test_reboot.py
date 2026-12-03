@@ -72,6 +72,10 @@ class Telemetry(unittest.TestCase):
         self.assertEqual(kwargs["timeout"], 2.5)
         self.assertEqual(value[0]["total_mib"], 81559)
 
+    def test_driver_reserved_memory_is_accepted(self):
+        value = reboot.parse_gpu(GPU.replace("480", "0"))
+        self.assertEqual(value[0]["total_mib"], 81559)
+
     def test_bad_or_inconsistent_metrics_never_pass(self):
         for text in ("", GPU.replace("81559", "[N/A]"), GPU.replace("480", "-1"),
                      GPU.replace("81079", "90000"), GPU + GPU, GPU.replace("GPU-redacted", "")):
@@ -103,7 +107,7 @@ class Telemetry(unittest.TestCase):
         self.assertTrue(all(0 < timeout <= 3 for _, timeout in calls))
 
     def test_changed_card_never_passes(self):
-        for old, new in (("0,", "1,"), ("GPU-redacted", "GPU-other"),
+        for old, new in (("0, GPU-", "1, GPU-"), ("GPU-redacted", "GPU-other"),
                          ("01:00.0", "02:00.0"), ("NVIDIA A100", "NVIDIA H100"),
                          ("81559, 480, 81079", "81560, 480, 81080")):
             with self.subTest(field=old):

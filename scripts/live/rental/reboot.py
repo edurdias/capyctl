@@ -66,7 +66,9 @@ def parse_gpu(text):
         index, total, used, free = map(int, (index, total, used, free))
         if not uuid.startswith("GPU-") or not re.fullmatch(r"[0-9a-fA-F]{4,8}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]", bus) or not name:
             raise ValueError("GPU identity is incomplete")
-        if total <= 0 or used > total or free > total or abs(used + free - total) > 64:
+        # The driver reserves some memory, so used + free is below the total on
+        # an idle card (0 + 81079 of 81559 MiB on the rented H100).
+        if total <= 0 or used > total or free > total or used + free > total:
             raise ValueError("GPU total/used/free metrics are inconsistent")
         if index in indices or uuid in uuids or bus in buses:
             raise ValueError("duplicate GPU identity")
