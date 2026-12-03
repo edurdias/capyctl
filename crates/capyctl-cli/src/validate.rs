@@ -834,6 +834,7 @@ fn error_name(code: ConfigErrorCode) -> &'static str {
         ConfigErrorCode::UnknownField => "unknown_field",
         ConfigErrorCode::DuplicateKey => "duplicate_key",
         ConfigErrorCode::InvalidUnit => "invalid_unit",
+        ConfigErrorCode::InvalidValue => "invalid_value",
         ConfigErrorCode::MissingRequired => "missing_required",
         ConfigErrorCode::UnsupportedCombination => "unsupported_combination",
         // SPEC R01/T49, ADR 0038 amendment: stable release refusal.

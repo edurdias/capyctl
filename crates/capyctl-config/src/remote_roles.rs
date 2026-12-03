@@ -93,9 +93,12 @@ pub fn switch_drain_timeout(document: &Value) -> Result<Duration, ConfigError> {
             .filter(|bound| (MIN_SWITCH_DRAIN_TIMEOUT..=MAX_SWITCH_DRAIN_TIMEOUT).contains(bound))
             .ok_or_else(|| {
                 ConfigError::new(
-                    ConfigErrorCode::UnsupportedCombination,
+                    ConfigErrorCode::InvalidValue,
                     "switching.drain_timeout",
-                    "must be a duration from 1s to 600s",
+                    format!(
+                        "given {}; allowed range: 1s to 600s",
+                        crate::setting_overrides::display(value)
+                    ),
                 )
             }),
     }
@@ -139,9 +142,9 @@ pub fn group_stall_timeout_value(name: &str, text: &str) -> Result<Duration, Con
         .filter(|timeout| (MIN_GROUP_STALL_TIMEOUT..=MAX_GROUP_STALL_TIMEOUT).contains(timeout))
         .ok_or_else(|| {
             ConfigError::new(
-                ConfigErrorCode::UnsupportedCombination,
+                ConfigErrorCode::InvalidValue,
                 name,
-                "must be a duration from 1s to 3600s",
+                format!("given {text}; allowed range: 1s to 3600s"),
             )
         })
 }
@@ -154,9 +157,12 @@ pub fn server_groups(document: &Value) -> Result<ServerGroups, ConfigError> {
         Some(value) => {
             let text = value.as_str().ok_or_else(|| {
                 ConfigError::new(
-                    ConfigErrorCode::UnsupportedCombination,
+                    ConfigErrorCode::InvalidValue,
                     PATH,
-                    "must be a duration from 1s to 3600s",
+                    format!(
+                        "given {}; allowed range: 1s to 3600s",
+                        crate::setting_overrides::display(value)
+                    ),
                 )
             })?;
             Ok(ServerGroups {
@@ -179,7 +185,16 @@ impl ServerGroups {
             Some(flag) => Some(flag),
             None => env(GROUP_STALL_TIMEOUT_ENV)
                 .filter(|value| !value.is_empty())
-                .map(|value| group_stall_timeout_value(GROUP_STALL_TIMEOUT_ENV, &value))
+                .map(|value| {
+                    group_stall_timeout_value("groups.stall_timeout", &value).map_err(
+                        |mut error| {
+                            error
+                                .detail
+                                .push_str(&format!(" (set by {GROUP_STALL_TIMEOUT_ENV})"));
+                            error
+                        },
+                    )
+                })
                 .transpose()?,
         };
         Ok(stated.map_or(self, |stall_timeout| Self { stall_timeout }))
@@ -231,9 +246,12 @@ pub fn heartbeat_timeouts(document: &Value) -> Result<HeartbeatTimeouts, ConfigE
                 .filter(|bound| (min..=max).contains(bound))
                 .ok_or_else(|| {
                     ConfigError::new(
-                        ConfigErrorCode::UnsupportedCombination,
+                        ConfigErrorCode::InvalidValue,
                         format!("control.{field}"),
-                        format!("must be a duration from {bounds}"),
+                        format!(
+                            "given {}; allowed range: {bounds}",
+                            crate::setting_overrides::display(value)
+                        ),
                     )
                 }),
         };
@@ -292,9 +310,12 @@ pub fn idle_timeouts(document: &Value) -> Result<IdleTimeouts, ConfigError> {
                 .map(Some)
                 .ok_or_else(|| {
                     ConfigError::new(
-                        ConfigErrorCode::UnsupportedCombination,
+                        ConfigErrorCode::InvalidValue,
                         format!("lifecycle_defaults.{field}"),
-                        "must be a duration from 1s to 7d",
+                        format!(
+                            "given {}; allowed range: 1s to 7d",
+                            crate::setting_overrides::display(value)
+                        ),
                     )
                 }),
         }
@@ -374,9 +395,12 @@ pub fn drain_timeout(document: &Value) -> Result<Duration, ConfigError> {
             .filter(|bound| *bound <= MAX_DRAIN_TIMEOUT)
             .ok_or_else(|| {
                 ConfigError::new(
-                    ConfigErrorCode::UnsupportedCombination,
+                    ConfigErrorCode::InvalidValue,
                     "shutdown.drain_timeout",
-                    "must be a duration from 0s to 600s",
+                    format!(
+                        "given {}; allowed range: 0s to 600s",
+                        crate::setting_overrides::display(value)
+                    ),
                 )
             }),
     }
@@ -414,9 +438,12 @@ pub fn engine_logs(document: &Value) -> Result<EngineLogs, ConfigError> {
             Some("memory") => Some(EngineLogs::Memory),
             _ => {
                 return Err(ConfigError::new(
-                    ConfigErrorCode::UnsupportedCombination,
+                    ConfigErrorCode::InvalidValue,
                     "engine_logs",
-                    "must be `files` or `memory`",
+                    format!(
+                        "given {}; allowed range: files or memory",
+                        crate::setting_overrides::display(value)
+                    ),
                 ))
             }
         },
@@ -443,9 +470,12 @@ pub fn host_lmcache(document: &Value) -> Result<crate::lmcache::HostLmcache, Con
             Some("auto") => Ok(HostLmcache::Auto),
             Some("off") => Ok(HostLmcache::Off),
             _ => Err(ConfigError::new(
-                ConfigErrorCode::UnsupportedCombination,
+                ConfigErrorCode::InvalidValue,
                 "lmcache",
-                "must be `auto` or `off`",
+                format!(
+                    "given {}; allowed range: auto or off",
+                    crate::setting_overrides::display(value)
+                ),
             )),
         },
     }
@@ -461,9 +491,12 @@ pub fn host_retention(document: &Value) -> Result<crate::lmcache::Retention, Con
             Some("standard") => Ok(Retention::Standard),
             Some("zero") => Ok(Retention::Zero),
             _ => Err(ConfigError::new(
-                ConfigErrorCode::UnsupportedCombination,
+                ConfigErrorCode::InvalidValue,
                 "retention",
-                "must be `standard` or `zero`",
+                format!(
+                    "given {}; allowed range: standard or zero",
+                    crate::setting_overrides::display(value)
+                ),
             )),
         },
     }
@@ -488,9 +521,12 @@ pub fn engine_telemetry(document: &Value) -> Result<EngineTelemetry, ConfigError
             Some("off") => Ok(EngineTelemetry::Off),
             Some("allow") => Ok(EngineTelemetry::Allow),
             _ => Err(ConfigError::new(
-                ConfigErrorCode::UnsupportedCombination,
+                ConfigErrorCode::InvalidValue,
                 "engine_telemetry",
-                "must be `off` or `allow`",
+                format!(
+                    "given {}; allowed range: off or allow",
+                    crate::setting_overrides::display(value)
+                ),
             )),
         },
     }
@@ -861,7 +897,16 @@ impl HostConfig {
                 .filter(|period| {
                     (MIN_LOAD_REPORT_INTERVAL..=MAX_LOAD_REPORT_INTERVAL).contains(period)
                 })
-                .ok_or_else(|| invalid("load_report_interval"))?,
+                .ok_or_else(|| {
+                    ConfigError::new(
+                        ConfigErrorCode::InvalidValue,
+                        "load_report_interval",
+                        format!(
+                            "given {}; allowed range: 250ms to 5s",
+                            crate::setting_overrides::display(value)
+                        ),
+                    )
+                })?,
         };
         Ok(Self {
             name,

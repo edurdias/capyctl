@@ -343,6 +343,263 @@ fn a_bad_override_refuses_a_role_start() {
     }
 }
 
+// T01 T03 T14: scalar bounds are configuration refusals for every role and
+// input source, not deployment faults or conflicts between valid settings.
+#[test]
+fn role_scalar_bounds_are_invalid_config() {
+    for (role, path, value, diagnostic) in [
+        (
+            "host",
+            "resource_policy.queue.max_pending_total",
+            "16385",
+            "given 16385; allowed range: 1 to 16384",
+        ),
+        (
+            "standalone",
+            "host.resource_policy.queue.max_pending_total",
+            "16385",
+            "given 16385; allowed range: 1 to 16384",
+        ),
+        (
+            "host",
+            "resource_policy.queue.request_deadline",
+            "12h",
+            "given 43200000 ms; allowed range: 1 to 3600000 ms",
+        ),
+        (
+            "standalone",
+            "host.resource_policy.queue.request_deadline",
+            "12h",
+            "given 43200000 ms; allowed range: 1 to 3600000 ms",
+        ),
+        (
+            "server",
+            "groups.stall_timeout",
+            "3601s",
+            "given 3601s; allowed range: 1s to 3600s",
+        ),
+        (
+            "standalone",
+            "server.groups.stall_timeout",
+            "3601s",
+            "given 3601s; allowed range: 1s to 3600s",
+        ),
+        (
+            "server",
+            "switching.drain_timeout",
+            "601s",
+            "given 601s; allowed range: 1s to 600s",
+        ),
+        (
+            "standalone",
+            "server.switching.drain_timeout",
+            "601s",
+            "given 601s; allowed range: 1s to 600s",
+        ),
+        (
+            "host",
+            "load_report_interval",
+            "6s",
+            "given 6s; allowed range: 250ms to 5s",
+        ),
+    ] {
+        for source in ["yaml", "set", "env", "named_env"] {
+            if source == "named_env" && !path.contains("groups") {
+                continue;
+            }
+            let temp = support::safe_state_dir();
+            let state = temp.path().join("state");
+            std::fs::create_dir(&state).unwrap();
+            let document = temp.path().join("role.yaml");
+            let mut config = role_document(role, &state);
+            if source == "yaml" {
+                let mut field = &mut config;
+                for part in path.split('.') {
+                    if field.is_null() {
+                        *field = serde_json::json!({});
+                    }
+                    field = &mut field[part];
+                }
+                *field = value
+                    .parse::<u64>()
+                    .map(Value::from)
+                    .unwrap_or_else(|_| Value::from(value));
+            }
+            std::fs::write(&document, serde_json::to_vec(&config).unwrap()).unwrap();
+            let set = format!("{path}={value}");
+            let env_key = format!("CAPYCTL_SET__{}", path.replace('.', "__").to_uppercase());
+            let mut command = support::capyctl();
+            command.args([
+                "--state-dir",
+                state.to_str().unwrap(),
+                "start",
+                role,
+                "--config",
+                document.to_str().unwrap(),
+                "--json",
+            ]);
+            if source == "set" {
+                command.args(["--set", &set]);
+            } else if source == "env" {
+                command.env(&env_key, value);
+            } else if source == "named_env" {
+                command.env("CAPYCTL_GROUP_STALL_TIMEOUT", value);
+            }
+            let before = state_snapshot(&state);
+            let out =
+                support::process::output_within(&mut command, std::time::Duration::from_secs(10));
+            let context = format!("{role} {source} {path}: {}", said(&out));
+            assert_eq!(out.status.code(), Some(2), "{context}");
+            let error: Value = serde_json::from_slice(&out.stderr).expect(&context);
+            assert_eq!(error["code"], "invalid_config", "{context}");
+            let message = error["message"].as_str().expect(&context);
+            // Every input source retains the complete role field path.
+            let field = path;
+            assert!(
+                message.contains(&format!("{field}:")) || message.contains(&format!("`{field}`")),
+                "missing complete path {field}: {context}"
+            );
+            assert!(message.contains(diagnostic), "{context}");
+            if role == "standalone" && path.starts_with("server.") {
+                if source == "set" {
+                    assert!(
+                        message.contains(&format!("set by --set {path}")),
+                        "{context}"
+                    );
+                } else if source == "env" {
+                    assert!(message.contains(&format!("set by {env_key}")), "{context}");
+                }
+            }
+            assert!(!message.contains("deploy:"), "{context}");
+            assert!(!message.contains("unsupported combination"), "{context}");
+            assert!(!message.contains("unsupported_combination"), "{context}");
+            assert_eq!(state_snapshot(&state), before, "{context}");
+        }
+    }
+}
+
+fn role_document(role: &str, state: &Path) -> Value {
+    let yaml = std::fs::read_to_string(repo(&format!("docs/examples/{role}.yaml"))).unwrap();
+    let mut document = capyctl_config::parse_document(&yaml).unwrap();
+    if role == "standalone" {
+        for part in ["server", "host"] {
+            document[part]["state_dir"] = state.join(part).to_str().unwrap().into();
+        }
+    } else {
+        document["state_dir"] = state.to_str().unwrap().into();
+        document["identity_dir"] = state.join("identity").to_str().unwrap().into();
+        if role == "host" {
+            document["runtime_profiles"] = serde_json::json!({});
+        }
+    }
+    document
+}
+
+fn state_snapshot(root: &Path) -> Vec<(std::path::PathBuf, u32, Vec<u8>)> {
+    use std::os::unix::fs::MetadataExt;
+
+    fn visit(root: &Path, path: &Path, entries: &mut Vec<(std::path::PathBuf, u32, Vec<u8>)>) {
+        let metadata = std::fs::symlink_metadata(path).unwrap();
+        let bytes = if metadata.file_type().is_symlink() {
+            std::fs::read_link(path)
+                .unwrap()
+                .as_os_str()
+                .as_encoded_bytes()
+                .to_vec()
+        } else if metadata.is_file() {
+            std::fs::read(path).unwrap()
+        } else {
+            Vec::new()
+        };
+        entries.push((
+            path.strip_prefix(root).unwrap().to_owned(),
+            metadata.mode(),
+            bytes,
+        ));
+        if metadata.is_dir() {
+            for entry in std::fs::read_dir(path).unwrap() {
+                visit(root, &entry.unwrap().path(), entries);
+            }
+        }
+    }
+
+    let mut entries = Vec::new();
+    visit(root, root, &mut entries);
+    entries.sort();
+    entries
+}
+
+// T03: an omitted resource policy keeps the legacy host startup path.
+#[test]
+fn a_host_without_resource_policy_reaches_enrollment() {
+    let temp = support::safe_state_dir();
+    let state = temp.path().join("state");
+    let document = temp.path().join("host.yaml");
+    let mut config = role_document("host", &state);
+    config.as_object_mut().unwrap().remove("resource_policy");
+    std::fs::write(&document, serde_json::to_vec(&config).unwrap()).unwrap();
+    let mut command = support::capyctl();
+    command.args([
+        "--state-dir",
+        state.to_str().unwrap(),
+        "start",
+        "host",
+        "--config",
+        document.to_str().unwrap(),
+        "--json",
+    ]);
+    let out = support::process::output_within(&mut command, std::time::Duration::from_secs(10));
+    let error: Value =
+        serde_json::from_slice(&out.stderr).unwrap_or_else(|_| panic!("{}", said(&out)));
+    assert_eq!(out.status.code(), Some(2), "{}", said(&out));
+    assert_eq!(error["code"], "invalid_config");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("join host"), "{message}");
+    assert!(!message.contains("resource_policy"), "{message}");
+    assert!(state.join("runtime/.capyctl-managed-runtime").is_file());
+}
+
+// T48: a tracing header read failure is operator configuration, before the
+// standalone credentials, store or managed runtime are created.
+#[test]
+fn unreadable_tracing_headers_refuse_without_state_writes() {
+    let temp = support::safe_state_dir();
+    let state = temp.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let document = temp.path().join("standalone.yaml");
+    let mut config = role_document("standalone", &state);
+    config["server"]["observability"] = serde_json::json!({
+        "tracing": {
+            "endpoint": "http://127.0.0.1:4318/v1/traces",
+            "headers_file": temp.path().join("missing-headers")
+        }
+    });
+    std::fs::write(&document, serde_json::to_vec(&config).unwrap()).unwrap();
+    let mut command = support::capyctl();
+    command.args([
+        "--state-dir",
+        state.to_str().unwrap(),
+        "start",
+        "standalone",
+        "--config",
+        document.to_str().unwrap(),
+        "--json",
+    ]);
+    let before = state_snapshot(&state);
+    let out = support::process::output_within(&mut command, std::time::Duration::from_secs(10));
+    let error: Value =
+        serde_json::from_slice(&out.stderr).unwrap_or_else(|_| panic!("{}", said(&out)));
+    assert_eq!(out.status.code(), Some(2), "{}", said(&out));
+    assert_eq!(error["code"], "invalid_config");
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.contains("cannot open the tracing headers file"),
+        "{message}"
+    );
+    assert!(!message.contains("deploy:"), "{message}");
+    assert_eq!(state_snapshot(&state), before);
+}
+
 // T03 T37 (owner decision 2026-09-25): the standalone listeners and the
 // switch drain bound follow the overrides at boot, `--set` over
 // `CAPYCTL_SET__…` over the document; management stays on loopback.

@@ -1,3 +1,5 @@
+mod support;
+
 use capyctl_cli::grammar::parse;
 use capyctl_cli::output::{
     exit_code_for_cli_error, ExitCode, OperationError, OutputFormat, StructuredError,
@@ -72,6 +74,49 @@ fn internal_failures_exit_13_not_invalid_config() {
     };
     assert_eq!(config.exit_code(), ExitCode(2));
     assert_ne!(internal.exit_code(), config.exit_code());
+}
+
+// T01 T03: genuine boot faults retain the internal class even when scalar
+// configuration refusals are removed from the deployment-error path.
+#[test]
+fn a_start_store_fault_remains_internal() {
+    let temp = support::safe_state_dir();
+    let state = temp.path().join("state");
+    std::fs::create_dir_all(state.join("server")).unwrap();
+    // SQLite cannot open a directory as its database. Keeping the path
+    // present also prevents first-run credential generation masking the fault.
+    std::fs::create_dir(state.join("server/srv.sqlite3")).unwrap();
+    let config = temp.path().join("standalone.yaml");
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/examples/standalone.yaml");
+    let mut document =
+        capyctl_config::parse_document(&std::fs::read_to_string(example).unwrap()).unwrap();
+    for part in ["server", "host"] {
+        document[part]["state_dir"] = state.join(part).to_str().unwrap().into();
+    }
+    std::fs::write(&config, serde_json::to_vec(&document).unwrap()).unwrap();
+    let mut command = support::capyctl();
+    command.args([
+        "--state-dir",
+        state.to_str().unwrap(),
+        "start",
+        "standalone",
+        "--config",
+        config.to_str().unwrap(),
+        "--json",
+    ]);
+    let out = support::process::output_within(&mut command, std::time::Duration::from_secs(10));
+    let context = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(13), "{context}");
+    let error: serde_json::Value = serde_json::from_slice(&out.stderr).expect(&context);
+    assert_eq!(error["code"], "internal", "{context}");
+    let message = error["message"].as_str().expect(&context);
+    assert!(message.contains("store:"), "{context}");
+    assert!(!message.contains("invalid_config"), "{context}");
 }
 
 // T33 (SPEC §13.2): a store written by a newer capyctl is reported with its own

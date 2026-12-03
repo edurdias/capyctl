@@ -260,6 +260,14 @@ fn host_engines(
                 e.detail
             ))
         })?;
+    // SPEC §15.3 / T03: reject queue bounds before the engines lock creates
+    // state. Whole-policy validation follows model defaults and engine merging.
+    capyctl_config::effective::validate_host_queue(&value.document).map_err(|e| {
+        error(&format!(
+            "Invalid host configuration: {}: {}",
+            e.path, e.detail
+        ))
+    })?;
     let state = invocation
         .state_dir
         .clone()
@@ -977,26 +985,23 @@ async fn serve_server(config: ServerConfig) -> Result<Value, StructuredError> {
 /// dispatch is suspended before it closes ingress anyway.
 const DRAIN_NOTICE_BOUND: Duration = Duration::from_secs(5);
 
-/// Discrete GPU design §2: the start-time check of a host's declared device
-/// domains against the GPUs it observes (`device_policy_mismatch`, exit 2).
-fn check_host_device_policy(
+/// SPEC §15.3 / T03: every host validates its resource settings before startup,
+/// not only a host whose device inventory needs a topology check.
+fn host_resource_policy(
     document: &Value,
-    shape: &capyctl_agent::gpu_memory::HostShape,
-) -> Result<(), StructuredError> {
+) -> Result<capyctl_config::effective::HostPolicy, StructuredError> {
     let local = capyctl_config::remote_resources::local_host_document(document).map_err(|e| {
         error(&format!(
             "Invalid host configuration: {}: {}",
             e.path, e.detail
         ))
     })?;
-    let policy = capyctl_config::effective::normalize_host_policy(&local).map_err(|e| {
+    capyctl_config::effective::normalize_host_policy(&local).map_err(|e| {
         error(&format!(
             "Invalid host configuration: {}: {}",
             e.path, e.detail
         ))
-    })?;
-    capyctl_agent::device_domains::check_device_policy(&policy, shape)
-        .map_err(|message| error(&message))
+    })
 }
 
 /// ADR 0018 §2: the host document at `path` merged with `engines`, with its
@@ -1055,6 +1060,11 @@ async fn serve_host(
     document: PathBuf,
     engines: PathBuf,
 ) -> Result<Value, StructuredError> {
+    let resource_policy = config
+        .document
+        .get("resource_policy")
+        .map(|_| host_resource_policy(&config.document))
+        .transpose()?;
     // SPEC §3.3 / ADR 0001: an undeclared runtime_dir is the managed copy of
     // the embedded runtime, refreshed before anything can launch from it.
     if !config.runtime_dir_declared {
@@ -1077,10 +1087,11 @@ async fn serve_host(
     // off the async thread) before anything else, and refuses to start on a
     // mismatch. Unified hosts still publish the placement inventory above.
     let discrete = !capyctl_agent::device_domains::device_domains(&config.document).is_empty();
-    if discrete {
+    if let Some(policy) = resource_policy.as_ref().filter(|_| discrete) {
         let shape = capyctl_agent::gpu_memory::shape(boot_gpu.as_ref())
             .map_err(|e| error(&e.to_string()))?;
-        check_host_device_policy(&config.document, &shape)?;
+        capyctl_agent::device_domains::check_device_policy(policy, &shape)
+            .map_err(|message| error(&message))?;
     }
     let storage = IdentityDirectory::open(&config.identity_dir).map_err(|e| {
         identity_refused(

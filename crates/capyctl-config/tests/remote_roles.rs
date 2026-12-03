@@ -92,11 +92,22 @@ fn host_load_report_interval_defaults_and_is_bounded() {
             capyctl_config::remote_resources::local_host_document(&config.document).unwrap();
         assert!(local.get("load_report_interval").is_none());
     }
-    for text in ["249ms", "0s", "6s", "1m", "soon"] {
+    for text in ["249ms", "0s", "6s", "1m"] {
         document["load_report_interval"] = text.into();
         let error = HostConfig::parse(&document.to_string()).unwrap_err();
         assert_eq!(error.path, "load_report_interval", "{text}: {error}");
+        assert_eq!(error.code, capyctl_config::ConfigErrorCode::InvalidValue);
+        assert_eq!(
+            error.detail,
+            format!("given {text}; allowed range: 250ms to 5s")
+        );
     }
+    // Malformed quantities are refused by schema validation before range checks.
+    document["load_report_interval"] = "soon".into();
+    let error = HostConfig::parse(&document.to_string()).unwrap_err();
+    assert_eq!(error.path, "load_report_interval");
+    assert_eq!(error.code, capyctl_config::ConfigErrorCode::InvalidUnit);
+    assert!(error.detail.contains("soon"), "{error}");
 }
 
 // T10 T14 (SPEC §6.5): the host's activation policy, `lifecycle.activation`:
@@ -771,4 +782,88 @@ fn a_named_state_directory_moves_identity_and_runtime_with_it() {
     .unwrap()
     .with_state_dir(other.clone());
     assert_eq!(server.identity_dir, other.join("identity"));
+}
+
+// T03 T17: a single out-of-range role duration is not a settings conflict.
+#[test]
+fn role_duration_ranges_name_the_value_and_keep_conflicts_distinct() {
+    use capyctl_config::remote_roles::{
+        drain_timeout, group_stall_timeout_value, heartbeat_timeouts, idle_timeouts,
+        switch_drain_timeout,
+    };
+    use capyctl_config::ConfigErrorCode;
+    use serde_json::json;
+
+    let cases = [
+        (
+            drain_timeout(&json!({"shutdown": {"drain_timeout": "12h"}})).unwrap_err(),
+            "shutdown.drain_timeout",
+            "0s to 600s",
+        ),
+        (
+            switch_drain_timeout(&json!({"switching": {"drain_timeout": "12h"}})).unwrap_err(),
+            "switching.drain_timeout",
+            "1s to 600s",
+        ),
+        (
+            heartbeat_timeouts(&json!({"control": {"heartbeat_suspend_after": "12h"}}))
+                .unwrap_err(),
+            "control.heartbeat_suspend_after",
+            "2s to 120s",
+        ),
+        (
+            idle_timeouts(&json!({"lifecycle_defaults": {"ready_idle_timeout": "12d"}}))
+                .unwrap_err(),
+            "lifecycle_defaults.ready_idle_timeout",
+            "1s to 7d",
+        ),
+        (
+            group_stall_timeout_value("CAPYCTL_GROUP_STALL_TIMEOUT", "12h").unwrap_err(),
+            "CAPYCTL_GROUP_STALL_TIMEOUT",
+            "1s to 3600s",
+        ),
+    ];
+    for (error, path, range) in cases {
+        assert_eq!(error.code, ConfigErrorCode::InvalidValue);
+        assert_eq!(error.path, path);
+        assert!(
+            error.detail.contains("given ") && error.detail.contains("12"),
+            "{error}"
+        );
+        assert!(
+            error.detail.contains(&format!("allowed range: {range}")),
+            "{error}"
+        );
+        assert!(!error.to_string().contains("unsupported combination"));
+        let given = if path == "lifecycle_defaults.ready_idle_timeout" {
+            "12d"
+        } else {
+            "12h"
+        };
+        assert_eq!(
+            error.detail,
+            format!("given {given}; allowed range: {range}")
+        );
+    }
+    let conflict = heartbeat_timeouts(&json!({
+        "control": {"heartbeat_suspend_after": "10s", "heartbeat_lost_after": "5s"}
+    }))
+    .unwrap_err();
+    assert_eq!(conflict.code, ConfigErrorCode::UnsupportedCombination);
+}
+
+#[test]
+fn group_timeout_environment_refusals_name_the_document_path_and_source() {
+    use capyctl_config::remote_roles::{ServerGroups, GROUP_STALL_TIMEOUT_ENV};
+    let error = ServerGroups::default()
+        .with_overrides(None, &|name| {
+            (name == GROUP_STALL_TIMEOUT_ENV).then(|| "12h".to_owned())
+        })
+        .unwrap_err();
+    assert_eq!(error.code, capyctl_config::ConfigErrorCode::InvalidValue);
+    assert_eq!(error.path, "groups.stall_timeout");
+    assert_eq!(
+        error.detail,
+        "given 12h; allowed range: 1s to 3600s (set by CAPYCTL_GROUP_STALL_TIMEOUT)"
+    );
 }

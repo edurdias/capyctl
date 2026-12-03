@@ -486,60 +486,7 @@ pub(super) fn normalize_host(h: HostInput) -> Result<HostPolicy, ConfigError> {
         };
         domains.insert(name, value);
     }
-    let raw_queue = h.resource_policy.queue.unwrap_or(RawQueue {
-        max_pending_per_deployment: None,
-        max_pending_total: None,
-        max_buffered_bytes_total: None,
-        request_deadline: None,
-        admission_window: None,
-        stream_idle_timeout: None,
-    });
-    let queue = QueuePolicy {
-        max_pending_per_deployment: raw_queue
-            .max_pending_per_deployment
-            .unwrap_or(DEFAULT_PENDING_PER_DEPLOYMENT),
-        max_pending_total: raw_queue.max_pending_total.unwrap_or(DEFAULT_PENDING_TOTAL),
-        max_buffered_bytes_total: raw_queue
-            .max_buffered_bytes_total
-            .as_deref()
-            .map(parse_bytes)
-            .transpose()
-            .map_err(|mut error| {
-                error.path = "resource_policy.queue.max_buffered_bytes_total".into();
-                error
-            })?
-            .unwrap_or(DEFAULT_QUEUED_BYTES),
-        request_deadline_ms: raw_queue
-            .request_deadline
-            .as_deref()
-            .map(parse_duration_ms)
-            .transpose()
-            .map_err(|mut error| {
-                error.path = "resource_policy.queue.request_deadline".into();
-                error
-            })?
-            .unwrap_or(DEFAULT_REQUEST_DEADLINE_MS),
-        admission_window_ms: raw_queue
-            .admission_window
-            .as_deref()
-            .map(parse_duration_ms)
-            .transpose()
-            .map_err(|mut error| {
-                error.path = "resource_policy.queue.admission_window".into();
-                error
-            })?
-            .unwrap_or(DEFAULT_ADMISSION_WINDOW_MS),
-        stream_idle_ms: raw_queue
-            .stream_idle_timeout
-            .as_deref()
-            .map(parse_duration_ms)
-            .transpose()
-            .map_err(|mut error| {
-                error.path = "resource_policy.queue.stream_idle_timeout".into();
-                error
-            })?
-            .unwrap_or(DEFAULT_STREAM_IDLE_MS),
-    };
+    let queue = normalize_queue(h.resource_policy.queue)?;
     let max_parked = h.resource_policy.max_parked.unwrap_or(DEFAULT_MAX_PARKED);
     let observation_ttl_ms = h
         .resource_policy
@@ -1177,4 +1124,54 @@ pub(super) fn is_physical_gpu_uuid(value: &str) -> bool {
             8 | 13 | 18 | 23 => byte == b'-',
             _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
         })
+}
+
+pub(super) fn normalize_queue(raw_queue: Option<RawQueue>) -> Result<QueuePolicy, ConfigError> {
+    let raw_queue = raw_queue.unwrap_or_default();
+    Ok(QueuePolicy {
+        max_pending_per_deployment: raw_queue
+            .max_pending_per_deployment
+            .unwrap_or(DEFAULT_PENDING_PER_DEPLOYMENT),
+        max_pending_total: raw_queue.max_pending_total.unwrap_or(DEFAULT_PENDING_TOTAL),
+        max_buffered_bytes_total: raw_queue
+            .max_buffered_bytes_total
+            .as_deref()
+            .map(parse_bytes)
+            .transpose()
+            .map_err(|mut error| {
+                error.path = "resource_policy.queue.max_buffered_bytes_total".into();
+                error
+            })?
+            .unwrap_or(DEFAULT_QUEUED_BYTES),
+        request_deadline_ms: raw_queue
+            .request_deadline
+            .as_deref()
+            .map(parse_duration_ms)
+            .transpose()
+            .map_err(|mut error| {
+                error.path = "resource_policy.queue.request_deadline".into();
+                error
+            })?
+            .unwrap_or(DEFAULT_REQUEST_DEADLINE_MS),
+        admission_window_ms: raw_queue
+            .admission_window
+            .as_deref()
+            .map(parse_duration_ms)
+            .transpose()
+            .map_err(|mut error| {
+                error.path = "resource_policy.queue.admission_window".into();
+                error
+            })?
+            .unwrap_or(DEFAULT_ADMISSION_WINDOW_MS),
+        stream_idle_ms: raw_queue
+            .stream_idle_timeout
+            .as_deref()
+            .map(parse_duration_ms)
+            .transpose()
+            .map_err(|mut error| {
+                error.path = "resource_policy.queue.stream_idle_timeout".into();
+                error
+            })?
+            .unwrap_or(DEFAULT_STREAM_IDLE_MS),
+    })
 }

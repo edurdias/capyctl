@@ -19,6 +19,8 @@ pub enum ConfigErrorCode {
     InvalidUnit,
     #[error("missing required field")]
     MissingRequired,
+    #[error("invalid value")]
+    InvalidValue,
     #[error("unsupported combination")]
     UnsupportedCombination,
     #[error("conflicting args")]
