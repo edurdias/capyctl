@@ -2552,6 +2552,18 @@ pub(crate) fn normalize_queue(value: &serde_json::Value) -> Result<QueuePolicy, 
     Ok(queue)
 }
 
+/// Validate a host document's stated queue before role state is initialized.
+/// Unrelated host fields and machine-derived defaults are not needed.
+pub fn validate_host_queue(document: &serde_json::Value) -> Result<(), ConfigError> {
+    if let Some(queue) = document
+        .get("resource_policy")
+        .and_then(|policy| policy.get("queue"))
+    {
+        normalize_queue(queue)?;
+    }
+    Ok(())
+}
+
 pub fn binding_fingerprint(
     endpoint: &str,
     served_name: &str,

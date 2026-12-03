@@ -492,8 +492,8 @@ fn role_document(role: &str, state: &Path) -> Value {
         }
     } else {
         document["state_dir"] = state.to_str().unwrap().into();
+        document["identity_dir"] = state.join("identity").to_str().unwrap().into();
         if role == "host" {
-            document["identity_dir"] = state.join("identity").to_str().unwrap().into();
             document["runtime_profiles"] = serde_json::json!({});
         }
     }

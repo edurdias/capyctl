@@ -260,11 +260,14 @@ fn host_engines(
                 e.detail
             ))
         })?;
-    // SPEC §15.3 / T03: reject a bad stated policy before the engines lock
-    // creates or migrates anything in the role's state directory.
-    if value.document.get("resource_policy").is_some() {
-        host_resource_policy(&value.document)?;
-    }
+    // SPEC §15.3 / T03: reject queue bounds before the engines lock creates
+    // state. Whole-policy validation follows model defaults and engine merging.
+    capyctl_config::effective::validate_host_queue(&value.document).map_err(|e| {
+        error(&format!(
+            "Invalid host configuration: {}: {}",
+            e.path, e.detail
+        ))
+    })?;
     let state = invocation
         .state_dir
         .clone()
