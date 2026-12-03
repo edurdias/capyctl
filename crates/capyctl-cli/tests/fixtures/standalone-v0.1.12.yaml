@@ -1,0 +1,28 @@
+schema_version: 1
+kind: standalone
+name: local
+server:
+  name: local
+  state_dir: "${STATE_DIR}/server"
+  listeners:
+    management:
+      bind: "127.0.0.1:7443"
+      authentication: admin_token
+    inference:
+      bind: "0.0.0.0:8443"
+      authentication: api_key
+host:
+  name: local
+  state_dir: "${STATE_DIR}/host"
+  connection: embedded
+  resource_policy:
+    allowed_devices: auto
+    memory:
+      accounting: auto
+      system:
+        managed_limit: auto
+        free_reserve: auto
+        parked_limit: auto
+        host_kv_limit: auto
+    parked_growth_limit: auto
+  runtime_profiles: {}

@@ -115,3 +115,33 @@ fn a_standalone_named_by_capyctl_config_reads_the_state_engines_file() {
     let output = start("standalone", root.path(), &[("CAPYCTL_CONFIG", &document)]);
     refused_naming(&output, &engines);
 }
+
+// T01 (SPEC §§4.1, 13.1): a `CAPYCTL_STATE_DIR` that differs from the
+// document's `state_dir` is announced once, and the document's own directory
+// is never created: identity custody and the registry both follow the winner.
+#[test]
+fn a_state_directory_override_is_announced_once() {
+    let root = private_dir();
+    mkdir(&root.path().join("home"));
+    mkdir(&root.path().join("state"));
+    let dir = root.path().join("etc");
+    mkdir(&dir);
+    let documented = root.path().join("document-state");
+    let document = dir.join("x.yaml");
+    std::fs::write(
+        &document,
+        capyctl_config::remote_roles::HostConfig::template(&documented),
+    )
+    .unwrap();
+    let engines = root.path().join("state/engines.yaml");
+    mkdir(&engines);
+    let output = start("host", root.path(), &[("CAPYCTL_CONFIG", &document)]);
+    refused_naming(&output, &engines);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        stderr.matches("overrides the document's state_dir").count(),
+        1,
+        "{stderr}"
+    );
+    assert!(!documented.exists());
+}

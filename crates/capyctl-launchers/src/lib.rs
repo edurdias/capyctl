@@ -27,4 +27,7 @@ pub use spawn_policy::SpawnPolicy;
 // consume it; the launchers' public name for it is kept here.
 pub use capyctl_adapters::protected::ProtectedLaunchDescriptors;
 pub use owned_launch::DurableProcessLaunch;
-pub use ownership::ControllerLock;
+pub use ownership::{
+    validate_controller_lock_path, validate_controller_lock_path_with_repairable_root,
+    ControllerLock,
+};
