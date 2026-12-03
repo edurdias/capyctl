@@ -948,7 +948,8 @@ fn server_store_faults_keep_actual_startups_existing_refusal_class() {
 // T03 T33 T37: compatibility refusals agree with the actual store-open path.
 #[test]
 fn incompatible_stores_match_actual_start_code_and_exit() {
-    for (stamp, lineage) in [(67, true), (66, false)] {
+    let current = capyctl_store::migrations::latest_version();
+    for (stamp, lineage) in [(current + 1, true), (current, false)] {
         let parent = fixture!();
         let root = parent.path().join("state");
         mkdir(&root.join("config"));

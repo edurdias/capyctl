@@ -2752,6 +2752,8 @@ async fn start_standalone_in(
                     },
                     owner: owner.clone(),
                 });
+                // SPEC §13.2 / T04 and ADR 0044 §4: resume only after
+                // standalone_owned_state has retained controller ownership.
                 admin.resume_installations();
                 admin
             }

@@ -304,7 +304,10 @@ fn absent_empty_and_existing_empty_database_leave_parent_and_tree_unchanged() {
     let (value, status) = checked(parent.path(), &root, &[]);
     assert_eq!(value["store"]["exists"], true);
     assert_eq!(value["store"]["stamp"], 0);
-    assert_eq!(value["store"]["pending_migrations"], 66);
+    assert_eq!(
+        value["store"]["pending_migrations"],
+        capyctl_store::migrations::latest_version()
+    );
     assert_eq!(value["store"]["compatibility"], "upgrade_needed");
     determinate_exit(&value, status);
 }
@@ -312,12 +315,15 @@ fn absent_empty_and_existing_empty_database_leave_parent_and_tree_unchanged() {
 // T33 T37: closed WAL-mode images cover the normal stopped-role store shape.
 #[test]
 fn current_older_newer_and_prerelease_lineage_are_non_writing() {
+    let current = capyctl_store::migrations::latest_version();
     for (stamp, lineage, compatibility, expected_exit) in [
-        (66, true, "compatible", 0),
+        // T33 T37 T58: installer v67 uses the shared released-lineage rule.
+        (current, true, "compatible", 0),
+        (66, true, "upgrade_needed", 0),
         (58, false, "upgrade_needed", 0),
-        (67, true, "refused", 5),
+        (current + 1, true, "refused", 5),
         (59, false, "refused", 5),
-        (66, false, "refused", 5),
+        (current, false, "refused", 5),
     ] {
         let parent = fixture!();
         let root = parent.path().join("state");
@@ -350,7 +356,7 @@ fn current_older_newer_and_prerelease_lineage_are_non_writing() {
         }
         assert_eq!(value["store"]["stamp"], stamp, "{value}");
         assert_eq!(value["store"]["compatibility"], compatibility, "{value}");
-        assert_eq!(value["binary"]["store_max"], 66);
+        assert_eq!(value["binary"]["store_max"], current);
         assert!(value["path"]["would_repair_permissions"]
             .as_array()
             .unwrap()
@@ -374,21 +380,21 @@ fn current_older_newer_and_prerelease_lineage_are_non_writing() {
                 .unwrap()["detail"]
                 .as_str()
                 .unwrap();
-            assert!(detail.contains(if stamp > 66 {
+            assert!(detail.contains(if stamp > current {
                 "newer than"
             } else {
                 "lacks the released v59"
             }));
         }
         if stamp == 58 {
-            assert_eq!(value["store"]["pending_migrations"], 8);
+            assert_eq!(value["store"]["pending_migrations"], current - 58);
             assert!(
                 value["checks"].as_array().unwrap().iter().any(|check| {
                     check["code"] == "store_upgrade_needed"
                         && check["detail"]
                             .as_str()
                             .unwrap()
-                            .contains("would migrate from 58 to 66")
+                            .contains(&format!("would migrate from 58 to {current}"))
                 }),
                 "{value}"
             );
@@ -401,7 +407,11 @@ fn current_older_newer_and_prerelease_lineage_are_non_writing() {
 fn unsafe_ancestors_leaves_links_and_normalization_are_refused_without_repair() {
     let parent = fixture!();
     let root = parent.path().join("state");
-    database(&root.join("server/srv.sqlite3"), 67, true);
+    database(
+        &root.join("server/srv.sqlite3"),
+        capyctl_store::migrations::latest_version() + 1,
+        true,
+    );
     mkdir(&root.join("config"));
     file(
         &root.join("config/standalone.yaml"),
@@ -514,7 +524,10 @@ fn held_and_unheld_kernel_locks_do_not_change_files() {
     if !inspection_visible(&value, status) {
         return;
     }
-    assert_eq!(value["store"]["stamp"], 66);
+    assert_eq!(
+        value["store"]["stamp"],
+        capyctl_store::migrations::latest_version()
+    );
     assert_ne!(value["ownership"]["state"], "held");
     determinate_exit(&value, status);
 }
@@ -598,7 +611,11 @@ fn config_registration_presence_and_text_json_follow_the_offline_contract() {
     let text = String::from_utf8(text.stdout).unwrap();
     assert!(text.starts_with("State preflight"));
     if complete_visibility() {
-        assert!(text.contains("would migrate from 58 to 66 (8 migrations)"));
+        let current = capyctl_store::migrations::latest_version();
+        assert!(text.contains(&format!(
+            "would migrate from 58 to {current} ({} migrations)",
+            current - 58
+        )));
     }
     assert!(text.contains("not authorization to start models"));
     file(
@@ -680,7 +697,10 @@ fn live_and_crashed_wal_never_return_a_stale_main_file_stamp() {
         return;
     }
     assert_eq!(value["store"]["read_basis"], "immutable_main");
-    assert_eq!(value["store"]["stamp"], 67);
+    assert_eq!(
+        value["store"]["stamp"],
+        capyctl_store::migrations::latest_version() + 1
+    );
     assert_eq!(status, 5);
 }
 
@@ -709,7 +729,7 @@ fn server_role_and_uri_special_characters_keep_the_same_read_only_boundary() {
         root.join("srv.sqlite3").to_str().unwrap()
     );
     assert_eq!(value["store"]["stamp"], 66);
-    assert_eq!(value["store"]["compatibility"], "compatible");
+    assert_eq!(value["store"]["compatibility"], "upgrade_needed");
 }
 
 // T37: exercise a genuinely read-only mount when this machine permits a
@@ -745,7 +765,11 @@ fn readonly_filesystem_is_inspected_without_writes_when_namespaces_are_allowed()
     if !inspection_visible(&value, output.status.code().unwrap()) {
         return;
     }
-    assert_eq!(value["store"]["stamp"], 66, "{value}");
+    assert_eq!(
+        value["store"]["stamp"],
+        capyctl_store::migrations::latest_version(),
+        "{value}"
+    );
     assert_eq!(value["store"]["compatibility"], "compatible");
 }
 
@@ -775,7 +799,10 @@ fn cleanly_closed_current_wal_store_is_definite_without_creating_sidecars() {
             continue;
         }
         assert_eq!(value["store"]["read_basis"], "immutable_main");
-        assert_eq!(value["store"]["stamp"], 66);
+        assert_eq!(
+            value["store"]["stamp"],
+            capyctl_store::migrations::latest_version()
+        );
         assert_eq!(value["store"]["lineage"], "released");
         assert_eq!(value["store"]["compatibility"], "compatible");
         determinate_exit(&value, status);
@@ -1015,7 +1042,7 @@ fn preflight_writer_child() {
         .busy_timeout(std::time::Duration::from_secs(20))
         .unwrap();
     if mode == "wal" {
-        connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; UPDATE schema_migrations SET version=67;").unwrap();
+        connection.execute_batch(&format!("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; UPDATE schema_migrations SET version={};", capyctl_store::migrations::latest_version() + 1)).unwrap();
         println!("wal-ready");
         std::io::stdout().flush().unwrap();
         let mut byte = [0];

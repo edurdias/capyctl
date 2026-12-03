@@ -298,8 +298,8 @@ fn preparation_errors_release_the_guard_and_preserve_generated_identity_on_retry
     );
 }
 
-// T04 T33: pending migrations are not applied by a refused start. The next
-// owner applies the unchanged migration sequence and starts exactly once.
+// T04 T33 T58: pending released and installer migrations are not applied by a
+// refused start. The next owner applies the unchanged sequence exactly once.
 #[test]
 fn pending_migration_waits_for_controller_ownership() {
     let root = support::safe_state_dir();
@@ -308,8 +308,30 @@ fn pending_migration_waits_for_controller_ownership() {
     let path = state.join("server/srv.sqlite3");
     drop(capyctl_store::Store::open(&path).unwrap());
     let db = rusqlite::Connection::open(&path).unwrap();
+    // Restore the released v65 shape, including the v41 data-step owner
+    // constraints, before removing stamps; SQL-only prefixes omit data steps.
     db.execute_batch(
-        "DROP TABLE raw_host_publications; DELETE FROM schema_migrations WHERE version=66;",
+        "DROP TABLE resource_owners;
+         DROP TABLE engine_install_charges;
+         DROP TABLE engine_install_observations;
+         DROP TABLE engine_install_disk_observations;
+         DROP TABLE engine_install_profiles;
+         DROP TABLE engine_install_uninstall_claims;
+         DROP TABLE raw_host_publications;
+         CREATE TABLE resource_owners(
+           owner_id TEXT PRIMARY KEY,
+           footprint_json TEXT NOT NULL,
+           deployment_id TEXT NOT NULL REFERENCES deployments(id),
+           instance_index INTEGER NOT NULL DEFAULT 0 CHECK(instance_index>=0),
+           member_rank INTEGER CHECK(member_rank IS NULL OR member_rank>=0),
+           CHECK((member_rank IS NULL
+             AND ((instance_index=0 AND owner_id=deployment_id)
+               OR (instance_index>0 AND owner_id='deployment:'||deployment_id||'/instance:'||instance_index)))
+             OR (member_rank IS NOT NULL
+               AND owner_id='deployment:'||deployment_id||'/instance:'||instance_index||'/member:'||member_rank)));
+         CREATE UNIQUE INDEX one_instance_owner
+           ON resource_owners(deployment_id,instance_index) WHERE member_rank IS NULL;
+         DELETE FROM schema_migrations WHERE version>=66;",
     )
     .unwrap();
     drop(db);
@@ -330,6 +352,7 @@ fn pending_migration_waits_for_controller_ownership() {
         capyctl_store::migrations::latest_version()
     );
     assert_eq!(db.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='raw_host_publications'", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+    assert_eq!(db.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='engine_install_charges'", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
 }
 
 // T02 T04: the 0.1.12 config-home registration layout upgrades once;

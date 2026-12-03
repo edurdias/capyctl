@@ -43,6 +43,22 @@ also include registration of a real multi-GB environment and a real engine whose
 version/probe may write caches or lock files into its tree. No timing measurement
 or live qualification is claimed.
 
+The owner permits merging this feature into `main` for 0.3.0 after review and
+tests; publishing 0.3.0 still waits for an actual GPU engine installation.
+Later 0.2.x patches use `release/0.2`. Startup retains 0.2.1's controller
+ownership before installation reconciliation and generated-policy migration.
+Read-only preflight uses the shared store compatibility rule: released schema
+66 needs the append-only installer migration 67, while a 0.2.x binary refuses
+schema 67 as newer.
+
+Strict interpreter artifacts currently require an uncompressed tar archive
+without links. Usual compressed standalone-interpreter distributions cannot
+be supplied directly; repacking and hosting a matching artifact is necessary.
+Compressed-archive support with the existing expansion limits and a ratio bound,
+or exact preparation guidance, remains a follow-up before the 0.3.0 release.
+The first live full-install attempt must use standard mode; strict mode's
+confinement probe is not a full interpreter installation.
+
 Registration uses the installation role's user and actual home/data environment,
 configuration and state directory, not an invocation with another user's
 defaults. One complete output read runs under the engines-file lock within the
@@ -60,7 +76,7 @@ These outcomes do not authorize reconstructing evidence or automatically rebuild
 - **Remarks before trying installation.** Nothing downloads or runs until the owner explicitly confirms the retained preview's digest and installation name; `--yes` still needs that digest. CapyCTL fetches declared packages, resolved dependencies, pinned source/submodules and selected interpreter/tool artifacts from the declared HTTPS origins. In standard mode, upstream code can also fetch from anywhere and access the host user's files and CapyCTL's own role credentials: a virtual environment is not a sandbox. Package indexes are address-screened before use, but pip's later DNS, redirects and index links are not pinned to those checked addresses. Hashes do not make a publisher trustworthy. Strict mode refuses incomplete locks or unavailable confinement instead of falling back. Missing tools, Python, drivers or CUDA prerequisites need separate attention; CapyCTL never installs system packages or changes drivers or CUDA.
 - **Keep the operation ID after a lost response.** Inspect or cancel that same job rather than previewing another build. A completed installation is still unregistered, unapproved and unqualified. Registration uses the role's state-directory engine files and keeps every release refusal, including TensorRT-LLM's unavailability. Existing engines and approvals are not changed; upgrades need a separate installation and registration.
 - **Qualification remains owed.** Actual engine installation on a GPU machine has never been run. The delegated-control tests and the real installation, cold-JIT, reconnect, cancellation, registration, uninstall and upgrade/rollback rows remain required before qualification. CPU and Fake-engine tests are not qualification.
-- **TensorRT-LLM is not offered.** Installation refuses `engine_unavailable_in_release:tensorrt_llm` before producing a preview or downloading engine inputs, through the same release gate as registration and launch. Its implementation remains for its later return; this feature does not lift the hold-out.
+- **TensorRT-LLM is not offered.** Installation refuses `engine_unavailable_in_release:tensorrt_llm` before producing a preview or downloading engine inputs, through the same release gate as registration and launch. Its implementation remains here; its removal from 0.3.0 is a separate owner-directed change, not part of this feature.
 - **Compilation has a deadline, not always a memory cap.** The installer has a wall-clock deadline of at most one hour. Memory is capped only with delegated resource controls; otherwise parallelism is limited to two jobs and the build can exhaust host memory. The enforcement tests are ignored and that path has never run. Installation admission refuses while a deployment on that host is initializing. A model start is not held back by a running installer: do not start a model during installation on a small machine or run cold builds together on one memory pool.
 - **Status before confirmation closes that preview.** Inspecting or cancelling an operation that has never started durably abandons it. Request a new preview and confirmation if installation is still intended.
 - **Discard development stores from older installer rebases.** They are not released upgrade inputs; never edit their schema stamps. Back up released state before the 0.3.0 migration.
