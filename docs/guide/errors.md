@@ -109,7 +109,10 @@ range 2s to 120s. Fix the value and start the role again; restarting it
 without a correction cannot help.
 
 A single out-of-range role setting reports `invalid value`, not
-`unsupported combination`, and its message has no `deploy:` prefix. Genuine
+`unsupported combination`, and its message has no `deploy:` prefix. A few
+tracing settings (`observability.tracing.sample_ratio`,
+`observability.timing_header`) still use the older wording for a single bad
+value. Genuine
 conflicting settings still report `unsupported combination`; genuine internal,
 storage and I/O failures still report `internal` (exit 13). Invalid explicit
 configuration fails rather than falling back to defaults. `capyctl validate config`
