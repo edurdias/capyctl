@@ -1,7 +1,5 @@
 //! Issue #360 / T01 T03 T04 T33 T37: subprocess inspection must leave the
 //! complete state tree and its private parent unchanged, including sidecars.
-#[path = "preflight/configuration.rs"]
-mod configuration_cases;
 mod support;
 
 use std::collections::BTreeMap;
@@ -18,9 +16,19 @@ use rusqlite::Connection;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-fn fixture() -> tempfile::TempDir {
-    protected_fixture(true).expect("preflight test prerequisite unmet: provide CAPYCTL_PREFLIGHT_TEST_ROOT on protected ext4/XFS/Btrfs/tmpfs/ramfs/F2FS storage, or supported HOME/XDG_RUNTIME_DIR")
+macro_rules! fixture {
+    () => {
+        match protected_fixture(true) {
+            Some(directory) => directory,
+            None => {
+                eprintln!("SKIP: no protected supported test scratch; set CAPYCTL_PREFLIGHT_TEST_ROOT to ext4/XFS/Btrfs/tmpfs/ramfs/F2FS storage");
+                return;
+            }
+        }
+    };
 }
+#[path = "preflight/configuration.rs"]
+mod configuration_cases;
 
 fn filesystem_magic(path: &Path) -> u64 {
     let file = OpenOptions::new()
@@ -37,16 +45,20 @@ fn filesystem_magic(path: &Path) -> u64 {
 }
 
 fn protected_fixture(supported: bool) -> Option<tempfile::TempDir> {
-    for base in ["CAPYCTL_PREFLIGHT_TEST_ROOT", "XDG_RUNTIME_DIR", "HOME"]
-        .into_iter()
-        .filter_map(std::env::var_os)
-    {
+    let bases = [
+        std::env::var_os("CAPYCTL_PREFLIGHT_TEST_ROOT").map(PathBuf::from),
+        std::env::var_os("CARGO_TARGET_TMPDIR").map(PathBuf::from),
+        Some(PathBuf::from(env!("CARGO_TARGET_TMPDIR"))),
+        Some(std::env::temp_dir()),
+    ];
+    for base in bases.into_iter().flatten() {
         let Ok(directory) = tempfile::Builder::new()
             .prefix("capyctl-preflight-")
             .tempdir_in(base)
         else {
             continue;
         };
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
         if capyctl_launchers::validate_controller_lock_path(
             &directory.path().join("controller.lock"),
         )
@@ -66,8 +78,16 @@ fn protected_fixture(supported: bool) -> Option<tempfile::TempDir> {
     None
 }
 fn mkdir(path: &Path) {
-    fs::create_dir_all(path).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut missing = Vec::new();
+    let mut ancestor = path;
+    while !ancestor.exists() {
+        missing.push(ancestor);
+        ancestor = ancestor.parent().expect("fixture path has an existing ancestor");
+    }
+    for directory in missing.into_iter().rev() {
+        fs::create_dir(directory).unwrap();
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+    }
 }
 fn file(path: &Path, bytes: impl AsRef<[u8]>) {
     fs::write(path, bytes).unwrap();
@@ -209,6 +229,7 @@ fn checked(parent: &Path, root: &Path, extra: &[&str]) -> (Value, i32) {
     );
     let value: Value = serde_json::from_slice(&output.stdout)
         .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stdout)));
+    assert_eq!(value["access"]["atime_preserved"], true, "{value}");
     (value, output.status.code().unwrap())
 }
 fn code(value: &Value, code: &str) -> bool {
@@ -223,14 +244,38 @@ fn assert_not_quiescent(value: &Value, status: i32) {
     assert_eq!(status, 6, "{value}");
     assert_eq!(value["store"]["stamp"], Value::Null);
     assert_eq!(value["store"]["compatibility"], "unknown");
-    assert!(
-        value["refusals"].as_array().unwrap().iter().any(|refusal| {
-            refusal["code"] == "inspection_not_quiescent"
-                && refusal["detail"]
-                    == "a role appears to be running or the store was not closed cleanly"
-        }),
-        "{value}"
-    );
+    assert_eq!(value["verdict"], "retry");
+    assert!(code(value, "controller_owned"), "{value}");
+}
+fn assert_requires_recovery(value: &Value, status: i32) {
+    assert_eq!(status, 28, "{value}");
+    assert_eq!(value["verdict"], "unavailable");
+    assert_eq!(value["store"]["stamp"], Value::Null);
+    assert_eq!(value["store"]["compatibility"], "unknown");
+    if complete_visibility() {
+        assert!(code(value, "inspection_requires_recovery"), "{value}");
+    } else {
+        assert!(
+            code(value, "ownership_visibility_restricted") || code(value, "ownership_unavailable"),
+            "{value}"
+        );
+    }
+}
+fn assert_live_sqlite_writer(value: &Value, status: i32) {
+    if !complete_visibility() {
+        assert_eq!(status, 28, "{value}");
+        assert_eq!(value["verdict"], "unavailable");
+        assert!(
+            code(value, "ownership_visibility_restricted") || code(value, "ownership_unavailable"),
+            "{value}"
+        );
+        return;
+    }
+    assert_eq!(status, 6, "{value}");
+    assert_eq!(value["verdict"], "retry");
+    assert_eq!(value["store"]["stamp"], Value::Null);
+    assert_eq!(value["store"]["compatibility"], "unknown");
+    assert!(code(value, "inspection_not_quiescent"), "{value}");
 }
 fn complete_visibility() -> bool {
     let initial = fs::metadata("/proc/self/ns/pid").unwrap().ino() == 0xEFFF_FFFC
@@ -253,7 +298,7 @@ fn inspection_visible(value: &Value, status: i32) -> bool {
         assert_eq!(value["ownership"]["state"], "unknown");
         assert_eq!(value["store"]["stamp"], Value::Null);
         assert_eq!(value["store"]["compatibility"], "unknown");
-        assert_eq!(status, 6);
+        assert_eq!(status, 28);
         assert!(
             code(value, "ownership_visibility_restricted") || code(value, "ownership_unavailable")
         );
@@ -270,7 +315,7 @@ fn determinate_exit(value: &Value, status: i32) {
 // T01 T03 T37: missing state is not an existing stamp-zero schema.
 #[test]
 fn absent_empty_and_existing_empty_database_leave_parent_and_tree_unchanged() {
-    let parent = fixture();
+    let parent = fixture!();
     let root = parent.path().join("state");
     let (value, status) = checked(parent.path(), &root, &[]);
     if !inspection_visible(&value, status) {
@@ -307,7 +352,7 @@ fn current_older_newer_and_prerelease_lineage_are_non_writing() {
         (59, false, "refused", 5),
         (66, false, "refused", 5),
     ] {
-        let parent = fixture();
+        let parent = fixture!();
         let root = parent.path().join("state");
         let path = root.join("server/srv.sqlite3");
         database(&path, stamp, lineage);
@@ -387,7 +432,7 @@ fn current_older_newer_and_prerelease_lineage_are_non_writing() {
 // T03 T37: the command uses the exact startup validators and never repairs.
 #[test]
 fn unsafe_ancestors_leaves_links_and_normalization_are_refused_without_repair() {
-    let parent = fixture();
+    let parent = fixture!();
     let root = parent.path().join("state");
     database(&root.join("server/srv.sqlite3"), 67, true);
     mkdir(&root.join("config"));
@@ -403,18 +448,15 @@ fn unsafe_ancestors_leaves_links_and_normalization_are_refused_without_repair() 
         assert_eq!(value["store"]["compatibility"], "unknown");
         return;
     }
-    assert_eq!(
-        status, 5,
-        "incompatibility takes precedence over unsafe path"
-    );
+    assert_eq!(status, 2, "startup validates the path before store compatibility");
     assert_eq!(value["path"]["safe"], false);
-    assert!(code(&value, "unsafe_state_path"));
-    assert!(code(&value, "store_from_newer_version"));
+    assert!(code(&value, "invalid_config"));
+    assert!(!code(&value, "store_from_newer_version"));
     let detail = value["refusals"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|r| r["code"] == "unsafe_state_path")
+        .find(|r| r["code"] == "invalid_config")
         .unwrap()["detail"]
         .as_str()
         .unwrap();
@@ -427,7 +469,7 @@ fn unsafe_ancestors_leaves_links_and_normalization_are_refused_without_repair() 
     .unwrap();
     let (value, status) = checked(parent.path(), &root, &[]);
     assert_eq!(status, 5);
-    assert!(!code(&value, "unsafe_state_path"));
+    assert!(!code(&value, "invalid_config"));
     assert!(value["path"]["would_repair_permissions"]
         .as_array()
         .unwrap()
@@ -440,7 +482,7 @@ fn unsafe_ancestors_leaves_links_and_normalization_are_refused_without_repair() 
     .unwrap();
     fs::hard_link(root.join("server/srv.sqlite3"), root.join("alias")).unwrap();
     let (value, _) = checked(parent.path(), &root, &[]);
-    assert!(code(&value, "unsafe_state_path"));
+    assert!(code(&value, "invalid_config"));
     fs::remove_file(root.join("alias")).unwrap();
     std::os::unix::fs::symlink(&root, parent.path().join("linked-state")).unwrap();
     let (value, status) = checked(parent.path(), &parent.path().join("linked-state"), &[]);
@@ -448,20 +490,20 @@ fn unsafe_ancestors_leaves_links_and_normalization_are_refused_without_repair() 
     assert_eq!(value["store"]["compatibility"], "unknown");
     let (value, status) = checked(parent.path(), &root.join(".."), &[]);
     assert_eq!(status, 2);
-    assert!(code(&value, "unsafe_state_path"));
+    assert!(code(&value, "invalid_config"));
     let not_directory = parent.path().join("regular-file");
     file(&not_directory, b"not a directory");
     let (value, status) = checked(parent.path(), &not_directory, &[]);
     assert_eq!(status, 2);
     assert_eq!(value["path"]["safe"], false);
-    assert!(code(&value, "unsafe_state_path"));
+    assert!(code(&value, "invalid_config"));
 }
 
 // T04 T33: an existing unlocked file is not evidence of a live owner, and
 // preflight must observe a real kernel lock without taking or releasing it.
 #[test]
 fn held_and_unheld_kernel_locks_do_not_change_files() {
-    let parent = fixture();
+    let parent = fixture!();
     let root = parent.path().join("state");
     mkdir(&root.join("server"));
     drop(capyctl_store::Store::open(&root.join("server/srv.sqlite3")).unwrap());
@@ -480,13 +522,15 @@ fn held_and_unheld_kernel_locks_do_not_change_files() {
         }
     }
     let (value, status) = checked(parent.path(), &root, &[]);
-    if filesystem_magic(&path) == 0x9123_683e {
+    if !complete_visibility() || filesystem_magic(&path) == 0x9123_683e {
         // T04 T33: the kernel tuple cannot identify a Btrfs subvolume;
         // ambiguous evidence must not be fabricated into either state.
-        assert_eq!(status, 6, "{value}");
+        assert_eq!(status, 28, "{value}");
         assert_eq!(value["ownership"]["state"], "unknown");
         assert_eq!(value["store"]["stamp"], Value::Null);
-        assert!(code(&value, "ownership_unavailable"));
+        assert!(
+            code(&value, "ownership_unavailable") || code(&value, "ownership_visibility_restricted")
+        );
     } else {
         assert_not_quiescent(&value, status);
         assert_eq!(value["ownership"]["state"], "held");
@@ -508,7 +552,7 @@ fn held_and_unheld_kernel_locks_do_not_change_files() {
 // of compatibility refusals, and inspection does not repair that ancestor.
 #[test]
 fn unsafe_ancestor_has_startups_exact_message_and_exit_without_writes() {
-    let parent = fixture();
+    let parent = fixture!();
     let root = parent.path().join("state");
     let store = root.join("server/srv.sqlite3");
     mkdir(store.parent().unwrap());
@@ -523,15 +567,10 @@ fn unsafe_ancestor_has_startups_exact_message_and_exit_without_writes() {
     let (value, status) = checked(parent.path(), &root, &[]);
     assert_eq!(status, 2, "{value}");
     assert_eq!(value["path"]["safe"], false);
-    if complete_visibility() {
-        assert_eq!(value["store"]["stamp"], 66);
-        assert_eq!(value["store"]["compatibility"], "compatible");
-    } else {
-        assert_eq!(value["store"]["stamp"], Value::Null);
-        assert_eq!(value["store"]["compatibility"], "unknown");
-    }
+    assert_eq!(value["store"]["stamp"], Value::Null);
+    assert_eq!(value["store"]["compatibility"], "unknown");
     assert!(value["refusals"].as_array().unwrap().iter().any(|refusal| {
-        refusal["code"] == "unsafe_state_path" && refusal["detail"] == expected
+        refusal["code"] == "invalid_config" && refusal["detail"] == expected
     }));
 }
 
@@ -539,7 +578,7 @@ fn unsafe_ancestor_has_startups_exact_message_and_exit_without_writes() {
 // registration presence/would-copy never creates engines.yaml.lock or copies.
 #[test]
 fn config_registration_presence_and_text_json_follow_the_offline_contract() {
-    let parent = fixture();
+    let parent = fixture!();
     let root = parent.path().join("state");
     database(&root.join("server/srv.sqlite3"), 58, false);
     let config = parent.path().join("standalone.yaml");
@@ -606,7 +645,7 @@ fn config_registration_presence_and_text_json_follow_the_offline_contract() {
 // be read. Only a stable, checkpointed main image gives a definite answer.
 #[test]
 fn live_and_crashed_wal_never_return_a_stale_main_file_stamp() {
-    let parent = fixture();
+    let parent = fixture!();
     let root = parent.path().join("state");
     let path = root.join("server/srv.sqlite3");
     database(&path, 58, false);
@@ -638,7 +677,7 @@ fn live_and_crashed_wal_never_return_a_stale_main_file_stamp() {
     );
     assert!(writer.0.try_wait().unwrap().is_none());
     let (value, status) = checked(parent.path(), &root, &[]);
-    assert_not_quiescent(&value, status);
+    assert_live_sqlite_writer(&value, status);
     let crashed = parent.path().join("crashed");
     mkdir(&crashed.join("server"));
     let destination = crashed.join("server/srv.sqlite3");
@@ -655,10 +694,10 @@ fn live_and_crashed_wal_never_return_a_stale_main_file_stamp() {
         .unwrap();
     }
     let (value, status) = checked(parent.path(), &crashed, &[]);
-    assert_not_quiescent(&value, status);
+    assert_requires_recovery(&value, status);
     fs::remove_file(format!("{}-shm", destination.display())).unwrap();
     let (value, status) = checked(parent.path(), &crashed, &[]);
-    assert_not_quiescent(&value, status);
+    assert_requires_recovery(&value, status);
     assert!(writer.0.try_wait().unwrap().is_none());
     writer.release();
     // A clean close checkpoints the main image; no caller-side copy or
@@ -675,7 +714,7 @@ fn live_and_crashed_wal_never_return_a_stale_main_file_stamp() {
 // T01 T37: server state is direct, unlike standalone's server subdirectory.
 #[test]
 fn server_role_and_uri_special_characters_keep_the_same_read_only_boundary() {
-    let parent = fixture();
+    let parent = fixture!();
     let root = parent.path().join("server ? # %");
     database(&root.join("srv.sqlite3"), 66, true);
     let before = tree(parent.path());
@@ -704,7 +743,7 @@ fn server_role_and_uri_special_characters_keep_the_same_read_only_boundary() {
 // private mount namespace; permissions alone do not prove this boundary.
 #[test]
 fn readonly_filesystem_is_inspected_without_writes_when_namespaces_are_allowed() {
-    let parent = fixture();
+    let parent = fixture!();
     let root = parent.path().join("state");
     mkdir(&root.join("server"));
     drop(capyctl_store::Store::open(&root.join("server/srv.sqlite3")).unwrap());
@@ -742,7 +781,7 @@ fn readonly_filesystem_is_inspected_without_writes_when_namespaces_are_allowed()
 // created, modified, recovered or checkpointed by inspection.
 #[test]
 fn cleanly_closed_current_wal_store_is_definite_without_creating_sidecars() {
-    let parent = fixture();
+    let parent = fixture!();
     let root = parent.path().join("state");
     mkdir(&root.join("server"));
     let path = root.join("server/srv.sqlite3");
@@ -772,7 +811,7 @@ fn cleanly_closed_current_wal_store_is_definite_without_creating_sidecars() {
 
 #[test]
 fn first_run_root_repairs_are_predictions_and_trailing_slashes_are_supported() {
-    let parent = fixture();
+    let parent = fixture!();
     let root = parent.path().join("state");
     mkdir(&root);
     fs::set_permissions(&root, fs::Permissions::from_mode(0o770)).unwrap();
@@ -791,7 +830,7 @@ fn first_run_root_repairs_are_predictions_and_trailing_slashes_are_supported() {
     );
     let (value, status) = checked(parent.path(), &root, &[]);
     assert_eq!(status, 2, "{value}");
-    assert!(code(&value, "unsafe_state_path"));
+    assert!(code(&value, "invalid_config"));
 }
 
 // T03 T37: even an unrepresentable/unsafe path must produce the normal JSON
@@ -799,23 +838,23 @@ fn first_run_root_repairs_are_predictions_and_trailing_slashes_are_supported() {
 #[test]
 fn non_utf8_and_control_character_paths_still_emit_json_without_writes() {
     use std::os::unix::ffi::OsStringExt;
-    let parent = fixture();
+    let parent = fixture!();
     let root = parent
         .path()
         .join(std::ffi::OsString::from_vec(b"state-\xff".to_vec()));
     let (value, status) = checked(parent.path(), &root, &[]);
     assert_eq!(status, 2);
-    assert!(code(&value, "unsafe_state_path"));
+    assert!(code(&value, "invalid_config"));
     let (value, status) = checked(parent.path(), &parent.path().join("state-\n"), &[]);
     assert_eq!(status, 2);
-    assert!(code(&value, "unsafe_state_path"));
+    assert!(code(&value, "invalid_config"));
 }
 
 // T01 T03 T37: a config can name an engine without granting preflight
 // permission to execute/probe it or materialize runtime helpers.
 #[test]
 fn configured_engine_executables_are_not_probed() {
-    let parent = fixture();
+    let parent = fixture!();
     let root = parent.path().join("state");
     database(&root.join("server/srv.sqlite3"), 58, false);
     let probe = parent.path().join("engine-probe");
@@ -868,7 +907,7 @@ fn age_link(path: &Path) {
 
 #[test]
 fn aged_intermediate_links_never_change_parent_or_tree_access_times() {
-    let parent = fixture();
+    let parent = fixture!();
     let root = parent.path().join("state");
     database(&root.join("server/srv.sqlite3"), 66, true);
     let target = parent.path().join("documents");
@@ -883,7 +922,7 @@ fn aged_intermediate_links_never_change_parent_or_tree_access_times() {
     std::os::unix::fs::symlink(&target, &implicit_config).unwrap();
     age_link(&implicit_config);
     let (_, status) = checked(parent.path(), &root, &[]);
-    assert_eq!(status, 6);
+    assert_eq!(status, 2);
     fs::remove_file(&implicit_config).unwrap();
     let link = parent.path().join("linked");
     std::os::unix::fs::symlink(&target, &link).unwrap();
@@ -893,11 +932,8 @@ fn aged_intermediate_links_never_change_parent_or_tree_access_times() {
         &root,
         &["--config", link.join("standalone.yaml").to_str().unwrap()],
     );
-    assert_eq!(status, 6);
-    for index in [0, 1] {
-        assert_eq!(value["registrations"][index]["would_copy"], Value::Null);
-    }
-    assert!(code(&value, "registration_presence_unknown"));
+    assert_eq!(status, 2);
+    assert!(code(&value, "invalid_config"));
     let state_link = parent.path().join("linked-state");
     std::os::unix::fs::symlink(&root, &state_link).unwrap();
     age_link(&state_link);
@@ -913,12 +949,12 @@ fn aged_intermediate_links_never_change_parent_or_tree_access_times() {
 
 #[test]
 fn intermediate_regular_file_is_unsafe_not_internal_io() {
-    let parent = fixture();
+    let parent = fixture!();
     let file_path = parent.path().join("file");
     file(&file_path, b"not a directory");
     let (value, status) = checked(parent.path(), &file_path.join("state"), &[]);
     assert_eq!(status, 2);
-    assert!(code(&value, "unsafe_state_path"));
+    assert!(code(&value, "invalid_config"));
     assert!(!code(&value, "inspection_io"));
     let (value, status) = checked(
         parent.path(),
@@ -933,7 +969,7 @@ fn intermediate_regular_file_is_unsafe_not_internal_io() {
 #[test]
 fn unsafe_registration_links_have_unknown_copy_predictions_for_both_names() {
     for target in ["missing", "source", "directory"] {
-        let parent = fixture();
+        let parent = fixture!();
         let root = parent.path().join("state");
         mkdir(&root);
         file(&parent.path().join("source"), b"{}\n");
@@ -954,7 +990,7 @@ fn unsafe_registration_links_have_unknown_copy_predictions_for_both_names() {
             &root,
             &["--config", config.to_str().unwrap()],
         );
-        assert_eq!(status, 6);
+        assert_eq!(status, 28);
         assert!(code(&value, "registration_presence_unknown"));
         for index in [0, 1] {
             assert_eq!(value["registrations"][index]["would_copy"], Value::Null);
@@ -972,11 +1008,11 @@ fn unsupported_filesystem_returns_named_unknown_without_reading() {
     database(&root.join("server/srv.sqlite3"), 66, true);
     let (value, status) = checked(parent.path(), &root, &[]);
     if !complete_visibility() {
-        assert_eq!(status, 6);
+        assert_eq!(status, 28);
         assert_eq!(value["ownership"]["state"], "unknown");
         return;
     }
-    assert_eq!(status, 6);
+    assert_eq!(status, 28);
     assert!(code(&value, "inspection_noatime_unavailable"));
     assert_eq!(value["store"]["stamp"], Value::Null);
     assert_eq!(value["store"]["compatibility"], "unknown");
@@ -1085,7 +1121,7 @@ fn spawn_writer(path: &Path, mode: &str) -> WriterProcess {
 
 #[test]
 fn genuine_hot_delete_journal_is_unknown_without_rollback_or_stale_stamp() {
-    let parent = fixture();
+    let parent = fixture!();
     let root = parent.path().join("state");
     let path = root.join("server/srv.sqlite3");
     database(&path, 58, false);
@@ -1110,14 +1146,14 @@ fn genuine_hot_delete_journal_is_unknown_without_rollback_or_stale_stamp() {
     );
     assert!(fs::metadata(&journal).unwrap().len() > 512);
     let (value, status) = checked(parent.path(), &root, &[]);
-    assert_not_quiescent(&value, status);
+    assert_requires_recovery(&value, status);
 }
 
 #[test]
 fn pending_and_exclusive_writer_processes_never_publish_a_stale_stamp() {
     use std::io::{BufRead, BufReader};
     for mode in ["pending", "exclusive"] {
-        let parent = fixture();
+        let parent = fixture!();
         let root = parent.path().join("state");
         let path = root.join("server/srv.sqlite3");
         database(&path, 58, false);
@@ -1190,7 +1226,7 @@ fn pending_and_exclusive_writer_processes_never_publish_a_stale_stamp() {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let (value, status) = checked(parent.path(), &root, &[]);
-        assert_not_quiescent(&value, status);
+        assert_live_sqlite_writer(&value, status);
         assert!(writer.0.try_wait().unwrap().is_none());
         if let Some(reader) = &mut reader {
             reader.release();
@@ -1203,7 +1239,7 @@ fn pending_and_exclusive_writer_processes_never_publish_a_stale_stamp() {
 // authoritative. Namespace/mount cases are conditional on local permission.
 #[test]
 fn masked_or_namespaced_kernel_lock_evidence_is_unknown_without_file_access() {
-    let parent = fixture();
+    let parent = fixture!();
     let root = parent.path().join("state");
     mkdir(&root.join("server"));
     drop(capyctl_store::Store::open(&root.join("server/srv.sqlite3")).unwrap());
@@ -1247,7 +1283,7 @@ fn masked_or_namespaced_kernel_lock_evidence_is_unknown_without_file_access() {
             continue;
         }
         let value: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(output.status.code(), Some(6), "{value}");
+        assert_eq!(output.status.code(), Some(28), "{value}");
         assert_eq!(value["ownership"]["state"], "unknown");
         assert_eq!(value["store"]["stamp"], Value::Null);
         assert_eq!(value["store"]["compatibility"], "unknown");
@@ -1260,4 +1296,34 @@ fn masked_or_namespaced_kernel_lock_evidence_is_unknown_without_file_access() {
             }
         ));
     }
+}
+
+// T03 T37: exercise umask 002 only in a child, never in the parallel harness.
+#[test]
+fn fixture_directories_ignore_permissive_umask_without_changing_ancestors() {
+    const CHILD: &str = "CAPYCTL_PREFLIGHT_UMASK_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "fixture_directories_ignore_permissive_umask_without_changing_ancestors",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD, "1");
+        let output = support::process::output_within(&mut child, Duration::from_secs(5));
+        assert!(output.status.success(), "{output:?}");
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    unsafe { libc::umask(0o002) };
+    let parent = fixture!();
+    let ancestor = parent.path().parent().unwrap();
+    let ancestor_mode = fs::metadata(ancestor).unwrap().mode();
+    mkdir(&parent.path().join("first/second/state/server"));
+    for (path, entry) in tree(parent.path()) {
+        assert_eq!(entry.mode & 0o7777, 0o700, "{}", path.display());
+    }
+    assert_eq!(fs::metadata(ancestor).unwrap().mode(), ancestor_mode);
 }

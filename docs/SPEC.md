@@ -1047,25 +1047,38 @@ capyctl list engines --config server.yaml
 `start host` starts the local agent, not a remote machine or power-on action. A client-only installation selects a server context and credential reference. Do not mix action-first commands with the previous `capyctl server run` grammar in user documentation.
 
 The local `preflight` command (issue #360) MUST inspect standalone or server
-state without creating or modifying the state tree or its parents, including
-permissions, access times, SQLite sidecars and temporary files. It MUST reuse
-startup's pure path and store-compatibility rules, preserve the distinct
-newer-store and incompatible-lineage explanations, and report pending migrations
-without applying them. Controller ownership MUST be observed through Linux
-`/proc/locks`, never by acquiring or probing the advisory lock.
+state without creating or modifying contents, entries, permissions, ownership,
+modification times, SQLite sidecars or temporary files in the state tree or
+its parents. Data reads MUST request no-atime access. A non-owner denial of
+`O_NOATIME` MAY fall back to ordinary read-only access only with an explicit
+per-path access-time exception in the report; all other guarantees remain.
+It MUST reuse startup's pure path, creation/repair and store-compatibility
+decisions, preserve the distinct newer-store and incompatible-lineage
+explanations, and report pending migrations without applying them. Controller
+ownership MUST be observed through Linux `/proc/locks`, never by acquiring
+or probing the advisory lock.
 
 A cleanly closed WAL-mode store with absent or empty WAL MUST get a definite
-immutable main-image inspection when paths, no-atime reads and complete
-ownership visibility permit it. Database/sidecar stat signatures and ownership
-observations MUST agree before and after the read. Nonempty WAL/journal data,
-held ownership or changing evidence MUST leave compatibility unknown. An
-inaccessible or ambiguous observation MUST remain unknown, not imply acceptance.
-Text is the default and JSON is explicit (ADR 0021); normal negative results
-MUST still print the report. Preflight exits are 0 for completed checks with no
-predicted refusal, 2 for path/configuration refusals, 5 for incompatible stores,
-6 for held ownership or unknown inspection, and 13 for unexpected I/O/internal
-failure, with fixed precedence 13, 5, 2, 6. Its result is a snapshot, not a
-reservation, migration-success promise or authorization to start models.
+immutable main-image inspection when paths, supported read-only access and
+complete ownership visibility permit it. Database/sidecar stat signatures,
+directory custody and ownership observations MUST agree before and after
+the read. Nonempty WAL/journal data, held ownership or changing evidence
+MUST leave compatibility unknown. Inaccessible or ambiguous evidence MUST
+remain unknown, not imply acceptance. Text is the default and JSON is
+explicit (ADR 0021); both MUST include an overall verdict and normal negative
+results MUST still print a report with `schema_version: 1`.
+
+Preflight exits are 0 for completed inspected checks with no predicted
+refusal, 2 for path/configuration refusals, 5 for incompatible stores, 6 for
+positively held ownership or changing evidence, 13 for store/unexpected
+I/O/internal failure, and 28 (`preflight_unavailable`) when the environment or
+unrecovered store prevents a decision here. Stable WAL requiring recovery,
+restricted namespaces, unavailable kernel boundaries and ambiguous Btrfs
+ownership are unavailable, not retry instructions. Invalid SQLite MUST predict
+a store failure rather than unavailability. Unreached phases MAY remain
+unknown; independent failures observed together use precedence 13, 5, 2, 6,
+28. The result is a snapshot, not a reservation, migration-success promise
+or authorization to start models.
 
 `deploy model` without `--wait` returns a deployment ID after durable acceptance. `--wait` waits for the specific accepted target operation, not forever for the deployment to remain ready. Machine-readable JSON and stable error codes are required; exact output layout can be finalized with the CLI tests. Owner decision 2026-09-25: commands that read records (`list`, `status`, `engine list`, `engine detect`) print an aligned, human-readable table by default, terminal or not; `--format json` (or `--json`, or the older `--output json`) prints the JSON result unchanged and reports errors as JSON. List/status commands do not activate models as a side effect.
 

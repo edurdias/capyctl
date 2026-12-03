@@ -55,6 +55,9 @@ impl ExitCode {
     /// too large, not closed, a placeholder misused, a bad `health`, `idle`
     /// or `environment`); nothing was written.
     pub const CUSTOM_MANIFEST_INVALID: Self = Self(27);
+    /// Issue #360: read-only preflight cannot determine startup acceptance here.
+    /// Unlike UNRECONCILED, retrying alone does not promise better evidence.
+    pub const PREFLIGHT_UNAVAILABLE: Self = Self(28);
 }
 
 impl From<ExitCode> for u8 {

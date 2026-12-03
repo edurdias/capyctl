@@ -694,19 +694,28 @@ describes the non-writing checks and their instant-of-check guarantee.
 
 | Exit | Preflight code | Meaning and next step |
 |---|---|---|
-| 0 | `store_new`, `store_compatible`, `store_upgrade_needed` | Every requested check completed without a predicted refusal. `upgrade_needed` reports the pending count; no migration ran. This is still only a snapshot. |
-| 2 | `invalid_config`, `unsafe_state_path` | I fix the named document/path rule before starting. Missing directories are reported without creation; unsafe permissions and links are never repaired. |
+| 0 | `store_new`, `store_compatible`, `store_upgrade_needed` | The inspected startup checks passed. An older store reports the pending migration count; no migration ran. This is only a snapshot. |
+| 2 | `invalid_config` | I fix the named document or startup path rule before starting. Missing directories are not created and planned permission repairs are not performed. |
 | 5 | `store_from_newer_version` | I use the distinct newer-store or incompatible-v59-lineage explanation above. |
-| 6 | `controller_owned` | `/proc/locks` shows a held flock on the existing controller-lock device/inode. I stop or coordinate with the owner; I do not unlink its lock. |
-| 6 | `ownership_visibility_restricted`, `ownership_unavailable`, `ownership_changed` | Kernel visibility or path identity is insufficient. An absent record in a restricted namespace is not proof of no owner. |
-| 6 | `inspection_not_quiescent` | A role appears to be running or the store was not closed cleanly: ownership was held, WAL/journal data exists, or database/sidecar/ownership observations changed. I stop or coordinate with the owner and let normal startup recover if needed; inspection neither recovers nor silently ignores WAL. |
-| 6 | `inspection_noatime_unavailable`, `inspection_inaccessible`, `inspection_unavailable`, `inspection_changed` | I cannot obtain a guaranteed no-atime read, a file is inaccessible, or a consistent unchanging inspection could not be obtained. The command did not fall back to a potentially writing open. |
-| 6 | `registration_presence_unknown` | A current or legacy registration path cannot be inspected safely, so its would-copy decision is unknown. I inspect that path under the supervisor's outer lock; preflight neither follows the link nor copies it. |
-| 13 | `inspection_io`, `inspection_internal` | An unexpected I/O/internal failure prevented inspection. I investigate that failure rather than treating it as compatibility or ownership evidence. |
+| 6 | `controller_owned` | `/proc/locks` positively identifies a held flock. I stop or coordinate with its owner; I never unlink the lock. |
+| 6 | `ownership_changed`, `inspection_changed`, `inspection_not_quiescent` | Ownership, database, sidecar or directory custody changed, or ownership was held. I coordinate with the owner and retry a stable stopped snapshot. |
+| 28 | `ownership_visibility_restricted`, `ownership_unavailable` | Kernel visibility is incomplete, inaccessible or ambiguous, including a matching Btrfs inode across subvolumes. No record is not proof of no owner. Retrying unchanged conditions does not resolve this. |
+| 28 | `inspection_requires_recovery` | A stable nonempty WAL or rollback journal requires normal startup recovery; preflight neither recovers nor ignores it. |
+| 28 | `inspection_unavailable`, `inspection_inaccessible`, `inspection_document_link` | The filesystem, no-follow kernel boundary or file access cannot support this inspection. A role-document link is named as a link, not a no-atime failure. |
+| 28 | `registration_presence_unknown` | A relevant registration path cannot be inspected safely; its would-copy decision is unknown. |
+| 13 | `internal` | A store or unexpected I/O/internal failure occurred. Invalid SQLite is a predicted store failure, not temporary unavailability. I investigate the named path and cause. |
+| 0 | `inspection_atime_may_change` | A readable non-owned file required an ordinary read-only fallback. Its exact path is listed in `access.atime_may_have_changed`; only access time is excluded from the no-modification guarantee there. |
 
-When failures overlap, I get all observable checks and the fixed exit precedence
-**13, then 5, 2, 6**. A clean result predicts neither future migration success nor
-disk capacity, credentials, engine/hardware readiness, profile acceptance or
-admission. Startup must recheck; another process can win ownership after this
-observation, and programs can ignore advisory locks.
+Exit 28 is `preflight_unavailable`, distinct from retry status 6. I follow the
+[supervisor action](../operations/install.md#exit-status-and-supervisor-action)
+for environments where a determinate preflight result is unreachable: I
+leave registrations alone, start normally under my outer lock, and read
+startup's result instead of looping on unknown.
+
+Later phases can remain unobserved after an earlier startup refusal. For
+independent failures observed together the precedence is **13, then 5, 2, 6,
+28**. A clean result predicts neither migration success nor disk capacity,
+credentials, `host_name_changed`, engine/hardware readiness, profile
+acceptance or admission. Startup must recheck; this command never reserves
+ownership.
 

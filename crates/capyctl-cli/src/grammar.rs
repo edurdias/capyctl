@@ -1607,7 +1607,7 @@ where
     if matches!(&cli.command, CliCommand::Preflight { .. }) && cli.state_dir.is_none() {
         return Err(CliError::Clap(clap::Error::raw(
             clap::error::ErrorKind::MissingRequiredArgument,
-            "--state-dir is required for preflight",
+            "--state-dir is required for preflight\n",
         )));
     }
     // T08 / SPEC §6.4: an offline host can retain cleanup indefinitely.

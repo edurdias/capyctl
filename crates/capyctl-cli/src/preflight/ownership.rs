@@ -183,7 +183,7 @@ impl Observation {
 
 fn unavailable(mut observation: Observation, error: io::Error) -> Observation {
     let failure = super::readonly::Failure::io(error);
-    observation.exit = if failure.exit == 13 { 13 } else { 6 };
+    observation.exit = if failure.exit == 13 { 13 } else { 28 };
     observation.refusal = Some((
         if observation.exit == 13 {
             failure.code
@@ -199,12 +199,15 @@ pub(super) fn observe(path: &Path) -> Observation {
     let mut observation = Observation {
         value: json!({"state":"unknown"}),
         refusal: None,
-        exit: 6,
+        exit: 28,
         lock: None,
         identity_available: false,
         changed: false,
     };
     let unknown = |mut observation: Observation, code, detail: String| {
+        if code == "ownership_changed" {
+            observation.exit = 6;
+        }
         observation.refusal = Some((code, detail));
         observation
     };
@@ -221,6 +224,13 @@ pub(super) fn observe(path: &Path) -> Observation {
     let identity = match observation.lock.as_ref() {
         Some(metadata) => match kernel_identity(path, metadata) {
             Ok(identity) => Some(identity),
+            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::WouldBlock) => {
+                return unknown(
+                    observation,
+                    "ownership_changed",
+                    format!("controller lock {} changed during observation: {error}", path.display()),
+                );
+            }
             Err(error) => return unavailable(observation, error),
         },
         None => None,
@@ -262,6 +272,7 @@ pub(super) fn observe(path: &Path) -> Observation {
     // Positive kernel evidence remains diagnostic truth even if the path
     // changes or procfs cannot establish complete visibility.
     if let Some(pid) = held {
+        observation.exit = 6;
         observation.value = json!({"state":"held"});
         if let Some(pid) = pid {
             observation.value["pid"] = json!(pid);

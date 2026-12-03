@@ -1643,7 +1643,11 @@ capyctl preflight --state-dir /home/me/.local/state/capyctl --role standalone \
 capyctl preflight --state-dir /home/me/.local/state/capyctl-server --role server --json
 ```
 
-Text is the default, including in a pipe; JSON is explicit (ADR 0021).
+Text is the default, including in a pipe; JSON is explicit (ADR 0021). Both
+formats start with an overall verdict: `accepted`, `refused`, `retry`, or
+`unavailable`. Accepted means the inspected startup checks passed at that
+instant, not that a role is certain to finish starting.
+
 Standalone inspects `<root>/server/srv.sqlite3` and
 `<root>/server/controller.lock`; server uses those names directly under its
 effective state directory. `--state-dir` is required; startup's normal
@@ -1652,85 +1656,133 @@ state-setting agreement rules still apply. Configuration selection follows
 paths resolve lexically against the working directory without following
 symbolic links. I supply the same `--set` options and environment overrides
 that I will give startup. An absent implicit document is validated from its
-real template in memory, without generating it.
-Start-only named flags such as `--listen` are not preflight options; this
-check covers the document, `--set`, and environment settings only.
+real template in memory, without generating it. Start-only named flags such
+as `--listen` are not preflight options; this check covers the document,
+`--set`, and environment settings only.
 
-I get the binary version, supported store range and maximum, existence,
-maximum migration stamp, released-v59 lineage, compatibility, pending count
-and read basis. Older supported state says “would migrate from N to M” with the
-number of migrations; an absent store is `new` with a null stamp, not an
-inspected empty schema. Newer stores and stamps at least 59 missing
-`ui_sessions` or `ui_signin_links` retain `store_from_newer_version` with
-different explanations. This checks lineage markers, not full integrity.
-The report also checks startup's normalized path, ancestor, symlink,
-ownership, mode and link-count rules. Missing directories are listed as
-would-need-creation. `path.would_repair_permissions` lists the octal current
-and required modes that an accepted standalone start would repair, without
-changing them. An initialized server keeps its strict permission requirements;
-implicit server initialization can prepare the root but not repair existing
-SQLite leaves. Standalone always repairs its `server` subdirectory; its outer
-root is repairable only for first-run generation or credentials, so an already
-prepared writable outer root remains unsafe. Current and legacy registration
-paths and would-copy decisions are shown without reading or copying them.
-An unneeded legacy copy is still `false` if its presence is unknown; a server
-never copies registrations. Links that matter to a copy decision stay unknown.
+I get the binary's supported store range, maximum migration stamp,
+released-v59 lineage, compatibility and pending migration count. Older
+supported state says “would migrate from N to M”; an absent store is `new`
+with a null stamp, not an inspected empty schema. Newer stores and stamps at
+least 59 missing `ui_sessions` or `ui_signin_links` retain
+`store_from_newer_version` with different explanations. This checks lineage
+markers, not full integrity. An invalid SQLite image is a store failure,
+not an instruction to retry inspection.
 
-The command creates or changes no directories, files, temporary files,
-permissions, migrations, sessions, secrets, registrations or runtime helpers.
+I get startup's normalized-path, ancestor, symlink, ownership, mode and
+link-count decisions, including whether the nearest existing ancestor
+permits creation. Creation and permission-repair plans describe actions
+startup reaches after its preceding checks pass; they are not repairs by
+preflight. Standalone repairs its `server` subdirectory. Its outer root is
+repairable only for first-run generation or credentials, so an already
+prepared writable outer root remains unsafe. Server is strict even on an
+implicit first start: an existing state root must already be private;
+preflight does not promise to repair a 0755 server root. Current and legacy
+registration paths are reported without reading or copying their contents.
+The would-copy decision describes registration loading after the earlier
+covered startup checks pass. An unneeded legacy copy is still `false` if
+its presence is unknown; a server never copies registrations.
+
+The command creates or changes no state contents, directory entries, modes,
+owners, modification times, sidecars, temporary files, migrations, sessions,
+secrets, registrations or runtime helpers, in the state tree or its parents.
 It runs no engine/version probes and contacts no hosts. SQLite reads use an
-enforced read-only VFS, no-atime descriptors, fixed metadata queries and
-in-memory temporary storage. If no-atime access cannot be guaranteed, the
-command refuses that inspection instead of falling back to ordinary reads.
-The strict guarantee currently accepts ext2/3/4, XFS, Btrfs, tmpfs, ramfs and
-F2FS. I get `inspection_noatime_unavailable` before data reads on NFS, CIFS,
-FUSE, overlay or an unrecognized filesystem: a successful `O_NOATIME` open
-alone cannot prove that a server or stacked implementation preserves atime.
-`O_NOATIME` can also be refused for a document owned by another user even when
-ordinary reads are permitted; I get an unknown result, not a configuration refusal.
-It does not acquire the controller lock. I get `held` only from a matching
-device/inode flock in Linux `/proc/locks`, `observed_unheld` only with complete
-visibility, or `unknown` for restricted namespaces, masked kernel evidence,
-inaccessible information or identity races. Kernel evidence is read from a
-verified procfs mount without following links or crossing child mounts.
-A lock file's existence is not liveness, and a visible PID
-is diagnostic, not an authorization token. I do not delete or recreate a
-lock file to clear an owner.
+enforced read-only VFS, fixed metadata queries and in-memory temporary
+storage. Data reads first request `O_NOATIME`. When Linux refuses that flag
+because the process does not own an otherwise readable file, I get an
+ordinary read-only fallback and an explicit `inspection_atime_may_change`
+notice. **Atime is excluded from the no-modification guarantee only for the
+paths listed in `access.atime_may_have_changed`.** That fallback still cannot
+write contents or create entries.
 
-On subvolume filesystems, I use the kernel mount device rather than assume
-that `stat()` and `/proc/locks` use the same device number. If a matching
-kernel inode could belong to another subvolume, ownership stays `unknown`;
-I do not guess which state root owns it. Inaccessible mount information also
-makes that observation inconclusive.
+The no-atime filesystem boundary accepts ext2/3/4, XFS, Btrfs, tmpfs, ramfs
+and F2FS. NFS, CIFS, FUSE, overlay and unrecognized filesystems are unavailable
+before data reads: a successful local `O_NOATIME` open does not establish
+their access-time behavior. A missing or blocked `openat2` boundary is also
+unavailable, not a reason to follow paths less safely.
 
-I inspect the normal stopped-role WAL shape directly: when `-wal` is absent
-or empty, the main database is authoritative unless a nonempty rollback
-journal needs recovery. SQLite reads that main image with `mode=ro` and
-`immutable=1`: no locking, sidecar creation or checkpoint. I compare database
-and sidecar existence, size, inode and timestamps before and after reading,
-and compare controller ownership observations before and after too.
+Preflight never acquires or try-locks the controller lock. I get `held` only
+from a matching device/inode flock in Linux `/proc/locks`,
+`observed_unheld` only with complete visibility, or `unknown` for restricted
+namespaces, masked kernel evidence, inaccessible information or identity
+races. Kernel evidence is read from verified procfs without following links
+or crossing child mounts. A lock file's existence is not liveness; a visible
+PID is diagnostic, not authorization. I never delete or recreate a lock file
+to clear an owner.
 
-A nonempty WAL/journal, held ownership or changing observations yields
-`inspection_not_quiescent`: “a role appears to be running or the store was
-not closed cleanly,” with unknown compatibility and exit 6. Restricted or
-unavailable `/proc/locks` visibility also remains inconclusive; I do not
-guess that ownership is free. The answer is for the instant of the check,
-not a reservation. I proceed with preparation only after exit 0, while
-holding my supervisor's outer lock; a refusal or unknown stops preparation.
+On Btrfs, a matching kernel inode can belong to another subvolume. A held
+record therefore remains `unknown`/exit 28 rather than `held` when the exact
+state root cannot be established. Inaccessible mount information also
+makes ownership unavailable.
 
-Normal negative results still print the full report, including JSON.
-Exits are 0 only when every check is determinate and predicts no refusal,
-2 for unsafe paths/configuration, 5 for incompatible stores, 6 for a held
-owner or indeterminate inspection, and 13 for unexpected I/O/internal failure.
-All observed failures are reported; precedence is **13, then 5, 2, 6**.
-The [errors guide](../guide/errors.md#preflight-results) describes the codes.
+I inspect a normal stopped-role WAL store directly: absent or empty `-wal`
+makes the main database authoritative unless a nonempty rollback journal
+needs recovery. SQLite reads that image with `mode=ro&immutable=1`, without
+locking, sidecars or checkpointing. Database and sidecar signatures,
+directory custody and ownership observations must agree before and after.
+Held ownership or changed observations mean `retry`/exit 6. A stable
+nonempty WAL or journal without a positively identified owner means
+`unavailable`/exit 28: normal startup must recover it; preflight cannot
+declare it compatible.
 
-I treat this as a snapshot, not a reservation or permission to start models.
-Startup still rechecks everything. Preflight cannot predict migration success,
-disk capacity, credentials/decryption, engine or hardware readiness, profile
-acceptance or admission; an advisory lock cannot constrain a program that
-ignores it. I still serialize the supervisor's preparation and startup with
-its own outer lock, and stop old roles before replacing registrations or
-runtime files. I never hold `controller.lock` externally while starting a role:
-startup must acquire that same existing lock itself.
+#### Exit status and supervisor action
+
+Normal negative results still print the report, including JSON:
+
+| Exit | Verdict | Meaning |
+|---|---|---|
+| 0 | `accepted` | The inspected checks predict no startup refusal. |
+| 2 | `refused` | The named configuration or startup path rule refuses. |
+| 5 | `refused` | The store is newer or has incompatible released-v59 lineage. |
+| 6 | `retry` | Ownership is positively held, or evidence changed during this inspection. |
+| 13 | `refused` | A store, unexpected I/O or internal failure occurred, including invalid SQLite. |
+| 28 | `unavailable` | `preflight_unavailable`: the environment or unrecovered store prevents a decision here. |
+
+Checks stop where startup would refuse; later facts can remain unknown.
+Independent failures observed in the same phase use precedence
+**13, then 5, 2, 6, 28**. The
+[errors guide](../guide/errors.md#preflight-results) lists their named causes.
+
+I prepare registrations only after exit 0, while holding my supervisor's
+outer lock. I coordinate with the owner or retry after exit 6; I do not
+treat exit 28 as a retry loop. **Exit 0 is unreachable without an environment
+change** when procfs visibility is restricted, the filesystem is unsupported,
+`openat2` is unavailable, or a Btrfs lock identity is ambiguous. In those
+environments, or when WAL recovery is required, I leave registrations and
+runtime files alone, let normal startup run its own checks under my outer
+lock, and read that startup result instead.
+
+#### JSON field reference
+
+`schema_version: 1` identifies this CLI report, not a protocol version.
+Null means unobserved or indeterminate, never false:
+
+| Field | Meaning |
+|---|---|
+| `schema_version`, `verdict` | Report schema and overall `accepted`, `refused`, `retry` or `unavailable` decision. |
+| `binary.version`, `binary.store_min`, `binary.store_max` | Binary version and supported migration-stamp range. |
+| `state_dir`, `role` | Effective root and selected `standalone` or `server` role. |
+| `store.path`, `store.exists`, `store.stamp` | Database path, observed presence and maximum migration stamp. |
+| `store.lineage` | `released`, `incompatible`, `not_applicable` or `unknown`. |
+| `store.compatibility` | `new`, `compatible`, `upgrade_needed`, `refused` or `unknown`. |
+| `store.pending_migrations`, `store.read_basis` | Pending count and `immutable_main` or `unavailable`. |
+| `path.safe` | Whether the inspected startup path rules pass; null if not established. |
+| `path.would_need_creation` | Missing directories startup would create, in parent-first order. |
+| `path.would_repair_permissions` | Planned `path`, `current_mode` and `required_mode`, with four-digit octal modes. |
+| `ownership.state`, `ownership.pid` | `held`, `observed_unheld` or `unknown`; optional diagnostic PID. |
+| `ownership.observations` | Before/after ownership evidence when it changed. |
+| `registrations[]` | Current `path`/`exists`, `legacy_path`/`legacy_exists` and `would_copy` for ordinary and custom engine registrations. |
+| `access.atime_preserved`, `access.atime_may_have_changed` | Whether all data opens kept no-atime access, and the exact fallback paths otherwise. |
+| `checks[]` | Named checks with `name`, `result`, `code` and `detail`. |
+| `refusals[]` | Negative causes with `check`, `code`, `detail` and `exit`, deduplicated by cause. |
+| `limitations[]` | What this snapshot cannot establish. |
+
+I still serialize preparation and startup with my supervisor's outer lock
+and stop old roles before replacing registrations or runtime files. This
+check does not predict migration success, disk capacity, credentials or
+decryption, `host_name_changed`, engine/hardware readiness, profile acceptance
+or admission. An advisory lock cannot constrain a program that ignores it,
+and another process can win ownership after this observation. I never hold
+`controller.lock` externally while starting a role: startup must acquire
+that same existing lock itself.
 

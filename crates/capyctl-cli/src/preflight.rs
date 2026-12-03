@@ -21,6 +21,8 @@ use serde_json::{json, Value};
 
 use crate::grammar::PreflightRole;
 
+const UNAVAILABLE: u8 = crate::output::ExitCode::PREFLIGHT_UNAVAILABLE.0 as u8;
+
 struct Report {
     value: Value,
     exit: u8,
@@ -29,6 +31,17 @@ struct Report {
 impl Report {
     fn check(&mut self, name: &str, result: &str, code: &str, detail: impl Into<String>, exit: u8) {
         let detail = detail.into();
+        if exit != 0
+            && self.value["refusals"].as_array().is_some_and(|refusals| {
+                refusals.iter().any(|refusal| {
+                    refusal["code"] == code
+                        && refusal["detail"] == detail
+                        && refusal["exit"] == exit
+                })
+            })
+        {
+            return;
+        }
         self.value["checks"]
             .as_array_mut()
             .expect("report array")
@@ -52,27 +65,60 @@ impl Report {
         let failure = readonly::Failure::io(error);
         if kind == io::ErrorKind::NotADirectory || failure.detail.starts_with("unsafe controller ")
         {
-            self.check(name, "refused", "unsafe_state_path", failure.detail, 2);
+            self.check(name, "refused", "invalid_config", failure.detail, 2);
         } else if kind == io::ErrorKind::PermissionDenied {
             self.check(
                 name,
                 "unknown",
                 "inspection_inaccessible",
                 failure.detail,
-                6,
+                28,
             );
         } else {
             self.check(name, "unknown", failure.code, failure.detail, failure.exit);
         }
     }
+
+    fn record_access(&mut self, path: &Path, atime_preserved: bool) {
+        if atime_preserved {
+            return;
+        }
+        self.value["access"]["atime_preserved"] = json!(false);
+        let paths = self.value["access"]["atime_may_have_changed"]
+            .as_array_mut()
+            .expect("access paths");
+        let reported_path = json!(path.to_string_lossy());
+        if !paths.contains(&reported_path) {
+            paths.push(reported_path);
+            self.check(
+                "access",
+                "pass",
+                "inspection_atime_may_change",
+                format!("{}: read-only access could update atime because the process does not own this file; contents and other metadata were not modified", path.display()),
+                0,
+            );
+        }
+    }
+
+    fn finish(mut self) -> (Value, u8) {
+        self.value["schema_version"] = json!(1);
+        self.value["verdict"] = json!(match self.exit {
+            0 => "accepted",
+            6 => "retry",
+            UNAVAILABLE => "unavailable",
+            _ => "refused",
+        });
+        (self.value, self.exit)
+    }
 }
 
 fn rank(exit: u8) -> u8 {
     match exit {
-        13 => 4,
-        5 => 3,
-        2 => 2,
-        6 => 1,
+        13 => 5,
+        5 => 4,
+        2 => 3,
+        6 => 2,
+        UNAVAILABLE => 1,
         _ => 0,
     }
 }
@@ -421,7 +467,7 @@ fn store(report: &mut Report, state: &Path, paths: &[&Path; 4], lock: &Path, sta
                     "unknown",
                     "inspection_unavailable",
                     "store path traverses a symbolic link; no database was opened",
-                    6,
+                    28,
                 );
                 return None;
             }
@@ -443,7 +489,7 @@ fn store(report: &mut Report, state: &Path, paths: &[&Path; 4], lock: &Path, sta
                 "unknown",
                 "inspection_unavailable",
                 "SQLite inspection requires a valid UTF-8 source path",
-                6,
+                28,
             );
             return None;
         }
@@ -461,8 +507,12 @@ fn store(report: &mut Report, state: &Path, paths: &[&Path; 4], lock: &Path, sta
     // Preserve real inspection failures (including exit-13 I/O precedence),
     // but never publish schema metadata until all observations agree.
     let read = read.and_then(|result| match result {
-        Ok(metadata) => Some(metadata),
+        Ok(inspection) => {
+            report.record_access(paths[0], inspection.atime_preserved);
+            Some(inspection.metadata)
+        }
         Err(failure) => {
+            report.record_access(paths[0], failure.atime_preserved);
             changed |= failure.code == "inspection_changed";
             report.check(
                 "store",
@@ -479,9 +529,7 @@ fn store(report: &mut Report, state: &Path, paths: &[&Path; 4], lock: &Path, sta
     let not_quiescent = changed
         || ownership_changed
         || owner_before.held()
-        || owner_after.held()
-        || needs_recovery(&before)
-        || needs_recovery(&after);
+        || owner_after.held();
     if ownership_changed {
         let evidence = json!({
             "state": "unknown",
@@ -514,13 +562,23 @@ fn store(report: &mut Report, state: &Path, paths: &[&Path; 4], lock: &Path, sta
         );
         return;
     }
+    if needs_recovery(&before) || needs_recovery(&after) {
+        report.check(
+            "store",
+            "unknown",
+            "inspection_requires_recovery",
+            "the store has a non-empty WAL or rollback journal; a role appears to be running or the store was not closed cleanly; normal startup must recover it before immutable inspection",
+            28,
+        );
+        return;
+    }
     if !ownership_known {
         report.check(
             "store",
             "unknown",
             "inspection_unavailable",
             "complete observed-unheld ownership could not be established; no database was opened",
-            6,
+            28,
         );
         return;
     }
@@ -575,7 +633,7 @@ fn store(report: &mut Report, state: &Path, paths: &[&Path; 4], lock: &Path, sta
 }
 
 /// The command returns its report even on ordinary refusals (ADR 0021).
-/// Exit precedence is issue #360's fixed 13 > 5 > 2 > 6, not numeric maximum.
+/// Held/changing observations take precedence over unavailable evidence.
 pub fn execute(
     root: &Path,
     role: PreflightRole,
@@ -611,6 +669,7 @@ pub fn execute(
         value: json!({
             "binary":{"version":env!("CARGO_PKG_VERSION"),"store_min":0,"store_max":migrations::latest_version()},
             "state_dir":root.to_string_lossy(),"role":name,
+            "access":{"atime_preserved":true,"atime_may_have_changed":[]},
             "store":{"path":store_path.to_string_lossy(),"exists":null,"stamp":null,"lineage":"unknown",
                 "compatibility":"unknown","pending_migrations":null,"read_basis":"unavailable"},
             "path":{"safe":null,"would_need_creation":[],"would_repair_permissions":[]},"ownership":{"state":"unknown"},
@@ -618,16 +677,19 @@ pub fn execute(
             "limitations":[
                 "This is a snapshot, not a reservation: startup must recheck paths, compatibility and ownership.",
                 "A clean result is not authorization to start models or execute/import engine code.",
-                "This does not predict migration success, free disk space, credentials/decryption, runtime or engine correctness, hardware/inventory readiness, profile acceptance or admission.",
+                "This does not predict migration success, free disk space, credentials/decryption, host_name_changed, runtime or engine correctness, hardware/inventory readiness, profile acceptance or admission.",
                 "Kernel locks are advisory; other programs may ignore them, and a reported PID is diagnostic only.",
                 "Only a stable, observed-unheld store with absent or empty WAL and rollback journal is inspected; its main database is authoritative at the instant of the check.",
-                "No state, temporary files, sessions, registrations, secrets or runtime helpers are created or modified; no hosts, probes or engine imports are invoked."
+                "No state contents, permissions, ownership, modification times, temporary files, sessions, registrations, secrets or runtime helpers are created or modified; a separately reported non-owner read-only fallback may update access time. No hosts, probes or engine imports are invoked."
             ]
         }),
         exit: 0,
     };
     let needs_generation =
         configuration::check(&mut report, root, role, named.as_deref(), invocation);
+    if report.exit != 0 {
+        return report.finish();
+    }
     let standalone = role == PreflightRole::Standalone;
     // Borrow the normalized ancestor produced by ROOT/server, including ROOT/.
     let normalized_root = state.parent().unwrap_or(root);
@@ -658,7 +720,7 @@ pub fn execute(
     );
     registrations(&mut report, root, role, named.as_deref());
     store(&mut report, &state, &store_paths, &lock, standalone);
-    (report.value, report.exit)
+    report.finish()
 }
 
 /// Text is projected from exactly the same report as JSON (ADR 0021).
@@ -667,8 +729,9 @@ pub fn render(value: &Value) -> String {
         "State preflight (snapshot only)",
         &json!({
             "binary_version":value["binary"]["version"],"store_min":value["binary"]["store_min"],"store_max":value["binary"]["store_max"],
+            "verdict":value["verdict"],"schema_version":value["schema_version"],
             "state_dir":value["state_dir"],"role":value["role"],"store":value["store"],
-            "path":value["path"],"ownership":value["ownership"],"registrations":value["registrations"],
+            "path":value["path"],"ownership":value["ownership"],"registrations":value["registrations"],"access":value["access"],
         }),
     );
     if let Some(checks) = value["checks"].as_array() {
@@ -704,18 +767,38 @@ mod tests {
             value: json!({"checks":[],"refusals":[]}),
             exit: 0,
         };
-        for (exit, expected) in [(6, 6), (2, 2), (5, 5), (13, 13), (5, 13), (2, 13)] {
+        for (index, (exit, expected)) in
+            [(28, 28), (6, 6), (2, 2), (5, 5), (13, 13), (5, 13), (2, 13)]
+                .into_iter()
+                .enumerate()
+        {
             report.check(
                 "test",
                 "refused",
                 "named_refusal",
-                "observable detail",
+                format!("observable detail {index}"),
                 exit,
             );
             assert_eq!(report.exit, expected);
         }
-        assert_eq!(report.value["checks"].as_array().unwrap().len(), 6);
-        assert_eq!(report.value["refusals"].as_array().unwrap().len(), 6);
+        assert_eq!(report.value["checks"].as_array().unwrap().len(), 7);
+        assert_eq!(report.value["refusals"].as_array().unwrap().len(), 7);
+    }
+
+    #[test]
+    fn repeated_observation_reports_one_refusal_per_cause() {
+        let mut report = Report {
+            value: json!({"checks":[],"refusals":[]}),
+            exit: 0,
+        };
+        for check in ["state", "database", "wal"] {
+            report.check(check, "refused", "invalid_config", "/state/link: symbolic link", 2);
+        }
+        assert_eq!(report.value["refusals"].as_array().unwrap().len(), 1);
+        let (value, exit) = report.finish();
+        assert_eq!(exit, 2);
+        assert_eq!(value["schema_version"], 1);
+        assert_eq!(value["verdict"], "refused");
     }
 
     // T03 T33: absence and inaccessible evidence are distinct; a changed

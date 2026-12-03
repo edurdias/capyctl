@@ -1,6 +1,9 @@
 use super::*;
 use std::process::Command;
 
+#[path = "startup.rs"]
+mod startup;
+
 fn document(parent: &Path, value: &Value) -> PathBuf {
     let path = parent.join("role.yaml");
     file(&path, value.to_string());
@@ -42,8 +45,9 @@ fn checked_invocation(parent: &Path, command: &mut Command) -> (Value, i32) {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let value = serde_json::from_slice(&output.stdout)
+    let value: Value = serde_json::from_slice(&output.stdout)
         .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stdout)));
+    assert_eq!(value["access"]["atime_preserved"], true, "{value}");
     (value, output.status.code().unwrap())
 }
 
@@ -73,7 +77,7 @@ fn invalid_field(value: &Value, field: &str) {
 
 #[test]
 fn explicit_first_credentials_allow_only_the_expected_root_repair() {
-    let parent = fixture();
+    let parent = fixture!();
     let root = parent.path().join("state");
     mkdir(&root);
     fs::set_permissions(&root, fs::Permissions::from_mode(0o770)).unwrap();
@@ -95,12 +99,12 @@ fn explicit_first_credentials_allow_only_the_expected_root_repair() {
         &mut invocation(parent.path(), &root, &config, "standalone"),
     );
     assert_eq!(status, 2, "{value}");
-    assert!(code(&value, "unsafe_state_path"));
+    assert!(code(&value, "invalid_config"));
 }
 
 #[test]
 fn server_does_not_predict_standalone_permission_repairs() {
-    let parent = fixture();
+    let parent = fixture!();
     let root = parent.path().join("state");
     let path = root.join("srv.sqlite3");
     database(&path, 66, true);
@@ -116,7 +120,7 @@ fn server_does_not_predict_standalone_permission_repairs() {
         &mut invocation(parent.path(), &root, &config, "server"),
     );
     assert_eq!(status, 2, "{value}");
-    assert!(code(&value, "unsafe_state_path"));
+    assert!(code(&value, "invalid_config"));
     assert_eq!(
         value["path"]["would_repair_permissions"],
         serde_json::json!([])
@@ -167,7 +171,7 @@ fn standalone_runtime_bounds_are_checked_without_changing_aged_metadata() {
             serde_json::json!({"drain_timeout": "601s"}),
         ),
     ] {
-        let parent = fixture();
+        let parent = fixture!();
         let root = parent.path().join("state");
         let mut config = standalone();
         config[section] = value;
@@ -183,7 +187,7 @@ fn standalone_runtime_bounds_are_checked_without_changing_aged_metadata() {
 
 #[test]
 fn zero_shutdown_and_runtime_boundary_values_remain_valid() {
-    let parent = fixture();
+    let parent = fixture!();
     let root = parent.path().join("state");
     let mut config = standalone();
     config["shutdown"] = serde_json::json!({"drain_timeout": "0s"});
@@ -200,7 +204,7 @@ fn zero_shutdown_and_runtime_boundary_values_remain_valid() {
 
 #[test]
 fn environment_overrides_yaml_and_last_cli_set_overrides_environment() {
-    let parent = fixture();
+    let parent = fixture!();
     let root = parent.path().join("state");
     let mut config = standalone();
     config["server"]["switching"] = serde_json::json!({"drain_timeout": "0s"});
@@ -229,7 +233,7 @@ fn environment_overrides_yaml_and_last_cli_set_overrides_environment() {
 #[test]
 fn standalone_generic_state_changes_cannot_escape_the_selected_root() {
     for field in ["SERVER", "HOST"] {
-        let parent = fixture();
+        let parent = fixture!();
         let root = parent.path().join("state");
         let other = parent.path().join("other");
         let path = document(parent.path(), &standalone());
@@ -254,7 +258,7 @@ fn standalone_generic_state_changes_cannot_escape_the_selected_root() {
 
 #[test]
 fn explicit_state_root_wins_over_named_environment_and_document_but_must_agree_with_set() {
-    let parent = fixture();
+    let parent = fixture!();
     let root = parent.path().join("state");
     let mut config = standalone();
     config["state_dir"] = Value::from(parent.path().join("document-root").to_str().unwrap());
@@ -281,7 +285,7 @@ fn explicit_state_root_wins_over_named_environment_and_document_but_must_agree_w
 
 #[test]
 fn server_configuration_uses_the_same_generic_override_precedence() {
-    let parent = fixture();
+    let parent = fixture!();
     let root = parent.path().join("state");
     mkdir(&root);
     let config: Value =
@@ -303,7 +307,7 @@ fn server_configuration_uses_the_same_generic_override_precedence() {
 
 #[test]
 fn invalid_override_diagnostics_do_not_echo_values() {
-    let parent = fixture();
+    let parent = fixture!();
     let root = parent.path().join("state");
     let path = document(parent.path(), &standalone());
     let mut command = invocation(parent.path(), &root, &path, "standalone");
@@ -337,7 +341,7 @@ fn invalid_runtime_overrides_are_refused_even_when_defaults_would_be_generated()
             "server.groups.stall_timeout",
         ),
     ] {
-        let parent = fixture();
+        let parent = fixture!();
         let root = parent.path().join("state");
         let mut command = support::capyctl();
         command
@@ -357,7 +361,7 @@ fn invalid_runtime_overrides_are_refused_even_when_defaults_would_be_generated()
 
 #[test]
 fn named_listener_overrides_are_validated_without_opening_tracing_credentials() {
-    let parent = fixture();
+    let parent = fixture!();
     let root = parent.path().join("state");
     let credentials = parent.path().join("collector-headers");
     file(&credentials, b"this must never be read by preflight");
@@ -387,7 +391,7 @@ fn named_listener_overrides_are_validated_without_opening_tracing_credentials() 
 // precedence without opening any unselected role document.
 #[test]
 fn config_environment_is_used_unless_explicit_config_wins() {
-    let parent = fixture();
+    let parent = fixture!();
     let root = parent.path().join("state");
     let mut invalid = standalone();
     invalid["server"]["switching"] = serde_json::json!({"drain_timeout": "0s"});
@@ -425,7 +429,7 @@ fn config_environment_is_used_unless_explicit_config_wins() {
 #[test]
 fn relative_state_and_config_paths_resolve_without_access_changes() {
     for role in ["standalone", "server"] {
-        let parent = fixture();
+        let parent = fixture!();
         let root = parent.path().join("state");
         let config = if role == "standalone" {
             standalone()
@@ -489,7 +493,7 @@ fn relative_state_and_config_paths_resolve_without_access_changes() {
 // T01 T03: an empty named-config environment is absent, as it is at start.
 #[test]
 fn empty_config_environment_uses_implicit_defaults() {
-    let parent = fixture();
+    let parent = fixture!();
     let root = parent.path().join("state");
     let mut command = support::capyctl();
     command
@@ -511,7 +515,7 @@ fn empty_config_environment_uses_implicit_defaults() {
 // T03: startup validates the saved standalone document before overrides.
 #[test]
 fn overrides_cannot_repair_an_invalid_saved_document() {
-    let parent = fixture();
+    let parent = fixture!();
     let root = parent.path().join("state");
     let mut config = standalone();
     config["server"]["switching"] = serde_json::json!({"drain_timeout": "not-a-duration"});
@@ -526,7 +530,7 @@ fn overrides_cannot_repair_an_invalid_saved_document() {
 // T03 T37: server bootstrap and initialized-state checks are distinct.
 #[test]
 fn server_missing_named_state_and_existing_implicit_identity_are_refused() {
-    let parent = fixture();
+    let parent = fixture!();
     let root = parent.path().join("state");
     let path = parent.path().join("server.yaml");
     file(
@@ -539,7 +543,7 @@ fn server_missing_named_state_and_existing_implicit_identity_are_refused() {
     );
     assert_eq!(status, 2, "{value}");
     assert_eq!(value["path"]["safe"], false);
-    assert!(code(&value, "unsafe_state_path"));
+    assert!(code(&value, "invalid_config"));
     mkdir(&root.join("identity"));
     file(&root.join("identity/server-credentials.json"), b"not read");
     let mut command = support::capyctl();
@@ -559,7 +563,7 @@ fn server_missing_named_state_and_existing_implicit_identity_are_refused() {
 // T03 T37: unused registrations cannot refuse a server or require a legacy copy.
 #[test]
 fn unused_registration_links_do_not_make_copy_predictions_unknown() {
-    let parent = fixture();
+    let parent = fixture!();
     let root = parent.path().join("state");
     mkdir(&root);
     let server = parent.path().join("server.yaml");
@@ -592,4 +596,362 @@ fn unused_registration_links_do_not_make_copy_predictions_unknown() {
     assert_eq!(value["registrations"][0]["legacy_exists"], Value::Null);
     assert_eq!(value["registrations"][0]["would_copy"], false);
     determinate_exit(&value, status);
+}
+
+fn compare_start(
+    parent: &Path,
+    root: &Path,
+    role: &str,
+    config: Option<&Path>,
+    expected: i32,
+    expected_code: Option<&str>,
+    snapshot: &startup::Snapshot,
+) -> Option<Value> {
+    let before = snapshot.read();
+    let mut preflight = startup::invocation(parent, root, role);
+    preflight
+        .args(["preflight", "--role", role, "--state-dir"])
+        .arg(root)
+        .args(["--format", "json"]);
+    if let Some(config) = config {
+        preflight.env("CAPYCTL_CONFIG", config);
+    }
+    let output = preflight.output().unwrap();
+    assert_eq!(
+        snapshot.read(),
+        before,
+        "preflight changed the complete fixture"
+    );
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["schema_version"], 1, "{value}");
+    assert_eq!(value["access"]["atime_preserved"], true, "{value}");
+    if expected != 2 && !complete_visibility() && output.status.code() == Some(28) {
+        assert_eq!(output.status.code(), Some(28), "{value}");
+        assert_eq!(value["verdict"], "unavailable", "{value}");
+        eprintln!("SKIP startup parity: ownership cannot be determined in this environment");
+        return None;
+    }
+    assert_eq!(output.status.code(), Some(expected), "{value}");
+    assert_eq!(
+        value["verdict"],
+        if expected == 0 { "accepted" } else { "refused" },
+        "{value}"
+    );
+    if let Some(code_name) = expected_code {
+        assert!(code(&value, code_name), "{value}");
+    }
+    let predictions = startup::predictions(&value);
+    if expected != 0 {
+        assert!(
+            predictions.0.is_empty(),
+            "unreached creation predicted: {value}"
+        );
+        assert!(
+            predictions.1.is_empty(),
+            "unreached repair predicted: {value}"
+        );
+    }
+    let mut start = startup::invocation(parent, root, role);
+    if let Some(config) = config {
+        start.env("CAPYCTL_CONFIG", config);
+    }
+    startup::run(&mut start, role, expected, expected_code);
+    if expected == 0 {
+        startup::check_results(predictions);
+    } else if expected == 2 {
+        assert_eq!(snapshot.read(), before, "a path-refused start changed the fixture");
+    }
+    Some(value)
+}
+
+// T01 T03 T37: predictions are checked against a real role, not another
+// invocation of a validator. Both commands see the same initially absent root.
+#[test]
+fn standalone_and_server_fresh_start_materialize_every_predicted_path() {
+    for role in ["standalone", "server"] {
+        let parent = fixture!();
+        let root = parent.path().join("missing/state");
+        age_access(parent.path());
+        let snapshot = startup::Snapshot::open(parent.path());
+        if let Some(value) = compare_start(parent.path(), &root, role, None, 0, None, &snapshot) {
+            assert!(!value["path"]["would_need_creation"]
+                .as_array()
+                .unwrap()
+                .is_empty());
+            assert!(root
+                .join(if role == "standalone" {
+                    "server/srv.sqlite3"
+                } else {
+                    "srv.sqlite3"
+                })
+                .is_file());
+        }
+    }
+}
+
+// T03 T37: implicit server bootstrap must not borrow standalone's repair
+// exception for an existing root, even when no store or identity exists yet.
+#[test]
+fn existing_loose_server_root_is_refused_by_preflight_and_start_without_repairs() {
+    let parent = fixture!();
+    let root = parent.path().join("state");
+    mkdir(&root);
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+    age_access(&root);
+    age_access(parent.path());
+    let snapshot = startup::Snapshot::open(parent.path());
+    let _ = compare_start(
+        parent.path(),
+        &root,
+        "server",
+        None,
+        2,
+        Some("invalid_config"),
+        &snapshot,
+    );
+}
+
+// T03 T37: root's DAC override must not hide the missing owner-write bit.
+// Both starts must refuse before creating anything beneath the 0500 parent.
+#[test]
+fn absent_roots_under_unwritable_parent_have_the_same_startup_refusal() {
+    for role in ["standalone", "server"] {
+        let parent = fixture!();
+        let blocked = parent.path().join("blocked");
+        mkdir(&blocked);
+        age_access(&blocked);
+        let snapshot = startup::Snapshot::open(parent.path());
+        let _mode = startup::restrict(&blocked, 0o500);
+        let root = blocked.join("missing/state");
+        let _ = compare_start(
+            parent.path(),
+            &root,
+            role,
+            None,
+            2,
+            Some("invalid_config"),
+            &snapshot,
+        );
+    }
+}
+
+// T01 T03 T04 T37: PR369's pre-lock search/write rules distinguish the root
+// from the lock's own directory, and distinguish retained from absent locks.
+#[test]
+fn prepared_standalone_restricted_directories_match_actual_start() {
+    for directory in ["root", "server"] {
+        for mode in [0o500, 0o600, 0o300] {
+            for lock_present in [false, true] {
+                let parent = fixture!();
+                let root = parent.path().join("state");
+                startup::run(
+                    &mut startup::invocation(parent.path(), &root, "standalone"),
+                    "standalone",
+                    0,
+                    None,
+                );
+                let lock = root.join("server/controller.lock");
+                assert!(lock.is_file());
+                if !lock_present {
+                    fs::remove_file(&lock).unwrap();
+                }
+                let target = if directory == "root" {
+                    root.clone()
+                } else {
+                    root.join("server")
+                };
+                age_access(&target);
+                let snapshot = startup::Snapshot::open(parent.path());
+                let _mode = startup::restrict(&target, mode);
+                let accepted =
+                    mode != 0o600 && (mode != 0o500 || directory == "root" || lock_present);
+                let _ = compare_start(
+                    parent.path(),
+                    &root,
+                    "standalone",
+                    None,
+                    if accepted { 0 } else { 2 },
+                    if accepted { None } else { Some("invalid_config") },
+                    &snapshot,
+                );
+            }
+        }
+    }
+}
+
+// T01 T03 T37: every emitted chmod prediction names a real startup repair.
+#[test]
+fn normal_standalone_permission_repairs_match_the_roles_actual_chmods() {
+    let parent = fixture!();
+    let root = parent.path().join("state");
+    startup::run(
+        &mut startup::invocation(parent.path(), &root, "standalone"),
+        "standalone",
+        0,
+        None,
+    );
+    let server = root.join("server");
+    let store = server.join("srv.sqlite3");
+    fs::set_permissions(&server, fs::Permissions::from_mode(0o775)).unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o644)).unwrap();
+    age_access(&store);
+    age_access(parent.path());
+    let snapshot = startup::Snapshot::open(parent.path());
+    if let Some(value) = compare_start(parent.path(), &root, "standalone", None, 0, None, &snapshot) {
+        let repairs = value["path"]["would_repair_permissions"]
+            .as_array()
+            .unwrap();
+        for path in [&server, &store] {
+            assert!(
+                repairs
+                    .iter()
+                    .any(|repair| repair["path"] == path.to_str().unwrap()),
+                "{value}"
+            );
+        }
+        assert_eq!(fs::metadata(server).unwrap().mode() & 0o7777, 0o700);
+        assert_eq!(fs::metadata(store).unwrap().mode() & 0o7777, 0o600);
+    }
+}
+
+// T03 T33 T37: directories at the store path and corrupt SQLite bytes are
+// genuine store faults, never configuration refusals or environmental unknowns.
+#[test]
+fn broken_stores_match_actual_start_internal_code_and_exit() {
+    for shape in ["directory", "corrupt"] {
+        let parent = fixture!();
+        let root = parent.path().join("state");
+        mkdir(&root.join("config"));
+        mkdir(&root.join("server"));
+        file(&root.join("config/standalone.yaml"), standalone().to_string());
+        let store = root.join("server/srv.sqlite3");
+        if shape == "directory" {
+            mkdir(&store);
+        } else {
+            file(&store, vec![0x5a; 8192]);
+            age_access(&store);
+        }
+        let snapshot = startup::Snapshot::open(parent.path());
+        let _ = compare_start(
+            parent.path(),
+            &root,
+            "standalone",
+            None,
+            13,
+            Some("internal"),
+            &snapshot,
+        );
+    }
+}
+
+// T03 T33 T37: compatibility refusals agree with the actual store-open path.
+#[test]
+fn incompatible_stores_match_actual_start_code_and_exit() {
+    for (stamp, lineage) in [(67, true), (66, false)] {
+        let parent = fixture!();
+        let root = parent.path().join("state");
+        mkdir(&root.join("config"));
+        file(&root.join("config/standalone.yaml"), standalone().to_string());
+        database(&root.join("server/srv.sqlite3"), stamp, lineage);
+        let snapshot = startup::Snapshot::open(parent.path());
+        let _ = compare_start(
+            parent.path(),
+            &root,
+            "standalone",
+            None,
+            5,
+            Some("store_from_newer_version"),
+            &snapshot,
+        );
+    }
+}
+
+// T03 T37: only the named non-owner plain-RO fallback may change atime.
+// Dropping one capability in the child avoids weakening its whole namespace
+// or changing any fixture permissions merely to force the fallback.
+#[test]
+fn non_owner_plain_read_fallback_reports_the_only_permitted_atime_exception() {
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("SKIP non-owner fallback: requires fixture chown and parent CAP_FOWNER");
+        return;
+    }
+    let parent = fixture!();
+    let root = parent.path().join("state");
+    let config = document(parent.path(), &standalone());
+    if let Err(error) = std::os::unix::fs::chown(&config, Some(65534), None) {
+        eprintln!("SKIP non-owner fallback: fixture ownership cannot be changed: {error}");
+        return;
+    }
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o644)).unwrap();
+    if let Err(error) = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOATIME | libc::O_NOFOLLOW)
+        .open(&config)
+    {
+        eprintln!("SKIP non-owner fallback: parent cannot snapshot without atime changes: {error}");
+        return;
+    }
+    age_access(&config);
+    age_access(parent.path());
+    let before = tree(parent.path());
+    let mut command = invocation(parent.path(), &root, &config, "standalone");
+    startup::without_fowner(&mut command);
+    let output = command.output().unwrap();
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["access"]["atime_preserved"], false, "{value}");
+    assert_eq!(
+        value["access"]["atime_may_have_changed"],
+        serde_json::json!([config]),
+        "{value}"
+    );
+    assert!(
+        value["checks"].as_array().unwrap().iter().any(|check| {
+            check["code"] == "inspection_atime_may_change"
+                && check["detail"]
+                    .as_str()
+                    .unwrap()
+                    .contains(config.to_str().unwrap())
+        }),
+        "{value}"
+    );
+    let mut after = tree(parent.path());
+    after.get_mut(&config).unwrap().atime = before[&config].atime;
+    assert_eq!(
+        after, before,
+        "fallback changed more than its explicitly listed file atime"
+    );
+    determinate_exit(&value, output.status.code().unwrap());
+}
+
+// T01 T03 T37: first credentials permit standalone, but not server, to
+// tighten an existing root. Check the emitted repair against the real chmod.
+#[test]
+fn first_standalone_start_performs_its_predicted_root_repair() {
+    for mode in [0o755, 0o770] {
+        let parent = fixture!();
+        let root = parent.path().join("state");
+        mkdir(&root);
+        fs::set_permissions(&root, fs::Permissions::from_mode(mode)).unwrap();
+        age_access(&root);
+        age_access(parent.path());
+        let snapshot = startup::Snapshot::open(parent.path());
+        if let Some(value) = compare_start(
+            parent.path(),
+            &root,
+            "standalone",
+            None,
+            0,
+            None,
+            &snapshot,
+        ) {
+            assert!(value["path"]["would_repair_permissions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|repair| repair["path"] == root.to_str().unwrap()));
+            assert_eq!(fs::metadata(&root).unwrap().mode() & 0o7777, 0o700);
+        }
+    }
 }

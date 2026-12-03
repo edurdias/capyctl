@@ -171,9 +171,9 @@ pub(super) fn check(
                 Ok(()) => report.check(
                     "configuration",
                     "pass",
-                    "configuration_would_generate",
+                    "configuration_defaults_valid",
                     format!(
-                        "{} is absent; startup would generate defaults, inspection did not",
+                        "{} is absent; its generated defaults are valid; no generation is planned until the startup path and ownership checks pass",
                         path.display()
                     ),
                     0,
@@ -189,9 +189,9 @@ pub(super) fn check(
             report.check(
                 "configuration",
                 "unknown",
-                "inspection_noatime_unavailable",
-                "the role document traverses a symbolic link; inspection will not read it",
-                6,
+                "inspection_document_link",
+                format!("{} traverses a symbolic link; inspection will not read it", path.display()),
+                28,
             );
             return false;
         }
@@ -204,19 +204,21 @@ pub(super) fn check(
         report.check(
             "configuration",
             "unknown",
-            "inspection_noatime_unavailable",
-            "the role document is a symbolic link; inspection will not read it",
-            6,
+            "inspection_document_link",
+            format!("{} is a symbolic link; inspection will not read it", path.display()),
+            28,
         );
         return false;
     }
-    let mut file = match readonly::open_noatime(path) {
-        Ok(file) => file,
+    let opened = match readonly::open_readonly(path) {
+        Ok(opened) => opened,
         Err(error) => {
             report.io("configuration", error);
             return false;
         }
     };
+    report.record_access(path, opened.atime_preserved);
+    let mut file = opened.file;
     match file.metadata() {
         Ok(opened) if readonly::same(&before, &opened) => {}
         Ok(_) => {

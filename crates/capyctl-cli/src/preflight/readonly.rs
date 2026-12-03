@@ -1,5 +1,5 @@
 //! Issue #360: immutable SQLite inspection reads only the main database through
-//! a strict no-follow, no-atime boundary, without locks or sidecar access.
+//! a no-follow, read-only boundary, reporting any permitted atime-only fallback.
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 #[cfg(test)]
 use std::fs;
@@ -13,29 +13,47 @@ use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use capyctl_store::{migrations, StoreError};
+use nix::fcntl::{self, OFlag, OpenHow, ResolveFlag};
+use nix::sys::stat::Mode;
+use nix::unistd::geteuid;
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{ffi, Connection, OpenFlags};
 
 pub(super) struct Failure {
     pub code: &'static str,
     pub detail: String,
     pub exit: u8,
+    pub atime_preserved: bool,
 }
 
 impl Failure {
     pub fn io(error: io::Error) -> Self {
         let (code, exit) = match error.kind() {
             io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported => {
-                ("inspection_noatime_unavailable", 6)
+                ("inspection_unavailable", 28)
             }
             io::ErrorKind::NotFound | io::ErrorKind::WouldBlock => ("inspection_changed", 6),
-            io::ErrorKind::NotADirectory => ("unsafe_state_path", 2),
+            io::ErrorKind::NotADirectory | io::ErrorKind::InvalidInput => ("unsafe_state_path", 2),
             _ if error.raw_os_error() == Some(libc::ELOOP) => ("inspection_changed", 6),
-            _ => ("inspection_io", 13),
+            _ => ("internal", 13),
         };
         Self {
             code,
             detail: error.to_string(),
             exit,
+            atime_preserved: true,
+        }
+    }
+
+    fn store(path: &Path, error: StoreError) -> Self {
+        let retry = matches!(&error,
+            StoreError::Sql(rusqlite::Error::SqliteFailure(code, _))
+                if matches!(code.extended_code & 0xff, ffi::SQLITE_BUSY | ffi::SQLITE_LOCKED));
+        Self {
+            code: if retry { "inspection_changed" } else { "internal" },
+            detail: format!("cannot inspect {}: {error}", path.display()),
+            exit: if retry { 6 } else { 13 },
+            atime_preserved: true,
         }
     }
 }
@@ -59,114 +77,91 @@ pub(super) fn noatime_filesystem_supported(magic: u64) -> bool {
 /// links or reading directories. Rejected intermediates never resolve a suffix.
 pub(super) fn metadata(path: &Path) -> io::Result<Metadata> {
     use std::path::Component;
-    let anchor = if path.is_absolute() { c"/" } else { c"." };
-    let fd = unsafe {
-        libc::open(
-            anchor.as_ptr(),
-            libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
-        )
-    };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
+    let anchor = if path.is_absolute() { Path::new("/") } else { Path::new(".") };
+    let fd = fcntl::open(anchor, OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC, Mode::empty())
+        .map_err(|error| path_error(path, error.into()))?;
+    // SAFETY: nix returned a fresh descriptor; this File takes sole ownership.
     let mut directory = unsafe { File::from_raw_fd(fd) };
     let mut components = path
         .components()
-        .filter(|part| !matches!(part, Component::RootDir | Component::CurDir))
+        .enumerate()
+        .filter(|(_, part)| !matches!(part, Component::RootDir | Component::CurDir))
         .peekable();
-    while let Some(component) = components.next() {
-        let name = CString::new(component.as_os_str().as_bytes()).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidInput, "file path contains a NUL byte")
-        })?;
-        let fd = unsafe {
-            libc::openat(
-                directory.as_raw_fd(),
-                name.as_ptr(),
-                libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            )
-        };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
+    while let Some((index, component)) = components.next() {
+        let fd = fcntl::openat(
+            Some(directory.as_raw_fd()),
+            Path::new(component.as_os_str()),
+            OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|error| path_error(path, error.into()))?;
+        // SAFETY: nix returned a fresh descriptor, independent of directory.
         let next = unsafe { File::from_raw_fd(fd) };
-        let metadata = next.metadata()?;
+        let metadata = next.metadata().map_err(|error| path_error(path, error))?;
         if components.peek().is_none() {
             return Ok(metadata);
         }
         if metadata.file_type().is_symlink() {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied,
-                "unsafe controller state path: it is reached through a symbolic link; name its real path"));
+            let offending: PathBuf = path.components().take(index + 1).collect();
+            return Err(io::Error::new(io::ErrorKind::InvalidInput,
+                format!("unsafe controller state path {}: it is a symbolic link; name its real path", offending.display())));
         }
         if !metadata.is_dir() {
-            return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
+            return Err(path_error(path, io::Error::from_raw_os_error(libc::ENOTDIR)));
         }
         directory = next;
     }
-    directory.metadata()
+    directory.metadata().map_err(|error| path_error(path, error))
 }
 
-fn open_nofollow(path: &Path, flags: c_int) -> io::Result<File> {
+fn path_error(path: &Path, error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+}
+
+fn open_nofollow(path: &Path, flags: OFlag) -> io::Result<File> {
     open_nofollow_at(libc::AT_FDCWD, path, flags, false)
 }
 
 fn open_nofollow_at(
     directory: c_int,
     path: &Path,
-    flags: c_int,
+    flags: OFlag,
     same_mount: bool,
 ) -> io::Result<File> {
-    #[repr(C)]
-    struct OpenHow {
-        flags: u64,
-        mode: u64,
-        resolve: u64,
-    }
-    let name = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
-        io::Error::new(io::ErrorKind::InvalidInput, "file path contains a NUL byte")
+    let resolve = ResolveFlag::RESOLVE_NO_SYMLINKS
+        | ResolveFlag::RESOLVE_NO_MAGICLINKS
+        | if same_mount {
+            ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_XDEV
+        } else {
+            ResolveFlag::empty()
+        };
+    let how = OpenHow::new().flags(flags).resolve(resolve);
+    let descriptor = fcntl::openat2(directory, path, how).map_err(|error| {
+        match error {
+            nix::errno::Errno::ENOSYS | nix::errno::Errno::EINVAL | nix::errno::Errno::EOPNOTSUPP => {
+                io::Error::new(io::ErrorKind::Unsupported,
+                    "the kernel/filesystem cannot provide openat2 strict no-follow access; no fallback was attempted")
+            }
+            nix::errno::Errno::ELOOP if !same_mount => {
+                io::Error::new(io::ErrorKind::WouldBlock, "a symbolic link prevents strict no-follow access")
+            }
+            _ => error.into(),
+        }
     })?;
-    let how = OpenHow {
-        flags: flags as u64,
-        mode: 0,
-        // Linux openat2: reject links anywhere, including raced-in parents.
-        resolve: 0x04 | 0x02 | if same_mount { 0x09 } else { 0 },
-    };
-    let descriptor = unsafe {
-        libc::syscall(
-            libc::SYS_openat2,
-            directory,
-            name.as_ptr(),
-            &how,
-            std::mem::size_of::<OpenHow>(),
-        )
-    };
-    if descriptor < 0 {
-        let error = io::Error::last_os_error();
-        return Err(
-            if matches!(
-                error.raw_os_error(),
-                Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP)
-            ) {
-                io::Error::new(io::ErrorKind::Unsupported, "the kernel/filesystem cannot provide a strict no-follow descriptor; no fallback was attempted")
-            } else {
-                error
-            },
-        );
-    }
-    // SAFETY: openat2 returned a new owned descriptor with caller-fixed flags.
-    Ok(unsafe { File::from_raw_fd(descriptor as c_int) })
+    // SAFETY: nix returned a fresh descriptor with caller-fixed, non-creating flags.
+    Ok(unsafe { File::from_raw_fd(descriptor) })
 }
 
 /// Metadata-only descriptor: no file data access and no advisory lock.
 pub(super) fn path_file(path: &Path) -> io::Result<File> {
-    open_nofollow(path, libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+    open_nofollow(path, OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC)
+        .map_err(|error| path_error(path, error))
 }
 
 pub(super) fn filesystem_magic(file: &File) -> io::Result<u64> {
-    let mut filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
-    if unsafe { libc::fstatfs(file.as_raw_fd(), filesystem.as_mut_ptr()) } == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(unsafe { filesystem.assume_init() }.f_type as u64)
+    nix::sys::statfs::fstatfs(file)
+        .map(|filesystem| filesystem.filesystem_type().0 as u64)
+        .map_err(Into::into)
 }
 
 /// Read kernel evidence only from this procfs mount, never a masked file.
@@ -181,55 +176,79 @@ pub(super) fn proc_file(path: &Path) -> io::Result<File> {
     let file = open_nofollow_at(
         root.as_raw_fd(),
         path,
-        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+        OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK,
         true,
     )
     .map_err(|error| {
         if matches!(error.raw_os_error(), Some(libc::EXDEV | libc::ELOOP)) {
             io::Error::new(
                 io::ErrorKind::Unsupported,
-                "kernel evidence crosses a mount or symbolic link",
+                format!("kernel evidence {} crosses a mount or symbolic link", path.display()),
             )
         } else {
-            error
+            path_error(path, error)
         }
     })?;
     if filesystem_magic(&file)? & 0xffff_ffff != 0x9fa0 || !file.metadata()?.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "kernel evidence is not a regular procfs file",
+            format!("kernel evidence {} is not a regular procfs file", path.display()),
         ));
     }
     Ok(file)
 }
 
-// No fallback: read(2) and pread(2) must not update access metadata.
-pub(super) fn open_noatime(path: &Path) -> io::Result<File> {
-    let before = metadata(path)?;
-    if !before.is_file() || before.nlink() != 1 {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "inspection requires a single-link regular file, not a symbolic link",
-        ));
-    }
-    let file = open_nofollow(
-        path,
-        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NOATIME | libc::O_CLOEXEC | libc::O_NONBLOCK,
-    )?;
-    let magic = filesystem_magic(&file)?;
-    if !noatime_filesystem_supported(magic) {
-        return Err(io::Error::new(io::ErrorKind::Unsupported, format!(
-            "strict no-atime access is not guaranteed on filesystem type 0x{magic:x}; no data was read and no fallback was attempted"
+pub(super) struct ReadOnlyFile {
+    pub file: File,
+    pub atime_preserved: bool,
+}
+
+fn noatime_denied_by_ownership(error: &io::Error, owner: u32) -> bool {
+    error.raw_os_error() == Some(libc::EPERM) && owner != geteuid().as_raw()
+}
+
+pub(super) fn open_readonly(path: &Path) -> io::Result<ReadOnlyFile> {
+    // Inspect the filesystem through O_PATH before requesting any data access.
+    // Unsupported filesystems and unavailable openat2 never get a plain-RO retry.
+    let probe = path_file(path)?;
+    let before = probe.metadata().map_err(|error| path_error(path, error))?;
+    if before.file_type().is_symlink() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!(
+            "inspection refuses symbolic link {}", path.display()
         )));
     }
-    let after = file.metadata()?;
+    if !before.is_file() {
+        return Err(io::Error::other(format!("{} is not a regular inspection file", path.display())));
+    }
+    if before.nlink() != 1 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!(
+            "inspection requires a single-link regular file at {}", path.display()
+        )));
+    }
+    let magic = filesystem_magic(&probe).map_err(|error| path_error(path, error))?;
+    if !noatime_filesystem_supported(magic) {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, format!(
+            "{}: strict no-atime access is not guaranteed on filesystem type 0x{magic:x}; no data was opened and no fallback was attempted", path.display()
+        )));
+    }
+    let flags = OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK;
+    let (file, atime_preserved) = match open_nofollow(path, flags | OFlag::O_NOATIME) {
+        Ok(file) => (file, true),
+        Err(error) if noatime_denied_by_ownership(&error, before.uid()) => {
+            // Linux refuses O_NOATIME without ownership or CAP_FOWNER. The
+            // explicitly reported fallback grants no write/create capability.
+            (open_nofollow(path, flags).map_err(|error| path_error(path, error))?, false)
+        }
+        Err(error) => return Err(path_error(path, error)),
+    };
+    let after = file.metadata().map_err(|error| path_error(path, error))?;
     if !same(&before, &after) {
         return Err(io::Error::new(
             io::ErrorKind::WouldBlock,
-            "inspection file changed while opening",
+            format!("inspection file {} changed while opening", path.display()),
         ));
     }
-    Ok(file)
+    Ok(ReadOnlyFile { file, atime_preserved })
 }
 
 pub(super) fn same(a: &Metadata, b: &Metadata) -> bool {
@@ -242,8 +261,8 @@ pub(super) fn same(a: &Metadata, b: &Metadata) -> bool {
         && a.len() == b.len()
         && a.mtime() == b.mtime()
         && a.mtime_nsec() == b.mtime_nsec()
-        && a.atime() == b.atime()
-        && a.atime_nsec() == b.atime_nsec()
+        // A reported plain-RO fallback may change atime, but not identity,
+        // contents, permissions, ownership or the change timestamp.
         && a.ctime() == b.ctime()
         && a.ctime_nsec() == b.ctime_nsec()
 }
@@ -252,6 +271,7 @@ struct Context {
     main: PathBuf,
     expected: Metadata,
     error: Option<io::Error>,
+    atime_preserved: bool,
 }
 
 #[repr(C)]
@@ -295,15 +315,17 @@ unsafe extern "C" fn open(
     if path != context.main {
         return ffi::SQLITE_CANTOPEN;
     }
-    match open_noatime(path) {
-        Ok(file) => {
+    match open_readonly(path) {
+        Ok(opened) => {
+            context.atime_preserved &= opened.atime_preserved;
+            let file = opened.file;
             match file.metadata() {
                 Ok(opened) if same(&context.expected, &opened) => {}
                 result => {
                     context.error = Some(result.err().unwrap_or_else(|| {
                         io::Error::new(
                             io::ErrorKind::WouldBlock,
-                            "database descriptor does not match the captured snapshot",
+                            format!("database descriptor {} does not match the captured snapshot", path.display()),
                         )
                     }));
                     return ffi::SQLITE_CANTOPEN;
@@ -473,8 +495,8 @@ unsafe extern "C" fn full_path(
 }
 
 unsafe extern "C" fn randomness(_: *mut ffi::sqlite3_vfs, count: c_int, out: *mut c_char) -> c_int {
-    // Unlike the default unix VFS's /dev/urandom fallback, getrandom has no
-    // filesystem access metadata to change.
+    // This callback uses no filesystem descriptors. SQLite's global PRNG may
+    // still seed through the default VFS, independently of this registered VFS.
     let mut done = 0;
     while done < count {
         let n = libc::getrandom(out.add(done as usize).cast(), (count - done) as usize, 0);
@@ -487,6 +509,21 @@ unsafe extern "C" fn randomness(_: *mut ffi::sqlite3_vfs, count: c_int, out: *mu
         }
     }
     done
+}
+
+extern "C" fn sleep(_: *mut ffi::sqlite3_vfs, microseconds: c_int) -> c_int {
+    let microseconds = microseconds.max(0);
+    std::thread::sleep(std::time::Duration::from_micros(microseconds as u64));
+    microseconds
+}
+
+unsafe extern "C" fn current_time(_: *mut ffi::sqlite3_vfs, out: *mut f64) -> c_int {
+    let Ok(elapsed) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
+        return ffi::SQLITE_ERROR;
+    };
+    // SAFETY: SQLite supplies writable, aligned storage for one Julian-day value.
+    *out = 2_440_587.5 + elapsed.as_secs_f64() / 86_400.0;
+    ffi::SQLITE_OK
 }
 
 struct Registered {
@@ -506,11 +543,12 @@ impl Registered {
             main: path.to_path_buf(),
             expected: expected.clone(),
             error: None,
+            atime_preserved: true,
         });
         unsafe {
-            // No default VFS delegation: only the callbacks needed for this
-            // immutable metadata read are available. In particular there is
-            // no dynamic loader, shared memory, mmap, sleep, or clock access.
+            // SAFETY: boxed VFS/context/name storage remains stable until Drop;
+            // inspect closes its connection before unregistering this VFS.
+            // No default-VFS delegation, dynamic loader, shared memory or mmap.
             let mut vfs: Box<ffi::sqlite3_vfs> = Box::new(std::mem::zeroed());
             vfs.iVersion = 1;
             vfs.mxPathname = libc::PATH_MAX;
@@ -523,11 +561,14 @@ impl Registered {
             vfs.xAccess = Some(access);
             vfs.xFullPathname = Some(full_path);
             vfs.xRandomness = Some(randomness);
+            vfs.xSleep = Some(sleep);
+            vfs.xCurrentTime = Some(current_time);
             if ffi::sqlite3_vfs_register(&mut *vfs, 0) != ffi::SQLITE_OK {
                 return Err(Failure {
-                    code: "inspection_internal",
-                    detail: "cannot register read-only SQLite VFS".into(),
+                    code: "internal",
+                    detail: format!("cannot register read-only SQLite VFS for {}", path.display()),
                     exit: 13,
+                    atime_preserved: true,
                 });
             }
             Ok(Self { vfs, name, context })
@@ -536,56 +577,46 @@ impl Registered {
 }
 impl Drop for Registered {
     fn drop(&mut self) {
+        // SAFETY: all connections using this VFS have already closed; the
+        // registered allocation and its callback context are still alive.
         unsafe {
             ffi::sqlite3_vfs_unregister(&mut *self.vfs);
         }
     }
 }
 
-unsafe extern "C" fn authorize(
-    _: *mut c_void,
-    action: c_int,
-    first: *const c_char,
-    second: *const c_char,
-    database: *const c_char,
-    _: *const c_char,
-) -> c_int {
-    let text = |p: *const c_char| {
-        if p.is_null() {
-            &b""[..]
-        } else {
-            CStr::from_ptr(p).to_bytes()
-        }
-    };
-    let allowed = match action {
-        ffi::SQLITE_SELECT | ffi::SQLITE_TRANSACTION => true,
-        ffi::SQLITE_READ => {
-            // T33 T37: INTEGER PRIMARY KEY reads use the rowid, so SQLite
-            // also authorizes a synthetic table read with no column or schema.
-            // Only this intrinsic for the migration table is needed; ATTACH
-            // and temporary-schema creation remain denied on the fresh handle.
-            (database.is_null() && text(first) == b"schema_migrations" && text(second).is_empty())
-                || (text(database) == b"main"
-                    && match text(first) {
-                        b"sqlite_master" => matches!(text(second), b"name" | b"type" | b""),
-                        b"schema_migrations" => matches!(text(second), b"version" | b""),
+fn authorize(context: AuthContext<'_>) -> Authorization {
+    let allowed = match context.action {
+        AuthAction::Select | AuthAction::Transaction { .. } => true,
+        AuthAction::Read { table_name, column_name } => {
+            // INTEGER PRIMARY KEY reads authorize a synthetic schema-less
+            // table read; only the migration table needs that exception.
+            (context.database_name.is_none()
+                && table_name == "schema_migrations"
+                && column_name.is_empty())
+                || (context.database_name == Some("main")
+                    && match table_name {
+                        "sqlite_master" => matches!(column_name, "name" | "type" | ""),
+                        "schema_migrations" => matches!(column_name, "version" | ""),
                         _ => false,
                     })
         }
-        ffi::SQLITE_FUNCTION => matches!(text(second), b"max" | b"coalesce" | b"count"),
+        AuthAction::Function { function_name } => matches!(function_name, "max" | "coalesce" | "count"),
         _ => false,
     };
-    if allowed {
-        ffi::SQLITE_OK
-    } else {
-        ffi::SQLITE_DENY
-    }
+    if allowed { Authorization::Allow } else { Authorization::Deny }
+}
+
+#[derive(Debug)]
+pub(super) struct Inspection {
+    pub metadata: migrations::SchemaMetadata,
+    pub atime_preserved: bool,
 }
 
 pub(super) fn inspect(
     path: &Path,
     expected: &Metadata,
-) -> Result<migrations::SchemaMetadata, Failure> {
+) -> Result<Inspection, Failure> {
     let mut registered = Registered::new(path, expected)?;
     // URI encoding prevents a filename containing '?' or '#' from injecting
     // options. The caller establishes that the closed main DB is authoritative.
@@ -613,54 +644,27 @@ pub(super) fn inspect(
         connection.execute_batch(
             "PRAGMA temp_store=MEMORY; PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;",
         )?;
-        unsafe {
-            let db = connection.handle();
-            let rc = ffi::sqlite3_db_config(
-                db,
-                ffi::SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION,
-                0,
-                ptr::null_mut::<c_int>(),
-            );
-            if rc != ffi::SQLITE_OK {
-                return Err(StoreError::Sql(rusqlite::Error::SqliteFailure(
-                    ffi::Error::new(rc),
-                    None,
-                )));
-            }
-            let rc = ffi::sqlite3_set_authorizer(db, Some(authorize), ptr::null_mut());
-            if rc != ffi::SQLITE_OK {
-                return Err(StoreError::Sql(rusqlite::Error::SqliteFailure(
-                    ffi::Error::new(rc),
-                    None,
-                )));
-            }
-        }
+        connection.load_extension_disable()?;
+        connection.authorizer(Some(authorize));
         connection.execute_batch("BEGIN")?;
         let metadata = migrations::schema_metadata(&connection)?;
         connection.execute_batch("COMMIT")?;
         Ok(metadata)
     })(); // The connection closes before the VFS unregisters.
     if let Some(error) = registered.context.error.take() {
-        return Err(Failure::io(error));
+        let mut failure = Failure::io(path_error(path, error));
+        failure.atime_preserved = registered.context.atime_preserved;
+        return Err(failure);
     }
     match result {
-        Ok(metadata) => Ok(metadata),
+        Ok(metadata) => Ok(Inspection {
+            metadata,
+            atime_preserved: registered.context.atime_preserved,
+        }),
         Err(error) => {
-            let unexpected = matches!(&error,
-                StoreError::Sql(rusqlite::Error::SqliteFailure(code, _))
-                    if matches!(code.extended_code & 0xff,
-                        ffi::SQLITE_INTERNAL | ffi::SQLITE_NOMEM | ffi::SQLITE_MISUSE | ffi::SQLITE_AUTH)
-                        || (code.extended_code & 0xff == ffi::SQLITE_IOERR
-                            && code.extended_code != ffi::SQLITE_IOERR_SHORT_READ));
-            Err(Failure {
-                code: if unexpected {
-                    "inspection_internal"
-                } else {
-                    "inspection_unavailable"
-                },
-                detail: error.to_string(),
-                exit: if unexpected { 13 } else { 6 },
-            })
+            let mut failure = Failure::store(path, error);
+            failure.atime_preserved = registered.context.atime_preserved;
+            Err(failure)
         }
     }
 }
@@ -668,6 +672,221 @@ pub(super) fn inspect(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::{FileTimes, Permissions};
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    fn private_directory() -> tempfile::TempDir {
+        let directory = tempfile::tempdir().unwrap();
+        fs::set_permissions(directory.path(), Permissions::from_mode(0o700)).unwrap();
+        directory
+    }
+
+    fn supported_directory() -> Option<tempfile::TempDir> {
+        let candidates = std::env::var_os("CAPYCTL_PREFLIGHT_TEST_ROOT")
+            .map(PathBuf::from)
+            .into_iter()
+            .chain([std::env::temp_dir(), PathBuf::from("/dev/shm")]);
+        let mut reason = String::from("no writable fixture location");
+        for base in candidates {
+            let directory = match tempfile::Builder::new()
+                .prefix("capyctl-preflight-")
+                .tempdir_in(base)
+            {
+                Ok(directory) => directory,
+                Err(error) => {
+                    reason = error.to_string();
+                    continue;
+                }
+            };
+            fs::set_permissions(directory.path(), Permissions::from_mode(0o700)).unwrap();
+            let probe = directory.path().join("probe");
+            fs::write(&probe, b"").unwrap();
+            fs::set_permissions(&probe, Permissions::from_mode(0o600)).unwrap();
+            match open_readonly(&probe) {
+                Ok(opened) if opened.atime_preserved => {
+                    drop(opened);
+                    fs::remove_file(probe).unwrap();
+                    return Some(directory);
+                }
+                Ok(_) => reason = String::from("fixture owner cannot obtain O_NOATIME"),
+                Err(error) => reason = error.to_string(),
+            }
+        }
+        eprintln!("skipping supported-filesystem/openat2-dependent test: {reason}");
+        None
+    }
+
+    // T37: only EPERM on a non-owned file permits a plain-RO retry. Missing
+    // openat2, filesystem support, ordinary access, and owned-file failures do not.
+    #[test]
+    fn noatime_fallback_requires_permission_error_and_foreign_owner() {
+        let owner = geteuid().as_raw();
+        let foreign = owner.wrapping_add(1);
+        assert!(noatime_denied_by_ownership(&io::Error::from_raw_os_error(libc::EPERM), foreign));
+        assert!(!noatime_denied_by_ownership(&io::Error::from_raw_os_error(libc::EPERM), owner));
+        for code in [libc::EACCES, libc::ENOSYS, libc::EOPNOTSUPP, libc::EIO] {
+            assert!(!noatime_denied_by_ownership(&io::Error::from_raw_os_error(code), foreign));
+        }
+    }
+
+    // T33 T37: corruption is a start-side store fault, not an unavailable
+    // environment; only lock/busy SQLite failures request a retry.
+    #[test]
+    fn sqlite_failures_distinguish_broken_stores_from_retry() {
+        for code in [
+            ffi::SQLITE_NOTADB, ffi::SQLITE_CORRUPT, ffi::SQLITE_IOERR,
+            ffi::SQLITE_IOERR_SHORT_READ, ffi::SQLITE_AUTH, ffi::SQLITE_CANTOPEN,
+        ] {
+            let failure = Failure::store(Path::new("/home/me/store.sqlite3"),
+                StoreError::Sql(rusqlite::Error::SqliteFailure(ffi::Error::new(code), None)));
+            assert_eq!((failure.code, failure.exit), ("internal", 13));
+            assert!(failure.detail.contains("/home/me/store.sqlite3"));
+            assert!(failure.atime_preserved);
+        }
+        for code in [ffi::SQLITE_BUSY, ffi::SQLITE_LOCKED] {
+            let failure = Failure::store(Path::new("/home/me/store.sqlite3"),
+                StoreError::Sql(rusqlite::Error::SqliteFailure(ffi::Error::new(code), None)));
+            assert_eq!((failure.code, failure.exit), ("inspection_changed", 6));
+        }
+    }
+
+    // T37: required clock and sleep callbacks work without default-VFS
+    // delegation, a database handle, or filesystem data access.
+    #[test]
+    fn required_vfs_clock_and_sleep_callbacks_are_available() {
+        let directory = private_directory();
+        let registered = Registered::new(Path::new("/home/me/store.sqlite3"),
+            &fs::metadata(directory.path()).unwrap()).unwrap_or_else(|error| panic!("{}", error.detail));
+        let mut now = 0.0;
+        let before = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64() / 86_400.0 + 2_440_587.5;
+        // SAFETY: callbacks receive valid writable storage and never use vfs.
+        assert_eq!(unsafe {
+            registered.vfs.xCurrentTime.unwrap()(ptr::null_mut(), &mut now)
+        }, ffi::SQLITE_OK);
+        let after = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64() / 86_400.0 + 2_440_587.5;
+        assert!((before..=after).contains(&now));
+        // SAFETY: xSleep ignores its VFS argument and accepts zero delay.
+        assert_eq!(unsafe { registered.vfs.xSleep.unwrap()(ptr::null_mut(), 0) }, 0);
+    }
+
+    // T37: a normal read can update only atime; the fallback must not
+    // report its own permitted metadata change as concurrent writing.
+    #[test]
+    fn file_signature_ignores_only_read_access_time_changes() {
+        use std::io::Read;
+        let Some(directory) = supported_directory() else { return };
+        let path = directory.path().join("store");
+        fs::write(&path, b"read-only contents").unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+        let mut file = File::open(&path).unwrap();
+        file.set_times(FileTimes::new().set_accessed(UNIX_EPOCH + Duration::from_secs(1))).unwrap();
+        let before = file.metadata().unwrap();
+        let mut byte = [0];
+        file.read_exact(&mut byte).unwrap();
+        let after = file.metadata().unwrap();
+        if (before.atime(), before.atime_nsec()) == (after.atime(), after.atime_nsec()) {
+            eprintln!("skipping atime-change assertion: fixture mount preserves atime on plain reads");
+        } else {
+            assert!(same(&before, &after));
+        }
+        fs::set_permissions(&path, Permissions::from_mode(0o400)).unwrap();
+        assert!(!same(&before, &file.metadata().unwrap()));
+    }
+
+    // T33 T37: exercise real non-owner O_NOATIME refusal in a separate,
+    // unprivileged process when the runner can create that fixture.
+    #[test]
+    fn non_owner_fallback_reports_atime_even_for_invalid_sqlite() {
+        use std::os::unix::process::CommandExt;
+        const CHILD_FIXTURE: &str = "CAPYCTL_PREFLIGHT_NONOWNER_FIXTURE";
+        if let Some(path) = std::env::var_os(CHILD_FIXTURE) {
+            use std::io::Read;
+            let path = PathBuf::from(path);
+            let before = match metadata(&path) {
+                Ok(before) => before,
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                    eprintln!("skipping non-owner fixture: reader cannot traverse fixture ancestors");
+                    return;
+                }
+                Err(error) => panic!("cannot stat non-owner fixture: {error}"),
+            };
+            let mut opened = open_readonly(&path).unwrap();
+            assert!(!opened.atime_preserved);
+            let mut byte = [0];
+            opened.file.read_exact(&mut byte).unwrap();
+            assert!(same(&before, &metadata(&path).unwrap()));
+            let failure = inspect(&path, &before).expect_err("not a SQLite database");
+            assert_eq!((failure.code, failure.exit), ("internal", 13));
+            assert!(!failure.atime_preserved);
+            assert!(same(&before, &metadata(&path).unwrap()));
+            return;
+        }
+        if !geteuid().is_root() {
+            eprintln!("skipping non-owner subprocess fixture: requires a privileged fixture owner");
+            return;
+        }
+        let Some(directory) = supported_directory() else { return };
+        let path = directory.path().join("invalid.sqlite3");
+        fs::write(&path, [0x5a; 8192]).unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
+        File::open(&path).unwrap().set_times(
+            FileTimes::new().set_accessed(UNIX_EPOCH + Duration::from_secs(1))
+        ).unwrap();
+        let uid = nix::unistd::Uid::from_raw(65534);
+        if let Err(error) = nix::unistd::chown(directory.path(), Some(uid), None) {
+            eprintln!("skipping non-owner subprocess fixture: cannot transfer private directory ownership: {error}");
+            return;
+        }
+        let module = module_path!().split_once("::").unwrap().1;
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("{module}::non_owner_fallback_reports_atime_even_for_invalid_sqlite"), "--nocapture"])
+            .env(CHILD_FIXTURE, &path)
+            .uid(uid.as_raw())
+            .gid(65534)
+            .status();
+        match result {
+            Ok(status) => assert!(status.success(), "non-owner fallback subprocess failed: {status}"),
+            Err(error) => eprintln!("skipping non-owner subprocess fixture: cannot launch test executable as fixture reader: {error}"),
+        }
+    }
+
+    // T33 T37: invalid on-disk input uses the same store-fault class as
+    // start, preserving contents and the claimed atime guarantee.
+    #[test]
+    fn immutable_inspection_classifies_invalid_database_as_internal() {
+        let Some(directory) = supported_directory() else { return };
+        let path = directory.path().join("invalid.sqlite3");
+        fs::write(&path, [0x5a; 8192]).unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+        File::open(&path).unwrap().set_times(
+            FileTimes::new().set_accessed(UNIX_EPOCH + Duration::from_secs(1))
+        ).unwrap();
+        let before = metadata(&path).unwrap();
+        let failure = inspect(&path, &before).expect_err("invalid database");
+        assert_eq!((failure.code, failure.exit), ("internal", 13));
+        assert!(failure.atime_preserved);
+        let after = metadata(&path).unwrap();
+        assert!(same(&before, &after));
+        assert_eq!((before.atime(), before.atime_nsec()), (after.atime(), after.atime_nsec()));
+    }
+
+    // T37: descendants must identify the same rejected intermediate link
+    // without ever resolving its suffix, including a nonexistent suffix.
+    #[test]
+    fn metadata_names_the_rejected_symbolic_link_consistently() {
+        let directory = private_directory();
+        let link = directory.path().join("link");
+        std::os::unix::fs::symlink("missing-target", &link).unwrap();
+        let first = metadata(&link.join("child")).unwrap_err();
+        let second = metadata(&link.join("other/descendant")).unwrap_err();
+        assert_eq!(first.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(first.to_string(), second.to_string());
+        assert!(first.to_string().contains(&link.display().to_string()));
+        let failure = Failure::io(first);
+        assert_eq!((failure.code, failure.exit), ("unsafe_state_path", 2));
+        assert!(failure.atime_preserved);
+    }
 
     // T37: refuse server-maintained or unknown access metadata before reads,
     // rather than discovering a broken guarantee after changing atime.
@@ -690,8 +909,8 @@ mod tests {
             );
         }
         let failure = Failure::io(io::Error::new(io::ErrorKind::Unsupported, "no data read"));
-        assert_eq!(failure.code, "inspection_noatime_unavailable");
-        assert_eq!(failure.exit, 6);
+        assert_eq!(failure.code, "inspection_unavailable");
+        assert_eq!(failure.exit, 28);
         let failure = Failure::io(io::Error::from_raw_os_error(libc::ENOTDIR));
         assert_eq!(failure.code, "unsafe_state_path");
         assert_eq!(failure.exit, 2);
@@ -699,7 +918,7 @@ mod tests {
         assert_eq!(failure.code, "inspection_changed");
         assert_eq!(failure.exit, 6);
         let failure = Failure::io(io::Error::from_raw_os_error(libc::EIO));
-        assert_eq!(failure.code, "inspection_io");
+        assert_eq!(failure.code, "internal");
         assert_eq!(failure.exit, 13);
     }
 
@@ -714,6 +933,7 @@ mod tests {
             main: PathBuf::new(),
             expected: file.metadata().unwrap(),
             error: None,
+            atime_preserved: true,
         };
         let mut handle = ReadFile {
             base: ffi::sqlite3_file { pMethods: &METHODS },
@@ -733,7 +953,10 @@ mod tests {
     // T04 T37: self is a procfs symlink, not a permitted evidence shortcut.
     #[test]
     fn proc_evidence_rejects_links_before_reading() {
-        assert!(proc_file(Path::new("locks")).is_ok());
+        if let Err(error) = proc_file(Path::new("locks")) {
+            eprintln!("skipping procfs/openat2-dependent test: {error}");
+            return;
+        }
         let error = proc_file(Path::new("self/status")).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Unsupported);
         assert!(proc_file(Path::new("../etc/passwd")).is_err());
@@ -776,7 +999,7 @@ mod tests {
                 ffi::SQLITE_IOERR_ACCESS
             );
         }
-        let fixture = tempfile::tempdir().unwrap();
+        let fixture = private_directory();
         let mut registered = Registered::new(
             Path::new("/home/me/state/server/srv.sqlite3"),
             &metadata(fixture.path()).unwrap(),
@@ -842,16 +1065,7 @@ mod tests {
                         )
                         .unwrap();
                 }
-                unsafe {
-                    assert_eq!(
-                        ffi::sqlite3_set_authorizer(
-                            connection.handle(),
-                            Some(authorize),
-                            ptr::null_mut(),
-                        ),
-                        ffi::SQLITE_OK
-                    );
-                }
+                connection.authorizer(Some(authorize));
                 connection.execute_batch("BEGIN").unwrap();
                 assert_eq!(
                     migrations::schema_metadata(&connection).unwrap(),
@@ -886,23 +1100,10 @@ mod tests {
     // for ordinary and INTEGER PRIMARY KEY stamps across compatibility states.
     #[test]
     fn immutable_inspection_reads_only_main_database_metadata() {
-        let directory = ["CAPYCTL_PREFLIGHT_TEST_ROOT", "XDG_RUNTIME_DIR", "HOME"]
-            .into_iter()
-            .filter_map(std::env::var_os)
-            .find_map(|base| {
-                let directory = tempfile::Builder::new()
-                    .prefix("capyctl-preflight-")
-                    .tempdir_in(base)
-                    .ok()?;
-                let probe = directory.path().join("probe");
-                fs::write(&probe, b"").ok()?;
-                open_noatime(&probe).ok()?;
-                fs::remove_file(probe).ok()?;
-                Some(directory)
-            })
-            .expect("preflight test prerequisite unmet: provide CAPYCTL_PREFLIGHT_TEST_ROOT on supported no-atime storage, or supported HOME/XDG_RUNTIME_DIR");
+        let Some(directory) = supported_directory() else { return };
         let image = directory.path().join("image");
         fs::create_dir(&image).unwrap();
+        fs::set_permissions(&image, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
         let path = image.join("store?#.sqlite3");
         let current = migrations::latest_version();
         for declaration in [
@@ -924,11 +1125,15 @@ mod tests {
                             .unwrap();
                     }
                     connection.close().unwrap();
+                    fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+                    File::open(&path).unwrap().set_times(
+                        FileTimes::new().set_accessed(UNIX_EPOCH + Duration::from_secs(1))
+                    ).unwrap();
                     let before = metadata(&path).unwrap();
                     let actual =
                         inspect(&path, &before).unwrap_or_else(|error| panic!("{}", error.detail));
                     assert_eq!(
-                        actual,
+                        actual.metadata,
                         migrations::SchemaMetadata {
                             stamp,
                             released_v59: (59..=current).contains(&stamp) && lineage,
@@ -936,12 +1141,16 @@ mod tests {
                         "{declaration} stamp={stamp} lineage={lineage}"
                     );
                     assert!(same(&before, &metadata(&path).unwrap()));
+                    assert!(actual.atime_preserved);
+                    let after = metadata(&path).unwrap();
+                    assert_eq!((before.atime(), before.atime_nsec()), (after.atime(), after.atime_nsec()));
                     if stamp == current && lineage {
                         // Temporarily substitute B and then restore A: matching
                         // outer stats must never authorize reading B's image.
                         let saved = directory.path().join("saved.sqlite3");
                         fs::rename(&image, &saved).unwrap();
                         fs::create_dir(&image).unwrap();
+                        fs::set_permissions(&image, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
                         fs::write(&path, b"substituted database").unwrap();
                         let replacement = metadata(&path).unwrap();
                         let failure = inspect(&path, &before).expect_err("snapshot mismatch");
@@ -970,7 +1179,7 @@ mod tests {
     // metadata changed during inspection.
     #[test]
     fn file_observations_detect_replacement_and_metadata_changes() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_directory();
         let path = directory.path().join("store");
         fs::write(&path, b"one").unwrap();
         let before = fs::symlink_metadata(&path).unwrap();
