@@ -62,7 +62,10 @@ class PinTests(unittest.TestCase):
             existing = os.path.join(root, "existing")
             os.mkdir(existing, 0o700)
             shared = os.path.join(root, "shared")
-            os.mkdir(shared, 0o755)
+            os.mkdir(shared)
+            # mkdir's mode is narrowed by the process umask (077 would make
+            # this directory private and the refusal below would not happen).
+            os.chmod(shared, 0o755)
             for path in (existing, os.path.join(shared, "x"), "relative/x",
                          os.path.join(root, "missing", "x")):
                 with self.subTest(path=path), self.assertRaises(rendezvous.RendezvousError):
