@@ -101,7 +101,22 @@ pub fn role_overrides(
     flags: &NamedLayer,
 ) -> Result<SettingOverrides, ConfigError> {
     let overrides = SettingOverrides::from_process(kind, sets)?;
-    let named = named_values(kind, flags, &env_layer()?);
+    let environment_layer = env_layer().map_err(|mut error| {
+        if error.path == capyctl_config::remote_roles::GROUP_STALL_TIMEOUT_ENV {
+            error.path = if kind == ConfigKind::Standalone {
+                "server.groups.stall_timeout"
+            } else {
+                "groups.stall_timeout"
+            }
+            .into();
+            error.detail.push_str(&format!(
+                " (set by {})",
+                capyctl_config::remote_roles::GROUP_STALL_TIMEOUT_ENV
+            ));
+        }
+        error
+    })?;
+    let named = named_values(kind, flags, &environment_layer);
     overrides.check_named(&named)?;
     // ADR 0040 §1: listener authorization and bind must be applied together,
     // before validation (including an off-box bind stated in YAML).
