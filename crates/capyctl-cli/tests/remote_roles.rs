@@ -32,6 +32,52 @@ fn cli(root: &Path, args: &[&str]) -> std::process::Output {
         .output()
         .unwrap()
 }
+// SPEC §15.2 / T02 T03 T04: init already creates missing ancestors at mkdir
+// time; a permissive child umask must not widen role state or its documents.
+#[test]
+fn init_creates_private_missing_parents_under_a_permissive_umask() {
+    use std::os::unix::process::CommandExt;
+    let temp = root();
+    for role in ["host", "server"] {
+        let parent = temp.path().join(role);
+        let state = parent.join("missing/state");
+        let output = temp.path().join(format!("{role}.yaml"));
+        let mut command = support::capyctl();
+        command
+            .args(["init", role, "--state-dir"])
+            .arg(&state)
+            .arg("--output")
+            .arg(&output);
+        unsafe {
+            command.pre_exec(|| {
+                libc::umask(0);
+                Ok(())
+            });
+        }
+        let result = command.output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        for directory in [
+            parent.clone(),
+            parent.join("missing"),
+            state.clone(),
+            state.join("identity"),
+        ] {
+            assert_eq!(
+                fs::metadata(directory).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
+        assert_eq!(
+            fs::metadata(output).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+}
+
 // `init` writes YAML to a .yaml path and JSON to a .json path, and both validate.
 #[test]
 fn init_writes_yaml_for_yaml_paths_and_json_for_json_paths() {

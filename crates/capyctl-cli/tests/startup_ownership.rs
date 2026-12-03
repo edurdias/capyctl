@@ -112,6 +112,48 @@ fn private_file(path: &Path, bytes: &[u8]) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
 }
 
+// SPEC §§13.2, 15.2 / T02 T03 T04: a real first CLI start succeeds when
+// every state-root parent is absent and the child's umask permits group write.
+#[test]
+fn first_cli_start_creates_private_missing_parents_under_umask_002() {
+    use std::os::unix::process::CommandExt;
+    let root = support::safe_state_dir();
+    let state = root.path().join("absent/parents/state");
+    let mut command = standalone(&state);
+    command.env("HOME", root.path());
+    command.stdout(Stdio::piped()).stderr(Stdio::inherit());
+    unsafe {
+        command.pre_exec(|| {
+            libc::umask(0o002);
+            Ok(())
+        });
+    }
+    let mut child = Guarded::spawn(&mut command);
+    let output = child.child().stdout.take().unwrap();
+    let (sent, received) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(output).lines().map_while(Result::ok) {
+            if line.contains("\"role\":\"standalone\"") {
+                let _ = sent.send(());
+            }
+        }
+    });
+    received
+        .recv_timeout(Duration::from_secs(10))
+        .expect("first standalone start under umask 002");
+    for directory in [
+        root.path().join("absent"),
+        root.path().join("absent/parents"),
+        state.clone(),
+        state.join("server"),
+        state.join("identity"),
+        root.path().join("models"),
+    ] {
+        assert_eq!(fs::metadata(directory).unwrap().mode() & 0o777, 0o700);
+    }
+    stop(&mut child);
+}
+
 // T04 T33 T37: this is deliberately same-binary contention, not evidence for
 // two different embedded manifests or for the unsafe ordering in old binaries.
 #[test]

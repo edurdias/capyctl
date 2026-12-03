@@ -316,10 +316,11 @@ minimal directories and lock file remain. Later preparation before SQLite opens
 may already have generated configuration and credentials. If it fails after
 generation but before starting a session, I keep those files and start again
 after fixing the reported cause: startup reuses the credentials and does not
-advance a session until preparation succeeds. On standalone, a crash during the
-first SQLite open can leave 0644 database or sidecar files under a normal umask;
-the next owner tightens them under the held lock before validation and SQLite's
-transactional recovery. None of these windows needs a lock or identity replaced.
+advance a session until preparation succeeds. New database files are created
+0600 before SQLite opens them, including under a permissive umask. If an earlier
+run left loose database or sidecar files, the next owner still tightens them
+under the held lock before validation and SQLite's transactional recovery. None
+of these windows needs a lock or identity replaced.
 
 This is ownership of cooperating role startup, not a sandbox against the service
 user or arbitrary SQLite and registration writers. A supervisor that prepares
@@ -558,10 +559,12 @@ downloads no deployment references.
 for a single operator account without a dedicated service user. They run
 `~/.local/bin/capyctl`, read `~/.config/capyctl/<role>.yaml` and `<role>.env`, and
 keep state, including the managed runtime directory, under
-`~/.local/state/capyctl`. The ancestor rules above apply: with a umask of 002,
-`~/.local` and `~/.local/state` are created group-writable and must be fixed
-first (`chmod go-w ~ ~/.local ~/.local/state`). The standalone user unit
-leaves `CAPYCTL_STATE_DIR` unset, so it and your shell both use
+`~/.local/state/capyctl`. CapyCTL creates missing state-root parents with mode
+0700, including under umask 002. The ancestor rules above still apply to existing
+directories: I remove group and other write access where needed
+(`chmod go-w ~ ~/.local ~/.local/state`); CapyCTL does not repair existing
+ancestors above its state root. The standalone user unit leaves
+`CAPYCTL_STATE_DIR` unset, so it and your shell both use
 `~/.local/state/capyctl`.
 
 ```bash

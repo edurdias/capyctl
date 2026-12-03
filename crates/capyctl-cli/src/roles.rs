@@ -1902,7 +1902,11 @@ fn standalone_models(
     )
     .map_err(|error| StartError::Setting(format!("{}: {}", error.path, error.detail)))?;
     if settings.root_source == RootSource::Default {
-        std::fs::create_dir_all(&settings.models_root)?;
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&settings.models_root)?;
     } else if !settings.models_root.is_dir() {
         return Err(StartError::Setting(format!(
             "the models directory is not a directory: {}",

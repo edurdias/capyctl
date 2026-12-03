@@ -437,6 +437,144 @@ async fn huggingface_source_materializes_verified_into_the_store() {
     assert!(!narrow_dir.join("model.safetensors").exists());
 }
 
+// T14 T37 (SPEC §13.3, ADR 0014 §7): new source trees and bookkeeping are
+// private under umask 000; existing stores keep their modes and remain reusable.
+#[test]
+fn source_paths_are_private_under_permissive_umask() {
+    use std::os::unix::process::CommandExt;
+
+    if std::env::var_os("CAPYCTL_SOURCE_UMASK_CHILD").is_none() {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "source_paths_are_private_under_permissive_umask",
+                "--test-threads=1",
+            ])
+            .env("CAPYCTL_SOURCE_UMASK_CHILD", "1");
+        // SAFETY: only the forked child changes its umask, before exec;
+        // umask is async-signal-safe and takes no pointers.
+        unsafe {
+            child.pre_exec(|| {
+                libc::umask(0);
+                Ok(())
+            });
+        }
+        let output = child.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    fn assert_private_tree(path: &Path) {
+        let metadata = std::fs::symlink_metadata(path).unwrap();
+        let expected = if metadata.is_dir() { 0o700 } else { 0o600 };
+        assert_eq!(metadata.permissions().mode() & 0o777, expected, "{path:?}");
+        if metadata.is_dir() {
+            for entry in std::fs::read_dir(path).unwrap() {
+                assert_private_tree(&entry.unwrap().path());
+            }
+        }
+    }
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let mut f = fixture().await;
+            std::fs::set_permissions(f._root.path(), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            f.store = f._root.path().join("new/parent/models");
+            f.hub
+                .lock()
+                .unwrap()
+                .repos
+                .get_mut("org/model")
+                .unwrap()
+                .1
+                .push(("nested/empty.bin".into(), vec![], true));
+            let store = f.source_store(1 << 30);
+            let source = hf(vec![], false);
+            let bytes = store.materialize(&source).await.unwrap();
+            let directory = store.directory(&source).unwrap();
+            assert_eq!(
+                std::fs::read(directory.join("nested/empty.bin")).unwrap(),
+                b""
+            );
+            assert_eq!(f.state_files(".verified").len(), 1);
+            assert_eq!(f.state_files(".lock").len(), 1);
+            assert_private_tree(&f._root.path().join("new"));
+            assert_eq!(
+                std::fs::metadata(f._root.path())
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o755,
+                "an existing ancestor is not tightened"
+            );
+
+            // An interrupted HTTP payload exposes its reservation, partial tree
+            // and streaming .part file before commit removes them.
+            let payload = vec![7_u8; 8192];
+            f.hub.lock().unwrap().payloads.insert(
+                "partial.bin".into(),
+                Payload {
+                    bytes: payload.clone(),
+                    cut_after_once: Some(4096),
+                    chunked: false,
+                    delay: Some(Duration::from_millis(1)),
+                },
+            );
+            let interrupted = http("partial.bin", &payload, Archive::None);
+            let failure = store.materialize(&interrupted).await.unwrap_err();
+            assert_eq!(failure.reason, reason::NETWORK);
+            assert!(failure.reservation_retained);
+            assert_eq!(f.state_files(".reservation").len(), 1);
+            assert!(!f.partial_empty());
+            assert_private_tree(&f._root.path().join("new"));
+            let restarted = f.source_store(1 << 30);
+            assert_eq!(
+                restarted.materialize(&interrupted).await.unwrap(),
+                payload.len() as u64
+            );
+            assert_private_tree(&f._root.path().join("new"));
+
+            // Legacy stores and copies remain usable across same-account roles.
+            let existing = [
+                (f.store.clone(), 0o775),
+                (f.store.join("sources"), 0o755),
+                (f.store.join("sources/.capyctl"), 0o755),
+                (directory, 0o755),
+                (f.state_files(".verified")[0].clone(), 0o644),
+                (f.state_files(".lock")[0].clone(), 0o664),
+            ];
+            for (path, mode) in &existing {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(*mode)).unwrap();
+            }
+            let reused = f.source_store(1 << 30);
+            let listings = f.requests("/api/models/").len();
+            assert_eq!(reused.materialize(&source).await.unwrap(), bytes);
+            assert_eq!(f.requests("/api/models/").len(), listings);
+            reused
+                .materialize(&hf(vec!["*.json"], false))
+                .await
+                .unwrap();
+            for (path, mode) in existing {
+                assert_eq!(
+                    std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                    mode,
+                    "{path:?}"
+                );
+            }
+        });
+}
+
 // T14 (ADR 0008): empty git and LFS files still need a durable file before
 // verification and rename, including when the whole repository is empty.
 #[tokio::test]

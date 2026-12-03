@@ -9,6 +9,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 
 const BLOCK: usize = 512;
@@ -65,7 +66,8 @@ fn safe_relative(name: &str) -> Result<PathBuf, TarError> {
 /// bytes of regular files written. `limit` bounds the total written.
 pub fn extract(archive: &Path, target: &Path, limit: u64) -> Result<u64, TarError> {
     let mut input = io::BufReader::new(File::open(archive)?);
-    fs::create_dir(target)?;
+    // SPEC §13.3 / ADR 0014 §7: extracted checkpoints stay in the account's store.
+    fs::DirBuilder::new().mode(0o700).create(target)?;
     let mut written = 0_u64;
     let mut header = [0_u8; BLOCK];
     let mut zero_blocks = 0;
@@ -118,11 +120,15 @@ pub fn extract(archive: &Path, target: &Path, limit: u64) -> Result<u64, TarErro
                     return Err(TarError::Unsafe);
                 }
                 if let Some(parent) = destination.parent() {
-                    fs::create_dir_all(parent)?;
+                    fs::DirBuilder::new()
+                        .recursive(true)
+                        .mode(0o700)
+                        .create(parent)?;
                 }
                 let mut file = fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
+                    .mode(0o600)
                     .open(&destination)
                     .map_err(|error| match error.kind() {
                         io::ErrorKind::AlreadyExists => TarError::Unsafe,
@@ -141,7 +147,10 @@ pub fn extract(archive: &Path, target: &Path, limit: u64) -> Result<u64, TarErro
                 if size != 0 {
                     return Err(TarError::Unsafe);
                 }
-                fs::create_dir_all(&destination)?;
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(&destination)?;
             }
             // Links, devices, FIFOs, pax and GNU extension headers.
             _ => return Err(TarError::Unsafe),
@@ -178,8 +187,40 @@ pub(crate) mod tests {
         out
     }
 
+    // T14 T37: explicit and implicit archive directories and files stay private
+    // even when a permissive umask would otherwise expose them.
     #[test]
     fn extracts_files_and_directories() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::process::CommandExt;
+
+        if std::env::var_os("CAPYCTL_TAR_UMASK_CHILD").is_none() {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "sources::tar::tests::extracts_files_and_directories",
+                    "--test-threads=1",
+                ])
+                .env("CAPYCTL_TAR_UMASK_CHILD", "1");
+            // SAFETY: only the forked child changes its umask, before exec;
+            // umask is async-signal-safe and takes no pointers.
+            unsafe {
+                child.pre_exec(|| {
+                    libc::umask(0);
+                    Ok(())
+                });
+            }
+            let output = child.output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.tar");
         fs::write(
@@ -188,6 +229,7 @@ pub(crate) mod tests {
                 ("model/", b'5', b""),
                 ("model/config.json", b'0', b"{}"),
                 ("model/w.bin", b'0', &[7_u8; 700]),
+                ("model/nested/empty.bin", b'0', b""),
             ]),
         )
         .unwrap();
@@ -195,6 +237,24 @@ pub(crate) mod tests {
         assert_eq!(extract(&path, &target, 10_000).unwrap(), 702);
         assert_eq!(fs::read(target.join("model/config.json")).unwrap(), b"{}");
         assert_eq!(fs::read(target.join("model/w.bin")).unwrap().len(), 700);
+        for directory in [&target, &target.join("model"), &target.join("model/nested")] {
+            assert_eq!(
+                fs::metadata(directory).unwrap().permissions().mode() & 0o777,
+                0o700,
+                "{directory:?}"
+            );
+        }
+        for name in ["model/config.json", "model/w.bin", "model/nested/empty.bin"] {
+            assert_eq!(
+                fs::metadata(target.join(name))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600,
+                "{name}"
+            );
+        }
     }
 
     #[test]

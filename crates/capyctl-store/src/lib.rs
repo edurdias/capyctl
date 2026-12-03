@@ -51,7 +51,7 @@ pub mod wake_canary;
 pub mod delete;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
@@ -125,9 +125,26 @@ impl Store {
     pub fn open(path: &Path) -> Result<Store, StoreError> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
+                // SPEC §13.3: missing private-state ancestors are private from creation.
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(parent)?;
                 fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
             }
+        }
+        // SPEC §13.3: SQLite and its sidecars inherit an owner-only database
+        // from the first open, even under a permissive umask. Existing files
+        // retain the handling below; never truncate or replace their contents.
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+        {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
         }
         let conn = Connection::open(path)?;
         set_pragmas(&conn)?;
@@ -198,6 +215,74 @@ fn set_owner_only(path: &Path) -> Result<(), StoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // T37 — SPEC §13.3: private state is created privately under umask 000.
+    // Isolate the process-wide umask from every other test in this binary.
+    #[test]
+    fn private_state_creation_under_permissive_umask() {
+        const CHILD: &str = "CAPYCTL_STORE_PRIVATE_UMASK_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new("sh")
+                .arg("-c")
+                .arg("umask 000; exec \"$@\"")
+                .arg("sh")
+                .arg(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::private_state_creation_under_permissive_umask",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let parent = dir.path().join("state/nested");
+        let path = parent.join("srv.sqlite3");
+        let store = Store::open(&path).unwrap();
+        assert_eq!(mode(&dir.path().join("state")), 0o700);
+        assert_eq!(mode(&parent), 0o700);
+        assert_eq!(mode(&path), 0o600);
+        for suffix in ["-wal", "-shm"] {
+            assert_eq!(
+                mode(&PathBuf::from(format!("{}{suffix}", path.display()))),
+                0o600
+            );
+        }
+        drop(store);
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o777)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
+        drop(Store::open(&path).unwrap());
+        assert_eq!(mode(&parent), 0o700);
+        assert_eq!(mode(&path), 0o600);
+
+        let identity = dir.path().join("credentials/identity");
+        let key_path = identity.join("secrets.key");
+        let key = secrets::SecretsKey::load_or_create(&key_path).unwrap();
+        assert_eq!(mode(&dir.path().join("credentials")), 0o700);
+        assert_eq!(mode(&identity), 0o700);
+        assert_eq!(mode(&key_path), 0o600);
+        fs::set_permissions(&identity, fs::Permissions::from_mode(0o777)).unwrap();
+        let same = secrets::SecretsKey::load_or_create(&key_path).unwrap();
+        assert_eq!(same.fingerprint(), key.fingerprint());
+        // Reading an existing key has never changed its containing directory.
+        assert_eq!(mode(&identity), 0o777);
+        let next_path = identity.join("next.key");
+        secrets::SecretsKey::load_or_create(&next_path).unwrap();
+        assert_eq!(mode(&identity), 0o700);
+        assert_eq!(mode(&next_path), 0o600);
+        fs::set_permissions(&key_path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(secrets::SecretsKey::load_or_create(&key_path).is_err());
+        assert_eq!(mode(&key_path), 0o644);
+    }
 
     #[test]
     fn in_memory_store_is_migrated() {

@@ -58,6 +58,56 @@ fn the_engines_file_lives_in_the_role_state_directory() {
     assert_eq!(config_home(&xdg).unwrap(), Path::new("/x"));
 }
 
+// SPEC §15.2 / T03 T04: registration creates every missing parent privately,
+// but retains the permissions of directories that an installation already has.
+#[test]
+fn registration_creation_is_private_under_a_permissive_umask() {
+    const CHILD: &str = "CAPYCTL_TEST_REGISTRATION_UMASK";
+    if std::env::var_os(CHILD).is_none() {
+        use std::os::unix::process::CommandExt;
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "registration_creation_is_private_under_a_permissive_umask",
+            ])
+            .env(CHILD, "1");
+        // The umask changes only in the child, immediately before exec.
+        unsafe {
+            command.pre_exec(|| {
+                libc::umask(0);
+                Ok(())
+            });
+        }
+        assert!(command.status().unwrap().success());
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let existing = root.path().join("existing");
+    std::fs::create_dir(&existing).unwrap();
+    std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o775)).unwrap();
+    let state = existing.join("new/state");
+    let path = state.join("engines.yaml");
+    let lock = lock_engines(&path).unwrap();
+    write_engines(&EnginesFile::load(&path).unwrap(), &lock, None).unwrap();
+    for directory in [existing.join("new"), state] {
+        assert_eq!(
+            std::fs::metadata(directory).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
+    for file in [path, existing.join("new/state/engines.yaml.lock")] {
+        assert_eq!(
+            std::fs::metadata(file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    assert_eq!(
+        std::fs::metadata(existing).unwrap().permissions().mode() & 0o777,
+        0o775
+    );
+}
+
 // T04 T03: the first write creates the file at revision 1 with mode 0600;
 // the host document is never touched; the merged host document parses.
 #[test]

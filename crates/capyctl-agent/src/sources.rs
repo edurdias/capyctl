@@ -62,7 +62,7 @@ use sha1::Digest as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -633,10 +633,12 @@ impl SourceStore {
         let temporary = path.with_extension("tmp");
         let fail =
             |operation, error| self.store_failure(operation, "store file", &temporary, error);
+        // SPEC §13.3: source bookkeeping is private state, including reservations.
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
+            .mode(0o600)
             .open(&temporary)
             .map_err(|error| fail("creating", error))?;
         file.write_all(&bytes)
@@ -653,14 +655,20 @@ impl SourceStore {
 
     async fn run(&self, key: &str, source: &ModelSource, job: &Job) -> Result<u64, SourceFailure> {
         let id = Self::id(key);
-        fs::create_dir_all(self.state_dir().join("partial")).map_err(|error| {
-            self.store_failure(
-                "creating",
-                "store directory",
-                &self.state_dir().join("partial"),
-                error,
-            )
-        })?;
+        // SPEC §13.3 / ADR 0014 §7: only this account writes the sources store.
+        // Set modes only on directories we create; preserve existing stores.
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(self.state_dir().join("partial"))
+            .map_err(|error| {
+                self.store_failure(
+                    "creating",
+                    "store directory",
+                    &self.state_dir().join("partial"),
+                    error,
+                )
+            })?;
         // One download per source, across processes too (prune takes it).
         let lock = lock_exclusive(&self.state_dir().join(format!("{id}.lock")))
             .map_err(|error| {
@@ -944,7 +952,10 @@ impl SourceStore {
         let token = self.token(source)?;
         let partial = self.partial_dir(id);
         let tree = partial.join("tree");
-        fs::create_dir_all(&tree)
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&tree)
             .map_err(|error| self.store_failure("creating", "store directory", &tree, error))?;
         let (bytes, files, fetched) = match source {
             ModelSource::HuggingFace {
@@ -1112,9 +1123,13 @@ impl SourceStore {
             return Ok(());
         }
         if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent).map_err(|error| {
-                io_failure("creating", &payload_object(Some(&file.path)), error)
-            })?;
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)
+                .map_err(|error| {
+                    io_failure("creating", &payload_object(Some(&file.path)), error)
+                })?;
         }
         let part = part_path(&destination);
         let mut hasher = Hasher::new(&file.expected, file.size);
@@ -1210,6 +1225,7 @@ impl SourceStore {
                     .create(true)
                     .write(true)
                     .truncate(true)
+                    .mode(0o600)
                     .open(part)
                     .map_err(|error| {
                         io_failure("creating", &payload_object(repository_path), error)
@@ -1245,6 +1261,7 @@ impl SourceStore {
             .write(true)
             .truncate(offset == 0)
             .append(offset > 0)
+            .mode(0o600)
             .open(part)
             .map_err(|error| io_failure("creating", &payload_object(repository_path), error))?;
         let mut stream = response.bytes_stream();
@@ -1415,7 +1432,10 @@ impl SourceStore {
                 "invalid_path",
             )
         })?;
-        fs::create_dir_all(parent)
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)
             .map_err(|error| self.store_failure("creating", "store directory", parent, error))?;
         let manifest_path = self.state_dir().join(format!("{id}.manifest"));
         match fs::remove_file(&manifest_path) {
@@ -1535,7 +1555,6 @@ impl Hasher {
 /// the files an earlier attempt verified. Best effort: a file without a note
 /// leaves the copy measured in full.
 fn note_verified(tree: &Path, path: &str, file: &Path, sha256: String) {
-    use std::os::unix::fs::OpenOptionsExt;
     let Ok(metadata) = fs::symlink_metadata(file) else {
         return;
     };
@@ -1576,7 +1595,6 @@ fn noted_files(tree: &Path, paths: &[String]) -> Option<Vec<FetchedFile>> {
 /// Write `value` to `path` as JSON through a new owner-only file renamed into
 /// place, never following a link.
 fn write_private_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
     let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
     let temporary = path.with_extension("manifest.tmp");
     match fs::remove_file(&temporary) {
@@ -1603,7 +1621,6 @@ fn write_private_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
 /// (SPEC §13.3: it stands in for reading the weights, so it is trusted
 /// evidence, like the checkpoint stat cache).
 pub(crate) fn fetched_manifest(store: &Path, key: &str) -> Option<BTreeMap<String, FetchedFile>> {
-    use std::os::unix::fs::OpenOptionsExt;
     let prefix = format!("{}/", capyctl_config::model_source::SOURCES_DIR);
     if !key.starts_with(&prefix) || key.split('/').any(|part| part == STATE_DIR) {
         return None;
@@ -1747,10 +1764,12 @@ fn free_bytes(path: &Path) -> Option<u64> {
 
 /// An exclusive advisory lock on `path`, or `None` when another holder has it.
 fn lock_exclusive(path: &Path) -> io::Result<Option<fs::File>> {
+    // SPEC §13.3: locks admit no group or other access, regardless of umask.
     let file = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
+        .mode(0o600)
         .open(path)?;
     // SAFETY: the descriptor is owned by `file` for the duration of the call.
     let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
