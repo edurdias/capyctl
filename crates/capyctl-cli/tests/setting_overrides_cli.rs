@@ -453,13 +453,8 @@ fn role_scalar_bounds_are_invalid_config() {
             let error: Value = serde_json::from_slice(&out.stderr).expect(&context);
             assert_eq!(error["code"], "invalid_config", "{context}");
             let message = error["message"].as_str().expect(&context);
-            // Named variables are themselves the diagnostic path; document
-            // and generic overrides must retain the complete role field path.
-            let field = if source == "named_env" {
-                "CAPYCTL_GROUP_STALL_TIMEOUT"
-            } else {
-                path
-            };
+            // Every input source retains the complete role field path.
+            let field = path;
             assert!(
                 message.contains(&format!("{field}:")) || message.contains(&format!("`{field}`")),
                 "missing complete path {field}: {context}"
@@ -468,7 +463,7 @@ fn role_scalar_bounds_are_invalid_config() {
             if role == "standalone" && path.starts_with("server.") {
                 if source == "set" {
                     assert!(
-                        message.contains(&format!("set by --set {set}")),
+                        message.contains(&format!("set by --set {path}")),
                         "{context}"
                     );
                 } else if source == "env" {
