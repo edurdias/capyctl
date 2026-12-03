@@ -9,6 +9,12 @@ fn owner() -> (tempfile::TempDir, SharedCoordinatorState) {
     (temp, Arc::new(Mutex::new(owner)))
 }
 
+fn inspections() -> (InspectionTasks, InspectionSpawner) {
+    let tasks = InspectionTasks::new();
+    let spawner = tasks.spawner();
+    (tasks, spawner)
+}
+
 fn policy(owner: &SharedCoordinatorState) {
     use capyctl_config::effective::{
         DevicePolicy, DomainPolicy, HostPolicy, PortRange, QueuePolicy, Sharing,
@@ -90,6 +96,7 @@ async fn start_refusal_and_lost_reply_reconcile_without_replaying() {
         "confirmation_required",
     ] {
         let (_temp, owner) = owner();
+        let (_inspection_tasks, inspections) = inspections();
         policy(&owner);
         let starts = Arc::new(Mutex::new(0));
         let count = starts.clone();
@@ -119,7 +126,7 @@ async fn start_refusal_and_lost_reply_reconcile_without_replaying() {
         });
         assert!(execute(owner.clone(),"host-a".into(),
             json!({"action":"start","operation_id":"build-a","digest":"digest","confirm_name":"vllm"}),
-            transport.clone()).await.is_err());
+            transport.clone(), &inspections).await.is_err());
         assert_eq!(
             owner
                 .lock()
@@ -155,6 +162,7 @@ async fn start_refusal_and_lost_reply_reconcile_without_replaying() {
 #[tokio::test]
 async fn wrong_confirmation_does_not_inspect_or_burn_preview() {
     let (_temp, owner) = owner();
+    let (_inspection_tasks, inspections) = inspections();
     let calls = Arc::new(Mutex::new(Vec::new()));
     let recorded = calls.clone();
     let transport: Transport = Arc::new(move |request, _| {
@@ -174,9 +182,16 @@ async fn wrong_confirmation_does_not_inspect_or_burn_preview() {
             owner.clone(),
             "host-a".into(),
             request.clone(),
-            transport.clone()
+            transport.clone(),
+            &inspections,
         ),
-        execute(owner.clone(), "host-a".into(), request, transport)
+        execute(
+            owner.clone(),
+            "host-a".into(),
+            request,
+            transport,
+            &inspections
+        )
     );
     assert_eq!(a.unwrap_err().code, "confirmation_required");
     assert_eq!(b.unwrap_err().code, "confirmation_required");
@@ -196,6 +211,7 @@ async fn wrong_confirmation_does_not_inspect_or_burn_preview() {
 async fn resume_reconciles_refusal_but_retains_lost_reply() {
     for lost in [false, true] {
         let (_temp, owner) = owner();
+        let (_inspection_tasks, inspections) = inspections();
         owner
             .lock()
             .unwrap()
@@ -223,7 +239,7 @@ async fn resume_reconciles_refusal_but_retains_lost_reply() {
                 )
             })
         });
-        resume(owner.clone(), "host-a".into(), transport)
+        resume(owner.clone(), "host-a".into(), transport, &inspections)
             .await
             .unwrap();
         assert_eq!(calls.lock().unwrap().len(), 1);
@@ -245,6 +261,7 @@ async fn resume_reconciles_refusal_but_retains_lost_reply() {
 #[tokio::test]
 async fn uncertain_status_retains_fence_and_tombstone_finishes_it() {
     let (_temp, owner) = owner();
+    let (_inspection_tasks, inspections) = inspections();
     owner
         .lock()
         .unwrap()
@@ -256,7 +273,7 @@ async fn uncertain_status_retains_fence_and_tombstone_finishes_it() {
             "remove-digest",
         )
         .unwrap();
-    settle(owner.clone(), "host-a".into(), json!({"operation_id":"build-a", "state":"installed", "charged":false,"uninstall_pending":false})).await.unwrap();
+    settle(owner.clone(), "host-a".into(), json!({"operation_id":"build-a", "state":"installed", "charged":false,"uninstall_pending":false}), &inspections).await.unwrap();
     assert_eq!(
         owner
             .lock()
@@ -270,6 +287,7 @@ async fn uncertain_status_retains_fence_and_tombstone_finishes_it() {
         owner.clone(),
         "host-a".into(),
         json!({"operation_id":"build-a", "state":"uninstalled", "charged":false,"disk_bytes":0}),
+        &inspections,
     )
     .await
     .unwrap();
@@ -303,6 +321,7 @@ async fn uninstall_transport_outcomes_control_fences() {
         "removed",
     ] {
         let (_temp, owner) = owner();
+        let (_inspection_tasks, inspections) = inspections();
         let transport: Transport = Arc::new(move |request, _| {
             Box::pin(async move {
                 match request["action"].as_str().unwrap() {
@@ -329,7 +348,7 @@ async fn uninstall_transport_outcomes_control_fences() {
         });
         let result = execute(owner.clone(),"host-a".into(),json!({
             "action":"uninstall","operation_id":"build-a","digest":"remove-digest","confirm_name":"build-a"
-        }),transport).await;
+        }),transport, &inspections).await;
         assert_eq!(result.is_ok(), outcome == "removed");
         let guard = owner.lock().unwrap();
         assert_eq!(
@@ -356,6 +375,7 @@ async fn uninstall_transport_outcomes_control_fences() {
 #[tokio::test]
 async fn duplicate_start_and_repreview_do_not_stack_charges() {
     let (_temp, owner) = owner();
+    let (_inspection_tasks, inspections) = inspections();
     policy(&owner);
     let transport: Transport = Arc::new(move |request, _| {
         Box::pin(async move {
@@ -379,16 +399,24 @@ async fn duplicate_start_and_repreview_do_not_stack_charges() {
             owner.clone(),
             "host-a".into(),
             request.clone(),
-            transport.clone()
+            transport.clone(),
+            &inspections,
         ),
-        execute(owner.clone(), "host-a".into(), request, transport.clone())
+        execute(
+            owner.clone(),
+            "host-a".into(),
+            request,
+            transport.clone(),
+            &inspections
+        )
     );
     assert!(a.is_ok() && b.is_ok());
     assert!(execute(
         owner.clone(),
         "host-a".into(),
         json!({"action":"start","digest":"build-b","confirm_name":"vllm"}),
-        transport
+        transport,
+        &inspections,
     )
     .await
     .is_err());
@@ -404,12 +432,14 @@ async fn duplicate_start_and_repreview_do_not_stack_charges() {
 #[tokio::test]
 async fn watchdog_releases_abandoned_build() {
     let (_temp, owner) = owner();
+    let (_inspection_tasks, inspections) = inspections();
     policy(&owner);
     admit(
         owner.clone(),
         "host-a".into(),
         json!({"operation_id":"build-a","limits":{"memory":300,"disk":1000}}),
         json!({"memory_total":1000,"memory_available":1000,"disk_available":10000}),
+        &inspections,
     )
     .await
     .unwrap();
@@ -419,7 +449,7 @@ async fn watchdog_releases_abandoned_build() {
             Ok(json!({"operation_id":"build-a","state":"cancelled","charged":false,"disk_bytes":0}))
         })
     });
-    resume(owner.clone(), "host-a".into(), transport)
+    resume(owner.clone(), "host-a".into(), transport, &inspections)
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(3), async {
@@ -454,6 +484,7 @@ async fn watchdog_releases_abandoned_build() {
 #[tokio::test]
 async fn correct_and_wrong_confirmation_race_keeps_running_owner() {
     let (_temp, owner) = owner();
+    let (_inspection_tasks, inspections) = inspections();
     policy(&owner);
     let starts = Arc::new(Mutex::new(0));
     let count = starts.clone();
@@ -481,8 +512,20 @@ async fn correct_and_wrong_confirmation_race_keeps_running_owner() {
     let correct = json!({"action":"start","digest":"digest","confirm_name":"vllm"});
     let wrong = json!({"action":"start","digest":"digest","confirm_name":"typo"});
     let (a, b) = tokio::join!(
-        execute(owner.clone(), "host-a".into(), correct, transport.clone()),
-        execute(owner.clone(), "host-a".into(), wrong, transport)
+        execute(
+            owner.clone(),
+            "host-a".into(),
+            correct,
+            transport.clone(),
+            &inspections
+        ),
+        execute(
+            owner.clone(),
+            "host-a".into(),
+            wrong,
+            transport,
+            &inspections
+        )
     );
     assert!(a.is_ok());
     assert_eq!(b.unwrap_err().code, "confirmation_required");
@@ -505,12 +548,14 @@ async fn correct_and_wrong_confirmation_race_keeps_running_owner() {
 #[tokio::test]
 async fn cancel_before_start_closes_operation_without_replay() {
     let (_temp, owner) = owner();
+    let (_inspection_tasks, inspections) = inspections();
     policy(&owner);
     admit(
         owner.clone(),
         "host-a".into(),
         json!({"operation_id":"build-a","limits":{"memory":300,"disk":1000}}),
         json!({"memory_total":1000,"memory_available":1000,"disk_available":10000}),
+        &inspections,
     )
     .await
     .unwrap();
@@ -544,6 +589,7 @@ async fn cancel_before_start_closes_operation_without_replay() {
         "host-a".into(),
         json!({"action":"cancel","operation_id":"build-a"}),
         transport.clone(),
+        &inspections,
     )
     .await
     .unwrap();
@@ -552,6 +598,7 @@ async fn cancel_before_start_closes_operation_without_replay() {
         "host-a".into(),
         json!({"action":"start","digest":"digest","confirm_name":"vllm"}),
         transport,
+        &inspections,
     )
     .await
     .unwrap();
@@ -572,12 +619,14 @@ async fn cancel_before_start_closes_operation_without_replay() {
 #[tokio::test]
 async fn reopened_server_retains_charge_until_host_restart_resolves_it() {
     let (temp, owner) = owner();
+    let (_inspection_tasks, inspections) = inspections();
     policy(&owner);
     admit(
         owner.clone(),
         "host-a".into(),
         json!({"operation_id":"build-a","limits":{"memory":300,"disk":1000}}),
         json!({"memory_total":1000,"memory_available":1000,"disk_available":10000}),
+        &inspections,
     )
     .await
     .unwrap();
@@ -607,6 +656,7 @@ async fn reopened_server_retains_charge_until_host_restart_resolves_it() {
         "host-a".into(),
         json!({"action":"status","operation_id":"build-a"}),
         transport.clone(),
+        &inspections,
     )
     .await
     .unwrap_err();
@@ -620,7 +670,7 @@ async fn reopened_server_retains_charge_until_host_restart_resolves_it() {
             .memory,
         300
     );
-    resume(owner.clone(), "host-a".into(), transport)
+    resume(owner.clone(), "host-a".into(), transport, &inspections)
         .await
         .unwrap();
     *online.lock().unwrap() = true;
@@ -663,6 +713,7 @@ async fn reconciled_lost_removal_revokes_queued_consent_and_allows_fresh_preview
         removed: bool,
     }
     let (_temp, owner) = owner();
+    let (_inspection_tasks, inspections) = inspections();
     let host = Arc::new(Mutex::new(Host::default()));
     let state = host.clone();
     let transport: Transport = Arc::new(move |request, _| {
@@ -715,7 +766,8 @@ async fn reconciled_lost_removal_revokes_queued_consent_and_allows_fresh_preview
             owner.clone(),
             "host-a".into(),
             queued.clone(),
-            transport.clone()
+            transport.clone(),
+            &inspections,
         )
         .await
         .unwrap_err()
@@ -743,12 +795,13 @@ async fn reconciled_lost_removal_revokes_queued_consent_and_allows_fresh_preview
         "host-a".into(),
         json!({"action":"uninstall_preview","operation_id":"build-a"}),
         transport.clone(),
+        &inspections,
     )
     .await
     .unwrap();
     let result = execute(owner.clone(),"host-a".into(),json!({
         "action":"uninstall","operation_id":"build-a","digest":preview["digest"],"confirm_name":"build-a"
-    }),transport).await.unwrap();
+    }),transport, &inspections).await.unwrap();
     assert_eq!(result["state"], "uninstalled");
     assert!(host.lock().unwrap().removed);
     assert!(owner
@@ -757,4 +810,149 @@ async fn reconciled_lost_removal_revokes_queued_consent_and_allows_fresh_preview
         .store()
         .engine_install_document_fenced("host-a", &document)
         .unwrap());
+}
+
+// T58 / SPEC §4.3 / ADR 0044 §§4–5: stopping inspectors releases their
+// owned-state clones, not uncertain charges, removal fences or host workers.
+#[tokio::test]
+async fn shutdown_joins_unsettled_watchers_without_cancelling_installation() {
+    let (temp, owner) = owner();
+    let (inspection_tasks, inspections) = inspections();
+    policy(&owner);
+    admit(
+        owner.clone(),
+        "host-a".into(),
+        json!({"operation_id":"build-a","limits":{"memory":300,"disk":1000}}),
+        json!({"memory_total":1000,"memory_available":1000,"disk_available":10000}),
+        &inspections,
+    )
+    .await
+    .unwrap();
+    owner
+        .lock()
+        .unwrap()
+        .store()
+        .claim_engine_uninstall(
+            "host-a",
+            "build-a",
+            std::path::Path::new("/home/me/installs/build-a"),
+            "remove-digest",
+        )
+        .unwrap();
+    let transport: Transport = Arc::new(|request, _| {
+        Box::pin(async move {
+            assert!(matches!(
+                request["action"].as_str(),
+                Some("status" | "reconcile_uninstall")
+            ));
+            Err(failure("host disconnected"))
+        })
+    });
+    resume(owner.clone(), "host-a".into(), transport, &inspections)
+        .await
+        .unwrap();
+    assert_eq!(inspection_tasks.join(Duration::from_secs(1)).await, 0);
+    assert_eq!(Arc::strong_count(&owner), 1);
+    drop(owner);
+    let reopened = OwnedCoordinatorState::open(temp.path()).unwrap();
+    assert_eq!(
+        reopened.store().engine_install_charges("host-a").unwrap()[0].memory,
+        300
+    );
+    assert_eq!(
+        reopened
+            .store()
+            .pending_engine_uninstalls("host-a")
+            .unwrap(),
+        ["build-a"]
+    );
+}
+
+// T58 / ADR 0044 §4: a stalled resume is aborted and joined, never translated
+// into an installation cancellation request.
+#[tokio::test]
+async fn shutdown_joins_resume_stalled_on_host_reply() {
+    let (temp, owner) = owner();
+    let (inspection_tasks, inspections) = inspections();
+    owner
+        .lock()
+        .unwrap()
+        .store()
+        .claim_engine_uninstall(
+            "host-a",
+            "build-a",
+            std::path::Path::new("/home/me/installs/build-a"),
+            "remove-digest",
+        )
+        .unwrap();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let observed = entered.clone();
+    let transport: Transport = Arc::new(move |request, _| {
+        let entered = entered.clone();
+        Box::pin(async move {
+            assert_eq!(request["action"], "reconcile_uninstall");
+            entered.notify_one();
+            std::future::pending().await
+        })
+    });
+    let resumed_owner = owner.clone();
+    let resumed_inspections = inspections.clone();
+    inspections.spawn(async move {
+        let _ = resume(
+            resumed_owner,
+            "host-a".into(),
+            transport,
+            &resumed_inspections,
+        )
+        .await;
+    });
+    tokio::time::timeout(Duration::from_secs(1), observed.notified())
+        .await
+        .unwrap();
+    assert!(inspection_tasks.join(Duration::ZERO).await > 0);
+    assert_eq!(Arc::strong_count(&owner), 1);
+    drop(owner);
+    OwnedCoordinatorState::open(temp.path()).unwrap();
+}
+
+// T58 / ADR 0015 invariant 6: aborting an inspector cannot detach its blocking
+// ledger job. Shutdown returns only after that job releases its owned-state clone.
+#[tokio::test]
+async fn shutdown_waits_for_in_flight_blocking_ledger_work() {
+    let (temp, owner) = owner();
+    let (inspection_tasks, inspections) = inspections();
+    let (entered, observed) = tokio::sync::oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let blocked_owner = owner.clone();
+    let blocked_inspections = inspections.clone();
+    inspections.spawn(async move {
+        let _ = blocked_inspections
+            .blocking(move || {
+                entered.send(()).unwrap();
+                released.recv_timeout(Duration::from_secs(3)).unwrap();
+                blocked_owner
+                    .lock()
+                    .unwrap()
+                    .store()
+                    .engine_install_charges("host-a")
+                    .unwrap()
+            })
+            .await;
+    });
+    tokio::time::timeout(Duration::from_secs(1), observed)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut cancelled = inspections.cancel.clone();
+    let shutdown = tokio::spawn(inspection_tasks.join(Duration::ZERO));
+    tokio::time::timeout(Duration::from_secs(1), cancelled.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!shutdown.is_finished());
+    release.send(()).unwrap();
+    shutdown.await.unwrap();
+    assert_eq!(Arc::strong_count(&owner), 1);
+    drop(owner);
+    OwnedCoordinatorState::open(temp.path()).unwrap();
 }

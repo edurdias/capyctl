@@ -267,9 +267,11 @@ async fn both_roles_compose_public_ui_and_authorized_management_without_panickin
         capyctl_agent::identity::CertificateAuthority::generate(100).unwrap(),
     ));
     let sessions = AgentSessions::new(authority.clone());
+    let inspections = capyctl_management::engine_install_dispatch::InspectionTasks::new();
     let host_admin = capyctl_management::host_admin_remote::RemoteHostAdmin::new(
         owner.clone(),
         sessions.clone(),
+        inspections.spawner(),
     );
     let server = compose::server(
         verifier("server.sqlite3"),

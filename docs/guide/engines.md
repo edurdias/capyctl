@@ -31,6 +31,13 @@ version check, metadata hook or installer. It does retain verified input data
 on the selected host. No system packages, drivers or CUDA toolkits are installed.
 Missing prerequisites need your attention outside CapyCTL.
 
+The executing role reads `CAPYCTL_INSTALL_PYTHON_VERSION`,
+`CAPYCTL_INSTALL_PYTHON_EXECUTABLE` and `CAPYCTL_INSTALL_TOOL_DIRECTORIES`
+for each installation request, not at role startup. Supply both the exact
+Python version and its absolute executable path, or neither; tool directories
+use the platform's path-list separator. Invalid values refuse the request
+there, rather than preventing the role from starting with `invalid_config`.
+
 Standard mode is the lighter default. The description's build code runs as your
 host user and can access your files and CapyCTL's own role credentials, and fetch
 from anywhere. A virtual environment is not a sandbox. Package indexes are

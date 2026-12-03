@@ -21,6 +21,7 @@ const READ_DEADLINE: Duration = Duration::from_secs(30);
 pub struct RemoteHostAdmin {
     owner: SharedCoordinatorState,
     sessions: Arc<AgentSessions>,
+    inspections: crate::engine_install_dispatch::InspectionSpawner,
 }
 
 enum Prepared {
@@ -32,25 +33,34 @@ enum Prepared {
 }
 
 impl RemoteHostAdmin {
-    pub fn new(owner: SharedCoordinatorState, sessions: Arc<AgentSessions>) -> Arc<Self> {
-        let source = Arc::new(Self { owner, sessions });
+    pub fn new(
+        owner: SharedCoordinatorState,
+        sessions: Arc<AgentSessions>,
+        inspections: crate::engine_install_dispatch::InspectionSpawner,
+    ) -> Arc<Self> {
+        let source = Arc::new(Self {
+            owner,
+            sessions,
+            inspections,
+        });
         // ADR 0044 §4: restart resumes inspection, never an execution request.
         let running = source.clone();
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
+        if tokio::runtime::Handle::try_current().is_ok() {
+            source.inspections.spawn(async move {
                 let owner = running.owner.clone();
-                let hosts = tokio::task::spawn_blocking(move || {
-                    owner.lock().ok()?.store().enrolled_hosts().ok()
-                })
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or_default();
+                let hosts = running
+                    .inspections
+                    .blocking(move || owner.lock().ok()?.store().enrolled_hosts().ok())
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
                 for host in hosts.into_iter().filter(|host| !host.revoked) {
                     let _ = crate::engine_install_dispatch::resume(
                         running.owner.clone(),
                         host.host_id.clone(),
                         install_transport(running.sessions.clone(), host.host_id),
+                        &running.inspections,
                     )
                     .await;
                 }
@@ -121,6 +131,7 @@ impl RemoteHostAdmin {
                 host.clone(),
                 body,
                 install_transport(self.sessions.clone(), host),
+                &self.inspections,
             )
             .await;
         }

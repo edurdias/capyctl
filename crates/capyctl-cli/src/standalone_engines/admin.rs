@@ -21,6 +21,7 @@ pub struct StandaloneAdmin {
     pub control: Arc<StandaloneControl>,
     pub target: Target,
     pub owner: capyctl_controller::ownership::SharedCoordinatorState,
+    pub inspections: capyctl_management::engine_install_dispatch::InspectionSpawner,
 }
 
 fn failure(error: HostAdminError) -> Failure {
@@ -124,23 +125,25 @@ impl HostAdminSource for StandaloneAdmin {
                     let owner = self.owner.clone();
                     let document = self.control.host.document();
                     let record_host = host_id.clone();
-                    tokio::task::spawn_blocking(move || {
-                        let owner = owner
-                            .lock()
-                            .map_err(|_| invalid("Cannot read installation usage"))?;
-                        owner
-                            .store()
-                            .record_engine_install_profiles(&record_host, &document)
-                            .map_err(|e| invalid(e.to_string()))
-                    })
-                    .await
-                    .map_err(|_| invalid("Cannot read installation usage"))??;
+                    self.inspections
+                        .blocking(move || {
+                            let owner = owner
+                                .lock()
+                                .map_err(|_| invalid("Cannot read installation usage"))?;
+                            owner
+                                .store()
+                                .record_engine_install_profiles(&record_host, &document)
+                                .map_err(|e| invalid(e.to_string()))
+                        })
+                        .await
+                        .map_err(|_| invalid("Cannot read installation usage"))??;
                 }
                 return capyctl_management::engine_install_dispatch::execute(
                     self.owner.clone(),
                     host_id.clone(),
                     body,
                     self.install_transport(),
+                    &self.inspections,
                 )
                 .await;
             }
@@ -368,9 +371,15 @@ impl StandaloneAdmin {
         let owner = self.owner.clone();
         let host = self.control.host_id.clone();
         let transport = self.install_transport();
-        tokio::spawn(async move {
-            let _ =
-                capyctl_management::engine_install_dispatch::resume(owner, host, transport).await;
+        let inspections = self.inspections.clone();
+        self.inspections.spawn(async move {
+            let _ = capyctl_management::engine_install_dispatch::resume(
+                owner,
+                host,
+                transport,
+                &inspections,
+            )
+            .await;
         });
     }
 }

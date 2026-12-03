@@ -142,6 +142,7 @@ struct Harness {
     server: tokio::task::JoinHandle<()>,
     _state_dir: tempfile::TempDir,
     identity_dir: tempfile::TempDir,
+    inspections: capyctl_management::engine_install_dispatch::InspectionTasks,
 }
 
 impl Drop for Harness {
@@ -213,6 +214,7 @@ impl Harness {
             server,
             _state_dir: state_dir,
             identity_dir,
+            inspections: capyctl_management::engine_install_dispatch::InspectionTasks::new(),
         }
     }
 
@@ -220,6 +222,7 @@ impl Harness {
         host_admin::router(RemoteHostAdmin::new(
             self.state.clone(),
             self.sessions.clone(),
+            self.inspections.spawner(),
         ))
         .merge(hosts_router(self.state.clone(), self.sessions.clone()))
         .layer(Extension(Principal::Admin))

@@ -147,6 +147,7 @@ struct Harness {
     server: tokio::task::JoinHandle<()>,
     dirs: (tempfile::TempDir, tempfile::TempDir),
     worker: OwnedCoordinator,
+    inspections: capyctl_management::engine_install_dispatch::InspectionTasks,
 }
 
 impl Drop for Harness {
@@ -224,6 +225,7 @@ async fn enrolled() -> Harness {
         server,
         dirs: (state_dir, storage_dir),
         worker,
+        inspections: capyctl_management::engine_install_dispatch::InspectionTasks::new(),
     }
 }
 
@@ -411,7 +413,7 @@ fn app(h: &Harness) -> Router {
         Arc::new(SharedConfigurationSource::from_registry(h.state.clone(), "owner").unwrap());
     check::router(
         configuration,
-        RemoteHostAdmin::new(h.state.clone(), h.sessions.clone()),
+        RemoteHostAdmin::new(h.state.clone(), h.sessions.clone(), h.inspections.spawner()),
         Some(h.worker.commands()),
     )
     .layer(Extension(Principal::Admin))

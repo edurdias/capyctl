@@ -57,7 +57,7 @@ CapyCTL owns routing, admission, deployment intent, reservations, lifecycle coor
 
 The initial product does not install drivers, compile kernels, quantize checkpoints, download checkpoints implicitly ([ADR 0008](design/adr/0008-engine-installations-and-runtime-types.md) permits materializing an explicitly declared model source), implement tensor transport, build a new KV storage format, or provide cloud placement, billing, training, a desktop marketplace, or high-availability consensus. Other tools may call CapyCTL, but none is required to operate it. Ray and container runtimes are not mandatory CapyCTL dependencies; an explicitly selected engine recipe or launcher may have its own requirements.
 
-> **Amended by [ADR 0044](design/adr/0044-engine-installation.md)** (owner decisions 2026-11-30; following release, not 0.2.0).
+> **Amended by [ADR 0044](design/adr/0044-engine-installation.md)** (owner decisions 2026-11-30; 0.3.0).
 
 The kernel-compilation exclusion has one narrow exception: an owner may explicitly select and confirm user-local installation of an engine and building that engine's kernels, including cold-start JIT. This does not authorize driver, system-package or CUDA-toolkit installation, privilege elevation, implicit engine installation, automatic upgrades or checkpoint quantization. Installation, registration-and-approval, and deployment remain separate actions (ADR 0044).
 
@@ -1123,7 +1123,7 @@ Ordinary built-in registration needs no custom-program consent.
 
 A web UI built into the server and standalone roles is served under `/ui/` on the management listener and acts only through the management API. Browser sessions, created from one-time sign-in links (`capyctl open ui`), are a second management credential with the admin token's authority; the admin bearer token is accepted only from loopback or the connection's own local address. The management API gains sign-in links and sessions, supported-action hints in the snapshot, `POST /management/v1/deployments/check`, host-scoped engine, model-copy and host-configuration routes (capability `host_admin`), custom-engine preview and confirmation, and a playground route (ADR 0040 §2–§12).
 
-> **Amended by [ADR 0044](design/adr/0044-engine-installation.md) §§3–5** (owner decisions 2026-11-30; release after 0.2.0).
+> **Amended by [ADR 0044](design/adr/0044-engine-installation.md) §§3–5** (owner decisions 2026-11-30; 0.3.0).
 
 CLI and browser engine installation MUST share read-only preview semantics and domain-separated, operation/host/policy/content-bound plan digests. Execution requires that digest plus terminal confirmation (noninteractive `--yes` still requires the digest), or the installation name typed in the authenticated browser session. Changed inputs or host policy require fresh confirmation. Upload and preview verify data but run no installer, version check or metadata hook. Confirmation starts the retained operation, not a new preview or an automatic retry. A lost reply or reconnect inspects that same operation ID. Installation consent grants neither registration approvals nor deployment authority.
 

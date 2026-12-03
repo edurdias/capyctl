@@ -391,6 +391,7 @@ pub const SUPERVISION_JOIN_BOUND: Duration = Duration::from_secs(10);
 pub struct Supervision {
     cancel: watch::Sender<bool>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
+    installer_inspections: Option<capyctl_management::engine_install_dispatch::InspectionTasks>,
 }
 
 impl Default for Supervision {
@@ -398,6 +399,7 @@ impl Default for Supervision {
         Self {
             cancel: watch::channel(false).0,
             tasks: Vec::new(),
+            installer_inspections: None,
         }
     }
 }
@@ -417,11 +419,24 @@ impl Supervision {
         self.tasks.push(task);
     }
 
+    /// ADR 0044 §4: resume/watch and their blocking ledger jobs belong to the
+    /// role's shutdown, unlike the independent host installation workers.
+    pub fn installer_inspections(
+        &mut self,
+    ) -> capyctl_management::engine_install_dispatch::InspectionSpawner {
+        self.installer_inspections
+            .get_or_insert_with(capyctl_management::engine_install_dispatch::InspectionTasks::new)
+            .spawner()
+    }
+
     /// Cancel every supervisor and wait up to `bound` for each to return;
     /// abort and await whatever is still running then. Returns how many were
     /// aborted.
     pub async fn join(mut self, bound: Duration) -> usize {
         self.cancel.send_replace(true);
+        if let Some(inspections) = &self.installer_inspections {
+            inspections.cancel();
+        }
         let deadline = tokio::time::Instant::now() + bound;
         let mut aborted = 0;
         for mut task in std::mem::take(&mut self.tasks) {
@@ -430,6 +445,11 @@ impl Supervision {
                 let _ = task.await;
                 aborted += 1;
             }
+        }
+        if let Some(inspections) = self.installer_inspections.take() {
+            aborted += inspections
+                .join(deadline.saturating_duration_since(tokio::time::Instant::now()))
+                .await;
         }
         aborted
     }

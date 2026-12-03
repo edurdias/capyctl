@@ -10,12 +10,108 @@ use std::{
     future::Future,
     path::PathBuf,
     pin::Pin,
-    sync::{Arc, LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex, Weak},
     time::Duration,
 };
 
 pub type Reply = Pin<Box<dyn Future<Output = Result<Value, Failure>> + Send>>;
 pub type Transport = Arc<dyn Fn(Value, EngineInstallUsage) -> Reply + Send + Sync>;
+
+/// SPEC §4.3 / ADR 0044 §4: role-owned inspection tasks, not installation
+/// workers. Shutdown retains durable charges and only stops their inspectors.
+pub struct InspectionTasks {
+    tasks: Arc<Mutex<tokio::task::JoinSet<()>>>,
+    cancel: tokio::sync::watch::Sender<bool>,
+}
+
+impl Default for InspectionTasks {
+    fn default() -> Self {
+        Self {
+            tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+            cancel: tokio::sync::watch::channel(false).0,
+        }
+    }
+}
+
+impl InspectionTasks {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn spawner(&self) -> InspectionSpawner {
+        InspectionSpawner {
+            tasks: Arc::downgrade(&self.tasks),
+            cancel: self.cancel.subscribe(),
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.send_replace(true);
+    }
+
+    /// Finish inspections within the role's supervision bound, then abort and
+    /// join them. Already-running blocking ledger work must still finish: dropping
+    /// its waiter would otherwise leave an owned-state clone after shutdown.
+    pub async fn join(self, bound: Duration) -> usize {
+        self.cancel();
+        let mut tasks = std::mem::take(
+            &mut *self
+                .tasks
+                .lock()
+                .expect("installation inspection task lock"),
+        );
+        if tokio::time::timeout(bound, async { while tasks.join_next().await.is_some() {} })
+            .await
+            .is_ok()
+        {
+            return 0;
+        }
+        let aborted = tasks.len();
+        tasks.shutdown().await;
+        aborted
+    }
+}
+
+/// A non-owning registration handle; dropping the role's task set aborts its
+/// inspectors even when an admin/router clone remains elsewhere.
+#[derive(Clone)]
+pub struct InspectionSpawner {
+    tasks: Weak<Mutex<tokio::task::JoinSet<()>>>,
+    cancel: tokio::sync::watch::Receiver<bool>,
+}
+
+impl InspectionSpawner {
+    fn register(&self, spawn: impl FnOnce(&mut tokio::task::JoinSet<()>)) {
+        let Some(tasks) = self.tasks.upgrade() else {
+            return;
+        };
+        let mut tasks = tasks.lock().expect("installation inspection task lock");
+        if *self.cancel.borrow() {
+            return;
+        }
+        while tasks.try_join_next().is_some() {}
+        spawn(&mut tasks);
+    }
+
+    pub fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+        self.register(move |tasks| {
+            tasks.spawn(task);
+        });
+    }
+
+    pub async fn blocking<T: Send + 'static>(
+        &self,
+        task: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, Failure> {
+        let (send, receive) = tokio::sync::oneshot::channel();
+        self.register(move |tasks| {
+            tasks.spawn_blocking(move || {
+                let _ = send.send(task());
+            });
+        });
+        receive.await.map_err(failure)
+    }
+}
 
 /// Large authenticated results use bounded, content-addressed chunks too. This
 /// never repeats the initiating operation when a chunk response is lost.
@@ -97,10 +193,11 @@ async fn admit(
     host: String,
     plan: Value,
     capacity: Value,
+    inspections: &InspectionSpawner,
 ) -> Result<(), Failure> {
     // ADR 0044 §4: age is measured on receipt, independently of host clocks.
     let sampled_at_ms = capyctl_protocol::now_unix_ms();
-    tokio::task::spawn_blocking(move || {
+    inspections.blocking(move || {
         let owner = owner
             .lock()
             .map_err(|_| failure("Cannot read installation ledger"))?;
@@ -150,8 +247,7 @@ async fn admit(
                 error => failure(error),
             })
     })
-    .await
-    .map_err(failure)?
+    .await?
 }
 
 async fn usage(
@@ -159,31 +255,33 @@ async fn usage(
     host: String,
     id: String,
     directory: PathBuf,
+    inspections: &InspectionSpawner,
 ) -> Result<EngineInstallUsage, Failure> {
-    tokio::task::spawn_blocking(move || {
-        let owner = owner
-            .lock()
-            .map_err(|_| failure("Cannot read installation usage"))?;
-        let store = owner.store();
-        if let Some(publication) = store.host_publication(&host).map_err(failure)? {
-            let document: Value =
-                serde_json::from_str(&publication.config_json).map_err(failure)?;
+    inspections
+        .blocking(move || {
+            let owner = owner
+                .lock()
+                .map_err(|_| failure("Cannot read installation usage"))?;
+            let store = owner.store();
+            if let Some(publication) = store.host_publication(&host).map_err(failure)? {
+                let document: Value =
+                    serde_json::from_str(&publication.config_json).map_err(failure)?;
+                store
+                    .record_engine_install_profiles(&host, &document)
+                    .map_err(failure)?;
+            }
             store
-                .record_engine_install_profiles(&host, &document)
-                .map_err(failure)?;
-        }
-        store
-            .engine_install_usage(&host, &id, &directory)
-            .map_err(failure)
-    })
-    .await
-    .map_err(failure)?
+                .engine_install_usage(&host, &id, &directory)
+                .map_err(failure)
+        })
+        .await?
 }
 
 pub async fn settle(
     owner: SharedCoordinatorState,
     host: String,
     value: Value,
+    inspections: &InspectionSpawner,
 ) -> Result<(), Failure> {
     let job = value.get("job").unwrap_or(&value);
     let Some(id) = job["operation_id"].as_str() else {
@@ -198,24 +296,24 @@ pub async fn settle(
     let verified = terminal && job["charged"].as_bool() == Some(false);
     let disk = job["disk_bytes"].as_u64().unwrap_or(0);
     let id = id.to_owned();
-    tokio::task::spawn_blocking(move || {
-        let owner = owner
-            .lock()
-            .map_err(|_| failure("Cannot update installation ledger"))?;
-        owner
-            .store()
-            .settle_engine_install(&host, &id, verified, disk)
-            .map_err(failure)?;
-        if removed && verified {
+    inspections
+        .blocking(move || {
+            let owner = owner
+                .lock()
+                .map_err(|_| failure("Cannot update installation ledger"))?;
             owner
                 .store()
-                .finish_engine_uninstall(&host, &id, true)
+                .settle_engine_install(&host, &id, verified, disk)
                 .map_err(failure)?;
-        }
-        Ok::<(), Failure>(())
-    })
-    .await
-    .map_err(failure)??;
+            if removed && verified {
+                owner
+                    .store()
+                    .finish_engine_uninstall(&host, &id, true)
+                    .map_err(failure)?;
+            }
+            Ok::<(), Failure>(())
+        })
+        .await??;
     Ok(())
 }
 
@@ -226,20 +324,21 @@ async fn reconcile_removal(
     host: String,
     id: String,
     transport: Transport,
+    inspections: &InspectionSpawner,
 ) -> Result<bool, Failure> {
     let read_owner = owner.clone();
     let read_host = host.clone();
     let read_id = id.clone();
-    let digest = tokio::task::spawn_blocking(move || {
-        read_owner
-            .lock()
-            .map_err(|_| failure("Cannot read installation fence"))?
-            .store()
-            .pending_engine_uninstall_digest(&read_host, &read_id)
-            .map_err(failure)
-    })
-    .await
-    .map_err(failure)??;
+    let digest = inspections
+        .blocking(move || {
+            read_owner
+                .lock()
+                .map_err(|_| failure("Cannot read installation fence"))?
+                .store()
+                .pending_engine_uninstall_digest(&read_host, &read_id)
+                .map_err(failure)
+        })
+        .await??;
     let Some(digest) = digest else {
         return Ok(true);
     };
@@ -248,7 +347,7 @@ async fn reconcile_removal(
         EngineInstallUsage::default(),
     )
     .await?;
-    settle(owner.clone(), host.clone(), value.clone()).await?;
+    settle(owner.clone(), host.clone(), value.clone(), inspections).await?;
     let job = value.get("job").unwrap_or(&value);
     if job["state"] == "uninstalled" && job["charged"].as_bool() == Some(false) {
         return Ok(true);
@@ -257,16 +356,16 @@ async fn reconcile_removal(
         && job["digest"] == digest
         && job["uninstall_pending"].as_bool() == Some(false)
     {
-        tokio::task::spawn_blocking(move || {
-            owner
-                .lock()
-                .map_err(|_| failure("Cannot release installation fence"))?
-                .store()
-                .release_engine_uninstall(&host, &id, &digest)
-                .map_err(failure)
-        })
-        .await
-        .map_err(failure)??;
+        inspections
+            .blocking(move || {
+                owner
+                    .lock()
+                    .map_err(|_| failure("Cannot release installation fence"))?
+                    .store()
+                    .release_engine_uninstall(&host, &id, &digest)
+                    .map_err(failure)
+            })
+            .await??;
         return Ok(true);
     }
     Ok(false)
@@ -279,6 +378,7 @@ fn watch(
     id: String,
     transport: Transport,
     until_removed: bool,
+    inspections: &InspectionSpawner,
 ) {
     // A listing or reconnect may request reconciliation repeatedly; keep one
     // inspector per durable owner, not an unbounded collection of pollers.
@@ -306,15 +406,29 @@ fn watch(
         }
     }
     let guard = WatchGuard(key);
-    tokio::spawn(async move {
-        // Runtime shutdown/cancellation must not leave a stale dedup key.
+    let mut cancel = inspections.cancel.clone();
+    let tasks = inspections.clone();
+    inspections.spawn(async move {
+        // Role/runtime shutdown must not leave a stale dedup key.
         let _guard = guard;
         loop {
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            if *cancel.borrow() {
+                break;
+            }
+            tokio::select! {
+                _ = cancel.changed() => break,
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+            }
             if until_removed {
                 if matches!(
-                    reconcile_removal(owner.clone(), host.clone(), id.clone(), transport.clone())
-                        .await,
+                    reconcile_removal(
+                        owner.clone(),
+                        host.clone(),
+                        id.clone(),
+                        transport.clone(),
+                        &tasks,
+                    )
+                    .await,
                     Ok(true)
                 ) {
                     break;
@@ -327,7 +441,7 @@ fn watch(
             )
             .await
             {
-                if settle(owner.clone(), host.clone(), value.clone())
+                if settle(owner.clone(), host.clone(), value.clone(), &tasks)
                     .await
                     .is_err()
                 {
@@ -343,23 +457,24 @@ fn watch(
                 let owner = owner.clone();
                 let host = host.clone();
                 let id = id.clone();
-                let ended = tokio::task::spawn_blocking(move || {
-                    owner
-                        .lock()
-                        .ok()?
-                        .store()
-                        .engine_install_charges(&host)
-                        .ok()
-                        .map(|charges| {
-                            !charges
-                                .iter()
-                                .any(|charge| charge.operation_id == id && charge.memory != 0)
-                        })
-                })
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or(false);
+                let ended = tasks
+                    .blocking(move || {
+                        owner
+                            .lock()
+                            .ok()?
+                            .store()
+                            .engine_install_charges(&host)
+                            .ok()
+                            .map(|charges| {
+                                !charges
+                                    .iter()
+                                    .any(|charge| charge.operation_id == id && charge.memory != 0)
+                            })
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or(false);
                 if ended {
                     break;
                 }
@@ -372,26 +487,27 @@ pub async fn resume(
     owner: SharedCoordinatorState,
     host: String,
     transport: Transport,
+    inspections: &InspectionSpawner,
 ) -> Result<(), Failure> {
     let read_owner = owner.clone();
     let read_host = host.clone();
-    let (charges, removals) = tokio::task::spawn_blocking(move || {
-        let owner = read_owner
-            .lock()
-            .map_err(|_| failure("Cannot read installation ledger"))?;
-        Ok::<_, Failure>((
-            owner
-                .store()
-                .engine_install_charges(&read_host)
-                .map_err(failure)?,
-            owner
-                .store()
-                .pending_engine_uninstalls(&read_host)
-                .map_err(failure)?,
-        ))
-    })
-    .await
-    .map_err(failure)??;
+    let (charges, removals) = inspections
+        .blocking(move || {
+            let owner = read_owner
+                .lock()
+                .map_err(|_| failure("Cannot read installation ledger"))?;
+            Ok::<_, Failure>((
+                owner
+                    .store()
+                    .engine_install_charges(&read_host)
+                    .map_err(failure)?,
+                owner
+                    .store()
+                    .pending_engine_uninstalls(&read_host)
+                    .map_err(failure)?,
+            ))
+        })
+        .await??;
     for charge in charges.into_iter().filter(|c| c.memory != 0) {
         watch(
             owner.clone(),
@@ -399,14 +515,28 @@ pub async fn resume(
             charge.operation_id,
             transport.clone(),
             false,
+            inspections,
         );
     }
     for id in removals {
-        if !reconcile_removal(owner.clone(), host.clone(), id.clone(), transport.clone())
-            .await
-            .unwrap_or(false)
+        if !reconcile_removal(
+            owner.clone(),
+            host.clone(),
+            id.clone(),
+            transport.clone(),
+            inspections,
+        )
+        .await
+        .unwrap_or(false)
         {
-            watch(owner.clone(), host.clone(), id, transport.clone(), true);
+            watch(
+                owner.clone(),
+                host.clone(),
+                id,
+                transport.clone(),
+                true,
+                inspections,
+            );
         }
     }
     Ok(())
@@ -417,6 +547,7 @@ pub async fn execute(
     host: String,
     request: Value,
     transport: Transport,
+    inspections: &InspectionSpawner,
 ) -> Result<Value, Failure> {
     let action = text(&request, "action")?.to_owned();
     if action == "start" {
@@ -447,37 +578,37 @@ pub async fn execute(
         let ended_owner = owner.clone();
         let ended_host = host.clone();
         let ended_id = id.clone();
-        let ended = tokio::task::spawn_blocking(move || {
-            ended_owner
-                .lock()
-                .map_err(|_| failure("Cannot read installation ledger"))?
-                .store()
-                .engine_install_verified_end(&ended_host, &ended_id)
-                .map_err(failure)
-        })
-        .await
-        .map_err(failure)??;
+        let ended = inspections
+            .blocking(move || {
+                ended_owner
+                    .lock()
+                    .map_err(|_| failure("Cannot read installation ledger"))?
+                    .store()
+                    .engine_install_verified_end(&ended_host, &ended_id)
+                    .map_err(failure)
+            })
+            .await??;
         if ended {
             let status = transport(
                 json!({"action":"status","operation_id":id}),
                 EngineInstallUsage::default(),
             )
             .await?;
-            settle(owner, host, status.clone()).await?;
+            settle(owner, host, status.clone(), inspections).await?;
             return Ok(status);
         }
         let read_owner = owner.clone();
         let read_host = host.clone();
-        let prior = tokio::task::spawn_blocking(move || {
-            read_owner
-                .lock()
-                .map_err(|_| failure("Cannot read installation ledger"))?
-                .store()
-                .engine_install_charges(&read_host)
-                .map_err(failure)
-        })
-        .await
-        .map_err(failure)??;
+        let prior = inspections
+            .blocking(move || {
+                read_owner
+                    .lock()
+                    .map_err(|_| failure("Cannot read installation ledger"))?
+                    .store()
+                    .engine_install_charges(&read_host)
+                    .map_err(failure)
+            })
+            .await??;
         for charge in prior
             .into_iter()
             .filter(|charge| charge.memory != 0 && charge.operation_id != id)
@@ -487,17 +618,24 @@ pub async fn execute(
                 EngineInstallUsage::default(),
             )
             .await?;
-            settle(owner.clone(), host.clone(), status).await?;
+            settle(owner.clone(), host.clone(), status, inspections).await?;
         }
         let capacity =
             transport(json!({"action":"capacity"}), EngineInstallUsage::default()).await?;
-        admit(owner.clone(), host.clone(), plan, capacity).await?;
+        admit(owner.clone(), host.clone(), plan, capacity, inspections).await?;
         // Inspect only after start resolves, never while it is in flight.
         let result = transport(request, EngineInstallUsage::default()).await;
         // ADR 0044 §4: only host-verified terminal outcomes release owners.
-        watch(owner.clone(), host.clone(), id, transport.clone(), false);
+        watch(
+            owner.clone(),
+            host.clone(),
+            id,
+            transport.clone(),
+            false,
+            inspections,
+        );
         let value = result?;
-        settle(owner, host, value.clone()).await?;
+        settle(owner, host, value.clone(), inspections).await?;
         return Ok(value);
     }
     if matches!(action.as_str(), "uninstall_preview" | "uninstall") {
@@ -509,7 +647,7 @@ pub async fn execute(
         .await?;
         let job = status.get("job").unwrap_or(&status);
         if job["state"] == "uninstalled" {
-            settle(owner, host, status.clone()).await?;
+            settle(owner, host, status.clone(), inspections).await?;
             return Ok(status);
         }
         // ADR 0044 §5: public status omits host paths; only the trusted
@@ -520,7 +658,14 @@ pub async fn execute(
         )
         .await?;
         let directory = PathBuf::from(text(&resolved, "directory")?);
-        let mut usage = usage(owner.clone(), host.clone(), id.clone(), directory.clone()).await?;
+        let mut usage = usage(
+            owner.clone(),
+            host.clone(),
+            id.clone(),
+            directory.clone(),
+            inspections,
+        )
+        .await?;
         if action == "uninstall" {
             // The host validates the retained nonce-bound preview under its
             // start lock. Generating a new preview here would replace consent.
@@ -535,17 +680,17 @@ pub async fn execute(
             let read_host = host.clone();
             let read_id = id.clone();
             let claim_digest = digest.clone();
-            usage = tokio::task::spawn_blocking(move || {
-                let owner = read_owner
-                    .lock()
-                    .map_err(|_| failure("Cannot fence installation removal"))?;
-                owner
-                    .store()
-                    .claim_engine_uninstall(&read_host, &read_id, &directory, &claim_digest)
-                    .map_err(failure)
-            })
-            .await
-            .map_err(failure)??;
+            usage = inspections
+                .blocking(move || {
+                    let owner = read_owner
+                        .lock()
+                        .map_err(|_| failure("Cannot fence installation removal"))?;
+                    owner
+                        .store()
+                        .claim_engine_uninstall(&read_host, &read_id, &directory, &claim_digest)
+                        .map_err(failure)
+                })
+                .await??;
             if !usage.registered_profiles.is_empty()
                 || !usage.running_processes.is_empty()
                 || !usage.retained_bindings.is_empty()
@@ -562,8 +707,14 @@ pub async fn execute(
         if action == "uninstall" && result.is_err() {
             // Even a refusal can race a queued duplicate. Revoke this exact
             // consent under the host lock before clearing its fence.
-            let _ =
-                reconcile_removal(owner.clone(), host.clone(), id.clone(), transport.clone()).await;
+            let _ = reconcile_removal(
+                owner.clone(),
+                host.clone(),
+                id.clone(),
+                transport.clone(),
+                inspections,
+            )
+            .await;
         }
         if action == "uninstall" {
             watch(
@@ -572,22 +723,23 @@ pub async fn execute(
                 text(&request, "operation_id")?.to_owned(),
                 transport.clone(),
                 true,
+                inspections,
             );
         }
         let value = result?;
-        settle(owner, host, value.clone()).await?;
+        settle(owner, host, value.clone(), inspections).await?;
         return Ok(value);
     }
     let value = transport(request, EngineInstallUsage::default()).await?;
     if action == "list" {
         if let Some(jobs) = value["installations"].as_array() {
             for job in jobs {
-                settle(owner.clone(), host.clone(), job.clone()).await?;
+                settle(owner.clone(), host.clone(), job.clone(), inspections).await?;
             }
         }
-        resume(owner, host, transport).await?;
+        resume(owner, host, transport, inspections).await?;
     } else if matches!(action.as_str(), "status" | "cancel") {
-        settle(owner, host, value.clone()).await?;
+        settle(owner, host, value.clone(), inspections).await?;
     }
     Ok(value)
 }

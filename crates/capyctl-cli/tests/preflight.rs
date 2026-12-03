@@ -386,6 +386,16 @@ fn current_older_newer_and_prerelease_lineage_are_non_writing() {
                 "lacks the released v59"
             }));
         }
+        if stamp == 66 && lineage {
+            assert_eq!(value["store"]["pending_migrations"], 1);
+            assert!(value["checks"].as_array().unwrap().iter().any(|check| {
+                check["code"] == "store_upgrade_needed"
+                    && check["detail"]
+                        .as_str()
+                        .unwrap()
+                        .contains("would migrate from 66 to 67 (1 migration)")
+            }));
+        }
         if stamp == 58 {
             assert_eq!(value["store"]["pending_migrations"], current - 58);
             assert!(
@@ -706,10 +716,11 @@ fn live_and_crashed_wal_never_return_a_stale_main_file_stamp() {
 
 // T01 T37: server state is direct, unlike standalone's server subdirectory.
 #[test]
-fn server_role_and_uri_special_characters_keep_the_same_read_only_boundary() {
+fn server_current_schema_and_uri_special_characters_keep_the_read_only_boundary() {
     let parent = fixture!();
     let root = parent.path().join("server ? # %");
-    database(&root.join("srv.sqlite3"), 66, true);
+    let current = capyctl_store::migrations::latest_version();
+    database(&root.join("srv.sqlite3"), current, true);
     let before = tree(parent.path());
     let output = support::capyctl()
         .args(["preflight", "--role", "server", "--state-dir"])
@@ -728,8 +739,8 @@ fn server_role_and_uri_special_characters_keep_the_same_read_only_boundary() {
         value["store"]["path"],
         root.join("srv.sqlite3").to_str().unwrap()
     );
-    assert_eq!(value["store"]["stamp"], 66);
-    assert_eq!(value["store"]["compatibility"], "upgrade_needed");
+    assert_eq!(value["store"]["stamp"], current);
+    assert_eq!(value["store"]["compatibility"], "compatible");
 }
 
 // T37: exercise a genuinely read-only mount when this machine permits a
@@ -909,7 +920,11 @@ fn age_link(path: &Path) {
 fn aged_intermediate_links_never_change_parent_or_tree_access_times() {
     let parent = fixture!();
     let root = parent.path().join("state");
-    database(&root.join("server/srv.sqlite3"), 66, true);
+    database(
+        &root.join("server/srv.sqlite3"),
+        capyctl_store::migrations::latest_version(),
+        true,
+    );
     let target = parent.path().join("documents");
     mkdir(&target);
     file(
@@ -1005,7 +1020,11 @@ fn unsupported_filesystem_returns_named_unknown_without_reading() {
         return;
     };
     let root = parent.path().join("state");
-    database(&root.join("server/srv.sqlite3"), 66, true);
+    database(
+        &root.join("server/srv.sqlite3"),
+        capyctl_store::migrations::latest_version(),
+        true,
+    );
     let (value, status) = checked(parent.path(), &root, &[]);
     if !complete_visibility() {
         assert_eq!(status, 28);

@@ -1031,6 +1031,7 @@ async fn serve_server(
     let host_admin = capyctl_management::host_admin_remote::RemoteHostAdmin::new(
         owner.clone(),
         sessions.clone(),
+        supervision.installer_inspections(),
     );
     // ADR 0040 §2: every management route is authorized at one point.
     let management = capyctl_management::compose::server(

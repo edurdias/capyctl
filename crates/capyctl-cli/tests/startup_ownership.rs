@@ -147,13 +147,56 @@ fn first_cli_start_creates_private_missing_parents_under_umask_002() {
     stop(&mut child);
 }
 
-// T04 T33 T37: this is deliberately same-binary contention, not evidence for
-// two different embedded manifests or for the unsafe ordering in old binaries.
+fn unsettled_install_charge(state: &Path, host: &str) {
+    let db = rusqlite::Connection::open(state.join("server/srv.sqlite3")).unwrap();
+    db.execute(
+        "INSERT INTO engine_install_charges(
+           host_id,operation_id,memory,disk,retained_disk
+         ) VALUES (?1,'pending-build',1,1,1)",
+        [host],
+    )
+    .unwrap();
+}
+
+// T04 T33 T37 T58: same-binary contention preserves installer state too,
+// not evidence for different embedded manifests or old binaries' ordering.
 #[test]
 fn refused_same_binary_start_preserves_the_prepared_state_tree() {
     let root = support::safe_state_dir();
     let state = root.path().join("state");
     let mut first = start(&state);
+    let install_root = support::isolated_home().join(".local/share/capyctl/engine-installs");
+    for directory in [
+        state.join("engine-install-service/previews"),
+        install_root.join("retained/output"),
+    ] {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(directory)
+            .unwrap();
+    }
+    private_file(
+        &state.join("engine-install-service/previews/retained.json"),
+        b"{\"operation_id\":\"pending-build\"}\n",
+    );
+    private_file(
+        &install_root.join("retained/output/kept"),
+        b"retained output",
+    );
+    unsettled_install_charge(&state, "standalone");
+    let db = rusqlite::Connection::open(state.join("server/srv.sqlite3")).unwrap();
+    db.execute(
+        "INSERT INTO engine_install_uninstall_claims(
+           host_id,operation_id,directory,digest
+         ) VALUES ('standalone','pending-removal',?1,?2)",
+        rusqlite::params![
+            install_root.join("retained").to_str().unwrap(),
+            "a".repeat(64)
+        ],
+    )
+    .unwrap();
+    drop(db);
     first.signal(libc::SIGSTOP);
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
@@ -193,7 +236,7 @@ fn refused_same_binary_start_preserves_the_prepared_state_tree() {
     .unwrap();
     let lock = state.join("server/controller.lock");
     let inode = fs::metadata(&lock).unwrap().ino();
-    let before = tree(&state);
+    let before = (tree(&state), tree(&install_root));
     let message = refuse_owned(
         standalone(&state)
             .arg("--config")
@@ -203,7 +246,7 @@ fn refused_same_binary_start_preserves_the_prepared_state_tree() {
         "internal",
     );
     assert!(message.contains("controller ownership"), "{message}");
-    assert_eq!(tree(&state), before);
+    assert_eq!((tree(&state), tree(&install_root)), before);
     assert_eq!(fs::metadata(lock).unwrap().ino(), inode);
     first.signal(libc::SIGCONT);
     stop(&mut first);
@@ -310,27 +353,12 @@ fn pending_migration_waits_for_controller_ownership() {
     let db = rusqlite::Connection::open(&path).unwrap();
     // Restore the released v65 shape, including the v41 data-step owner
     // constraints, before removing stamps; SQL-only prefixes omit data steps.
+    db.execute_batch(include_str!(
+        "../../capyctl-store/tests/fixtures/without-installer-v67.sql"
+    ))
+    .unwrap();
     db.execute_batch(
-        "DROP TABLE resource_owners;
-         DROP TABLE engine_install_charges;
-         DROP TABLE engine_install_observations;
-         DROP TABLE engine_install_disk_observations;
-         DROP TABLE engine_install_profiles;
-         DROP TABLE engine_install_uninstall_claims;
-         DROP TABLE raw_host_publications;
-         CREATE TABLE resource_owners(
-           owner_id TEXT PRIMARY KEY,
-           footprint_json TEXT NOT NULL,
-           deployment_id TEXT NOT NULL REFERENCES deployments(id),
-           instance_index INTEGER NOT NULL DEFAULT 0 CHECK(instance_index>=0),
-           member_rank INTEGER CHECK(member_rank IS NULL OR member_rank>=0),
-           CHECK((member_rank IS NULL
-             AND ((instance_index=0 AND owner_id=deployment_id)
-               OR (instance_index>0 AND owner_id='deployment:'||deployment_id||'/instance:'||instance_index)))
-             OR (member_rank IS NOT NULL
-               AND owner_id='deployment:'||deployment_id||'/instance:'||instance_index||'/member:'||member_rank)));
-         CREATE UNIQUE INDEX one_instance_owner
-           ON resource_owners(deployment_id,instance_index) WHERE member_rank IS NULL;
+        "DROP TABLE raw_host_publications;
          DELETE FROM schema_migrations WHERE version>=66;",
     )
     .unwrap();
@@ -516,11 +544,16 @@ fn host_first_run_refuses_unsafe_ancestors_before_bootstrap() {
     assert_eq!(tree(root.path()), before);
 }
 
-// T04 T33: a cloned observer must not outlive the ownership of its database.
+// T04 T33 T58: inspection tasks join, while a deliberate observer retains ownership.
 #[tokio::test]
 async fn standalone_observer_retains_ownership_after_the_role_shuts_down() {
     let root = support::safe_state_dir();
-    let app = support::boot(root.path()).await;
+    let ports = support::engine_ports();
+    let app = support::try_boot_on(root.path(), ports).await.unwrap();
+    let host = app.host_document()["name"].as_str().unwrap().to_owned();
+    app.shutdown().await.unwrap();
+    unsettled_install_charge(root.path(), &host);
+    let app = support::try_boot_on(root.path(), ports).await.unwrap();
     let observer = app.store.clone();
     app.shutdown().await.unwrap();
     let server = root.path().join("server");
@@ -528,6 +561,16 @@ async fn standalone_observer_retains_ownership_after_the_role_shuts_down() {
     assert_eq!(observer.deployment_count().unwrap(), 0);
     drop(observer);
     assert!(CoordinatorStateLock::bootstrap(&server).is_ok());
+    let db = rusqlite::Connection::open(server.join("srv.sqlite3")).unwrap();
+    assert!(
+        !db.query_row(
+            "SELECT verified_end FROM engine_install_charges WHERE operation_id='pending-build'",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap(),
+        "shutdown must not invent worker-exit evidence"
+    );
 }
 
 // T02 T04 T37: two synchronized processes race the genuinely absent lock

@@ -198,8 +198,8 @@ pub struct App {
     api_key: String,
     /// The embedded role's supervisors: readiness (SPEC §4.3, P3: re-proves
     /// the engines a restart adopted before any request is forwarded to
-    /// them), engine exits (SPEC §13.2, W13) and, for bindings that read a
-    /// checkpoint, checkpoint digests (ADR 0014 §7, WE3). Joined by
+    /// them), engine exits (SPEC §13.2, W13), checkpoint digests (ADR 0014
+    /// §7, WE3) and installer inspections (ADR 0044 §4). Joined by
     /// [`App::shutdown`]; aborted when the app is dropped.
     supervision: crate::shutdown::Supervision,
     /// SPEC §10, ADR 0013 §8 (W10): the switcher, held so shutdown joins the
@@ -2751,6 +2751,7 @@ async fn start_standalone_in(
                         socket: state_dir.join(capyctl_agent::control_socket::SOCKET_NAME),
                     },
                     owner: owner.clone(),
+                    inspections: supervision.installer_inspections(),
                 });
                 // SPEC §13.2 / T04 and ADR 0044 §4: resume only after
                 // standalone_owned_state has retained controller ownership.
