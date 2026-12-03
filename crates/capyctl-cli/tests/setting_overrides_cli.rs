@@ -519,7 +519,8 @@ fn a_host_without_resource_policy_reaches_enrollment() {
         "--json",
     ]);
     let out = support::process::output_within(&mut command, std::time::Duration::from_secs(10));
-    let error: Value = serde_json::from_slice(&out.stderr).expect(&said(&out));
+    let error: Value =
+        serde_json::from_slice(&out.stderr).unwrap_or_else(|_| panic!("{}", said(&out)));
     assert_eq!(out.status.code(), Some(2), "{}", said(&out));
     assert_eq!(error["code"], "invalid_config");
     let message = error["message"].as_str().unwrap();
@@ -555,7 +556,8 @@ fn unreadable_tracing_headers_refuse_without_state_writes() {
         "--json",
     ]);
     let out = support::process::output_within(&mut command, std::time::Duration::from_secs(10));
-    let error: Value = serde_json::from_slice(&out.stderr).expect(&said(&out));
+    let error: Value =
+        serde_json::from_slice(&out.stderr).unwrap_or_else(|_| panic!("{}", said(&out)));
     assert_eq!(out.status.code(), Some(2), "{}", said(&out));
     assert_eq!(error["code"], "invalid_config");
     let message = error["message"].as_str().unwrap();
