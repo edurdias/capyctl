@@ -164,6 +164,10 @@ fn downgrade_to_pre_e1(
     )
     .unwrap();
     super::super::receipt::reseal_start_receipts(&tx, deployment).unwrap();
+    tx.execute_batch(include_str!(
+        "../../../tests/fixtures/without-installer-v67.sql"
+    ))
+    .unwrap();
     tx.execute_batch(
         "DELETE FROM schema_migrations WHERE version>=19;
          DROP TABLE engine_config_migrations; DROP TABLE host_publication_migrations;
@@ -469,6 +473,12 @@ fn a_pre_e1_host_publication_is_stripped_and_refingerprinted() {
         )
         .unwrap();
     assert!(store.host_publication("spark").is_err());
+    store
+        .conn
+        .execute_batch(include_str!(
+            "../../../tests/fixtures/without-installer-v67.sql"
+        ))
+        .unwrap();
     store
         .conn
         .execute_batch(

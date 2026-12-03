@@ -377,6 +377,8 @@ fn certificates_of_hosts_revoked_before_v32_stay_revoked() {
     // every later migration (a v31 store has none of them).
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(include_str!("fixtures/without-installer-v67.sql"))
+            .unwrap();
         conn.execute_batch(
             "DROP TABLE revoked_host_certificates; DROP TABLE host_recovery_invitations;
              DROP TABLE IF EXISTS model_sources;

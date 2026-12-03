@@ -105,7 +105,9 @@ impl Fixture {
         host.tool_directories.insert(0, tool_bin);
         std::fs::create_dir(home.path().join("canary")).unwrap();
         std::fs::write(home.path().join("canary/untouched"), b"preserve me").unwrap();
-        let value = json!({"schema_version":1,"kind":"engine_install","engine":"vllm","platform":host.platform,"python":{"version":version},"package":{"name":"vllm","version":"0.0.1","index":"primary"},"package_indexes":[{"id":"primary","url":"https://example.invalid/simple"}],"build":{"backend":"python_wheel","limits":{"memory":"256MiB","swap":"0GiB","cpus":2,"timeout":"20s","disk":"256MiB","processes":128}}});
+        // Numeric public fixture index: address screening requires no DNS and
+        // local wheels have no dependencies, so pip never contacts this URL.
+        let value = json!({"schema_version":1,"kind":"engine_install","engine":"vllm","platform":host.platform,"python":{"version":version},"package":{"name":"vllm","version":"0.0.1","index":"primary"},"package_indexes":[{"id":"primary","url":"https://93.184.216.34/simple"}],"build":{"backend":"python_wheel","limits":{"memory":"256MiB","swap":"0GiB","cpus":2,"timeout":"20s","disk":"256MiB","processes":128}}});
         Self {
             home,
             host,
@@ -255,8 +257,8 @@ async fn tiny_wheel_has_atomic_receipt_and_missing_hash_is_not_a_mismatch() {
     let verified = fixture.verified();
     let worker = fixture.worker();
     let plan = measured_plan(&worker, &verified, "wheel").await;
-    let job = worker
-        .install("wheel", &verified, &plan.digest, Cancellation::default())
+    let (job, completion) = worker
+        .install_with_completion("wheel", &verified, &plan.digest, Cancellation::default())
         .await
         .unwrap();
     assert_eq!(job.state, State::Installed, "{:?}", job.error);
@@ -269,6 +271,27 @@ async fn tiny_wheel_has_atomic_receipt_and_missing_hash_is_not_a_mismatch() {
         "0.0.1"
     );
     let receipt = worker.receipt("wheel").unwrap();
+    let evidence = completion.expect("fresh worker completion evidence");
+    assert_eq!(
+        evidence.receipt_sha256,
+        hex::encode(Sha256::digest(
+            std::fs::read(job.directory.join("receipt.complete.json")).unwrap()
+        ))
+    );
+    assert_eq!(
+        evidence.output_manifest_sha256,
+        hex::encode(Sha256::digest(
+            serde_json::to_vec(&receipt.manifest).unwrap()
+        ))
+    );
+    let (_, repeated) = worker
+        .install_with_completion("wheel", &verified, &plan.digest, Cancellation::default())
+        .await
+        .unwrap();
+    assert!(
+        repeated.is_none(),
+        "a retained journal is not fresh completion evidence"
+    );
     assert!(receipt.toolchain.contains_key("pip"));
     assert!(receipt
         .installed_packages

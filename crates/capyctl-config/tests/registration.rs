@@ -1229,7 +1229,7 @@ fn migration_copies_from_read_only_directory_and_later_state_wins() {
 
 // T58 / ADR 0044 §4: provenance is optional and cannot replace the build identity.
 #[test]
-fn t56_receipt_provenance_is_optional_closed_and_validated() {
+fn t58_receipt_provenance_is_optional_closed_and_validated() {
     let mut profile = profile_document(&spec(Engine::Vllm));
     assert!(profile.get("install_receipt").is_none());
     let fingerprint = profile["build_fingerprint"].clone();

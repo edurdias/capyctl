@@ -1211,7 +1211,7 @@ The engines files (`engines.yaml`, `custom-engines.yaml`) live in the role's sta
 
 > **Amended by [ADR 0044](design/adr/0044-engine-installation.md) §§2–4** (owner decisions 2026-11-30).
 
-Engine specs and optional strict locks are separate from deployment and role YAML. Host policy caps installation limits and owns the user-local destination. Persist bounded build/JIT parallelism and cache locations as installation settings, expose them at registration and effective launch, and retain adapter ownership of resource, listener, key and device settings (ADR 0014 amendment A28). Build reservations are separate host owners; cold JIT remains charged to startup reservations. No deployment or bundle grants executable-installation authority or registration approvals.
+Engine specs and optional strict locks are separate from deployment and role YAML. Host policy caps installation limits and owns the user-local destination. Persisted registration/effective-launch build/JIT settings in ADR 0014 amendment A28 are not implemented in S2–S4; reconcile them with A27's reserve-aware startup limits before implementation, and never let installation defaults silently override those limits. Installer settings currently bound only the installer's own commands. Build reservations are separate host owners; cold JIT remains charged to ordinary startup reservations. No deployment or bundle grants executable-installation authority or registration approvals.
 
 ### 15.2 No-config behavior
 

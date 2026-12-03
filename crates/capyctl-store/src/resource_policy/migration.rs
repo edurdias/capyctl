@@ -28,7 +28,7 @@ use super::*;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreviousPolicyCharge {
     pub owner_id: String,
-    pub deployment_id: String,
+    pub deployment_id: Option<String>,
     /// The previous policy's domains this owner holds memory on.
     pub domains: Vec<String>,
 }
@@ -91,7 +91,7 @@ fn charges_on(
         if held.is_empty() {
             continue;
         }
-        let deployment_id: String = tx
+        let deployment_id: Option<String> = tx
             .query_row(
                 "SELECT deployment_id FROM resource_owners WHERE owner_id=?1",
                 [owner],

@@ -740,11 +740,13 @@ Installation, registration and deployment each require separate confirmation.
 |---|---|
 | `host_capability_missing:engine_install_v1`, `server_capability_missing:engine_install_v1` | Upgrade the named role and restart it before requesting an installation preview. Existing engine commands remain available. |
 | `invalid_engine_install` | Correct the input field or prerequisite named in the details, then preview again. |
+| `git_version_unsupported` | A source build needs trusted Git 2.37 or newer for connection-address pinning. The confirmed job checks Git before any network contact; provide a suitable Git outside CapyCTL, then request a new preview. Operation details name the found and required versions. |
+| `installation_failed` | The installation failed, and free-form host details are kept private. Inspect its host-local receipt and diagnostics, fix the cause, then review and confirm a new preview rather than replaying the failed operation. |
 | `operation_conflict` | The ID belongs to different inputs. Inspect that operation before making a separate request. |
 | `operation_not_found`, `invalid_operation_id` | Check the selected host and use the exact operation ID from its preview. |
 | `install_root_unavailable` | Supply a protected writable installation directory under the executing user's home. Do not use sudo or another identity. |
 | `python_unavailable` | Make the exact declared interpreter available outside CapyCTL, then preview again. |
-| `installation_busy` | Check the existing operation, free memory and disk space. CapyCTL never evicts models to install an engine. |
+| `installation_busy` | Check the existing operation, free memory and disk space, and wait for any model initialization on that host to finish. CapyCTL never evicts models to install an engine. |
 | `input_staging_full`, `input_staging_busy` | Inspect existing operations and wait for active transfers or unused-input expiry before uploading again. |
 | `input_limit`, `invalid_list_limit` | Use the size, file count or page-size bounds named in the details. |
 | `upload_digest_mismatch`, `upload_offset_mismatch` | Check the unchanged input file and upload it from the beginning before previewing again. |

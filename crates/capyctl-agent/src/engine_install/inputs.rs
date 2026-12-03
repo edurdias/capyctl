@@ -245,6 +245,7 @@ pub fn confine(invocation: Invocation, root: &Path) -> Result<Invocation> {
         "--unshare-ipc".into(),
         "--unshare-uts".into(),
         "--die-with-parent".into(),
+        "--new-session".into(),
         "--ro-bind".into(),
         "/usr".into(),
         "/usr".into(),
@@ -326,6 +327,7 @@ mod tests {
             "--unshare-ipc",
             "--unshare-uts",
             "--die-with-parent",
+            "--new-session",
         ] {
             assert!(invocation.argv.iter().any(|arg| arg == flag));
         }

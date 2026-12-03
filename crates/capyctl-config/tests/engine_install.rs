@@ -214,6 +214,86 @@ fn document_paths_are_relative_normalised_and_bounded() {
     assert!(install::parse(&value.to_string()).is_err());
 }
 
+#[test] // T56 / ADR 0044 / SPEC §15.3: reject invisible paths before execution.
+fn relative_paths_reject_unicode_controls_and_formats_everywhere() {
+    for character in [
+        '\n',
+        '\r',
+        '\t',
+        '\u{85}',
+        '\u{202e}',
+        '\u{2066}',
+        '\u{200b}',
+        '\u{200d}',
+        '\u{feff}',
+        '\u{e0001}',
+    ] {
+        let path = format!("nested/bad{character}name");
+        assert!(install::relative_path(&path).is_err(), "{character:?}");
+        for field in ["patches", "lock"] {
+            let mut spec = package();
+            let declaration = json!({"path":path,"sha256":"a".repeat(64)});
+            spec[field] = if field == "patches" {
+                json!([declaration])
+            } else {
+                declaration
+            };
+            assert!(
+                install::parse(&spec.to_string()).is_err(),
+                "{field}: {character:?}"
+            );
+        }
+        let mut spec = source_spec();
+        spec["source"]["subdirectory"] = json!(path);
+        assert!(
+            install::parse(&spec.to_string()).is_err(),
+            "subdirectory: {character:?}"
+        );
+        let mut spec = source_spec();
+        spec["source"]["submodules"][0]["path"] = json!(path);
+        assert!(
+            install::parse(&spec.to_string()).is_err(),
+            "submodule: {character:?}"
+        );
+        let patch = format!(
+            "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-old\n+new\n"
+        );
+        assert!(
+            install::patch_targets(patch.as_bytes(), 1).is_err(),
+            "target: {character:?}"
+        );
+        let root = tempfile::tempdir().unwrap();
+        let mut lock = lock_for_package();
+        lock["artifacts"][0]["path"] = json!(path);
+        assert!(
+            install::load(&strict_spec(root.path(), &lock)).is_err(),
+            "lock: {character:?}"
+        );
+    }
+    install::relative_path("visible/日本語 source.py").unwrap();
+}
+
+#[test] // T56 / ADR 0044 §2 / SPEC §15.3: honest warnings, no Git preview probe.
+fn preview_discloses_git_requirement_and_standard_mode_trust_limits() {
+    let plan = install::preview(&verified(&source_spec()), &host()).unwrap();
+    for warning in [
+        "Git 2.37 or newer required for source fetches and checked when installation starts.",
+        "Standard mode upstream code can fetch from elsewhere and read the host user's files and CapyCTL role credentials.",
+        "Package indexes receive only prechecks; subsequent pip DNS, redirect and index-link traffic is not address-pinned.",
+    ] {
+        assert!(plan.warnings.iter().any(|actual| actual == warning), "{warning}");
+    }
+    let package_plan = install::preview(&verified(&package()), &host()).unwrap();
+    assert!(package_plan
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("not address-pinned")));
+    assert!(!package_plan
+        .warnings
+        .iter()
+        .any(|warning| warning.starts_with("Git 2.37")));
+}
+
 const GOOD: &str =
     "diff --git a/first.py b/first.py\n--- a/first.py\n+++ b/first.py\n@@ -1 +1 @@\n-old\n+new\n";
 fn patched_root(patches: &[(&str, &[u8])]) -> (tempfile::TempDir, PathBuf) {
@@ -827,6 +907,19 @@ fn strict_source_lock_covers_tools_submodules_and_staged_interpreter() {
         .invocations
         .iter()
         .any(|i| i.argv.iter().any(|a| a.starts_with("https://"))));
+    // T56 / ADR 0044 §2: even a locked tool archive containing Git cannot
+    // replace the trusted Git that must pass the pre-download version gate.
+    assert_eq!(plan.invocations[0].argv[0], "git");
+    assert!(plan
+        .invocations
+        .iter()
+        .filter(|i| i.argv[0] == "git")
+        .all(|i| i.env["PATH"] == "/usr/bin:/bin"));
+    assert!(plan
+        .invocations
+        .iter()
+        .filter(|i| i.argv[0] != "git")
+        .any(|i| i.env["PATH"].contains("/tools/rust/bin")));
     let original = plan.digest;
     let mut changed = lock.clone();
     changed["artifacts"][0]["sha256"] = json!("f".repeat(64));
@@ -903,6 +996,10 @@ fn json_schemas_cover_the_closed_document_fields() {
     let fields = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
     assert_eq!(fields(&document), fields(&schema["properties"]));
     assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(
+        schema["properties"]["engine"]["enum"],
+        json!(["sglang", "vllm", "llamacpp", "tensorfold"])
+    );
     assert_eq!(schema["$defs"]["build"]["additionalProperties"], false);
     assert_eq!(
         schema["$defs"]["build"]["properties"]["env"]["additionalProperties"],

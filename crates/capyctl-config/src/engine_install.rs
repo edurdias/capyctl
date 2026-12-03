@@ -391,9 +391,15 @@ fn https(url: &str) -> Result<()> {
 }
 /// Portable paths: normal components only, including before a patch's strip.
 pub fn relative_path(path: &str) -> Result<()> {
+    // ADR 0044 / SPEC §15.3: paths must remain honest when displayed.
+    // Use the existing regex dependency's complete Unicode categories.
+    static HIDDEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"[\p{Cc}\p{Cf}]").expect("Unicode control and format categories")
+    });
     if path.is_empty()
         || path.len() > 4096
         || path.contains(['\\', '\0', ':'])
+        || HIDDEN.is_match(path)
         || path
             .split('/')
             .any(|p| p.is_empty() || p == "." || p == "..")
@@ -1371,6 +1377,11 @@ fn public_origin_address(address: IpAddr) -> bool {
                 && segments[..4] != [0x100, 0, 0, 0]
                 && segments[..2] != [0x2001, 0]
                 && !(segments[0] == 0x2001 && segments[1] == 0x0db8)
+                && segments[..3] != [0x64, 0xff9b, 1]
+                && segments[..3] != [0x2001, 2, 0]
+                && !(segments[0] == 0x2001 && segments[1] & 0xfff0 == 0x10)
+                && !(segments[0] == 0x2001 && segments[1] & 0xfff0 == 0x20)
+                && !(segments[0] == 0x3fff && segments[1] & 0xf000 == 0)
         }
     }
 }
@@ -1378,6 +1389,60 @@ fn public_origin_address(address: IpAddr) -> bool {
 #[cfg(test)]
 mod address_security_regressions {
     use super::*;
+
+    #[test]
+    fn t56_special_use_ipv6_prefix_boundaries() {
+        // ADR 0044 §2 / SPEC §15.3: reject the complete named prefixes.
+        for (first, last, before, after) in [
+            (
+                "64:ff9b:1::",
+                "64:ff9b:1:ffff:ffff:ffff:ffff:ffff",
+                "64:ff9b:0:ffff:ffff:ffff:ffff:ffff",
+                "64:ff9b:2::",
+            ),
+            (
+                "2001:2::",
+                "2001:2:0:ffff:ffff:ffff:ffff:ffff",
+                "2001:1:ffff:ffff:ffff:ffff:ffff:ffff",
+                "2001:2:1::",
+            ),
+            (
+                "2001:10::",
+                "2001:1f:ffff:ffff:ffff:ffff:ffff:ffff",
+                "2001:f:ffff:ffff:ffff:ffff:ffff:ffff",
+                "2001:20::",
+            ),
+            (
+                "2001:20::",
+                "2001:2f:ffff:ffff:ffff:ffff:ffff:ffff",
+                "2001:1f:ffff:ffff:ffff:ffff:ffff:ffff",
+                "2001:30::",
+            ),
+            (
+                "3fff::",
+                "3fff:fff:ffff:ffff:ffff:ffff:ffff:ffff",
+                "3ffe:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+                "3fff:1000::",
+            ),
+        ] {
+            for address in [first, last] {
+                assert!(
+                    !public_origin_address(address.parse().unwrap()),
+                    "{address}"
+                );
+            }
+            for address in [before, after] {
+                // Adjacent ORCHID prefixes remain denied by their own rule.
+                let adjacent_orchid =
+                    address.starts_with("2001:20:") || address.starts_with("2001:1f:");
+                assert_eq!(
+                    public_origin_address(address.parse().unwrap()),
+                    !adjacent_orchid,
+                    "{address}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn t57_t58_transition_addresses_apply_ipv4_policy() {
@@ -1659,6 +1724,7 @@ fn preview_inner(
     if spec.install.mode == Mode::Strict && tool_directories.iter().any(|p| !sandbox_tool_path(p)) {
         return refuse("strict tool directory is unreachable in the filesystem sandbox");
     }
+    let mut source_git_path = None;
     if let Some(lock) = &verified.lock {
         let mut locked_directories: Vec<_> = lock
             .artifacts
@@ -1673,6 +1739,16 @@ fn preview_inner(
                 )
             })
             .collect();
+        if !locked_directories.is_empty() {
+            // ADR 0044 §2: fetched tools cannot shadow the host Git measured
+            // before any download or source staging at confirmed execution.
+            source_git_path = Some(
+                std::env::join_paths(&tool_directories)
+                    .map_err(|_| InstallError("invalid tool directories".into()))?
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
         locked_directories.append(&mut tool_directories);
         tool_directories = locked_directories;
     }
@@ -1831,7 +1907,8 @@ fn preview_inner(
     let mut invocations = Vec::new();
     let mut report_counter = 0;
     let mut push = |mut argv: Vec<String>, cwd: &Path| {
-        if argv.first().is_some_and(|a| a == "git") {
+        let is_git = argv.first().is_some_and(|a| a == "git");
+        if is_git {
             let mut secured = secure_git_argv();
             secured.extend(argv.into_iter().skip(1));
             argv = secured;
@@ -1848,10 +1925,26 @@ fn preview_inner(
                     .into_owned(),
             ]);
         }
+        let invocation_env = if let Some(path) = source_git_path.as_ref().filter(|_| is_git) {
+            env.iter()
+                .map(|(key, value)| {
+                    (
+                        key.clone(),
+                        if key == "PATH" {
+                            path.clone()
+                        } else {
+                            value.clone()
+                        },
+                    )
+                })
+                .collect()
+        } else {
+            env.clone()
+        };
         invocations.push(Invocation {
             argv,
             cwd: cwd.to_owned(),
-            env: env.clone(),
+            env: invocation_env,
         });
     };
     let path = |p: &Path| p.to_string_lossy().into_owned();
@@ -2254,12 +2347,20 @@ fn preview_inner(
         Backend::NativeArchive => {} // S3 performs bounded, no-follow extraction, not a shell/tar command.
     }
     let mut warnings = vec!["Pins and hashes do not establish trust, reproducibility, qualification or readiness. Install, register-and-approve and deploy require separate confirmations.".into()];
+    if spec.source.is_some() {
+        warnings.push(
+            "Git 2.37 or newer required for source fetches and checked when installation starts."
+                .into(),
+        );
+    }
     if !host.cgroup_available {
         warnings.push("Bounded parallelism only: no enforced memory ceiling; the build may exhaust host memory.".into());
         warnings.push("Without cgroups, standard-mode processes can escape process-group tracking (for example via setsid); surviving escaped processes cannot be proven absent or safely reclaimed by the worker.".into());
     }
     if spec.install.mode == Mode::Standard {
         warnings.push("Standard mode runs upstream build code as the user with filesystem and network access; transitive/build-time downloads, sizes and hashes may be unknown until installation. Index-provided hashes must be checked; otherwise record an observed hash.".into());
+        warnings.push("Standard mode upstream code can fetch from elsewhere and read the host user's files and CapyCTL role credentials.".into());
+        warnings.push("Package indexes receive only prechecks; subsequent pip DNS, redirect and index-link traffic is not address-pinned.".into());
         if spec.source.is_some() && spec.package_indexes.len() > 1 {
             warnings.push("Source-wheel runtime dependencies may resolve across all declared indexes through --extra-index-url; index order is not a package-source priority guarantee.".into());
         }

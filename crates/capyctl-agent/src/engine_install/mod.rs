@@ -45,6 +45,13 @@ impl Error {
     }
 }
 pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// Live, worker-computed completion evidence; never reconstructed from a journal.
+#[derive(Debug)]
+pub struct CompletionEvidence {
+    pub receipt_sha256: String,
+    pub output_manifest_sha256: String,
+}
 fn digest(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
@@ -159,11 +166,11 @@ impl Worker {
         if !home.is_dir() || home.uid() != unsafe { libc::geteuid() } {
             return Err(Error::refuse("install_root_unavailable"));
         }
-        host.cgroup_available = limits::delegated_parent().is_some();
-        // Standard previews do not claim strict confinement; probing an unused
-        // sandbox must not invalidate their confirmation (ADR 0044 §3).
+        // SPEC §15.3 / ADR 0044 §2: even prerequisite probes must not create
+        // cgroups or temporary directories before the confirmed source Git gate.
+        host.cgroup_available = limits::delegation_available();
         host.strict_sandbox_available =
-            host.strict_sandbox_available && inputs::sandbox_available().await;
+            host.strict_sandbox_available && inputs::sandbox_prerequisites_available();
         if let Some(python) = &mut host.python {
             let mut command = tokio::process::Command::new(&python.executable);
             command
@@ -198,6 +205,20 @@ impl Worker {
         confirmed: &str,
         cancellation: Cancellation,
     ) -> Result<Job> {
+        self.install_with_completion(operation, verified, confirmed, cancellation)
+            .await
+            .map(|(job, _)| job)
+    }
+
+    /// ADR 0044 §4: only this call's successful execution/publication is fresh
+    /// completion evidence; an existing journal is never equivalent.
+    pub async fn install_with_completion(
+        &self,
+        operation: &str,
+        verified: &VerifiedSpec,
+        confirmed: &str,
+        cancellation: Cancellation,
+    ) -> Result<(Job, Option<CompletionEvidence>)> {
         token(operation)?;
         // ADR 0044 §4: reconnect inspects the recorded operation before measuring
         // mutable host facts. A changed host must not hide an existing job.
@@ -207,7 +228,7 @@ impl Worker {
             if job.spec_digest != verified.spec_digest || job.plan_digest != confirmed {
                 return Err(Error::refuse("operation_conflict"));
             }
-            return Ok(job);
+            return Ok((job, None));
         }
         let host = self.host_facts().await?;
         let plan = spec::preview_for_operation(verified, &host, operation)?;
@@ -226,7 +247,7 @@ impl Worker {
             if job.spec_digest != verified.spec_digest || job.plan_digest != confirmed {
                 return Err(Error::refuse("operation_conflict"));
             }
-            return Ok(job);
+            return Ok((job, None));
         }
         let mut charges = self.deployment_commitments;
         let mut disk_reservations = 0u64;
@@ -279,49 +300,75 @@ impl Worker {
         dir.write(Path::new("plan.json"), &serde_json::to_vec(&plan)?)?;
         persist(&dir, &job)?;
         drop(_root_lock);
-        let scope = if host.cgroup_available {
-            Some(limits::Scope::create(
-                &limits::delegated_parent().ok_or_else(|| Error::refuse("confirmation_stale"))?,
-                operation,
-                &plan.limits,
-            )?)
-        } else {
-            None
-        };
-        job.scope = scope
-            .as_ref()
-            .map(|scope| limits::ScopeIdentity::read(&scope.path))
-            .transpose()?;
-        persist(&dir, &job)?;
+        let mut scope = None;
         let mut runner = process::Runner {
             job: &mut job,
             dir: &dir,
             cancel: cancellation.0,
+            lease: Some(_lock.0.clone()),
             deadline: Instant::now() + Duration::from_secs(plan.limits.timeout),
-            scope: scope.as_ref().map(|s| s.path.clone()),
+            scope: None,
             log: Vec::new(),
             last_output: Vec::new(),
         };
-        let result = self
-            .execute(verified, &plan, &mut runner)
-            .await
-            .and_then(|mut receipt| {
-                receipt.result = State::Installed;
-                let bytes = serde_json::to_vec(&receipt)?;
-                if bytes.len() as u64 > MAX_RECEIPT {
-                    return Err(Error::refuse("receipt_limit"));
-                }
-                if dir.disk_bytes()?.saturating_add(bytes.len() as u64) > plan.limits.disk {
-                    return Err(Error::refuse("disk_limit"));
-                }
-                // A publication I/O failure may have happened after rename. Keep
-                // output and charges until reconciliation can inspect the marker.
-                dir.write(Path::new("receipt.complete.json"), &bytes)
-                    .map_err(|_| Error::refuse("outcome_unknown"))?;
-                Ok(())
-            });
+        let result = async {
+            // SPEC §15.3 / ADR 0044 §2: measure the actual trusted-PATH Git
+            // before creating a scope, staging any input or contacting a remote.
+            let git_version = measure_source_git(&plan, &mut runner).await?;
+            if host.cgroup_available {
+                scope = Some(limits::Scope::create(
+                    &limits::delegated_parent()
+                        .ok_or_else(|| Error::refuse("confirmation_stale"))?,
+                    operation,
+                    &plan.limits,
+                )?);
+                runner.job.scope = scope
+                    .as_ref()
+                    .map(|scope| limits::ScopeIdentity::read(&scope.path))
+                    .transpose()?;
+                runner.scope = scope.as_ref().map(|scope| scope.path.clone());
+                persist(&dir, runner.job)?;
+            }
+            let mut receipt = self.execute(verified, &plan, &mut runner).await?;
+            if let Some(version) = git_version {
+                receipt.toolchain.insert("source_git".into(), version);
+            }
+            receipt.result = State::Installed;
+            let (bytes, evidence) = runner
+                .blocking(move |control| {
+                    let bytes = serde_json::to_vec(&receipt)?;
+                    if bytes.len() as u64 > MAX_RECEIPT {
+                        return Err(Error::refuse("receipt_limit"));
+                    }
+                    let receipt_sha256 = hash_bytes(&bytes, &|| control.check())?;
+                    let output_manifest_sha256 =
+                        manifest_digest(&receipt.manifest, &|| control.check())?;
+                    Ok((
+                        bytes,
+                        CompletionEvidence {
+                            receipt_sha256,
+                            output_manifest_sha256,
+                        },
+                    ))
+                })
+                .await?;
+            let retained = runner
+                .blocking(|control| Ok(control.dir.disk_bytes_controlled(&|| control.check())?))
+                .await?;
+            if retained.saturating_add(bytes.len() as u64) > plan.limits.disk {
+                return Err(Error::refuse("disk_limit"));
+            }
+            // A publication I/O failure may have happened after rename. Keep
+            // output and charges until reconciliation can inspect the marker.
+            dir.write(Path::new("receipt.complete.json"), &bytes)
+                .map_err(|_| Error::refuse("outcome_unknown"))?;
+            Ok(evidence)
+        }
+        .await;
+        let mut completion = None;
         match result {
-            Ok(()) => {
+            Ok(evidence) => {
+                completion = Some(evidence);
                 runner.job.state = State::Installed;
                 runner.job.charged = false;
                 runner.job.disk_bytes = dir.disk_bytes()?;
@@ -374,7 +421,7 @@ impl Worker {
         dir.write(Path::new("build.log"), &runner.log)?;
         runner.job.disk_bytes = dir.disk_bytes()?;
         persist(&dir, runner.job)?;
-        Ok(job)
+        Ok((job, completion))
     }
 
     async fn execute(
@@ -383,6 +430,16 @@ impl Worker {
         plan: &InstallPlan,
         runner: &mut process::Runner<'_>,
     ) -> Result<Receipt> {
+        if plan.mode == Mode::Strict {
+            runner.control()?.check()?;
+            if !inputs::sandbox_available().await {
+                return Err(Error::refuse("strict_sandbox_unavailable"));
+            }
+            runner.control()?.check()?;
+        }
+        for index in pip_index_urls(&plan.invocations)? {
+            validate_index_addresses(index, &plan.host, runner).await?;
+        }
         for name in [
             "downloads",
             "patches",
@@ -428,7 +485,6 @@ impl Worker {
             }
             // The isolated installer resolves it and checks index-supplied hashes.
             if !source && download.bytes.is_none() {
-                validate_index_addresses(&download.origin, &plan.host, runner).await?;
                 continue;
             }
             if source {
@@ -439,7 +495,7 @@ impl Worker {
                     &plan.destination,
                     &runner.job.directory,
                 )?;
-                let remaining = remaining_disk(runner)?;
+                let remaining = remaining_disk(runner).await?;
                 tokio::select! {
                     result = self.inputs.artifact(&download.origin, &destination, remaining) => result?,
                     _ = tokio::time::sleep_until(runner.deadline.into()) => return Err(Error::refuse("timeout")),
@@ -456,9 +512,9 @@ impl Worker {
                 .map_err(|_| Error::refuse("unsafe_download_destination"))?;
             let file = runner.dir.open_file(relative)?;
             let limit = plan.limits.disk;
-            let (hash, bytes) = tokio::task::spawn_blocking(move || hash_file(file, limit))
-                .await
-                .map_err(|_| Error::refuse("artifact_hash_worker_failed"))??;
+            let (hash, bytes) = runner
+                .blocking(move |control| hash_file(file, limit, &|| control.check()))
+                .await?;
             receipt.inputs.push(InputObservation {
                 origin: download.origin.clone(),
                 identity: download.identity.clone(),
@@ -479,7 +535,7 @@ impl Worker {
                 }
                 .into(),
             });
-            remaining_disk(runner)?;
+            remaining_disk(runner).await?;
             runner.dir.write(
                 Path::new("receipt.incomplete.json"),
                 &serde_json::to_vec(&receipt)?,
@@ -535,7 +591,20 @@ impl Worker {
                 } else {
                     Path::new("tools").join(&artifact.id)
                 };
-                archive::extract(runner.dir, relative, &target, remaining_disk(runner)?)?;
+                let relative = relative.to_owned();
+                let extraction_target = target.clone();
+                let limit = remaining_disk(runner).await?;
+                runner
+                    .blocking(move |control| {
+                        archive::extract(
+                            &control.dir,
+                            &relative,
+                            &extraction_target,
+                            limit,
+                            &|| control.check(),
+                        )
+                    })
+                    .await?;
                 if artifact.role == spec::ArtifactRole::BuildTool {
                     let binary = if artifact.name == "rust" {
                         "rustc"
@@ -559,14 +628,6 @@ impl Worker {
                         return Err(Error::refuse("locked_tool_not_executable"));
                     }
                 }
-            }
-        }
-        if plan.spec.source.is_some()
-            && plan.spec.build.backend == Backend::PythonWheel
-            && plan.mode == Mode::Standard
-        {
-            for index in &plan.spec.package_indexes {
-                validate_index_addresses(&index.url, &plan.host, runner).await?;
             }
         }
         self.measure_tools(plan, runner, &mut receipt).await?;
@@ -594,15 +655,18 @@ impl Worker {
             } else {
                 PathBuf::from("downloads/archive")
             };
-            archive::extract(
-                runner.dir,
-                &artifact,
-                Path::new("prefix"),
-                remaining_disk(runner)?,
-            )?;
+            let limit = remaining_disk(runner).await?;
+            runner
+                .blocking(move |control| {
+                    archive::extract(&control.dir, &artifact, Path::new("prefix"), limit, &|| {
+                        control.check()
+                    })
+                })
+                .await?;
         }
         let mut source_inspected = false;
         let mut patch_index = 0;
+        let mut patch_budget = PatchBudget::default();
         for invocation in &plan.invocations {
             let mut invocation =
                 rebase_invocation(invocation, &plan.destination, &runner.job.directory)?;
@@ -610,11 +674,33 @@ impl Worker {
             let is_patch = invocation.argv.iter().any(|a| a == "apply");
             let is_checkout = is_source_command && invocation.argv.iter().any(|a| a == "checkout");
             if (!is_source_command || is_patch) && !source_inspected && plan.spec.source.is_some() {
-                inspect_source(runner.dir, &plan.spec)?;
+                let expected = plan
+                    .spec
+                    .source
+                    .as_ref()
+                    .and_then(|source| source.tree_sha256.clone());
+                runner
+                    .blocking(move |control| inspect_source(control, expected.as_deref()))
+                    .await?;
                 source_inspected = true;
             }
             if invocation.argv.iter().any(|a| a == "apply") {
-                inspect_patch_context(runner.dir, verified, patch_index)?;
+                let patch = verified
+                    .patches
+                    .get(patch_index)
+                    .ok_or_else(|| Error::refuse("unverified_patch"))?;
+                if patch.bytes.len() as u64 > patch_budget.per_patch.min(patch_budget.remaining) {
+                    return Err(Error::refuse("patch_inspection_limit"));
+                }
+                let patch = patch.clone();
+                patch_budget = runner
+                    .blocking(move |control| {
+                        verify_patch_context(&control.dir, &patch, &mut patch_budget, &|| {
+                            control.check()
+                        })?;
+                        Ok(patch_budget)
+                    })
+                    .await?;
                 patch_index += 1;
             }
             if let Some(index) = invocation
@@ -649,15 +735,23 @@ impl Worker {
                         error
                     }
                 })?;
-            remaining_disk(runner)?;
+            remaining_disk(runner).await?;
             if is_checkout {
                 // A main-tree link must not redirect the next explicit
                 // submodule initialization outside the private source tree.
-                validate_source_links(&runner.dir.entries_under(
-                    Path::new("source"),
-                    true,
-                    false,
-                )?)?;
+                runner
+                    .blocking(|control| {
+                        validate_source_links(
+                            &control.dir.entries_under_controlled(
+                                Path::new("source"),
+                                true,
+                                false,
+                                &|| control.check(),
+                            )?,
+                            &|| control.check(),
+                        )
+                    })
+                    .await?;
                 source_inspected = plan
                     .spec
                     .source
@@ -702,7 +796,15 @@ impl Worker {
         } else {
             "prefix"
         };
-        receipt.manifest = runner.dir.entries_under(Path::new(output), false, true)?;
+        receipt.manifest = runner
+            .blocking(move |control| {
+                Ok(control
+                    .dir
+                    .entries_under_controlled(Path::new(output), false, true, &|| {
+                        control.check()
+                    })?)
+            })
+            .await?;
         if !receipt.manifest.iter().any(|entry| entry.sha256.is_some()) {
             return Err(Error::refuse("empty_output_manifest"));
         }
@@ -725,7 +827,7 @@ impl Worker {
             &plan.destination,
             &runner.job.directory,
         )?;
-        let limit = remaining_disk(runner)?;
+        let limit = remaining_disk(runner).await?;
         let mirrored = tokio::select! {
             result = self.inputs.source_bundle(&download.origin, &download.identity, &destination, limit) => result?,
             _ = tokio::time::sleep_until(runner.deadline.into()) => return Err(Error::refuse("timeout")),
@@ -1028,16 +1130,21 @@ impl Worker {
             return Ok(job);
         }
         let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
-        // Only a recorded, still-matching leader authorizes signalling after a
-        // crash. A reused PID or leaderless group remains uncertain, never killed.
+        // SPEC §4.2 / ADR 0044 §4: a same-boot, descriptor-verified owned
+        // scope also proves ownership of descendants after their leader exits.
         if job.owner.boot == boot.trim() && !job.owner.matches() {
-            if let Some(identity) = &job.process {
-                if identity.matches() {
-                    if let Some(scope) = &job.scope {
-                        if scope.populated(operation).is_ok() {
-                            std::fs::write(scope.path.join("cgroup.kill"), "1")?;
+            if let Some(identity) = &job.scope {
+                if let Ok(scope) = identity.owned(operation) {
+                    if matches!(scope.populated(), Ok(true)) {
+                        scope.kill()?;
+                        let deadline = Instant::now() + Duration::from_secs(2);
+                        while scope.populated().unwrap_or(true) && Instant::now() < deadline {
+                            std::thread::sleep(Duration::from_millis(25));
                         }
                     }
+                }
+            } else if let Some(identity) = &job.process {
+                if identity.matches() {
                     process::kill_owned_group(identity)?;
                     let deadline = Instant::now() + Duration::from_secs(2);
                     while process::group_present(identity.pid)? && Instant::now() < deadline {
@@ -1090,19 +1197,26 @@ impl Worker {
         loop {
             if let Some(lock) = Lock::acquire(&dir, Path::new(".lock"), true)? {
                 let mut job = read_job(&dir)?;
+                validate_job(&directory, operation, &job)?;
                 if dir.open_file(Path::new("receipt.complete.json")).is_ok() {
                     drop(lock);
                     return self.reconcile(operation);
                 }
-                if let Some(scope) = &job.scope {
+                if let Some(scope) = job
+                    .scope
+                    .as_ref()
+                    .and_then(|scope| scope.owned(operation).ok())
+                {
                     let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
                     if job.owner.boot == boot.trim()
-                        && job.process.as_ref().is_some_and(process::Identity::matches)
-                        && scope.populated(operation).is_ok()
+                        && !job.owner.matches()
+                        && scope.populated().is_ok()
                     {
-                        std::fs::write(scope.path.join("cgroup.kill"), "1")?;
+                        if scope.populated()? {
+                            scope.kill()?;
+                        }
                         let deadline = Instant::now() + Duration::from_secs(2);
-                        while scope.populated(operation).unwrap_or(true) {
+                        while scope.populated().unwrap_or(true) {
                             if Instant::now() >= deadline {
                                 job.state = State::OutcomeUnknown;
                                 job.charged = true;
@@ -1270,7 +1384,8 @@ fn root(host: &HostFacts) -> Result<safe_fs::Directory> {
     }
     Ok(dir)
 }
-struct Lock(File);
+// flock releases only after the last lease closes, including blocking phases.
+struct Lock(Arc<File>);
 impl Lock {
     fn acquire(dir: &safe_fs::Directory, name: &Path, nonblocking: bool) -> Result<Option<Self>> {
         let file = dir.open_file(name)?;
@@ -1281,7 +1396,7 @@ impl Lock {
             )
         };
         if result == 0 {
-            Ok(Some(Self(file)))
+            Ok(Some(Self(Arc::new(file))))
         } else {
             let error = std::io::Error::last_os_error();
             if error.kind() == std::io::ErrorKind::WouldBlock {
@@ -1289,13 +1404,6 @@ impl Lock {
             } else {
                 Err(error.into())
             }
-        }
-    }
-}
-impl Drop for Lock {
-    fn drop(&mut self) {
-        unsafe {
-            libc::flock(self.0.as_raw_fd(), libc::LOCK_UN);
         }
     }
 }
@@ -1370,19 +1478,27 @@ fn rebase_invocation(i: &Invocation, old: &Path, new: &Path) -> Result<Invocatio
         env: rebase_env(&i.env, old, new),
     })
 }
-fn remaining_disk(runner: &process::Runner<'_>) -> Result<u64> {
+async fn remaining_disk(runner: &process::Runner<'_>) -> Result<u64> {
+    let bytes = runner
+        .blocking(|control| Ok(control.dir.disk_bytes_controlled(&|| control.check())?))
+        .await?;
     runner
         .job
         .limits
         .disk
-        .checked_sub(runner.dir.disk_bytes()?)
+        .checked_sub(bytes)
         .ok_or_else(|| Error::refuse("disk_limit"))
 }
-fn hash_file(mut file: File, limit: u64) -> Result<(String, u64)> {
+fn hash_file(
+    mut file: File,
+    limit: u64,
+    check: &dyn Fn() -> std::io::Result<()>,
+) -> Result<(String, u64)> {
     let mut hash = Sha256::new();
     let mut bytes = 0u64;
     let mut buffer = [0; 65536];
     loop {
+        check()?;
         let n = file.read(&mut buffer)?;
         if n == 0 {
             break;
@@ -1395,15 +1511,22 @@ fn hash_file(mut file: File, limit: u64) -> Result<(String, u64)> {
     }
     Ok((hex::encode(hash.finalize()), bytes))
 }
-fn inspect_source(dir: &safe_fs::Directory, document: &spec::EngineInstall) -> Result<()> {
-    let expected = document
-        .source
-        .as_ref()
-        .and_then(|s| s.tree_sha256.as_ref());
-    let files = dir.entries_under(Path::new("source"), true, expected.is_some())?;
-    validate_source_links(&files)?;
+fn inspect_source(control: &safe_fs::Control, expected: Option<&str>) -> Result<()> {
+    let files = control.dir.entries_under_controlled(
+        Path::new("source"),
+        true,
+        expected.is_some(),
+        &|| control.check(),
+    )?;
+    validate_source_links(&files, &|| control.check())?;
     if let Some(expected) = expected {
-        if digest(&serde_json::to_vec(&files)?) != *expected {
+        let bytes = serde_json::to_vec(&files)?;
+        let mut hash = Sha256::new();
+        for chunk in bytes.chunks(64 * 1024) {
+            control.check()?;
+            hash.update(chunk);
+        }
+        if hex::encode(hash.finalize()) != expected {
             return Err(Error::refuse("source_tree_hash_mismatch"));
         }
     }
@@ -1412,17 +1535,21 @@ fn inspect_source(dir: &safe_fs::Directory, document: &spec::EngineInstall) -> R
 
 // SPEC §15.3 / ADR 0044: resolve only pinned link text, never host paths.
 // Internal and generated-tree links are valid; escapes and cycles are not.
-fn validate_source_links(files: &[ManifestEntry]) -> Result<()> {
-    let links: BTreeMap<_, _> = files
-        .iter()
-        .filter_map(|entry| {
-            Some((
-                entry.path.strip_prefix("source/")?,
-                entry.symlink.as_deref()?,
-            ))
-        })
-        .collect();
+fn validate_source_links(
+    files: &[ManifestEntry],
+    check: &dyn Fn() -> std::io::Result<()>,
+) -> Result<()> {
+    let mut links = BTreeMap::new();
+    for entry in files {
+        check()?;
+        if let (Some(path), Some(target)) =
+            (entry.path.strip_prefix("source/"), entry.symlink.as_deref())
+        {
+            links.insert(path, target);
+        }
+    }
     for (path, target) in &links {
+        check()?;
         if target.starts_with('/') {
             return Err(Error::refuse("source_symlink_escape"));
         }
@@ -1430,6 +1557,7 @@ fn validate_source_links(files: &[ManifestEntry]) -> Result<()> {
         let mut pending: std::collections::VecDeque<_> = target.split('/').collect();
         let mut followed = 0usize;
         while let Some(part) = pending.pop_front() {
+            check()?;
             match part {
                 "" | "." => {}
                 ".." => {
@@ -1547,27 +1675,50 @@ fn inspect_reports(dir: &safe_fs::Directory, receipt: &mut Receipt) -> Result<()
     Ok(())
 }
 
-/// Git's apply rejects fuzzy context but permits offsets. Check the declared
-/// original hunk positions ourselves so even an offset application is refused.
-fn inspect_patch_context(
-    dir: &safe_fs::Directory,
-    verified: &VerifiedSpec,
-    patch_index: usize,
-) -> Result<()> {
-    let patch = verified
-        .patches
-        .get(patch_index)
-        .ok_or_else(|| Error::refuse("unverified_patch"))?;
-    verify_patch_context(dir, patch)
+// SPEC §15.3 / ADR 0044 §2: repeated headers must not multiply target reads
+// without bound. These include patch input and every target byte inspected.
+const PATCH_INSPECT_BYTES: u64 = 8 << 20;
+const JOB_PATCH_INSPECT_BYTES: u64 = 64 << 20;
+struct PatchBudget {
+    remaining: u64,
+    per_patch: u64,
+}
+impl Default for PatchBudget {
+    fn default() -> Self {
+        Self {
+            remaining: JOB_PATCH_INSPECT_BYTES,
+            per_patch: PATCH_INSPECT_BYTES,
+        }
+    }
+}
+impl PatchBudget {
+    fn charge(&mut self, patch_remaining: &mut u64, bytes: u64) -> Result<()> {
+        if bytes > *patch_remaining || bytes > self.remaining {
+            return Err(Error::refuse("patch_inspection_limit"));
+        }
+        *patch_remaining -= bytes;
+        self.remaining -= bytes;
+        Ok(())
+    }
 }
 
-fn verify_patch_context(dir: &safe_fs::Directory, patch: &spec::VerifiedPatch) -> Result<()> {
+/// Git rejects fuzz but permits offsets; require the declared hunk positions.
+fn verify_patch_context(
+    dir: &safe_fs::Directory,
+    patch: &spec::VerifiedPatch,
+    budget: &mut PatchBudget,
+    check: &dyn Fn() -> std::io::Result<()>,
+) -> Result<()> {
+    check()?;
+    let mut patch_remaining = budget.per_patch;
+    budget.charge(&mut patch_remaining, patch.bytes.len() as u64)?;
     let text = std::str::from_utf8(&patch.bytes).map_err(|_| Error::refuse("binary_patch"))?;
     let mut original = String::new();
     let mut offsets = Vec::new();
     let mut position = 0usize;
     let (mut old_remaining, mut new_remaining) = (0usize, 0usize);
     for line in text.split_terminator('\n') {
+        check()?;
         if old_remaining != 0 || new_remaining != 0 {
             match line.as_bytes().first() {
                 Some(b' ' | b'-') => {
@@ -1614,16 +1765,22 @@ fn verify_patch_context(dir: &safe_fs::Directory, patch: &spec::VerifiedPatch) -
                     .skip(usize::from(patch.declaration.strip))
                     .collect::<Vec<_>>()
                     .join("/");
-                original = String::from_utf8(dir.read(&Path::new("source").join(path), 64 << 20)?)
+                let path = Path::new("source").join(path);
+                let length = dir.open_file(&path)?.metadata()?.len();
+                budget.charge(&mut patch_remaining, length)?;
+                original = String::from_utf8(dir.read_controlled(&path, length, check)?)
                     .map_err(|_| Error::refuse("binary_patch"))?;
                 if !original.is_empty() {
                     offsets.push(0);
                 }
-                offsets.extend(
-                    original
-                        .match_indices('\n')
-                        .filter_map(|(index, _)| (index + 1 < original.len()).then_some(index + 1)),
-                );
+                for (index, byte) in original.bytes().enumerate() {
+                    if index % (64 * 1024) == 0 {
+                        check()?;
+                    }
+                    if byte == b'\n' && index + 1 < original.len() {
+                        offsets.push(index + 1);
+                    }
+                }
             }
         } else if line.starts_with("@@ ") {
             let mut fields = line.split_whitespace().skip(1);
@@ -1668,6 +1825,150 @@ fn validate_job(directory: &Path, operation: &str, job: &Job) -> Result<()> {
         return Err(Error::refuse("invalid_receipt_ownership"));
     }
     Ok(())
+}
+
+// SPEC §15.3 / ADR 0044 §2: inspect argv, not artifact/source heuristics.
+fn pip_index_urls(invocations: &[Invocation]) -> Result<std::collections::BTreeSet<&str>> {
+    let mut indexes = std::collections::BTreeSet::new();
+    for invocation in invocations {
+        for (position, argument) in invocation.argv.iter().enumerate() {
+            if matches!(argument.as_str(), "--index-url" | "--extra-index-url") {
+                indexes.insert(
+                    invocation
+                        .argv
+                        .get(position + 1)
+                        .ok_or_else(|| Error::refuse("invalid_remote_origin"))?
+                        .as_str(),
+                );
+            } else if let Some(url) = argument
+                .strip_prefix("--index-url=")
+                .or_else(|| argument.strip_prefix("--extra-index-url="))
+            {
+                indexes.insert(url);
+            }
+        }
+    }
+    Ok(indexes)
+}
+
+fn hash_bytes(bytes: &[u8], check: &dyn Fn() -> std::io::Result<()>) -> Result<String> {
+    let mut hash = Sha256::new();
+    for chunk in bytes.chunks(64 * 1024) {
+        check()?;
+        hash.update(chunk);
+    }
+    Ok(hex::encode(hash.finalize()))
+}
+
+/// Hash the canonical manifest without allocating another serialized copy.
+fn manifest_digest(
+    entries: &[safe_fs::Entry],
+    check: &dyn Fn() -> std::io::Result<()>,
+) -> Result<String> {
+    struct Writer<'a> {
+        hash: Sha256,
+        check: &'a dyn Fn() -> std::io::Result<()>,
+        remaining: usize,
+    }
+    impl std::io::Write for Writer<'_> {
+        fn write(&mut self, mut bytes: &[u8]) -> std::io::Result<usize> {
+            let length = bytes.len();
+            while !bytes.is_empty() {
+                if self.remaining == 0 {
+                    (self.check)()?;
+                    self.remaining = 64 * 1024;
+                }
+                let take = bytes.len().min(self.remaining);
+                self.hash.update(&bytes[..take]);
+                self.remaining -= take;
+                bytes = &bytes[take..];
+            }
+            Ok(length)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            (self.check)()
+        }
+    }
+    check()?;
+    let mut writer = Writer {
+        hash: Sha256::new(),
+        check,
+        remaining: 64 * 1024,
+    };
+    if let Err(error) = serde_json::to_writer(&mut writer, entries) {
+        // Preserve cancellation/deadline identity rather than wrapping it as JSON.
+        check()?;
+        return Err(error.into());
+    }
+    check()?;
+    Ok(hex::encode(writer.hash.finalize()))
+}
+
+async fn measure_source_git(
+    plan: &InstallPlan,
+    runner: &mut process::Runner<'_>,
+) -> Result<Option<String>> {
+    if plan.spec.source.is_none() {
+        return Ok(None);
+    }
+    let path = plan
+        .invocations
+        .iter()
+        .find(|invocation| invocation.argv.first().is_some_and(|arg| arg == "git"))
+        .and_then(|invocation| invocation.env.get("PATH"))
+        .ok_or_else(|| git_version_refusal("unavailable"))?;
+    let env = BTreeMap::from([("PATH".into(), path.clone())]);
+    let cwd = runner.job.directory.clone();
+    match runner
+        .run(&["git".into(), "--version".into()], &cwd, &env)
+        .await
+    {
+        Ok(()) => {}
+        Err(Error::Refused(reason)) if reason.starts_with("missing_prerequisite:") => {
+            return Err(git_version_refusal("unavailable"));
+        }
+        Err(Error::Refused(reason)) if reason.starts_with("command_failed:") => {
+            return Err(git_version_refusal("unknown"));
+        }
+        Err(error) => return Err(error),
+    }
+    let observed = String::from_utf8_lossy(&runner.last_output)
+        .trim()
+        .to_owned();
+    require_pinned_git(&observed)?;
+    Ok(Some(observed))
+}
+
+fn require_pinned_git(observed: &str) -> Result<()> {
+    let found = observed
+        .strip_prefix("git version ")
+        .and_then(|version| version.split_whitespace().next())
+        .unwrap_or("");
+    let mut parts = found.split('.');
+    let version = parts
+        .next()
+        .and_then(|major| major.parse::<u64>().ok())
+        .zip(parts.next().and_then(|minor| minor.parse::<u64>().ok()));
+    let patch = parts.next().and_then(|patch| {
+        patch
+            .split(|c: char| !c.is_ascii_digit())
+            .next()?
+            .parse::<u64>()
+            .ok()
+    });
+    if let (Some((major, minor)), Some(patch)) = (version, patch) {
+        if (major, minor) >= (2, 37) {
+            return Ok(());
+        }
+        return Err(git_version_refusal(&format!("{major}.{minor}.{patch}")));
+    }
+    Err(git_version_refusal("unknown"))
+}
+
+fn git_version_refusal(found: &str) -> Error {
+    Error::refuse(format!(
+        "git_version_unsupported: found Git {found}; source staging requires Git >= 2.37.0"
+    ))
 }
 // ADR 0044 §2: reject nonpublic destinations before handing declared indexes
 // to standard-mode pip. Upstream code is still unsandboxed, as previewed.
@@ -1774,7 +2075,8 @@ fn empty_receipt(plan: &InstallPlan, job: &Job) -> Receipt {
         result: job.state,
         settings: plan
             .invocations
-            .first()
+            .iter()
+            .find(|invocation| invocation.argv.first().is_none_or(|arg| arg != "git"))
             .map(|i| rebase_env(&i.env, &plan.destination, &job.directory))
             .unwrap_or_default(),
     }

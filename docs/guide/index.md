@@ -44,7 +44,8 @@ Reference: [CLI](/docs/reference/cli/), [configuration files](configuration.md),
 
 What changed in the latest release: [release notes for 0.2.1](../operations/release-notes-0.2.1.md).
 
-CapyCTL does not install engines or GPU drivers. Bring your own vLLM, SGLang or
-TensorFold installation, llama.cpp build or other server;
-[Install an engine](install-engines.md) shows how. Models come from a directory
-on your machine or from Hugging Face.
+CapyCTL 0.3.0 can [prepare an engine after explicit confirmation](engines.md#prepare-an-engine).
+Manual vLLM, SGLang or TensorFold installations, llama.cpp builds and other servers
+still work; [Install an engine](install-engines.md) shows how. CapyCTL never
+changes GPU drivers, CUDA or system packages. Models come from a directory on
+your machine or from Hugging Face.

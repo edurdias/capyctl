@@ -91,12 +91,45 @@ pub struct Runner<'a> {
     pub job: &'a mut Job,
     pub dir: &'a super::safe_fs::Directory,
     pub cancel: Arc<AtomicBool>,
+    pub lease: Option<Arc<std::fs::File>>,
     pub deadline: Instant,
     pub scope: Option<PathBuf>,
     pub log: Vec<u8>,
     pub last_output: Vec<u8>,
 }
 impl Runner<'_> {
+    pub fn control(&self) -> Result<super::safe_fs::Control> {
+        Ok(super::safe_fs::Control::new(
+            self.dir,
+            self.cancel.clone(),
+            self.deadline,
+            self.lease.clone(),
+        )?)
+    }
+
+    /// Never race a timeout against a blocking writer: it stops cooperatively,
+    /// and retains the operation lock even if this async caller is dropped.
+    pub async fn blocking<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&super::safe_fs::Control) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let control = self.control()?;
+        tokio::task::spawn_blocking(move || {
+            control.check()?;
+            let result = work(&control);
+            control.check()?;
+            result
+        })
+        .await
+        .map_err(|_| Error::refuse("blocking_worker_failed"))?
+        .map_err(|error| match error {
+            Error::Io(io) if matches!(io.to_string().as_str(), "cancelled" | "timeout") => {
+                Error::refuse(io.to_string())
+            }
+            error => error,
+        })
+    }
+
     pub async fn run(
         &mut self,
         argv: &[String],
@@ -210,6 +243,7 @@ impl Runner<'_> {
             self.job.home.clone(),
         )));
         let mut failure = None;
+        let disk_stop = Arc::new(AtomicBool::new(false));
         let mut next_disk_check = Instant::now();
         let mut disk_check: Option<tokio::task::JoinHandle<std::io::Result<u64>>> = None;
         // Observe exit without reaping, so the PID cannot be reused before
@@ -243,8 +277,16 @@ impl Runner<'_> {
                     next_disk_check = Instant::now() + Duration::from_millis(250);
                     // Own the descriptor, not a path that can be swapped.
                     // Only one bounded filesystem walk is outstanding at a time.
-                    let directory = self.dir.try_clone()?;
-                    disk_check = Some(tokio::task::spawn_blocking(move || directory.disk_bytes()));
+                    let control = self.control()?;
+                    let stop = disk_stop.clone();
+                    disk_check = Some(tokio::task::spawn_blocking(move || {
+                        control.dir.disk_bytes_controlled(&|| {
+                            if stop.load(Ordering::Acquire) {
+                                return Err(std::io::Error::other("disk_scan_stopped"));
+                            }
+                            control.check()
+                        })
+                    }));
                 }
             }
             if failure.is_some() {
@@ -298,12 +340,24 @@ impl Runner<'_> {
                 }
             }
         }
-        if let Some(mut check) = disk_check {
-            match tokio::time::timeout(Duration::from_secs(2), &mut check).await {
-                Ok(Ok(Ok(bytes))) if bytes <= self.job.limits.disk => {}
-                Ok(Ok(Ok(_))) => {
+        disk_stop.store(true, Ordering::Release);
+        if let Some(check) = disk_check {
+            match check.await {
+                Ok(Ok(bytes)) if bytes <= self.job.limits.disk => {}
+                Ok(Ok(_)) => {
                     if failure != Some("outcome_unknown") {
                         failure = Some("disk_limit");
+                    }
+                }
+                Ok(Err(error)) if error.to_string() == "disk_scan_stopped" => {}
+                Ok(Err(error)) if error.to_string() == "cancelled" => {
+                    if failure != Some("outcome_unknown") {
+                        failure = Some("cancelled");
+                    }
+                }
+                Ok(Err(error)) if error.to_string() == "timeout" => {
+                    if failure != Some("outcome_unknown") {
+                        failure = Some("timeout");
                     }
                 }
                 _ => failure = Some("outcome_unknown"),
@@ -639,6 +693,7 @@ mod tests {
             let mut runner = Runner {
                 job: &mut job, dir: &dir,
                 cancel: Arc::new(AtomicBool::new(false)),
+                lease: None,
                 deadline: Instant::now() + Duration::from_secs(5),
                 scope: None, log: Vec::new(), last_output: Vec::new(),
             };

@@ -16,8 +16,7 @@
         "sglang",
         "vllm",
         "llamacpp",
-        "tensorfold",
-        "tensorrt_llm"
+        "tensorfold"
       ]
     },
     "platform": {

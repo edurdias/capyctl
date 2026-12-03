@@ -8,7 +8,10 @@ use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Arc,
+};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -23,6 +26,42 @@ static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug)]
 pub(crate) struct Directory(File);
+
+/// SPEC §4.2 / ADR 0044 §4: blocking work retains the operation lock and
+/// observes the same cancellation marker and wall-clock deadline as processes.
+pub(super) struct Control {
+    pub dir: Directory,
+    cancel: Arc<AtomicBool>,
+    deadline: Instant,
+    _lease: Option<Arc<File>>,
+}
+impl Control {
+    pub fn new(
+        dir: &Directory,
+        cancel: Arc<AtomicBool>,
+        deadline: Instant,
+        lease: Option<Arc<File>>,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            dir: dir.try_clone()?,
+            cancel,
+            deadline,
+            _lease: lease,
+        })
+    }
+
+    pub fn check(&self) -> io::Result<()> {
+        if self.cancel.load(Ordering::Acquire)
+            || self.dir.open_file(Path::new("cancel.request")).is_ok()
+        {
+            return Err(io::Error::other("cancelled"));
+        }
+        if Instant::now() >= self.deadline {
+            return Err(io::Error::other("timeout"));
+        }
+        Ok(())
+    }
+}
 
 /// Symlinks contribute their textual target, never the target's contents/hash.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,6 +158,17 @@ impl Directory {
         mut reader: impl Read,
         limit: u64,
     ) -> io::Result<u64> {
+        self.write_stream_controlled(relative, &mut reader, limit, &|| Ok(()))
+    }
+
+    pub(super) fn write_stream_controlled(
+        &self,
+        relative: &Path,
+        mut reader: impl Read,
+        limit: u64,
+        check: &dyn Fn() -> io::Result<()>,
+    ) -> io::Result<u64> {
+        check()?;
         let (parent, name) = self.parent(relative)?;
         match stat_at(&parent, &name) {
             Ok(stat) if kind(&stat) == libc::S_IFREG => {}
@@ -156,6 +206,7 @@ impl Directory {
             let mut buffer = [0_u8; 64 * 1024];
             let mut bytes = 0_u64;
             loop {
+                check()?;
                 let length = match reader.read(&mut buffer) {
                     Ok(length) => length,
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -172,6 +223,7 @@ impl Directory {
                 }
                 file.write_all(&buffer[..length])?;
             }
+            check()?;
             file.sync_all()?;
             // SAFETY: both names are terminated and parent remains open.
             if unsafe {
@@ -221,7 +273,7 @@ impl Directory {
         let before = stat_at(&parent, &name)?;
         let bytes = size(&before)?;
         let (sha256, symlink) = match kind(&before) {
-            libc::S_IFREG => (Some(hash_file(&parent, &name, &before)?), None),
+            libc::S_IFREG => (Some(hash_file(&parent, &name, &before, &|| Ok(()))?), None),
             libc::S_IFLNK => {
                 if bytes > MAX_LINK_BYTES as u64 {
                     return Err(invalid("receipt symlink target exceeds limit"));
@@ -282,6 +334,16 @@ impl Directory {
     }
 
     pub(crate) fn read(&self, relative: &Path, limit: u64) -> io::Result<Vec<u8>> {
+        self.read_controlled(relative, limit, &|| Ok(()))
+    }
+
+    pub(super) fn read_controlled(
+        &self,
+        relative: &Path,
+        limit: u64,
+        check: &dyn Fn() -> io::Result<()>,
+    ) -> io::Result<Vec<u8>> {
+        check()?;
         let (parent, name) = self.parent(relative)?;
         let mut file = open_regular(&parent, &name)?;
         let before = stat_file(&file)?;
@@ -289,11 +351,18 @@ impl Directory {
             return Err(invalid("receipt file exceeds read limit"));
         }
         let mut bytes = Vec::new();
-        Read::by_ref(&mut file)
-            .take(limit.saturating_add(1))
-            .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > limit {
-            return Err(invalid("receipt file exceeds read limit"));
+        loop {
+            check()?;
+            let start = bytes.len();
+            Read::by_ref(&mut file)
+                .take(64 * 1024)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() == start {
+                break;
+            }
+            if bytes.len() as u64 > limit {
+                return Err(invalid("receipt file exceeds read limit"));
+            }
         }
         if !unchanged(&before, &stat_file(&file)?) || bytes.len() as u64 != size(&before)? {
             return Err(invalid("receipt file changed while reading"));
@@ -361,6 +430,17 @@ impl Directory {
         ignore_git: bool,
         hash_files: bool,
     ) -> io::Result<Vec<Entry>> {
+        self.entries_under_controlled(relative, ignore_git, hash_files, &|| Ok(()))
+    }
+
+    pub(super) fn entries_under_controlled(
+        &self,
+        relative: &Path,
+        ignore_git: bool,
+        hash_files: bool,
+        check: &dyn Fn() -> io::Result<()>,
+    ) -> io::Result<Vec<Entry>> {
+        check()?;
         let (parent, name) = self.parent(relative)?;
         let directory = open_dir(&parent, &name)?;
         let prefix = relative
@@ -371,18 +451,37 @@ impl Directory {
             &directory,
             prefix,
             0,
-            &mut Budget::default(),
+            &mut Budget {
+                control: Some(check),
+                ..Budget::default()
+            },
             &mut entries,
             ignore_git,
             hash_files,
         )?;
         entries.sort_unstable_by(|left, right| left.path.cmp(&right.path));
+        check()?;
         Ok(entries)
     }
 
     /// Disk accounting does not hash or allocate a file manifest.
     pub(super) fn disk_bytes(&self) -> io::Result<u64> {
         usage(&self.0, 0, &mut Budget::default())
+    }
+
+    pub(super) fn disk_bytes_controlled(
+        &self,
+        check: &dyn Fn() -> io::Result<()>,
+    ) -> io::Result<u64> {
+        check()?;
+        usage(
+            &self.0,
+            0,
+            &mut Budget {
+                control: Some(check),
+                ..Budget::default()
+            },
+        )
     }
 
     fn parent(&self, path: &Path) -> io::Result<(File, CString)> {
@@ -546,14 +645,15 @@ fn unchanged(before: &libc::stat, after: &libc::stat) -> bool {
 }
 
 #[derive(Default)]
-struct Budget {
+struct Budget<'a> {
     entries: usize,
     metadata: usize,
     bytes: u64,
     deadline: Option<Instant>,
+    control: Option<&'a dyn Fn() -> io::Result<()>>,
 }
 
-impl Budget {
+impl Budget<'_> {
     fn bounded() -> Self {
         Self {
             deadline: Some(Instant::now() + Duration::from_secs(5)),
@@ -562,6 +662,7 @@ impl Budget {
     }
 
     fn entry(&mut self, name_bytes: usize, depth: usize) -> io::Result<()> {
+        self.check()?;
         if self
             .deadline
             .is_some_and(|deadline| Instant::now() >= deadline)
@@ -591,6 +692,13 @@ impl Budget {
         self.bytes = self.bytes.saturating_add(bytes);
         if self.bytes > MAX_FILE_BYTES {
             return Err(invalid("receipt traversal exceeds byte limit"));
+        }
+        Ok(())
+    }
+
+    fn check(&self) -> io::Result<()> {
+        if let Some(check) = self.control {
+            check()?;
         }
         Ok(())
     }
@@ -662,7 +770,7 @@ fn unlink(parent: &File, name: &CStr, directory: bool) -> io::Result<()> {
     Ok(())
 }
 
-fn remove_at(parent: &File, name: &CStr, depth: usize, budget: &mut Budget) -> io::Result<()> {
+fn remove_at(parent: &File, name: &CStr, depth: usize, budget: &mut Budget<'_>) -> io::Result<()> {
     budget.entry(name.to_bytes().len(), depth)?;
     let before = stat_at(parent, name)?;
     match kind(&before) {
@@ -694,7 +802,7 @@ fn allocated_size(stat: &libc::stat) -> io::Result<u64> {
     Ok(size(stat)?.max(blocks.saturating_mul(512)))
 }
 
-fn usage(directory: &File, depth: usize, budget: &mut Budget) -> io::Result<u64> {
+fn usage(directory: &File, depth: usize, budget: &mut Budget<'_>) -> io::Result<u64> {
     let mut total = 0u64;
     visit(directory, |name| {
         budget.entry(name.to_bytes().len(), depth + 1)?;
@@ -730,7 +838,7 @@ fn manifest(
     directory: &File,
     prefix: &str,
     depth: usize,
-    budget: &mut Budget,
+    budget: &mut Budget<'_>,
     entries: &mut Vec<Entry>,
     ignore_git: bool,
     hash_files: bool,
@@ -770,7 +878,7 @@ fn manifest(
                 let bytes = size(&before)?;
                 budget.bytes(bytes)?;
                 let sha256 = if hash_files {
-                    Some(hash_file(directory, name, &before)?)
+                    Some(hash_file(directory, name, &before, &|| budget.check())?)
                 } else {
                     None
                 };
@@ -826,7 +934,12 @@ fn manifest(
 }
 
 // Keep the hashing buffer out of recursive traversal stack frames.
-fn hash_file(directory: &File, name: &CStr, before: &libc::stat) -> io::Result<String> {
+fn hash_file(
+    directory: &File,
+    name: &CStr,
+    before: &libc::stat,
+    check: &dyn Fn() -> io::Result<()>,
+) -> io::Result<String> {
     let mut file = open_regular(directory, name)?;
     if !unchanged(before, &stat_file(&file)?) {
         return Err(invalid("receipt file changed while opening"));
@@ -836,6 +949,7 @@ fn hash_file(directory: &File, name: &CStr, before: &libc::stat) -> io::Result<S
     let mut buffer = [0_u8; 64 * 1024];
     let mut observed = 0_u64;
     loop {
+        check()?;
         let count = match file.read(&mut buffer) {
             Ok(count) => count,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -864,7 +978,7 @@ mod tests {
 
     // T57: cleanup unlinks planted symlinks, preserving outside data.
     #[test]
-    fn t55_cleanup_never_follows_planted_symlinks() {
+    fn t57_cleanup_never_follows_planted_symlinks() {
         let temporary = tempfile::tempdir().unwrap();
         let outside = temporary.path().join("outside");
         fs::create_dir(&outside).unwrap();
@@ -884,7 +998,7 @@ mod tests {
 
     // T57: all relative operations reject lexical escapes and symlink ancestors.
     #[test]
-    fn t55_unsafe_paths_and_unprotected_roots_are_refused() {
+    fn t57_unsafe_paths_and_unprotected_roots_are_refused() {
         let temporary = tempfile::tempdir().unwrap();
         let path = temporary.path().join("receipt");
         let directory = Directory::create(&path).unwrap();
@@ -909,7 +1023,7 @@ mod tests {
 
     // T57: atomic replacement leaves open readers on the old inode, not partial bytes.
     #[test]
-    fn t55_atomic_private_files_and_bounded_reads() {
+    fn t57_atomic_private_files_and_bounded_reads() {
         let temporary = tempfile::tempdir().unwrap();
         let path = temporary.path().join("receipt");
         let directory = Directory::create(&path).unwrap();
@@ -939,7 +1053,7 @@ mod tests {
 
     // T57: regular files are hashed; system-Python venv links retain only text.
     #[test]
-    fn t55_manifest_streams_hashes_without_following_links() {
+    fn t57_manifest_streams_hashes_without_following_links() {
         let temporary = tempfile::tempdir().unwrap();
         let path = temporary.path().join("receipt");
         let directory = Directory::create(&path).unwrap();
@@ -984,7 +1098,7 @@ mod tests {
     // T57: bounded streamed writes publish only complete files; provider output
     // uses exclusive mode-0600 files and refuses planted links.
     #[test]
-    fn t55_streamed_and_exclusive_file_operations() {
+    fn t57_streamed_and_exclusive_file_operations() {
         let temporary = tempfile::tempdir().unwrap();
         let path = temporary.path().join("receipt");
         let directory = Directory::create(&path).unwrap();
@@ -1030,7 +1144,7 @@ mod tests {
 
     // T57: hostile special files and excessive tree depth fail explicitly.
     #[test]
-    fn t55_special_files_and_excessive_depth_are_refused() {
+    fn t57_special_files_and_excessive_depth_are_refused() {
         let temporary = tempfile::tempdir().unwrap();
         let path = temporary.path().join("receipt");
         let directory = Directory::create(&path).unwrap();
@@ -1051,7 +1165,7 @@ mod tests {
 
     // T57: entry, metadata and aggregate-byte caps fail without huge fixtures.
     #[test]
-    fn t55_traversal_budgets_are_explicit_errors() {
+    fn t57_traversal_budgets_are_explicit_errors() {
         let mut entries = Budget {
             entries: MAX_ENTRIES,
             ..Budget::default()
@@ -1077,5 +1191,54 @@ mod tests {
             ..Budget::default()
         };
         assert!(budget.entry(1, 1).is_err());
+    }
+
+    #[test] // T57: each file-hash chunk and traversal step cooperatively polls.
+    fn controlled_manifest_hashing_stops_inside_a_file() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = Directory::create(&home.path().join("job")).unwrap();
+        dir.create_dir(Path::new("venv")).unwrap();
+        dir.write(Path::new("venv/payload"), &vec![b'x'; 128 * 1024 + 1])
+            .unwrap();
+        for reason in ["cancelled", "timeout"] {
+            let checks = std::cell::Cell::new(0);
+            let error = dir
+                .entries_under_controlled(Path::new("venv"), false, true, &|| {
+                    checks.set(checks.get() + 1);
+                    if checks.get() == 4 {
+                        Err(io::Error::other(reason))
+                    } else {
+                        Ok(())
+                    }
+                })
+                .unwrap_err();
+            assert_eq!(error.to_string(), reason);
+            assert_eq!(checks.get(), 4);
+        }
+        assert!(dir.entries_under(Path::new("venv"), false, true).is_ok());
+    }
+
+    #[test] // T57: durable cancellation and real deadline use the same control in blocking work.
+    fn blocking_control_observes_marker_flag_and_deadline() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = Directory::create(&home.path().join("job")).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let control = Control::new(
+            &dir,
+            cancel.clone(),
+            Instant::now() + Duration::from_secs(5),
+            None,
+        )
+        .unwrap();
+        control.check().unwrap();
+        cancel.store(true, Ordering::Release);
+        assert_eq!(control.check().unwrap_err().to_string(), "cancelled");
+        cancel.store(false, Ordering::Release);
+        dir.write(Path::new("cancel.request"), b"cancel").unwrap();
+        assert_eq!(control.check().unwrap_err().to_string(), "cancelled");
+        dir.remove(Path::new("cancel.request")).unwrap();
+        let expired =
+            Control::new(&dir, cancel, Instant::now() - Duration::from_secs(1), None).unwrap();
+        assert_eq!(expired.check().unwrap_err().to_string(), "timeout");
     }
 }

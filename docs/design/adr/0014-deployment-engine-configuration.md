@@ -2298,6 +2298,12 @@ tests are not qualification; native-engine live qualification remains separate.
 This is a following-release contract, not implemented installation or launch
 behavior in S2. A25–A27 remain unchanged.
 
+**Not implemented in S2–S4.** These settings currently bound the installer's own
+commands only; registration does not copy them into the engine's launch
+environment. Reconcile A28 with A27 before implementing persistence: a saved
+installation `MAX_JOBS` must not silently override the reserve-aware first-start
+limit. Ordinary starts retain A27's job selection and timeout behavior.
+
 Persist bounded build/JIT parallelism and cache locations as installation
 settings, visible at registration and in the effective launch. These settings
 do not grant bundle ownership of resource, listener, key or device flags, bypass

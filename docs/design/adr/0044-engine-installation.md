@@ -34,6 +34,22 @@ Declarative builds still execute upstream code. Standard builds run as the host 
 
 Render canonical parsed HTTPS URLs and reject control characters and backslashes before parsing. Remote origins default to public hosts and addresses; loopback, private and link-local mirrors require an explicit, digest-bound host origin exception. Direct artifact transport and Git staging check resolved addresses and pin the selected connection address. Standard upstream code still has ordinary user network access; these checks are not a network sandbox. Only a worker-staged local Git bundle fetch enables file transport. Remote and bundle fetches enable object fsck. HTTP downloads require a 2xx response; redirects are a separate refusal, not a payload hash or size mismatch.
 
+Every package index rendered into a pip invocation is address-screened before
+use, including artifact-bearing and package-only specifications. This is only a
+pre-check: pip's later DNS, redirects and index links are not pinned to those
+addresses. Standard upstream build code can fetch from anywhere and can read
+the host user's files and CapyCTL's role credentials.
+
+Source fetches require Git 2.37 or newer for connection-address pinning. Preview
+remains inert and states that requirement. The confirmed job measures the actual
+trusted-PATH Git in a cleared environment before any network contact or source
+staging, failing `git_version_unsupported` with the found and required versions
+when it cannot enforce the pin. This is an execution prerequisite, not a
+preview-time or role-start probe.
+Source commands keep that checked host PATH. Locked tool directories remain
+available to build commands but cannot shadow source Git; receipts distinguish
+the source Git measurement from a separately locked build Git.
+
 #### Published installer translation and author responsibilities
 
 The published source installer exposes five gaps that must be translated into
@@ -83,6 +99,15 @@ CLI and browser share preview semantics and a domain-separated plan digest bindi
 
 An executable preview binds the immutable operation identifier, its concrete destination and the complete effective environment, including private `HOME` and `LANG=C.UTF-8`. The selected host allocates that identifier when retaining the preview; the explicit local data-only `--preview` remains non-executing and is not a retained execution authorization. A confirmation cannot authorize a different operation ID or an automatic retry.
 
+Before any installation description may come from a registry or bundle, its
+confirmation must state in plain words that standard mode runs the description's
+build code as the host user with access to that user's files and CapyCTL's own
+credentials. It must identify the description's source and unsigned trust status,
+and typed consent must bind more than the engine's name. Until those conditions
+are implemented and tested, only the explicitly selected local-file installation
+flow may be used. This is a gate on the later ADR 0045 integration, not permission
+for a registry to grant execution authority.
+
 ### 4. Ownership, receipts and jobs (amendments to ADR 0008 and ADR 0017)
 
 Installation is a durable operation, not a synchronous build inside a `host_admin` reply. The versioned capability `engine_install_v1` is negotiated before sending any installer control, preserving existing older-host and drain-only behavior for ordinary work. The existing bounded administration envelope carries only upload chunks, preview and short operation-control acknowledgements. The host owns the detached worker; a lost acknowledgement or control-session reconnect never replays a build. Inputs are bounded and SHA-256-verified before immutable preview snapshots are consumed.
@@ -110,6 +135,12 @@ ADR 0031's whole-command custom manifest, pinning and confirmation gate is uncha
 ### 6. Persisted build/JIT settings (ADR 0014 amendment A28)
 
 Persist bounded build/JIT parallelism and cache locations as installation settings and expose them in registration and effective launch. They do not make resource, listener, key or device flags bundle-owned or override host ceilings and adapter-reserved settings. Cold-start JIT is charged to ordinary startup reservations; use available cgroup limits and repeat the no-enforced-memory-ceiling warning when only parallelism is bounded. Strict recipes requiring cold JIT require strict launch confinement too; standard mode is not refused solely because that confinement is unavailable. A25–A27 remain unchanged.
+
+**A28 is not implemented in S2–S4.** Installer parallelism and caches affect its
+own commands only. Registration and effective launch do not inherit those
+settings. Reconcile persistence with A27's reserve-aware startup limits before
+implementing it; a saved installation default must not override the ordinary
+first-start compiler budget.
 
 ## Delivery and evidence
 
@@ -140,3 +171,25 @@ Removal reconciliation must also exclude a delayed confirmation still in flight.
 Uninstall preview and confirmation do not rehash installed payloads. Their digest binds a bounded path, size and symlink-target inventory alongside the receipt's recorded output manifest; receipt hashes describe installation completion, not a new integrity measurement at removal. Inventory and descriptor-relative removal run on the blocking pool, with a five-second traversal deadline, 100,000 entries, depth 64, 64 MiB of metadata and 1 TiB of apparent file bytes. Partial deletion or unavailable completion evidence retains the removal intent and fence; a bounded refusal before deletion does not.
 
 T56 requires hostile-input rejection, honest missing-versus-mismatched hash handling, complete strict locks, warning/mode disclosure and no preview execution or input mutation. T57 exercises tiny offline wheel and patched-source installs, stale confirmation, clean environments, deadlines, cancellation, crash reconciliation, duplicate operations, in-use uninstall and no-follow cleanup. Tests needing unavailable cgroup delegation or strict confinement name their skip reason. CPU and Fake-engine tests are not qualification. Real pinned-wheel/patched-source installation, cold JIT, enforced-limit and warned-fallback paths, actual tool/interpreter payloads and remote confirmation still need live evidence.
+
+## Recorded security limits and follow-ups
+
+- Standard mode is same-user execution, not a credential-isolation boundary.
+  Completion provenance is anchored to the retained host preview and to an
+  output-tree digest recorded outside the build directory after actual worker
+  completion, then compared at registration. It records what completed, not a
+  trustworthy publisher, benign build code or an independently signed artifact.
+  The existing measured registration fingerprint remains authoritative.
+- Strict confinement starts a new session. A seccomp filter remains follow-up
+  hardening; no syscall-isolation guarantee is made by this version.
+- Standard pip reports and hash labels are observations, not independent
+  attestation: upstream code can forge reports or replace build-writable staged
+  inputs. Signed report URLs can contain credentials, so receipts remain private
+  host-local evidence. Hardening those report fields and staged-input ownership
+  remains follow-up work before stronger provenance claims.
+- Uninstall matches canonical paths and receipt identity, not arbitrary
+  operator-created symlink aliases. Alias-aware usage checking remains a
+  follow-up; registration should use the exact handoff path.
+- Standard mode continues to permit absent independent hashes and records them
+  as observed-only evidence. Requiring hashes on direct artifacts is a policy
+  change, not implied by these fixes.

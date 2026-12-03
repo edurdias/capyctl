@@ -83,7 +83,12 @@ fn policy(owner: &SharedCoordinatorState) {
 // host evidence proves exit. A future host clock cannot poison sample freshness.
 #[tokio::test]
 async fn start_refusal_and_lost_reply_reconcile_without_replaying() {
-    for lost in [false, true] {
+    for code in [
+        "outcome_unknown",
+        "worker_admission_failed",
+        "confirmation_stale",
+        "confirmation_required",
+    ] {
         let (_temp, owner) = owner();
         policy(&owner);
         let starts = Arc::new(Mutex::new(0));
@@ -101,12 +106,7 @@ async fn start_refusal_and_lost_reply_reconcile_without_replaying() {
                     "start" => {
                         *count.lock().unwrap() += 1;
                         Err(Failure {
-                            code: if lost {
-                                "outcome_unknown"
-                            } else {
-                                "worker_admission_failed"
-                            }
-                            .into(),
+                            code: code.into(),
                             message: "refused or lost".into(),
                         })
                     }
@@ -130,21 +130,24 @@ async fn start_refusal_and_lost_reply_reconcile_without_replaying() {
                 .memory,
             300
         );
-        execute(
-            owner.clone(),
-            "host-a".into(),
-            json!({"action":"status","operation_id":"build-a"}),
-            transport,
-        )
+        // The watchdog must settle without a later status/list/start request.
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                if owner
+                    .lock()
+                    .unwrap()
+                    .store()
+                    .engine_install_charges("host-a")
+                    .unwrap()
+                    .is_empty()
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
         .await
         .unwrap();
-        assert!(owner
-            .lock()
-            .unwrap()
-            .store()
-            .engine_install_charges("host-a")
-            .unwrap()
-            .is_empty());
         assert_eq!(*starts.lock().unwrap(), 1);
     }
 }
@@ -305,6 +308,7 @@ async fn uninstall_transport_outcomes_control_fences() {
                 match request["action"].as_str().unwrap() {
                     "status" => Ok(json!({"operation_id":"build-a","state":"installed",
                     "directory":"/home/me/installs/build-a","charged":false,"disk_bytes":42})),
+                    "resolve" => Ok(json!({"directory":"/home/me/installs/build-a"})),
                     "uninstall_preview" => Ok(json!({"digest":"remove-digest"})),
                     "uninstall" if outcome == "removed" => Ok(json!({"operation_id":"build-a",
                     "state":"uninstalled","charged":false,"disk_bytes":0})),
@@ -670,6 +674,7 @@ async fn reconciled_lost_removal_revokes_queued_consent_and_allows_fresh_preview
                     json!({"operation_id":"build-a","state":if host.removed {"uninstalled"} else {"installed"},
                     "directory":"/home/me/installs/build-a","charged":false,"disk_bytes":42,"uninstall_pending":false}),
                 ),
+                "resolve" => Ok(json!({"directory":"/home/me/installs/build-a"})),
                 "uninstall_preview" => Ok(json!({"digest":"fresh-consent"})),
                 "reconcile_uninstall" => {
                     let digest = request["digest"].as_str().unwrap().to_owned();

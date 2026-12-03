@@ -70,6 +70,7 @@ const MANAGEMENT_CODES = [...new Set([
   'installation_busy',
   'python_unavailable',
   'invalid_engine_install',
+  'installation_failed',
 ])].sort();
 
 // Every code the router envelope carries (crates/capyctl-router/src/chat.rs).

@@ -26,9 +26,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// ADR 0044 §§4–5: inspect only the selected output's own private parent.
-/// Receipt metadata is additional provenance; ordinary registration still measures.
+/// ADR 0044 §§4–5 / SPEC §15.3: provenance requires host completion evidence.
+/// Ordinary registration still independently measures the installation.
 fn install_receipt(
+    target: &Target,
+    root: Option<&Path>,
     executable: &Path,
 ) -> Result<Option<capyctl_config::registration::InstallReceipt>, HostAdminError> {
     use crate::engine_install::{safe_fs::Directory, Job, Receipt, State};
@@ -46,7 +48,12 @@ fn install_receipt(
     };
     let marker = parent.join("receipt.complete.json");
     match std::fs::symlink_metadata(&marker) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && root.is_none_or(|root| !parent.starts_with(root)) =>
+        {
+            return Ok(None);
+        }
         Err(_) => {
             return Err(error(
                 "invalid_install_receipt",
@@ -61,6 +68,7 @@ fn install_receipt(
             "completion receipt does not match the selected installation",
         )
     };
+    let root = root.ok_or_else(invalid)?;
     let directory = Directory::open(parent).map_err(|_| invalid())?;
     let bytes = directory
         .read(Path::new("receipt.complete.json"), 128 << 20)
@@ -91,6 +99,7 @@ fn install_receipt(
         || job.state != State::Installed
         || job.charged
         || job.spawn_pending
+        || parent != root.join(&receipt.operation_id)
     {
         return Err(invalid());
     }
@@ -112,6 +121,8 @@ fn install_receipt(
     if !receipt.manifest.iter().any(|entry| entry == &observed) {
         return Err(invalid());
     }
+    crate::engine_install::service::verify_registration(target, root, &identity, output)
+        .map_err(|_| invalid())?;
     Ok(Some(identity))
 }
 
@@ -707,6 +718,7 @@ fn register(
 /// ADR 0038 §2: companions are the versions the metadata-only check read.
 fn write_profile(
     target: &Target,
+    root: Option<&Path>,
     name: &str,
     spec: &ProfileSpec,
     companions: &BTreeMap<String, String>,
@@ -722,38 +734,12 @@ fn write_profile(
             "selected executable disappeared",
         ));
     }
-    let current_receipt = install_receipt(&spec.executable)?;
+    let current_receipt = install_receipt(target, root, &spec.executable)?;
     if current_receipt.as_ref() != receipt {
         return Err(error(
             "invalid_install_receipt",
             "installation receipt changed",
         ));
-    }
-    if let Some(receipt) = receipt {
-        let staging = target.state_dir.join("engine-install-service");
-        let snapshot = staging.join("previews").join(&receipt.operation_id);
-        for marker in [
-            snapshot.join("uninstall-intent"),
-            staging
-                .join("tombstones")
-                .join(format!("{}.json", receipt.operation_id)),
-        ] {
-            match std::fs::symlink_metadata(marker) {
-                Ok(_) => {
-                    return Err(error(
-                        "invalid_install_receipt",
-                        "installation removal is pending",
-                    ))
-                }
-                Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => {
-                    return Err(error(
-                        "invalid_install_receipt",
-                        "cannot verify removal state",
-                    ))
-                }
-            }
-        }
     }
     let mut engines =
         EnginesFile::load(&target.engines).map_err(|e| error("invalid_config", e.detail))?;
@@ -790,9 +776,14 @@ pub async fn add_builtin(
         name,
         cuda_home,
     } = checked;
-    let (r, state) = (resolved.clone(), target.state_dir.clone());
-    let (registration, cuda_home) = tokio::task::spawn_blocking(move || {
-        register(&r, &state, cuda_home.as_deref()).map(|registration| (registration, cuda_home))
+    let (r, registration_target) = (resolved.clone(), target.clone());
+    let (registration, cuda_home, receipt, root) = tokio::task::spawn_blocking(move || {
+        // ADR 0018 §1: an unavailable installer destination cannot disable
+        // ordinary registration. Any completion marker still requires a root.
+        let root = crate::engine_install::service::registration_root().ok();
+        let receipt = install_receipt(&registration_target, root.as_deref(), &r.executable)?;
+        let registration = register(&r, &registration_target.state_dir, cuda_home.as_deref())?;
+        Ok::<_, HostAdminError>((registration, cuda_home, receipt, root))
     })
     .await
     .map_err(|_| error("internal", "registration failed"))??;
@@ -813,7 +804,6 @@ pub async fn add_builtin(
             ) && registration.deep_park_missing != Some(true)
         }
     };
-    let receipt = install_receipt(&resolved.executable)?;
     let spec = ProfileSpec {
         engine: resolved.engine,
         executable: resolved.executable.clone(),
@@ -840,8 +830,21 @@ pub async fn add_builtin(
         line: resolved.line,
         native: registration.native.clone(),
     };
+    let write_target = target.clone();
+    let (revision, name, spec, registration, receipt) = tokio::task::spawn_blocking(move || {
+        let revision = write_profile(
+            &write_target,
+            root.as_deref(),
+            &name,
+            &spec,
+            &registration.reported.companions,
+            receipt.as_ref(),
+        )?;
+        Ok::<_, HostAdminError>((revision, name, spec, registration, receipt))
+    })
+    .await
+    .map_err(|_| error("internal", "registration failed"))??;
     let companions = &registration.reported.companions;
-    let revision = write_profile(target, &name, &spec, companions, receipt.as_ref())?;
     let mut out = json!({
         "profile": name, "engine": resolved.engine.name(),
         "version": registration.reported.version,
@@ -1068,108 +1071,20 @@ fn unknown_outcome(cause: &str, name: &str) -> HostAdminError {
 #[cfg(test)]
 mod install_receipt_tests {
     use super::*;
-    use crate::engine_install::safe_fs::Directory;
     use std::os::unix::fs::{symlink, PermissionsExt};
 
-    fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("install-a");
-        std::fs::create_dir_all(root.join("prefix/bin")).unwrap();
-        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let executable = root.join("prefix/bin/llama-server");
-        std::fs::write(&executable, b"selected executable").unwrap();
-        let directory = Directory::open(&root).unwrap();
-        let manifest = directory
-            .entry(Path::new("prefix/bin/llama-server"))
-            .unwrap();
-        let limits =
-            json!({"memory":1024,"swap":0,"cpus":1,"timeout":60,"disk":4096,"processes":8});
-        let receipt = json!({
-            "schema_version":1,"operation_id":"install-a","spec_digest":"a".repeat(64),
-            "plan_digest":"b".repeat(64),"lock_digest":null,"mode":"standard","limits":limits,
-            "warnings":[],"inputs":[],"installed_packages":[],"toolchain":{},"manifest":[manifest],
-            "build_log_sha256":"c".repeat(64),"result":"installed","settings":{}
-        });
-        std::fs::write(root.join("receipt.complete.json"), receipt.to_string()).unwrap();
-        let job = json!({
-            "schema_version":1,"operation_id":"install-a","spec_digest":"a".repeat(64),
-            "plan_digest":"b".repeat(64),"directory":root,"home":temp.path(),"state":"installed",
-            "limits":limits,"charged":false,"disk_bytes":128,"error":null,"process":null,
-            "owner":{"pid":1,"start_ticks":1,"boot":"fixture"},"spawn_pending":false
-        });
-        std::fs::write(root.join("job.json"), job.to_string()).unwrap();
-        (temp, root, executable)
-    }
-
-    // T58: only the chosen output's validated completed receipt becomes provenance.
-    #[test]
-    fn t58_completed_receipt_matches_chosen_output_and_manual_is_absent() {
-        let (_temp, root, executable) = fixture();
-        let receipt = install_receipt(&executable).unwrap().unwrap();
-        assert_eq!(receipt.operation_id, "install-a");
-        assert_eq!(receipt.directory, root);
-        assert!(receipt.valid());
-        std::fs::write(&executable, b"mutated executable").unwrap();
-        assert_eq!(
-            install_receipt(&executable).unwrap_err().code,
-            "invalid_install_receipt"
-        );
-        std::fs::remove_file(root.join("receipt.complete.json")).unwrap();
-        assert!(install_receipt(&executable).unwrap().is_none());
-    }
-
-    // T58: metadata-only discovery never follows receipt or ancestor symlinks.
-    #[test]
-    fn t58_receipt_and_parent_symlinks_are_not_provenance() {
-        let (temp, root, executable) = fixture();
-        let receipt = root.join("receipt.complete.json");
-        let other = root.join("other.json");
-        std::fs::rename(&receipt, &other).unwrap();
-        symlink(&other, &receipt).unwrap();
-        assert!(install_receipt(&executable).is_err());
-        std::fs::remove_file(&receipt).unwrap();
-        std::fs::rename(&other, &receipt).unwrap();
-        symlink(&root, temp.path().join("alias")).unwrap();
-        assert!(install_receipt(&temp.path().join("alias/prefix/bin/llama-server")).is_err());
-    }
-
-    // T58: a copied, failed or identity-mismatched receipt is not an installation.
-    #[test]
-    fn t58_receipt_identity_and_success_are_required() {
-        let (_temp, root, executable) = fixture();
-        let path = root.join("receipt.complete.json");
-        let original: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        for (field, value) in [
-            ("operation_id", json!("different")),
-            ("result", json!("failed")),
-            ("spec_digest", json!("d".repeat(64))),
-            ("manifest", json!([])),
-        ] {
-            let mut receipt = original.clone();
-            receipt[field] = value;
-            std::fs::write(&path, receipt.to_string()).unwrap();
-            assert!(install_receipt(&executable).is_err(), "{field}");
+    fn target(home: &Path) -> Target {
+        Target {
+            role_document: home.join("host.yaml"),
+            kind: super::super::RoleKind::Standalone,
+            engines: home.join("engines.yaml"),
+            state_dir: home.join("state"),
+            socket: home.join("role.sock"),
         }
     }
 
-    // T58: registration writes provenance beside an unchanged build fingerprint.
-    #[test]
-    fn t58_registration_writer_keeps_fingerprint_and_local_usage() {
-        let (temp, root, executable) = fixture();
-        let target = Target {
-            role_document: temp.path().join("host.yaml"),
-            kind: super::super::RoleKind::Host,
-            engines: temp.path().join("engines.yaml"),
-            state_dir: temp.path().to_path_buf(),
-            socket: temp.path().join("role.sock"),
-        };
-        std::fs::write(
-            &target.role_document,
-            capyctl_config::remote_roles::HostConfig::template(temp.path()),
-        )
-        .unwrap();
-        let receipt = install_receipt(&executable).unwrap().unwrap();
-        let spec = ProfileSpec {
+    fn profile(executable: PathBuf) -> ProfileSpec {
+        ProfileSpec {
             engine: Engine::Llamacpp,
             executable,
             build_fingerprint: "v0.7.0+fixture".into(),
@@ -1185,9 +1100,73 @@ mod install_receipt_tests {
             lmcache: None,
             line: Default::default(),
             native: None,
-        };
+        }
+    }
+
+    // T58 / ADR 0044 §5: copied/self-asserted receipts are never host evidence.
+    #[test]
+    fn t58_forged_receipt_outside_root_and_missing_managed_receipt_refuse() {
+        let home = tempfile::tempdir().unwrap();
+        let target = target(home.path());
+        let root = home.path().join("managed");
+        for parent in [home.path().join("copied"), root.join("install-a")] {
+            std::fs::create_dir_all(parent.join("prefix/bin")).unwrap();
+            std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let executable = parent.join("prefix/bin/llama-server");
+            std::fs::write(&executable, b"selected executable").unwrap();
+            std::fs::write(parent.join("receipt.complete.json"), b"{}").unwrap();
+            assert_eq!(
+                install_receipt(&target, Some(&root), &executable)
+                    .unwrap_err()
+                    .code,
+                "invalid_install_receipt"
+            );
+        }
+        std::fs::remove_file(root.join("install-a/receipt.complete.json")).unwrap();
+        assert!(install_receipt(
+            &target,
+            Some(&root),
+            &root.join("install-a/prefix/bin/llama-server")
+        )
+        .is_err());
+        let manual = home.path().join("manual/prefix/bin/llama-server");
+        std::fs::create_dir_all(manual.parent().unwrap()).unwrap();
+        std::fs::write(&manual, b"manual").unwrap();
+        assert!(install_receipt(&target, Some(&root), &manual)
+            .unwrap()
+            .is_none());
+        assert!(install_receipt(&target, None, &manual).unwrap().is_none());
         write_profile(
             &target,
+            Some(&root),
+            "manual",
+            &profile(manual),
+            &BTreeMap::new(),
+            None,
+        )
+        .unwrap();
+        assert!(
+            EnginesFile::load(&target.engines).unwrap().profiles["manual"]
+                .get("install_receipt")
+                .is_none()
+        );
+    }
+
+    // T58 / SPEC §15.3: only a true live service completion can register provenance.
+    #[tokio::test]
+    async fn t58_service_completion_registers_and_tampering_or_missing_preview_refuses() {
+        let (target, host, operation, home) =
+            crate::engine_install::service::tests::completed_fixture().await;
+        let directory = host.install_root.join(&operation);
+        let executable = directory.join("prefix/bin/fixture");
+        let receipt = install_receipt(&target, Some(&host.install_root), &executable)
+            .unwrap()
+            .unwrap();
+        assert!(install_receipt(&target, None, &executable).is_err());
+        let spec = profile(executable.clone());
+        write_profile(
+            &target,
+            Some(&host.install_root),
             "installed",
             &spec,
             &BTreeMap::new(),
@@ -1198,58 +1177,108 @@ mod install_receipt_tests {
         assert_eq!(profiles["installed"]["build_fingerprint"], "v0.7.0+fixture");
         assert_eq!(
             profiles["installed"]["install_receipt"]["operation_id"],
-            "install-a"
+            operation
         );
         assert_eq!(
-            installed_usage(&target, "install-a", &root).unwrap(),
+            installed_usage(&target, &operation, &directory).unwrap(),
             ["installed"]
         );
-        let mut manual = spec.clone();
-        manual.executable = temp.path().join("manual-executable");
-        std::fs::write(&manual.executable, b"manual").unwrap();
-        write_profile(&target, "manual", &manual, &BTreeMap::new(), None).unwrap();
-        let profiles = EnginesFile::load(&target.engines).unwrap().profiles;
-        assert!(profiles["manual"].get("install_receipt").is_none());
         remove_offline(&target, &target.engines, "installed").unwrap();
-        assert!(root.join("receipt.complete.json").is_file());
-        assert!(root.join("prefix/bin/llama-server").is_file());
+        assert!(executable.is_file());
 
-        // T58: an uninstall intent wins even when the receipt remains intact.
-        let pending = target
+        // Copying even a genuine receipt/output outside the exact root fails.
+        let copied = home.path().join("copied");
+        std::fs::create_dir_all(copied.join("prefix/bin")).unwrap();
+        std::fs::set_permissions(&copied, std::fs::Permissions::from_mode(0o700)).unwrap();
+        for path in ["receipt.complete.json", "job.json", "prefix/bin/fixture"] {
+            std::fs::copy(directory.join(path), copied.join(path)).unwrap();
+        }
+        assert!(install_receipt(
+            &target,
+            Some(&host.install_root),
+            &copied.join("prefix/bin/fixture")
+        )
+        .is_err());
+        symlink(&directory, home.path().join("alias")).unwrap();
+        assert!(install_receipt(
+            &target,
+            Some(&host.install_root),
+            &home.path().join("alias/prefix/bin/fixture")
+        )
+        .is_err());
+
+        // A non-entry output change must fail too, not just executable mutation.
+        std::fs::write(directory.join("prefix/extra"), b"changed output").unwrap();
+        assert!(write_profile(
+            &target,
+            Some(&host.install_root),
+            "tampered",
+            &spec,
+            &BTreeMap::new(),
+            Some(&receipt)
+        )
+        .is_err());
+        std::fs::remove_file(directory.join("prefix/extra")).unwrap();
+        let receipt_path = directory.join("receipt.complete.json");
+        let bytes = std::fs::read(&receipt_path).unwrap();
+        let mut body: Value = serde_json::from_slice(&bytes).unwrap();
+        body["warnings"] = json!(["forged"]);
+        std::fs::write(&receipt_path, body.to_string()).unwrap();
+        assert!(install_receipt(&target, Some(&host.install_root), &executable).is_err());
+        std::fs::write(&receipt_path, &bytes).unwrap();
+        let receipt_other = directory.join("receipt.saved.json");
+        std::fs::rename(&receipt_path, &receipt_other).unwrap();
+        symlink(&receipt_other, &receipt_path).unwrap();
+        assert!(install_receipt(&target, Some(&host.install_root), &executable).is_err());
+        std::fs::remove_file(&receipt_path).unwrap();
+        std::fs::rename(&receipt_other, &receipt_path).unwrap();
+        std::fs::write(&executable, b"mutated executable").unwrap();
+        assert!(install_receipt(&target, Some(&host.install_root), &executable).is_err());
+        std::fs::write(&executable, b"ok\n").unwrap();
+
+        let snapshot = target
             .state_dir
-            .join("engine-install-service/previews/install-a");
-        std::fs::create_dir_all(&pending).unwrap();
-        std::fs::write(pending.join("uninstall-intent"), b"pending").unwrap();
-        assert_eq!(
-            write_profile(&target, "raced", &spec, &BTreeMap::new(), Some(&receipt))
-                .unwrap_err()
-                .code,
-            "invalid_install_receipt"
+            .join("engine-install-service/previews")
+            .join(&operation);
+        let preview_path = snapshot.join("preview.json");
+        let preview_bytes = std::fs::read(&preview_path).unwrap();
+        let mut preview: Value = serde_json::from_slice(&preview_bytes).unwrap();
+        preview["host_id"] = json!("different-host");
+        std::fs::write(&preview_path, preview.to_string()).unwrap();
+        assert!(install_receipt(&target, Some(&host.install_root), &executable).is_err());
+        std::fs::write(&preview_path, &preview_bytes).unwrap();
+        // Expiring source payloads must not invalidate retained completion evidence.
+        std::fs::remove_dir_all(snapshot.join("inputs")).unwrap();
+        assert!(
+            install_receipt(&target, Some(&host.install_root), &executable)
+                .unwrap()
+                .is_some()
         );
-        std::fs::remove_file(pending.join("uninstall-intent")).unwrap();
-        let tombstones = target.state_dir.join("engine-install-service/tombstones");
-        std::fs::create_dir_all(&tombstones).unwrap();
-        let tombstone = tombstones.join("install-a.json");
-        std::fs::write(&tombstone, b"removed").unwrap();
-        assert_eq!(
-            write_profile(
+        for marker in [
+            snapshot.join("uninstall-intent"),
+            target
+                .state_dir
+                .join("engine-install-service/tombstones")
+                .join(format!("{operation}.json")),
+        ] {
+            std::fs::write(&marker, b"pending").unwrap();
+            assert!(write_profile(
                 &target,
-                "tombstoned",
+                Some(&host.install_root),
+                "pending",
                 &spec,
                 &BTreeMap::new(),
                 Some(&receipt)
             )
-            .unwrap_err()
-            .code,
-            "invalid_install_receipt"
-        );
-        std::fs::remove_file(tombstone).unwrap();
-        std::fs::remove_file(&spec.executable).unwrap();
-        assert_eq!(
-            write_profile(&target, "removed", &spec, &BTreeMap::new(), Some(&receipt))
-                .unwrap_err()
-                .code,
-            "invalid_install_receipt"
-        );
+            .is_err());
+            std::fs::remove_file(marker).unwrap();
+        }
+        let completion_path = snapshot.join("completion.json");
+        let completion = std::fs::read(&completion_path).unwrap();
+        std::fs::remove_file(&completion_path).unwrap();
+        assert!(install_receipt(&target, Some(&host.install_root), &executable).is_err());
+        std::fs::write(&completion_path, completion).unwrap();
+        std::fs::remove_file(snapshot.join("preview.json")).unwrap();
+        assert!(install_receipt(&target, Some(&host.install_root), &executable).is_err());
     }
 }

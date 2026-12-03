@@ -15,12 +15,20 @@ fn text(bytes: &[u8]) -> Result<&str> {
     std::str::from_utf8(bytes.split(|&b| b == 0).next().unwrap_or_default())
         .map_err(|_| Error::refuse("unsafe_archive"))
 }
-pub(super) fn extract(dir: &Directory, input: &Path, output: &Path, limit: u64) -> Result<()> {
+pub(super) fn extract(
+    dir: &Directory,
+    input: &Path,
+    output: &Path,
+    limit: u64,
+    check: &dyn Fn() -> std::io::Result<()>,
+) -> Result<()> {
+    check()?;
     let mut archive = dir.open_file(input)?;
     dir.create_dir(output)?;
     let mut bytes = 0u64;
     let mut entries = 0usize;
     loop {
+        check()?;
         let mut header = [0u8; 512];
         archive.read_exact(&mut header)?;
         if header.iter().all(|&b| b == 0) {
@@ -80,8 +88,12 @@ pub(super) fn extract(dir: &Directory, input: &Path, output: &Path, limit: u64) 
                 if dir.open_file(&path).is_ok() {
                     return Err(Error::refuse("duplicate_archive_path"));
                 }
-                let copied =
-                    dir.write_stream(&path, Read::by_ref(&mut archive).take(length), length)?;
+                let copied = dir.write_stream_controlled(
+                    &path,
+                    Read::by_ref(&mut archive).take(length),
+                    length,
+                    check,
+                )?;
                 if copied != length {
                     return Err(Error::refuse("truncated_archive"));
                 }
@@ -126,7 +138,14 @@ mod tests {
         let dir = Directory::create(&home.path().join("receipt")).unwrap();
         dir.write(Path::new("input.tar"), &tar("bin/tiny", b'0'))
             .unwrap();
-        extract(&dir, Path::new("input.tar"), Path::new("prefix"), 16).unwrap();
+        extract(
+            &dir,
+            Path::new("input.tar"),
+            Path::new("prefix"),
+            16,
+            &|| Ok(()),
+        )
+        .unwrap();
         assert_eq!(dir.read(Path::new("prefix/bin/tiny"), 16).unwrap(), b"ok\n");
         assert_eq!(
             dir.open_file(Path::new("prefix/bin/tiny"))
@@ -149,17 +168,59 @@ mod tests {
                 &dir,
                 Path::new("hostile.tar"),
                 Path::new(&format!("rejected-{number}")),
-                16
+                16,
+                &|| Ok(()),
             )
             .is_err());
         }
         assert!(!home.path().join("escape").exists());
         dir.write(Path::new("dot.tar"), &tar("./bin/other", b'0'))
             .unwrap();
-        extract(&dir, Path::new("dot.tar"), Path::new("dot-prefix"), 16).unwrap();
+        extract(
+            &dir,
+            Path::new("dot.tar"),
+            Path::new("dot-prefix"),
+            16,
+            &|| Ok(()),
+        )
+        .unwrap();
         assert_eq!(
             dir.read(Path::new("dot-prefix/bin/other"), 16).unwrap(),
             b"ok\n"
         );
+    }
+
+    #[test] // T57 / ADR 0044 §4: interruption inside streaming never publishes a partial file.
+    fn archive_streaming_observes_cancel_and_deadline_before_publication() {
+        for reason in ["cancelled", "timeout"] {
+            let home = tempfile::tempdir().unwrap();
+            let dir = Directory::create(&home.path().join("job")).unwrap();
+            dir.write(Path::new("input.tar"), &tar("bin/tiny", b'0'))
+                .unwrap();
+            let checks = std::cell::Cell::new(0);
+            let result = extract(
+                &dir,
+                Path::new("input.tar"),
+                Path::new("prefix"),
+                16,
+                &|| {
+                    checks.set(checks.get() + 1);
+                    if checks.get() == 5 {
+                        Err(std::io::Error::other(reason))
+                    } else {
+                        Ok(())
+                    }
+                },
+            );
+            assert!(result.unwrap_err().to_string().ends_with(reason));
+            assert_eq!(checks.get(), 5);
+            assert!(!home.path().join("job/prefix/bin/tiny").exists());
+            assert_eq!(
+                std::fs::read_dir(home.path().join("job/prefix/bin"))
+                    .unwrap()
+                    .count(),
+                0
+            );
+        }
     }
 }

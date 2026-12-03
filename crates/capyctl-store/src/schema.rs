@@ -1478,7 +1478,7 @@ CREATE INDEX startup_evidence_identity ON startup_measurements(evidence_version,
 
 /// ADR 0044 §4: installer memory shares the real ledger; disk outlives workers.
 pub const SCHEMA_V67: &str = r#"
-CREATE TABLE IF NOT EXISTS engine_install_charges(
+CREATE TABLE engine_install_charges(
   host_id TEXT NOT NULL,
   operation_id TEXT NOT NULL,
   memory INTEGER NOT NULL CHECK(memory>0),
@@ -1487,7 +1487,7 @@ CREATE TABLE IF NOT EXISTS engine_install_charges(
   retained_disk INTEGER NOT NULL CHECK(retained_disk>=0),
   PRIMARY KEY(host_id,operation_id)
 );
-CREATE TABLE resource_owners_v65(
+CREATE TABLE resource_owners_v67(
   owner_id TEXT PRIMARY KEY,
   footprint_json TEXT NOT NULL,
   deployment_id TEXT REFERENCES deployments(id),
@@ -1508,13 +1508,13 @@ CREATE TABLE resource_owners_v65(
         OR (member_rank IS NOT NULL
           AND owner_id='deployment:'||deployment_id||'/instance:'||instance_index||'/member:'||member_rank))))
 );
-INSERT INTO resource_owners_v65(owner_id,footprint_json,deployment_id,instance_index,member_rank)
+INSERT INTO resource_owners_v67(owner_id,footprint_json,deployment_id,instance_index,member_rank)
   SELECT owner_id,footprint_json,deployment_id,instance_index,member_rank FROM resource_owners;
 DROP TABLE resource_owners;
-ALTER TABLE resource_owners_v65 RENAME TO resource_owners;
+ALTER TABLE resource_owners_v67 RENAME TO resource_owners;
 CREATE UNIQUE INDEX one_instance_owner ON resource_owners(deployment_id,instance_index)
   WHERE member_rank IS NULL AND deployment_id IS NOT NULL;
-CREATE TABLE IF NOT EXISTS engine_install_observations(
+CREATE TABLE engine_install_observations(
   host_id TEXT NOT NULL,
   domain TEXT NOT NULL,
   capacity INTEGER NOT NULL CHECK(capacity>0),
@@ -1522,16 +1522,16 @@ CREATE TABLE IF NOT EXISTS engine_install_observations(
   sampled_at_ms INTEGER NOT NULL CHECK(sampled_at_ms>=0),
   PRIMARY KEY(host_id,domain)
 );
-CREATE TABLE IF NOT EXISTS engine_install_disk_observations(
+CREATE TABLE engine_install_disk_observations(
   host_id TEXT PRIMARY KEY,
   available INTEGER NOT NULL CHECK(available>=0),
   sampled_at_ms INTEGER NOT NULL CHECK(sampled_at_ms>=0)
 );
-CREATE TABLE IF NOT EXISTS engine_install_profiles(
+CREATE TABLE engine_install_profiles(
   host_id TEXT PRIMARY KEY,
   profiles_json TEXT NOT NULL CHECK(json_valid(profiles_json) AND json_type(profiles_json)='object')
 );
-CREATE TABLE IF NOT EXISTS engine_install_uninstall_claims(
+CREATE TABLE engine_install_uninstall_claims(
   host_id TEXT NOT NULL,
   operation_id TEXT NOT NULL,
   directory TEXT NOT NULL,

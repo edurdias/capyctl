@@ -421,7 +421,7 @@ fn t58_settling_unreserved_legacy_job_is_neutral() {
     assert!(store.engine_install_charges("host-a").unwrap().is_empty());
 }
 
-// T58: v65 preserves ordinary/member owners while introducing installer identity.
+// T58: v67 preserves ordinary/member owners while introducing installer identity.
 #[test]
 fn t58_migration_preserves_existing_ledger_owners() {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
@@ -513,4 +513,62 @@ fn t58_usage_retains_uncertain_group_members() {
         .unwrap();
     assert_eq!(usage.retained_bindings, ["group:deployment:0:0"]);
     assert_eq!(usage.running_processes, ["group:deployment:0:0:uncertain"]);
+}
+
+// T58: admission checks the host's active Initialize before creating any charge.
+#[test]
+fn installation_waits_for_initialization_on_the_same_host_only() {
+    let store = setup();
+    store.conn.execute_batch(
+        "INSERT INTO deployments(id,name,kind,desired_state,admission_enabled,suspended,current_generation,schema_version)
+         VALUES('starting','starting','model','running',1,0,1,1);
+         INSERT INTO effective_revisions VALUES('starting',1,'{\"host\":{\"name\":\"host-a\"}}','fp');
+         INSERT INTO operations(id,deployment_id,kind,state) VALUES('start-op','starting','initialize','running');
+         INSERT INTO lifecycle_runs(operation_id,deployment_id,revision,generation,session_id,action,state,deadline_ms,plan_json)
+         VALUES('start-op','starting',1,1,'session','activate','running',9999999999999,'{}');",
+    ).unwrap();
+    let before = store.resource_snapshot().unwrap();
+    assert!(matches!(
+        store.reserve_engine_install("host-a", "build-a", 100, 100),
+        Err(EngineInstallStoreError::Initializing)
+    ));
+    assert_eq!(store.resource_snapshot().unwrap(), before);
+    assert!(store.engine_install_charges("host-a").unwrap().is_empty());
+    store
+        .conn
+        .execute(
+            "UPDATE effective_revisions SET effective_json='{\"host\":{\"name\":\"other-host\"}}'",
+            [],
+        )
+        .unwrap();
+    store
+        .reserve_engine_install("host-a", "build-a", 100, 100)
+        .unwrap();
+    store
+        .settle_engine_install("host-a", "build-a", true, 0)
+        .unwrap();
+    store
+        .conn
+        .execute_batch(
+            "UPDATE effective_revisions SET effective_json='{\"host\":{\"name\":\"host-a\"}}';
+         UPDATE lifecycle_runs SET state='succeeded';",
+        )
+        .unwrap();
+    store
+        .reserve_engine_install("host-a", "build-b", 100, 100)
+        .unwrap();
+}
+
+// T58: held-out profiles in the authenticated raw document still protect bytes.
+#[test]
+fn uninstall_usage_includes_release_filtered_raw_profiles() {
+    let store = setup();
+    store.conn.execute_batch(
+        "INSERT INTO enrolled_hosts(host_id,host_name,key_digest,revoked) VALUES('host-a','host','digest',0);
+         INSERT INTO raw_host_publications VALUES('host-a','{\"runtime_profiles\":{\"held\":{\"engine\":\"tensorrt-llm\",\"executable\":\"/home/me/installs/build-a/prefix/bin/engine\"}}}','fp');",
+    ).unwrap();
+    let usage = store
+        .engine_install_usage("host-a", "build-a", Path::new("/home/me/installs/build-a"))
+        .unwrap();
+    assert_eq!(usage.registered_profiles, ["held"]);
 }

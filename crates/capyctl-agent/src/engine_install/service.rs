@@ -43,7 +43,10 @@ enum Request {
         files: Vec<FileRef>,
     },
     Resolve {
-        digest: String,
+        #[serde(default)]
+        digest: Option<String>,
+        #[serde(default)]
+        operation_id: Option<String>,
     },
     ReadResult {
         digest: String,
@@ -91,7 +94,7 @@ struct FileRef {
     path: String,
     digest: String,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Preview {
     host_id: String,
     operation_id: String,
@@ -106,6 +109,19 @@ struct Tombstone {
     operation_id: String,
     directory: PathBuf,
     digest: String,
+}
+
+/// ADR 0044 §5 / SPEC §15.3: host completion evidence, not a sandbox boundary.
+/// Only the live successful worker continuation writes this retained record.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Completion {
+    host_id: String,
+    preview_digest: String,
+    preview_sha256: String,
+    identity: capyctl_config::registration::InstallReceipt,
+    output: String,
+    output_sha256: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -142,7 +158,13 @@ fn tombstone(dir: &Directory, host_id: &str, operation: &str) -> super::Result<O
 pub fn host_facts(env: &dyn Fn(&str) -> Option<String>) -> Result<HostFacts, HostAdminError> {
     facts(env).map_err(admin_error)
 }
-fn facts(env: &dyn Fn(&str) -> Option<String>) -> super::Result<HostFacts> {
+/// Registration uses the same host-selected root as installation admission.
+pub(crate) fn registration_root() -> super::Result<PathBuf> {
+    let env = |key: &str| std::env::var(key).ok();
+    Ok(root_facts(&env)?.1)
+}
+
+fn root_facts(env: &dyn Fn(&str) -> Option<String>) -> super::Result<(PathBuf, PathBuf)> {
     let unavailable = || Error::refuse("install_root_unavailable");
     let home = env("HOME")
         .filter(|s| !s.is_empty())
@@ -165,6 +187,10 @@ fn facts(env: &dyn Fn(&str) -> Option<String>) -> super::Result<HostFacts> {
     if !install_root.starts_with(&home) || install_root == home {
         return Err(unavailable());
     }
+    Ok((home, install_root))
+}
+fn facts(env: &dyn Fn(&str) -> Option<String>) -> super::Result<HostFacts> {
+    let (home, install_root) = root_facts(env)?;
     let version = env("CAPYCTL_INSTALL_PYTHON_VERSION").filter(|s| !s.is_empty());
     let executable = env("CAPYCTL_INSTALL_PYTHON_EXECUTABLE").filter(|s| !s.is_empty());
     let python = match (version, executable) {
@@ -246,6 +272,7 @@ fn admin_error(error: Error) -> HostAdminError {
         "operation_not_found" => "operation_not_found",
         "install_root_unavailable" => "install_root_unavailable",
         "python_unavailable" | "interpreter_unavailable" => "python_unavailable",
+        "git_version_unsupported" => "git_version_unsupported",
         "installation_in_use" => "installation_in_use",
         "usage_unavailable" => "usage_unavailable",
         "input_staging_full" => "input_staging_full",
@@ -453,7 +480,7 @@ fn result_envelope(target: &Target, value: Value) -> super::Result<Value> {
     let path = PathBuf::from(format!("results/{hash}"));
     match dir.open_file(&path) {
         Ok(file) => {
-            let (observed, length) = super::hash_file(file, MAX_BLOB)?;
+            let (observed, length) = super::hash_file(file, MAX_BLOB, &|| Ok(()))?;
             if observed != hash || length != bytes.len() as u64 {
                 return Err(Error::refuse("result_digest_mismatch"));
             }
@@ -481,13 +508,6 @@ fn read_result(dir: &Directory, digest: &str, offset: u64) -> super::Result<Valu
     Ok(
         json!({"hex":hex::encode(bytes),"offset":offset,"next_offset":next,"total":total,"complete":next == total}),
     )
-}
-fn bounded_text(text: &str, limit: usize) -> &str {
-    let mut end = text.len().min(limit);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
 }
 
 fn sha(value: &str) -> super::Result<&str> {
@@ -650,6 +670,113 @@ fn verified_snapshot(target: &Target, preview: &Preview) -> super::Result<spec::
         }
     }
     Ok(spec::load(&path.join("engine.yaml"))?)
+}
+
+fn output_name(plan: &InstallPlan) -> &'static str {
+    match plan.spec.build.backend {
+        spec::Backend::PythonWheel => "venv",
+        spec::Backend::Cmake | spec::Backend::NativeArchive => "prefix",
+    }
+}
+
+fn output_digest(directory: &Directory, output: &str) -> super::Result<String> {
+    super::manifest_digest(
+        &directory.entries_under(Path::new(output), false, true)?,
+        &|| Ok(()),
+    )
+}
+
+fn publish_completion(
+    target: &Target,
+    preview: &Preview,
+    job: &Job,
+    receipt_sha256: String,
+    output_sha256: String,
+) -> super::Result<()> {
+    if job.state != State::Installed {
+        return Ok(());
+    }
+    let root = &preview.plan.host.install_root;
+    if job.operation_id != preview.operation_id
+        || job.directory != root.join(&preview.operation_id)
+        || job.directory != preview.plan.destination
+        || job.spec_digest != preview.plan.spec_digest
+        || job.plan_digest != preview.plan.digest
+        || job.charged
+        || job.spawn_pending
+    {
+        return Err(Error::refuse("invalid_install_receipt"));
+    }
+    let output = output_name(&preview.plan);
+    let completion = Completion {
+        host_id: preview.host_id.clone(),
+        preview_digest: preview.digest.clone(),
+        preview_sha256: super::digest(&serde_json::to_vec(preview)?),
+        identity: capyctl_config::registration::InstallReceipt {
+            operation_id: job.operation_id.clone(),
+            directory: job.directory.clone(),
+            spec_digest: job.spec_digest.clone(),
+            plan_digest: job.plan_digest.clone(),
+            receipt_sha256,
+        },
+        output: output.into(),
+        output_sha256,
+    };
+    let snapshot = Directory::open(&snapshot_path(target, &job.operation_id))?;
+    immutable(
+        &snapshot,
+        Path::new("completion.json"),
+        &serde_json::to_vec(&completion)?,
+    )
+}
+
+/// ADR 0044 §5: call on the blocking pool under the engines/uninstall lock.
+/// Never reconstruct completion evidence from a restarted worker's journal.
+pub(crate) fn verify_registration(
+    target: &Target,
+    root: &Path,
+    identity: &capyctl_config::registration::InstallReceipt,
+    output: &Path,
+) -> super::Result<()> {
+    super::token(&identity.operation_id)?;
+    if identity.directory != root.join(&identity.operation_id) {
+        return Err(Error::refuse("invalid_install_receipt"));
+    }
+    let snapshot = Directory::open(&snapshot_path(target, &identity.operation_id))?;
+    let preview: Preview =
+        serde_json::from_slice(&snapshot.read(Path::new("preview.json"), MAX_PLAN)?)?;
+    let completion: Completion =
+        serde_json::from_slice(&snapshot.read(Path::new("completion.json"), 16 << 10)?)?;
+    if preview.operation_id != identity.operation_id
+        || preview.plan.destination != identity.directory
+        || preview.plan.host.install_root != root
+        || preview.plan.spec_digest != identity.spec_digest
+        || preview.plan.digest != identity.plan_digest
+        || external_digest(&preview) != preview.digest
+        || completion.identity != *identity
+        || completion.host_id != preview.host_id
+        || completion.preview_digest != preview.digest
+        || completion.preview_sha256 != super::digest(&serde_json::to_vec(&preview)?)
+        || completion.output != output_name(&preview.plan)
+        || output != identity.directory.join(&completion.output)
+        || completion.output_sha256
+            != output_digest(&Directory::open(&identity.directory)?, &completion.output)?
+    {
+        return Err(Error::refuse("invalid_install_receipt"));
+    }
+    for marker in [
+        snapshot_path(target, &identity.operation_id).join("uninstall-intent"),
+        target
+            .state_dir
+            .join("engine-install-service/tombstones")
+            .join(format!("{}.json", identity.operation_id)),
+    ] {
+        match std::fs::symlink_metadata(marker) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err(Error::refuse("invalid_install_receipt")),
+        }
+    }
+    Ok(())
 }
 fn preview(
     target: &Target,
@@ -855,12 +982,34 @@ async fn start(
     let operation = preview.operation_id.clone();
     let confirmed = preview.plan.digest.clone();
     let (send, mut receive) = tokio::sync::oneshot::channel();
+    let completion_target = target.clone();
+    let completion_preview = preview.clone();
     // Dropping a reply future does not abort this task. Journals, cancellation
     // requests and restart reconciliation remain owned by the existing worker.
     tokio::spawn(async move {
-        let result = background
-            .install(&operation, &verified, &confirmed, Cancellation::default())
-            .await;
+        let result = async {
+            let (job, completed) = background
+                .install_with_completion(&operation, &verified, &confirmed, Cancellation::default())
+                .await?;
+            let Some(evidence) = completed else {
+                return Ok(job);
+            };
+            tokio::task::spawn_blocking(move || {
+                // ADR 0044 §§4–5: digests come only from the worker's bounded,
+                // successful in-memory publication path, never another tree walk.
+                publish_completion(
+                    &completion_target,
+                    &completion_preview,
+                    &job,
+                    evidence.receipt_sha256,
+                    evidence.output_manifest_sha256,
+                )?;
+                Ok::<_, Error>(job)
+            })
+            .await
+            .map_err(|_| Error::refuse("outcome_unknown"))?
+        }
+        .await;
         let _ = send.send(result);
     });
     loop {
@@ -880,13 +1029,59 @@ async fn start(
         }
     }
 }
+/// Closed detail for M1: never return arbitrary tool output or journal text.
+fn git_version_found(message: &str) -> &str {
+    let found = message
+        .strip_prefix("git_version_unsupported: found Git ")
+        .and_then(|detail| detail.split_once(';').map(|(found, _)| found))
+        .unwrap_or("unknown");
+    if matches!(found, "unavailable" | "unknown")
+        || found.len() <= 64
+            && found.split('.').count() == 3
+            && found
+                .split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        found
+    } else {
+        "unknown"
+    }
+}
+
 fn job_value(worker: &Worker, job: Job, preview: Option<&Preview>) -> super::Result<Value> {
     let receipt = if job.state == State::Installed {
         Some(worker.receipt(&job.operation_id)?)
     } else {
         None
     };
-    let mut value = serde_json::to_value(&job)?;
+    // SPEC §15.3 / ADR 0044 §4: closed public summary, never serialize Job.
+    // Free-form worker errors can contain host paths; expose only their code.
+    let error = job.error.as_deref().map(|message| {
+        let code = message.split(':').next().unwrap_or("");
+        if !code.is_empty()
+            && code.len() <= 128
+            && code
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+        {
+            code
+        } else {
+            "installation_failed"
+        }
+    });
+    let mut value = json!({
+        "operation_id":job.operation_id,"spec_digest":job.spec_digest,
+        "plan_digest":job.plan_digest,"state":job.state,"limits":job.limits,
+        "charged":job.charged,"disk_bytes":job.disk_bytes,"error":error,
+        "git_version": if error == Some("git_version_unsupported") {
+            Some(json!({
+                "found":git_version_found(job.error.as_deref().unwrap_or("")),
+                "required":"2.37.0",
+            }))
+        } else {
+            None
+        },
+    });
     if let Some(preview) = preview {
         value["digest"] = json!(preview.digest);
         value["host_id"] = json!(preview.host_id);
@@ -930,12 +1125,6 @@ fn job_value(worker: &Worker, job: Job, preview: Option<&Preview>) -> super::Res
             ],
             "deployment_confirmation":"Required separately after registration and approval."
         });
-        let warnings: Vec<_> = receipt
-            .warnings
-            .iter()
-            .take(32)
-            .map(|warning| bounded_text(warning, 1024))
-            .collect();
         value["receipt"] = json!({
             "summary":true,
             "schema_version":receipt.schema_version,
@@ -953,10 +1142,8 @@ fn job_value(worker: &Worker, job: Job, preview: Option<&Preview>) -> super::Res
             "input_count":receipt.inputs.len(),
             "toolchain_entry_count":receipt.toolchain.len(),
             "settings_count":receipt.settings.len(),
-            "warnings":warnings,
             "warning_count":receipt.warnings.len(),
-            "warnings_truncated":receipt.warnings.len() > 32 || receipt.warnings.iter().any(|warning| warning.len() > 1024),
-            "complete_receipt_path":job.directory.join("receipt.complete.json"),
+            "warnings_truncated":!receipt.warnings.is_empty(),
         });
     }
     Ok(value)
@@ -983,8 +1170,21 @@ async fn handle(
         Request::Preview { spec_digest, files } => {
             preview(target, &dir, host_id, host, spec_digest, files)
         }
-        Request::Resolve { digest } => {
-            plan_value(&load_preview(target, &dir, host_id, None, Some(&digest))?)
+        Request::Resolve {
+            digest,
+            operation_id,
+        } => {
+            let preview = load_preview(
+                target,
+                &dir,
+                host_id,
+                operation_id.as_deref(),
+                digest.as_deref(),
+            )?;
+            let mut value = plan_value(&preview)?;
+            // Trusted control transport only; HTTP never exposes resolve.
+            value["directory"] = json!(preview.plan.destination);
+            Ok(value)
         }
         Request::ReadResult { digest, offset } => return read_result(&dir, &digest, offset),
         Request::Start {
@@ -1104,7 +1304,9 @@ async fn handle(
                             continue;
                         }
                         let operation = entry.file_name().to_string_lossy().into_owned();
-                        super::token(&operation)?;
+                        if super::token(&operation).is_err() {
+                            continue;
+                        }
                         if after_operation_id
                             .as_ref()
                             .is_some_and(|after| operation <= *after)
@@ -1145,6 +1347,7 @@ async fn handle(
             digest,
         } => reconcile_uninstall(target, &dir, host_id, &operation_id, &digest).await,
         Request::UninstallPreview { operation_id } => {
+            super::token(&operation_id)?;
             let usage = usage
                 .ok_or_else(|| Error::refuse("usage_unavailable"))?
                 .clone();
@@ -1368,4 +1571,4 @@ fn abandoned_value(preview: &Preview) -> Value {
 
 #[cfg(test)]
 #[path = "service_tests.rs"]
-mod tests;
+pub(crate) mod tests;

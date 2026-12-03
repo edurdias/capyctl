@@ -284,14 +284,15 @@ impl Store {
                 return Err(RepublishRefusal::NotRetired(dropped));
             }
         }
-        // ADR 0018 §4 (review decision I1): as at startup, an accepted
-        // publication clears the confirmed retirement of every profile it
-        // does not list, dropped now or earlier; one it still lists stays.
+        // ADR 0044 §5: removal fencing precedes every publication effect.
         if !crate::engine_install::document_available(&tx, &publication.host_id, &config.document)
             .map_err(|_| RepublishRefusal::Store)?
         {
             return Err(RepublishRefusal::Invalid);
         }
+        // ADR 0018 §4 (review decision I1): as at startup, an accepted
+        // publication clears the confirmed retirement of every profile it
+        // does not list, dropped now or earlier; one it still lists stays.
         clear_unlisted_confirmed(&tx, &publication.host_id, &config.document)?;
         tx.execute(
             "UPDATE approved_host_publications SET config_json=?2, boot_id=?3, fingerprint=?4, received_at_ms=?5 WHERE host_id=?1",

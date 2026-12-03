@@ -8,7 +8,7 @@ pub(super) fn read(
     directory: &Path,
 ) -> Result<EngineInstallUsage> {
     let mut usage = EngineInstallUsage::default();
-    let documents: Vec<String> = tx.prepare("SELECT config_json FROM approved_host_publications WHERE host_id=?1 UNION ALL SELECT profiles_json FROM engine_install_profiles WHERE host_id=?1")?
+    let documents: Vec<String> = tx.prepare("SELECT config_json FROM raw_host_publications WHERE host_id=?1 UNION ALL SELECT config_json FROM approved_host_publications WHERE host_id=?1 UNION ALL SELECT profiles_json FROM engine_install_profiles WHERE host_id=?1")?
         .query_map([host_id], |r| r.get(0))?.collect::<std::result::Result<_,_>>()?;
     for body in documents {
         let value: Value = serde_json::from_str(&body)?;

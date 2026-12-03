@@ -115,6 +115,33 @@ fn archive() -> Vec<u8> {
     bytes
 }
 
+/// A genuine successful service continuation, shared with registration tests.
+pub(crate) async fn completed_fixture() -> (Target, HostFacts, String, tempfile::TempDir) {
+    let fixture = Fixture::new().await;
+    start(
+        &fixture.target,
+        &state(&fixture.target).unwrap(),
+        "host-a",
+        fixture.worker(),
+        None,
+        fixture.digest(),
+        "tensorfold",
+    )
+    .await
+    .unwrap();
+    assert_eq!(fixture.terminal().await["state"], "installed");
+    let completion = snapshot_path(&fixture.target, fixture.operation()).join("completion.json");
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !completion.is_file() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let operation = fixture.operation().to_owned();
+    (fixture.target, fixture.host, operation, fixture._home)
+}
+
 #[tokio::test] // T58
 async fn inert_preview_retains_operation_inputs_and_resolves_by_host_bound_digest() {
     let fixture = Fixture::new().await;
@@ -127,7 +154,8 @@ async fn inert_preview_retains_operation_inputs_and_resolves_by_host_bound_diges
         "host-a",
         fixture.host.clone(),
         Request::Resolve {
-            digest: fixture.digest().into(),
+            digest: Some(fixture.digest().into()),
+            operation_id: None,
         },
         None,
     )
@@ -372,16 +400,18 @@ async fn admission_returns_before_artifact_and_reconnect_never_duplicates_or_reg
     assert!(done["receipt"].get("manifest").is_none());
     assert!(done["receipt"].get("installed_packages").is_none());
     assert!(done["receipt"]["manifest_entry_count"].as_u64().unwrap() > 0);
-    assert_eq!(
-        done["receipt"]["complete_receipt_path"],
-        fixture
-            .host
-            .install_root
-            .join(fixture.operation())
-            .join("receipt.complete.json")
-            .to_string_lossy()
-            .as_ref()
-    );
+    assert!(done["receipt"].get("complete_receipt_path").is_none());
+    for field in [
+        "home",
+        "directory",
+        "owner",
+        "process",
+        "scope",
+        "spawn_pending",
+        "boot",
+    ] {
+        assert!(done.get(field).is_none(), "{field}");
+    }
     assert_eq!(
         std::fs::read(
             fixture
@@ -820,6 +850,7 @@ async fn installation_list_pages_ids_before_loading_receipt_summaries() {
         assert_eq!(job.state, State::Installed);
         installed.push(saved.operation_id);
     }
+    std::fs::create_dir_all(fixture.host.install_root.join(".stray")).unwrap();
     installed.sort();
     let mut observed = Vec::new();
     let mut after = None;
@@ -840,6 +871,17 @@ async fn installation_list_pages_ids_before_loading_receipt_summaries() {
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0]["receipt"]["summary"], true);
         assert!(jobs[0]["receipt"].get("manifest").is_none());
+        for field in [
+            "home",
+            "directory",
+            "owner",
+            "process",
+            "scope",
+            "spawn_pending",
+            "boot",
+        ] {
+            assert!(jobs[0].get(field).is_none(), "{field}");
+        }
         observed.push(jobs[0]["operation_id"].as_str().unwrap().to_owned());
         after = page["next_operation_id"].as_str().map(str::to_owned);
         if after.is_none() {
@@ -1057,13 +1099,13 @@ async fn abandoned_operation_remains_closed_after_host_process_restart() {
             "--exact",
             "engine_install::service::tests::abandoned_restart_child",
         ])
-        .env("CAPYCTL_T56_RESTART_HOME", fixture._home.path())
+        .env("CAPYCTL_T58_RESTART_HOME", fixture._home.path())
         .env(
-            "CAPYCTL_T56_RESTART_HOST",
+            "CAPYCTL_T58_RESTART_HOST",
             serde_json::to_string(&fixture.host).unwrap(),
         )
-        .env("CAPYCTL_T56_RESTART_OPERATION", fixture.operation())
-        .env("CAPYCTL_T56_RESTART_DIGEST", fixture.digest());
+        .env("CAPYCTL_T58_RESTART_OPERATION", fixture.operation())
+        .env("CAPYCTL_T58_RESTART_DIGEST", fixture.digest());
     let output = tokio::task::spawn_blocking(move || child.output().unwrap())
         .await
         .unwrap();
@@ -1079,7 +1121,7 @@ async fn abandoned_operation_remains_closed_after_host_process_restart() {
 
 #[tokio::test] // T58: subprocess half of the actual host-restart regression.
 async fn abandoned_restart_child() {
-    let Some(home) = std::env::var_os("CAPYCTL_T56_RESTART_HOME") else {
+    let Some(home) = std::env::var_os("CAPYCTL_T58_RESTART_HOME") else {
         return;
     };
     let home = PathBuf::from(home);
@@ -1091,9 +1133,9 @@ async fn abandoned_restart_child() {
         socket: home.join("role.sock"),
     };
     let host: HostFacts =
-        serde_json::from_str(&std::env::var("CAPYCTL_T56_RESTART_HOST").unwrap()).unwrap();
-    let operation = std::env::var("CAPYCTL_T56_RESTART_OPERATION").unwrap();
-    let digest = std::env::var("CAPYCTL_T56_RESTART_DIGEST").unwrap();
+        serde_json::from_str(&std::env::var("CAPYCTL_T58_RESTART_HOST").unwrap()).unwrap();
+    let operation = std::env::var("CAPYCTL_T58_RESTART_OPERATION").unwrap();
+    let digest = std::env::var("CAPYCTL_T58_RESTART_DIGEST").unwrap();
     let value = handle(
         &target,
         "host-a",
@@ -1413,4 +1455,161 @@ fn held_out_engine_document_keeps_the_release_refusal() {
         "{code}: unavailable in this release"
     ))));
     assert_eq!(refusal.code, code);
+}
+
+#[tokio::test] // T58 / ADR 0044 §5: restart/status/list never mint completion evidence.
+async fn reconciled_job_cannot_publish_completion_and_resolve_keeps_private_usage_context() {
+    let fixture = Fixture::new().await;
+    let saved = load_preview(
+        &fixture.target,
+        &state(&fixture.target).unwrap(),
+        "host-a",
+        Some(fixture.operation()),
+        None,
+    )
+    .unwrap();
+    let mut job = fixture
+        .worker()
+        .install(
+            fixture.operation(),
+            &verified_snapshot(&fixture.target, &saved).unwrap(),
+            &saved.plan.digest,
+            Cancellation::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(job.state, State::Installed);
+    job.error = Some("failed at /home/me/private-state (pid 42)".into());
+    let summary = job_value(&fixture.worker(), job.clone(), Some(&saved)).unwrap();
+    assert_eq!(summary["error"], "installation_failed");
+    for field in [
+        "home",
+        "directory",
+        "owner",
+        "process",
+        "scope",
+        "spawn_pending",
+        "boot",
+    ] {
+        assert!(summary.get(field).is_none(), "{field}");
+    }
+    assert!(summary["receipt"].get("warnings").is_none());
+    assert!(summary["receipt"].get("complete_receipt_path").is_none());
+    job.error = Some(
+        "git_version_unsupported: found Git 2.34.1; source staging requires Git >= 2.37.0".into(),
+    );
+    let summary = job_value(&fixture.worker(), job, Some(&saved)).unwrap();
+    assert_eq!(summary["error"], "git_version_unsupported");
+    assert_eq!(
+        summary["git_version"],
+        json!({"found":"2.34.1","required":"2.37.0"})
+    );
+    let completion = snapshot_path(&fixture.target, fixture.operation()).join("completion.json");
+    assert!(!completion.exists());
+    assert_eq!(fixture.status().await["state"], "installed");
+    handle(
+        &fixture.target,
+        "host-a",
+        fixture.host.clone(),
+        Request::List {
+            after_operation_id: None,
+            limit: None,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(!completion.exists());
+    let resolved = handle(
+        &fixture.target,
+        "host-a",
+        fixture.host.clone(),
+        Request::Resolve {
+            digest: None,
+            operation_id: Some(fixture.operation().into()),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        resolved["directory"],
+        json!(fixture.host.install_root.join(fixture.operation()))
+    );
+
+    let (target, host, operation, _home) = completed_fixture().await;
+    let completion = snapshot_path(&target, &operation).join("completion.json");
+    std::fs::remove_file(&completion).unwrap();
+    handle(
+        &target,
+        "host-a",
+        host.clone(),
+        Request::Status {
+            operation_id: operation,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    handle(
+        &target,
+        "host-a",
+        host,
+        Request::List {
+            after_operation_id: None,
+            limit: None,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(!completion.exists());
+}
+
+#[tokio::test] // T58 / ADR 0044 §5: reject tokens before opening snapshot paths.
+async fn invalid_uninstall_operation_is_refused_before_snapshot_access() {
+    let fixture = Fixture::new().await;
+    let error = handle(
+        &fixture.target,
+        "host-a",
+        fixture.host.clone(),
+        Request::UninstallPreview {
+            operation_id: "../outside".into(),
+        },
+        Some(&Usage::default()),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(admin_error(error).code, "invalid_operation_id");
+}
+
+#[test] // T58: preserve the worker's Git refusal and measured version detail.
+fn git_version_refusal_keeps_typed_code_and_detail() {
+    let error = admin_error(Error::refuse(
+        "git_version_unsupported: found Git 2.34.1; source staging requires Git >= 2.37.0",
+    ));
+    assert_eq!(error.code, "git_version_unsupported");
+    assert!(error.to_string().contains("2.34.1"));
+    assert!(error.to_string().contains("2.37.0"));
+}
+
+#[test] // T58 / ADR 0044 §2: Git detail is closed, bounded and non-sensitive.
+fn git_version_summary_accepts_only_measured_versions_or_fixed_tokens() {
+    for (found, expected) in [
+        ("2.34.1", "2.34.1"),
+        ("unavailable", "unavailable"),
+        ("unknown", "unknown"),
+        ("/home/me/private", "unknown"),
+        ("2.34.1 /home/me/private", "unknown"),
+        ("2..1", "unknown"),
+        ("2.34.1\nprivate", "unknown"),
+    ] {
+        assert_eq!(
+            git_version_found(&format!(
+                "git_version_unsupported: found Git {found}; source staging requires Git >= 2.37.0"
+            )),
+            expected,
+        );
+    }
+    assert_eq!(git_version_found("arbitrary /home/me/private"), "unknown");
 }

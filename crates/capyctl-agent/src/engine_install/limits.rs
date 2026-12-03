@@ -1,7 +1,19 @@
 //! ADR 0044 §4 / SPEC §4.2: build owners have independent, capped budgets.
 use super::{Error, Result};
 use capyctl_config::engine_install::Limits;
-use std::path::{Path, PathBuf};
+use std::{
+    ffi::{CStr, CString},
+    fs::{File, OpenOptions},
+    io::{Read, Write},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::{
+            ffi::OsStrExt,
+            fs::{MetadataExt, OpenOptionsExt},
+        },
+    },
+    path::{Path, PathBuf},
+};
 
 pub struct Scope {
     pub path: PathBuf,
@@ -174,25 +186,62 @@ impl ScopeIdentity {
         })
     }
     pub fn populated(&self, operation: &str) -> Result<bool> {
+        self.owned(operation)?.populated()
+    }
+
+    pub(super) fn owned(&self, operation: &str) -> Result<OwnedScope> {
+        self.owned_under(operation, Path::new("/sys/fs/cgroup"))
+    }
+
+    fn owned_under(&self, operation: &str, root: &Path) -> Result<OwnedScope> {
         let expected = format!("capyctl-install-{operation}");
-        if self.path.components().any(|c| {
+        if self.path.components().any(|component| {
             !matches!(
-                c,
+                component,
                 std::path::Component::RootDir | std::path::Component::Normal(_)
             )
-        }) {
-            return Err(Error::refuse("cgroup_ownership_unknown"));
-        }
-        if !self.path.starts_with("/sys/fs/cgroup")
-            || self.path.file_name().is_none_or(|n| n != expected.as_str())
+        }) || !self.path.starts_with(root)
+            || self
+                .path
+                .file_name()
+                .is_none_or(|name| name != expected.as_str())
         {
             return Err(Error::refuse("cgroup_ownership_unknown"));
         }
-        let current = Self::read(&self.path)?;
-        if current.inode != self.inode || current.device != self.device {
+        // SPEC §4.2 / ADR 0044 §4: retain the verified directory descriptor
+        // through events/kill, never re-open a possibly replaced path to signal.
+        let mut directory = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(root)?;
+        for component in self
+            .path
+            .strip_prefix(root)
+            .map_err(|_| Error::refuse("cgroup_ownership_unknown"))?
+            .components()
+        {
+            let name = CString::new(component.as_os_str().as_bytes())
+                .map_err(|_| Error::refuse("cgroup_ownership_unknown"))?;
+            directory = scope_file(&directory, &name, libc::O_RDONLY | libc::O_DIRECTORY)?;
+        }
+        let metadata = directory.metadata()?;
+        if metadata.ino() != self.inode || metadata.dev() != self.device {
             return Err(Error::refuse("cgroup_ownership_unknown"));
         }
-        let events = std::fs::read_to_string(self.path.join("cgroup.events"))?;
+        Ok(OwnedScope(directory))
+    }
+}
+
+pub(super) struct OwnedScope(File);
+impl OwnedScope {
+    pub fn populated(&self) -> Result<bool> {
+        let mut events = String::new();
+        scope_file(&self.0, c"cgroup.events", libc::O_RDONLY)?
+            .take(4097)
+            .read_to_string(&mut events)?;
+        if events.len() > 4096 {
+            return Err(Error::refuse("cgroup_ownership_unknown"));
+        }
         match events
             .lines()
             .find_map(|line| line.strip_prefix("populated "))
@@ -202,11 +251,86 @@ impl ScopeIdentity {
             _ => Err(Error::refuse("cgroup_ownership_unknown")),
         }
     }
+
+    pub fn kill(&self) -> Result<()> {
+        scope_file(&self.0, c"cgroup.kill", libc::O_WRONLY)?.write_all(b"1")?;
+        Ok(())
+    }
+}
+
+fn scope_file(parent: &File, name: &CStr, flags: libc::c_int) -> Result<File> {
+    // SAFETY: the descriptor and terminated name remain live; no creation.
+    let fd = unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            name.as_ptr(),
+            flags | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    // SAFETY: openat returned one owned descriptor.
+    Ok(unsafe { File::from_raw_fd(fd) })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] // T57: identity evidence, not real cgroup enforcement.
+    fn scope_identity_rejects_replacement_wrong_location_and_symlinked_ancestors() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("capyctl-install-test");
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("cgroup.events"), "populated 1\n").unwrap();
+        std::fs::write(path.join("cgroup.kill"), "").unwrap();
+        let identity = ScopeIdentity::read(&path).unwrap();
+        let owned = identity.owned_under("test", root.path()).unwrap();
+        assert!(owned.populated().unwrap());
+        owned.kill().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(path.join("cgroup.kill")).unwrap(),
+            "1"
+        );
+        assert!(identity.owned_under("other", root.path()).is_err());
+        assert!(identity.owned("test").is_err());
+        for forged in [
+            ScopeIdentity {
+                inode: identity.inode.wrapping_add(1),
+                ..identity.clone()
+            },
+            ScopeIdentity {
+                device: identity.device.wrapping_add(1),
+                ..identity.clone()
+            },
+        ] {
+            assert!(forged.owned_under("test", root.path()).is_err());
+        }
+        std::fs::rename(&path, root.path().join("old")).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(identity.owned_under("test", root.path()).is_err());
+        std::fs::remove_dir(&path).unwrap();
+        std::os::unix::fs::symlink(root.path().join("old"), &path).unwrap();
+        assert!(identity.owned_under("test", root.path()).is_err());
+        let alias = root.path().join("alias");
+        std::os::unix::fs::symlink(root.path(), &alias).unwrap();
+        let mut aliased = identity.clone();
+        aliased.path = alias.join("old/../capyctl-install-test");
+        assert!(aliased.owned_under("test", root.path()).is_err());
+        std::fs::create_dir(root.path().join("nested")).unwrap();
+        let nested = root.path().join("nested/capyctl-install-test");
+        std::fs::rename(root.path().join("old"), &nested).unwrap();
+        let mut linked = ScopeIdentity::read(&nested).unwrap();
+        linked.path = alias.join("nested/capyctl-install-test");
+        assert!(linked.owned_under("test", root.path()).is_err());
+        std::fs::write(nested.join("cgroup.events"), "populated unknown\n").unwrap();
+        assert!(ScopeIdentity::read(&nested)
+            .unwrap()
+            .owned_under("test", root.path())
+            .unwrap()
+            .populated()
+            .is_err());
+    }
     #[test] // T57: run explicitly on an account with delegated cgroup-v2 controls.
     #[ignore = "requires writable delegated cgroup-v2 memory, swap, CPU, process controls and cgroup.kill"]
     fn delegated_scope_has_enforced_limits_when_available() {

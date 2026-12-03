@@ -87,6 +87,7 @@ async fn owned_log_is_bounded_and_redacted() {
         job: &mut job,
         dir: &dir,
         cancel: Arc::new(AtomicBool::new(false)),
+        lease: None,
         deadline: Instant::now() + Duration::from_secs(5),
         scope: None,
         log: Vec::new(),
@@ -132,6 +133,7 @@ async fn cgroup_oom_stops_only_the_install_worker() {
         job: &mut job,
         dir: &dir,
         cancel: Arc::new(AtomicBool::new(false)),
+        lease: None,
         deadline: Instant::now() + Duration::from_secs(5),
         scope: Some(scope.path.clone()),
         log: Vec::new(),
@@ -195,6 +197,7 @@ async fn strict_scope_denies_network_and_outside_writes() {
         job: &mut job,
         dir: &dir,
         cancel: Arc::new(AtomicBool::new(false)),
+        lease: None,
         deadline: Instant::now() + Duration::from_secs(5),
         scope: Some(scope.path.clone()),
         log: Vec::new(),
@@ -224,13 +227,15 @@ fn exact_context_preserves_header_like_content_and_line_endings() {
         bytes,
         targets: vec!["message.txt".into()],
     };
-    verify_patch_context(&dir, &patch).unwrap();
+    verify_patch_context(&dir, &patch, &mut PatchBudget::default(), &|| Ok(())).unwrap();
     dir.write(Path::new("source/message.txt"), b"-- before\r\nlast\r\n")
         .unwrap();
-    assert!(verify_patch_context(&dir, &patch)
-        .unwrap_err()
-        .to_string()
-        .contains("patch_context_mismatch"));
+    assert!(
+        verify_patch_context(&dir, &patch, &mut PatchBudget::default(), &|| Ok(()))
+            .unwrap_err()
+            .to_string()
+            .contains("patch_context_mismatch")
+    );
 }
 
 #[test] // T57
@@ -279,16 +284,20 @@ fn source_links_resolve_from_pinned_text_without_following_host_paths() {
             symlink: Some(target.into()),
         }
     }
-    validate_source_links(&[link("python/template", "../shared/generated.h")]).unwrap();
-    assert!(validate_source_links(&[link("outside", "/home/me/manual")]).is_err());
+    validate_source_links(&[link("python/template", "../shared/generated.h")], &|| {
+        Ok(())
+    })
+    .unwrap();
+    assert!(validate_source_links(&[link("outside", "/home/me/manual")], &|| Ok(())).is_err());
+    assert!(validate_source_links(
+        &[link("a/x", ".."), link("a/y", "x/../outside")],
+        &|| Ok(())
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("source_symlink_escape"));
     assert!(
-        validate_source_links(&[link("a/x", ".."), link("a/y", "x/../outside")])
-            .unwrap_err()
-            .to_string()
-            .contains("source_symlink_escape")
-    );
-    assert!(
-        validate_source_links(&[link("one", "two"), link("two", "one")])
+        validate_source_links(&[link("one", "two"), link("two", "one")], &|| Ok(()))
             .unwrap_err()
             .to_string()
             .contains("source_symlink_cycle")
@@ -399,7 +408,9 @@ fn exact_patch_context_rejects_existing_context_at_a_different_offset() {
         targets: vec!["message.txt".into()],
     };
     assert_eq!(
-        verify_patch_context(&dir, &patch).unwrap_err().to_string(),
+        verify_patch_context(&dir, &patch, &mut PatchBudget::default(), &|| Ok(()))
+            .unwrap_err()
+            .to_string(),
         "patch_context_mismatch"
     );
 }
@@ -484,8 +495,20 @@ fn patches_with_overlapping_suffixes_are_checked_by_declared_index() {
         lock: None,
         spec_digest: "a".repeat(64),
     };
-    inspect_patch_context(&dir, &verified, 1).unwrap();
-    assert!(inspect_patch_context(&dir, &verified, 0).is_err());
+    verify_patch_context(
+        &dir,
+        &verified.patches[1],
+        &mut PatchBudget::default(),
+        &|| Ok(()),
+    )
+    .unwrap();
+    assert!(verify_patch_context(
+        &dir,
+        &verified.patches[0],
+        &mut PatchBudget::default(),
+        &|| Ok(())
+    )
+    .is_err());
 }
 
 #[test] // T57
@@ -570,4 +593,368 @@ fn a_reused_process_identity_is_never_signalled_or_cleaned_up() {
     assert_eq!(reconciled.state, State::OutcomeUnknown);
     assert!(reconciled.charged);
     assert!(dir.open_file(Path::new("source/keep")).is_ok());
+}
+
+#[derive(Default)]
+struct NoNetworkInputs(std::sync::atomic::AtomicUsize);
+#[async_trait::async_trait]
+impl InputProvider for NoNetworkInputs {
+    async fn artifact(&self, _: &str, _: &Path, _: u64) -> Result<()> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Err(Error::refuse("unexpected_artifact_request"))
+    }
+    async fn source_bundle(&self, _: &str, _: &str, _: &Path, _: u64) -> Result<bool> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Err(Error::refuse("unexpected_source_request"))
+    }
+}
+
+#[test] // T57 / ADR 0044 §2: curloptResolve exists starting at Git 2.37.
+fn git_address_pinning_requires_a_measured_supported_version() {
+    for version in ["2.37.0", "2.37.5.windows.1", "2.48.1", "3.0.0"] {
+        require_pinned_git(&format!("git version {version}")).unwrap();
+    }
+    for version in ["1.99.0", "2.36.9", "2.34.1.ubuntu.1"] {
+        let error = require_pinned_git(&format!("git version {version}"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.starts_with("git_version_unsupported: found Git "));
+        assert!(error.ends_with("; source staging requires Git >= 2.37.0"));
+    }
+    assert_eq!(
+        require_pinned_git("untrusted output\n/home/me/private")
+            .unwrap_err()
+            .to_string(),
+        "git_version_unsupported: found Git unknown; source staging requires Git >= 2.37.0"
+    );
+}
+
+#[tokio::test] // T57: even an undeclared Git is measured before any source/artifact provider.
+async fn old_trusted_git_refuses_before_any_fetch_download_or_staging() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let mut worker = worker(home.path());
+    let tools = home.path().join("trusted-tools");
+    std::fs::create_dir(&tools).unwrap();
+    std::fs::set_permissions(&tools, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(tools.join("git"),
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$0.calls\"\n[ \"$#\" = 1 ] && [ \"$1\" = --version ] || exit 91\n[ -z \"${GIT_CONFIG_COUNT+x}\" ] && [ -z \"${PIP_INDEX_URL+x}\" ] || exit 92\nprintf 'git version 2.34.1\\n'\n"
+    ).unwrap();
+    std::fs::set_permissions(tools.join("git"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    worker.host.tool_directories = vec![tools.clone()];
+    let inputs = Arc::new(NoNetworkInputs::default());
+    worker.inputs = inputs.clone();
+    let value = serde_json::json!({
+        "kind":"engine_install","schema_version":1,"engine":"vllm",
+        "platform":worker.host.platform,
+        "source":{"git":"https://example.invalid/source.git","commit":"a".repeat(40)},
+        "build":{"backend":"cmake","tools":[{"name":"cmake","version":"3.25.0"}],
+            "cmake":{"build_type":"Release"},
+            "limits":{"memory":"64MiB","swap":"0GiB","cpus":1,"timeout":"5s","disk":"16MiB","processes":32}}
+    });
+    let file = home.path().join("engine.yaml");
+    std::fs::write(&file, value.to_string()).unwrap();
+    let verified = spec::load(&file).unwrap();
+    assert!(!verified
+        .document
+        .build
+        .tools
+        .iter()
+        .any(|tool| tool.name == spec::ToolName::Git));
+    let host = worker.host_facts().await.unwrap();
+    let plan = spec::preview_for_operation(&verified, &host, "oldgit").unwrap();
+    // T57 / ADR 0044 §4: receipt build settings keep the locked tool PATH,
+    // rather than accidentally copying the source-only trusted Git PATH.
+    let mut split_paths = plan.clone();
+    let build_path = format!(
+        "{}/tools/payload/bin:{}",
+        plan.destination.display(),
+        plan.invocations[0].env["PATH"]
+    );
+    split_paths
+        .invocations
+        .iter_mut()
+        .find(|invocation| invocation.argv[0] != "git")
+        .unwrap()
+        .env
+        .insert("PATH".into(), build_path.clone());
+    assert_eq!(
+        empty_receipt(&split_paths, &job(&plan.destination)).settings["PATH"],
+        build_path
+    );
+    let (result, completion) = worker
+        .install_with_completion("oldgit", &verified, &plan.digest, Cancellation::default())
+        .await
+        .unwrap();
+    assert!(completion.is_none());
+    assert_eq!(result.state, State::Failed);
+    assert_eq!(
+        result.error.as_deref(),
+        Some("git_version_unsupported: found Git 2.34.1; source staging requires Git >= 2.37.0")
+    );
+    assert_eq!(inputs.0.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        std::fs::read_to_string(tools.join("git.calls")).unwrap(),
+        "--version\n"
+    );
+    for name in [
+        "downloads",
+        "source",
+        "fetch-source",
+        "patches",
+        "home",
+        "tmp",
+        "cache",
+        "wheels",
+    ] {
+        assert!(
+            !result.directory.join(name).exists(),
+            "{name} was staged before the Git gate"
+        );
+    }
+}
+
+#[tokio::test] // T57: package-only/artifact/source plans screen every actual pip index.
+async fn every_pip_index_is_screened_independently_of_artifact_and_source() {
+    let home = tempfile::tempdir().unwrap();
+    let mut worker = worker(home.path());
+    worker.host.python = Some(spec::PythonAvailable {
+        executable: "/usr/bin/python3".into(),
+        version: "3.12.0".into(),
+    });
+    let inputs = Arc::new(NoNetworkInputs::default());
+    worker.inputs = inputs.clone();
+    for (number, artifact, source) in [(0, false, false), (1, true, false), (2, true, true)] {
+        let mut value = serde_json::json!({
+            "kind":"engine_install","schema_version":1,"engine":"vllm","platform":worker.host.platform,
+            "python":{"version":"3.12.0"},
+            "package":{"name":"vllm","version":"0.0.1","index":"primary"},
+            "package_indexes":[
+                {"id":"primary","url":"https://93.184.216.34/simple"},
+                {"id":"secondary","url":"https://1.1.1.1/simple"}
+            ],
+            "build":{"backend":"python_wheel","limits":{
+                "memory":"64MiB","swap":"0GiB","cpus":1,"timeout":"5s","disk":"16MiB","processes":32}}
+        });
+        let payload = serde_json::json!({
+            "url":"https://example.invalid/payload.whl","bytes":3,"sha256":"a".repeat(64)
+        });
+        if artifact {
+            value["package"]["artifact"] = payload.clone();
+        }
+        if source {
+            value.as_object_mut().unwrap().remove("package");
+            value["source"] = serde_json::json!({
+                "git":"https://example.invalid/source.git","commit":"a".repeat(40)
+            });
+            value["build"]["packages"] = serde_json::json!([{
+                "name":"build","version":"1.2.3","index":"secondary","artifact":payload
+            }]);
+        }
+        let file = home.path().join("engine.yaml");
+        std::fs::write(&file, value.to_string()).unwrap();
+        let verified = spec::load(&file).unwrap();
+        let plan = spec::preview_for_operation(&verified, &worker.host, "indexes").unwrap();
+        let indexes = pip_index_urls(&plan.invocations).unwrap();
+        assert_eq!(indexes.len(), if source { 2 } else { 1 });
+        for (index_number, index) in indexes.into_iter().enumerate() {
+            // Leave artifact/source metadata unchanged: screening follows argv.
+            let mut tested = plan.clone();
+            for invocation in &mut tested.invocations {
+                for argument in &mut invocation.argv {
+                    if argument == index {
+                        *argument = "https://127.0.0.1/simple".into();
+                    }
+                }
+            }
+            let path = home.path().join(format!("case-{number}-{index_number}"));
+            let dir = safe_fs::Directory::create(&path).unwrap();
+            let mut record = job(&path);
+            let mut runner = process::Runner {
+                job: &mut record,
+                dir: &dir,
+                cancel: Arc::new(AtomicBool::new(false)),
+                lease: None,
+                deadline: Instant::now() + Duration::from_secs(5),
+                scope: None,
+                log: Vec::new(),
+                last_output: Vec::new(),
+            };
+            let error = worker
+                .execute(&verified, &tested, &mut runner)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("non-public origin requires explicit host mirror policy"),
+                "{error}"
+            );
+            assert_eq!(inputs.0.load(Ordering::Relaxed), 0);
+            assert!(!path.join("downloads").exists());
+            assert!(runner.log.is_empty());
+        }
+    }
+}
+
+#[test] // T57: tiny thresholds cover both repeated-header and cumulative job work.
+fn runtime_patch_inspection_has_per_patch_and_per_job_byte_budgets() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = safe_fs::Directory::create(&home.path().join("job")).unwrap();
+    dir.create_dir(Path::new("source")).unwrap();
+    dir.write(Path::new("source/message"), b"before\n").unwrap();
+    let bytes = b"diff --git a/message b/message\n--- a/message\n+++ b/message\n@@ -1 +1 @@\n-before\n+after\n".to_vec();
+    let patch = spec::VerifiedPatch {
+        declaration: spec::Patch {
+            path: "change.diff".into(),
+            strip: 1,
+            sha256: digest(&bytes),
+        },
+        bytes,
+        targets: vec!["message".into()],
+    };
+    let inspected = patch.bytes.len() as u64 + 7;
+    let mut per_patch = PatchBudget {
+        remaining: inspected * 3,
+        per_patch: inspected - 1,
+    };
+    assert_eq!(
+        verify_patch_context(&dir, &patch, &mut per_patch, &|| Ok(()))
+            .unwrap_err()
+            .to_string(),
+        "patch_inspection_limit"
+    );
+    let mut cumulative = PatchBudget {
+        remaining: inspected * 2 - 1,
+        per_patch: inspected,
+    };
+    verify_patch_context(&dir, &patch, &mut cumulative, &|| Ok(())).unwrap();
+    assert_eq!(
+        verify_patch_context(&dir, &patch, &mut cumulative, &|| Ok(()))
+            .unwrap_err()
+            .to_string(),
+        "patch_inspection_limit"
+    );
+    let mut repeated = patch.clone();
+    repeated.bytes.extend_from_slice(&patch.bytes);
+    let mut budget = PatchBudget {
+        remaining: u64::MAX,
+        per_patch: repeated.bytes.len() as u64 + 7,
+    };
+    assert_eq!(
+        verify_patch_context(&dir, &repeated, &mut budget, &|| Ok(()))
+            .unwrap_err()
+            .to_string(),
+        "patch_inspection_limit"
+    );
+    for reason in ["cancelled", "timeout"] {
+        let calls = std::cell::Cell::new(0);
+        let result = verify_patch_context(&dir, &patch, &mut PatchBudget::default(), &|| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 7 {
+                Err(std::io::Error::other(reason))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(result.unwrap_err().to_string().ends_with(reason));
+        assert_eq!(calls.get(), 7);
+    }
+}
+
+#[tokio::test] // T57: dropping an async owner cannot unlock an active blocking writer.
+async fn aborted_async_phase_retains_ownership_until_blocking_work_stops() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("job");
+    let dir = safe_fs::Directory::create(&path).unwrap();
+    dir.write(Path::new(".lock"), b"").unwrap();
+    let lock = Lock::acquire(&dir, Path::new(".lock"), false)
+        .unwrap()
+        .unwrap();
+    let lease = lock.0.clone();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let task_cancel = cancel.clone();
+    let task_path = path.clone();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let (finished_tx, finished_rx) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(async move {
+        let directory = safe_fs::Directory::open(&task_path).unwrap();
+        let mut record = job(&task_path);
+        let runner = process::Runner {
+            job: &mut record,
+            dir: &directory,
+            cancel: task_cancel,
+            lease: Some(lease),
+            deadline: Instant::now() + Duration::from_secs(5),
+            scope: None,
+            log: Vec::new(),
+            last_output: Vec::new(),
+        };
+        runner
+            .blocking(move |control| {
+                started_tx.send(()).unwrap();
+                release_rx.blocking_recv().unwrap();
+                let result = control.check().map_err(Error::from).and_then(|()| {
+                    control
+                        .dir
+                        .write(Path::new("late-output"), b"must not be written")?;
+                    Ok(())
+                });
+                finished_tx.send(()).unwrap();
+                result
+            })
+            .await
+    });
+    drop(lock);
+    started_rx.await.unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert!(Lock::acquire(&dir, Path::new(".lock"), true)
+        .unwrap()
+        .is_none());
+    cancel.store(true, Ordering::Release);
+    release_tx.send(()).unwrap();
+    finished_rx.await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        if Lock::acquire(&dir, Path::new(".lock"), true)
+            .unwrap()
+            .is_some()
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "blocking work retained its lock after stopping"
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert!(!path.join("late-output").exists());
+}
+
+#[test] // T57: completion hashes stream canonical bytes and poll cancellation.
+fn manifest_digest_streams_without_changing_identity_or_cancellation() {
+    let entries = vec![
+        safe_fs::Entry {
+            path: "prefix/file".into(),
+            bytes: 1,
+            sha256: Some("a".repeat(64)),
+            symlink: None,
+        };
+        2048
+    ];
+    let expected = digest(&serde_json::to_vec(&entries).unwrap());
+    assert_eq!(manifest_digest(&entries, &|| Ok(())).unwrap(), expected);
+    let checks = std::cell::Cell::new(0);
+    let error = manifest_digest(&entries, &|| {
+        checks.set(checks.get() + 1);
+        if checks.get() > 1 {
+            Err(std::io::Error::other("cancelled"))
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap_err();
+    assert_eq!(error.to_string(), "installation I/O: cancelled");
+    assert!(checks.get() > 1);
 }

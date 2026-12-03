@@ -180,15 +180,19 @@ pub fn publish(
     state
         .store()
         .publish_host_configuration_with_launch_claims(&publication, claims)
-        .map_err(|_| PublicationError {
-            // ADR 0044 §5: keep the control channel available to reconcile a
-            // lost uninstall reply, without publishing executable authority.
-            reason: state
-                .store()
-                .engine_install_document_fenced(host_id, &config.document)
-                .ok()
-                .filter(|fenced| *fenced)
-                .map(|_| "installation_fenced".to_owned()),
+        .map_err(|_| {
+            let mut runnable = config.document.clone();
+            capyctl_config::registration::filter_runtime_profiles(&mut runnable);
+            PublicationError {
+                // ADR 0044 §5: keep the control channel available to reconcile a
+                // lost uninstall reply, without publishing executable authority.
+                reason: state
+                    .store()
+                    .engine_install_document_fenced(host_id, &runnable)
+                    .ok()
+                    .filter(|fenced| *fenced)
+                    .map(|_| "installation_fenced".to_owned()),
+            }
         })?;
     // ADR 0033 §§9, 10 (lifecycle design §9): a host that publishes
     // `lmcache: off` or `retention: zero` has every instance there whose
@@ -641,6 +645,28 @@ mod tests {
         ).unwrap();
         let refusal = publish(&lab.state, host, &inventory).unwrap_err();
         assert_eq!(refusal.reason.as_deref(), Some("installation_fenced"));
+        // T49 T58: a held-out raw profile cannot misattribute another
+        // publication refusal to a fence ignored by the runnable document.
+        let mut held_out = config.clone();
+        held_out["runtime_profiles"]["local"]["engine"] = json!("tensorrt-llm");
+        let mut rejected = inventory.clone();
+        rejected.approved_host_config_json = held_out.to_string();
+        rejected.policy_fingerprint =
+            capyctl_config::remote_resources::policy_fingerprint(&held_out);
+        lab.sql
+            .execute(
+                "UPDATE enrolled_hosts SET revoked=1 WHERE host_id=?1",
+                [host],
+            )
+            .unwrap();
+        let unrelated = publish(&lab.state, host, &rejected).unwrap_err();
+        assert_ne!(unrelated.reason.as_deref(), Some("installation_fenced"));
+        lab.sql
+            .execute(
+                "UPDATE enrolled_hosts SET revoked=0 WHERE host_id=?1",
+                [host],
+            )
+            .unwrap();
         lab.state
             .lock()
             .unwrap()

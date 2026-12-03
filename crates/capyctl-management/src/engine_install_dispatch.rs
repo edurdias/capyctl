@@ -142,7 +142,13 @@ async fn admit(
                 bytes(&plan["limits"], "memory")?,
                 bytes(&plan["limits"], "disk")?,
             )
-            .map_err(failure)
+            .map_err(|error| match error {
+                capyctl_store::engine_install::EngineInstallStoreError::Initializing => Failure {
+                    code: "installation_busy".into(),
+                    message: "A deployment is initializing on this host; wait for it to finish before installing an engine".into(),
+                },
+                error => failure(error),
+            })
     })
     .await
     .map_err(failure)?
@@ -488,14 +494,6 @@ pub async fn execute(
         admit(owner.clone(), host.clone(), plan, capacity).await?;
         // Inspect only after start resolves, never while it is in flight.
         let result = transport(request, EngineInstallUsage::default()).await;
-        if let Err(error) = &result {
-            if matches!(
-                error.code.as_str(),
-                "confirmation_required" | "confirmation_stale"
-            ) {
-                return result;
-            }
-        }
         // ADR 0044 §4: only host-verified terminal outcomes release owners.
         watch(owner.clone(), host.clone(), id, transport.clone(), false);
         let value = result?;
@@ -514,7 +512,14 @@ pub async fn execute(
             settle(owner, host, status.clone()).await?;
             return Ok(status);
         }
-        let directory = PathBuf::from(text(job, "directory")?);
+        // ADR 0044 §5: public status omits host paths; only the trusted
+        // control-only resolver supplies the authoritative uninstall location.
+        let resolved = transport(
+            json!({"action":"resolve","operation_id":id}),
+            EngineInstallUsage::default(),
+        )
+        .await?;
+        let directory = PathBuf::from(text(&resolved, "directory")?);
         let mut usage = usage(owner.clone(), host.clone(), id.clone(), directory.clone()).await?;
         if action == "uninstall" {
             // The host validates the retained nonce-bound preview under its

@@ -375,9 +375,17 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     reason: 'The installation operation ID is not valid.',
     action: 'Use the exact operation ID returned by the preview.',
   },
+  installation_failed: {
+    reason: 'The engine installation failed on its host.',
+    action: 'Inspect the private completion record on that host, fix the cause and review a new preview before starting another installation.',
+  },
+  git_version_unsupported: {
+    reason: 'The host’s Git cannot safely fetch the installation source.',
+    action: 'Provide trusted Git 2.37 or newer outside CapyCTL, then request a new installation preview. Check the found version in the operation details.',
+  },
   installation_busy: {
-    reason: 'The host lacks build room or another installation change holds its directory.',
-    action: 'Check the operation status and available memory and disk space before trying again.',
+    reason: 'The host is initializing a model, lacks build room or is changing another installation.',
+    action: 'Wait for model initialization to finish, then check the operation status and available memory and disk space before trying again.',
   },
   installation_in_use: {
     reason: 'The installation is still used by a registered engine, a running process or a parked model.',

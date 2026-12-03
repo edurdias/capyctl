@@ -75,8 +75,9 @@ whether memory was released, it keeps counting it as used.
 
 ## What CapyCTL never does
 
-- It does not install engines. You register the vLLM, SGLang, TensorFold, llama.cpp
-  or other server you already have with `capyctl engine add`.
+- It never installs an engine implicitly. In 0.3.0, user-local preparation needs
+  its own preview and confirmation. Registration with `capyctl engine add` and
+  deployment remain separate actions; existing manual installations still work.
 - It does not touch GPU drivers, CUDA or system packages.
 - It does not expose engines. They listen on loopback with a key made for each
   launch; the endpoint is the only way in.

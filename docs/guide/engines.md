@@ -15,9 +15,10 @@ as registration and launch. It is not an available installation choice.
 
 ## Prepare an engine
 
-This feature is for the release after 0.2.0. Installation, registration with
-approvals, and deployment are three separate confirmations. Start the standalone
-role, or select your server context and a host, then preview a closed `engine.yaml`:
+Engine preparation is available in **0.3.0**, not a 0.2.x patch. Installation,
+registration with approvals, and deployment are three separate confirmations.
+Start the standalone role, or select your server context and a host, then preview
+a closed `engine.yaml`:
 
 ```bash
 capyctl engine install --file engine.yaml
@@ -30,11 +31,22 @@ version check, metadata hook or installer. It does retain verified input data
 on the selected host. No system packages, drivers or CUDA toolkits are installed.
 Missing prerequisites need your attention outside CapyCTL.
 
-Standard mode is the lighter default. Upstream build code has your host user's
-filesystem and network access; a virtual environment is not a sandbox.
-When delegated resource controls are unavailable, the plan warns that bounded
-parallelism is not an enforced memory ceiling. Strict mode is optional and
-requires its complete lock, enforced limits and offline confinement.
+Standard mode is the lighter default. The description's build code runs as your
+host user and can access your files and CapyCTL's own role credentials, and fetch
+from anywhere. A virtual environment is not a sandbox. Package indexes are
+address-screened first, but pip's later DNS, redirects and index links are not
+pinned to those checked addresses. Strict mode is optional and requires a complete
+lock, enforced limits and offline confinement.
+
+The installer always has a wall-clock deadline, at most one hour. Memory is capped
+only where the role has delegated resource controls. Without them compilation
+uses at most two jobs and can exhaust host memory. The enforcement tests are
+ignored for missing prerequisites, and that enforcement path has never run.
+Source fetches require Git 2.37 or newer; the confirmed job checks the actual Git
+before contacting the network. Preview does not run that check.
+Source commands use protected host tool directories; downloaded tool payloads
+cannot replace that Git. Receipts distinguish source Git from a separately
+locked build Git.
 
 Confirm the digest from that preview, then answer the terminal confirmation:
 
@@ -46,6 +58,10 @@ For automation, add `--yes`; it still requires `--confirm DIGEST`. The command
 returns after durable admission, not after a potentially long build. Keep the
 operation ID and inspect it after a disconnected response; do not submit a new
 preview as a retry.
+
+Do not inspect status before confirming a preview you intend to use. Status or
+cancellation of an operation that never started durably abandons that preview.
+If that happens, request and confirm a new one.
 
 ```bash
 capyctl engine install status OPERATION
@@ -62,6 +78,11 @@ Unavailable observations or insufficient room refuse admission with a reason.
 Cancellation waits for verified worker exit before releasing the build's memory;
 uncertain ownership keeps the charge. Retained installation and diagnostic bytes
 keep their disk accounting until removal.
+
+Installation admission refuses while a deployment on that host is initializing.
+The reverse is not enforced: a model start is not held back by a running
+installer. On a small machine, do not start a model during installation or run
+cold builds together on the same memory pool.
 
 After success, status prints the exact `capyctl engine add PATH --name NAME`
 command. CapyCTL does not run it. Registration still measures the installed

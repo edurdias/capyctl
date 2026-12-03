@@ -467,6 +467,28 @@ mod tests {
         assert!(!violations);
     }
 
+    // T33 T58: pre-rebase development artifacts are not released upgrade inputs.
+    #[test]
+    fn installer_migration_refuses_unstamped_development_tables() {
+        let conn = Connection::open_in_memory().unwrap();
+        apply_through(&conn, 66).unwrap();
+        conn.execute_batch("CREATE TABLE engine_install_charges(unreleased TEXT);")
+            .unwrap();
+        assert!(apply(&conn).is_err());
+        let version: i64 = conn
+            .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(version, 66);
+        let raw: i64 = conn
+            .query_row("SELECT COUNT(*) FROM raw_host_publications", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(raw, 0);
+    }
+
     // T33: ambiguous pre-release version stamps never select a released
     // migration, including when no migration would otherwise be needed.
     #[test]

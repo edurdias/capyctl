@@ -1194,6 +1194,12 @@ fn namespace_upgrade_preserves_owned_reservations_grants_and_epoch() {
         .unwrap();
     // Recreate the populated pre-namespace schema shape. Ownership bytes are
     // deliberately opaque here: the migration must not reinterpret their digest.
+    store
+        .conn
+        .execute_batch(include_str!(
+            "../../tests/fixtures/without-installer-v67.sql"
+        ))
+        .unwrap();
     store.conn.execute_batch("DROP TABLE host_publication_migrations; DROP TABLE engine_config_migrations; DROP TABLE remote_binding_ingress; DROP TABLE managed_configuration_sources; DROP TABLE approved_host_publications; DROP TABLE host_certificate_renewals; DROP TABLE host_enrollment_transactions; DROP TABLE host_certificates; DROP TABLE enrolled_hosts; DROP TABLE host_invitations; DROP TABLE host_resource_keys; DROP TABLE host_resource_namespaces; DELETE FROM schema_migrations WHERE version>=16;
         INSERT INTO deployments(id,name,kind,desired_state,admission_enabled,suspended,current_generation,schema_version,revision) VALUES('kept','kept','model','ready',0,0,8,1,3);
         INSERT INTO operations(id,deployment_id,kind,state) VALUES('op-kept','kept','initialize','running');
@@ -1239,6 +1245,12 @@ fn ambiguous_legacy_namespace_requires_reconciliation() {
     let session = store.begin_coordinator_session().unwrap();
     store
         .import_resource_policy(&session, &host(), &observations(), 11_000)
+        .unwrap();
+    store
+        .conn
+        .execute_batch(include_str!(
+            "../../tests/fixtures/without-installer-v67.sql"
+        ))
         .unwrap();
     store.conn.execute_batch("DROP TABLE host_publication_migrations; DROP TABLE engine_config_migrations; DROP TABLE remote_binding_ingress; DROP TABLE managed_configuration_sources; DROP TABLE approved_host_publications; DROP TABLE host_certificate_renewals; DROP TABLE host_enrollment_transactions; DROP TABLE host_certificates; DROP TABLE enrolled_hosts; DROP TABLE host_invitations; DROP TABLE host_resource_keys; DROP TABLE host_resource_namespaces; DELETE FROM schema_migrations WHERE version>=16;
         INSERT INTO host_resource_policies SELECT 'other-host',revision,policy_json FROM host_resource_policies;").unwrap();
@@ -1644,7 +1656,7 @@ fn a_generated_policy_is_not_migrated_while_an_owner_is_charged_under_it() {
             current_domains: vec!["gpu0".into(), "system".into()],
             charges: vec![PreviousPolicyCharge {
                 owner_id: "held".into(),
-                deployment_id: "held".into(),
+                deployment_id: Some("held".into()),
                 domains: vec!["unified".into()],
             }],
         }
@@ -1669,6 +1681,46 @@ fn a_generated_policy_is_not_migrated_while_an_owner_is_charged_under_it() {
         ),
         Ok(GeneratedPolicyMigration::Migrated { revision: 2, .. })
     ));
+}
+
+// T58 / ADR 0044 §4: a generated policy cannot discard a retained build owner.
+#[test]
+fn generated_policy_migration_reports_installer_charges_without_deployments() {
+    let store = crate::Store::open_in_memory().unwrap();
+    let session = store.begin_coordinator_session().unwrap();
+    store
+        .import_resource_policy(&session, &unified_host(), &unified_observations(), 11_000)
+        .unwrap();
+    store.conn.execute_batch(
+        "INSERT INTO engine_install_charges VALUES('host-a','build-a',30,100,0,100);
+         INSERT INTO resource_owners(owner_id,footprint_json,install_host_id,install_operation_id)
+         VALUES('engine-install:host-a:build-a','{\"version\":1,\"phase\":\"cold\",\"allocations\":[[\"unified\",30,0]],\"devices\":[]}','host-a','build-a');",
+    ).unwrap();
+    let before = store.resource_snapshot().unwrap();
+    let result = store
+        .migrate_generated_resource_policy(
+            &session,
+            &discrete_host(),
+            &discrete_observations(),
+            11_000,
+        )
+        .unwrap();
+    let GeneratedPolicyMigration::ChargesRemain { charges, .. } = result else {
+        panic!("a retained installer charge must prevent policy replacement");
+    };
+    assert_eq!(
+        charges,
+        [PreviousPolicyCharge {
+            owner_id: "engine-install:host-a:build-a".into(),
+            deployment_id: None,
+            domains: vec!["unified".into()],
+        }]
+    );
+    assert_eq!(store.resource_snapshot().unwrap(), before);
+    assert_eq!(
+        store.resource_policy("host-a").unwrap().unwrap().revision,
+        1
+    );
 }
 
 // T26 (ADR 0019): an enrolled host's policy is hand-written and is never

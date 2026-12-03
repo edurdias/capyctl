@@ -55,7 +55,7 @@ pub(super) async fn execute(
                 let name = name
                     .as_str()
                     .ok_or_else(|| error("internal", "invalid engine name"))?;
-                confirm_name(name, *yes)?;
+                confirm_name(name, *yes, true)?;
                 // ADR 0044 §3: never re-preview here: the digest recovers the
                 // immutable host-side snapshot and its original operation ID.
                 let files: Vec<_> = inputs
@@ -170,7 +170,7 @@ pub(super) async fn execute(
             );
             if let Some(digest) = confirm {
                 validate_digest(digest)?;
-                confirm_name(installation, *yes)?;
+                confirm_name(installation, *yes, false)?;
                 api.request(Method::POST, &path, Some(json!({
                     "operation_id": installation, "digest": digest, "confirm_name": installation,
                 }))).await
@@ -224,8 +224,8 @@ fn validate_digest(digest: &str) -> Result<(), StructuredError> {
     Ok(())
 }
 
-fn confirm_name(name: &str, yes: bool) -> Result<(), StructuredError> {
-    use std::io::{BufRead, IsTerminal, Write};
+fn confirm_name(name: &str, yes: bool, installation: bool) -> Result<(), StructuredError> {
+    use std::io::{BufRead, IsTerminal};
     if yes {
         return Ok(());
     }
@@ -237,8 +237,7 @@ fn confirm_name(name: &str, yes: bool) -> Result<(), StructuredError> {
         ));
     }
     let mut stderr = std::io::stderr();
-    write!(stderr, "Type {name} to confirm the reviewed plan: ")
-        .and_then(|_| stderr.flush())
+    write_confirmation_prompt(&mut stderr, name, installation)
         .map_err(|e| error("not_interactive", e.to_string()))?;
     let mut answer = String::new();
     std::io::stdin()
@@ -252,6 +251,19 @@ fn confirm_name(name: &str, yes: bool) -> Result<(), StructuredError> {
         ));
     }
     Ok(())
+}
+
+fn write_confirmation_prompt(
+    output: &mut impl std::io::Write,
+    name: &str,
+    installation: bool,
+) -> std::io::Result<()> {
+    // ADR 0044 §3: consent names standard mode's full same-user authority.
+    if installation {
+        writeln!(output, "In standard mode, this description's build code runs as your host user with access to your files and CapyCTL's own role credentials. A virtual environment is not a sandbox. Confirm only code you trust.")?;
+    }
+    write!(output, "Type {name} to confirm the reviewed plan: ")?;
+    output.flush()
 }
 
 struct Inputs {
@@ -479,6 +491,22 @@ fn directory_destination(path: &Path) -> Result<PathBuf, StructuredError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // T56: exercise the actual prompt writer, not a duplicate warning fixture.
+    #[test]
+    fn installation_confirmation_names_files_and_role_credentials() {
+        let mut output = Vec::new();
+        write_confirmation_prompt(&mut output, "vllm", true).unwrap();
+        let prompt = String::from_utf8(output).unwrap();
+        assert!(prompt.contains("build code runs as your host user"));
+        assert!(prompt.contains("your files"));
+        assert!(prompt.contains("CapyCTL's own role credentials"));
+        assert!(prompt.contains("not a sandbox"));
+        assert!(prompt.ends_with("Type vllm to confirm the reviewed plan: "));
+        let mut removal = Vec::new();
+        write_confirmation_prompt(&mut removal, "install-a", false).unwrap();
+        assert_eq!(removal, b"Type install-a to confirm the reviewed plan: ");
+    }
 
     // T56: facts are explicit, conservative and do not create the destination.
     #[test]
