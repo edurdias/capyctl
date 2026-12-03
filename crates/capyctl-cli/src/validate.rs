@@ -203,7 +203,7 @@ pub fn validate_deployment_value(
     match (hosts, instances.group.as_ref()) {
         ([], _) => {
             let mut unchecked = vec![
-                "resolution against a host: pass --host <host.yaml> to check the runtime profile, placement, the host's devices and capacity, and timeouts, and to see the host's defaults; a TensorFold profile under another name than tensorfold is recognised only there",
+                "resolution against a host: pass --host <host.yaml> to check the runtime profile, placement, the host's devices and capacity, and timeouts, and to see the host's defaults; named profiles (including their engine family and fixed arguments) are recognised only there",
             ];
             unchecked.extend_from_slice(REQUIRES_SERVER);
             let mut out = json!({
@@ -218,6 +218,20 @@ pub fn validate_deployment_value(
                 capyctl_config::short_resources::offline_phases(&deployment["resources"])
             {
                 out["resources"] = phases;
+            }
+            // Without a host only a literal engine family is known. Named
+            // profiles and their fixed arguments require --host.
+            if let Some(engine) = deployment["runtime_profile"]
+                .as_str()
+                .and_then(capyctl_config::engine_policy::Engine::from_name)
+            {
+                capyctl_config::llamacpp::check_split_memory(deployment, engine, &[])
+                    .map_err(|e| named(file, Some(kind), &e))?;
+                if let Some(note) =
+                    capyctl_config::llamacpp::split_memory_warning(deployment, engine, &[])
+                {
+                    out["notes"] = json!([note]);
+                }
             }
             Ok(out)
         }
@@ -330,6 +344,8 @@ fn resolve_on_host(
             ),
         });
     }
+    capyctl_config::llamacpp::check_split_memory_on_host(deployment, host_document)
+        .map_err(refused)?;
     // Unnamed device claims take this host's devices, and the per-host recipe
     // carries no deployment-level field. ADR 0028 §2: a group member's recipe
     // keeps its rank-ordered host list, so it resolves as the group it is (as
@@ -434,7 +450,16 @@ fn resolve_on_host(
     // ADR 0039 §3, §7: a native TensorFold deployment that is not the
     // certified version and checkpoint runs as an uncertified setup, said
     // here as notes, never as a refusal.
-    let notes = capyctl_config::tensorfold_native::deployment_notes(&effective, true);
+    let mut notes = capyctl_config::tensorfold_native::deployment_notes(&effective, true);
+    // SPEC §7.2 / T26: declaring a budget preserves acceptance, with a note
+    // explaining the built-in engine's unchanged whole-model accounting.
+    if let Some(note) = capyctl_config::llamacpp::split_memory_warning(
+        deployment,
+        effective.profile.engine,
+        &effective.profile.args,
+    ) {
+        notes.push(note);
+    }
     if !notes.is_empty() {
         out["notes"] = json!(notes);
     }
@@ -813,6 +838,8 @@ fn error_name(code: ConfigErrorCode) -> &'static str {
         ConfigErrorCode::UnsupportedCombination => "unsupported_combination",
         // SPEC R01/T49, ADR 0038 amendment: stable release refusal.
         ConfigErrorCode::EngineUnavailableInRelease => "engine_unavailable_in_release:tensorrt_llm",
+        // SPEC §7.2 / T26, issue #337: the stable split-accounting refusal.
+        ConfigErrorCode::LlamacppSplitMemoryUnsupported => "llamacpp_split_memory_unsupported",
         ConfigErrorCode::ConflictingArgs => "conflicting_args",
         ConfigErrorCode::InvalidCacheRef => "invalid_cache_ref",
         ConfigErrorCode::ContradictoryConnection => "contradictory_connection",

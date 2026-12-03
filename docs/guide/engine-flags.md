@@ -26,9 +26,18 @@ or if a typed field is missing from its table. Options not listed follow the
 same rules: try `capyctl validate config` to see how one is treated, or print
 the full table with `capyctl engine flags`.
 
-An option that is not typed reaches the engine as written. CapyCTL does not
-count memory it makes the engine use, such as a CPU KV offload. Size
-`memory.request` to include it.
+An option that is not typed reaches the engine as written, subject to
+configuration and sizing checks. Include its memory use in the declared
+budget. For built-in llama.cpp, placement settings require
+`engine_config.memory.request`, `engine_config.memory.kv_cache` or
+`resources`; without any of these, they are refused before checkpoint work.
+With a budget, unified memory uses the shared pool, while discrete-GPU
+sizing still reserves the whole model on the card and counts the CPU part
+only through `resources.ram`. If that whole-model bound fails, the new
+deployment is refused after its first checkpoint measurement, not before
+hashing. Raise the GPU budget so it holds the whole model, or use a
+[custom engine](engines.md#example-llamacpp-cpu-offload) for a real split
+on a discrete card.
 
 ## The ownership table
 
@@ -302,7 +311,7 @@ option, and `--name=value` is refused because llama-server takes only
 | Context length | `--ctx-size` | typed | `engine_config.context_length`, each request's window. CapyCTL renders the window times the slots. |
 | Max running requests | `--parallel` | typed | `engine_config.max_concurrent_requests`, 4 when not set. It sizes the KV cache, so it has one source. |
 | KV cache dtype | `--cache-type-k`, `--cache-type-v` | typed | `engine_config.kv_cache_dtype`, both caches. |
-| Layers on the GPU | `--gpu-layers`, `--n-gpu-layers` | typed | `engine_config.llamacpp.n_gpu_layers`, `all` when not set. |
+| Layers on the GPU | `--gpu-layers`, `--n-gpu-layers` | typed | `engine_config.llamacpp.n_gpu_layers`, `all` when not set. Any numeric count requires a declared budget; zero is CPU-only and still claims a device. |
 | The model file | `--model` | typed | `engine_config.llamacpp.gguf_file`, a GGUF file inside the model directory. |
 | Vision projector | `--mmproj` | typed | `engine_config.llamacpp.mmproj_file`. |
 | Flash attention | `--flash-attn` | extra | |
@@ -311,6 +320,7 @@ option, and `--name=value` is refused because llama-server takes only
 | Prompt cache reuse | `--cache-reuse` | extra | |
 | Reasoning | `--reasoning-budget`, `--reasoning-format` | extra | |
 | Sampling defaults | `--temp`, `--top-p`, `--top-k` | extra | |
+| CPU weights or KV placement | `--override-tensor`, `--cpu-moe`, `--n-cpu-moe`, `--n-cpu-ffn`, `--no-kv-offload` | extra | Require `engine_config.memory.request`, `engine_config.memory.kv_cache` or `resources`, even if the value or model would move nothing. A budget passes offline validation; the usual sizing bounds still apply ([CPU-offloaded weights and cache](engines.md#cpu-offloaded-weights-and-cache)). |
 | Speculative decoding: settings | `--spec-type`, `--draft-max`, `--draft-min` | extra | A draft context (`--spec-type draft-*`) needs `engine_config.memory.kv_cache` or `resources`. |
 | Speculative decoding: a draft model | `--model-draft` | approval | The file must be inside `security.approved_paths`. Its weights are counted. |
 | Adapters | `--lora`, `--lora-scaled`, `--control-vector`, `--control-vector-scaled` | approval | Each path must be inside `security.approved_paths`. |

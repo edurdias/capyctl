@@ -796,7 +796,10 @@ pub(crate) fn refusal(status: reqwest::StatusCode, value: &Value) -> StructuredE
         "still_stopping" => "still_stopping",
         "unsupported_capability" => "unsupported",
         "not_found" => "not_found",
-        "invalid_config" | "invalid_request" | "body_too_large" => "invalid_config",
+        "invalid_config"
+        | "invalid_request"
+        | "body_too_large"
+        | "llamacpp_split_memory_unsupported" => "invalid_config",
         // ADR 0014 §7: the measured checkpoint does not resolve the revision's
         // memory; the configuration needs correcting (exit 2).
         "checkpoint_unusable" => "invalid_config",
@@ -1715,7 +1718,13 @@ async fn read_deployment_file(
     // `HF_ENDPOINT` > the role document's `model_sources.huggingface_endpoint`
     // > Hugging Face.
     let endpoint = crate::deployment_file::pin_endpoint(hf_endpoint, state_dir, config)?;
-    crate::deployment_file::prepare(&crate::deployment_file::read_text(file)?, &endpoint).await
+    let host = crate::deployment_file::preparation_host(state_dir, config);
+    crate::deployment_file::prepare(
+        &crate::deployment_file::read_text(file)?,
+        &endpoint,
+        host.as_ref(),
+    )
+    .await
 }
 
 /// SPEC §17 (M80): the latency view query for a resolved deployment view, by
@@ -1831,6 +1840,11 @@ mod tests {
         let body = |code: &str| json!({"error": {"code": code, "message": "why"}});
         let cases = [
             (
+                StatusCode::BAD_REQUEST,
+                "llamacpp_split_memory_unsupported",
+                ExitCode::INVALID_CONFIG,
+            ),
+            (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "capacity_blocked",
                 ExitCode::INSUFFICIENT_RESOURCES,
@@ -1884,6 +1898,11 @@ mod tests {
                 ExitCode::STILL_STOPPING,
             ),
         ];
+        let split = refusal(
+            StatusCode::BAD_REQUEST,
+            &body("llamacpp_split_memory_unsupported"),
+        );
+        assert_eq!(split.code, "invalid_config");
         for (status, code, exit) in cases {
             let refused = refusal(status, &body(code));
             assert_eq!(refused.exit_code(), exit, "{code}");

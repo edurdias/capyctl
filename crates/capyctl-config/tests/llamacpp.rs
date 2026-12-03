@@ -1220,3 +1220,220 @@ fn audited_environment_inputs_have_deliberate_ownership() {
         }
     }
 }
+
+// T42 T14 T26: only placement without a declared budget is refused offline.
+// The classifier is the same one that already prevents automatic GGUF sizing.
+#[test]
+fn placement_without_a_budget_names_the_option_and_both_remedies() {
+    use capyctl_config::llamacpp::check_split_memory;
+    for list in [
+        &["--cpu-moe"][..],
+        &["--CPU_MOE"],
+        &["--n-cpu-moe", "4"],
+        &["--n_cpu_moe", "0"],
+        &["--n-cpu-ffn", "4"],
+        &["--N_CPU_FFN", "0"],
+        &["--no-kv-offload"],
+        &["--no_kv_offload"],
+        &["--override-tensor", "exps=CPU"],
+        &["--override_tensor", "a=CUDA0,b=CPU"],
+        &["--override-tensor", "exps=CUDA0"],
+    ] {
+        let document = json!({"engine_config": {"extra_args": list}});
+        for (document, fixed, path) in [
+            (&document, vec![], "engine_config.extra_args"),
+            (&json!({}), args(list), "runtime_profile.args"),
+        ] {
+            let error = check_split_memory(document, Engine::Llamacpp, &fixed).unwrap_err();
+            assert_eq!(error.code, ConfigErrorCode::LlamacppSplitMemoryUnsupported);
+            assert_eq!(error.path, path);
+            let option = list[0].to_ascii_lowercase().replace('_', "-");
+            for part in [
+                option.as_str(),
+                "declare engine_config.memory.request",
+                "engine_config.memory.kv_cache",
+                "or resources",
+                "whole-model GPU accounting",
+                "capyctl engine add --custom",
+                "resources.gpu",
+                "resources.ram",
+            ] {
+                assert!(error.detail.contains(part), "{list:?}: {error}");
+            }
+            check_split_memory(document, Engine::Custom, &fixed).unwrap();
+            check_split_memory(document, Engine::Vllm, &fixed).unwrap();
+        }
+    }
+    for layers in [0, 20, 999] {
+        let document = json!({"engine_config": {"llamacpp": {"n_gpu_layers": layers}}});
+        let error = check_split_memory(&document, Engine::Llamacpp, &[]).unwrap_err();
+        assert_eq!(error.path, "engine_config.llamacpp.n_gpu_layers");
+        assert_eq!(error.detail.contains("CPU-only"), layers == 0);
+        assert!(!error.detail.contains("requests a CPU/GPU memory split"));
+    }
+}
+
+// T42 T26: a declared budget never gains an offline rejection. These options
+// may work on unified memory, or while the whole model still fits the card.
+#[test]
+fn declared_placement_budgets_are_never_refused_offline() {
+    use capyctl_config::llamacpp::{check_split_memory, split_memory_warning};
+    for placement in [
+        json!({"extra_args": ["--cpu-moe"]}),
+        json!({"extra_args": ["--no-kv-offload"]}),
+        json!({"extra_args": ["--override-tensor", "exps=CPU"]}),
+        json!({"llamacpp": {"n_gpu_layers": 0}}),
+        json!({"llamacpp": {"n_gpu_layers": 20}}),
+    ] {
+        for budget in [
+            json!({"engine_config": {"memory": {"request": "7GiB"}}}),
+            json!({"engine_config": {"memory": {"kv_cache": "1GiB"}}}),
+            json!({"resources": {"gpu": "7GiB", "ram": "12GiB"}}),
+        ] {
+            let mut document = budget;
+            let config = document
+                .as_object_mut()
+                .unwrap()
+                .entry("engine_config")
+                .or_insert_with(|| json!({}));
+            config
+                .as_object_mut()
+                .unwrap()
+                .extend(placement.as_object().unwrap().clone());
+            check_split_memory(&document, Engine::Llamacpp, &[]).unwrap();
+            let note = split_memory_warning(&document, Engine::Llamacpp, &[]).unwrap();
+            assert!(note.contains("whole model"), "{note}");
+            assert!(note.contains("only through `resources.ram`"), "{note}");
+            assert!(note.contains("Unified memory"), "{note}");
+        }
+    }
+}
+
+// T42 T14: no new syntax or placement class is introduced. In particular,
+// compute/projector and draft-placement flags alone previously derived.
+#[test]
+fn ordinary_options_and_invalid_syntax_keep_their_existing_policy() {
+    use capyctl_config::llamacpp::{check_split_memory, split_memory_warning};
+    for list in [
+        &[][..],
+        &["--cache-reuse", "256"],
+        &["--spec-type", "ngram-mod"],
+        &["--no-op-offload"],
+        &["--no-mmproj-offload"],
+        &["--cpu-moe-draft"],
+        &["--n-cpu-moe-draft", "4"],
+        &["--override-tensor-draft", "exps=CPU"],
+        &["--spec-draft-ngl", "0"],
+    ] {
+        let document = json!({"engine_config": {"extra_args": list}});
+        check_split_memory(&document, Engine::Llamacpp, &[]).unwrap();
+        assert!(split_memory_warning(&document, Engine::Llamacpp, &[]).is_none());
+    }
+    for list in [
+        &["-cmoe"][..],
+        &["-ncmoe", "4"],
+        &["-ncffn", "4"],
+        &["-nkvo"],
+        &["-ot", "exps=CPU"],
+        &["-ngl", "0"],
+    ] {
+        let document = json!({"engine_config": {"extra_args": list}});
+        check_split_memory(&document, Engine::Llamacpp, &[]).unwrap();
+        assert!(extra(list, &[], &[], &[]).is_err());
+    }
+    for list in [
+        &["--cpu-moe=true"][..],
+        &["--n-cpu-moe=4"],
+        &["--override-tensor=exps=CPU"],
+    ] {
+        assert!(extra(list, &[], &[], &[]).is_err());
+    }
+    for value in [json!("all"), json!(0), json!(999)] {
+        serde_json::from_value::<LlamacppGpuLayers>(value).unwrap();
+    }
+    for value in [json!("auto"), json!(-1), json!("20")] {
+        assert!(serde_json::from_value::<LlamacppGpuLayers>(value).is_err());
+    }
+}
+
+// T03 T42 T26: strict parsing must also read stored source and launch plans.
+// Only a new-deployment entry point performs the offline placement check.
+#[test]
+fn strict_parsing_does_not_apply_new_deployment_placement_rules() {
+    use capyctl_config::{llamacpp::check_split_memory, parse_strict_value, ConfigKind};
+    for config in [
+        json!({"extra_args": ["--cpu-moe"]}),
+        json!({"llamacpp": {"n_gpu_layers": 0}}),
+        json!({"llamacpp": {"n_gpu_layers": 20}}),
+    ] {
+        let document = json!({
+            "name": "placement-test", "engine": "llamacpp",
+            "model": "/srv/models/model", "engine_config": config
+        });
+        let parsed = parse_strict_value(ConfigKind::Deployment, document).unwrap();
+        assert_eq!(
+            check_split_memory(&parsed, Engine::Llamacpp, &[])
+                .unwrap_err()
+                .code,
+            ConfigErrorCode::LlamacppSplitMemoryUnsupported
+        );
+    }
+}
+
+// T03 T14 T42: an exact installation name takes precedence over a family;
+// host-fixed placement is checked before pinning just like deployment args.
+#[test]
+fn offline_host_check_resolves_named_profiles_and_custom_name_precedence() {
+    use capyctl_config::llamacpp::check_split_memory_on_host;
+    let (_, mut host) = fixture();
+    host["runtime_profiles"]["local"]["args"] = json!(["--cpu-moe"]);
+    for requested in ["local", "llamacpp"] {
+        let document = json!({"engine": requested});
+        let error = check_split_memory_on_host(&document, &host).unwrap_err();
+        assert_eq!(error.code, ConfigErrorCode::LlamacppSplitMemoryUnsupported);
+        assert_eq!(error.path, "runtime_profile.args");
+    }
+    host["runtime_profiles"]["llamacpp"] = json!({"engine": "custom", "args": []});
+    let document = json!({
+        "engine": "llamacpp", "engine_config": {"llamacpp": {"n_gpu_layers": 0}}
+    });
+    check_split_memory_on_host(&document, &host).unwrap();
+    let error = check_split_memory_on_host(&document, &json!({})).unwrap_err();
+    assert_eq!(error.code, ConfigErrorCode::LlamacppSplitMemoryUnsupported);
+}
+
+// T03 T14 T42 T26: every published built-in llama.cpp example still parses
+// and resolves with the same declared launch options; files are not rewritten.
+#[test]
+fn published_llamacpp_examples_keep_their_full_gpu_contract() {
+    use capyctl_config::{parse_document, parse_strict_value, ConfigKind};
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/examples");
+    let (_, host) = fixture();
+    let mut checked = 0;
+    for entry in std::fs::read_dir(examples).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|extension| extension != "yaml") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let raw = parse_document(&text).unwrap();
+        let engine = raw.get("engine").or_else(|| raw.get("runtime_profile"));
+        if engine.and_then(Value::as_str) != Some("llamacpp") {
+            continue;
+        }
+        let document = parse_strict_value(ConfigKind::Deployment, raw)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let effective = resolve_effective_with_checkpoint(&document, &host, measured(2 * GIB))
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        assert_eq!(llamacpp(&effective).n_gpu_layers, LlamacppGpuLayers::All);
+        assert!(
+            capyctl_config::llamacpp::split_memory_warning(&document, Engine::Llamacpp, &[])
+                .is_none()
+        );
+        checked += 1;
+    }
+    assert!(
+        checked > 0,
+        "the published llama.cpp examples must be exercised"
+    );
+}

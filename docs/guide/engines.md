@@ -558,18 +558,62 @@ derives the memory: the GGUF files, the KV cache of every slot and a margin.
 For Qwen3-4B Q4_K_M with 8192 tokens and 4 slots on a 16 GiB laptop GPU it
 derived 8.3 GiB of GPU memory; llama-server used 7.2 GiB at its peak and
 while it ran (2.3 GiB of weights, a 4.5 GiB KV cache, which is the figure
-CapyCTL computed, and its compute buffers). The derivation is refused, naming
-`engine_config.memory.kv_cache` or `resources` to state instead, for models
-whose cache CapyCTL cannot size from the header (sliding-window, recurrent,
-hybrid and MLA attention, embedding and encoder models), for `n_gpu_layers`
-other than `all`, for options that move weights or the cache off the GPU
-(`--override-tensor`, `--cpu-moe`, `--n-cpu-moe`, `--no-kv-offload`) and for a
-draft model's own context (`--spec-type draft-*`, `--model-draft`). Declared
-`resources` work as for any engine, but where CapyCTL can size the cache from
-the header, a declared `memory.kv_cache`, `memory.request` or `resources` that
-leaves less room for it than llama-server allocates at start is refused, naming
-the field. A draft model counts with all of its shards; one CapyCTL cannot
-count, outside the approved directories or with a shard missing, is refused.
+CapyCTL computed, and its compute buffers). Models whose cache CapyCTL cannot
+size from the header (sliding-window, recurrent, hybrid and MLA attention,
+embedding and encoder models), or a draft model's own context
+(`--spec-type draft-*`, `--model-draft`), need explicit budgets. Where the
+cache can be sized, a declared `memory.kv_cache`, `memory.request` or
+`resources` that leaves less room for it than llama-server allocates at start
+is refused, naming the field. A draft model counts with all of its shards;
+one CapyCTL cannot count, outside the approved directories or with a shard
+missing, is refused.
+
+### CPU-offloaded weights and cache
+
+For a new built-in llama.cpp deployment, placement settings require a
+declared budget: `engine_config.memory.request`,
+`engine_config.memory.kv_cache`, or `resources`. If none is present,
+CapyCTL refuses before checkpoint hashing, downloading or engine start with
+`llamacpp_split_memory_unsupported`, naming the setting. This covers any
+numeric `engine_config.llamacpp.n_gpu_layers` (including zero),
+`--override-tensor`, `--cpu-moe`, `--n-cpu-moe`, `--n-cpu-ffn` and
+`--no-kv-offload`, whether in deployment arguments or fixed engine-profile
+arguments. These settings prevent automatic sizing even when a particular
+value or model would not actually move memory to the CPU.
+
+Declare any one of those budgets to pass this offline check; the usual
+host and checkpoint sizing checks still apply. A numeric GPU-layer count
+needs a budget even if it may cover every layer. It is never converted into
+a percentage of weight bytes. `n_gpu_layers: 0` is CPU-only, not a CPU/GPU
+split; it follows the same budget rule and still claims a device. Leave
+`n_gpu_layers` at `all` for automatic all-GPU sizing.
+
+On unified memory, GPU and CPU allocations share one pool.
+`resources: {gpu: 7GiB, ram: 12GiB}` reserves their sum, 19 GiB, in that
+pool. A placement setting with a declared budget is accepted as before,
+subject to the existing sizing bounds.
+
+On a discrete GPU, the declared GPU and RAM figures charge separate
+domains, but the built-in sizing bound still requires the GPU allocation
+to hold the whole model. CPU-placement settings with a budget remain
+accepted with a note: the card is reserved for the whole model, and host
+memory for the CPU part is counted only through `resources.ram`, not
+through `engine_config.memory.*` alone. This also applies to CPU-only
+`n_gpu_layers: 0`. If the existing whole-model bound fails, the new deployment
+is refused after its first checkpoint measurement, not during offline
+validation or before hashing. `llamacpp_split_memory_unsupported` explains
+both remedies: raise the GPU budget so it holds the whole model, or use a
+[custom engine with measured GPU and RAM resources](#example-llamacpp-cpu-offload)
+for a real CPU/GPU split.
+For deployments with a placement setting, the web fit preview does not
+substitute repository totals or previously recorded whole-checkpoint bytes
+for the selected GGUF files' loaded size. Without those exact facts, it
+reports the fit as unknown.
+
+Without a budget, declare one for built-in sizing, or use the custom-engine
+path for a real split.
+Existing accepted revisions retain their accepted rules; these early checks
+do not make stored deployments unreadable.
 
 llama.cpp has no way to free its memory while it runs, so a llama.cpp model
 does not park, as TensorFold does not: `capyctl park deployment` refuses it,
@@ -1062,6 +1106,75 @@ with no authentication on the engine's port. `HF_HUB_OFFLINE` and
 `TRANSFORMERS_OFFLINE` stop the Hugging Face libraries from downloading, but a
 program can fetch in other ways. The engine log is still hidden from other
 users and has keys removed.
+
+### Example: llama.cpp CPU offload
+
+For a real CPU/GPU split on a discrete card, register the same `llama-server`
+binary as a custom engine so CapyCTL uses your measured split instead of
+built-in whole-model GPU sizing. This example keeps MoE experts in system
+RAM and the remaining layers on the GPU. The model directory must contain
+`model.gguf`; change that filename in the manifest if needed.
+
+Save this as `llamacpp-split.yaml`:
+
+```yaml
+kind: custom_engine
+schema_version: 1
+api: chat
+args:
+  - --host
+  - "{host}"
+  - --port
+  - "{port}"
+  - --model
+  - "{model_dir}/model.gguf"
+  - --alias
+  - "{served_name}"
+  - --ctx-size
+  - "{context_length}"
+  - --parallel
+  - "1"
+  - --n-gpu-layers
+  - "999"
+  - --cpu-moe
+  - --no-webui
+health: /health
+```
+
+```bash
+capyctl engine add --custom ~/llama.cpp/build/bin/llama-server \
+  --name llamacpp-split --manifest llamacpp-split.yaml
+```
+
+Review the printed command and confirm registration. Then save
+`deployment-split.yaml`:
+
+```yaml
+schema_version: 1
+kind: deployment
+name: split-model
+engine: llamacpp-split
+model: split-model
+residency: restart_only
+devices: [{id: gpu0}]
+resources: {gpu: 7GiB, ram: 12GiB}
+engine_config:
+  context_length: 4096
+```
+
+```bash
+capyctl deploy model --file deployment-split.yaml
+```
+
+The 7 GiB GPU and 12 GiB RAM values illustrate the two-domain declaration;
+they are not measured requirements or a certified recipe. Replace both with
+measurements for your checkpoint, context, slots and engine build, including
+startup peaks and headroom. On a discrete GPU they reserve separate memory
+domains; on unified memory they reserve their sum. CapyCTL derives no custom
+engine budget and does not cap the engine's memory. Put all llama.cpp options
+in the manifest, not the deployment's `extra_args` or `llamacpp` settings.
+This manifest has no idle signal, so cancelled work settles at the next stop
+or restart ([Cancelled requests](#cancelled-requests)).
 
 ### Example: basal decision models
 

@@ -7,6 +7,7 @@
 //! and the hidden inputs of the launch environment live here too; the
 //! exact-name matcher that applies them is `engine_policy.rs`'s.
 use crate::engine_policy::Sensitivity;
+use capyctl_domain::launch::LlamacppGpuLayers;
 use std::path::{Component, Path, PathBuf};
 
 /// ADR 0029 §2: the file detection and `engine add` look for.
@@ -534,4 +535,169 @@ pub fn checkpoint_file(value: &str) -> Result<PathBuf, String> {
         return Err(format!("`{value}` must name a `.gguf` file"));
     }
     Ok(path.to_path_buf())
+}
+
+/// SPEC §7.2, ADR 0031: a real discrete-GPU split needs an explicitly
+/// accounted custom engine, not the built-in whole-model GPU contract.
+pub const SPLIT_MEMORY_REMEDY: &str =
+    "For CPU/GPU offload, register a custom engine with `capyctl engine add --custom`, \
+     then declare both `resources.gpu` and `resources.ram`; see \
+     docs/guide/engines.md#example-llamacpp-cpu-offload";
+
+pub(crate) fn placement_reason(
+    document: &serde_json::Value,
+    engine: crate::engine_policy::Engine,
+    profile_args: &[String],
+    cpu_only: bool,
+) -> Option<(String, &'static str)> {
+    use crate::context_fit::llamacpp::{launch_derivation_refusal, DerivationRefusal};
+    if engine != crate::engine_policy::Engine::Llamacpp {
+        return None;
+    }
+    let layers = document
+        .pointer("/engine_config/llamacpp/n_gpu_layers")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|count| u32::try_from(count).ok())
+        .map(LlamacppGpuLayers::Count)
+        .unwrap_or_default();
+    match launch_derivation_refusal(layers, profile_args, &document_args(document), cpu_only) {
+        Some((DerivationRefusal::Placement(reason), path)) => Some((reason, path)),
+        _ => None,
+    }
+}
+
+pub(crate) fn missing_placement_budget(path: &str, reason: &str) -> crate::ConfigError {
+    crate::ConfigError::new(
+        crate::ConfigErrorCode::LlamacppSplitMemoryUnsupported,
+        path,
+        format!(
+            "cannot derive this llama.cpp deployment's memory: {reason}; declare \
+             engine_config.memory.request, engine_config.memory.kv_cache, or resources. \
+             The built-in engine still uses whole-model GPU accounting. {SPLIT_MEMORY_REMEDY}"
+        ),
+    )
+}
+
+pub(crate) fn whole_model_refusal(
+    path: &str,
+    detail: impl Into<String>,
+    placement: Option<&str>,
+) -> crate::ConfigError {
+    let detail = detail.into();
+    match placement {
+        Some(reason) => crate::ConfigError::new(
+            crate::ConfigErrorCode::LlamacppSplitMemoryUnsupported,
+            path,
+            format!(
+                "{detail}; {reason}. The built-in llama.cpp engine reserves GPU memory \
+                 for the whole model; CPU placement does not reduce that bound. \
+                 Host memory for the CPU part counts only through `resources.ram`. \
+                 Raise the GPU budget so it holds the whole model. {SPLIT_MEMORY_REMEDY}"
+            ),
+        ),
+        None => {
+            crate::ConfigError::new(crate::ConfigErrorCode::UnsupportedCombination, path, detail)
+        }
+    }
+}
+
+fn document_args(document: &serde_json::Value) -> Vec<String> {
+    document
+        .pointer("/engine_config/extra_args")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn declares_budget(document: &serde_json::Value) -> bool {
+    document
+        .get("resources")
+        .is_some_and(|value| !value.is_null())
+        || [
+            "/engine_config/memory/request",
+            "/engine_config/memory/kv_cache",
+        ]
+        .iter()
+        .any(|path| document.pointer(path).is_some_and(|value| !value.is_null()))
+}
+
+/// Refuse only automatic sizing that placement already makes unavailable.
+/// A declared request, KV cache or resources keeps its existing acceptance.
+pub fn check_split_memory(
+    document: &serde_json::Value,
+    engine: crate::engine_policy::Engine,
+    profile_args: &[String],
+) -> Result<(), crate::ConfigError> {
+    if engine != crate::engine_policy::Engine::Llamacpp || declares_budget(document) {
+        return Ok(());
+    }
+    if let Some((reason, path)) = placement_reason(document, engine, profile_args, false) {
+        return Err(missing_placement_budget(path, &reason));
+    }
+    Ok(())
+}
+
+/// Resolve installation names before an offline placement check. An exact
+/// profile name wins over an engine family, including custom installations.
+pub fn check_split_memory_on_host(
+    document: &serde_json::Value,
+    host: &serde_json::Value,
+) -> Result<(), crate::ConfigError> {
+    if declares_budget(document) {
+        return Ok(());
+    }
+    if let Some((reason, path)) = placement_reason_on_host(document, host, false) {
+        return Err(missing_placement_budget(path, &reason));
+    }
+    Ok(())
+}
+
+pub(crate) fn placement_reason_on_host(
+    document: &serde_json::Value,
+    host: &serde_json::Value,
+    cpu_only: bool,
+) -> Option<(String, &'static str)> {
+    let requested = document
+        .get("engine")
+        .or_else(|| document.get("runtime_profile"))?
+        .as_str()?;
+    let Some(name) = crate::deployment_defaults::profile_on_host(requested, host) else {
+        let engine = crate::engine_policy::Engine::from_name(requested)?;
+        return placement_reason(document, engine, &[], cpu_only);
+    };
+    let profile = &host["runtime_profiles"][name];
+    let engine = profile["engine"]
+        .as_str()
+        .and_then(crate::engine_policy::Engine::from_name)?;
+    if engine != crate::engine_policy::Engine::Llamacpp {
+        return None;
+    }
+    let args = profile["args"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    placement_reason(document, engine, &args, cpu_only)
+}
+
+/// With a budget, placement remains accepted. On a discrete card this note
+/// explains the unchanged GPU reservation and the separate host-RAM charge.
+pub fn split_memory_warning(
+    document: &serde_json::Value,
+    engine: crate::engine_policy::Engine,
+    profile_args: &[String],
+) -> Option<String> {
+    let (reason, _) = placement_reason(document, engine, profile_args, true)?;
+    Some(format!(
+        "{reason}. The built-in llama.cpp engine reserves GPU memory for the whole \
+         model even with CPU placement. On a discrete GPU, host memory for the CPU \
+         part counts only through `resources.ram`; declaring engine_config.memory \
+         alone adds no CPU-part reservation. Unified memory uses the one shared pool. \
+         {SPLIT_MEMORY_REMEDY}"
+    ))
 }

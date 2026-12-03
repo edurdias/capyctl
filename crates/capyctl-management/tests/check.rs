@@ -265,6 +265,167 @@ fn hf() -> Value {
     json!({"name":"preview","engine":"vllm","model":{"hf":"org/model"}})
 }
 
+// The check must not contact the host's source provider for a placement
+// setting that already needs a declared budget, including fixed profile args.
+#[tokio::test]
+async fn llama_placement_without_budget_never_pins_or_sizes_sources() {
+    for location in ["typed", "deployment_args", "profile_args"] {
+        let mut p = Preview::new(false, |host| {
+            let profile = &mut host["runtime_profiles"]["local"];
+            profile["engine"] = json!("llamacpp");
+            profile["executable"] = json!("/opt/llama.cpp/bin/llama-server");
+            profile["build_fingerprint"] = json!("1.1.0+17152752");
+            profile["security"]["deep_park"] = json!("disabled");
+            profile["args"] = if location == "profile_args" {
+                json!(["--cpu-moe"])
+            } else {
+                json!([])
+            };
+        });
+        let configuration = Arc::new(
+            SharedConfigurationSource::new(p.owner.clone(), p.host.clone(), "owner").unwrap(),
+        );
+        p.app = check::router(
+            configuration,
+            Arc::new(
+                |_: &capyctl_store::managed_configuration::HostTarget,
+                 _: Vec<String>|
+                 -> check::PinFuture {
+                    panic!("no-budget placement must not pin or size a source")
+                },
+            ),
+            None,
+        )
+        .layer(Extension(Principal::Admin));
+        let options = match location {
+            "typed" => json!({"llamacpp": {"n_gpu_layers": 20}}),
+            "deployment_args" => json!({"accept_extra_args": true, "extra_args": ["--cpu-moe"]}),
+            "profile_args" => json!({}),
+            _ => unreachable!(),
+        };
+        let config = json!({"name":"preview","runtime_profile":"local",
+            "model":{"hf":"org/model"},"residency":"restart_only","engine_config":options});
+        let (status, value) = p.request(json!({"config": config})).await;
+        assert_eq!(status, 400, "{location}: {value}");
+        assert_eq!(
+            value["error"]["code"], "llamacpp_split_memory_unsupported",
+            "{value}"
+        );
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("declare engine_config.memory.request"),
+            "{value}"
+        );
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("capyctl engine add --custom"),
+            "{value}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn llama_check_accepts_declared_budgets_on_unified_memory() {
+    let hub = mirror(Some(1 << 30), None).await;
+    for budget in ["resources", "request", "kv_cache"] {
+        let p = Preview::new(false, |host| {
+            host["model_sources"]["huggingface_endpoint"] = json!(hub.endpoint());
+            let profile = &mut host["runtime_profiles"]["local"];
+            profile["engine"] = json!("llamacpp");
+            profile["executable"] = json!("/opt/llama.cpp/bin/llama-server");
+            profile["build_fingerprint"] = json!("1.1.0+17152752");
+            profile["security"]["deep_park"] = json!("disabled");
+            profile["args"] = json!(["--cpu-moe"]);
+        });
+        let mut config = json!({"name":"preview","runtime_profile":"local",
+            "model":{"hf":"org/model"},"residency":"restart_only",
+            "engine_config":{"llamacpp":{"n_gpu_layers":0}}});
+        match budget {
+            "resources" => config["resources"] = json!({"gpu":"7GiB","ram":"12GiB"}),
+            "request" => config["engine_config"]["memory"] = json!({"request":"16GiB"}),
+            "kv_cache" => config["engine_config"]["memory"] = json!({"kv_cache":"4GiB"}),
+            _ => unreachable!(),
+        }
+        let (status, value) = p.request(json!({"config": config})).await;
+        assert_eq!(status, 200, "{budget}: {value}");
+        assert!(value["error"].is_null(), "{value}");
+    }
+}
+
+#[tokio::test]
+async fn aggregate_llama_checkpoint_bytes_do_not_prove_a_launch_refusal() {
+    // A directory total may include other quantizations: a selected 5 GiB
+    // GGUF still fits this 7 GiB grant even when the directory totals 17 GiB.
+    let hub = mirror(Some(17 << 30), None).await;
+    let p = Preview::new(true, |host| {
+        host["model_sources"]["huggingface_endpoint"] = json!(hub.endpoint());
+        host["resource_policy"]["domains"]["unified"]["memory"] = json!("distinct");
+        host["resource_policy"]["domains"]["vram"] = json!({
+            "memory":"device","device":"gpu0","managed_limit":"8GiB",
+            "free_reserve":"1GiB","parked_limit":"0B"
+        });
+        host["resource_policy"]["devices"]["gpu0"]["domain"] = json!("vram");
+        let mut profile = host["runtime_profiles"]["local"].clone();
+        profile["engine"] = json!("llamacpp");
+        profile["executable"] = json!("/opt/llama.cpp/bin/llama-server");
+        profile["build_fingerprint"] = json!("1.1.0+17152752");
+        profile["security"]["deep_park"] = json!("disabled");
+        profile["args"] = json!([]);
+        host["runtime_profiles"]["local-llamacpp"] = profile;
+    });
+    let config = json!({"name":"preview","engine":"llamacpp",
+        "model":{"hf":"org/model"},"residency":"restart_only",
+        "resources":{"gpu":"7GiB","ram":"12GiB"},
+        "engine_config":{"context_length":1024,"llamacpp":{"n_gpu_layers":0}}});
+    let (status, value) = p.request(json!({"config":config})).await;
+    assert_eq!(status, 200, "{value}");
+    assert!(value["error"].is_null(), "{value}");
+    assert_eq!(value["verdict"], "unknown", "{value}");
+    assert_eq!(
+        value["reason"], "llamacpp_launch_weights_unknown",
+        "{value}"
+    );
+    assert_eq!(value["estimated"], true, "{value}");
+    // A request above the card's limit is definite even without GGUF facts.
+    let config = json!({"name":"preview","engine":"llamacpp",
+        "model":{"hf":"org/model"},"residency":"restart_only",
+        "engine_config":{"context_length":1024,"memory":{"request":"10GiB"},"llamacpp":{"n_gpu_layers":0}}});
+    let (status, value) = p.request(json!({"config":config})).await;
+    assert_eq!(status, 200, "{value}");
+    assert_eq!(value["verdict"], "does_not_fit", "{value}");
+    assert!(
+        value["limit"]
+            .as_str()
+            .unwrap()
+            .starts_with("insufficient_device_memory"),
+        "{value}"
+    );
+    let target = capyctl_store::managed_configuration::HostTarget {
+        host_id: p.host["name"].as_str().unwrap().into(),
+        host_name: p.host["name"].as_str().unwrap().into(),
+        trusted_host: p.host.clone(),
+        scoped: false,
+        observations: Vec::new(),
+    };
+    let owner = p.owner.lock().unwrap();
+    let readings = p.readings.0.lock().unwrap();
+    let checks = owner
+        .store()
+        .check_deployment_fit(&value["config"], &[target], None, &readings, &[], 1000)
+        .unwrap();
+    assert!(
+        matches!(&checks[0].fit,
+            capyctl_store::managed_configuration::HostFit::DoesNotFit(limit)
+                if limit.starts_with("insufficient_device_memory")
+        ),
+        "{checks:?}"
+    );
+}
+
 // U7 R21 R22: recorded measurement wins over the hub's estimate.
 #[tokio::test]
 async fn measured_weights_fit_with_a_pinned_config_and_no_writes() {

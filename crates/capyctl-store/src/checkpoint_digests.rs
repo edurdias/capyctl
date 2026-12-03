@@ -998,6 +998,9 @@ impl crate::Store {
                 layout,
                 disk_tables: tables,
                 gguf,
+                // T42 / ADR 0029 §9: classify the existing bound's failure on
+                // first measurement without changing stored revision rules.
+                provisional_measurement: true,
                 ..Default::default()
             };
             // Final review I7 (design §7): each GPU of a multi-GPU host is

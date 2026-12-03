@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parseError } from '../src/lib/api';
 import type { ObservedState } from '../src/lib/types';
-import { describeRefusal, MANAGEMENT_REFUSALS, ROUTER_REFUSALS, STATE_WORDS, stateWord } from '../src/lib/vocabulary';
+import { describeRefusal, MANAGEMENT_REFUSALS, ROUTER_REFUSALS, STATE_WORDS, stateWord, UNKNOWN_FIT_REASONS } from '../src/lib/vocabulary';
 
 // Read Rust directly: these files are outside Vite's web-root allowlist.
 function rustSources(directory: URL): string[] {
@@ -25,6 +25,13 @@ const managementSources = [
     .filter((entry) => entry.isFile() && /^host_admin.*\.rs$/.test(entry.name))
     .map((entry) => readFileSync(new URL(entry.name, agentSourceDirectory), 'utf8')),
 ];
+
+// Fit reasons originate in the store preview, then pass through management.
+const fitSource = readFileSync(new URL('capyctl-store/src/managed_configuration.rs', sourceRoot), 'utf8').split('#[cfg(test)]')[0];
+const UNKNOWN_FIT_CODES = [...new Set([
+  'host_offline',
+  ...Array.from(fitSource.matchAll(/HostFit::Unknown\("([a-z_]+)"\)/g), (match) => match[1]),
+])].sort();
 
 function managementCodes(sources: string[]): string[] {
   const codes = new Set<string>();
@@ -55,6 +62,7 @@ const MANAGEMENT_CODES = [...new Set([
   'outcome_unknown',
   'fixed_share_memory_total_changed',
   'engine_unavailable_in_release:tensorrt_llm',
+  'llamacpp_split_memory_unsupported',
 ])].sort();
 
 // Every code the router envelope carries (crates/capyctl-router/src/chat.rs).
@@ -105,6 +113,7 @@ describe('refusal vocabulary', () => {
     expect(managementSources.length).toBeGreaterThan(0);
     expect(MANAGEMENT_REFUSALS).toHaveProperty('shutting_down');
     expect(MANAGEMENT_CODES).toContain('profile_exists');
+    expect(MANAGEMENT_CODES).toContain('llamacpp_split_memory_unsupported');
     for (const code of MANAGEMENT_CODES) expect(MANAGEMENT_REFUSALS).toHaveProperty(code);
     expect(Object.keys(ROUTER_REFUSALS).sort()).toEqual([...ROUTER_CODES].sort());
   });
@@ -181,6 +190,52 @@ describe('refusal vocabulary', () => {
     expect(text.action).toContain('0.2.x');
     expect(text.action).not.toMatch(/retry|try again/i);
     expect(text.details).toBe(message);
+  });
+
+  // T14 T44 / issue #337: actual no-budget check and selected-GGUF sizing
+  // diagnostics, not a fabricated invalid_config message or generic fallback.
+  it.each([
+    [
+      'no-budget check',
+      'engine_config.extra_args',
+      'llamacpp_split_memory_unsupported at `engine_config.extra_args`: cannot derive this llama.cpp deployment\'s memory: `--override-tensor` sets weight or KV-cache placement; declare engine_config.memory.request, engine_config.memory.kv_cache, or resources. The built-in engine still uses whole-model GPU accounting. For CPU/GPU offload, register a custom engine with `capyctl engine add --custom`, then declare both `resources.gpu` and `resources.ram`; see docs/guide/engines.md#example-llamacpp-cpu-offload',
+    ],
+    [
+      'selected-GGUF sizing',
+      'resources',
+      'Invalid deployment configuration: llamacpp_split_memory_unsupported at `resources`: the checkpoint\'s weights fill the declared Ready allocation; raise it; `--override-tensor` sets weight or KV-cache placement. The built-in llama.cpp engine reserves GPU memory for the whole model; CPU placement does not reduce that bound. Host memory for the CPU part counts only through `resources.ram`. Raise the GPU budget so it holds the whole model. For CPU/GPU offload, register a custom engine with `capyctl engine add --custom`, then declare both `resources.gpu` and `resources.ram`; see docs/guide/engines.md#example-llamacpp-cpu-offload',
+    ],
+  ])('explains the typed llama.cpp refusal (%s)', (_source, path, message) => {
+    const text = describeRefusal(parseError(400, {
+      api_version: '1',
+      error: { code: 'llamacpp_split_memory_unsupported', message, retryable: false, operation_id: null, details: { path } },
+    }));
+    expect(text.reason).toBe('This llama.cpp placement needs an explicit budget that meets built-in whole-model sizing.');
+    expect(text.action).toContain('Declare or raise the GPU memory budget so it holds the whole model');
+    expect(text.action).toContain('custom engine');
+    expect(text.action).toContain('GPU and RAM');
+    expect(text.action).toContain('discrete card');
+    expect(text.action).not.toMatch(/retry|try again/i);
+    expect(text.details).toBe(message);
+    expect(text.details).toContain('resources.ram');
+    expect(text.details).toContain('docs/guide/engines.md#example-llamacpp-cpu-offload');
+    if (_source === 'selected-GGUF sizing') {
+      expect(text.details).toContain('Raise the GPU budget so it holds the whole model.');
+    }
+  });
+
+  // T14 T44: aggregate checkpoint bytes cannot prove selected-GGUF fit.
+  it('explains why llama.cpp fit remains unknown without loaded-file measurements', () => {
+    expect(UNKNOWN_FIT_CODES).toContain('llamacpp_launch_weights_unknown');
+    for (const code of UNKNOWN_FIT_CODES) {
+      expect(UNKNOWN_FIT_REASONS[code]).toBeTruthy();
+      expect(UNKNOWN_FIT_REASONS[code]).not.toMatch(INTERNAL_TERMS);
+    }
+    const reason = UNKNOWN_FIT_REASONS.llamacpp_launch_weights_unknown;
+    expect(reason).toContain('GGUF files llama.cpp will load');
+    expect(reason).toContain('have not been measured');
+    expect(reason).toContain('cannot tell whether the model fits');
+    expect(reason).not.toMatch(INTERNAL_TERMS);
   });
 
   it('does not promise that retrying a timed-out host change is safe', () => {

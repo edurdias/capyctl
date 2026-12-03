@@ -101,23 +101,30 @@ fn invalid_config(
     error: ConfigError,
     position: Option<capyctl_config::strict_yaml::Position>,
 ) -> Response {
+    let code = if error.code == capyctl_config::ConfigErrorCode::LlamacppSplitMemoryUnsupported {
+        "llamacpp_split_memory_unsupported"
+    } else {
+        "invalid_config"
+    };
     let position = position.map(|p| json!({"line":p.line,"column":p.column}));
     (
         StatusCode::BAD_REQUEST,
         Json(json!({"api_version":"1", "config":null,"yaml":null,
         "errors":[{"message":error.to_string(),"path":error.path,"position":position}],
-        "error":{"code":"invalid_config","message":error.to_string(),"retryable":false}})),
+        "error":{"code":code,"message":error.to_string(),"retryable":false}})),
     )
         .into_response()
 }
 
-fn validate(document: Value) -> Result<Value, ConfigError> {
+fn validate(document: Value) -> Result<(Value, bool), ConfigError> {
     let config = capyctl_config::parse_strict_value(ConfigKind::Deployment, document)?;
-    capyctl_config::instances::parse_instance_spec(&config)?;
+    let group = capyctl_config::instances::parse_instance_spec(&config)?
+        .group
+        .is_some();
     capyctl_config::effective::validate_declared_timeouts(&config)?;
     capyctl_config::effective::validate_declared_startup(&config)?;
     capyctl_config::effective::validate_declared_resources(&config)?;
-    Ok(config)
+    Ok((config, group))
 }
 
 async fn check(
@@ -162,11 +169,11 @@ async fn run(
             pin_hf(&mut syntax, at, repo, &"0".repeat(40));
         }
     }
-    let syntax = match validate(syntax) {
+    let (syntax, group) = match validate(syntax) {
         Ok(config) => config,
         Err(error) => return Ok(invalid_config(error, None)),
     };
-    let (targets, refusals) = {
+    let (mut targets, refusals) = {
         let owned = state
             .configuration
             .owned_state()
@@ -177,6 +184,27 @@ async fn run(
             .check_targets(owned.store(), &syntax.to_string())?
     };
     let mut hosts = Vec::new();
+    let mut early_refusals = Vec::new();
+    let mut split_memory_refusal = None;
+    // A fixed argument can differ between hosts with the same profile name.
+    // Refuse only that candidate, without contacting its source provider.
+    targets.retain(|target| {
+        match capyctl_config::llamacpp::check_split_memory_on_host(&syntax, &target.trusted_host) {
+            Ok(()) => true,
+            Err(error) => {
+                early_refusals.push(json!({"host_id":target.host_id,"verdict":"unknown",
+                    "reason":error.to_string(),"code":"llamacpp_split_memory_unsupported",
+                    "estimated":false}));
+                split_memory_refusal.get_or_insert(error);
+                false
+            }
+        }
+    });
+    if group {
+        if let Some(error) = split_memory_refusal {
+            return Ok(invalid_config(error, None));
+        }
+    }
     let mut normalized = None;
     for target in &targets {
         let mut config = raw.clone();
@@ -253,7 +281,7 @@ async fn run(
             }
         }
         let config = match validate(config) {
-            Ok(config) => config,
+            Ok((config, _)) => config,
             Err(error) => return Ok(invalid_config(error, None)),
         };
         let (observations, residents, now_ms) = if let Some(commands) = &state.observations {
@@ -292,19 +320,18 @@ async fn run(
                 })
                 .and_then(|bytes| i64::try_from(bytes).ok());
             (
-                store
-                    .check_deployment_fit(
-                        &config,
-                        &targets,
-                        measured.or(reported),
-                        &observations,
-                        &residents,
-                        now_ms,
-                    )
-                    .map_err(|_| ConfigurationFailure::InvalidConfig)?,
+                store.check_deployment_fit(
+                    &config,
+                    &targets,
+                    measured.or(reported),
+                    &observations,
+                    &residents,
+                    now_ms,
+                ),
                 measured.is_none() && reported.is_some(),
             )
         };
+        let checks = checks.map_err(|_| ConfigurationFailure::InvalidConfig)?;
         for check in checks
             .into_iter()
             .filter(|check| check.host_id == target.host_id)
@@ -320,8 +347,17 @@ async fn run(
         }
         normalized.get_or_insert(config);
     }
+    hosts.extend(early_refusals);
     for refusal in refusals {
         hosts.push(json!({"host_id":refusal.host_id,"verdict":"unknown","reason":refusal.diagnostic,"estimated":false}));
+    }
+    if hosts
+        .iter()
+        .all(|host| host["code"] == "llamacpp_split_memory_unsupported")
+    {
+        if let Some(error) = split_memory_refusal {
+            return Ok(invalid_config(error, None));
+        }
     }
     let fallback = normalized.unwrap_or(syntax);
     let verdict = hosts

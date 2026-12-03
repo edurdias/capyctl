@@ -217,8 +217,11 @@ Two things the `capyctl` command does for you are left to the controller:
   `{"hf": "Qwen/Qwen3-4B-Instruct-2507@<40-character commit>"}`; CapyCTL does
   not pin one for you here.
 
-A document CapyCTL refuses is answered `400 invalid_config`, with the field in
-`details.path` and the reason in `message`:
+Most refused documents receive `400 invalid_config`, with the field in
+`details.path` and the reason in `message`. A built-in llama.cpp placement
+refusal uses `400 llamacpp_split_memory_unsupported` instead, with the same
+field and reason details ([llama.cpp sizing](engines.md#cpu-offloaded-weights-and-cache)).
+For example, an unpinned model reference receives:
 
 ```text
 {"api_version":"1","error":{"code":"invalid_config","details":{"path":"model.hf"},"message":"Invalid deployment configuration: unsupported combination at `model.hf`: `Qwen/Qwen3-4B` is not pinned to a commit: ...","operation_id":null,"retryable":false}}
@@ -441,6 +444,7 @@ retried ([Request deadlines](requests.md#when-a-request-is-cut-short)).
 | 503 | `host_ineligible`, `reconciliation_required` | Retry: no machine can take it now (offline, drained, reconnecting). The message names each machine and why. |
 | 400 | `invalid_request` | Fix the request: a missing header, a bad body, a deadline out of range. |
 | 400 | `invalid_config` | Fix the field `details.path` names. |
+| 400 | `llamacpp_split_memory_unsupported` | Declare a memory budget for built-in llama.cpp sizing; if the whole-model bound fails, raise the GPU budget so it holds the whole model, or use a custom engine with measured GPU and RAM resources for a real CPU/GPU split on a discrete card. Read `details.path` and `message` for the setting and sizing bound. |
 | 409 | `revision_conflict` | Read the snapshot and decide again ([Revisions](#revisions)). |
 | 409 | `idempotency_conflict` | A key was reused for a different change; use a new key. |
 | 409 | `route_conflict` | The name is taken. |

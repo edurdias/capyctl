@@ -219,8 +219,10 @@ spelling, which llama.cpp itself rejects.
   `--lookup-cache-static`, `--lookup-cache-dynamic`, `--media-path`, with values
   inside `security.approved_paths`; code `--video-ffmpeg-dir`.
 - **Ordinary:** everything else, including `--spec-type`, `--load-mode`,
-  `--override-tensor`, `--cpu-moe`, `--n-cpu-moe`, `--flash-attn`,
-  `--reasoning-format`, `--reasoning`, `--chat-template` and batch sizes.
+  `--override-tensor`, `--cpu-moe`, `--n-cpu-moe`, `--n-cpu-ffn`,
+  `--no-kv-offload`, `--flash-attn`, `--reasoning-format`, `--reasoning`,
+  `--chat-template` and batch sizes. Ordinary placement arguments still require
+  a declared budget under §9; their option class does not bypass sizing.
 
 The hidden inputs are closed too. The launch environment is closed (SPEC §13.3) and
 points `XDG_CONFIG_HOME` and `LLAMA_CACHE` at empty CapyCTL-owned directories
@@ -300,21 +302,55 @@ multimodal projector the same way and renders `--mmproj`.
 - Margin: a placeholder until live rows measure peak minus weights minus KV (the
   ADR 0014 §5 / A18 / ADR 0019 §3 family rules), then recomputed from the rows.
 
-The derivation is refused, and the deployment must state `memory.kv_cache` or
-`resources`, when the header shows sliding-window, recurrent (`ssm.*`), hybrid
+The derivation is refused, and the deployment must state
+`engine_config.memory.request`, `engine_config.memory.kv_cache` or `resources`,
+when the header shows sliding-window, recurrent (`ssm.*`), hybrid
 (`full_attention_interval`) or MLA (`attention.kv_lora_rank`) attention, when
 `--spec-type draft-mtp` is passed (its MTP context's cache is not yet measured), and
-when the arguments move weights or KV off the GPU (`n_gpu_layers` other than `all`,
+when the arguments change weight or KV placement (`n_gpu_layers` other than `all`,
 `--override-tensor`, `--cpu-moe`, `--n-cpu-moe`, `--n-cpu-ffn`, `--no-kv-offload`,
-an `mlock` load mode). With `--fit off` llama-server allocates the whole cache its
-context and slots fix, so where the header makes that cache calculable (full
-attention, no cache layers off the GPU) a declared `memory.kv_cache`,
-`memory.request` or `resources` that leaves less for it is refused; other layouts
-keep the declared estimate. Checkpoint identity stays ADR 0014 §7's digest over the
-whole directory; the draft model lies outside it, so every host, the embedded one
-included, compares the weights and GGUF facts it re-measures before a launch with
-the revision's. Undeclared `timeouts.initialize` follows ADR 0014 A1 and A7 until
-live rows measure llama.cpp's start.
+an `mlock` load mode).
+
+Amendment of 2026-12-02 (issue #337): for new built-in deployments, a placement
+setting and none of those three budgets is an early
+`llamacpp_split_memory_unsupported` refusal, before checkpoint hashing or download.
+The message names the setting from deployment or fixed profile arguments and
+offers both remedies: declare a budget, or use a custom engine for a real
+CPU/GPU split on a discrete card. Every numeric `n_gpu_layers` requires a budget,
+even if the count might cover all layers; zero means CPU-only, not a split, and
+still claims a device. The listed placement arguments block derivation even if
+their value or the model would move nothing. Short options and `--name=value`
+remain refused by the existing argument checks (§6).
+
+Any one of the three budget declarations passes this offline placement check;
+it does not bypass existing host or checkpoint bounds. Unified memory accepts
+these settings with the same shared-pool accounting as before: short-form
+`resources.gpu` and `resources.ram` charge their sum. On a device domain, the
+declared GPU and system allocations charge their separate domains, but the
+built-in GPU bound still reserves room for the whole model. Budgeted CPU placement
+is accepted with a note that host memory for the CPU part counts only through
+`resources.ram`, not `engine_config.memory.*` alone. CPU-only layer count zero
+follows the same rules. When that existing whole-model bound fails with a placement
+setting, report `llamacpp_split_memory_unsupported` with both remedies:
+raise the GPU budget so it holds the whole model, or use a custom engine
+with measured GPU and RAM resources for a real split. For a new deployment
+with a declared budget on a discrete card, this refusal comes after the
+first checkpoint measurement, not before hashing or at offline validation.
+With a placement setting, whole-checkpoint totals are not the selected GGUF
+load size: the web preview reports an unknown fit rather than promoting
+such aggregate bytes to a typed whole-model sizing refusal.
+This changes neither sizing nor charges nor placement. Accepted revisions
+retain their accepted rules and remain readable and launchable.
+
+With `--fit off` llama-server allocates the whole cache its context and slots
+fix, so where the header makes that cache calculable (full attention, no cache
+layers off the GPU) a declared `memory.kv_cache`, `memory.request` or `resources`
+that leaves less for it is refused; other layouts keep the declared estimate.
+Checkpoint identity stays ADR 0014 §7's digest over the whole directory; the draft
+model lies outside it, so every host, the embedded one included, compares the
+weights and GGUF facts it re-measures before a launch with the revision's.
+Undeclared `timeouts.initialize` follows ADR 0014 A1 and A7 until live rows measure
+llama.cpp's start.
 
 *Alternatives:* `resources` always required (TensorFold's rule; llama.cpp's cache
 is fully allocated at start and derivable for common models); llama.cpp's own

@@ -752,12 +752,9 @@ fn refused(error: &capyctl_config::ConfigError) {
     );
 }
 
-// T42 (ADR 0029 §9): a sliding-window, recurrent, hybrid or MLA header,
-// `--spec-type draft-mtp` (or a draft model), `n_gpu_layers: 20`,
-// `--override-tensor`, `--cpu-moe`, `--n-cpu-moe`, `--n-cpu-ffn`,
-// `--no-kv-offload` and an `mlock` load mode each refuse derivation and name
-// `memory.kv_cache` or `resources`; a declared KV cache or a declared
-// `resources` short form then resolves, the latter unchanged.
+// T42 T26 (ADR 0029 §9, SPEC §7.2): unsupported headers and non-placement
+// options retain their derivation refusals. Placement without a budget fails
+// before a pending header; a declared budget keeps its existing acceptance.
 #[test]
 fn derivation_is_refused_where_the_cache_is_not_derivable() {
     use GgufKvRefusal::*;
@@ -799,17 +796,32 @@ fn derivation_is_refused_where_the_cache_is_not_derivable() {
         json!(["--spec-type", "ngram-mod,draft-mtp"]),
         json!(["--spec-type", "draft-simple"]),
         json!(["--model-draft", "/srv/drafts/d.gguf"]),
-        json!(["--override-tensor", "exps=CPU"]),
-        json!(["--cpu-moe"]),
-        json!(["--n-cpu-moe", "4"]),
-        json!(["--n_cpu_ffn", "4"]),
-        json!(["--no-kv-offload"]),
         json!(["--load-mode", "mlock"]),
         json!(["--load-mode", "mmap+mlock"]),
     ] {
         refused(&extra(args.clone()).unwrap_err());
     }
-    refused(&with(json!({"context_length": 8192, "llamacpp": {"n_gpu_layers": 20}})).unwrap_err());
+    for args in [
+        json!(["--override-tensor", "exps=CPU"]),
+        json!(["--cpu-moe"]),
+        json!(["--n-cpu-moe", "4"]),
+        json!(["--n_cpu_ffn", "4"]),
+        json!(["--no-kv-offload"]),
+    ] {
+        let config = json!({
+            "context_length": 8192, "accept_extra_args": true, "extra_args": args
+        });
+        let error = with(config.clone()).unwrap_err();
+        assert_eq!(error.code, ConfigErrorCode::LlamacppSplitMemoryUnsupported);
+        assert_eq!(error.path, "engine_config.extra_args");
+        let mut declared = config;
+        declared["memory"] = json!({"kv_cache": "6GiB"});
+        assert_eq!(memory(&with(declared).unwrap()).kv_cache_bytes, 6 * GIB);
+    }
+    let error =
+        with(json!({"context_length": 8192, "llamacpp": {"n_gpu_layers": 20}})).unwrap_err();
+    assert_eq!(error.code, ConfigErrorCode::LlamacppSplitMemoryUnsupported);
+    assert_eq!(error.path, "engine_config.llamacpp.n_gpu_layers");
     // Weight-free speculation, the default load mode and every layer derive.
     for args in [
         json!(["--spec-type", "ngram-mod"]),
@@ -924,13 +936,621 @@ fn a_declared_budget_holds_the_calculable_cache() {
             dense(),
         ),
         (
-            json!({"context_length": 8192, "memory": small,
+            json!({"context_length": 8192, "memory": {"kv_cache": "1GiB"},
                    "accept_extra_args": true, "extra_args": ["--no-kv-offload"]}),
             dense(),
         ),
     ] {
         let effective = with(engine_config, None, kv).unwrap();
         assert_eq!(memory(&effective).kv_cache_bytes, GIB);
+    }
+}
+
+// T42 T26 #337: placement that already prevented automatic sizing now refuses
+// before measurement, even while the GGUF header is still pending.
+#[test]
+fn placement_without_a_budget_is_refused_before_a_pending_header() {
+    let (deployment, mut host) = fixture();
+    for discrete_host in [false, true] {
+        if discrete_host {
+            discrete(&mut host);
+        }
+        for config in [
+            json!({"extra_args": ["--override-tensor", "exps=CPU"], "accept_extra_args": true}),
+            json!({"extra_args": ["--cpu-moe"], "accept_extra_args": true}),
+            json!({"extra_args": ["--n-cpu-moe", "4"], "accept_extra_args": true}),
+            json!({"extra_args": ["--n-cpu-ffn", "4"], "accept_extra_args": true}),
+            json!({"extra_args": ["--no-kv-offload"], "accept_extra_args": true}),
+            json!({"llamacpp": {"n_gpu_layers": 0}}),
+            json!({"llamacpp": {"n_gpu_layers": 20}}),
+            json!({"llamacpp": {"n_gpu_layers": 999}}),
+        ] {
+            let mut deployment = deployment.clone();
+            deployment["engine_config"] = config;
+            deployment["engine_config"]["context_length"] = json!(8192);
+            for facts in [CheckpointFacts::default(), CheckpointFacts::provisional()] {
+                let error =
+                    resolve_effective_with_checkpoint(&deployment, &host, facts).unwrap_err();
+                assert_eq!(
+                    error.code,
+                    ConfigErrorCode::LlamacppSplitMemoryUnsupported,
+                    "{error}"
+                );
+                assert!(
+                    error
+                        .detail
+                        .contains("declare engine_config.memory.request"),
+                    "{error}"
+                );
+            }
+        }
+    }
+}
+
+// T42 T26: only placement moves before missing facts. mlock and draft-cache
+// uncertainty still permit the pending-header provisional revision.
+#[test]
+fn nonplacement_derivation_refusals_keep_provisional_acceptance() {
+    let (deployment, host) = fixture();
+    for args in [
+        json!(["--load-mode", "mlock"]),
+        json!(["--load-mode", "mmap+mlock"]),
+        json!(["--spec-type", "draft-mtp"]),
+        json!(["--model-draft", "/srv/drafts/d.gguf"]),
+    ] {
+        for fixed in [false, true] {
+            let mut deployment = deployment.clone();
+            let mut host = host.clone();
+            if fixed {
+                host["runtime_profiles"]["local"]["args"] = args.clone();
+            } else {
+                deployment["engine_config"]["accept_extra_args"] = json!(true);
+                deployment["engine_config"]["extra_args"] = args.clone();
+            }
+            let unmeasured =
+                resolve_effective_with_checkpoint(&deployment, &host, CheckpointFacts::default())
+                    .unwrap_err();
+            assert_eq!(unmeasured.code, ConfigErrorCode::NotMaterializable);
+            let provisional = resolve_effective_with_checkpoint(
+                &deployment,
+                &host,
+                CheckpointFacts::provisional(),
+            )
+            .unwrap();
+            let text = serde_json::to_string(&provisional).unwrap();
+            assert_eq!(decode_effective_snapshot(&text).unwrap(), provisional);
+            let measured =
+                resolve_effective_with_checkpoint(&deployment, &host, facts(GIB, GIB, dense()))
+                    .unwrap_err();
+            refused(&measured);
+        }
+    }
+    // A non-placement profile reason must not hide deployment placement.
+    let mut deployment = deployment;
+    let mut host = host;
+    host["runtime_profiles"]["local"]["args"] = json!(["--load-mode", "mlock"]);
+    deployment["engine_config"]["accept_extra_args"] = json!(true);
+    deployment["engine_config"]["extra_args"] = json!(["--cpu-moe"]);
+    let error = resolve_effective_with_checkpoint(&deployment, &host, CheckpointFacts::default())
+        .unwrap_err();
+    assert_eq!(error.code, ConfigErrorCode::LlamacppSplitMemoryUnsupported);
+    assert_eq!(error.path, "engine_config.extra_args");
+}
+
+// T42 T26: policy-only resize preserves an accepted pending placement without
+// exempting measured derivation failures or unrelated new-revision checks.
+#[test]
+fn policy_resize_exception_is_limited_to_pending_llamacpp_placement() {
+    let (deployment, host) = fixture();
+    for placement in [
+        json!({"extra_args": ["--cpu-moe"], "accept_extra_args": true}),
+        json!({"llamacpp": {"n_gpu_layers": 0}}),
+        json!({"llamacpp": {"n_gpu_layers": 20}}),
+    ] {
+        let mut deployment = deployment.clone();
+        deployment["engine_config"]
+            .as_object_mut()
+            .unwrap()
+            .extend(placement.as_object().unwrap().clone());
+        let ordinary =
+            resolve_effective_with_checkpoint(&deployment, &host, CheckpointFacts::provisional())
+                .unwrap_err();
+        assert_eq!(
+            ordinary.code,
+            ConfigErrorCode::LlamacppSplitMemoryUnsupported
+        );
+        let resize = CheckpointFacts {
+            policy_resize_llamacpp_placement: true,
+            ..CheckpointFacts::provisional()
+        };
+        let pending = resolve_effective_with_checkpoint(&deployment, &host, resize).unwrap();
+        let text = serde_json::to_string(&pending).unwrap();
+        assert_eq!(decode_effective_snapshot(&text).unwrap(), pending);
+        let missing = resolve_effective_with_checkpoint(
+            &deployment,
+            &host,
+            CheckpointFacts {
+                policy_resize_llamacpp_placement: true,
+                ..CheckpointFacts::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(missing.code, ConfigErrorCode::NotMaterializable);
+        let measured = resolve_effective_with_checkpoint(
+            &deployment,
+            &host,
+            CheckpointFacts {
+                policy_resize_llamacpp_placement: true,
+                ..facts(GIB, GIB, dense())
+            },
+        )
+        .unwrap_err();
+        refused(&measured);
+    }
+    for args in [
+        json!(["--load-mode", "mlock"]),
+        json!(["--spec-type", "draft-mtp"]),
+    ] {
+        let mut deployment = deployment.clone();
+        deployment["engine_config"]["accept_extra_args"] = json!(true);
+        deployment["engine_config"]["extra_args"] = args;
+        let measured = resolve_effective_with_checkpoint(
+            &deployment,
+            &host,
+            CheckpointFacts {
+                policy_resize_llamacpp_placement: true,
+                ..facts(GIB, GIB, dense())
+            },
+        )
+        .unwrap_err();
+        refused(&measured);
+    }
+    let all: Value = serde_json::from_str(include_str!("fixtures/f2-deployment.json")).unwrap();
+    let mut deployment = deployment;
+    deployment["resources"] = all["deployment"]["resources"].clone();
+    deployment["resources"]["cold"]["devices"] = json!([]);
+    let resize = CheckpointFacts {
+        policy_resize_llamacpp_placement: true,
+        ..CheckpointFacts::provisional()
+    };
+    let uncovered = resolve_effective_with_checkpoint(&deployment, &host, resize).unwrap_err();
+    assert_eq!(uncovered.path, "resources.devices");
+    assert!(
+        uncovered.detail.contains("larger neighbouring phase"),
+        "{uncovered}"
+    );
+    // The broader accepted-revision mode would have skipped this rule.
+    resolve_effective_with_checkpoint(
+        &deployment,
+        &host,
+        CheckpointFacts {
+            accepted_revision: true,
+            ..CheckpointFacts::provisional()
+        },
+    )
+    .unwrap();
+}
+
+// T42 T26: automatic topology's no-fit decision keeps its candidate-table
+// explanation and selects the same placement remedy as explicit sizing.
+#[test]
+fn auto_topology_placement_failure_keeps_the_table_and_custom_remedy() {
+    let (mut deployment, mut host) = fixture();
+    discrete(&mut host);
+    deployment.as_object_mut().unwrap().remove("devices");
+    deployment["topology"] = json!("auto");
+    deployment["engine_config"]["memory"] = json!({"kv_cache": "1GiB"});
+    let known = CheckpointFacts {
+        weights_bytes: Some(17 * GIB),
+        ..CheckpointFacts::default()
+    };
+    let baseline = resolve_effective_with_checkpoint(&deployment, &host, known).unwrap_err();
+    assert_eq!(baseline.code, ConfigErrorCode::UnsupportedCombination);
+    assert_eq!(baseline.path, "topology");
+    assert!(
+        baseline.detail.contains("no tensor-parallel size"),
+        "{baseline}"
+    );
+    for placement in [
+        json!({"llamacpp": {"n_gpu_layers": 0}}),
+        json!({"llamacpp": {"n_gpu_layers": 20}}),
+        json!({"extra_args": ["--cpu-moe"], "accept_extra_args": true}),
+    ] {
+        let mut deployment = deployment.clone();
+        deployment["engine_config"]
+            .as_object_mut()
+            .unwrap()
+            .extend(placement.as_object().unwrap().clone());
+        let error = resolve_effective_with_checkpoint(&deployment, &host, known).unwrap_err();
+        assert_eq!(error.code, ConfigErrorCode::LlamacppSplitMemoryUnsupported);
+        assert_eq!(error.path, "topology");
+        assert!(error.detail.starts_with(&baseline.detail), "{error}");
+        assert!(
+            error.detail.contains("capyctl engine add --custom"),
+            "{error}"
+        );
+        let accepted = CheckpointFacts {
+            accepted_revision: true,
+            ..known
+        };
+        assert_eq!(
+            resolve_effective_with_checkpoint(&deployment, &host, accepted).unwrap_err(),
+            baseline,
+        );
+        let pending = CheckpointFacts {
+            provisional_measurement: true,
+            ..accepted
+        };
+        assert_eq!(
+            resolve_effective_with_checkpoint(&deployment, &host, pending).unwrap_err(),
+            error,
+        );
+    }
+}
+
+// T42 T26: long-form Ready allocations, not optional device claims, decide
+// whether the existing declared whole-model bound is a device bound.
+#[test]
+fn long_form_device_budgets_get_the_remedy_without_device_claims() {
+    let (mut deployment, mut host) = fixture();
+    discrete(&mut host);
+    deployment.as_object_mut().unwrap().remove("devices");
+    let active = json!({
+        "allocations": [
+            {"domain": "gpu0", "bytes": "7GiB", "host_kv_bytes": "0B"},
+            {"domain": "system", "bytes": "12GiB", "host_kv_bytes": "0B"}
+        ],
+        "devices": [],
+    });
+    let parked = json!({
+        "allocations": [
+            {"domain": "gpu0", "bytes": "0B", "host_kv_bytes": "0B"},
+            {"domain": "system", "bytes": "0B", "host_kv_bytes": "0B"}
+        ],
+        "devices": [],
+    });
+    deployment["resources"] = json!({
+        "cold": active, "ready": active, "parking": active,
+        "parked": parked, "wake": active,
+    });
+    let known = CheckpointFacts {
+        weights_bytes: Some(17 * GIB),
+        ..CheckpointFacts::default()
+    };
+    let baseline = resolve_effective_with_checkpoint(&deployment, &host, known).unwrap_err();
+    assert_eq!(baseline.code, ConfigErrorCode::UnsupportedCombination);
+    assert_eq!(baseline.path, "resources");
+    assert!(
+        baseline
+            .detail
+            .contains("weights fill the declared Ready allocation"),
+        "{baseline}"
+    );
+    for placement in [
+        json!({"llamacpp": {"n_gpu_layers": 0}}),
+        json!({"llamacpp": {"n_gpu_layers": 20}}),
+        json!({"extra_args": ["--override-tensor", "exps=CPU"], "accept_extra_args": true}),
+    ] {
+        let mut deployment = deployment.clone();
+        deployment["engine_config"]
+            .as_object_mut()
+            .unwrap()
+            .extend(placement.as_object().unwrap().clone());
+        let error = resolve_effective_with_checkpoint(&deployment, &host, known).unwrap_err();
+        assert_eq!(error.code, ConfigErrorCode::LlamacppSplitMemoryUnsupported);
+        assert_eq!(error.path, "resources");
+        assert!(
+            error.detail.contains("capyctl engine add --custom"),
+            "{error}"
+        );
+        let accepted = CheckpointFacts {
+            accepted_revision: true,
+            ..known
+        };
+        assert_eq!(
+            resolve_effective_with_checkpoint(&deployment, &host, accepted).unwrap_err(),
+            baseline,
+        );
+    }
+}
+
+// T42 T26: declared placement budgets keep the same unified/device charges,
+// including CPU-only execution and declarations through memory alone.
+#[test]
+fn declared_placement_preserves_unified_and_device_accounting() {
+    let (deployment, mut host) = fixture();
+    for discrete_host in [false, true] {
+        if discrete_host {
+            discrete(&mut host);
+        }
+        for budget in [
+            json!({"resources": {"gpu": "7GiB", "ram": "12GiB"}}),
+            json!({"engine_config": {"memory": {"request": "12GiB"}}}),
+            json!({"engine_config": {"memory": {"kv_cache": "1GiB"}}}),
+        ] {
+            let mut declared = deployment.clone();
+            declared
+                .as_object_mut()
+                .unwrap()
+                .extend(budget.as_object().unwrap().clone());
+            declared["engine_config"]["context_length"] = json!(8192);
+            // An unreadable cache layout leaves the existing declared budget
+            // intact; selected GGUF weights still differ from the whole source.
+            let known = facts(17 * GIB, GIB, GgufKv::Refused(GgufKvRefusal::Unreadable));
+            let baseline = resolve_effective_with_checkpoint(&declared, &host, known).unwrap();
+            for placement in [
+                json!({"extra_args": ["--cpu-moe"], "accept_extra_args": true}),
+                json!({"extra_args": ["--no-kv-offload"], "accept_extra_args": true}),
+                json!({"extra_args": ["--override-tensor", "exps=CPU"], "accept_extra_args": true}),
+                json!({"llamacpp": {"n_gpu_layers": 0}}),
+                json!({"llamacpp": {"n_gpu_layers": 20}}),
+            ] {
+                let mut placed = declared.clone();
+                placed["engine_config"]
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(placement.as_object().unwrap().clone());
+                let effective = resolve_effective_with_checkpoint(&placed, &host, known).unwrap();
+                assert_eq!(effective.resources, baseline.resources);
+                assert_eq!(
+                    memory(&effective).request_bytes,
+                    memory(&baseline).request_bytes
+                );
+                if budget.get("resources").is_some() {
+                    assert_eq!(
+                        phase_bytes(&effective)[1],
+                        if discrete_host {
+                            vec![7 * GIB, 12 * GIB]
+                        } else {
+                            vec![19 * GIB]
+                        }
+                    );
+                }
+            }
+        }
+    }
+}
+
+// T42 T26 #337: on an 8-GiB card a known 17-GiB model cannot fit the
+// declared 7-GiB GPU allocation. CPU placement changes the remedy, not sizing.
+// All four existing whole-model failure sites have semantic coverage.
+#[test]
+fn known_device_whole_model_failures_name_the_custom_engine_remedy() {
+    use capyctl_config::llamacpp::check_split_memory;
+    let (deployment, mut host) = fixture();
+    discrete(&mut host);
+    host["resource_policy"]["domains"]["gpu0"]["managed_limit"] = json!("7GiB");
+    host["resource_policy"]["domains"]["gpu0"]["free_reserve"] = json!("1GiB");
+    for (budget, path, failure, weights) in [
+        (
+            json!({"resources": {"gpu": "7GiB", "ram": "12GiB"}}),
+            "resources",
+            "weights fill the declared Ready allocation",
+            17 * GIB,
+        ),
+        (
+            json!({"engine_config": {"memory": {"request": "7GiB"}}}),
+            "engine_config.memory.kv_cache",
+            "derived_kv_cache_bytes=",
+            17 * GIB,
+        ),
+        (
+            json!({"engine_config": {"memory": {"request": "7GiB", "kv_cache": "1GiB"}}}),
+            "engine_config.memory",
+            "weights plus the KV cache exceed",
+            17 * GIB,
+        ),
+        (
+            json!({"engine_config": {"memory": {"kv_cache": "1GiB"}}}),
+            "engine_config.memory.request",
+            "insufficient_device_memory",
+            17 * GIB,
+        ),
+    ] {
+        let mut declared = deployment.clone();
+        declared
+            .as_object_mut()
+            .unwrap()
+            .extend(budget.as_object().unwrap().clone());
+        declared["engine_config"]["context_length"] = json!(8192);
+        // The selected model size is known, but no header or digest is needed.
+        let known = CheckpointFacts {
+            weights_bytes: Some(weights),
+            ..CheckpointFacts::default()
+        };
+        let baseline = resolve_effective_with_checkpoint(&declared, &host, known).unwrap_err();
+        assert_eq!(
+            baseline.code,
+            ConfigErrorCode::UnsupportedCombination,
+            "{baseline}"
+        );
+        assert_eq!(baseline.path, path, "{baseline}");
+        assert!(baseline.detail.contains(failure), "{baseline}");
+        for placement in [
+            json!({"extra_args": ["--override-tensor", "exps=CPU"], "accept_extra_args": true}),
+            json!({"llamacpp": {"n_gpu_layers": 0}}),
+            json!({"llamacpp": {"n_gpu_layers": 20}}),
+        ] {
+            let mut placed = declared.clone();
+            placed["engine_config"]
+                .as_object_mut()
+                .unwrap()
+                .extend(placement.as_object().unwrap().clone());
+            check_split_memory(&placed, Engine::Llamacpp, &[]).unwrap();
+            let error = resolve_effective_with_checkpoint(&placed, &host, known).unwrap_err();
+            assert_eq!(
+                error.code,
+                ConfigErrorCode::LlamacppSplitMemoryUnsupported,
+                "{error}"
+            );
+            assert_eq!(error.path, path, "{error}");
+            assert!(error.detail.contains(failure), "{error}");
+            assert!(
+                error.detail.contains("capyctl engine add --custom"),
+                "{error}"
+            );
+            assert!(
+                error.detail.contains("only through `resources.ram`"),
+                "{error}"
+            );
+            assert!(
+                error
+                    .detail
+                    .contains("Raise the GPU budget so it holds the whole model"),
+                "{error}"
+            );
+            let accepted = CheckpointFacts {
+                accepted_revision: true,
+                ..known
+            };
+            let retained = resolve_effective_with_checkpoint(&placed, &host, accepted).unwrap_err();
+            assert_eq!(retained, baseline);
+            let pending = CheckpointFacts {
+                provisional_measurement: true,
+                ..accepted
+            };
+            let first_measurement =
+                resolve_effective_with_checkpoint(&placed, &host, pending).unwrap_err();
+            assert_eq!(first_measurement, error);
+        }
+    }
+}
+
+// T14 T26: a request above the card limit is not caused by CPU placement.
+#[test]
+fn a_declared_request_above_the_card_keeps_its_original_capacity_refusal() {
+    let (mut deployment, mut host) = fixture();
+    discrete(&mut host);
+    host["resource_policy"]["domains"]["gpu0"]["managed_limit"] = json!("7GiB");
+    host["resource_policy"]["domains"]["gpu0"]["free_reserve"] = json!("1GiB");
+    deployment["engine_config"]["memory"] = json!({"request": "7GiB", "kv_cache": "1GiB"});
+    let facts = CheckpointFacts {
+        weights_bytes: Some(GIB),
+        ..CheckpointFacts::default()
+    };
+    let baseline = resolve_effective_with_checkpoint(&deployment, &host, facts).unwrap_err();
+    assert_eq!(baseline.code, ConfigErrorCode::UnsupportedCombination);
+    assert!(baseline.detail.starts_with("insufficient_device_memory:"));
+    for placement in [
+        json!({"llamacpp": {"n_gpu_layers": 20}}),
+        json!({"extra_args": ["--cpu-moe"], "accept_extra_args": true}),
+    ] {
+        let mut placed = deployment.clone();
+        placed["engine_config"]
+            .as_object_mut()
+            .unwrap()
+            .extend(placement.as_object().unwrap().clone());
+        assert_eq!(
+            resolve_effective_with_checkpoint(&placed, &host, facts).unwrap_err(),
+            baseline
+        );
+    }
+}
+
+// T14 T26: values that explicitly leave placement on the GPU add no split remedy.
+#[test]
+fn no_cpu_placement_values_keep_the_whole_model_budget_remedy() {
+    let (mut deployment, mut host) = fixture();
+    discrete(&mut host);
+    deployment["resources"] = json!({"gpu": "7GiB", "ram": "12GiB"});
+    let facts = CheckpointFacts {
+        weights_bytes: Some(17 * GIB),
+        ..CheckpointFacts::default()
+    };
+    let baseline = resolve_effective_with_checkpoint(&deployment, &host, facts).unwrap_err();
+    for placement in [
+        json!({"llamacpp": {"n_gpu_layers": "all"}}),
+        json!({"extra_args": ["--n-cpu-moe", "0"], "accept_extra_args": true}),
+        json!({"extra_args": ["--n-cpu-ffn", "0"], "accept_extra_args": true}),
+        json!({"extra_args": ["--override-tensor", "exps=CUDA0"], "accept_extra_args": true}),
+    ] {
+        let mut placed = deployment.clone();
+        placed["engine_config"]
+            .as_object_mut()
+            .unwrap()
+            .extend(placement.as_object().unwrap().clone());
+        assert_eq!(
+            resolve_effective_with_checkpoint(&placed, &host, facts).unwrap_err(),
+            baseline
+        );
+        if let Some(args) = placement["extra_args"].as_array() {
+            let args: Vec<String> = args
+                .iter()
+                .map(|value| value.as_str().unwrap().to_owned())
+                .collect();
+            let mut fixed = host.clone();
+            fixed["runtime_profiles"]["local"]["args"] =
+                Value::Array(args.iter().cloned().map(Value::String).collect());
+            assert_eq!(
+                resolve_effective_with_checkpoint(&deployment, &fixed, facts).unwrap_err(),
+                baseline
+            );
+        }
+    }
+    deployment["engine_config"]["llamacpp"] = json!({"n_gpu_layers": 999});
+    let uncertain = resolve_effective_with_checkpoint(&deployment, &host, facts).unwrap_err();
+    assert!(uncertain.detail.contains("Raise the GPU budget"));
+    assert!(uncertain.detail.contains("capyctl engine add --custom"));
+}
+
+// T42 T26 #337: only the first measurement of a pending revision selects the
+// new remedy. Measured revisions still decode/refresh by their accepted rules.
+#[test]
+fn provisional_measurement_recodes_only_existing_snapshot_sizing_failures() {
+    let (deployment, mut host) = fixture();
+    discrete(&mut host);
+    for placement in [
+        json!({"extra_args": ["--override-tensor", "exps=CPU"], "accept_extra_args": true}),
+        json!({"llamacpp": {"n_gpu_layers": 0}}),
+        json!({"llamacpp": {"n_gpu_layers": 20}}),
+    ] {
+        let mut placed = deployment.clone();
+        placed["resources"] = json!({"gpu": "7GiB", "ram": "12GiB"});
+        placed["engine_config"]
+            .as_object_mut()
+            .unwrap()
+            .extend(placement.as_object().unwrap().clone());
+        let pending =
+            resolve_effective_with_checkpoint(&placed, &host, CheckpointFacts::provisional())
+                .unwrap();
+        let pending_json = serde_json::to_string(&pending).unwrap();
+        assert_eq!(decode_effective_snapshot(&pending_json).unwrap(), pending);
+        let known = facts(17 * GIB, 17 * GIB, dense());
+        let original = resolve_snapshot_with_checkpoint(&pending_json, known).unwrap_err();
+        assert_eq!(original.code, ConfigErrorCode::UnsupportedCombination);
+        let first_measurement = resolve_snapshot_with_checkpoint(
+            &pending_json,
+            CheckpointFacts {
+                provisional_measurement: true,
+                ..known
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            first_measurement.code,
+            ConfigErrorCode::LlamacppSplitMemoryUnsupported
+        );
+        assert!(first_measurement
+            .detail
+            .contains("capyctl engine add --custom"));
+        let worked =
+            resolve_effective_with_checkpoint(&placed, &host, facts(GIB, GIB, dense())).unwrap();
+        let worked_json = serde_json::to_string(&worked).unwrap();
+        assert_eq!(decode_effective_snapshot(&worked_json).unwrap(), worked);
+        let refreshed = resolve_snapshot_with_checkpoint(&worked_json, known).unwrap_err();
+        assert_eq!(refreshed, original);
+        // The transient marker never enables new no-budget acceptance checks.
+        placed.as_object_mut().unwrap().remove("resources");
+        resolve_effective_with_checkpoint(
+            &placed,
+            &host,
+            CheckpointFacts {
+                accepted_revision: true,
+                provisional_measurement: true,
+                ..CheckpointFacts::provisional()
+            },
+        )
+        .unwrap();
     }
 }
 
@@ -1056,5 +1676,6 @@ fn the_host_measures_the_files_the_deployment_names() {
     assert_eq!(derivation_refusal(LlamacppGpuLayers::All, &[]), None);
     assert!(derivation_refusal(LlamacppGpuLayers::Count(99), &[])
         .unwrap()
+        .reason()
         .contains("n_gpu_layers 99"));
 }

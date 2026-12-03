@@ -2247,19 +2247,23 @@ fn resolve_with(
     // device allocation alone: the request sizes the engine on the card (vLLM's
     // utilization, SGLang's static fraction), and the system allocation beside
     // it is the engine process's host RAM, which the card does not hold.
-    let declared_ready_total = declared_resources.as_ref().map(|resources| {
-        let on_device = |domain: &str| {
-            host.domains
-                .get(domain)
-                .is_some_and(|policy| policy.memory == DomainMemory::Device)
-        };
-        let ready = &resources.ready.allocations;
-        let discrete = ready.iter().any(|a| on_device(&a.domain));
-        ready
-            .iter()
-            .filter(|a| !discrete || on_device(&a.domain))
-            .fold(0_i64, |total, a| total.saturating_add(a.bytes))
-    });
+    let (declared_ready_total, on_device) = match &declared_resources {
+        Some(resources) => {
+            let on_device = |domain: &str| {
+                host.domains
+                    .get(domain)
+                    .is_some_and(|policy| policy.memory == DomainMemory::Device)
+            };
+            let ready = &resources.ready.allocations;
+            let discrete = ready.iter().any(|a| on_device(&a.domain));
+            let total = ready
+                .iter()
+                .filter(|a| !discrete || on_device(&a.domain))
+                .fold(0_i64, |total, a| total.saturating_add(a.bytes));
+            (Some(total), discrete)
+        }
+        None => (None, device_sizing.is_some()),
+    };
     // ADR 0033 §9, §14: `lmcache: required` is refused here when the
     // deployment and its profile alone keep LMCache off; what the host
     // decides (its settings, its capabilities, the GPU) is placement's.
@@ -2335,6 +2339,17 @@ fn resolve_with(
             return Err(invalid("residency", reason));
         }
     }
+    // New revisions and their first provisional measurement use the current
+    // whole-model failure remedy. Measured revisions keep their accepted rules.
+    let placement = if (!facts.accepted_revision || facts.provisional_measurement)
+        && on_device
+        && (declared_ready_total.is_some() || d.engine_config.states_memory())
+    {
+        crate::llamacpp::placement_reason(deployment, profile.engine, &profile.args, true)
+            .map(|(reason, _)| reason)
+    } else {
+        None
+    };
     let mut engine_config = engine_config::normalize_engine_config(
         d.engine_config,
         engine_config::EngineInputs {
@@ -2364,6 +2379,7 @@ fn resolve_with(
             observed_total_required: core::single_domain(&devices, &host)
                 .is_some_and(|domain| domain.memory == DomainMemory::Unified),
             draft_declared: model.draft.is_some(),
+            llamacpp_placement: placement.as_deref(),
         },
     )?;
     if let Some(topology) = member_of {
@@ -2426,6 +2442,7 @@ fn resolve_with(
                     communication: multi_gpu::communication_allowance(ranks),
                 },
                 limits,
+                placement.as_deref(),
             )?;
             // ADR 0019 amendment 2026-11-30 / T54: only a changed cold
             // host charge records the new derivation. mmap GGUF and ordinary
