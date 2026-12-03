@@ -69,7 +69,10 @@ if [ ! -f "$OUT/session-id" ]; then python3 -c 'import uuid; print(uuid.uuid4().
 ID=$(<"$OUT/session-id")
 [[ $ID =~ ^[a-f0-9]{12}$ ]] || usage
 REMOTE=cr-$ID
-SSH_OPTS=(-p "$SSH_PORT" -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=2)
+# A new machine's host key is accepted once and pinned in the session's own
+# file, so a different machine answering after a reboot is refused.
+SSH_OPTS=(-p "$SSH_PORT" -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=2
+  -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$OUT/known_hosts")
 if [ -n "$SSH_KEY" ]; then SSH_OPTS+=(-i "$SSH_KEY"); fi
 SSH=(ssh "${SSH_OPTS[@]}" "$TARGET")
 printf -v RSYNC_SSH '%q ' ssh "${SSH_OPTS[@]}"
@@ -146,16 +149,29 @@ if [ "$WITH_INSTALL" = 1 ]; then
 fi
 # Refuse a busy or unsuitable machine before installing anything. No package changes.
 # Run before even the resume probe: published binaries need Ubuntu 24.04's libc.
-# shellcheck disable=SC2016
-if ! timeout --kill-after=2 20 "${SSH[@]}" 'python3 -c '\''import os, re, sys; value = os.confstr("CS_GNU_LIBC_VERSION") or ""; match = re.fullmatch(r"glibc ([0-9]+)\.([0-9]+)", value); sys.exit(0 if match and tuple(map(int, match.groups())) >= (2, 39) else 1)'\''' 2>/dev/null; then
-  echo 'glibc 2.39 or newer required by selected CapyCTL binaries; choose Ubuntu24.04; no system change attempted' >&2
+# A provider reports a machine active before its SSH server answers: wait up to
+# ten minutes for a connection, and tell a failed connection (status 255) from
+# an old libc (status 3) instead of reporting both as the latter.
+GLIBC_STATUS=255
+for ((attempt = 0; attempt < 60; attempt++)); do
+  GLIBC_STATUS=0
+  # shellcheck disable=SC2016
+  GLIBC_VALUE=$(timeout --kill-after=2 20 "${SSH[@]}" 'python3 -c '\''import os, re, sys; value = os.confstr("CS_GNU_LIBC_VERSION") or ""; print(value); match = re.fullmatch(r"glibc ([0-9]+)\.([0-9]+)", value); sys.exit(0 if match and tuple(map(int, match.groups())) >= (2, 39) else 3)'\''' 2>/dev/null) || GLIBC_STATUS=$?
+  if [ "$GLIBC_STATUS" = 0 ] || [ "$GLIBC_STATUS" = 3 ]; then break; fi
+  sleep 10
+done
+if [ "$GLIBC_STATUS" = 3 ]; then
+  echo "glibc 2.39 or newer required by selected CapyCTL binaries (found: ${GLIBC_VALUE:-unknown}); choose Ubuntu24.04; no system change attempted" >&2
+  exit 1
+elif [ "$GLIBC_STATUS" != 0 ]; then
+  echo "No SSH connection to the machine within ten minutes (last status $GLIBC_STATUS); nothing was changed on it" >&2
   exit 1
 fi
 EXISTING=0
 if timeout 20 "${SSH[@]}" "test -f \"\$HOME/$REMOTE/session.json\""; then EXISTING=1; fi
 if [ "$EXISTING" = 0 ]; then
 # shellcheck disable=SC2016
-timeout --kill-after=2 30 "${SSH[@]}" 'set -eu; test "$(uname -m)" = x86_64; for c in bash python3 curl tar gzip xz sha256sum findmnt nvidia-smi timeout setsid rsync git cc c++ make strace unshare ip jq; do command -v "$c" >/dev/null; done; sudo -n true; test -z "$(nvidia-smi --query-compute-apps=pid --format=csv,noheader)"; python3 -c '\''import shutil; assert shutil.disk_usage(".").free >= 120*1024**3, "120 GiB free required"'\''; nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | awk '\''NR==1 {if ($1<24000) exit 1} END {if (NR!=1) exit 1}'\'''
+timeout --kill-after=2 30 "${SSH[@]}" 'set -eu; test "$(uname -m)" = x86_64 || { echo "not x86_64: $(uname -m)" >&2; exit 1; }; missing=; for c in bash python3 curl tar gzip xz sha256sum findmnt nvidia-smi timeout setsid rsync git cc c++ make strace unshare ip jq; do command -v "$c" >/dev/null || missing="$missing $c"; done; [ -z "$missing" ] || { echo "missing commands on the machine:$missing" >&2; exit 1; }; sudo -n true || { echo "no passwordless sudo" >&2; exit 1; }; test -z "$(nvidia-smi --query-compute-apps=pid --format=csv,noheader)" || { echo "the GPU is in use" >&2; exit 1; }; python3 -c '\''import shutil, sys; free = shutil.disk_usage(".").free; sys.exit(0 if free >= 120*1024**3 else "120 GiB free required in the home directory, found %d GiB" % (free // 1024**3))'\''; nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | awk '\''NR==1 {if ($1<24000) exit 1} END {if (NR!=1) exit 1}'\'' || { echo "one GPU of at least 24 GB required" >&2; exit 1; }'
 fi
 # Record ownership before mkdir: a disconnected mkdir can still have created it.
 if [ "$EXISTING" = 0 ]; then ROOT_OWNED=1; fi

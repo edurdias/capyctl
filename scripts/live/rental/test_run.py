@@ -35,7 +35,8 @@ if name == 'git': sys.exit(0)
 if name == 'rsync':
     if os.environ.get('FAIL_COPY') and '/export/' in args: sys.exit(1)
     sys.exit(0)
-if 'CS_GNU_LIBC_VERSION' in args and os.environ.get('OLD_GLIBC'): sys.exit(1)
+if 'CS_GNU_LIBC_VERSION' in args and os.environ.get('OLD_GLIBC'): sys.exit(3)
+if 'CS_GNU_LIBC_VERSION' in args and os.environ.get('NO_SSH'): sys.exit(255)
 if 'test -f' in args and 'session.json' in args: sys.exit(0 if os.environ.get('EXISTING') else 1)
 if 'cmp settings.env settings.candidate' in args and os.environ.get('MISMATCH'): sys.exit(1)
 if args.endswith(' init') and os.environ.get('FAIL_INIT'): sys.exit(1)
@@ -164,6 +165,16 @@ if args.endswith(' purge'): print('CLEANUP_OK')
         self.assertNotIn(' quiesce', self.calls())
         self.assertNotIn(' purge', self.calls())
         self.assertNotIn('rm -rf --', self.calls())
+
+    def test_unreachable_machine_is_not_reported_as_an_old_libc(self):
+        result = self.run_driver(NO_SSH='1')
+        self.assertNotEqual(result.returncode, 0)
+        output = result.stdout + result.stderr
+        self.assertIn('No SSH connection', output)
+        self.assertNotIn('glibc 2.39 or newer required', output)
+        ssh_calls = [line for line in self.calls().splitlines() if line.startswith('ssh ')]
+        self.assertEqual(len(ssh_calls), 60)
+        self.assertNotIn('rsync ', self.calls())
 
     def test_old_glibc_rejected_before_remote_inspection_or_mutation(self):
         result = self.run_driver(EXISTING='1', OLD_GLIBC='1')
