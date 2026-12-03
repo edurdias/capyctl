@@ -374,6 +374,14 @@ fn invalid_value(path: &str, value: &Value, allowed: &str) -> ConfigError {
 }
 
 fn host_error(mut error: ConfigError) -> ConfigError {
+    if error.path.starts_with("resource_policy.") {
+        error.detail = error
+            .detail
+            .split("host.resource_policy.")
+            .map(|part| part.replace("resource_policy.", "host.resource_policy."))
+            .collect::<Vec<_>>()
+            .join("host.resource_policy.");
+    }
     error.path = format!("host.{}", error.path);
     error
 }
@@ -1077,12 +1085,12 @@ mod tests {
             (
                 json!({"max_pending_per_deployment": 101, "max_pending_total": 100}),
                 ConfigErrorCode::UnsupportedCombination, "max_pending_per_deployment",
-                "given 101; allowed range: 0 to 100 (resource_policy.queue.max_pending_total = 100)",
+                "given 101; allowed range: 0 to 100 (host.resource_policy.queue.max_pending_total = 100)",
             ),
             (
                 json!({"admission_window": "101ms", "request_deadline": "100ms"}),
                 ConfigErrorCode::UnsupportedCombination, "admission_window",
-                "given 101 ms; allowed range: 1 to 100 ms (resource_policy.queue.request_deadline = 100 ms)",
+                "given 101 ms; allowed range: 1 to 100 ms (host.resource_policy.queue.request_deadline = 100 ms)",
             ),
         ] {
             let mut doc = generated("/s");

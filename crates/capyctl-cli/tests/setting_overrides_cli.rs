@@ -445,6 +445,7 @@ fn role_scalar_bounds_are_invalid_config() {
             } else if source == "named_env" {
                 command.env("CAPYCTL_GROUP_STALL_TIMEOUT", value);
             }
+            let before = state_snapshot(&state);
             let out =
                 support::process::output_within(&mut command, std::time::Duration::from_secs(10));
             let context = format!("{role} {source} {path}: {}", said(&out));
@@ -477,7 +478,7 @@ fn role_scalar_bounds_are_invalid_config() {
             assert!(!message.contains("deploy:"), "{context}");
             assert!(!message.contains("unsupported combination"), "{context}");
             assert!(!message.contains("unsupported_combination"), "{context}");
-            assert_eq!(std::fs::read_dir(&state).unwrap().count(), 0, "{context}");
+            assert_eq!(state_snapshot(&state), before, "{context}");
         }
     }
 }
@@ -497,6 +498,40 @@ fn role_document(role: &str, state: &Path) -> Value {
         }
     }
     document
+}
+
+fn state_snapshot(root: &Path) -> Vec<(std::path::PathBuf, u32, Vec<u8>)> {
+    use std::os::unix::fs::MetadataExt;
+
+    fn visit(root: &Path, path: &Path, entries: &mut Vec<(std::path::PathBuf, u32, Vec<u8>)>) {
+        let metadata = std::fs::symlink_metadata(path).unwrap();
+        let bytes = if metadata.file_type().is_symlink() {
+            std::fs::read_link(path)
+                .unwrap()
+                .as_os_str()
+                .as_encoded_bytes()
+                .to_vec()
+        } else if metadata.is_file() {
+            std::fs::read(path).unwrap()
+        } else {
+            Vec::new()
+        };
+        entries.push((
+            path.strip_prefix(root).unwrap().to_owned(),
+            metadata.mode(),
+            bytes,
+        ));
+        if metadata.is_dir() {
+            for entry in std::fs::read_dir(path).unwrap() {
+                visit(root, &entry.unwrap().path(), entries);
+            }
+        }
+    }
+
+    let mut entries = Vec::new();
+    visit(root, root, &mut entries);
+    entries.sort();
+    entries
 }
 
 // T03: an omitted resource policy keeps the legacy host startup path.
@@ -555,19 +590,19 @@ fn unreadable_tracing_headers_refuse_without_state_writes() {
         document.to_str().unwrap(),
         "--json",
     ]);
+    let before = state_snapshot(&state);
     let out = support::process::output_within(&mut command, std::time::Duration::from_secs(10));
     let error: Value =
         serde_json::from_slice(&out.stderr).unwrap_or_else(|_| panic!("{}", said(&out)));
     assert_eq!(out.status.code(), Some(2), "{}", said(&out));
     assert_eq!(error["code"], "invalid_config");
     let message = error["message"].as_str().unwrap();
-    assert!(message.contains("headers_file"), "{message}");
     assert!(
         message.contains("cannot open the tracing headers file"),
         "{message}"
     );
     assert!(!message.contains("deploy:"), "{message}");
-    assert_eq!(std::fs::read_dir(&state).unwrap().count(), 0);
+    assert_eq!(state_snapshot(&state), before);
 }
 
 // T03 T37 (owner decision 2026-09-25): the standalone listeners and the

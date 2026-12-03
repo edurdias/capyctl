@@ -260,6 +260,11 @@ fn host_engines(
                 e.detail
             ))
         })?;
+    // SPEC §15.3 / T03: reject a bad stated policy before the engines lock
+    // creates or migrates anything in the role's state directory.
+    if value.document.get("resource_policy").is_some() {
+        host_resource_policy(&value.document)?;
+    }
     let state = invocation
         .state_dir
         .clone()

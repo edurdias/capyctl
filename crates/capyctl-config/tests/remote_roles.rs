@@ -92,7 +92,7 @@ fn host_load_report_interval_defaults_and_is_bounded() {
             capyctl_config::remote_resources::local_host_document(&config.document).unwrap();
         assert!(local.get("load_report_interval").is_none());
     }
-    for text in ["249ms", "0s", "6s", "1m", "soon"] {
+    for text in ["249ms", "0s", "6s", "1m"] {
         document["load_report_interval"] = text.into();
         let error = HostConfig::parse(&document.to_string()).unwrap_err();
         assert_eq!(error.path, "load_report_interval", "{text}: {error}");
@@ -102,6 +102,12 @@ fn host_load_report_interval_defaults_and_is_bounded() {
             format!("given {text}; allowed range: 250ms to 5s")
         );
     }
+    // Malformed quantities are refused by schema validation before range checks.
+    document["load_report_interval"] = "soon".into();
+    let error = HostConfig::parse(&document.to_string()).unwrap_err();
+    assert_eq!(error.path, "load_report_interval");
+    assert_eq!(error.code, capyctl_config::ConfigErrorCode::InvalidUnit);
+    assert!(error.detail.contains("soon"), "{error}");
 }
 
 // T10 T14 (SPEC §6.5): the host's activation policy, `lifecycle.activation`:

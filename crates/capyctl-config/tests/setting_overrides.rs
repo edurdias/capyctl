@@ -336,17 +336,23 @@ fn stall_timeout_three_ways() {
     );
 }
 
-// T14 (ADR 0028 §11): a zero, out-of-range or unreadable stall timeout is
-// refused with the name of the form that stated it, never read as the default.
+// T14 (ADR 0028 §11): an invalid stall timeout names its document path,
+// retaining the named environment source; flag parsing names the flag.
 #[test]
-fn a_zero_or_unreadable_stall_timeout_is_refused_by_its_name() {
+fn a_zero_or_unreadable_stall_timeout_names_its_setting_and_source() {
     for bad in ["0s", "soon", "3601s"] {
         let error = try_server_settings(&[], &[], &format!("groups: {{stall_timeout: {bad}}}"))
             .unwrap_err();
         assert_eq!(error.path, "groups.stall_timeout", "{bad}: {error}");
         let error =
             try_server_settings(&[], &[("CAPYCTL_GROUP_STALL_TIMEOUT", bad)], "").unwrap_err();
-        assert_eq!(error.path, "CAPYCTL_GROUP_STALL_TIMEOUT", "{bad}: {error}");
+        assert_eq!(error.path, "groups.stall_timeout", "{bad}: {error}");
+        assert!(
+            error
+                .detail
+                .contains("(set by CAPYCTL_GROUP_STALL_TIMEOUT)"),
+            "{bad}: {error}"
+        );
         let error = try_server_settings(&["--group-stall-timeout", bad], &[], "").unwrap_err();
         assert_eq!(error.path, "--group-stall-timeout", "{bad}: {error}");
     }
