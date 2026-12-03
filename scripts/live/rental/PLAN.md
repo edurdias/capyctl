@@ -349,10 +349,12 @@ the changed name. A real guest reboot changes the digest without that refusal.
 1. On published 0.1.12/.21 I register SGLang, deploy `rental-a`, start to Ready,
    record one chat, accepted revision/status/inspect/placement/engine tails,
    stop the deployment and stop the role cleanly with retained state.
-2. After reboot and identity checks, I start the role and issue **one plain
+2. After reboot and identity checks, I wait for the telemetry barrier below
+   before starting the role. I then verify the retained revision, fingerprint,
+   inventory domains and current role log before issuing **one plain
    `start deployment rental-a --wait`**, without deploying again. I retain its
    exact exit, refusal code/message, JSON status and engine tail. I expect
-   `sglang_startup_failed: placement_failed`, but record any other result.
+   `sglang_startup_failed: placement_failed`, but record any other valid result.
 3. I issue **one more plain Start**, still without reapplication. Whether it
    succeeds is an open question; I record the exact command and outcome, not
    the earlier assumption that a retry is a remedy.
@@ -362,12 +364,13 @@ the changed name. A real guest reboot changes the digest without that refusal.
 5. With the role stopped I tar state/config and record its hash before using
    0.2.1. Migration is forward-only: I never run 0.1.12 on migrated state. I
    validate/start the kept revision on 0.2.1, Ready/chat, stop and reboot again.
-6. I start the role and run exactly one plain Start of the kept revision. I
-   require Ready on that first attempt and retain status JSON (`--json` is the
-   CLI's alias for `--format json`), inventory publication lines and placement
-   evidence. If it fails, I retain `placement_mapping_missing`,
-   `placement_digest_mismatch` or `placement_observation_failed` as actually
-   emitted and stop; I do not retry/redeploy to hide the first result.
+6. I repeat the same telemetry barrier and retained-revision guard, then run
+   exactly one plain Start. I require Ready on that first valid attempt and
+   retain status JSON (`--json` aliases `--format json`), inventory publication
+   lines and placement evidence. If it fails, I retain
+   `placement_mapping_missing`, `placement_digest_mismatch` or
+   `placement_observation_failed` as emitted and stop; I do not retry/redeploy
+   to hide the first result.
 7. Only with `--adopt`, I create a second environment, SGLang .22 plus LMCache
    .5.6, with resolver constraints preserving the engine/torch tuple. Plain .21
    `restart_only` cannot create the retained park this path needs. I create
@@ -380,6 +383,49 @@ I retain physical GPU UUID/PCI identity, old/new boot IDs, model manifest,
 SGLang/torch freeze, CapyCTL versions and accepted revisions across these steps.
 This is one rental's evidence, not a claim to reproduce every original machine.
 
+Before each core reboot I retain the stopped deployment's accepted revision,
+effective fingerprint, read-only stored `host.device_inventory_digest`, card
+identity and host inventory domains. I copy the stopped SQLite database and
+sidecars privately; only the selected digest/revision evidence is exported,
+not the database. After role startup I read the current stored digest through
+a read-only SQLite connection without bypassing its live WAL.
+
+After SSH first answers on the new boot, I require three consecutive prompt
+readings from the role's absolute `nvidia-smi` executable with a cleared
+environment and the same full query:
+
+```text
+--query-gpu=index,uuid,pci.bus_id,name,memory.total,memory.used,memory.free --format=csv,noheader,nounits
+```
+
+Each reading must finish in under three seconds, supply valid numeric total,
+used and free memory, and match the preboot card identity/capacity. I bound the
+wait to three minutes and record elapsed time since SSH answered. I do not
+start the role before this barrier.
+
+Before any plain Start I capture the new role's log, deployment inspect data,
+stored inventory digest and host inventory. Each half gets its own
+`memorydomains_same` row. The inventory must still report `gpu0` as a device
+domain and `system` as a host domain. A changed accepted revision/fingerprint,
+changed stored digest or masking warning (memory-shape change, generated policy
+replacement or deployment re-sizing) makes the trial **invalid (MASKED)**,
+not observed or passed. I stop before the plain Start and retain the evidence.
+
+Before renting I also run the bundled parser audit on this workstation:
+
+```bash
+RENTAL_CLI_ASSETS="$HOME/.cache/capyctl-agent-tmp/rental-session/results/assets" \
+RENTAL_CLI_BIN_B29A0F4="$HOME/.cache/capyctl-agent-tmp/rental-prep/bin/capyctl" \
+RENTAL_CLI_RESULTS="$OUT/cli-parser-results.json" \
+  python3 -m unittest discover -s scripts/live/rental -p test_cli.py -v
+```
+
+The audit verifies local archives, uses disposable state/configuration paths,
+and checks every catalogued argument shape against its release or feature
+parser. It checks source coverage too, including cleanup and environment-array
+variants. Missing binaries skip cleanly; it never downloads or contacts a role.
+The JSON result retains binary hashes and validated argument vectors.
+
 ### B — the same 0.2.1 draft assets, then publication comparison
 
 I use the same `--release-version` and verified local asset directory as A.
@@ -390,8 +436,12 @@ excluded because observation itself may update it. I require accepted/unheld
 with exit 0 and identical snapshots. Against the running role I require held
 ownership (`controller_owned`, exit 6); I retain snapshots diagnostically but
 do not confuse normal concurrent role writes with preflight mutation.
-I deploy `rental-b` with deep parking, obtain Ready and an actual chat answer,
-park/wake, obtain another answer, and capture text/JSON status before clean stop.
+I register a separate `rental-sglang-b` profile from the same environment with
+`engine add --deep-park enabled`, retaining its output. The old release's
+registration can explicitly disable parking; I do not reuse that profile for
+this row or change A's accepted configuration. I deploy `rental-b` with deep
+parking, obtain Ready and an actual chat answer, park/wake, obtain another
+answer, and capture text/JSON status before clean stop.
 
 ### C — #371, both engines with outbound networking denied
 

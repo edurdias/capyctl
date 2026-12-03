@@ -125,6 +125,15 @@ class SessionTests(unittest.TestCase):
         module.export(self.root)
         self.assertEqual(target.read_text(), "placement_digest_mismatch\n")
 
+    def test_masked_reboot_trial_is_invalid_not_observed(self):
+        (self.root / "results").mkdir()
+        (self.root / "session.json").write_text(json.dumps(self.state))
+        module.record(self.root, "a-old-trial", "A", "invalid", "MASKED: accepted revision changed")
+        row = json.loads((self.root / "results/ledger.jsonl").read_text())
+        self.assertEqual(row["verdict"], "invalid")
+        self.assertIn("MASKED", row["reason"])
+        self.assertFalse(row["qualification"])
+
 
 if __name__ == "__main__":
     unittest.main()

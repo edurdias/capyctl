@@ -37,6 +37,8 @@ class Stages(unittest.TestCase):
 OLD_BIN=old
 role_up() { :; }
 role_down() { :; }
+ab_reboot_barrier() { :; }
+ab_reboot_guard() { :; }
 capture() {
   printf '%s\n' "$1"
   case "$1" in
@@ -59,6 +61,8 @@ stage_a_old_after
         self.shell(r'''
 NEW_BIN=new
 role_up() { :; }
+ab_reboot_barrier() { :; }
+ab_reboot_guard() { :; }
 capture() { return 7; }
 ready() { echo 'unexpected ready'; return 1; }
 record() { echo 'unexpected pass'; return 1; }
@@ -79,6 +83,27 @@ stage_a_adopt_after
 ''')
         self.assertIn("start deployment rental-adopt --wait", out)
         self.assertNotIn("deploy model", out)
+
+    def test_b_enables_parking_without_changing_a_profile(self):
+        out = self.shell(r'''
+RELEASE_BIN=new RELEASE_VERSION=0.2.1 SG_ENV="$ROOT/env"
+ab_preflight() { :; }
+ab_backup() { :; }
+role_up() { :; }
+role_down() { :; }
+capture() { printf '%s\n' "$*"; }
+ab_fixture() { printf 'fixture %s\n' "$*"; }
+ab_start() { :; }
+ab_stop() { :; }
+ab_park() { :; }
+chat() { :; }
+evidence() { :; }
+record() { :; }
+stage_b
+''')
+        self.assertIn("--name rental-sglang-b --deep-park enabled", out)
+        self.assertIn("fixture rental-b deep rental-sglang-b", out)
+        self.assertLess(out.index("b-engine-add"), out.index("fixture rental-b"))
 
 
 if __name__ == "__main__":

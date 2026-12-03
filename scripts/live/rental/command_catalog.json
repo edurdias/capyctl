@@ -1,0 +1,1177 @@
+{
+  "schema_version": 1,
+  "versions": {
+    "0.1.12": {
+      "env": "RENTAL_CLI_BIN_0_1_12"
+    },
+    "0.2.0": {
+      "env": "RENTAL_CLI_BIN_0_2_0"
+    },
+    "0.2.1": {
+      "env": "RENTAL_CLI_BIN_0_2_1"
+    },
+    "b29a0f4": {
+      "env": "RENTAL_CLI_BIN_B29A0F4",
+      "source_commit": "b29a0f402d09b851c0d0f6d7a2f23ceacfefbf46"
+    }
+  },
+  "path_placeholder": "/home/me/rental",
+  "global_argv": {
+    "config_state": [
+      "--config",
+      "/home/me/rental/config/standalone.yaml",
+      "--state-dir",
+      "/home/me/rental/state"
+    ],
+    "state_config": [
+      "--state-dir",
+      "/home/me/rental/state",
+      "--config",
+      "/home/me/rental/config/standalone.yaml"
+    ]
+  },
+  "watch": "cd_d_poll watches by repeating engine install status; the pinned CLI has no --watch flag.",
+  "commands": [
+    {
+      "id": "version",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "version"
+      ],
+      "command": [
+        "version"
+      ]
+    },
+    {
+      "id": "version_flag",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "--version"
+      ],
+      "probe": "version",
+      "command": [
+        "--version"
+      ]
+    },
+    {
+      "id": "start_standalone",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "start",
+        "standalone",
+        "--listen",
+        "127.0.0.1:18643",
+        "--management-listen",
+        "127.0.0.1:18644"
+      ],
+      "global_order": "state_config",
+      "command": [
+        "start",
+        "standalone"
+      ]
+    },
+    {
+      "id": "list_hosts_format",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "list",
+        "hosts",
+        "--format",
+        "json"
+      ],
+      "command": [
+        "list",
+        "hosts"
+      ]
+    },
+    {
+      "id": "list_hosts_json",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "list",
+        "hosts",
+        "--json"
+      ],
+      "command": [
+        "list",
+        "hosts"
+      ]
+    },
+    {
+      "id": "status_deployment",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "status",
+        "deployment",
+        "rental-model"
+      ],
+      "command": [
+        "status",
+        "deployment"
+      ]
+    },
+    {
+      "id": "status_deployment_format",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "status",
+        "deployment",
+        "rental-model",
+        "--format",
+        "json"
+      ],
+      "command": [
+        "status",
+        "deployment"
+      ]
+    },
+    {
+      "id": "status_deployment_json",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "status",
+        "deployment",
+        "rental-model",
+        "--json"
+      ],
+      "command": [
+        "status",
+        "deployment"
+      ]
+    },
+    {
+      "id": "inspect_deployment",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "inspect",
+        "deployment",
+        "rental-model"
+      ],
+      "command": [
+        "inspect",
+        "deployment"
+      ]
+    },
+    {
+      "id": "inspect_deployment_format",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "inspect",
+        "deployment",
+        "rental-model",
+        "--format",
+        "json"
+      ],
+      "command": [
+        "inspect",
+        "deployment"
+      ]
+    },
+    {
+      "id": "inspect_deployment_json",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "inspect",
+        "deployment",
+        "rental-model",
+        "--json"
+      ],
+      "command": [
+        "inspect",
+        "deployment"
+      ]
+    },
+    {
+      "id": "inspect_config_format",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "inspect",
+        "config",
+        "--format",
+        "json"
+      ],
+      "command": [
+        "inspect",
+        "config"
+      ]
+    },
+    {
+      "id": "inspect_config_json",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "inspect",
+        "config",
+        "--json"
+      ],
+      "command": [
+        "inspect",
+        "config"
+      ]
+    },
+    {
+      "id": "inspect_host_format",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "inspect",
+        "host",
+        "host-redacted",
+        "--format",
+        "json"
+      ],
+      "command": [
+        "inspect",
+        "host"
+      ]
+    },
+    {
+      "id": "inspect_host_json",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "inspect",
+        "host",
+        "host-redacted",
+        "--json"
+      ],
+      "command": [
+        "inspect",
+        "host"
+      ]
+    },
+    {
+      "id": "engine_add",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "add",
+        "/home/me/rental/envs/sglang",
+        "--name",
+        "rental-sglang"
+      ],
+      "command": [
+        "engine",
+        "add"
+      ]
+    },
+    {
+      "id": "engine_add_env",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "add",
+        "/home/me/rental/envs/sglang",
+        "--name",
+        "rental-sglang",
+        "--env",
+        "CUDA_HOME=/home/me/rental/cuda",
+        "--env",
+        "PATH=/home/me/rental/cuda/bin:/usr/bin:/bin",
+        "--env",
+        "LD_LIBRARY_PATH=/home/me/rental/cuda/lib64"
+      ],
+      "command": [
+        "engine",
+        "add"
+      ]
+    },
+    {
+      "id": "engine_add_offline_env",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "add",
+        "/home/me/rental/envs/sglang",
+        "--name",
+        "rental-sglang",
+        "--env",
+        "CUDA_HOME=/home/me/rental/cuda",
+        "--env",
+        "PATH=/home/me/rental/cuda/bin:/usr/bin:/bin",
+        "--env",
+        "LD_LIBRARY_PATH=/home/me/rental/cuda/lib64",
+        "--env",
+        "HF_HUB_OFFLINE=1",
+        "--env",
+        "TRANSFORMERS_OFFLINE=1"
+      ],
+      "command": [
+        "engine",
+        "add"
+      ]
+    },
+    {
+      "id": "engine_add_env_format",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "add",
+        "/home/me/rental/envs/sglang",
+        "--name",
+        "rental-sglang",
+        "--env",
+        "CUDA_HOME=/home/me/rental/cuda",
+        "--env",
+        "PATH=/home/me/rental/cuda/bin:/usr/bin:/bin",
+        "--env",
+        "LD_LIBRARY_PATH=/home/me/rental/cuda/lib64",
+        "--format",
+        "json"
+      ],
+      "command": [
+        "engine",
+        "add"
+      ]
+    },
+    {
+      "id": "engine_add_env_json",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "add",
+        "/home/me/rental/envs/sglang",
+        "--name",
+        "rental-sglang",
+        "--env",
+        "CUDA_HOME=/home/me/rental/cuda",
+        "--env",
+        "PATH=/home/me/rental/cuda/bin:/usr/bin:/bin",
+        "--env",
+        "LD_LIBRARY_PATH=/home/me/rental/cuda/lib64",
+        "--json"
+      ],
+      "command": [
+        "engine",
+        "add"
+      ]
+    },
+    {
+      "id": "deploy_model",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "deploy",
+        "model",
+        "--file",
+        "/home/me/rental/deployment.json"
+      ],
+      "command": [
+        "deploy",
+        "model"
+      ]
+    },
+    {
+      "id": "deploy_revision",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "deploy",
+        "model",
+        "--file",
+        "/home/me/rental/deployment.json",
+        "--revision",
+        "1"
+      ],
+      "command": [
+        "deploy",
+        "model"
+      ]
+    },
+    {
+      "id": "start_deployment",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "start",
+        "deployment",
+        "rental-model",
+        "--wait"
+      ],
+      "command": [
+        "start",
+        "deployment"
+      ]
+    },
+    {
+      "id": "stop_deployment",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "stop",
+        "deployment",
+        "rental-model"
+      ],
+      "command": [
+        "stop",
+        "deployment"
+      ]
+    },
+    {
+      "id": "park_deployment",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "park",
+        "deployment",
+        "rental-model"
+      ],
+      "command": [
+        "park",
+        "deployment"
+      ]
+    },
+    {
+      "id": "drain_standalone",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "drain",
+        "standalone"
+      ],
+      "command": [
+        "drain",
+        "standalone"
+      ]
+    },
+    {
+      "id": "preflight_format",
+      "versions": [
+        "0.2.1"
+      ],
+      "argv": [
+        "preflight",
+        "--role",
+        "standalone",
+        "--format",
+        "json"
+      ],
+      "command": [
+        "preflight"
+      ]
+    },
+    {
+      "id": "preflight_json",
+      "versions": [
+        "0.2.1"
+      ],
+      "argv": [
+        "preflight",
+        "--role",
+        "standalone",
+        "--json"
+      ],
+      "command": [
+        "preflight"
+      ]
+    },
+    {
+      "id": "engine_list_format",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "list",
+        "--format",
+        "json"
+      ],
+      "command": [
+        "engine",
+        "list"
+      ]
+    },
+    {
+      "id": "engine_list_json",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "list",
+        "--json"
+      ],
+      "command": [
+        "engine",
+        "list"
+      ]
+    },
+    {
+      "id": "delete_deployment",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "delete",
+        "deployment",
+        "rental-model",
+        "--stop"
+      ],
+      "command": [
+        "delete",
+        "deployment"
+      ]
+    },
+    {
+      "id": "engine_remove",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "remove",
+        "rental-sglang"
+      ],
+      "command": [
+        "engine",
+        "remove"
+      ]
+    },
+    {
+      "id": "engine_installs",
+      "versions": [
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "installs"
+      ],
+      "command": [
+        "engine",
+        "installs"
+      ]
+    },
+    {
+      "id": "engine_installs_format",
+      "versions": [
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "installs",
+        "--format",
+        "json"
+      ],
+      "command": [
+        "engine",
+        "installs"
+      ]
+    },
+    {
+      "id": "engine_installs_json",
+      "versions": [
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "installs",
+        "--json"
+      ],
+      "command": [
+        "engine",
+        "installs"
+      ]
+    },
+    {
+      "id": "install_preview_format",
+      "versions": [
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "install",
+        "--file",
+        "/home/me/rental/install-description.json",
+        "--format",
+        "json"
+      ],
+      "command": [
+        "engine",
+        "install"
+      ]
+    },
+    {
+      "id": "install_preview_json",
+      "versions": [
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "install",
+        "--file",
+        "/home/me/rental/install-description.json",
+        "--json"
+      ],
+      "command": [
+        "engine",
+        "install"
+      ]
+    },
+    {
+      "id": "install_local_preview_format",
+      "versions": [
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "install",
+        "--file",
+        "/home/me/rental/install-description.json",
+        "--preview",
+        "--format",
+        "json"
+      ],
+      "command": [
+        "engine",
+        "install"
+      ]
+    },
+    {
+      "id": "install_local_preview_json",
+      "versions": [
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "install",
+        "--file",
+        "/home/me/rental/install-description.json",
+        "--preview",
+        "--json"
+      ],
+      "command": [
+        "engine",
+        "install"
+      ]
+    },
+    {
+      "id": "install_no_digest_format",
+      "versions": [
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "install",
+        "--file",
+        "/home/me/rental/install-description.json",
+        "--yes",
+        "--format",
+        "json"
+      ],
+      "command": [
+        "engine",
+        "install"
+      ]
+    },
+    {
+      "id": "install_no_digest_json",
+      "versions": [
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "install",
+        "--file",
+        "/home/me/rental/install-description.json",
+        "--yes",
+        "--json"
+      ],
+      "command": [
+        "engine",
+        "install"
+      ]
+    },
+    {
+      "id": "install_confirm_format",
+      "versions": [
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "install",
+        "--file",
+        "/home/me/rental/install-description.json",
+        "--confirm",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "--yes",
+        "--format",
+        "json"
+      ],
+      "command": [
+        "engine",
+        "install"
+      ]
+    },
+    {
+      "id": "install_confirm_json",
+      "versions": [
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "install",
+        "--file",
+        "/home/me/rental/install-description.json",
+        "--confirm",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "--yes",
+        "--json"
+      ],
+      "command": [
+        "engine",
+        "install"
+      ]
+    },
+    {
+      "id": "install_status",
+      "versions": [
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "install",
+        "status",
+        "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+      ],
+      "command": [
+        "engine",
+        "install",
+        "status"
+      ]
+    },
+    {
+      "id": "install_status_format",
+      "versions": [
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "install",
+        "status",
+        "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "--format",
+        "json"
+      ],
+      "command": [
+        "engine",
+        "install",
+        "status"
+      ]
+    },
+    {
+      "id": "install_status_json",
+      "versions": [
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "install",
+        "status",
+        "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "--json"
+      ],
+      "command": [
+        "engine",
+        "install",
+        "status"
+      ]
+    },
+    {
+      "id": "install_cancel_format",
+      "versions": [
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "install",
+        "cancel",
+        "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "--format",
+        "json"
+      ],
+      "command": [
+        "engine",
+        "install",
+        "cancel"
+      ]
+    },
+    {
+      "id": "install_cancel_json",
+      "versions": [
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "install",
+        "cancel",
+        "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "--json"
+      ],
+      "command": [
+        "engine",
+        "install",
+        "cancel"
+      ]
+    },
+    {
+      "id": "uninstall_preview_format",
+      "versions": [
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "uninstall",
+        "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "--format",
+        "json"
+      ],
+      "command": [
+        "engine",
+        "uninstall"
+      ]
+    },
+    {
+      "id": "uninstall_preview_json",
+      "versions": [
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "uninstall",
+        "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "--json"
+      ],
+      "command": [
+        "engine",
+        "uninstall"
+      ]
+    },
+    {
+      "id": "uninstall_confirm_format",
+      "versions": [
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "uninstall",
+        "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "--confirm",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "--yes",
+        "--format",
+        "json"
+      ],
+      "command": [
+        "engine",
+        "uninstall"
+      ]
+    },
+    {
+      "id": "uninstall_confirm_json",
+      "versions": [
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "uninstall",
+        "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "--confirm",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "--yes",
+        "--json"
+      ],
+      "command": [
+        "engine",
+        "uninstall"
+      ]
+    },
+    {
+      "id": "install_strict_no_lock",
+      "versions": [
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "install",
+        "--file",
+        "/home/me/rental/strict-no-lock.json",
+        "--format",
+        "json"
+      ],
+      "command": [
+        "engine",
+        "install"
+      ]
+    },
+    {
+      "id": "install_stale_confirm",
+      "versions": [
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "install",
+        "--file",
+        "/home/me/rental/changed-description.json",
+        "--confirm",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "--yes",
+        "--format",
+        "json"
+      ],
+      "command": [
+        "engine",
+        "install"
+      ]
+    },
+    {
+      "id": "engine_add_deep_park",
+      "versions": [
+        "0.2.0",
+        "0.2.1"
+      ],
+      "argv": [
+        "engine",
+        "add",
+        "/home/me/rental/envs/sglang",
+        "--name",
+        "rental-sglang-b",
+        "--deep-park",
+        "enabled"
+      ],
+      "command": [
+        "engine",
+        "add"
+      ]
+    }
+  ],
+  "negative_commands": [
+    {
+      "id": "drain_wait_is_unsupported",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1",
+        "b29a0f4"
+      ],
+      "argv": [
+        "drain",
+        "standalone",
+        "--wait"
+      ],
+      "error": "unexpected argument '--wait'",
+      "command": [
+        "drain",
+        "standalone"
+      ]
+    },
+    {
+      "id": "preflight_is_not_in_old_releases",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "b29a0f4"
+      ],
+      "argv": [
+        "preflight",
+        "--role",
+        "standalone",
+        "--json"
+      ],
+      "error": "unrecognized subcommand 'preflight'",
+      "command": [
+        "preflight"
+      ]
+    },
+    {
+      "id": "installer_is_feature_only",
+      "versions": [
+        "0.1.12",
+        "0.2.0",
+        "0.2.1"
+      ],
+      "argv": [
+        "engine",
+        "install",
+        "--file",
+        "/home/me/rental/install-description.json"
+      ],
+      "error": "unrecognized subcommand 'install'",
+      "command": [
+        "engine",
+        "install"
+      ]
+    },
+    {
+      "id": "watch_is_status_polling_not_a_flag",
+      "versions": [
+        "b29a0f4"
+      ],
+      "argv": [
+        "engine",
+        "install",
+        "status",
+        "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "--watch"
+      ],
+      "error": "unexpected argument '--watch'",
+      "command": [
+        "engine",
+        "install",
+        "status"
+      ]
+    }
+  ],
+  "inert_spec_previews": [
+    {
+      "id": "standard_spec_local_preview",
+      "argv": ["engine", "install", "--file", "/home/me/rental/install-description.json", "--preview", "--format", "json"],
+      "expected_exit": 0
+    },
+    {
+      "id": "changed_spec_local_preview",
+      "argv": ["engine", "install", "--file", "/home/me/rental/changed-description.json", "--preview", "--format", "json"],
+      "expected_exit": 0
+    },
+    {
+      "id": "strict_no_lock_local_preview",
+      "argv": ["engine", "install", "--file", "/home/me/rental/strict-no-lock.json", "--preview", "--format", "json"],
+      "expected_exit": 2,
+      "error": "strict mode requires a complete hashed lock"
+    }
+  ],
+  "parser_scope": "Help plus a rejected unknown-flag canary proves argument parsing only, not role, engine, JSON payload or operational success; inspect config may return not_implemented at runtime."
+}

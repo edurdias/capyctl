@@ -60,6 +60,46 @@ ab_backup() { # label; caller has stopped the role (SQLite and sidecars copied t
   record "$label" A pass 'Stopped state and configuration backed up before migration'
 }
 
+ab_reboot_baseline() { # half stopped-evidence-label; role must already be stopped
+  local half=$1
+  if ! python3 "$SESSION_ROOT/live/reboot.py" baseline "$EVIDENCE" "$ROOT/state" "$half" "$2"; then
+    record "a-$half-trial" A invalid 'MASKED: stopped revision/inventory/GPU baseline unavailable; reboot refused'
+    return 1
+  fi
+}
+
+ab_reboot_barrier() { # half; never start a role before three prompt matching GPU samples
+  local half=$1
+  if ! python3 "$SESSION_ROOT/live/reboot.py" barrier "$EVIDENCE" "$half"; then
+    record "a-$half-trial" A invalid 'MASKED: GPU identity/numeric telemetry not stable within 180 seconds after SSH; role not started'
+    return 1
+  fi
+}
+
+ab_reboot_guard() { # half; inspect the retained revision before any plain Start
+  local half=$1 rc=0 same=invalid
+  capture "a-$half-prestart-inspect" cli inspect deployment rental-a --json || rc=$?
+  evidence "a-$half-prestart" rental-a || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    python3 "$SESSION_ROOT/live/reboot.py" guard "$EVIDENCE" "$ROOT/state" "$half" || rc=$?
+    same=$(python3 - "$EVIDENCE/a-$half-guard.json" <<'PY'
+import json, sys
+try:
+    value = json.load(open(sys.argv[1]))
+    print("pass" if value.get("memorydomains_same") and value.get("discrete_domains_present") else "invalid")
+except (OSError, ValueError):
+    print("invalid")
+PY
+    ) || return
+  fi
+  record "a-$half-memorydomains_same" A "$same" 'Compare preboot/post-role domain id and kind; require gpu0=device and system=host; capacities retained as evidence'
+  if [ "$rc" -ne 0 ]; then
+    record "a-$half-trial" A invalid 'MASKED: accepted revision, effective fingerprint, stored inventory digest, memory domains or current role warnings changed; no plain Start attempted'
+    return "$rc"
+  fi
+  record "a-$half-reboot-guard" A pass 'Unmasked retained accepted revision/fingerprint/inventory digest and discrete memory domains; current role log checked before plain Start'
+}
+
 stage_a_old_before() {
   BIN=$OLD_BIN
   capture a-old-version cli version || return
@@ -72,6 +112,7 @@ stage_a_old_before() {
   # Persist both Ready and confirmed stopped evidence before the reboot boundary.
   ab_stop rental-a a-old-before || return
   role_down || return
+  ab_reboot_baseline old a-old-before-stopped || return
   record a-old-before A pass '0.1.12 Ready then deployment stopped and role stopped; reboot next'
 }
 
@@ -89,7 +130,9 @@ ab_old_attempt() { # label: deliberately observational; never blocks the second 
 
 stage_a_old_after() {
   BIN=$OLD_BIN
+  ab_reboot_barrier old || return
   role_up || return
+  ab_reboot_guard old || return
   # Issue 302's latest correction requires a real reboot with the same hostname.
   # A second plain Start is an observation, not an assumed workaround or a pass.
   ab_old_attempt a-old-first
@@ -124,12 +167,15 @@ stage_a_upgrade() {
   chat rental-a a-upgrade || return
   ab_stop rental-a a-upgrade || return
   role_down || return
+  ab_reboot_baseline new a-upgrade-stopped || return
   record a-upgrade A pass 'Selected upgrade release migrated retained state, Ready then stopped; reboot next'
 }
 
 stage_a_new_after() {
   BIN=$NEW_BIN
+  ab_reboot_barrier new || return
   role_up || return
+  ab_reboot_guard new || return
   ab_start rental-a a-new-first || return
   chat rental-a a-new-first || return
   ab_stop rental-a a-new-after || return
@@ -208,7 +254,9 @@ stage_b() {
   if [ "$RELEASE_VERSION" != 0.2.0 ]; then
     ab_preflight b-preflight-running held 6 || return
   fi
-  ab_fixture rental-b deep || return
+  capture b-engine-add cli engine add "$SG_ENV" --name rental-sglang-b --deep-park enabled || return
+  record b-engine-profile B pass 'Registered separate rental-sglang-b profile with explicit deep park enabled; A profile unchanged'
+  ab_fixture rental-b deep rental-sglang-b || return
   capture b-deploy cli deploy model --file "$ROOT/deployments/rental-b.json" || return
   ab_start rental-b b-ready || return
   chat rental-b b-ready || return

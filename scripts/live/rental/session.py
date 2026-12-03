@@ -209,7 +209,7 @@ def export(root):
 
 
 def record(root, row, part, verdict, reason):
-    if verdict not in ("pass", "fail", "skip", "blocked", "observed"):
+    if verdict not in ("pass", "fail", "skip", "blocked", "observed", "invalid"):
         raise ValueError("unknown verdict")
     results = Path(root) / "results"
     with (results / "results.tsv").open("a") as stream:

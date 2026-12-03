@@ -270,14 +270,14 @@ case ${1:-} in
     if [ -n "$(nvidia-smi --query-compute-apps=pid --format=csv,noheader)" ]; then echo 'GPU processes remain: reboot refused' >&2; exit 1; fi
     session arm ;;
   reboot) session verify; sudo -n systemctl reboot ;;
-  resume) session resume; session export ;;
+  resume) python3 "$HERE/reboot.py" ssh-ready "$EVIDENCE"; session resume; session export ;;
   quiesce) python3 "$HERE/session.py" stop-worker "$ROOT/worker.json" ;;
   purge)
     if python3 "$HERE/session.py" pid-alive "$ROOT/worker.json"; then echo 'worker running: cleanup refused' >&2; exit 1; fi
     BIN=$RELEASE_BIN
-    if python3 "$HERE/session.py" pid-alive "$ROOT/role.json"; then cli drain standalone --wait; role_down; fi
+    if python3 "$HERE/session.py" pid-alive "$ROOT/role.json"; then cli drain standalone; role_down; fi
     if python3 "$HERE/session.py" pid-alive "$SESSION_ROOT/d/role.json"; then
-      (ROOT=$SESSION_ROOT/d; BIN=$INSTALL_BIN; cli drain standalone --wait; role_down)
+      (ROOT=$SESSION_ROOT/d; BIN=$INSTALL_BIN; cli drain standalone; role_down)
     fi
     cleanup_c
     if [ -n "$(nvidia-smi --query-compute-apps=pid --format=csv,noheader)" ]; then echo 'GPU processes remain: cleanup refused' >&2; exit 1; fi

@@ -205,7 +205,7 @@ if [ "$EXISTING" = 0 ]; then image_preflight; fi
 if [ "$EXISTING" = 0 ]; then ROOT_OWNED=1; fi
 timeout --kill-after=2 30 "${SSH[@]}" "umask 077; mkdir -m 700 -p \"\$HOME/$REMOTE/live\" \"\$HOME/$REMOTE/assets\""
 # A stable settings file is part of resume identity; never silently switch versions/options.
-HARNESS=(remote.sh session.py probe.py ab.sh cd.sh install-description.json)
+HARNESS=(remote.sh session.py probe.py reboot.py ab.sh cd.sh install-description.json)
 HARNESS_SHA=$(cd "$HERE" && sha256sum run.sh "${HARNESS[@]}" | sha256sum | cut -d' ' -f1)
 ASSETS_SHA=$(cd "$OUT/assets" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
 INSTANCE_SHA=$(printf %s "$INSTANCE" | sha256sum | cut -d' ' -f1)

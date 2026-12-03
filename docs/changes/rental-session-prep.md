@@ -23,6 +23,23 @@ byte-compilation and executable offline driver regressions, including asset
 tampering, glibc rejection, process-group shutdown, resume mismatch preservation,
 image-only probing and cleanup before supervised deletion on success, failure
 and deadline. I do not treat an image probe as engine or reboot qualification.
+
+I retain the first real reboot's masking finding: after boot, 0.1.12 replaced
+the generated policy when `[gpu0, system]` became `[unified]`, re-sized
+`rental-a`, and changed its accepted revision from 1 to 2 and its effective
+fingerprint before the first Start reached Ready. That Ready result is not a
+valid issue 302 trial. I preserve the sanitized warning/revision/domain samples
+in the offline tests. Before each reboot comparison I now wait for repeated
+role-equivalent cleared-environment GPU telemetry, then reject masking,
+revision/fingerprint/digest drift or missing discrete inventory domains before
+the plain Start. I capture the stored inventory digest read-only.
+
+I distinguish the first B failure (the retained profile had deep parking
+disabled) from the cleanup failure (`drain standalone --wait` is not valid).
+B registers an explicitly enabled parking profile; cleanup uses the supported
+drain command. A bundled version-specific command catalog is checked against
+real release/feature parsers when those local binaries are available.
+
 CPU and Fake-engine tests are not qualification. The actual reboot, first-start,
 offline engine, preflight and installer results remain live checks. A complete
 strict installer run needs a valid full artifact lock; the prepared sandbox
