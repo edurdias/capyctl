@@ -108,11 +108,13 @@ example, `control.heartbeat_suspend_after: 1s` is outside the inclusive
 range 2s to 120s. Fix the value and start the role again; restarting it
 without a correction cannot help.
 
-A single out-of-range role setting is not an `unsupported_combination`,
-and its message has no `deploy:` prefix. Genuine conflicting
-settings still report `unsupported_combination`; genuine internal, storage
-and I/O failures still report `internal` (exit 13). Invalid explicit
-configuration fails rather than falling back to defaults.
+A single out-of-range role setting reports `invalid value`, not
+`unsupported combination`, and its message has no `deploy:` prefix. Genuine
+conflicting settings still report `unsupported combination`; genuine internal,
+storage and I/O failures still report `internal` (exit 13). Invalid explicit
+configuration fails rather than falling back to defaults. `capyctl validate`
+uses the diagnostic codes `invalid_value` and `unsupported_combination`,
+respectively; role starts use `invalid_config` for both.
 
 A fresh operator start whose targeted instances are recorded as running is
 refused with `deployment_already_running` (HTTP 409; CLI `command_rejected`,
@@ -403,15 +405,15 @@ For embedding models:
 ## Resource-control validation
 
 An out-of-range resource control reports `invalid_config` (exit 2), with
-`unsupported combination` at the exact field path, the given value and the
-allowed inclusive range. Durations are shown in milliseconds and memory in
-bytes. For example, `resource_policy.queue.request_deadline: 43200s` reports:
+`invalid value` at the exact field path, the given value and the allowed
+inclusive range. Durations are shown in milliseconds and memory in bytes.
+For example, `resource_policy.queue.request_deadline: 43200s` reports:
 
 ```text
-unsupported combination at `resource_policy.queue.request_deadline`: given 43200000 ms; allowed range: 1 to 3600000 ms
+invalid value at `resource_policy.queue.request_deadline`: given 43200000 ms; allowed range: 1 to 3600000 ms
 ```
 
-When two controls disagree, the message names the related field and its value:
+When two controls disagree, `unsupported combination` names the related field and its value:
 `queue.max_pending_per_deployment` cannot exceed `queue.max_pending_total`,
 and `queue.admission_window` cannot exceed `queue.request_deadline`.
 An exclusive host also cannot give a device shared access. Fix the named

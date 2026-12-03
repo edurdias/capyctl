@@ -52,9 +52,11 @@ fn combination_bound_error(
     value: impl std::fmt::Display,
     allowed: impl std::fmt::Display,
 ) -> ConfigError {
-    let mut error = bound_error(path, value, allowed);
-    error.code = ConfigErrorCode::UnsupportedCombination;
-    error
+    ConfigError::new(
+        ConfigErrorCode::UnsupportedCombination,
+        path,
+        format!("given {value}; allowed range: {allowed}"),
+    )
 }
 
 fn check_bound(path: &str, value: i64, min: i64, max: i64, unit: &str) -> Result<(), ConfigError> {
@@ -66,6 +68,73 @@ fn check_bound(path: &str, value: i64, min: i64, max: i64, unit: &str) -> Result
         ));
     }
     Ok(())
+}
+
+pub(crate) fn validate_queue(queue: &QueuePolicy) -> Result<(), ConfigError> {
+    // SPEC §10: zero lets no request wait for a deployment.
+    check_bound(
+        "resource_policy.queue.max_pending_per_deployment",
+        i64::from(queue.max_pending_per_deployment),
+        0,
+        4_096,
+        "",
+    )?;
+    check_bound(
+        "resource_policy.queue.max_pending_total",
+        i64::from(queue.max_pending_total),
+        1,
+        16_384,
+        "",
+    )?;
+    if queue.max_pending_per_deployment > queue.max_pending_total {
+        return Err(combination_bound_error(
+            "resource_policy.queue.max_pending_per_deployment",
+            queue.max_pending_per_deployment,
+            format_args!(
+                "0 to {} (resource_policy.queue.max_pending_total = {})",
+                queue.max_pending_total, queue.max_pending_total,
+            ),
+        ));
+    }
+    // ADR 0036 §10: retain the historical 64 × 8 MiB ingress exposure.
+    check_bound(
+        "resource_policy.queue.max_buffered_bytes_total",
+        queue.max_buffered_bytes_total,
+        1,
+        crate::inference_limits::MAX_BODY_BYTES as i64,
+        " bytes",
+    )?;
+    check_bound(
+        "resource_policy.queue.request_deadline",
+        queue.request_deadline_ms,
+        1,
+        3_600_000,
+        " ms",
+    )?;
+    check_bound(
+        "resource_policy.queue.admission_window",
+        queue.admission_window_ms,
+        1,
+        30_000,
+        " ms",
+    )?;
+    if queue.admission_window_ms > queue.request_deadline_ms {
+        return Err(combination_bound_error(
+            "resource_policy.queue.admission_window",
+            format_args!("{} ms", queue.admission_window_ms),
+            format_args!(
+                "1 to {} ms (resource_policy.queue.request_deadline = {} ms)",
+                queue.request_deadline_ms, queue.request_deadline_ms,
+            ),
+        ));
+    }
+    check_bound(
+        "resource_policy.queue.stream_idle_timeout",
+        queue.stream_idle_ms,
+        1_000,
+        3_600_000,
+        " ms",
+    )
 }
 
 impl ResourceControls {
@@ -194,72 +263,7 @@ impl ResourceControls {
             65_536,
             "",
         )?;
-        // SPEC §10 (owner decision 2026-10-08): 0 lets no request wait for
-        // a deployment; one beyond its in-flight bound is refused at once.
-        check_bound(
-            "resource_policy.queue.max_pending_per_deployment",
-            i64::from(self.queue.max_pending_per_deployment),
-            0,
-            4_096,
-            "",
-        )?;
-        check_bound(
-            "resource_policy.queue.max_pending_total",
-            i64::from(self.queue.max_pending_total),
-            1,
-            16_384,
-            "",
-        )?;
-        if self.queue.max_pending_per_deployment > self.queue.max_pending_total {
-            return Err(combination_bound_error(
-                "resource_policy.queue.max_pending_per_deployment",
-                self.queue.max_pending_per_deployment,
-                format_args!(
-                    "0 to {} (resource_policy.queue.max_pending_total = {})",
-                    self.queue.max_pending_total, self.queue.max_pending_total,
-                ),
-            ));
-        }
-        // ADR 0036 §10: a host's aggregate body budget must not exceed
-        // the historical 64 × 8 MiB ingress exposure.
-        check_bound(
-            "resource_policy.queue.max_buffered_bytes_total",
-            self.queue.max_buffered_bytes_total,
-            1,
-            crate::inference_limits::MAX_BODY_BYTES as i64,
-            " bytes",
-        )?;
-        check_bound(
-            "resource_policy.queue.request_deadline",
-            self.queue.request_deadline_ms,
-            1,
-            3_600_000,
-            " ms",
-        )?;
-        check_bound(
-            "resource_policy.queue.admission_window",
-            self.queue.admission_window_ms,
-            1,
-            30_000,
-            " ms",
-        )?;
-        if self.queue.admission_window_ms > self.queue.request_deadline_ms {
-            return Err(combination_bound_error(
-                "resource_policy.queue.admission_window",
-                format_args!("{} ms", self.queue.admission_window_ms),
-                format_args!(
-                    "1 to {} ms (resource_policy.queue.request_deadline = {} ms)",
-                    self.queue.request_deadline_ms, self.queue.request_deadline_ms,
-                ),
-            ));
-        }
-        check_bound(
-            "resource_policy.queue.stream_idle_timeout",
-            self.queue.stream_idle_ms,
-            1_000,
-            3_600_000,
-            " ms",
-        )?;
+        validate_queue(&self.queue)?;
         match self.parked_growth_limit {
             ParkedGrowthLimit::Percent(percent) if percent > MAX_PERCENT => {
                 return Err(bound_error(

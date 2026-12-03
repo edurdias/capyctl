@@ -95,7 +95,10 @@ pub fn switch_drain_timeout(document: &Value) -> Result<Duration, ConfigError> {
                 ConfigError::new(
                     ConfigErrorCode::InvalidValue,
                     "switching.drain_timeout",
-                    format!("given {value}; allowed range: 1s to 600s"),
+                    format!(
+                        "given {}; allowed range: 1s to 600s",
+                        crate::setting_overrides::display(value)
+                    ),
                 )
             }),
     }
@@ -156,7 +159,10 @@ pub fn server_groups(document: &Value) -> Result<ServerGroups, ConfigError> {
                 ConfigError::new(
                     ConfigErrorCode::InvalidValue,
                     PATH,
-                    format!("given {value}; allowed range: 1s to 3600s"),
+                    format!(
+                        "given {}; allowed range: 1s to 3600s",
+                        crate::setting_overrides::display(value)
+                    ),
                 )
             })?;
             Ok(ServerGroups {
@@ -179,7 +185,16 @@ impl ServerGroups {
             Some(flag) => Some(flag),
             None => env(GROUP_STALL_TIMEOUT_ENV)
                 .filter(|value| !value.is_empty())
-                .map(|value| group_stall_timeout_value(GROUP_STALL_TIMEOUT_ENV, &value))
+                .map(|value| {
+                    group_stall_timeout_value("groups.stall_timeout", &value).map_err(
+                        |mut error| {
+                            error
+                                .detail
+                                .push_str(&format!(" (set by {GROUP_STALL_TIMEOUT_ENV})"));
+                            error
+                        },
+                    )
+                })
                 .transpose()?,
         };
         Ok(stated.map_or(self, |stall_timeout| Self { stall_timeout }))
@@ -233,7 +248,10 @@ pub fn heartbeat_timeouts(document: &Value) -> Result<HeartbeatTimeouts, ConfigE
                     ConfigError::new(
                         ConfigErrorCode::InvalidValue,
                         format!("control.{field}"),
-                        format!("given {value}; allowed range: {bounds}"),
+                        format!(
+                            "given {}; allowed range: {bounds}",
+                            crate::setting_overrides::display(value)
+                        ),
                     )
                 }),
         };
@@ -294,7 +312,10 @@ pub fn idle_timeouts(document: &Value) -> Result<IdleTimeouts, ConfigError> {
                     ConfigError::new(
                         ConfigErrorCode::InvalidValue,
                         format!("lifecycle_defaults.{field}"),
-                        format!("given {value}; allowed range: 1s to 7d"),
+                        format!(
+                            "given {}; allowed range: 1s to 7d",
+                            crate::setting_overrides::display(value)
+                        ),
                     )
                 }),
         }
@@ -376,7 +397,10 @@ pub fn drain_timeout(document: &Value) -> Result<Duration, ConfigError> {
                 ConfigError::new(
                     ConfigErrorCode::InvalidValue,
                     "shutdown.drain_timeout",
-                    format!("given {value}; allowed range: 0s to 600s"),
+                    format!(
+                        "given {}; allowed range: 0s to 600s",
+                        crate::setting_overrides::display(value)
+                    ),
                 )
             }),
     }
@@ -414,9 +438,12 @@ pub fn engine_logs(document: &Value) -> Result<EngineLogs, ConfigError> {
             Some("memory") => Some(EngineLogs::Memory),
             _ => {
                 return Err(ConfigError::new(
-                    ConfigErrorCode::UnsupportedCombination,
+                    ConfigErrorCode::InvalidValue,
                     "engine_logs",
-                    "must be `files` or `memory`",
+                    format!(
+                        "given {}; allowed range: files or memory",
+                        crate::setting_overrides::display(value)
+                    ),
                 ))
             }
         },
@@ -443,9 +470,12 @@ pub fn host_lmcache(document: &Value) -> Result<crate::lmcache::HostLmcache, Con
             Some("auto") => Ok(HostLmcache::Auto),
             Some("off") => Ok(HostLmcache::Off),
             _ => Err(ConfigError::new(
-                ConfigErrorCode::UnsupportedCombination,
+                ConfigErrorCode::InvalidValue,
                 "lmcache",
-                "must be `auto` or `off`",
+                format!(
+                    "given {}; allowed range: auto or off",
+                    crate::setting_overrides::display(value)
+                ),
             )),
         },
     }
@@ -461,9 +491,12 @@ pub fn host_retention(document: &Value) -> Result<crate::lmcache::Retention, Con
             Some("standard") => Ok(Retention::Standard),
             Some("zero") => Ok(Retention::Zero),
             _ => Err(ConfigError::new(
-                ConfigErrorCode::UnsupportedCombination,
+                ConfigErrorCode::InvalidValue,
                 "retention",
-                "must be `standard` or `zero`",
+                format!(
+                    "given {}; allowed range: standard or zero",
+                    crate::setting_overrides::display(value)
+                ),
             )),
         },
     }
@@ -488,9 +521,12 @@ pub fn engine_telemetry(document: &Value) -> Result<EngineTelemetry, ConfigError
             Some("off") => Ok(EngineTelemetry::Off),
             Some("allow") => Ok(EngineTelemetry::Allow),
             _ => Err(ConfigError::new(
-                ConfigErrorCode::UnsupportedCombination,
+                ConfigErrorCode::InvalidValue,
                 "engine_telemetry",
-                "must be `off` or `allow`",
+                format!(
+                    "given {}; allowed range: off or allow",
+                    crate::setting_overrides::display(value)
+                ),
             )),
         },
     }
@@ -865,7 +901,10 @@ impl HostConfig {
                     ConfigError::new(
                         ConfigErrorCode::InvalidValue,
                         "load_report_interval",
-                        format!("given {value}; allowed range: 250ms to 5s"),
+                        format!(
+                            "given {}; allowed range: 250ms to 5s",
+                            crate::setting_overrides::display(value)
+                        ),
                     )
                 })?,
         };

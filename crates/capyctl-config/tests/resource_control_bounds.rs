@@ -48,9 +48,11 @@ fn assert_diagnostic(
     controls: &ResourceControls,
     context: &ResourceContext,
     path: &str,
+    code: ConfigErrorCode,
     detail: &str,
 ) {
     let error = controls.validate(context).unwrap_err();
+    assert_eq!(error.code, code);
     assert_eq!(error.path, path);
     assert_eq!(error.detail, detail);
     assert!(error.to_string().contains(path));
@@ -74,14 +76,11 @@ fn assert_bounds(
         };
         let (context, mut controls) = fixture();
         set(&mut controls, *value);
-        assert_eq!(
-            controls.validate(&context).unwrap_err().code,
-            ConfigErrorCode::InvalidValue
-        );
         assert_diagnostic(
             &controls,
             &context,
             path,
+            ConfigErrorCode::InvalidValue,
             &format!("given {value}{unit}; allowed range: {range}"),
         );
     }
@@ -247,14 +246,11 @@ fn pending_queue_relationship_bound_diagnostic() {
     let (context, mut controls) = fixture();
     controls.queue.max_pending_total = 100;
     controls.queue.max_pending_per_deployment = 101;
-    assert_eq!(
-        controls.validate(&context).unwrap_err().code,
-        ConfigErrorCode::UnsupportedCombination
-    );
     assert_diagnostic(
         &controls,
         &context,
         "resource_policy.queue.max_pending_per_deployment",
+        ConfigErrorCode::UnsupportedCombination,
         "given 101; allowed range: 0 to 100 (resource_policy.queue.max_pending_total = 100)",
     );
     controls.queue.max_pending_per_deployment = 100;
@@ -266,14 +262,11 @@ fn admission_deadline_relationship_bound_diagnostic() {
     let (context, mut controls) = fixture();
     controls.queue.request_deadline_ms = 100;
     controls.queue.admission_window_ms = 101;
-    assert_eq!(
-        controls.validate(&context).unwrap_err().code,
-        ConfigErrorCode::UnsupportedCombination
-    );
     assert_diagnostic(
         &controls,
         &context,
         "resource_policy.queue.admission_window",
+        ConfigErrorCode::UnsupportedCombination,
         "given 101 ms; allowed range: 1 to 100 ms (resource_policy.queue.request_deadline = 100 ms)",
     );
     controls.queue.admission_window_ms = 100;
@@ -288,6 +281,7 @@ fn parked_growth_percent_bound_diagnostic() {
         &controls,
         &context,
         "resource_policy.parked_growth_limit",
+        ConfigErrorCode::InvalidValue,
         "given 10001%; allowed range: 0% to 10000%",
     );
     for value in [
@@ -323,6 +317,7 @@ fn device_sharing_relationship_bound_diagnostic() {
         &controls,
         &context,
         "resource_policy.devices.gpu0.sharing",
+        ConfigErrorCode::UnsupportedCombination,
         "given shared; allowed exclusive when resource_policy.device_sharing is exclusive",
     );
     controls
@@ -344,6 +339,7 @@ fn endpoint_port_start_bound_diagnostic() {
         &controls,
         &context,
         "resource_policy.endpoint_port_range.start",
+        ConfigErrorCode::InvalidValue,
         "given 0; allowed range: 1 to 65535",
     );
     context.endpoint_port_range.start = 1;
@@ -357,14 +353,11 @@ fn endpoint_port_start_bound_diagnostic() {
 fn endpoint_port_end_relationship_bound_diagnostic() {
     let (mut context, controls) = fixture();
     context.endpoint_port_range.end = 19_999;
-    assert_eq!(
-        controls.validate(&context).unwrap_err().code,
-        ConfigErrorCode::UnsupportedCombination
-    );
     assert_diagnostic(
         &controls,
         &context,
         "resource_policy.endpoint_port_range.end",
+        ConfigErrorCode::UnsupportedCombination,
         "given 19999; allowed range: 20000 to 65535 (resource_policy.endpoint_port_range.start = 20000)",
     );
     context.endpoint_port_range.end = 20_000;

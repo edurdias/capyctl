@@ -362,6 +362,22 @@ fn refuse(path: &str, detail: impl Into<String>) -> ConfigError {
     ConfigError::new(ConfigErrorCode::UnsupportedCombination, path, detail)
 }
 
+fn invalid_value(path: &str, value: &Value, allowed: &str) -> ConfigError {
+    ConfigError::new(
+        ConfigErrorCode::InvalidValue,
+        path,
+        format!(
+            "given {}; allowed range: {allowed}",
+            crate::setting_overrides::display(value)
+        ),
+    )
+}
+
+fn host_error(mut error: ConfigError) -> ConfigError {
+    error.path = format!("host.{}", error.path);
+    error
+}
+
 /// Lexically normalise `value` (relative paths resolve against `base`, SPEC
 /// §16.5), without touching the filesystem.
 fn resolve(base: &Path, value: &str) -> PathBuf {
@@ -472,19 +488,19 @@ impl MemoryShare {
 /// memory together, and the parked limit the managed one, is checked at
 /// start, when it is known.
 fn check_memory_limit(field: &str, value: &Value, path: &str) -> Result<(), ConfigError> {
-    let Some(text) = value.as_str() else {
-        return Err(refuse(
-            path,
-            "a memory limit is `auto`, a size or a percentage",
-        ));
+    let allowed = match field {
+        "managed_limit" => "auto, 1 to 9223372036854775807 bytes or 1% to 100%",
+        "free_reserve" => "auto, 0 to 9223372036854775807 bytes or 0% to 99%",
+        _ => "auto, 0 to 9223372036854775807 bytes or 0% to 100%",
     };
-    let share = MemoryShare::parse(text).map_err(|detail| refuse(path, detail))?;
+    let text = value
+        .as_str()
+        .ok_or_else(|| invalid_value(path, value, allowed))?;
+    let share = MemoryShare::parse(text).map_err(|_| invalid_value(path, value, allowed))?;
     match (field, share) {
-        ("managed_limit", Some(MemoryShare::Bytes(0) | MemoryShare::Percent(0))) => {
-            Err(refuse(path, "the managed limit must be above zero"))
-        }
-        ("free_reserve", Some(MemoryShare::Percent(100))) => {
-            Err(refuse(path, "the free reserve must leave memory to manage"))
+        ("managed_limit", Some(MemoryShare::Bytes(0) | MemoryShare::Percent(0)))
+        | ("free_reserve", Some(MemoryShare::Percent(100))) => {
+            Err(invalid_value(path, value, allowed))
         }
         _ => Ok(()),
     }
@@ -605,18 +621,16 @@ pub fn check_honoured(
             &Default::default(),
             Some(Path::new("/")),
         )
-        .map_err(|error| refuse(&format!("host.{}", error.path), error.detail))?;
+        .map_err(host_error)?;
     }
     // Owner rule 2026-09-25 (`crate::engine_settings`): the engine
     // installation (`local_engine`), the runtime directory and the engines'
     // port range are honoured here exactly as on a host; a malformed value is
     // refused before any side effect. Every other resource value is `auto`.
-    crate::engine_settings::EngineOverrides::from_document(host)
-        .map_err(|error| refuse(&format!("host.{}", error.path), error.detail))?;
+    crate::engine_settings::EngineOverrides::from_document(host).map_err(host_error)?;
     // SPEC §6.5, §10: the embedded host's activation policy is honoured as on
     // a host; a malformed value is refused before any side effect.
-    crate::remote_roles::host_activation(host)
-        .map_err(|error| refuse(&format!("host.{}", error.path), error.detail))?;
+    crate::remote_roles::host_activation(host).map_err(host_error)?;
     // Owner decision 2026-10-20: where the embedded host keeps engine output,
     // as on a host; a malformed value is refused before any side effect.
     // ADR 0033 §9, §10: so are its `lmcache` and `retention`, and `retention:
@@ -624,11 +638,10 @@ pub fn check_honoured(
     crate::remote_roles::host_lmcache(host)
         .and_then(|_| crate::remote_roles::host_retention(host))
         .and_then(|_| crate::remote_roles::engine_logs(host))
-        .map_err(|error| refuse(&format!("host.{}", error.path), error.detail))?;
+        .map_err(host_error)?;
     // Owner decision 2026-10-22: the engines' own usage reporting, as on a
     // host; a malformed value is refused before any side effect.
-    crate::remote_roles::engine_telemetry(host)
-        .map_err(|error| refuse(&format!("host.{}", error.path), error.detail))?;
+    crate::remote_roles::engine_telemetry(host).map_err(host_error)?;
     // ADR 0037 §12, T03: `server.observability.tracing` as a server's, and
     // `host.observability.tracing` with only `engines`, which needs the
     // server block's endpoint on loopback; refused with their paths.
@@ -641,18 +654,20 @@ pub fn check_honoured(
             // host): the group policy is honoured as on a host; its values
             // were checked by `from_document` above.
             map.remove("groups");
-            // The queue bounds are honoured as on a host; their values are
-            // checked when the embedded host's policy is normalized.
-            map.remove("queue");
+            // Validate queue bounds before role startup creates any state.
+            if let Some(queue) = map.remove("queue") {
+                crate::effective::normalize_queue(&queue).map_err(host_error)?;
+            }
             // ADR 0014 amendment A19: the parked growth bound is honoured
             // as on a host: `auto`, `off`, a percentage or a size.
             if let Some(value) = map.remove("parked_growth_limit") {
                 let path = "host.resource_policy.parked_growth_limit";
+                let allowed = "auto, off, 0 to 9223372036854775807 bytes or 0% to 10000%";
                 let text = value
                     .as_str()
-                    .ok_or_else(|| refuse(path, "`auto`, `off`, a size or a percentage"))?;
+                    .ok_or_else(|| invalid_value(path, &value, allowed))?;
                 crate::parked_growth::ParkedGrowthLimit::parse(text)
-                    .map_err(|detail| refuse(path, detail))?;
+                    .map_err(|_| invalid_value(path, &value, allowed))?;
             }
         }
         // Owner decision 2026-10-03: the memory limits take a size or a
@@ -899,7 +914,12 @@ mod tests {
             mutate(&mut doc);
             let error = check_honoured(&doc, Path::new("/s/config"), Path::new("/s")).unwrap_err();
             assert_eq!(error.path, path);
-            assert_eq!(error.code, ConfigErrorCode::UnsupportedCombination);
+            let expected = if path == "host.resource_policy.memory.system.managed_limit" {
+                ConfigErrorCode::InvalidValue
+            } else {
+                ConfigErrorCode::UnsupportedCombination
+            };
+            assert_eq!(error.code, expected, "{path}");
         }
     }
 
@@ -950,6 +970,128 @@ mod tests {
         doc["host"]["engine_logs"] = json!("disk");
         let error = check_honoured(&doc, Path::new("/s/config"), Path::new("/s")).unwrap_err();
         assert_eq!(error.path, "host.engine_logs", "{error}");
+        assert_eq!(error.code, ConfigErrorCode::InvalidValue);
+    }
+
+    #[test]
+    fn standalone_scalar_refusals_name_the_value_and_allowed_range() {
+        for (field, value, path, range) in [
+            (
+                "managed_limit",
+                json!("0B"),
+                "host.resource_policy.memory.system.managed_limit",
+                "auto, 1 to 9223372036854775807 bytes or 1% to 100%",
+            ),
+            (
+                "free_reserve",
+                json!("100%"),
+                "host.resource_policy.memory.system.free_reserve",
+                "auto, 0 to 9223372036854775807 bytes or 0% to 99%",
+            ),
+            (
+                "parked_growth_limit",
+                json!("10001%"),
+                "host.resource_policy.parked_growth_limit",
+                "auto, off, 0 to 9223372036854775807 bytes or 0% to 10000%",
+            ),
+            (
+                "engine_logs",
+                json!("bogus"),
+                "host.engine_logs",
+                "files or memory",
+            ),
+            ("lmcache", json!("bogus"), "host.lmcache", "auto or off"),
+            (
+                "retention",
+                json!("bogus"),
+                "host.retention",
+                "standard or zero",
+            ),
+            (
+                "engine_telemetry",
+                json!("bogus"),
+                "host.engine_telemetry",
+                "off or allow",
+            ),
+        ] {
+            let mut doc = generated("/s");
+            if STATED_MEMORY_LIMITS.contains(&field) {
+                doc["host"]["resource_policy"]["memory"]["system"][field] = value.clone();
+            } else if field == "parked_growth_limit" {
+                doc["host"]["resource_policy"][field] = value.clone();
+            } else {
+                doc["host"][field] = value.clone();
+            }
+            let error = check(&doc).unwrap_err();
+            assert_eq!(error.code, ConfigErrorCode::InvalidValue);
+            assert_eq!(error.path, path);
+            assert_eq!(
+                error.detail,
+                format!(
+                    "given {}; allowed range: {range}",
+                    crate::setting_overrides::display(&value)
+                )
+            );
+        }
+        let mut doc = generated("/s");
+        doc["host"]["retention"] = json!("zero");
+        doc["host"]["engine_logs"] = json!("files");
+        let error = check(&doc).unwrap_err();
+        assert_eq!(error.code, ConfigErrorCode::UnsupportedCombination);
+        assert_eq!(error.path, "host.retention");
+    }
+
+    #[test]
+    fn standalone_checks_queue_bounds_and_conflicts_before_startup() {
+        for (queue, code, field, detail) in [
+            (
+                json!({"max_pending_per_deployment": 4097}),
+                ConfigErrorCode::InvalidValue, "max_pending_per_deployment",
+                "given 4097; allowed range: 0 to 4096",
+            ),
+            (
+                json!({"max_pending_total": 0}),
+                ConfigErrorCode::InvalidValue, "max_pending_total",
+                "given 0; allowed range: 1 to 16384",
+            ),
+            (
+                json!({"max_buffered_bytes_total": "0B"}),
+                ConfigErrorCode::InvalidValue, "max_buffered_bytes_total",
+                "given 0 bytes; allowed range: 1 to 536870912 bytes",
+            ),
+            (
+                json!({"request_deadline": "12h"}),
+                ConfigErrorCode::InvalidValue, "request_deadline",
+                "given 43200000 ms; allowed range: 1 to 3600000 ms",
+            ),
+            (
+                json!({"admission_window": "31s"}),
+                ConfigErrorCode::InvalidValue, "admission_window",
+                "given 31000 ms; allowed range: 1 to 30000 ms",
+            ),
+            (
+                json!({"stream_idle_timeout": "999ms"}),
+                ConfigErrorCode::InvalidValue, "stream_idle_timeout",
+                "given 999 ms; allowed range: 1000 to 3600000 ms",
+            ),
+            (
+                json!({"max_pending_per_deployment": 101, "max_pending_total": 100}),
+                ConfigErrorCode::UnsupportedCombination, "max_pending_per_deployment",
+                "given 101; allowed range: 0 to 100 (resource_policy.queue.max_pending_total = 100)",
+            ),
+            (
+                json!({"admission_window": "101ms", "request_deadline": "100ms"}),
+                ConfigErrorCode::UnsupportedCombination, "admission_window",
+                "given 101 ms; allowed range: 1 to 100 ms (resource_policy.queue.request_deadline = 100 ms)",
+            ),
+        ] {
+            let mut doc = generated("/s");
+            doc["host"]["resource_policy"]["queue"] = queue;
+            let error = check(&doc).unwrap_err();
+            assert_eq!(error.code, code);
+            assert_eq!(error.path, format!("host.resource_policy.queue.{field}"));
+            assert_eq!(error.detail, detail);
+        }
     }
 
     // T45 T03 (ADR 0033 §9, §10, §14): standalone honours `host.lmcache` and

@@ -96,6 +96,11 @@ fn host_load_report_interval_defaults_and_is_bounded() {
         document["load_report_interval"] = text.into();
         let error = HostConfig::parse(&document.to_string()).unwrap_err();
         assert_eq!(error.path, "load_report_interval", "{text}: {error}");
+        assert_eq!(error.code, capyctl_config::ConfigErrorCode::InvalidValue);
+        assert_eq!(
+            error.detail,
+            format!("given {text}; allowed range: 250ms to 5s")
+        );
     }
 }
 
@@ -824,10 +829,35 @@ fn role_duration_ranges_name_the_value_and_keep_conflicts_distinct() {
             "{error}"
         );
         assert!(!error.to_string().contains("unsupported combination"));
+        let given = if path == "lifecycle_defaults.ready_idle_timeout" {
+            "12d"
+        } else {
+            "12h"
+        };
+        assert_eq!(
+            error.detail,
+            format!("given {given}; allowed range: {range}")
+        );
     }
     let conflict = heartbeat_timeouts(&json!({
         "control": {"heartbeat_suspend_after": "10s", "heartbeat_lost_after": "5s"}
     }))
     .unwrap_err();
     assert_eq!(conflict.code, ConfigErrorCode::UnsupportedCombination);
+}
+
+#[test]
+fn group_timeout_environment_refusals_name_the_document_path_and_source() {
+    use capyctl_config::remote_roles::{ServerGroups, GROUP_STALL_TIMEOUT_ENV};
+    let error = ServerGroups::default()
+        .with_overrides(None, &|name| {
+            (name == GROUP_STALL_TIMEOUT_ENV).then(|| "12h".to_owned())
+        })
+        .unwrap_err();
+    assert_eq!(error.code, capyctl_config::ConfigErrorCode::InvalidValue);
+    assert_eq!(error.path, "groups.stall_timeout");
+    assert_eq!(
+        error.detail,
+        "given 12h; allowed range: 1s to 3600s (set by CAPYCTL_GROUP_STALL_TIMEOUT)"
+    );
 }

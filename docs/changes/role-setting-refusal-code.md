@@ -4,16 +4,10 @@ Issue #355 corrects invalid server, host and standalone role settings to report
 `invalid_config` and exit 2, rather than `internal` and exit 13. The diagnostic
 names the field, rejected value and allowed range or rule. YAML, `--set` and
 environment overrides use the same classification. A single out-of-range value
-is not an `unsupported_combination`, and a role-setting refusal has no
+is reported as `invalid value`, and a role-setting refusal has no
 `deploy:` prefix. Genuine conflicting settings retain
-`unsupported_combination`; genuine internal, storage and I/O faults retain
+`unsupported combination`; genuine internal, storage and I/O faults retain
 `internal`.
-
-**Host startup changes:** a host role whose declared resource policy is out of
-range now refuses to start with `invalid_config` and exit 2. Before this fix,
-a unified or GPU-less host could start with that policy, but the server refused
-its initial inventory and ended the session. It could not hold a working session.
-A host without a declared resource policy keeps its existing startup behavior.
 
 The governing requirements are [SPEC §15.2–§15.3](../SPEC.md#15-configuration-model-and-generated-defaults)
 and [T03](../SPEC.md#20-acceptance-test-matrix): invalid explicit configuration
@@ -31,6 +25,12 @@ that policy. This agrees with the [installation exit guidance](../operations/ins
 Classifying a configuration refusal as exit 2 therefore avoids a restart loop
 for a value that cannot heal by restarting. No unit changes are needed or made.
 
+**Restart-policy follow-up:** pre-existing mismatches remain out of scope:
+exit-2 device-policy and host journal, memory-inventory or boot-identity
+failures may need a retry, while `profile_exists` (19) and
+`insufficient_device_memory` (4) can restart without a configuration correction.
+Review those classifications separately; this fix changes no units.
+
 CPU and Fake-engine tests are not qualification. No host or engine qualification
 is claimed or needed for this error-classification correction; native-engine
 qualification remains separate.
@@ -42,3 +42,18 @@ qualification remains separate.
   allowed range or rule, consistently for YAML, `--set` and environment overrides.
   The shipped services do not restart on this configuration error. Real internal
   failures still use exit 13.
+  `capyctl validate` now uses `invalid_value` for an out-of-range value;
+  conflicting settings retain `unsupported_combination`.
+- **Hosts validate before connecting.** Whenever a `resource_policy` block
+  exists, host startup now validates the whole published document, including
+  resource ranges, engine profiles, fingerprints, model-store settings, labels
+  and memory-domain shape. Failures report `invalid_config` and exit 2; the
+  shipped host service stays down until the document is fixed and the service
+  is started again. Previously, on every host type (discrete, unified or
+  GPU-less), these failures reached the server, which already refused them;
+  the host stayed up, logged the refusal and kept reconnecting. A host without
+  a `resource_policy` block keeps its previous startup behavior.
+  Engines left running before a bad edit are not killed by this startup
+  refusal: the shipped host units use `KillMode=process`, so those engines
+  remain unattended until the host starts again
+  ([service process handling](../operations/install.md#why-killmodeprocess)).

@@ -2024,12 +2024,21 @@ async fn start_standalone_in(
             Ok((document, ignored))
         };
         let (document, ignored) = load()?;
+        let server_invalid = |mut error: capyctl_config::ConfigError| {
+            if !error.path.starts_with("CAPYCTL_") {
+                error.path.insert_str(0, "server.");
+            }
+            StartError::Config(overrides.annotate(error))
+        };
         (
-            capyctl_config::remote_roles::switch_drain_timeout(&document["server"])?,
+            capyctl_config::remote_roles::switch_drain_timeout(&document["server"])
+                .map_err(server_invalid)?,
             // SPEC §6.5 (W5): `server.lifecycle_defaults`, off unless named.
-            capyctl_config::remote_roles::idle_timeouts(&document["server"])?,
+            capyctl_config::remote_roles::idle_timeouts(&document["server"])
+                .map_err(server_invalid)?,
             // SPEC §17 (M80): `server.observability.timing_header`, off unless set.
-            capyctl_config::remote_roles::timing_header(&document["server"])?,
+            capyctl_config::remote_roles::timing_header(&document["server"])
+                .map_err(server_invalid)?,
             ignored.iter().map(ToString::to_string).collect::<Vec<_>>(),
             // Design §9: validated by `check_honoured` above. An explicit bind
             // is always honoured (owner decision 2026-09-29).
@@ -2050,7 +2059,8 @@ async fn start_standalone_in(
             // malformed or zero value refuses the start); standalone never
             // runs a group, so no request of it is watched.
             capyctl_config::remote_roles::server_groups(&document["server"])
-                .and_then(|groups| groups.with_overrides(None, &|name| std::env::var(name).ok()))?
+                .and_then(|groups| groups.with_overrides(None, &|name| std::env::var(name).ok()))
+                .map_err(server_invalid)?
                 .stall_timeout,
             // ADR 0037 §12, T03: `server.observability.tracing` covers the
             // whole process; `host.observability.tracing` takes only
@@ -2061,8 +2071,7 @@ async fn start_standalone_in(
     // Owner decision 2026-10-20: `host.engine_logs` (validated by
     // `check_honoured` above) holds for every launch from here on;
     // `--debug-engine-logs` is refused with `memory` before any side effect.
-    let engine_logs = capyctl_config::remote_roles::engine_logs(&stated_host)
-        .map_err(|error| StartError::Deploy(format!("standalone configuration: {error}")))?;
+    let engine_logs = capyctl_config::remote_roles::engine_logs(&stated_host)?;
     capyctl_launchers::engine_log_relay::keep_in_memory(
         engine_logs == capyctl_config::remote_roles::EngineLogs::Memory,
     )
@@ -2070,8 +2079,7 @@ async fn start_standalone_in(
     // Owner decision 2026-10-22: `host.engine_telemetry` (validated by
     // `check_honoured` above) holds for every launch from here on.
     capyctl_adapters::engine_telemetry::set_host_setting(
-        capyctl_config::remote_roles::engine_telemetry(&stated_host)
-            .map_err(|error| StartError::Deploy(format!("standalone configuration: {error}")))?,
+        capyctl_config::remote_roles::engine_telemetry(&stated_host)?,
     );
     // ADR 0037 §7: `host.observability.tracing.engines` holds for every
     // launch from here on.
@@ -2089,7 +2097,7 @@ async fn start_standalone_in(
         server_tracing.caller_context,
         capyctl_trace::Service::Standalone,
     )
-    .map_err(|detail| StartError::Deploy(format!("standalone configuration: {detail}")))?;
+    .map_err(StartError::Setting)?;
     if tracing.is_on() {
         capyctl_agent::host_tracing::install(tracing.clone());
     }
@@ -2748,8 +2756,7 @@ async fn start_standalone_in(
     // (`host.lifecycle.activation`, validated by `check_honoured`), recorded
     // at every start as a server records a host's with its publication, so a
     // start that no longer states it is on demand again.
-    let activation = capyctl_config::remote_roles::host_activation(&stated_host)
-        .map_err(|error| StartError::Deploy(format!("standalone configuration: {error}")))?;
+    let activation = capyctl_config::remote_roles::host_activation(&stated_host)?;
     coordinator
         .commands()
         .read(|store| store.record_host_activation(&declared_host.name, activation))

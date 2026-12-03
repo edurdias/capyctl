@@ -1277,7 +1277,7 @@ struct RawDomain {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     device: Option<String>,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawQueue {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2543,6 +2543,13 @@ pub fn check_runtime_profile(profile: &serde_json::Value) -> Result<(), ConfigEr
 /// SPEC §7: normalize a declared host policy without selecting or launching a model.
 pub fn normalize_host_policy(host: &serde_json::Value) -> Result<HostPolicy, ConfigError> {
     core::normalize_host(decode_host(host)?)
+}
+
+/// Check a standalone host's stated queue before initializing role state.
+pub(crate) fn normalize_queue(value: &serde_json::Value) -> Result<QueuePolicy, ConfigError> {
+    let queue = core::normalize_queue(Some(decode(value, "resource_policy.queue")?))?;
+    crate::resource_controls::validate_queue(&queue)?;
+    Ok(queue)
 }
 
 pub fn binding_fingerprint(
