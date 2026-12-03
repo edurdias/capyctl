@@ -49,6 +49,11 @@ preview-time or role-start probe.
 Source commands keep that checked host PATH. Locked tool directories remain
 available to build commands but cannot shadow source Git; receipts distinguish
 the source Git measurement from a separately locked build Git.
+The selected host tool directories must be root- or current-UID-owned and not
+group- or other-writable. This is a capability and permissions check, not
+integrity protection against same-user standard builds, which can modify
+user-owned tools. Some LTS distributions ship older Git; check the actual
+`git --version` rather than assuming the distribution meets this prerequisite.
 
 #### Published installer translation and author responsibilities
 
@@ -122,6 +127,15 @@ An admitted operation that never acquired a job still needs host-verified end ev
 
 Receipts record spec/optional lock digests, requested/installed versions, origins, expected/observed hashes and unknown coverage, measured toolchain/system facts, complete output-file manifest, build-log digest, effective limits, warnings and result. Keep a venv at its original absolute path and atomically mark completion only after success. Managed installation cannot report success without its complete output manifest. ADR 0008's measured registration identity and launch-drift policy remain authoritative: receipt provenance accompanies the fingerprint, never replaces it. Manual installations retain measured/unmeasured behavior.
 
+Registration runs as the installation role's user with its actual home/data
+environment, configuration and state directory, never by widening ownership for
+root. It reads the whole output once under the engines-file lock, polling
+cancellation within the total 180-second add budget. Multi-GB outputs incur a
+proportional full read; no real-engine timing is claimed. Missing or invalid
+completion evidence reports `completion_record_unavailable` without a registration
+command. Bounded verification reports `registration_verification_timeout` or
+`registration_verification_cancelled`, not permission to reconstruct evidence.
+
 Diagnostics retain a bounded redacted head and tail separated by an explicit truncation marker. The log digest includes that marker and the receipt records whether truncation occurred. Disk monitoring runs its tree walk on the blocking pool rather than stalling the asynchronous cancellation/deadline monitor.
 
 ### 5. Separate registration, upgrade and uninstall (amendment to ADR 0018)
@@ -175,10 +189,11 @@ T56 requires hostile-input rejection, honest missing-versus-mismatched hash hand
 ## Recorded security limits and follow-ups
 
 - Standard mode is same-user execution, not a credential-isolation boundary.
-  Completion provenance is anchored to the retained host preview and to an
-  output-tree digest recorded outside the build directory after actual worker
-  completion, then compared at registration. It records what completed, not a
-  trustworthy publisher, benign build code or an independently signed artifact.
+  Completion evidence binds the retained host preview and an output-tree digest
+  recorded outside the build directory, then compared at registration. Same-user
+  standard build code can forge both that outside completion record and the
+  receipt/preview records. This evidence establishes continuity, not authenticity:
+  it does not establish a trustworthy publisher, benign code or signed artifact.
   The existing measured registration fingerprint remains authoritative.
 - Strict confinement starts a new session. A seccomp filter remains follow-up
   hardening; no syscall-isolation guarantee is made by this version.

@@ -28,13 +28,38 @@ The ledger covers build memory and planned/retained receipt-owned disk bytes. Tr
 
 No real engine or live machine was changed. Live qualification must still prove real pinned-wheel and patched-source installs, pinned submodules and binary-only dependencies, actual interpreter/tool prerequisites, complete provenance and output inspection, enforced limits and warned fallback, and bounded cold JIT. S4 additionally needs standalone and server-plus-host lost-response/reconnect checks, cancellation with verified charge release, separate registration approval/publication, in-use uninstall, and side-by-side upgrade/rollback. CPU fixtures are not engine qualification.
 
+Under SPEC §15.3 and ADR 0044, same-user standard build code can forge both the
+outside completion record and receipt/preview records. These records establish
+continuity, not authenticity. Existing pip-report, build-writable-input,
+observed-only hash and canonical-path-only uninstall alias limits still apply.
+
+Follow-ups remain: reconcile startup policy migration with an unsettled install
+charge, so recovery does not require a role that cannot start; move remaining
+short synchronous accounting, cleanup, report/metadata/status reads and orphan
+waits off asynchronous workers; qualify real engine probes that may mutate the
+installed tree; add seccomp hardening; and enforce the registry/bundle source,
+unsigned-trust and consent gate before ADR 0045 integration. The live rows owed
+also include registration of a real multi-GB environment and a real engine whose
+version/probe may write caches or lock files into its tree. No timing measurement
+or live qualification is claimed.
+
+Registration uses the installation role's user and actual home/data environment,
+configuration and state directory, not an invocation with another user's
+defaults. One complete output read runs under the engines-file lock within the
+180-second total add budget and polls cancellation. Other registration/uninstall
+changes wait for that lock; multi-GB outputs incur proportional full-read cost.
+Status withholds the handoff and reports `completion_record_unavailable` when
+completion evidence is missing or invalid. Timeout and cancellation use
+`registration_verification_timeout` and `registration_verification_cancelled`.
+These outcomes do not authorize reconstructing evidence or automatically rebuilding.
+
 # Release note: Engines
 
 - **Prepare engines through confirmed durable jobs.** Preview with `engine install --file`, confirm its digest, inspect or cancel the operation, list receipts with `engine installs`, and preview removal with `engine uninstall`. Authenticated management resources use the same semantics. Standard mode is explicitly not a sandbox; strict mode requires additional confinement. Successful installation prints a separate registration command and grants no approvals.
-- **Declare pinned source submodules and binary-only dependency policy in 0.3.0.** Nested source commits and installer policy are closed inputs, not recipe script hooks. Source fetches require Git 2.37 or newer from protected host tool directories, not downloaded tool payloads. I check it when the confirmed installation starts; an older Git refuses before network contact or staging. Read-only preview remains non-executing. These changes do not establish live qualification.
+- **Declare pinned source submodules and binary-only dependency policy in 0.3.0.** Nested source commits and installer policy are closed inputs, not recipe script hooks. Source fetches require Git 2.37 or newer from host tool directories checked to be root- or current-UID-owned and not group- or other-writable, not downloaded tool payloads. These checks do not protect user-owned tools against same-user standard builds. The confirmed installation checks Git before network contact or staging; some LTS distributions ship older Git, so check the actual version. Read-only preview remains non-executing. These changes do not establish live qualification.
 - **Remarks before trying installation.** Nothing downloads or runs until the owner explicitly confirms the retained preview's digest and installation name; `--yes` still needs that digest. CapyCTL fetches declared packages, resolved dependencies, pinned source/submodules and selected interpreter/tool artifacts from the declared HTTPS origins. In standard mode, upstream code can also fetch from anywhere and access the host user's files and CapyCTL's own role credentials: a virtual environment is not a sandbox. Package indexes are address-screened before use, but pip's later DNS, redirects and index links are not pinned to those checked addresses. Hashes do not make a publisher trustworthy. Strict mode refuses incomplete locks or unavailable confinement instead of falling back. Missing tools, Python, drivers or CUDA prerequisites need separate attention; CapyCTL never installs system packages or changes drivers or CUDA.
 - **Keep the operation ID after a lost response.** Inspect or cancel that same job rather than previewing another build. A completed installation is still unregistered, unapproved and unqualified. Registration uses the role's state-directory engine files and keeps every release refusal, including TensorRT-LLM's unavailability. Existing engines and approvals are not changed; upgrades need a separate installation and registration.
-- **Qualification remains owed.** I have not installed a real engine on a GPU machine. The delegated-control tests and the real installation, cold-JIT, reconnect, cancellation, registration, uninstall and upgrade/rollback rows remain required before qualification. CPU and Fake-engine tests are not qualification.
+- **Qualification remains owed.** Actual engine installation on a GPU machine has never been run. The delegated-control tests and the real installation, cold-JIT, reconnect, cancellation, registration, uninstall and upgrade/rollback rows remain required before qualification. CPU and Fake-engine tests are not qualification.
 - **TensorRT-LLM is not offered.** Installation refuses `engine_unavailable_in_release:tensorrt_llm` before producing a preview or downloading engine inputs, through the same release gate as registration and launch. Its implementation remains for its later return; this feature does not lift the hold-out.
 - **Compilation has a deadline, not always a memory cap.** The installer has a wall-clock deadline of at most one hour. Memory is capped only with delegated resource controls; otherwise parallelism is limited to two jobs and the build can exhaust host memory. The enforcement tests are ignored and that path has never run. Installation admission refuses while a deployment on that host is initializing. A model start is not held back by a running installer: do not start a model during installation on a small machine or run cold builds together on one memory pool.
 - **Status before confirmation closes that preview.** Inspecting or cancelling an operation that has never started durably abandons it. Request a new preview and confirmation if installation is still intended.

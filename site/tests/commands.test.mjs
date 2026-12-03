@@ -58,11 +58,23 @@ test('alternative usage forms do not require a subcommand for installation', () 
   assert.match(checkInvocation(['engine', 'install'], help)[0], /needs --file/);
 });
 
-// T56: usage alternatives are not tied to clap's current continuation indent.
-test('usage alternatives tolerate different indentation and optional commands', () => {
-  const custom = (path) => path.join(' ') === 'engine install'
-    ? HELP['engine install'].replace('       capyctl', '  capyctl')
-    : help(path);
-  assert.deepEqual(checkInvocation(['engine', 'install', '--file=engine.yaml'], custom), []);
-  assert.match(checkInvocation(['engine', 'install'], custom)[0], /needs --file/);
+// T56 / ADR 0044: usage alternatives are independent of order and indentation.
+test('usage alternatives tolerate either order and arbitrary continuation indentation', () => {
+  const forms = [
+    'capyctl engine install [OPTIONS] --file <FILE>',
+    'capyctl engine install <COMMAND>',
+  ];
+  for (const ordered of [forms, [...forms].reverse()]) {
+    for (const indent of ['', ' ', '  ', '       ', '\t', '            ']) {
+      const custom = (path) => path.join(' ') === 'engine install'
+        ? HELP['engine install'].replace(/^Usage:[\s\S]*?\n\n/, `Usage: ${ordered[0]}\n${indent}${ordered[1]}\n\n`)
+        : help(path);
+      assert.deepEqual(checkInvocation(['engine', 'install', '--file', 'engine.yaml'], custom), []);
+      assert.deepEqual(checkInvocation(['engine', 'install', '--file=engine.yaml'], custom), []);
+      assert.deepEqual(checkInvocation(['engine', 'install', 'status', 'operation'], custom), []);
+      assert.match(checkInvocation(['engine', 'install'], custom)[0], /needs --file or a subcommand/);
+      assert.ok(checkInvocation(['engine', 'install', '--made-up'], custom)
+        .some((problem) => /has no --made-up/.test(problem)));
+    }
+  }
 });

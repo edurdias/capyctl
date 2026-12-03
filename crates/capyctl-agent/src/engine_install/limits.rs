@@ -214,29 +214,44 @@ impl ScopeIdentity {
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(root)?;
-        for component in self
+        let mut components = self
             .path
             .strip_prefix(root)
             .map_err(|_| Error::refuse("cgroup_ownership_unknown"))?
             .components()
-        {
+            .peekable();
+        let mut parent = None;
+        while let Some(component) = components.next() {
             let name = CString::new(component.as_os_str().as_bytes())
                 .map_err(|_| Error::refuse("cgroup_ownership_unknown"))?;
-            directory = scope_file(&directory, &name, libc::O_RDONLY | libc::O_DIRECTORY)?;
+            let next = scope_file(&directory, &name, libc::O_RDONLY | libc::O_DIRECTORY)?;
+            if components.peek().is_none() {
+                parent = Some((directory, name));
+            }
+            directory = next;
         }
         let metadata = directory.metadata()?;
         if metadata.ino() != self.inode || metadata.dev() != self.device {
             return Err(Error::refuse("cgroup_ownership_unknown"));
         }
-        Ok(OwnedScope(directory))
+        let (parent, name) = parent.ok_or_else(|| Error::refuse("cgroup_ownership_unknown"))?;
+        Ok(OwnedScope {
+            directory,
+            parent,
+            name,
+        })
     }
 }
 
-pub(super) struct OwnedScope(File);
+pub(super) struct OwnedScope {
+    directory: File,
+    parent: File,
+    name: CString,
+}
 impl OwnedScope {
     pub fn populated(&self) -> Result<bool> {
         let mut events = String::new();
-        scope_file(&self.0, c"cgroup.events", libc::O_RDONLY)?
+        scope_file(&self.directory, c"cgroup.events", libc::O_RDONLY)?
             .take(4097)
             .read_to_string(&mut events)?;
         if events.len() > 4096 {
@@ -253,8 +268,74 @@ impl OwnedScope {
     }
 
     pub fn kill(&self) -> Result<()> {
-        scope_file(&self.0, c"cgroup.kill", libc::O_WRONLY)?.write_all(b"1")?;
+        scope_file(&self.directory, c"cgroup.kill", libc::O_WRONLY)?.write_all(b"1")?;
         Ok(())
+    }
+
+    // SPEC §4.2 / ADR 0044 §4: remove only an empty, still-identical scope
+    // through its held parent. Never remove a replacement at the saved path.
+    pub fn remove_empty(&self) -> Result<()> {
+        if self.populated()? {
+            return Err(Error::refuse("cgroup_ownership_unknown"));
+        }
+        let current = scope_file(&self.parent, &self.name, libc::O_RDONLY | libc::O_DIRECTORY)?;
+        let expected = self.directory.metadata()?;
+        let observed = current.metadata()?;
+        if expected.ino() != observed.ino() || expected.dev() != observed.dev() {
+            return Err(Error::refuse("cgroup_ownership_unknown"));
+        }
+        // Move to a unique name, then recheck the moved inode: replacing the
+        // original name between comparison and rename must never cause us to
+        // remove an unverified scope. An unsuccessful attempt restores it.
+        let retired = CString::new(format!(".capyctl-install-retired-{}", ulid::Ulid::new()))
+            .expect("generated cgroup name has no NUL");
+        // SAFETY: names and the held parent descriptor remain live.
+        // NOREPLACE never overwrites another scope.
+        if unsafe {
+            libc::renameat2(
+                self.parent.as_raw_fd(),
+                self.name.as_ptr(),
+                self.parent.as_raw_fd(),
+                retired.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        } != 0
+        {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        let result = (|| {
+            let moved = scope_file(&self.parent, &retired, libc::O_RDONLY | libc::O_DIRECTORY)?
+                .metadata()?;
+            if expected.ino() != moved.ino() || expected.dev() != moved.dev() || self.populated()? {
+                return Err(Error::refuse("cgroup_ownership_unknown"));
+            }
+            // SAFETY: remove only the verified scope at its unique name.
+            // The kernel also refuses removal if the cgroup became populated.
+            if unsafe {
+                libc::unlinkat(
+                    self.parent.as_raw_fd(),
+                    retired.as_ptr(),
+                    libc::AT_REMOVEDIR,
+                )
+            } != 0
+            {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            // SAFETY: restore without overwriting any new original-name scope.
+            let _ = unsafe {
+                libc::renameat2(
+                    self.parent.as_raw_fd(),
+                    retired.as_ptr(),
+                    self.parent.as_raw_fd(),
+                    self.name.as_ptr(),
+                    libc::RENAME_NOREPLACE,
+                )
+            };
+        }
+        result
     }
 }
 
@@ -306,9 +387,20 @@ mod tests {
         ] {
             assert!(forged.owned_under("test", root.path()).is_err());
         }
+        assert!(owned.remove_empty().is_err());
+        std::fs::write(path.join("cgroup.events"), "populated 0\n").unwrap();
+        assert!(
+            owned.remove_empty().is_err(),
+            "ordinary fixture files prevent rmdir"
+        );
+        assert!(path.is_dir(), "failed removal restores the verified name");
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
         std::fs::rename(&path, root.path().join("old")).unwrap();
         std::fs::create_dir(&path).unwrap();
         assert!(identity.owned_under("test", root.path()).is_err());
+        std::fs::write(root.path().join("old/cgroup.events"), "populated 0\n").unwrap();
+        assert!(owned.remove_empty().is_err());
+        assert!(path.is_dir());
         std::fs::remove_dir(&path).unwrap();
         std::os::unix::fs::symlink(root.path().join("old"), &path).unwrap();
         assert!(identity.owned_under("test", root.path()).is_err());
@@ -343,7 +435,8 @@ mod tests {
             disk: 1,
             processes: 16,
         };
-        let scope = Scope::create(&parent, &ulid::Ulid::new().to_string(), &limits).unwrap();
+        let operation = ulid::Ulid::new().to_string();
+        let scope = Scope::create(&parent, &operation, &limits).unwrap();
         assert_eq!(
             std::fs::read_to_string(scope.path.join("memory.max"))
                 .unwrap()
@@ -356,6 +449,13 @@ mod tests {
                 .trim(),
             "16"
         );
+        ScopeIdentity::read(&scope.path)
+            .unwrap()
+            .owned(&operation)
+            .unwrap()
+            .remove_empty()
+            .unwrap();
+        assert!(!scope.path.exists());
     }
 
     #[test] // T57: ordinary directories cannot impersonate cgroup.kill support.

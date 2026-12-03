@@ -515,7 +515,7 @@ fn t58_usage_retains_uncertain_group_members() {
     assert_eq!(usage.running_processes, ["group:deployment:0:0:uncertain"]);
 }
 
-// T58: admission checks the host's active Initialize before creating any charge.
+// T58 / ADR 0044 §4: queued, active and unresolved Initialize all block admission.
 #[test]
 fn installation_waits_for_initialization_on_the_same_host_only() {
     let store = setup();
@@ -525,15 +525,24 @@ fn installation_waits_for_initialization_on_the_same_host_only() {
          INSERT INTO effective_revisions VALUES('starting',1,'{\"host\":{\"name\":\"host-a\"}}','fp');
          INSERT INTO operations(id,deployment_id,kind,state) VALUES('start-op','starting','initialize','running');
          INSERT INTO lifecycle_runs(operation_id,deployment_id,revision,generation,session_id,action,state,deadline_ms,plan_json)
-         VALUES('start-op','starting',1,1,'session','activate','running',9999999999999,'{}');",
+         VALUES('start-op','starting',1,1,'session','activate','queued',9999999999999,'{}');",
     ).unwrap();
     let before = store.resource_snapshot().unwrap();
-    assert!(matches!(
-        store.reserve_engine_install("host-a", "build-a", 100, 100),
-        Err(EngineInstallStoreError::Initializing)
-    ));
-    assert_eq!(store.resource_snapshot().unwrap(), before);
-    assert!(store.engine_install_charges("host-a").unwrap().is_empty());
+    for state in ["queued", "running", "uncertain"] {
+        store
+            .conn
+            .execute("UPDATE lifecycle_runs SET state=?1", [state])
+            .unwrap();
+        assert!(
+            matches!(
+                store.reserve_engine_install("host-a", "build-a", 100, 100),
+                Err(EngineInstallStoreError::Initializing)
+            ),
+            "{state} initialization must refuse installation"
+        );
+        assert_eq!(store.resource_snapshot().unwrap(), before);
+        assert!(store.engine_install_charges("host-a").unwrap().is_empty());
+    }
     store
         .conn
         .execute(

@@ -679,10 +679,14 @@ fn output_name(plan: &InstallPlan) -> &'static str {
     }
 }
 
-fn output_digest(directory: &Directory, output: &str) -> super::Result<String> {
+fn output_digest(
+    directory: &Directory,
+    output: &str,
+    check: &dyn Fn() -> std::io::Result<()>,
+) -> super::Result<String> {
     super::manifest_digest(
-        &directory.entries_under(Path::new(output), false, true)?,
-        &|| Ok(()),
+        &directory.entries_under_controlled(Path::new(output), false, true, check)?,
+        check,
     )
 }
 
@@ -690,11 +694,11 @@ fn publish_completion(
     target: &Target,
     preview: &Preview,
     job: &Job,
-    receipt_sha256: String,
-    output_sha256: String,
+    receipt_sha256: &str,
+    output_sha256: &str,
 ) -> super::Result<()> {
     if job.state != State::Installed {
-        return Ok(());
+        return Err(Error::refuse("invalid_install_receipt"));
     }
     let root = &preview.plan.host.install_root;
     if job.operation_id != preview.operation_id
@@ -717,10 +721,10 @@ fn publish_completion(
             directory: job.directory.clone(),
             spec_digest: job.spec_digest.clone(),
             plan_digest: job.plan_digest.clone(),
-            receipt_sha256,
+            receipt_sha256: receipt_sha256.into(),
         },
         output: output.into(),
-        output_sha256,
+        output_sha256: output_sha256.into(),
     };
     let snapshot = Directory::open(&snapshot_path(target, &job.operation_id))?;
     immutable(
@@ -730,9 +734,9 @@ fn publish_completion(
     )
 }
 
-/// ADR 0044 §5: call on the blocking pool under the engines/uninstall lock.
+/// ADR 0044 §5: retained identity/path checks do not read output contents.
 /// Never reconstruct completion evidence from a restarted worker's journal.
-pub(crate) fn verify_registration(
+pub(crate) fn check_registration(
     target: &Target,
     root: &Path,
     identity: &capyctl_config::registration::InstallReceipt,
@@ -759,8 +763,11 @@ pub(crate) fn verify_registration(
         || completion.preview_sha256 != super::digest(&serde_json::to_vec(&preview)?)
         || completion.output != output_name(&preview.plan)
         || output != identity.directory.join(&completion.output)
-        || completion.output_sha256
-            != output_digest(&Directory::open(&identity.directory)?, &completion.output)?
+        || completion.output_sha256.len() != 64
+        || !completion
+            .output_sha256
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
     {
         return Err(Error::refuse("invalid_install_receipt"));
     }
@@ -776,6 +783,33 @@ pub(crate) fn verify_registration(
             _ => return Err(Error::refuse("invalid_install_receipt")),
         }
     }
+    Ok(())
+}
+
+/// SPEC §15.3 / ADR 0044 §5: exactly one whole-output measurement, while
+/// holding the engines lock, observing the add request's remaining budget.
+pub(crate) fn verify_registration(
+    target: &Target,
+    root: &Path,
+    identity: &capyctl_config::registration::InstallReceipt,
+    output: &Path,
+    check: &dyn Fn() -> std::io::Result<()>,
+) -> super::Result<()> {
+    check()?;
+    check_registration(target, root, identity, output)?;
+    let snapshot = Directory::open(&snapshot_path(target, &identity.operation_id))?;
+    let completion: Completion =
+        serde_json::from_slice(&snapshot.read(Path::new("completion.json"), 16 << 10)?)?;
+    if completion.output_sha256
+        != output_digest(
+            &Directory::open(&identity.directory)?,
+            &completion.output,
+            check,
+        )?
+    {
+        return Err(Error::refuse("invalid_install_receipt"));
+    }
+    check()?;
     Ok(())
 }
 fn preview(
@@ -958,7 +992,7 @@ async fn start(
         if job.plan_digest != preview.plan.digest || job.spec_digest != preview.plan.spec_digest {
             return Err(Error::refuse("operation_conflict"));
         }
-        return job_value(&existing, job, Some(&preview));
+        return job_value(target, &existing, job, Some(&preview));
     }
     match snapshot.read(Path::new("uninstall-intent"), 128) {
         Ok(_) => return Err(Error::refuse("operation_not_found")),
@@ -987,29 +1021,26 @@ async fn start(
     // Dropping a reply future does not abort this task. Journals, cancellation
     // requests and restart reconciliation remain owned by the existing worker.
     tokio::spawn(async move {
-        let result = async {
-            let (job, completed) = background
-                .install_with_completion(&operation, &verified, &confirmed, Cancellation::default())
-                .await?;
-            let Some(evidence) = completed else {
-                return Ok(job);
-            };
-            tokio::task::spawn_blocking(move || {
-                // ADR 0044 §§4–5: digests come only from the worker's bounded,
-                // successful in-memory publication path, never another tree walk.
-                publish_completion(
-                    &completion_target,
-                    &completion_preview,
-                    &job,
-                    evidence.receipt_sha256,
-                    evidence.output_manifest_sha256,
-                )?;
-                Ok::<_, Error>(job)
-            })
+        let result = background
+            .install_publishing(
+                &operation,
+                &verified,
+                &confirmed,
+                Cancellation::default(),
+                move |job, evidence| {
+                    // ADR 0044 §§4–5: only the live worker supplies these
+                    // digests, and publication precedes terminal Installed.
+                    publish_completion(
+                        &completion_target,
+                        &completion_preview,
+                        job,
+                        &evidence.receipt_sha256,
+                        &evidence.output_manifest_sha256,
+                    )
+                },
+            )
             .await
-            .map_err(|_| Error::refuse("outcome_unknown"))?
-        }
-        .await;
+            .map(|(job, _)| job);
         let _ = send.send(result);
     });
     loop {
@@ -1017,13 +1048,13 @@ async fn start(
         if let Ok(directory) = Directory::open(&preview.plan.destination) {
             if let Ok(job) = super::read_job(&directory) {
                 super::validate_job(&preview.plan.destination, &preview.operation_id, &job)?;
-                return job_value(&worker, job, Some(&preview));
+                return job_value(target, &worker, job, Some(&preview));
             }
         }
         tokio::select! {
             result = &mut receive => {
                 let job = result.map_err(|_| Error::refuse("worker_admission_failed"))??;
-                return job_value(&worker, job, Some(&preview));
+                return job_value(target, &worker, job, Some(&preview));
             }
             _ = tokio::time::sleep(Duration::from_millis(5)) => {}
         }
@@ -1048,9 +1079,19 @@ fn git_version_found(message: &str) -> &str {
     }
 }
 
-fn job_value(worker: &Worker, job: Job, preview: Option<&Preview>) -> super::Result<Value> {
+fn job_value(
+    target: &Target,
+    worker: &Worker,
+    job: Job,
+    preview: Option<&Preview>,
+) -> super::Result<Value> {
     let receipt = if job.state == State::Installed {
-        Some(worker.receipt(&job.operation_id)?)
+        let directory = Directory::open(&worker.host.install_root.join(&job.operation_id))?;
+        let bytes = directory.read(Path::new("receipt.complete.json"), super::MAX_RECEIPT)?;
+        Some((
+            super::validate_complete(serde_json::from_slice(&bytes)?, &job)?,
+            super::digest(&bytes),
+        ))
     } else {
         None
     };
@@ -1088,7 +1129,7 @@ fn job_value(worker: &Worker, job: Job, preview: Option<&Preview>) -> super::Res
     }
     // ADR 0044 §5: only a complete successful receipt permits handoff. These
     // instructions grant nothing and never call registration or approval code.
-    if let Some(receipt) = receipt {
+    if let Some((receipt, receipt_sha256)) = receipt {
         // ADR 0044 §5: strict mode pre-creates both directories; existence
         // cannot identify which backend actually produced the installation.
         let plan: InstallPlan = serde_json::from_slice(
@@ -1098,33 +1139,52 @@ fn job_value(worker: &Worker, job: Job, preview: Option<&Preview>) -> super::Res
             spec::Backend::PythonWheel => "venv",
             spec::Backend::Cmake | spec::Backend::NativeArchive => "prefix",
         });
-        let quoted = format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
-        let mut registration_name = if job.operation_id.len() <= 57 {
-            format!("engine-{}", job.operation_id)
-        } else {
-            format!(
-                "engine-{}",
-                &super::digest(job.operation_id.as_bytes())[..57]
-            )
-        };
-        registration_name.make_ascii_lowercase();
-        value["registration_command"] = json!(format!(
-            "capyctl engine add {quoted} --name {registration_name}"
-        ));
-        value["registration_name"] = json!(registration_name);
-        value["registration_command_scope"] = json!("installation_host");
-        value["registration_instructions"] = json!("Run on the installation host; engine add has no remote --host option. Registration and approval require separate confirmation; this suggested name is not reserved.");
-        value["approvals_required"] = json!({
-            "status":"Deployment-specific approvals are unknown until a deployment is selected.",
-            "granted":false,
-            "guidance":[
-                {"flag":"--approve-option","instruction":"Individually select each sensitive option required by the deployment."},
-                {"flag":"--approve-path","instruction":"Individually select each additional path required by the deployment."},
-                {"flag":"--approve-env","instruction":"Individually select each environment variable the deployment may set."},
-                {"flag":"--allow-remote-code","instruction":"Select only when the deployment requires remote code and the owner explicitly approves it."}
-            ],
-            "deployment_confirmation":"Required separately after registration and approval."
+        let registration_available = preview.is_some_and(|preview| {
+            let valid = || -> super::Result<()> {
+                let identity = capyctl_config::registration::InstallReceipt {
+                    operation_id: job.operation_id.clone(),
+                    directory: job.directory.clone(),
+                    spec_digest: job.spec_digest.clone(),
+                    plan_digest: job.plan_digest.clone(),
+                    receipt_sha256,
+                };
+                check_registration(target, &preview.plan.host.install_root, &identity, &path)
+            };
+            valid().is_ok()
         });
+        value["registration_available"] = json!(registration_available);
+        if !registration_available {
+            value["registration_unavailable_reason"] = json!("completion_record_unavailable");
+        }
+        if registration_available {
+            let quoted = format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
+            let mut registration_name = if job.operation_id.len() <= 57 {
+                format!("engine-{}", job.operation_id)
+            } else {
+                format!(
+                    "engine-{}",
+                    &super::digest(job.operation_id.as_bytes())[..57]
+                )
+            };
+            registration_name.make_ascii_lowercase();
+            value["registration_command"] = json!(format!(
+                "capyctl engine add {quoted} --name {registration_name}"
+            ));
+            value["registration_name"] = json!(registration_name);
+            value["registration_command_scope"] = json!("installation_host");
+            value["registration_instructions"] = json!("Run on the installation host with the installation role's UID and matching HOME, XDG_DATA_HOME, state directory and role configuration; do not switch to an administrator's identity or environment with bare sudo. engine add has no remote --host option. Registration and approval require separate confirmation; this suggested name is not reserved.");
+            value["approvals_required"] = json!({
+                "status":"Deployment-specific approvals are unknown until a deployment is selected.",
+                "granted":false,
+                "guidance":[
+                    {"flag":"--approve-option","instruction":"Individually select each sensitive option required by the deployment."},
+                    {"flag":"--approve-path","instruction":"Individually select each additional path required by the deployment."},
+                    {"flag":"--approve-env","instruction":"Individually select each environment variable the deployment may set."},
+                    {"flag":"--allow-remote-code","instruction":"Select only when the deployment requires remote code and the owner explicitly approves it."}
+                ],
+                "deployment_confirmation":"Required separately after registration and approval."
+            });
+        }
         value["receipt"] = json!({
             "summary":true,
             "schema_version":receipt.schema_version,
@@ -1276,7 +1336,7 @@ async fn handle(
             } else {
                 worker.reconcile(&operation_id)?
             };
-            let mut value = job_value(&worker, job, Some(&preview))?;
+            let mut value = job_value(target, &worker, job, Some(&preview))?;
             value["uninstall_pending"] =
                 json!(snapshot.open_file(Path::new("uninstall-intent")).is_ok());
             Ok(value)
@@ -1335,7 +1395,7 @@ async fn handle(
             for operation in operations {
                 let job = worker.reconcile(&operation)?;
                 let preview = load_preview(target, &dir, host_id, Some(&operation), None).ok();
-                jobs.push(job_value(&worker, job, preview.as_ref())?);
+                jobs.push(job_value(target, &worker, job, preview.as_ref())?);
             }
             Ok(
                 json!({"installations":jobs,"host_id":host_id,"next_operation_id":next_operation_id}),

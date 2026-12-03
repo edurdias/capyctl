@@ -383,6 +383,335 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     reason: 'The host’s Git cannot safely fetch the installation source.',
     action: 'Provide trusted Git 2.37 or newer outside CapyCTL, then request a new installation preview. Check the found version in the operation details.',
   },
+  // T57–T58 / SPEC §15.3 / ADR 0044: job status exposes worker refusal codes.
+  strict_sandbox_unavailable: {
+    reason: 'Strict installation prerequisites or verified locked inputs are unavailable.',
+    action: 'Provide the required confinement, delegated controls and complete verified lock before reviewing a new preview; strict mode never downgrades automatically.',
+  },
+  cgroup_kill_unavailable: {
+    reason: 'Strict installation prerequisites or verified locked inputs are unavailable.',
+    action: 'Provide the required confinement, delegated controls and complete verified lock before reviewing a new preview; strict mode never downgrades automatically.',
+  },
+  strict_lock_missing: {
+    reason: 'Strict installation prerequisites or verified locked inputs are unavailable.',
+    action: 'Provide the required confinement, delegated controls and complete verified lock before reviewing a new preview; strict mode never downgrades automatically.',
+  },
+  locked_archive_missing: {
+    reason: 'Strict installation prerequisites or verified locked inputs are unavailable.',
+    action: 'Provide the required confinement, delegated controls and complete verified lock before reviewing a new preview; strict mode never downgrades automatically.',
+  },
+  locked_interpreter_missing: {
+    reason: 'Strict installation prerequisites or verified locked inputs are unavailable.',
+    action: 'Provide the required confinement, delegated controls and complete verified lock before reviewing a new preview; strict mode never downgrades automatically.',
+  },
+  locked_tool_not_executable: {
+    reason: 'Strict installation prerequisites or verified locked inputs are unavailable.',
+    action: 'Provide the required confinement, delegated controls and complete verified lock before reviewing a new preview; strict mode never downgrades automatically.',
+  },
+  unsafe_locked_path: {
+    reason: 'Strict installation prerequisites or verified locked inputs are unavailable.',
+    action: 'Provide the required confinement, delegated controls and complete verified lock before reviewing a new preview; strict mode never downgrades automatically.',
+  },
+  patch_inspection_limit: {
+    reason: 'Patch inspection exceeds its bounded read budget.',
+    action: 'Use a patch and target within the 8 MiB per-patch and 64 MiB per-job inspection budgets, then review a new preview.',
+  },
+  cancelled: {
+    reason: 'The installation stopped at cancellation or an execution limit.',
+    action: 'Inspect the same operation and private host diagnostics before deciding whether to review a new preview with suitable limits.',
+  },
+  timeout: {
+    reason: 'The installation stopped at cancellation or an execution limit.',
+    action: 'Inspect the same operation and private host diagnostics before deciding whether to review a new preview with suitable limits.',
+  },
+  oom: {
+    reason: 'The installation stopped at cancellation or an execution limit.',
+    action: 'Inspect the same operation and private host diagnostics before deciding whether to review a new preview with suitable limits.',
+  },
+  disk_limit: {
+    reason: 'The installation stopped at cancellation or an execution limit.',
+    action: 'Inspect the same operation and private host diagnostics before deciding whether to review a new preview with suitable limits.',
+  },
+  receipt_limit: {
+    reason: 'The installation stopped at cancellation or an execution limit.',
+    action: 'Inspect the same operation and private host diagnostics before deciding whether to review a new preview with suitable limits.',
+  },
+  insufficient_disk_headroom: {
+    reason: 'The host cannot establish sufficient installation capacity.',
+    action: 'Check available memory, disk space and host observations; CapyCTL does not evict models for installation.',
+  },
+  insufficient_memory_headroom: {
+    reason: 'The host cannot establish sufficient installation capacity.',
+    action: 'Check available memory, disk space and host observations; CapyCTL does not evict models for installation.',
+  },
+  memory_headroom_unknown: {
+    reason: 'The host cannot establish sufficient installation capacity.',
+    action: 'Check available memory, disk space and host observations; CapyCTL does not evict models for installation.',
+  },
+  disk_accounting_unknown: {
+    reason: 'The host cannot establish sufficient installation capacity.',
+    action: 'Check available memory, disk space and host observations; CapyCTL does not evict models for installation.',
+  },
+  process_identity_unavailable: {
+    reason: 'CapyCTL cannot prove process ownership or safe cleanup.',
+    action: 'Inspect the same operation on its host; do not delete its files or assume its capacity has been released.',
+  },
+  process_ownership_unknown: {
+    reason: 'CapyCTL cannot prove process ownership or safe cleanup.',
+    action: 'Inspect the same operation on its host; do not delete its files or assume its capacity has been released.',
+  },
+  cgroup_ownership_unknown: {
+    reason: 'CapyCTL cannot prove process ownership or safe cleanup.',
+    action: 'Inspect the same operation on its host; do not delete its files or assume its capacity has been released.',
+  },
+  uninstall_preflight_failed: {
+    reason: 'CapyCTL cannot prove process ownership or safe cleanup.',
+    action: 'Inspect the same operation on its host; do not delete its files or assume its capacity has been released.',
+  },
+  install_root_busy: {
+    reason: 'Another operation holds the installation lock.',
+    action: 'Inspect the active operation and wait for it to finish before trying again.',
+  },
+  operation_busy: {
+    reason: 'Another operation holds the installation lock.',
+    action: 'Inspect the active operation and wait for it to finish before trying again.',
+  },
+  interpreter_measurement_timeout: {
+    reason: 'An exact interpreter or host tool prerequisite could not be verified.',
+    action: 'Check the private host diagnostics and provide the declared prerequisite outside CapyCTL before reviewing a new preview.',
+  },
+  interpreter_unavailable: {
+    reason: 'An exact interpreter or host tool prerequisite could not be verified.',
+    action: 'Check the private host diagnostics and provide the declared prerequisite outside CapyCTL before reviewing a new preview.',
+  },
+  interpreter_version_mismatch: {
+    reason: 'An exact interpreter or host tool prerequisite could not be verified.',
+    action: 'Check the private host diagnostics and provide the declared prerequisite outside CapyCTL before reviewing a new preview.',
+  },
+  invalid_python_version: {
+    reason: 'An exact interpreter or host tool prerequisite could not be verified.',
+    action: 'Check the private host diagnostics and provide the declared prerequisite outside CapyCTL before reviewing a new preview.',
+  },
+  missing_prerequisite: {
+    reason: 'An exact interpreter or host tool prerequisite could not be verified.',
+    action: 'Check the private host diagnostics and provide the declared prerequisite outside CapyCTL before reviewing a new preview.',
+  },
+  prerequisite_version_mismatch: {
+    reason: 'An exact interpreter or host tool prerequisite could not be verified.',
+    action: 'Check the private host diagnostics and provide the declared prerequisite outside CapyCTL before reviewing a new preview.',
+  },
+  cuda_toolkit_prerequisite_mismatch: {
+    reason: 'An exact interpreter or host tool prerequisite could not be verified.',
+    action: 'Check the private host diagnostics and provide the declared prerequisite outside CapyCTL before reviewing a new preview.',
+  },
+  invalid_tool: {
+    reason: 'An exact interpreter or host tool prerequisite could not be verified.',
+    action: 'Check the private host diagnostics and provide the declared prerequisite outside CapyCTL before reviewing a new preview.',
+  },
+  download_client_failed: {
+    reason: 'A declared input could not be fetched safely.',
+    action: 'Inspect the private host diagnostics and declared origin or local input; correct the cause before reviewing a new preview.',
+  },
+  download_dns_failed: {
+    reason: 'A declared input could not be fetched safely.',
+    action: 'Inspect the private host diagnostics and declared origin or local input; correct the cause before reviewing a new preview.',
+  },
+  download_failed: {
+    reason: 'A declared input could not be fetched safely.',
+    action: 'Inspect the private host diagnostics and declared origin or local input; correct the cause before reviewing a new preview.',
+  },
+  download_origin_refused: {
+    reason: 'A declared input could not be fetched safely.',
+    action: 'Inspect the private host diagnostics and declared origin or local input; correct the cause before reviewing a new preview.',
+  },
+  download_redirect_refused: {
+    reason: 'A declared input could not be fetched safely.',
+    action: 'Inspect the private host diagnostics and declared origin or local input; correct the cause before reviewing a new preview.',
+  },
+  invalid_mirror_origin: {
+    reason: 'A declared input could not be fetched safely.',
+    action: 'Inspect the private host diagnostics and declared origin or local input; correct the cause before reviewing a new preview.',
+  },
+  invalid_remote_origin: {
+    reason: 'A declared input could not be fetched safely.',
+    action: 'Inspect the private host diagnostics and declared origin or local input; correct the cause before reviewing a new preview.',
+  },
+  remote_origin_unresolved: {
+    reason: 'A declared input could not be fetched safely.',
+    action: 'Inspect the private host diagnostics and declared origin or local input; correct the cause before reviewing a new preview.',
+  },
+  offline_artifact_unavailable: {
+    reason: 'A declared input could not be fetched safely.',
+    action: 'Inspect the private host diagnostics and declared origin or local input; correct the cause before reviewing a new preview.',
+  },
+  offline_copy_failed: {
+    reason: 'A declared input could not be fetched safely.',
+    action: 'Inspect the private host diagnostics and declared origin or local input; correct the cause before reviewing a new preview.',
+  },
+  offline_source_unavailable: {
+    reason: 'A declared input could not be fetched safely.',
+    action: 'Inspect the private host diagnostics and declared origin or local input; correct the cause before reviewing a new preview.',
+  },
+  unsafe_download_destination: {
+    reason: 'A declared input could not be fetched safely.',
+    action: 'Inspect the private host diagnostics and declared origin or local input; correct the cause before reviewing a new preview.',
+  },
+  unsafe_or_oversized_mirror_input: {
+    reason: 'A declared input could not be fetched safely.',
+    action: 'Inspect the private host diagnostics and declared origin or local input; correct the cause before reviewing a new preview.',
+  },
+  archive_checksum_mismatch: {
+    reason: 'An input failed content, identity, path or inspection checks.',
+    action: 'Check the declared source, archive or patch against the private host diagnostics; do not bypass the check, and review a new preview after correcting it.',
+  },
+  archive_depth_limit: {
+    reason: 'An input failed content, identity, path or inspection checks.',
+    action: 'Check the declared source, archive or patch against the private host diagnostics; do not bypass the check, and review a new preview after correcting it.',
+  },
+  archive_entry_limit: {
+    reason: 'An input failed content, identity, path or inspection checks.',
+    action: 'Check the declared source, archive or patch against the private host diagnostics; do not bypass the check, and review a new preview after correcting it.',
+  },
+  artifact_size_mismatch: {
+    reason: 'An input failed content, identity, path or inspection checks.',
+    action: 'Check the declared source, archive or patch against the private host diagnostics; do not bypass the check, and review a new preview after correcting it.',
+  },
+  artifact_wheel_identity_mismatch: {
+    reason: 'An input failed content, identity, path or inspection checks.',
+    action: 'Check the declared source, archive or patch against the private host diagnostics; do not bypass the check, and review a new preview after correcting it.',
+  },
+  binary_patch: {
+    reason: 'An input failed content, identity, path or inspection checks.',
+    action: 'Check the declared source, archive or patch against the private host diagnostics; do not bypass the check, and review a new preview after correcting it.',
+  },
+  duplicate_archive_path: {
+    reason: 'An input failed content, identity, path or inspection checks.',
+    action: 'Check the declared source, archive or patch against the private host diagnostics; do not bypass the check, and review a new preview after correcting it.',
+  },
+  invalid_patch: {
+    reason: 'An input failed content, identity, path or inspection checks.',
+    action: 'Check the declared source, archive or patch against the private host diagnostics; do not bypass the check, and review a new preview after correcting it.',
+  },
+  patch_context_mismatch: {
+    reason: 'An input failed content, identity, path or inspection checks.',
+    action: 'Check the declared source, archive or patch against the private host diagnostics; do not bypass the check, and review a new preview after correcting it.',
+  },
+  source_path_encoding: {
+    reason: 'An input failed content, identity, path or inspection checks.',
+    action: 'Check the declared source, archive or patch against the private host diagnostics; do not bypass the check, and review a new preview after correcting it.',
+  },
+  source_symlink_cycle: {
+    reason: 'An input failed content, identity, path or inspection checks.',
+    action: 'Check the declared source, archive or patch against the private host diagnostics; do not bypass the check, and review a new preview after correcting it.',
+  },
+  source_symlink_escape: {
+    reason: 'An input failed content, identity, path or inspection checks.',
+    action: 'Check the declared source, archive or patch against the private host diagnostics; do not bypass the check, and review a new preview after correcting it.',
+  },
+  source_tree_hash_mismatch: {
+    reason: 'An input failed content, identity, path or inspection checks.',
+    action: 'Check the declared source, archive or patch against the private host diagnostics; do not bypass the check, and review a new preview after correcting it.',
+  },
+  truncated_archive: {
+    reason: 'An input failed content, identity, path or inspection checks.',
+    action: 'Check the declared source, archive or patch against the private host diagnostics; do not bypass the check, and review a new preview after correcting it.',
+  },
+  unsafe_archive: {
+    reason: 'An input failed content, identity, path or inspection checks.',
+    action: 'Check the declared source, archive or patch against the private host diagnostics; do not bypass the check, and review a new preview after correcting it.',
+  },
+  unverified_patch: {
+    reason: 'An input failed content, identity, path or inspection checks.',
+    action: 'Check the declared source, archive or patch against the private host diagnostics; do not bypass the check, and review a new preview after correcting it.',
+  },
+  declared_build_package_missing: {
+    reason: 'The build or final installed-output inspection failed.',
+    action: 'Inspect the private host diagnostics and package metadata; correct the build inputs before reviewing a new preview.',
+  },
+  declared_build_package_version_mismatch: {
+    reason: 'The build or final installed-output inspection failed.',
+    action: 'Inspect the private host diagnostics and package metadata; correct the build inputs before reviewing a new preview.',
+  },
+  distribution_metadata_missing: {
+    reason: 'The build or final installed-output inspection failed.',
+    action: 'Inspect the private host diagnostics and package metadata; correct the build inputs before reviewing a new preview.',
+  },
+  duplicate_installed_distribution: {
+    reason: 'The build or final installed-output inspection failed.',
+    action: 'Inspect the private host diagnostics and package metadata; correct the build inputs before reviewing a new preview.',
+  },
+  empty_output_manifest: {
+    reason: 'The build or final installed-output inspection failed.',
+    action: 'Inspect the private host diagnostics and package metadata; correct the build inputs before reviewing a new preview.',
+  },
+  installed_engine_missing: {
+    reason: 'The build or final installed-output inspection failed.',
+    action: 'Inspect the private host diagnostics and package metadata; correct the build inputs before reviewing a new preview.',
+  },
+  installed_version_mismatch: {
+    reason: 'The build or final installed-output inspection failed.',
+    action: 'Inspect the private host diagnostics and package metadata; correct the build inputs before reviewing a new preview.',
+  },
+  invalid_installer_report: {
+    reason: 'The build or final installed-output inspection failed.',
+    action: 'Inspect the private host diagnostics and package metadata; correct the build inputs before reviewing a new preview.',
+  },
+  invalid_installer_report_name: {
+    reason: 'The build or final installed-output inspection failed.',
+    action: 'Inspect the private host diagnostics and package metadata; correct the build inputs before reviewing a new preview.',
+  },
+  unexpected_built_wheel: {
+    reason: 'The build or final installed-output inspection failed.',
+    action: 'Inspect the private host diagnostics and package metadata; correct the build inputs before reviewing a new preview.',
+  },
+  command_failed: {
+    reason: 'The build or final installed-output inspection failed.',
+    action: 'Inspect the private host diagnostics and package metadata; correct the build inputs before reviewing a new preview.',
+  },
+  blocking_worker_failed: {
+    reason: 'The installation record or worker could not be used safely.',
+    action: 'Inspect the same operation and private host diagnostics; do not reconstruct completion evidence or replay the operation.',
+  },
+  empty_argv: {
+    reason: 'The installation record or worker could not be used safely.',
+    action: 'Inspect the same operation and private host diagnostics; do not reconstruct completion evidence or replay the operation.',
+  },
+  installation_incomplete: {
+    reason: 'The installation record or worker could not be used safely.',
+    action: 'Inspect the same operation and private host diagnostics; do not reconstruct completion evidence or replay the operation.',
+  },
+  invalid_complete_receipt: {
+    reason: 'The installation record or worker could not be used safely.',
+    action: 'Inspect the same operation and private host diagnostics; do not reconstruct completion evidence or replay the operation.',
+  },
+  invalid_job_record: {
+    reason: 'The installation record or worker could not be used safely.',
+    action: 'Inspect the same operation and private host diagnostics; do not reconstruct completion evidence or replay the operation.',
+  },
+  invalid_receipt_ownership: {
+    reason: 'The installation record or worker could not be used safely.',
+    action: 'Inspect the same operation and private host diagnostics; do not reconstruct completion evidence or replay the operation.',
+  },
+  plan_path_outside_receipt: {
+    reason: 'The installation record or worker could not be used safely.',
+    action: 'Inspect the same operation and private host diagnostics; do not reconstruct completion evidence or replay the operation.',
+  },
+  stored_plan_mismatch: {
+    reason: 'The installation record or worker could not be used safely.',
+    action: 'Inspect the same operation and private host diagnostics; do not reconstruct completion evidence or replay the operation.',
+  },
+  completion_record_unavailable: {
+    reason: 'The installation has no valid completion evidence for registration.',
+    action: 'Inspect the same operation on its host. Do not recreate its records; if evidence is unavailable, review a separate installation preview.',
+  },
+  registration_verification_timeout: {
+    reason: 'Registration verification exceeded the total add deadline.',
+    action: 'Inspect the host’s engines list before trying registration again; do not rebuild the installation merely because verification timed out.',
+  },
+  registration_verification_cancelled: {
+    reason: 'Registration verification was cancelled.',
+    action: 'Inspect the host’s engines list before deciding whether to run the separate registration command again.',
+  },
   installation_busy: {
     reason: 'The host is initializing a model, lacks build room or is changing another installation.',
     action: 'Wait for model initialization to finish, then check the operation status and available memory and disk space before trying again.',
@@ -396,8 +725,8 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     action: 'Check that the host is connected, then try again.',
   },
   invalid_install_receipt: {
-    reason: 'The installation’s completion record is missing or no longer matches the files on the host.',
-    action: 'Check the installation’s status. If it is damaged, install the engine again before registering it.',
+    reason: 'The managed installation’s retained evidence does not match its output or role records.',
+    action: 'Use the installation host and the role’s configuration and state directory. Do not repair or recreate receipt records; if evidence is lost, review a separate installation preview.',
   },
   engine_install_accounting: {
     reason: 'CapyCTL could not record the installation because the host’s answer was incomplete or disagrees with its records.',

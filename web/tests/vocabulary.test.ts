@@ -126,6 +126,28 @@ describe('refusal vocabulary', () => {
     expect(Object.keys(ROUTER_REFUSALS).sort()).toEqual([...ROUTER_CODES].sort());
   });
 
+  // T57–T58 / SPEC §15.3 / ADR 0044: status carries literal worker codes too.
+  it('covers worker job status and bounded registration codes', () => {
+    const workerCodes = new Set<string>([
+      'completion_record_unavailable',
+      'registration_verification_timeout',
+      'registration_verification_cancelled',
+    ]);
+    for (const name of ['mod', 'process', 'archive', 'inputs', 'limits', 'safe_fs']) {
+      const source = readFileSync(new URL(`engine_install/${name}.rs`, agentSourceDirectory), 'utf8');
+      for (const match of source.matchAll(/Error::refuse\(\s*(?:format!\(\s*)?"([a-z_]+)(?=[":])/g)) {
+        workerCodes.add(match[1]);
+      }
+    }
+    for (const code of workerCodes) {
+      expect(MANAGEMENT_REFUSALS, code).toHaveProperty(code);
+      expect(MANAGEMENT_REFUSALS[code].reason).toBeTruthy();
+      expect(MANAGEMENT_REFUSALS[code].action).toBeTruthy();
+    }
+    expect(MANAGEMENT_REFUSALS.patch_inspection_limit.action).toContain('8 MiB');
+    expect(MANAGEMENT_REFUSALS.invalid_install_receipt.action).toContain('Do not repair or recreate');
+  });
+
   // T19 T47: a host transport bound is not an engine rejection; its actual
   // byte limit stays visible for chat, embeddings and extraction requests.
   it('keeps the host body limit in request-size refusal details', () => {

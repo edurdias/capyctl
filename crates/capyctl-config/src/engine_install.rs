@@ -371,10 +371,18 @@ fn package_name(name: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
 }
+// ADR 0044 / SPEC §15.3: raw paths and URLs must remain honest when displayed.
+// Use one policy with the existing regex dependency's complete Unicode categories.
+static HIDDEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"[\p{Cc}\p{Cf}]").expect("Unicode control and format categories")
+});
+
 fn https(url: &str) -> Result<()> {
     // SPEC §15.3 / ADR 0044: Git and HTTP must not interpret different origins.
-    if url.trim() != url || url.chars().any(|c| c.is_control() || c == '\\') {
-        return refuse("HTTPS origins cannot contain padding, controls or backslashes");
+    if url.trim() != url || HIDDEN.is_match(url) || url.contains('\\') {
+        return refuse(
+            "HTTPS origins cannot contain padding, control or format characters, or backslashes",
+        );
     }
     let parsed =
         reqwest::Url::parse(url).map_err(|_| InstallError("invalid HTTPS origin".into()))?;
@@ -391,11 +399,6 @@ fn https(url: &str) -> Result<()> {
 }
 /// Portable paths: normal components only, including before a patch's strip.
 pub fn relative_path(path: &str) -> Result<()> {
-    // ADR 0044 / SPEC §15.3: paths must remain honest when displayed.
-    // Use the existing regex dependency's complete Unicode categories.
-    static HIDDEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"[\p{Cc}\p{Cf}]").expect("Unicode control and format categories")
-    });
     if path.is_empty()
         || path.len() > 4096
         || path.contains(['\\', '\0', ':'])
@@ -1382,6 +1385,7 @@ fn public_origin_address(address: IpAddr) -> bool {
                 && !(segments[0] == 0x2001 && segments[1] & 0xfff0 == 0x10)
                 && !(segments[0] == 0x2001 && segments[1] & 0xfff0 == 0x20)
                 && !(segments[0] == 0x3fff && segments[1] & 0xf000 == 0)
+                && segments[0] != 0x5f00
         }
     }
 }
@@ -1423,6 +1427,12 @@ mod address_security_regressions {
                 "3fff:fff:ffff:ffff:ffff:ffff:ffff:ffff",
                 "3ffe:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
                 "3fff:1000::",
+            ),
+            (
+                "5f00::",
+                "5f00:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+                "5eff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+                "5f01::",
             ),
         ] {
             for address in [first, last] {

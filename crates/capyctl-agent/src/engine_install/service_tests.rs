@@ -131,15 +131,150 @@ pub(crate) async fn completed_fixture() -> (Target, HostFacts, String, tempfile:
     .unwrap();
     assert_eq!(fixture.terminal().await["state"], "installed");
     let completion = snapshot_path(&fixture.target, fixture.operation()).join("completion.json");
-    tokio::time::timeout(Duration::from_secs(3), async {
-        while !completion.is_file() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
+    assert!(
+        completion.is_file(),
+        "Installed must follow durable completion publication"
+    );
     let operation = fixture.operation().to_owned();
     (fixture.target, fixture.host, operation, fixture._home)
+}
+
+// T58 / ADR 0044 §§4–5: crash between role publication and the terminal
+// journal reconciles the receipt, but cannot create or replace role evidence.
+#[tokio::test]
+async fn completion_precedes_terminal_journal_and_survives_reconciliation_gap() {
+    let fixture = Fixture::new().await;
+    let saved = load_preview(
+        &fixture.target,
+        &state(&fixture.target).unwrap(),
+        "host-a",
+        Some(fixture.operation()),
+        None,
+    )
+    .unwrap();
+    let verified = verified_snapshot(&fixture.target, &saved).unwrap();
+    let target = fixture.target.clone();
+    let preview = saved.clone();
+    let (job, evidence) = fixture
+        .worker()
+        .install_publishing(
+            fixture.operation(),
+            &verified,
+            &saved.plan.digest,
+            Cancellation::default(),
+            move |job, evidence| {
+                let directory = Directory::open(&job.directory)?;
+                let recorded = super::super::read_job(&directory)?;
+                assert_ne!(recorded.state, State::Installed);
+                assert!(recorded.charged);
+                assert!(directory
+                    .open_file(Path::new("receipt.complete.json"))
+                    .is_ok());
+                publish_completion(
+                    &target,
+                    &preview,
+                    job,
+                    &evidence.receipt_sha256,
+                    &evidence.output_manifest_sha256,
+                )
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(job.state, State::Installed);
+    assert!(evidence.is_some());
+    let completion = snapshot_path(&fixture.target, fixture.operation()).join("completion.json");
+    let bytes = std::fs::read(&completion).unwrap();
+    let directory = Directory::open(&job.directory).unwrap();
+    let mut gap = job;
+    gap.state = State::Building;
+    gap.charged = true;
+    super::super::persist(&directory, &gap).unwrap();
+    let status = fixture.status().await;
+    assert_eq!(status["state"], "installed");
+    assert_eq!(status["registration_available"], true);
+    assert!(status.get("registration_command").is_some());
+    assert_eq!(std::fs::read(&completion).unwrap(), bytes);
+    std::fs::write(&completion, b"{}").unwrap();
+    let status = fixture.status().await;
+    assert_eq!(status["state"], "installed");
+    assert_eq!(status["registration_available"], false);
+    assert_eq!(
+        status["registration_unavailable_reason"],
+        "completion_record_unavailable"
+    );
+    assert!(status.get("registration_command").is_none());
+    assert_eq!(std::fs::read(&completion).unwrap(), b"{}");
+}
+
+// T58 / SPEC §4.2 / ADR 0044 §§4–5: publication failure never becomes
+// Installed, and proven-ended failed work does not strand its resource charge.
+#[tokio::test]
+async fn completion_write_failure_never_becomes_silently_installed() {
+    let fixture = Fixture::new().await;
+    let completion = snapshot_path(&fixture.target, fixture.operation()).join("completion.json");
+    std::fs::create_dir(&completion).unwrap();
+    start(
+        &fixture.target,
+        &state(&fixture.target).unwrap(),
+        "host-a",
+        fixture.worker(),
+        None,
+        fixture.digest(),
+        "tensorfold",
+    )
+    .await
+    .unwrap();
+    let mut status = fixture.terminal().await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while status["charged"] == true {
+        assert_ne!(status["state"], "installed");
+        assert!(std::time::Instant::now() < deadline, "{status}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        status = fixture.status().await;
+    }
+    assert_eq!(status["state"], "failed");
+    assert_eq!(status["error"], "completion_record_unavailable");
+    assert_eq!(status["charged"], false);
+    assert!(status.get("registration_command").is_none());
+    assert_eq!(fixture.status().await["state"], "failed");
+    assert!(completion.is_dir());
+}
+
+// T58 / ADR 0044 §5: interruption reaches the actual retained-output
+// traversal, not just a check before taking the registration lock.
+#[tokio::test]
+async fn registration_output_hash_observes_deadline_and_cancellation() {
+    let (target, host, operation, _home) = completed_fixture().await;
+    let snapshot = Directory::open(&snapshot_path(&target, &operation)).unwrap();
+    let completion: Completion = serde_json::from_slice(
+        &snapshot
+            .read(Path::new("completion.json"), 16 << 10)
+            .unwrap(),
+    )
+    .unwrap();
+    for reason in [
+        "registration_verification_timeout",
+        "registration_verification_cancelled",
+    ] {
+        let checks = AtomicUsize::new(0);
+        let error = verify_registration(
+            &target,
+            &host.install_root,
+            &completion.identity,
+            &completion.identity.directory.join("prefix"),
+            &|| {
+                if checks.fetch_add(1, Ordering::Relaxed) >= 2 {
+                    Err(std::io::Error::other(reason))
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .unwrap_err();
+        assert!(error.to_string().ends_with(reason));
+        assert!(checks.load(Ordering::Relaxed) >= 3);
+    }
 }
 
 #[tokio::test] // T58
@@ -358,6 +493,18 @@ async fn admission_returns_before_artifact_and_reconnect_never_duplicates_or_reg
     release.notify_one();
     let done = fixture.terminal().await;
     assert_eq!(done["state"], "installed", "{done}");
+    assert_eq!(done["registration_available"], true);
+    let instructions = done["registration_instructions"].as_str().unwrap();
+    for required in [
+        "role's UID",
+        "HOME",
+        "XDG_DATA_HOME",
+        "state directory",
+        "role configuration",
+        "bare sudo",
+    ] {
+        assert!(instructions.contains(required), "{required}");
+    }
     assert!(done["registration_command"]
         .as_str()
         .unwrap()
@@ -1480,7 +1627,13 @@ async fn reconciled_job_cannot_publish_completion_and_resolve_keeps_private_usag
         .unwrap();
     assert_eq!(job.state, State::Installed);
     job.error = Some("failed at /home/me/private-state (pid 42)".into());
-    let summary = job_value(&fixture.worker(), job.clone(), Some(&saved)).unwrap();
+    let summary = job_value(
+        &fixture.target,
+        &fixture.worker(),
+        job.clone(),
+        Some(&saved),
+    )
+    .unwrap();
     assert_eq!(summary["error"], "installation_failed");
     for field in [
         "home",
@@ -1498,7 +1651,7 @@ async fn reconciled_job_cannot_publish_completion_and_resolve_keeps_private_usag
     job.error = Some(
         "git_version_unsupported: found Git 2.34.1; source staging requires Git >= 2.37.0".into(),
     );
-    let summary = job_value(&fixture.worker(), job, Some(&saved)).unwrap();
+    let summary = job_value(&fixture.target, &fixture.worker(), job, Some(&saved)).unwrap();
     assert_eq!(summary["error"], "git_version_unsupported");
     assert_eq!(
         summary["git_version"],
@@ -1506,7 +1659,14 @@ async fn reconciled_job_cannot_publish_completion_and_resolve_keeps_private_usag
     );
     let completion = snapshot_path(&fixture.target, fixture.operation()).join("completion.json");
     assert!(!completion.exists());
-    assert_eq!(fixture.status().await["state"], "installed");
+    let status = fixture.status().await;
+    assert_eq!(status["state"], "installed");
+    assert_eq!(status["registration_available"], false);
+    assert_eq!(
+        status["registration_unavailable_reason"],
+        "completion_record_unavailable"
+    );
+    assert!(status.get("registration_command").is_none());
     handle(
         &fixture.target,
         "host-a",

@@ -219,6 +219,20 @@ impl Worker {
         confirmed: &str,
         cancellation: Cancellation,
     ) -> Result<(Job, Option<CompletionEvidence>)> {
+        self.install_publishing(operation, verified, confirmed, cancellation, |_, _| Ok(()))
+            .await
+    }
+
+    // ADR 0044 §§4–5: the role's durable completion publication is part of
+    // success, not a detached continuation after the terminal journal.
+    async fn install_publishing(
+        &self,
+        operation: &str,
+        verified: &VerifiedSpec,
+        confirmed: &str,
+        cancellation: Cancellation,
+        publish: impl FnOnce(&Job, &CompletionEvidence) -> Result<()> + Send + 'static,
+    ) -> Result<(Job, Option<CompletionEvidence>)> {
         token(operation)?;
         // ADR 0044 §4: reconnect inspects the recorded operation before measuring
         // mutable host facts. A changed host must not hide an existing job.
@@ -362,7 +376,16 @@ impl Worker {
             // output and charges until reconciliation can inspect the marker.
             dir.write(Path::new("receipt.complete.json"), &bytes)
                 .map_err(|_| Error::refuse("outcome_unknown"))?;
-            Ok(evidence)
+            let mut completed_job = runner.job.clone();
+            completed_job.state = State::Installed;
+            completed_job.charged = false;
+            runner
+                .blocking(move |_| {
+                    publish(&completed_job, &evidence)
+                        .map_err(|_| Error::refuse("completion_record_unavailable"))?;
+                    Ok(evidence)
+                })
+                .await
         }
         .await;
         let mut completion = None;
@@ -375,6 +398,8 @@ impl Worker {
             }
             Err(error) => {
                 let reason = error.to_string();
+                // ADR 0044 §4: missing handoff evidence is not evidence of
+                // live work; retain charges only while owned exit is unproven.
                 let uncertain = reason == "outcome_unknown"
                     || runner
                         .job
@@ -840,11 +865,11 @@ impl Worker {
         if staging.exists() {
             runner.dir.remove(Path::new("fetch-source"))?;
         }
-        let env = plan
-            .invocations
-            .first()
-            .map(|i| rebase_env(&i.env, &plan.destination, &runner.job.directory))
-            .unwrap_or_default();
+        let env = rebase_env(
+            source_git_env(plan)?,
+            &plan.destination,
+            &runner.job.directory,
+        );
         let cwd = runner.job.directory.clone();
         runner
             .run(
@@ -1118,10 +1143,33 @@ impl Worker {
         };
         let mut job = read_job(&dir)?;
         validate_job(&job_directory(&self.host, operation), operation, &job)?;
+        let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+        let mut scope_exit_verified = false;
+        // ADR 0044 §4: a crash can leave an empty scope even after the
+        // terminal journal. Ownership checks precede every removal attempt.
+        if job.owner.boot == boot.trim() && !job.owner.matches() {
+            if let Some(scope) = job
+                .scope
+                .as_ref()
+                .and_then(|scope| scope.owned(operation).ok())
+            {
+                if matches!(scope.populated(), Ok(false)) {
+                    scope_exit_verified = true;
+                    if scope.remove_empty().is_ok() {
+                        job.scope = None;
+                        persist(&dir, &job)?;
+                    }
+                }
+            }
+        }
         if process::terminal(job.state) {
             return self.inspect(operation);
         }
-        if dir.open_file(Path::new("receipt.complete.json")).is_ok() {
+        // SPEC §4.2 / ADR 0044 §4: publication failure must not adopt the
+        // receipt as success, but still reconcile owned exit and release
+        // proven-ended work. Provenance uncertainty is not permanent ownership.
+        let completion_unavailable = job.error.as_deref() == Some("completion_record_unavailable");
+        if !completion_unavailable && dir.open_file(Path::new("receipt.complete.json")).is_ok() {
             read_complete(&dir, &job)?;
             job.state = State::Installed;
             job.charged = false;
@@ -1129,7 +1177,6 @@ impl Worker {
             persist(&dir, &job)?;
             return Ok(job);
         }
-        let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
         // SPEC §4.2 / ADR 0044 §4: a same-boot, descriptor-verified owned
         // scope also proves ownership of descendants after their leader exits.
         if job.owner.boot == boot.trim() && !job.owner.matches() {
@@ -1140,6 +1187,12 @@ impl Worker {
                         let deadline = Instant::now() + Duration::from_secs(2);
                         while scope.populated().unwrap_or(true) && Instant::now() < deadline {
                             std::thread::sleep(Duration::from_millis(25));
+                        }
+                    }
+                    if matches!(scope.populated(), Ok(false)) {
+                        scope_exit_verified = true;
+                        if scope.remove_empty().is_ok() {
+                            job.scope = None;
                         }
                     }
                 }
@@ -1153,7 +1206,7 @@ impl Worker {
                 }
             }
         }
-        let absent = if job.owner.boot != boot.trim() {
+        let absent = if job.owner.boot != boot.trim() || scope_exit_verified {
             true
         } else if let Some(scope) = &job.scope {
             // A vanished or replaced scope is not evidence of process exit.
@@ -1167,7 +1220,9 @@ impl Worker {
         };
         if absent {
             job.state = State::Failed;
-            job.error = Some("worker_exit_reconciled".into());
+            if !completion_unavailable {
+                job.error = Some("worker_exit_reconciled".into());
+            }
             job.charged = false;
             job.process = None;
             finish_interrupted_receipt(&dir, &job)?;
@@ -1175,7 +1230,9 @@ impl Worker {
         } else {
             job.state = State::OutcomeUnknown;
             job.charged = true;
-            job.error = Some("worker_ownership_unknown".into());
+            if !completion_unavailable {
+                job.error = Some("worker_ownership_unknown".into());
+            }
             if dir.open_file(Path::new("plan.json")).is_ok() {
                 finish_interrupted_receipt(&dir, &job)?;
             }
@@ -1225,6 +1282,9 @@ impl Worker {
                                 return Ok(job);
                             }
                             tokio::time::sleep(Duration::from_millis(25)).await;
+                        }
+                        if scope.remove_empty().is_ok() {
+                            job.scope = None;
                         }
                         job.state = State::Cancelled;
                         job.charged = false;
@@ -1904,6 +1964,16 @@ fn manifest_digest(
     Ok(hex::encode(writer.hash.finalize()))
 }
 
+// ADR 0044 §2: measurement and every source fetch select the same Git
+// environment, independently of the ordering of non-Git build invocations.
+fn source_git_env(plan: &InstallPlan) -> Result<&BTreeMap<String, String>> {
+    plan.invocations
+        .iter()
+        .find(|invocation| invocation.argv.first().is_some_and(|arg| arg == "git"))
+        .map(|invocation| &invocation.env)
+        .ok_or_else(|| git_version_refusal("unavailable"))
+}
+
 async fn measure_source_git(
     plan: &InstallPlan,
     runner: &mut process::Runner<'_>,
@@ -1911,11 +1981,8 @@ async fn measure_source_git(
     if plan.spec.source.is_none() {
         return Ok(None);
     }
-    let path = plan
-        .invocations
-        .iter()
-        .find(|invocation| invocation.argv.first().is_some_and(|arg| arg == "git"))
-        .and_then(|invocation| invocation.env.get("PATH"))
+    let path = source_git_env(plan)?
+        .get("PATH")
         .ok_or_else(|| git_version_refusal("unavailable"))?;
     let env = BTreeMap::from([("PATH".into(), path.clone())]);
     let cwd = runner.job.directory.clone();
@@ -2044,6 +2111,10 @@ fn read_complete(dir: &safe_fs::Directory, job: &Job) -> Result<Receipt> {
     }
     let receipt: Receipt =
         serde_json::from_reader(std::io::BufReader::new(file.take(MAX_RECEIPT + 1)))?;
+    validate_complete(receipt, job)
+}
+
+fn validate_complete(receipt: Receipt, job: &Job) -> Result<Receipt> {
     if receipt.schema_version != 1
         || receipt.operation_id != job.operation_id
         || receipt.spec_digest != job.spec_digest

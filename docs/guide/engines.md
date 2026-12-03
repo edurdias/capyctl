@@ -44,9 +44,11 @@ uses at most two jobs and can exhaust host memory. The enforcement tests are
 ignored for missing prerequisites, and that enforcement path has never run.
 Source fetches require Git 2.37 or newer; the confirmed job checks the actual Git
 before contacting the network. Preview does not run that check.
-Source commands use protected host tool directories; downloaded tool payloads
-cannot replace that Git. Receipts distinguish source Git from a separately
-locked build Git.
+Some LTS distributions ship older Git; check the actual `git --version`.
+Source commands use host tool directories checked to be root- or current-UID-owned
+and not group- or other-writable; downloaded tool payloads cannot replace that
+Git. These permissions are not integrity protection against same-user standard
+builds. Receipts distinguish source Git from a separately locked build Git.
 
 Confirm the digest from that preview, then answer the terminal confirmation:
 
@@ -90,6 +92,20 @@ fingerprint, checks the engine, and requires individually selected option,
 external-path, environment and remote-code approvals when a deployment needs
 them. The receipt is provenance, not qualification or permission. Manual
 `engine add` works as before without receipt provenance.
+
+<!-- SPEC §15.3 / ADR 0044: installation evidence does not establish authenticity. -->
+
+Same-user standard build code can forge both the outside completion record and
+the receipt/preview records. The evidence establishes continuity, not authenticity,
+and does not make upstream code trustworthy.
+
+Registration reads the complete output once while holding the engines-file lock,
+within the total 180-second add budget, with cancellation checks. Other registration
+and uninstall changes wait for that lock. A multi-GB environment incurs a full read
+proportional to its contents; no real-engine timing has been measured. A timeout
+or cancellation is not a reason to rebuild: inspect the engines list first.
+Missing or invalid completion evidence exposes `completion_record_unavailable`
+and withholds the registration command; do not reconstruct the records.
 
 `engine remove NAME` retires a profile but leaves the installation bytes.
 To remove a managed installation, preview its receipt-owned files and confirm
@@ -2303,13 +2319,20 @@ A model can be named by its Hugging Face cache directory
 
 ## System services
 
-When CapyCTL runs as a system service, run the engine commands with `sudo` and
-the service's configuration file. This is the one place to name it: `sudo`
-runs the command as root, which does not see the service's own records, and
-`--config` makes it change the file the service reads:
+For managed installations, registration must use the installation role's user.
+Do not switch to an administrator's identity with bare `sudo`. The user, home,
+data home, state directory and configuration must match the service's actual
+environment, especially a custom data home:
 
 ```bash
-sudo capyctl engine add /opt/vllm --config /etc/capyctl/host.yaml
+sudo -u ROLE_USER -H env HOME=/home/me XDG_DATA_HOME=/home/me/.local/share CAPYCTL_STATE_DIR=ROLE_STATE /home/me/.local/bin/capyctl --config ROLE_CONFIG engine add INSTALL_PATH --name ENGINE_NAME
 ```
+
+Replace the placeholders with the service's actual values and use the exact
+installation path from its handoff. Use the CapyCTL executable in the service's
+`ExecStart`; the example uses a user-local binary rather than relying on sudo's
+search path. The administrator's home and state do not identify the service's
+installation. The same identity/environment rule applies to its other engine
+commands.
 
 Next: [Deploy a model](deploy.md).

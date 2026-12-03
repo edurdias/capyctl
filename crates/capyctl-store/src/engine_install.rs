@@ -172,14 +172,14 @@ impl crate::Store {
             return Ok(());
         }
         // ADR 0044 §4 / T58: do not admit a second compiler workload beside
-        // an active (or unresolved) Initialize/restore on this memory pool.
+        // an accepted, active or unresolved Initialize/restore on this memory pool.
         let initializing: bool = tx.query_row(
             "SELECT EXISTS(
                SELECT 1 FROM lifecycle_runs r JOIN operations o ON o.id=r.operation_id
                LEFT JOIN deployment_instances i ON i.deployment_id=r.deployment_id AND i.instance_index=r.instance_index
                LEFT JOIN effective_revisions e ON e.deployment_id=r.deployment_id AND e.revision=r.revision
                LEFT JOIN host_effective_revisions h ON h.deployment_id=r.deployment_id AND h.revision=r.revision AND h.host_id=?1
-               WHERE r.state IN ('running','uncertain') AND o.kind IN ('initialize','restore')
+               WHERE r.state IN ('queued','running','uncertain') AND o.kind IN ('initialize','restore')
                  AND (i.host_id=?1 OR h.host_id=?1
                    OR (i.host_id IS NULL AND json_extract(e.effective_json,'$.host.name')=?1)
                    OR EXISTS(SELECT 1 FROM group_members g WHERE g.deployment_id=r.deployment_id

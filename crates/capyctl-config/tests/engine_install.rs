@@ -273,6 +273,78 @@ fn relative_paths_reject_unicode_controls_and_formats_everywhere() {
     install::relative_path("visible/日本語 source.py").unwrap();
 }
 
+#[test] // T56 / ADR 0044 / SPEC §15.3: raw plan URLs follow the path display policy.
+fn https_urls_reject_unicode_controls_and_formats_everywhere() {
+    let mut package_spec = package();
+    package_spec["package"]["artifact"] = json!({
+        "url":"https://example.invalid/vllm.whl","bytes":1
+    });
+    let mut source = source_spec();
+    source["build"]["packages"][0]["artifact"] = json!({
+        "url":"https://example.invalid/build.whl","bytes":1
+    });
+    let mut archive = package();
+    archive.as_object_mut().unwrap().remove("package");
+    archive.as_object_mut().unwrap().remove("python");
+    archive["package_indexes"] = json!([]);
+    archive["build"]["backend"] = json!("native_archive");
+    archive["archive"] = json!({"url":"https://example.invalid/engine.tar.gz","bytes":1});
+    let cases = [
+        (&package_spec, "/package_indexes/0/url"),
+        (&package_spec, "/package/artifact/url"),
+        (&source, "/source/git"),
+        (&source, "/source/submodules/0/git"),
+        (&source, "/build/packages/0/artifact/url"),
+        (&archive, "/archive/url"),
+    ];
+    for (spec, _) in cases {
+        install::parse(&spec.to_string()).unwrap();
+    }
+    for character in [
+        '\n',
+        '\r',
+        '\t',
+        '\u{85}',
+        '\u{202e}',
+        '\u{2066}',
+        '\u{200b}',
+        '\u{200d}',
+        '\u{feff}',
+        '\u{e0001}',
+    ] {
+        // Put the character before the filename so artifact path checks alone
+        // cannot hide a missing URL check.
+        let url = format!("https://example.invalid/bad{character}directory/file.whl");
+        for (base, pointer) in cases {
+            let mut spec = base.clone();
+            *spec.pointer_mut(pointer).unwrap() = json!(url);
+            let error = install::parse(&spec.to_string()).unwrap_err();
+            assert!(
+                error.to_string().contains("control or format characters"),
+                "{pointer}: {character:?}: {error}"
+            );
+        }
+        for field in ["url", "origin"] {
+            let root = tempfile::tempdir().unwrap();
+            let mut lock = lock_for_package();
+            lock["artifacts"][0][field] = json!(url);
+            let error = install::load(&strict_spec(root.path(), &lock)).unwrap_err();
+            assert!(
+                error.to_string().contains("control or format characters"),
+                "lock {field}: {character:?}: {error}"
+            );
+        }
+        assert!(install::remote_origin_allowed(&url, &host()).is_err());
+    }
+    let mut visible = package();
+    visible["package_indexes"][0]["url"] = json!("https://example.invalid/日本語");
+    let plan = install::preview(&verified(&visible), &host()).unwrap();
+    assert_eq!(
+        plan.spec.package_indexes[0].url,
+        visible["package_indexes"][0]["url"].as_str().unwrap()
+    );
+}
+
 #[test] // T56 / ADR 0044 §2 / SPEC §15.3: honest warnings, no Git preview probe.
 fn preview_discloses_git_requirement_and_standard_mode_trust_limits() {
     let plan = install::preview(&verified(&source_spec()), &host()).unwrap();

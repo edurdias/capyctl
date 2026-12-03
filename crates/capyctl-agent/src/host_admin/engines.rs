@@ -24,15 +24,81 @@ use capyctl_config::tensorfold_native::{NativeRegistration, TensorfoldLine};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use std::time::{Duration, Instant};
 
-/// ADR 0044 §§4–5 / SPEC §15.3: provenance requires host completion evidence.
-/// Ordinary registration still independently measures the installation.
+// ADR 0044 §5 / ADR 0040 §10: share the remote add's 180-second total
+// budget across approval, probes and the single locked output hash pass.
+#[derive(Clone)]
+struct RegistrationBudget {
+    deadline: Instant,
+    cancelled: Arc<AtomicBool>,
+}
+impl RegistrationBudget {
+    fn new() -> Self {
+        Self {
+            deadline: Instant::now() + Duration::from_secs(180),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        }
+    }
+    fn check(&self) -> std::io::Result<()> {
+        if self.cancelled.load(Ordering::Acquire) {
+            return Err(std::io::Error::other("registration_verification_cancelled"));
+        }
+        if Instant::now() >= self.deadline {
+            return Err(std::io::Error::other("registration_verification_timeout"));
+        }
+        Ok(())
+    }
+}
+// The future owns this guard; dropping it also stops detached blocking hashes.
+struct CancelRegistration(Arc<AtomicBool>);
+impl Drop for CancelRegistration {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+fn registration_error(error_value: impl std::fmt::Display) -> HostAdminError {
+    let reason = error_value.to_string();
+    match reason.as_str() {
+        "installation I/O: registration_verification_timeout"
+        | "registration_verification_timeout" => error(
+            "registration_verification_timeout",
+            "registration deadline elapsed",
+        ),
+        "installation I/O: registration_verification_cancelled"
+        | "registration_verification_cancelled" => error(
+            "registration_verification_cancelled",
+            "registration cancelled",
+        ),
+        _ => error(
+            "invalid_install_receipt",
+            "installation completion verification failed",
+        ),
+    }
+}
+
+#[cfg(test)]
 fn install_receipt(
     target: &Target,
     root: Option<&Path>,
     executable: &Path,
 ) -> Result<Option<capyctl_config::registration::InstallReceipt>, HostAdminError> {
+    install_receipt_checked(target, root, executable, &|| Ok(()))
+}
+
+/// ADR 0044 §§4–5 / SPEC §15.3: provenance requires host completion evidence.
+/// Ordinary registration still independently measures the installation.
+fn install_receipt_checked(
+    target: &Target,
+    root: Option<&Path>,
+    executable: &Path,
+    check: &dyn Fn() -> std::io::Result<()>,
+) -> Result<Option<capyctl_config::registration::InstallReceipt>, HostAdminError> {
+    check().map_err(registration_error)?;
     use crate::engine_install::{safe_fs::Directory, Job, Receipt, State};
     use sha2::{Digest, Sha256};
     let Some(output) = executable.ancestors().find(|path| {
@@ -71,9 +137,10 @@ fn install_receipt(
     let root = root.ok_or_else(invalid)?;
     let directory = Directory::open(parent).map_err(|_| invalid())?;
     let bytes = directory
-        .read(Path::new("receipt.complete.json"), 128 << 20)
-        .map_err(|_| invalid())?;
+        .read_controlled(Path::new("receipt.complete.json"), 128 << 20, check)
+        .map_err(registration_error)?;
     let receipt: Receipt = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    check().map_err(registration_error)?;
     let job: Job = serde_json::from_slice(
         &directory
             .read(Path::new("job.json"), 1 << 20)
@@ -106,6 +173,7 @@ fn install_receipt(
     let relative = executable.strip_prefix(parent).map_err(|_| invalid())?;
     let mut names = std::collections::BTreeSet::new();
     for entry in &receipt.manifest {
+        check().map_err(registration_error)?;
         let path = Path::new(&entry.path);
         if !names.insert(&entry.path)
             || path.is_absolute()
@@ -117,11 +185,17 @@ fn install_receipt(
             return Err(invalid());
         }
     }
-    let observed = directory.entry(relative).map_err(|_| invalid())?;
-    if !receipt.manifest.iter().any(|entry| entry == &observed) {
+    // ADR 0044 §5: preflight checks only identity, paths and existence.
+    // Even a single-binary prefix must have just one locked content pass.
+    if !executable.is_file()
+        || !receipt
+            .manifest
+            .iter()
+            .any(|entry| Path::new(&entry.path) == relative)
+    {
         return Err(invalid());
     }
-    crate::engine_install::service::verify_registration(target, root, &identity, output)
+    crate::engine_install::service::check_registration(target, root, &identity, output)
         .map_err(|_| invalid())?;
     Ok(Some(identity))
 }
@@ -723,9 +797,12 @@ fn write_profile(
     spec: &ProfileSpec,
     companions: &BTreeMap<String, String>,
     receipt: Option<&capyctl_config::registration::InstallReceipt>,
+    check: &dyn Fn() -> std::io::Result<()>,
 ) -> Result<u64, HostAdminError> {
+    check().map_err(registration_error)?;
     let lock = lock_engines_for(&target.engines, service_owner(target))
         .map_err(|e| error("internal", format!("{}: {}", e.path, e.detail)))?;
+    check().map_err(registration_error)?;
     // ADR 0044 §5 / SPEC §15.3: uninstall holds this same lock. Measurements
     // made before it are not evidence that the selected output still exists.
     if !spec.executable.is_file() {
@@ -734,12 +811,22 @@ fn write_profile(
             "selected executable disappeared",
         ));
     }
-    let current_receipt = install_receipt(target, root, &spec.executable)?;
+    let current_receipt = install_receipt_checked(target, root, &spec.executable, check)?;
     if current_receipt.as_ref() != receipt {
         return Err(error(
             "invalid_install_receipt",
             "installation receipt changed",
         ));
+    }
+    if let Some(receipt) = receipt {
+        let root = root.ok_or_else(|| registration_error("missing installation root"))?;
+        let output = spec
+            .executable
+            .ancestors()
+            .find(|path| path.parent() == Some(receipt.directory.as_path()))
+            .ok_or_else(|| registration_error("missing installation output"))?;
+        crate::engine_install::service::verify_registration(target, root, receipt, output, check)
+            .map_err(registration_error)?;
     }
     let mut engines =
         EnginesFile::load(&target.engines).map_err(|e| error("invalid_config", e.detail))?;
@@ -751,6 +838,7 @@ fn write_profile(
     put_companions(&mut profile, companions);
     check_profile(name, &profile)
         .map_err(|e| error("invalid_config", format!("{}: {}", e.path, e.detail)))?;
+    check().map_err(registration_error)?;
     engines.profiles.insert(name.to_owned(), profile);
     let host = host_document(target)?;
     write_engines(&engines, &lock, host.as_ref())
@@ -769,20 +857,31 @@ pub async fn add_builtin(
     measurer: &Arc<InstallationMeasurer>,
     channel: &impl RoleChannel,
 ) -> Result<Value, HostAdminError> {
+    let budget = RegistrationBudget::new();
+    let _cancel = CancelRegistration(budget.cancelled.clone());
     let checked = check_builtin(target, request, toolchain)?;
     check_approval(&approval, request, &checked, measurer).await?;
+    budget.check().map_err(registration_error)?;
     let Checked {
         resolved,
         name,
         cuda_home,
     } = checked;
     let (r, registration_target) = (resolved.clone(), target.clone());
+    let registration_budget = budget.clone();
     let (registration, cuda_home, receipt, root) = tokio::task::spawn_blocking(move || {
+        registration_budget.check().map_err(registration_error)?;
         // ADR 0018 §1: an unavailable installer destination cannot disable
         // ordinary registration. Any completion marker still requires a root.
         let root = crate::engine_install::service::registration_root().ok();
-        let receipt = install_receipt(&registration_target, root.as_deref(), &r.executable)?;
+        let receipt = install_receipt_checked(
+            &registration_target,
+            root.as_deref(),
+            &r.executable,
+            &|| registration_budget.check(),
+        )?;
         let registration = register(&r, &registration_target.state_dir, cuda_home.as_deref())?;
+        registration_budget.check().map_err(registration_error)?;
         Ok::<_, HostAdminError>((registration, cuda_home, receipt, root))
     })
     .await
@@ -839,6 +938,7 @@ pub async fn add_builtin(
             &spec,
             &registration.reported.companions,
             receipt.as_ref(),
+            &|| budget.check(),
         )?;
         Ok::<_, HostAdminError>((revision, name, spec, registration, receipt))
     })
@@ -1073,6 +1173,33 @@ mod install_receipt_tests {
     use super::*;
     use std::os::unix::fs::{symlink, PermissionsExt};
 
+    // T58 / ADR 0044 §5: timeout/cancellation receives the add's original
+    // deadline rather than a fresh hash-only budget.
+    #[test]
+    fn t58_registration_budget_stops_and_reports_closed_reasons() {
+        let budget = RegistrationBudget {
+            deadline: Instant::now() - Duration::from_secs(1),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        };
+        assert_eq!(
+            registration_error(budget.check().unwrap_err()).code,
+            "registration_verification_timeout"
+        );
+        budget.cancelled.store(true, Ordering::Release);
+        assert_eq!(
+            registration_error(budget.check().unwrap_err()).code,
+            "registration_verification_cancelled"
+        );
+        let budget = RegistrationBudget::new();
+        let guard = CancelRegistration(budget.cancelled.clone());
+        assert!(budget.check().is_ok());
+        drop(guard);
+        assert_eq!(
+            registration_error(budget.check().unwrap_err()).code,
+            "registration_verification_cancelled"
+        );
+    }
+
     fn target(home: &Path) -> Target {
         Target {
             role_document: home.join("host.yaml"),
@@ -1143,6 +1270,7 @@ mod install_receipt_tests {
             &profile(manual),
             &BTreeMap::new(),
             None,
+            &|| Ok(()),
         )
         .unwrap();
         assert!(
@@ -1164,6 +1292,30 @@ mod install_receipt_tests {
             .unwrap();
         assert!(install_receipt(&target, None, &executable).is_err());
         let spec = profile(executable.clone());
+        for reason in [
+            "registration_verification_timeout",
+            "registration_verification_cancelled",
+        ] {
+            let checks = std::sync::atomic::AtomicUsize::new(0);
+            let error = write_profile(
+                &target,
+                Some(&host.install_root),
+                "interrupted",
+                &spec,
+                &BTreeMap::new(),
+                Some(&receipt),
+                &|| {
+                    if checks.fetch_add(1, Ordering::Relaxed) >= 5 {
+                        Err(std::io::Error::other(reason))
+                    } else {
+                        Ok(())
+                    }
+                },
+            )
+            .unwrap_err();
+            assert_eq!(error.code, reason);
+            assert!(!target.engines.exists());
+        }
         write_profile(
             &target,
             Some(&host.install_root),
@@ -1171,6 +1323,7 @@ mod install_receipt_tests {
             &spec,
             &BTreeMap::new(),
             Some(&receipt),
+            &|| Ok(()),
         )
         .unwrap();
         let profiles = EnginesFile::load(&target.engines).unwrap().profiles;
@@ -1209,13 +1362,15 @@ mod install_receipt_tests {
 
         // A non-entry output change must fail too, not just executable mutation.
         std::fs::write(directory.join("prefix/extra"), b"changed output").unwrap();
+        assert!(install_receipt(&target, Some(&host.install_root), &executable).is_ok());
         assert!(write_profile(
             &target,
             Some(&host.install_root),
             "tampered",
             &spec,
             &BTreeMap::new(),
-            Some(&receipt)
+            Some(&receipt),
+            &|| Ok(()),
         )
         .is_err());
         std::fs::remove_file(directory.join("prefix/extra")).unwrap();
@@ -1233,7 +1388,33 @@ mod install_receipt_tests {
         std::fs::remove_file(&receipt_path).unwrap();
         std::fs::rename(&receipt_other, &receipt_path).unwrap();
         std::fs::write(&executable, b"mutated executable").unwrap();
-        assert!(install_receipt(&target, Some(&host.install_root), &executable).is_err());
+        assert!(install_receipt(&target, Some(&host.install_root), &executable).is_ok());
+        assert!(write_profile(
+            &target,
+            Some(&host.install_root),
+            "executable-tampered",
+            &spec,
+            &BTreeMap::new(),
+            Some(&receipt),
+            &|| Ok(()),
+        )
+        .is_err());
+        std::fs::write(&executable, b"ok\n").unwrap();
+        std::fs::remove_file(&executable).unwrap();
+        assert_eq!(
+            write_profile(
+                &target,
+                Some(&host.install_root),
+                "disappeared",
+                &spec,
+                &BTreeMap::new(),
+                Some(&receipt),
+                &|| Ok(()),
+            )
+            .unwrap_err()
+            .code,
+            "invalid_install_receipt"
+        );
         std::fs::write(&executable, b"ok\n").unwrap();
 
         let snapshot = target
@@ -1268,7 +1449,8 @@ mod install_receipt_tests {
                 "pending",
                 &spec,
                 &BTreeMap::new(),
-                Some(&receipt)
+                Some(&receipt),
+                &|| Ok(()),
             )
             .is_err());
             std::fs::remove_file(marker).unwrap();

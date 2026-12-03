@@ -682,6 +682,18 @@ async fn old_trusted_git_refuses_before_any_fetch_download_or_staging() {
         empty_receipt(&split_paths, &job(&plan.destination)).settings["PATH"],
         build_path
     );
+    let trusted_git_path = source_git_env(&split_paths).unwrap()["PATH"].clone();
+    let non_git = split_paths
+        .invocations
+        .iter()
+        .position(|invocation| invocation.argv[0] != "git")
+        .unwrap();
+    split_paths.invocations.swap(0, non_git);
+    assert_ne!(split_paths.invocations[0].env["PATH"], trusted_git_path);
+    assert_eq!(
+        source_git_env(&split_paths).unwrap()["PATH"],
+        trusted_git_path
+    );
     let (result, completion) = worker
         .install_with_completion("oldgit", &verified, &plan.digest, Cancellation::default())
         .await

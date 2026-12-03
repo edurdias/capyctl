@@ -82,7 +82,7 @@ export function parseHelp(text) {
   }
   // T56 / ADR 0044: a command may accept flags OR a subcommand. Infer the
   // requirement from every rendered usage form, not the Commands section.
-  const usageBlock = text.match(/^Usage:\s+([\s\S]*?)(?:\n\s*\n|$)/m)?.[1] ?? '';
+  const usageBlock = text.match(/^Usage:[ \t]+([^\n]*(?:\n[ \t]*capyctl\b[^\n]*)*)/m)?.[1] ?? '';
   const usages = usageBlock.split('\n').map((line) => line.trim())
     .filter((line) => /^capyctl(?:\s|$)/.test(line));
   const commandRequired = commands.size > 0

@@ -267,55 +267,6 @@ impl Directory {
         Ok(file)
     }
 
-    /// One chosen output's manifest identity, without following its final link.
-    pub(crate) fn entry(&self, relative: &Path) -> io::Result<Entry> {
-        let (parent, name) = self.parent(relative)?;
-        let before = stat_at(&parent, &name)?;
-        let bytes = size(&before)?;
-        let (sha256, symlink) = match kind(&before) {
-            libc::S_IFREG => (Some(hash_file(&parent, &name, &before, &|| Ok(()))?), None),
-            libc::S_IFLNK => {
-                if bytes > MAX_LINK_BYTES as u64 {
-                    return Err(invalid("receipt symlink target exceeds limit"));
-                }
-                let mut target = vec![0_u8; bytes as usize + 1];
-                // SAFETY: parent/name are live; target is writable storage.
-                let length = unsafe {
-                    libc::readlinkat(
-                        parent.as_raw_fd(),
-                        name.as_ptr(),
-                        target.as_mut_ptr().cast(),
-                        target.len(),
-                    )
-                };
-                if length < 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                if length as u64 != bytes || !unchanged(&before, &stat_at(&parent, &name)?) {
-                    return Err(invalid("receipt symlink changed while reading"));
-                }
-                target.truncate(length as usize);
-                (
-                    None,
-                    Some(
-                        String::from_utf8(target)
-                            .map_err(|_| invalid("receipt symlink target is not UTF-8"))?,
-                    ),
-                )
-            }
-            _ => return Err(invalid("receipt output is not a regular file or symlink")),
-        };
-        Ok(Entry {
-            path: relative
-                .to_str()
-                .ok_or_else(|| invalid("receipt path is not UTF-8"))?
-                .to_owned(),
-            bytes,
-            sha256,
-            symlink,
-        })
-    }
-
     /// Exclusive provider output. The caller owns streaming, syncing, limits
     /// and verification before treating these bytes as a completed artifact.
     pub(super) fn create_new_file(&self, relative: &Path) -> io::Result<File> {
@@ -337,7 +288,7 @@ impl Directory {
         self.read_controlled(relative, limit, &|| Ok(()))
     }
 
-    pub(super) fn read_controlled(
+    pub(crate) fn read_controlled(
         &self,
         relative: &Path,
         limit: u64,
@@ -1130,10 +1081,19 @@ mod tests {
         assert!(directory.open_file(Path::new("link")).is_err());
         assert!(directory.open_file_write(Path::new("link")).is_err());
         assert!(directory.open_file_write(Path::new("artifact")).is_ok());
-        assert_eq!(directory.entry(Path::new("artifact")).unwrap().bytes, 9);
+        let entries = directory.metadata_entries().unwrap();
         assert_eq!(
-            directory
-                .entry(Path::new("link"))
+            entries
+                .iter()
+                .find(|entry| entry.path == "artifact")
+                .unwrap()
+                .bytes,
+            9
+        );
+        assert_eq!(
+            entries
+                .iter()
+                .find(|entry| entry.path == "link")
                 .unwrap()
                 .symlink
                 .as_deref(),
