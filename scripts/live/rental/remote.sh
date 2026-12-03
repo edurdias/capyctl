@@ -15,17 +15,18 @@ done < <(env)
 . "$ROOT/settings.env"
 export HOME=$ROOT/home XDG_CONFIG_HOME=$ROOT/home/.config XDG_CACHE_HOME=$ROOT/cache
 export XDG_DATA_HOME=$ROOT/home/.local/share XDG_STATE_HOME=$ROOT/home/.local/state
+export XDG_RUNTIME_DIR=$ROOT/home/run
 export TMPDIR=$ROOT/tmp UV_CACHE_DIR=$ROOT/cache/uv UV_PYTHON_INSTALL_DIR=$ROOT/python
 export HF_HOME=$ROOT/cache/huggingface TORCH_HOME=$ROOT/cache/torch
 export TRITON_CACHE_DIR=$ROOT/cache/triton CUDA_CACHE_PATH=$ROOT/cache/cuda
 export CAPYCTL_MODELS_ROOT=$ROOT/models CAPYCTL_MODEL_SOURCES_ROOT=$ROOT/models/sources
-export EVIDENCE=$ROOT/results OLD_BIN=$ROOT/bin/0.1.12/capyctl NEW_BIN=$ROOT/bin/0.2.0/capyctl
-export RELEASE_BIN=$ROOT/bin/$RELEASE_VERSION/capyctl INSTALL_BIN=$ROOT/bin/install-feature/capyctl
+export EVIDENCE=$ROOT/results OLD_BIN=$ROOT/installs/0.1.12/bin/capyctl NEW_BIN=$ROOT/installs/$UPGRADE_VERSION/bin/capyctl
+export RELEASE_BIN=$ROOT/installs/$RELEASE_VERSION/bin/capyctl INSTALL_BIN=$ROOT/bin/install-feature/capyctl
 export SG_ENV=$ROOT/envs/sglang VLLM_ENV=$ROOT/envs/vllm SG_ADOPT_ENV=$ROOT/envs/sglang-adopt
 export MODEL_REPO=Qwen/Qwen3-0.6B MODEL_REV=c1899de289a04d12100db370d81485cdf75e47ca
 export MODEL_PATH=$ROOT/models/qwen
 BIN=$OLD_BIN
-mkdir -p "$ROOT/home" "$ROOT/tmp" "$ROOT/cache" "$ROOT/results" "$ROOT/config"
+mkdir -p "$ROOT/home" "$ROOT/home/run" "$ROOT/tmp" "$ROOT/cache" "$ROOT/results" "$ROOT/config"
 session() { python3 "$SESSION_ROOT/live/session.py" "$1" "$SESSION_ROOT" "${@:2}"; }
 cli() { "$BIN" --config "$ROOT/config/standalone.yaml" --state-dir "$ROOT/state" "$@"; }
 record() { session record "$@"; }
@@ -166,16 +167,14 @@ stage_setup() {
   [ "$(uname -m)" = x86_64 ] || { echo 'x86_64 required'; return 1; }
   python3 "$SESSION_ROOT/live/probe.py" preflight >"$EVIDENCE/image-preflight.json"
   for version in 0.1.12 0.2.0 "$RELEASE_VERSION"; do
-    [ -x "$ROOT/bin/$version/capyctl" ] && continue
-    archive=capyctl-$version-linux-x86_64
-    (cd "$ROOT/assets"; sha256sum -c "$archive.tar.gz.sha256")
-    mkdir -p "$ROOT/packages/$version" "$ROOT/bin/$version"
-    tar -xzf "$ROOT/assets/$archive.tar.gz" -C "$ROOT/packages/$version"
-    (cd "$ROOT/packages/$version/$archive"; sha256sum -c SHA256SUMS)
-    cp "$ROOT/packages/$version/$archive/bin/capyctl" "$ROOT/bin/$version/capyctl"
-    cp "$ROOT/packages/$version/$archive/BUILDINFO" "$EVIDENCE/capyctl-$version-BUILDINFO.txt"
-    "$ROOT/bin/$version/capyctl" version >"$EVIDENCE/capyctl-$version-version.txt"
-    sha256sum "$ROOT/bin/$version/capyctl" >"$EVIDENCE/capyctl-$version.sha256"
+    [ -x "$ROOT/installs/$version/bin/capyctl" ] && continue
+    archive=$ROOT/assets/$version
+    python3 "$HERE/session.py" assets-check "$archive" "$version" >"$EVIDENCE/capyctl-$version-assets.sha256"
+    PREFIX="$ROOT/installs/$version" CAPYCTL_INSTALL_BASE_URL="file://$archive" \
+      sh "$archive/install.sh" --version "$version"
+    cp "$ROOT/installs/$version/share/capyctl/BUILDINFO" "$EVIDENCE/capyctl-$version-BUILDINFO.txt"
+    "$ROOT/installs/$version/bin/capyctl" version >"$EVIDENCE/capyctl-$version-version.txt"
+    sha256sum "$ROOT/installs/$version/bin/capyctl" >"$EVIDENCE/capyctl-$version.sha256"
   done
   mkdir -p "$ROOT/tools"
   (cd "$ROOT/assets"; sha256sum -c uv-x86_64-unknown-linux-gnu.tar.gz.sha256)
@@ -238,6 +237,7 @@ case ${1:-} in
     session arm ;;
   reboot) session verify; sudo -n systemctl reboot ;;
   resume) session resume; session export ;;
+  quiesce) python3 "$HERE/session.py" stop-worker "$ROOT/worker.json" ;;
   purge)
     if python3 "$HERE/session.py" pid-alive "$ROOT/worker.json"; then echo 'worker running: cleanup refused' >&2; exit 1; fi
     BIN=$RELEASE_BIN

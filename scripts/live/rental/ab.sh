@@ -124,7 +124,7 @@ stage_a_upgrade() {
   chat rental-a a-upgrade || return
   ab_stop rental-a a-upgrade || return
   role_down || return
-  record a-upgrade A pass '0.2.0 migrated retained state, Ready then stopped; reboot next'
+  record a-upgrade A pass 'Selected upgrade release migrated retained state, Ready then stopped; reboot next'
 }
 
 stage_a_new_after() {

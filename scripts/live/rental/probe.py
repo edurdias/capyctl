@@ -3,6 +3,7 @@
 import hashlib
 import importlib.metadata
 import json
+import os
 from pathlib import Path
 import platform
 import re
@@ -51,7 +52,15 @@ def chat(state, model, out):
         raise ValueError('chat returned no answer')
 
 
+def check_glibc(value):
+    match = re.fullmatch(r'glibc (\d+)\.(\d+)', value or '')
+    if not match or tuple(map(int, match.groups())) < (2, 39):
+        raise SystemExit('glibc 2.39 or newer is required by these CapyCTL binaries; choose Ubuntu 24.04; no system change attempted')
+    return value
+
+
 def preflight():
+    glibc = check_glibc(os.confstr('CS_GNU_LIBC_VERSION'))
     header = subprocess.check_output(['nvidia-smi'], text=True)
     match = re.search(r'CUDA (?:UMD )?Version:\s*(\d+)\.(\d+)', header)
     if not match or tuple(map(int, match.groups())) < (13, 0):
@@ -65,7 +74,7 @@ def preflight():
     match = re.search(r'release (\d+)\.(\d+)', version)
     if not match or tuple(map(int, match.groups())) < (13, 0):
         raise SystemExit('Image CUDA toolkit must be 13.0 or newer')
-    print(json.dumps({'driver_cuda_minimum': '13.0', 'toolkit_version': version.strip()}))
+    print(json.dumps({'glibc': glibc, 'required_glibc': '2.39', 'driver_cuda_minimum': '13.0', 'toolkit_version': version.strip()}))
 
 
 if __name__ == '__main__':

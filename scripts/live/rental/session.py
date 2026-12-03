@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -240,9 +241,55 @@ def pid_record(pid, path):
                        "boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip()})
 
 
+def verify_assets(directory, version):
+    if not re.fullmatch(r"0\.\d+\.\d+", version):
+        raise ValueError("invalid release version")
+    directory = Path(directory)
+    names = ("install.sh", f"capyctl-{version}-linux-x86_64.tar.gz")
+    manifest = directory / "SHA256SUMS"
+    if not manifest.is_file() or any(not (directory / name).is_file() for name in names):
+        raise ValueError("release assets missing: install.sh, SHA256SUMS and the x86_64 archive are required")
+    expected = {}
+    for line in manifest.read_text().splitlines():
+        parts = line.split(maxsplit=1)
+        if len(parts) == 2:
+            expected[parts[1].removeprefix("*").removeprefix("./")] = parts[0]
+    for name in names:
+        hashed = hashlib.sha256()
+        with (directory / name).open("rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                hashed.update(block)
+        if hashed.hexdigest() != expected.get(name):
+            raise ValueError(f"release asset checksum mismatch: {name}")
+    return hashlib.sha256(manifest.read_bytes()).hexdigest()
+
+
+def terminate_worker(path, seconds=15):
+    if not pid_alive(path):
+        return
+    worker = json.loads(Path(path).read_text())
+    pid = worker["pid"]
+    try:
+        if os.getpgid(pid) != pid:
+            raise ValueError("owned worker is not its detached process-group leader; cleanup refused")
+        os.killpg(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    deadline = time.monotonic() + seconds
+    while pid_alive(path) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    if pid_alive(path):
+        os.killpg(pid, signal.SIGKILL)
+        deadline = time.monotonic() + 2
+        while pid_alive(path) and time.monotonic() < deadline:
+            time.sleep(0.1)
+    if pid_alive(path):
+        raise ValueError("owned worker did not exit; cleanup refused")
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=("init", "next", "complete", "arm", "resume", "verify", "snapshot", "export", "record", "capture-status", "pid-record", "pid-alive", "manifest-check", "manifest-namespace", "redact"))
+    parser.add_argument("command", choices=("init", "next", "complete", "arm", "resume", "verify", "snapshot", "export", "record", "capture-status", "pid-record", "pid-alive", "stop-worker", "assets-check", "manifest-check", "manifest-namespace", "redact"))
     parser.add_argument("root")
     parser.add_argument("args", nargs="*")
     a = parser.parse_args()
@@ -253,6 +300,12 @@ def main():
         return
     root = Path(a.root)
     file = root / "session.json"
+    if a.command == "assets-check":
+        print(verify_assets(root, a.args[0]))
+        return
+    if a.command == "stop-worker":
+        terminate_worker(root)
+        return
     if a.command == "init":
         if file.exists():
             verify_identity(json.loads(file.read_text()), identity(root))

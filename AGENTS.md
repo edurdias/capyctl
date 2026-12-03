@@ -395,21 +395,26 @@ never push to `main` directly. Never publish a GitHub release; the owner publish
   history and authorizes nothing new. The
   other rules here apply to it (one live session at a time, fault injection only by
   signals to CapyCTL-owned processes, no driver, CUDA or system-package change).
-- A rented GPU machine, owner decision 2026-12-03, **to be confirmed by the
-  owner before the session**: one x86_64 machine with one NVIDIA GPU of at
-  least 24 GB, for one session of `scripts/live/rental/run.sh` only. This
-  authorizes fresh session-local CUDA environments for SGLang 0.5.21 and
-  vLLM 0.32.0, and, only for the optional adopted restart-parked wake,
+- A Shadeform rental, owner decision 2026-12-03, authorized for one session
+  of `scripts/live/rental/run.sh`: one x86_64 machine with one NVIDIA GPU
+  of at least 24 GB, at least 64 GB RAM and 150 GB disk, an Ubuntu LTS image
+  with its NVIDIA driver already installed, and persistent disk/state/host
+  identity across restart. The session has a **$20 spend cap**, enforced by
+  Shadeform auto-deletion configured independently at creation and by
+  `scripts/live/shade_session.py` under a user systemd service, which deletes
+  the instance on success, failure or deadline. The whole-session deadline
+  is four hours, with the runner ending earlier for collection and cleanup.
+  Fresh home-directory CUDA environments are authorized for SGLang 0.5.21,
+  vLLM 0.32.0 and, only for the optional adopted restart-parked wake,
   SGLang 0.5.22 with LMCache 0.5.6; the optional ADR 0044 installer uses
-  another SGLang 0.5.21 environment. The runner records fingerprints,
-  keeps all installations, model files and caches under one private home
-  directory root, and removes everything it created. This session alone may
-  perform its recorded, preconditioned guest reboots and isolate outbound
-  engine networking in ephemeral namespaces; it does not change host
-  firewall rules or interfaces. The provider must preserve the disk and
-  kernel host name across guest reboot. No driver, system CUDA toolkit or
+  another SGLang 0.5.21 environment. Their fingerprints are recorded; all
+  installations, models, caches and state stay under one private root,
+  removed by the runner and deleted with the machine. This session alone may
+  perform recorded, preconditioned guest reboots or provider restarts and
+  isolate outbound engine networking in ephemeral namespaces, without
+  changing host firewalls or interfaces. No driver, system CUDA toolkit or
   system-package changes; no lab-host reboot or new lab environment. One
-  live session at a time; the owner ends the rental immediately afterwards.
+  live session at a time; the machine is deleted immediately afterwards.
 - A rented machine for extraction-model training experiments (owner approval
   in principle 2026-11-04): its GPU model, session length and the script that
   sets it up and removes everything it created come back to the owner before

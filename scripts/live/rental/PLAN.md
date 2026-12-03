@@ -1,25 +1,77 @@
 # One rented GPU session
 
-I prepare this session for the owner's 2026-12-03 decision: the reboot check belongs
-on a rental, never a lab machine. Nothing in this branch rents a machine, uses a
-provider account, posts an issue comment, or performs a live check by itself.
-The AGENTS.md authorization remains **to be confirmed by the owner before the
-session**. I follow the one-session, fresh-environment and complete-removal
-precedent in ADR 0035 §14, not its historical two-GPU hardware requirement.
+I prepare this session for the owner's 2026-12-03 decision: use Shadeform for
+one rented GPU session, never reboot a lab machine, and spend at most $20.
+AGENTS.md records that authorization. I have only queried public documentation,
+the read-only offer/key-name listings and CLI dry runs; I have not created,
+restarted or deleted an instance. I follow ADR 0035 §14's session-local
+environments, fingerprints and complete-removal precedent.
 
 ## Machine and cost boundary
 
-**The provider must allow a guest `systemctl reboot` that preserves the disk,
-SSH access and kernel host name. A restart that destroys the instance or changes
-its host name is unsuitable.** I do not substitute a renamed container: a
-standalone role refuses `host_name_changed` before the engine starts.
+**I use a real guest reboot, never power-off, stop/start, resize or replacement.**
+The selected provider must preserve the disk; after every reboot the runner
+requires the same disk UUID, state directory, kernel host name and a new boot ID.
+A changed host name remains a failure (`host_name_changed`), not a container
+workaround.
 
-I recommend **one x86_64 machine, one NVIDIA RTX 4090 24 GB or L40S 48 GB**;
-one GPU is sufficient, two are unnecessary. I ask for 8 CPU cores, 64 GB RAM,
-an Ubuntu 24.04 LTS image with its NVIDIA driver and CUDA 13.0 toolkit already
-installed, SSH by key and root or passwordless sudo. The driver's reported CUDA
-capability must be at least 13.0. I prefer an Ada GPU (compute capability 8.9),
-not a new architecture requiring unplanned toolchain work.
+I recommend Shadeform's **Scaleway H100, `paris-france-1`**, one H100 80 GB,
+24 x86_64 vCPUs, 240 GB RAM and 1000 GB advertised disk, with the exact image
+`ubuntu24.04_cuda13.0_shade_os`. It was available at **$3.30/hour**, or **$13.20
+for four hours**, in the read-only catalog query on 2026-12-03. One GPU is enough.
+
+**Ubuntu 24.04 / glibc 2.39 is a hard requirement.** I checked the local 0.2.1
+x86_64 binary: it needs `GLIBC_2.39`; the owner confirmed the same minimum for
+0.1.12 and the other published binaries. Ubuntu 22.04's glibc 2.35 cannot run
+them. The runner checks this before GPU inspection, upload or remote mutation
+and refuses rather than changing the system.
+
+I select guest `sudo reboot` on Scaleway because its
+[storage lifecycle table](https://www.scaleway.com/en/docs/instances/reference-content/understanding-scratch-storage/)
+explicitly keeps scratch data for both API/console reboot and guest `reboot`.
+The [GPU-specific guide](https://www.scaleway.com/en/docs/gpu/how-to/use-scratch-storage-h100-instances/)
+also says a simple reboot keeps H100/L40S scratch while a full stop/start erases
+it. The [H100 datasheet](https://www.scaleway.com/en/docs/instances/reference-content/instances-datasheet/#h100-instances)
+names AMD EPYC 9334/x64. I still require an idle GPU, root or passwordless sudo,
+the installed driver/toolkit reporting CUDA 13.0 or newer, and 120 GiB free on
+the filesystem actually containing the private root; advertised disk is not proof
+that the home filesystem has that space.
+
+### Read-only offer comparison
+
+These offers were available on-demand with one GPU and the numerical RAM/disk
+minimum on 2026-12-03. Availability is not reserved; I requery before creation.
+The [catalog](https://docs.shadeform.ai/api-reference/instances/instances-types)
+reports prices in cents/hour and provides no `restart_supported` or hostname
+preservation field. I do not mark the conditional rows launch-ready.
+
+| Provider / type | Region(s) | GPU GB / RAM GB / disk GB | Image | $/hour | Four hours | Decision |
+|---|---|---:|---|---:|---:|---|
+| Scaleway / H100 | Paris `paris-france-1` | 80 / 240 / 1000 | Ubuntu 24.04, CUDA 13.0 | 3.30 | 13.20 | Recommended; documented guest reboot preservation |
+| Vultr / A40 | Los Angeles `losangeles-usa-1`; London `london-uk-1` | 48 / 120 / 1400 | Ubuntu 24.04, CUDA 12.4 | 1.86 | 7.44 | Conditional fallback: driver/toolkit 13 and provider reboot behavior must be confirmed first |
+| Vultr / A100_80G | Newark `newark-usa-1` | 80 / 120 / 1400 | Ubuntu 24.04, CUDA 12.4 | 2.60 | 10.40 | Same unresolved prerequisites as A40 |
+| Massed Compute / A6000_plus | Des Moines, Wichita, Kansas City | 48 / 64 / 256 | Ubuntu 22.04, CUDA 13.0 | 0.57 | 2.28 | Incompatible glibc; not a fallback for these assets |
+| Massed Compute / RTX6000Ada | Des Moines, Kansas City | 48 / 80 / 350 | Ubuntu 22.04, CUDA 13.0 | 0.74 | 2.96 | Incompatible glibc |
+| Massed Compute / L40 | Kansas City, Des Moines | 48 / 72 / 625 | Ubuntu 22.04, CUDA 13.0 | 0.89 | 3.56 | Incompatible glibc |
+| Massed Compute / L40S | Kansas City | 48 / 72 / 625 | Ubuntu 22.04, CUDA 13.0 | 0.98 | 3.92 | Incompatible glibc |
+| Excess Supply / RTX4090 | Oslo `oslo-norway-3` | 24 / 70 / 850 | Ubuntu 22.04, CUDA 12.8 | 0.60 | 2.40 | Incompatible glibc; CUDA 13 also unconfirmed |
+| Excess Supply / RTX5090 | Oslo `oslo-norway-3` | 32 / 120 / 900 | Ubuntu 22.04, CUDA 12.8 | 0.65 | 2.60 | Incompatible glibc; not needed here |
+
+I prefer the A40 as a fallback only after its unresolved prerequisites are
+confirmed; I do not automatically substitute it. There is no second currently
+available offer in this shortlist with both the advertised Ubuntu 24.04/CUDA 13
+image and the same published reboot-storage evidence. Neither source guarantees
+unchanged kernel host names; the runner checks that live and stops if it changes.
+For comparison, [Massed Compute documents](https://vm-docs.massedcompute.com/docs/running-instances/instance-elements)
+that guest stop keeps billing at the full rate and deletion destroys data.
+I never use shutdown as a cost-control mechanism.
+
+Shadeform's [restart API](https://docs.shadeform.ai/api-reference/instances/instances-restart)
+keeps status `active`; its [guide](https://docs.shadeform.ai/interfaces/api#restarting-the-instance)
+warns that HTTP 200 only accepts the request. `--reboot-mode shade --instance
+UUID` supports that alternative from the workstation, but I do not assume its
+provider-specific mapping preserves state. For the recommended offer the launch
+command below explicitly uses `--reboot-mode guest`.
 
 I reserve **150 GB disk, at least 120 GiB free**. My estimate is 30 GB for the
 SGLang/vLLM environments and their shared downloads, 2 GB for the model, 15 GB
@@ -36,31 +88,51 @@ bubblewrap (`bwrap`). No tokens are needed on the machine; the model is public.
 | Local preparation, before billing | 5–10 min; optional feature build 10–30 min | Missing published assets or feature provenance: do not rent yet |
 | Setup: releases, SGLang, full pinned source | 15–30 min | No idle GPU, CUDA 13, disk UUID or free space: stop before installation |
 | A: 0.1.12 Ready, stop, reboot, two starts, reapply | 10–20 min | Reconnect at most 10 min; Ready at most 10 min per start |
-| A: state backup, 0.2.0 Ready, stop, reboot, first start | 10–20 min | Any failed fixed-version first start: preserve evidence, stop later stages |
+| A: state backup, local 0.2.1 Ready, stop, reboot, first start | 10–20 min | Any failed fixed-version first start: preserve evidence, stop later stages |
 | Optional A adopted restart-parked wake (`--adopt`) | 20–40 min | Separate environment/LMCache installation or parked prerequisite failure: stop, no fabricated wake |
-| B: selected published 0.2.x, preflight, chat, park/wake | 10–15 min | Stop on state mutation, wrong ownership result or failed serving |
+| B: the same local 0.2.1, preflight, chat, park/wake | 10–15 min | Stop on state mutation, wrong ownership result or failed serving |
 | C: vLLM installation and four network-isolated arms | 20–35 min | Bound each arm; record actual failures, no dependency repair during an arm |
 | Optional D: installer and negative rows | 20–40 min | Last, separate feature state; incomplete strict lock is explicitly blocked |
 | Final collection and cleanup proof | 2–5 min | Failed evidence copy: retain remote evidence; no false cleanup claim |
 
 I expect the core session in about **1.5–2.5 hours**, or **3–4 hours with optional
-stages**. The default whole-session deadline is four hours; `--max-seconds` can
-raise it to at most five. Every remote stage also has a 45-minute timeout,
-ordinary SSH has 30 seconds, transfers 45 seconds, and an unexpected disconnect
-has five minutes. I require an owner-set provider spend/termination cap before
-starting; the workstation runner cannot enforce deletion through a provider.
-I stop the rental immediately after collection/cleanup or at the owner's cap,
-including when SSH never returns. I do not leave it idle for analysis.
+stages**. The whole rental has a **four-hour deadline and $20 cap**. At the
+recommended rate the four-hour estimate leaves $6.80 below that cap.
+I configure `auto_delete.date_threshold` and `spend_threshold: "20.00"` at
+creation, independently of this workstation. The installed CLI's schema and
+[create API](https://docs.shadeform.ai/api-reference/instances/instances-create)
+document both triggers. Their scheduling latency/overshoot is not specified, so
+I do not call this a proven exact financial ceiling.
+
+The wrapper runs for the time remaining to that same absolute deadline; the
+runner ends 600 seconds earlier for collection and cleanup (at most 13800 s).
+Every remote stage also has a 45-minute bound. Ordinary SSH has 30 seconds;
+reboot reconnect has ten minutes and an unexpected disconnect five minutes.
+On success, failure, signal or deadline, the driver first quiesces its owned
+worker, collects evidence and attempts its own cleanup. The wrapper then deletes
+the instance regardless of the child's result. Shadeform
+[stops billing once status becomes `deleting`](https://docs.shadeform.ai/api-reference/instances/instances-delete).
+Provider auto-deletion still protects a powered-off or disconnected workstation.
 
 ## What is fixed before access arrives
 
-I use the published 0.1.12 and 0.2.0 checksum-verified x86_64 archives, not a
-source build. `--release-version 0.2.1` additionally selects the published
-0.2.1 assets when available; it fails if the release is absent, never substitutes
-`main` or an RC. As of preparation, 0.2.0 is published and 0.2.1 is not.
-Without a newer release, B's lifecycle still runs but preflight is recorded
-`skip`, since published 0.2.0 has no preflight command. That is not 0.2.1
-qualification.
+I keep published 0.1.12 as the old side and retain published 0.2.0 assets as a
+reference. **A's upgrade target and B both use 0.2.1 from local draft assets**,
+not 0.2.0 and not an unreleased source build. I use
+`--release-version 0.2.1 --local-assets "$ASSETS"` with the owner's release
+directory, currently `/var/tmp/capyctl-webui/release-0.2.1`. The directory contains
+`install.sh`, `SHA256SUMS` and `capyctl-0.2.1-linux-x86_64.tar.gz`; its companion
+archive checksum is optional because the installer consumes `SHA256SUMS`.
+
+The driver verifies both the installer and archive before remote contact, copies
+them into a versioned private directory, and fingerprints all copied assets for
+resume. The remote setup invokes the actual `install.sh` with
+`CAPYCTL_INSTALL_BASE_URL=file://...` and private `PREFIX`; it verifies the outer
+manifest, every archive member and the reported version. No token goes to the
+machine. Omitting `--local-assets` selects published release downloads instead;
+it does not silently treat a missing draft as published or substitute `main`.
+If results precede publication, I label them **draft-asset qualification**, retain
+the SHA-256/build information and compare them to the eventual published assets.
 
 I keep one **SGLang 0.5.21** environment for both sides of A and for B. The
 `v0.1.12:docs/guide/install-engines.md` lists 0.5.21 and 0.5.20; its SGLang
@@ -108,20 +180,91 @@ requires a fresh description/interface review, not silently changing the pin.
 
 ## Start, resume and cleanup
 
-I ask the owner only to rent the shape above with the preinstalled prerequisites,
-confirm the new AGENTS.md paragraph and hand over SSH access. I configure an SSH
-alias locally; no destination or private name goes into tracked files/results.
-I launch the driver in a persistent workstation terminal, under the owner's
-independent cost cap:
+The owner has authorized the session; `--owner-confirmed` acknowledges that
+record rather than requesting another authorization. I use the registered SSH
+key named **`capyctl`**; a matching local private-key counterpart is present.
+I do not use the managed key or download private key material. I resolve the
+registered ID and local key path into shell variables without printing them.
 
 ```bash
-OUT="$PWD/target/live/rental/session"
-scripts/live/rental/run.sh --dry-run
-scripts/live/rental/run.sh --ssh "$SSH_ALIAS" --out "$OUT" \
-  --owner-confirmed --persistent-reboot --release-version 0.2.1
-# Optional, selected on the first invocation, never added silently on resume:
-# --adopt --install-binary "$FEATURE_ROOT/bin/capyctl"
+set -euo pipefail
+# Read-only key lookup; no key bytes or account identifiers printed.
+KEY_INFO=$(shade ssh-keys list --agent-mode=false --no-interactive --output-format json |
+  python3 -c 'import json,pathlib,sys
+def walk(v):
+ if isinstance(v,dict):
+  yield v
+  for x in v.values(): yield from walk(x)
+ elif isinstance(v,list):
+  for x in v: yield from walk(x)
+k=next(v for v in walk(json.load(sys.stdin)) if v.get("name")=="capyctl")
+public=k["public_key"].split()[:2]
+matches=[p.with_suffix("") for p in (pathlib.Path.home()/".ssh").glob("*.pub")
+         if p.read_text().split()[:2]==public and p.with_suffix("").is_file()]
+assert len(matches)==1, "one matching local private-key counterpart required"
+print(json.dumps({"id":k["id"],"path":str(matches[0])}))')
+SSH_KEY_ID=$(printf '%s' "$KEY_INFO" | jq -r .id)
+SSH_KEY=$(printf '%s' "$KEY_INFO" | jq -r .path)
+unset KEY_INFO
+
+# Prepare these now; DO NOT execute the creation block during preparation.
+ASSETS=/var/tmp/capyctl-webui/release-0.2.1
+OUT="$HOME/.cache/capyctl-agent-tmp/rental-session/results"
+RUN_ID=$(date -u +%Y%m%dT%H%M%S)
+scripts/live/rental/run.sh --dry-run --local-assets "$ASSETS" \
+  --release-version 0.2.1 --reboot-mode guest
+
+# Owner executes this block only when ready to rent; omit --dry-run then.
+DEADLINE_EPOCH=$(($(date +%s) + 14400))
+DELETE_AT=$(date -u -d "@$DEADLINE_EPOCH" +%Y-%m-%dT%H:%M:%SZ)
+AUTO_DELETE=$(jq -cn --arg t "$DELETE_AT" \
+  '{date_threshold:$t,spend_threshold:"20.00"}')
+INSTANCE_UUID=$(shade instances create \
+  --cloud scaleway --region paris-france-1 --shade-instance-type H100 \
+  --shade-cloud true --rental-type on_demand \
+  --os ubuntu24.04_cuda13.0_shade_os --name "capyctl-reboot-$RUN_ID" \
+  --ssh-key-id "$SSH_KEY_ID" --auto-delete "$AUTO_DELETE" \
+  --agent-mode=false --no-interactive --output-format json --jq .id --raw-output)
+
+# Read-only readiness/connection lookup, bounded to ten minutes.
+for ((n=0; n<120; n++)); do
+  CONNECTION=$(shade instances get "$INSTANCE_UUID" --agent-mode=false \
+    --no-interactive --output-format json --timeout 30s \
+    --jq '{status,ip,ssh_user,ssh_port}')
+  [ "$(printf '%s' "$CONNECTION" | jq -r .status)" != active ] || break
+  sleep 5
+done
+[ "$(printf '%s' "$CONNECTION" | jq -r .status)" = active ] || {
+  echo 'Provisioning did not become active; stop here and delete the rental'
+  exit 1
+}
+SSH_TARGET=$(printf '%s' "$CONNECTION" | jq -r '"\(.ssh_user)@\(.ip)"')
+SSH_PORT=$(printf '%s' "$CONNECTION" | jq -r '.ssh_port // 22')
+unset CONNECTION
+WRAPPER_SECONDS=$((DEADLINE_EPOCH - $(date +%s)))
+RUNNER_SECONDS=$((WRAPPER_SECONDS - 600))
+[ "$RUNNER_SECONDS" -gt 0 ] && [ "$RUNNER_SECONDS" -le 13800 ]
+systemd-run --user --unit="capyctl-rental-$RUN_ID" --collect \
+  --property=TimeoutStopSec=300 --working-directory="$PWD" --setenv=PATH="$PATH" \
+  python3 scripts/live/shade_session.py --instance "$INSTANCE_UUID" \
+  --out "$OUT" --max-seconds "$WRAPPER_SECONDS" -- \
+  bash scripts/live/rental/run.sh --ssh "$SSH_TARGET" --ssh-port "$SSH_PORT" \
+  --ssh-key "$SSH_KEY" --out "$OUT" --owner-confirmed --persistent-reboot \
+  --release-version 0.2.1 --local-assets "$ASSETS" \
+  --reboot-mode guest --instance "$INSTANCE_UUID" --max-seconds "$RUNNER_SECONDS"
+# Optional arguments, selected on the first invocation:
+# --adopt --install-binary "$HOME/.cache/capyctl-agent-tmp/rental-prep/bin/capyctl"
 ```
+
+I requery the offer and inspect the creation response's auto-delete configuration
+before proceeding. Provisioning precedes the local wrapper, so the provider
+deadline is already active during that wait. If provisioning fails, I do not
+wait idle: the owner deletes that failed rental immediately; the independent
+date/spend triggers remain the backstop. I have not executed that creation or
+any lifecycle command. During preparation I tested create/restart **only with
+the CLI's `--dry-run` and a fixture UUID**. Installed `systemd-run` has no dry-run
+flag; I syntax-check the command instead of starting a service or the deleting
+wrapper against a fictitious instance.
 
 I use the same `--out`, release and options to reconnect/resume. Settings must
 match. The remote state cursor and unique session token live under one mode-0700
@@ -193,8 +336,8 @@ the changed name. A real guest reboot changes the digest without that refusal.
    revision, start to Ready/chat, then stop deployment and role. If reapplication
    does not recover Ready, I stop rather than upgrade a broken baseline.
 5. With the role stopped I tar state/config and record its hash before using
-   0.2.0. Migration is forward-only: I never run 0.1.12 on migrated state. I
-   validate/start the kept revision on 0.2.0, Ready/chat, stop and reboot again.
+   0.2.1. Migration is forward-only: I never run 0.1.12 on migrated state. I
+   validate/start the kept revision on 0.2.1, Ready/chat, stop and reboot again.
 6. I start the role and run exactly one plain Start of the kept revision. I
    require Ready on that first attempt and retain status JSON (`--json` is the
    CLI's alias for `--format json`), inventory publication lines and placement
@@ -213,9 +356,9 @@ I retain physical GPU UUID/PCI identity, old/new boot IDs, model manifest,
 SGLang/torch freeze, CapyCTL versions and accepted revisions across these steps.
 This is one rental's evidence, not a claim to reproduce every original machine.
 
-### B — published 0.2.1 checks
+### B — the same 0.2.1 draft assets, then publication comparison
 
-I take the version as `--release-version`; no unpublished binary substitutes.
+I use the same `--release-version` and verified local asset directory as A.
 Before the first migration/start of that selected release I back up stopped
 state. I snapshot every state-directory entry's content hash, inode, mode,
 ownership, size, mtime and ctime before/after stopped-state preflight; atime is
@@ -269,12 +412,12 @@ input, surfaced as a blocked D row; A–C do not depend on it.
 ### #302
 
 > I ran the retained-state reboot check on one rented x86_64 [GPU] with the
-> published CapyCTL [versions], SGLang [version/fingerprint] and Qwen3-0.6B at
+> CapyCTL [versions and published/draft asset SHA-256], SGLang [version/fingerprint] and Qwen3-0.6B at
 > `c1899de289a04d12100db370d81485cdf75e47ca`. The same disk, state directory,
 > kernel host name and GPU identity survived; boot IDs changed [evidence].
 > On 0.1.12 the first plain Start returned [exit/code/message], the second
 > plain Start returned [actual result], and only then reapplication returned
-> [result]. On 0.2.0 the first plain Start after reboot returned [result], with
+> [result]. On 0.2.1 [draft or published assets] the first plain Start after reboot returned [result], with
 > no reapplication. The inventory publication/accepted revision/placement
 > evidence is [paths/hashes]. Optional adopted restart-parked wake: [result or
 > explicitly not run]. I did not test the originally reported machines or
@@ -283,7 +426,7 @@ input, surfaced as a blocked D row; A–C do not depend on it.
 
 ### #371
 
-> I tested published CapyCTL [version] on one rented x86_64 [GPU], with
+> I tested CapyCTL [version and draft/published asset SHA-256] on one rented x86_64 [GPU], with
 > SGLang [version/fingerprint] and vLLM [version/fingerprint]. Each arm used the
 > same complete local Qwen3-0.6B snapshot at [revision/manifest hash], with
 > outbound networking denied by an ephemeral namespace and loopback retained.

@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Foreground workstation driver. No provider API, lab configuration or remote build.
+# Foreground workstation driver; provider restart is explicitly opt-in.
 set -euo pipefail
 umask 077
 HERE=$(cd "$(dirname "$0")" && pwd)
-TARGET='' OUT='' SSH_PORT=22 RELEASE_VERSION=0.2.0 MAX_SECONDS=14400
+TARGET='' OUT='' SSH_PORT=22 RELEASE_VERSION=0.2.1 MAX_SECONDS=13800
+LOCAL_ASSETS='' SSH_KEY='' REBOOT_MODE=guest INSTANCE=''
 WITH_INSTALL=0 WITH_ADOPT=0 FEATURE='' CONFIRMED=0 REBOOT_OK=0 DRY=0 PURGE=0 RESUME_STAGE=0
 usage() {
-  echo 'run.sh --ssh SSH_ALIAS --out DIR --owner-confirmed --persistent-reboot [--release-version 0.2.1] [--adopt] [--install-binary FILE] [--purge-only] [--resume-stage] [--dry-run]' >&2
+  echo 'run.sh --ssh SSH_ALIAS --out DIR --owner-confirmed --persistent-reboot [--release-version 0.2.1] [--local-assets DIR] [--ssh-key FILE] [--reboot-mode guest|shade] [--instance UUID] [--adopt] [--install-binary FILE] [--purge-only] [--resume-stage] [--dry-run]' >&2
   exit 2
 }
 while [ $# -gt 0 ]; do
@@ -15,6 +16,10 @@ while [ $# -gt 0 ]; do
     --out) OUT=${2:?}; shift 2 ;;
     --ssh-port) SSH_PORT=${2:?}; shift 2 ;;
     --release-version) RELEASE_VERSION=${2#v}; shift 2 ;;
+    --local-assets) LOCAL_ASSETS=${2:?}; shift 2 ;;
+    --ssh-key) SSH_KEY=${2:?}; shift 2 ;;
+    --reboot-mode) REBOOT_MODE=${2:?}; shift 2 ;;
+    --instance) INSTANCE=${2:?}; shift 2 ;;
     --max-seconds) MAX_SECONDS=${2:?}; shift 2 ;;
     --owner-confirmed) CONFIRMED=1; shift ;;
     --persistent-reboot) REBOOT_OK=1; shift ;;
@@ -28,10 +33,29 @@ while [ $# -gt 0 ]; do
 done
 [[ $RELEASE_VERSION =~ ^0\.2\.[0-9]+$ ]] || usage
 [[ $MAX_SECONDS =~ ^[1-9][0-9]*$ && $SSH_PORT =~ ^[1-9][0-9]*$ ]] || usage
-[ "$MAX_SECONDS" -le 18000 ] || { echo 'Maximum session is five hours including optional stages' >&2; exit 2; }
+[ "$MAX_SECONDS" -le 13800 ] || { echo 'Maximum driver duration is 13800 seconds' >&2; exit 2; }
+[[ $REBOOT_MODE = guest || $REBOOT_MODE = shade ]] || usage
+if [ "$REBOOT_MODE" = shade ]; then
+  [[ $INSTANCE =~ ^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$ ]] || usage
+fi
+[ -z "$SSH_KEY" ] || [ -f "$SSH_KEY" ] || usage
+verify_release() {
+  local dir=$1 version=$2
+  python3 "$HERE/session.py" assets-check "$dir" "$version" >/dev/null
+}
+if [ -n "$LOCAL_ASSETS" ]; then verify_release "$LOCAL_ASSETS" "$RELEASE_VERSION"; fi
+if [ -n "$OUT" ]; then
+  for version in 0.1.12 0.2.0 "$RELEASE_VERSION"; do
+    if [ -d "$OUT/assets/$version" ]; then verify_release "$OUT/assets/$version" "$version"; fi
+  done
+  uv='uv-x86_64-unknown-linux-gnu.tar.gz'
+  if [ -f "$OUT/assets/$uv" ] || [ -f "$OUT/assets/$uv.sha256" ]; then
+    (cd "$OUT/assets"; sha256sum --status -c "$uv.sha256")
+  fi
+fi
 if [ "$DRY" = 1 ]; then
   printf '%s\n' 'No connection: prepare published release archives and optional feature binary on this workstation.' \
-    'setup -> A old Ready/stop -> reboot -> old plain start twice -> reapply Ready -> stopped-state backup -> 0.2.0 Ready/stop -> reboot -> first plain start Ready' \
+    "setup -> A old Ready/stop -> reboot -> old plain start twice -> reapply Ready -> stopped-state backup -> $RELEASE_VERSION Ready/stop -> reboot -> first plain start Ready" \
     "optional adopted wake=$WITH_ADOPT -> B release=$RELEASE_VERSION smoke and preflight -> C four isolated-network arms -> optional installer=$WITH_INSTALL -> collect -> cleanup proof" \
     'Reboots require persisted stage evidence, unchanged disk/state/hostname, and no remaining GPU process.'
   exit
@@ -46,53 +70,104 @@ ID=$(<"$OUT/session-id")
 [[ $ID =~ ^[a-f0-9]{12}$ ]] || usage
 REMOTE=cr-$ID
 SSH_OPTS=(-p "$SSH_PORT" -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=2)
+if [ -n "$SSH_KEY" ]; then SSH_OPTS+=(-i "$SSH_KEY"); fi
 SSH=(ssh "${SSH_OPTS[@]}" "$TARGET")
-RSYNC_SSH="ssh ${SSH_OPTS[*]}"
+printf -v RSYNC_SSH '%q ' ssh "${SSH_OPTS[@]}"
 # Do not print destinations, user's paths or transport diagnostics verbatim.
 export RENTAL_REDACT_HOME=$HOME RENTAL_REDACT_TARGET=$TARGET
-exec > >(python3 -u "$HERE/session.py" redact /unused) 2>&1
+exec > >(trap '' INT TERM HUP; python3 -u "$HERE/session.py" redact /unused) 2>&1
 remote() { timeout --kill-after=2 30 "${SSH[@]}" "bash \"\$HOME/$REMOTE/live/remote.sh\" $*"; }
 collect() {
   remote export && timeout --kill-after=2 45 rsync -qrlt --timeout=25 -e "$RSYNC_SSH" "$TARGET:$REMOTE/export/" "$OUT/results/"
 }
-cleanup() {
-  collect || { echo 'Final evidence copy failed: remote root retained; owner must stop billing at the cap'; return 1; }
-  remote purge | tee "$OUT/cleanup.txt"
-  grep -q CLEANUP_OK "$OUT/cleanup.txt"
+ROOT_OWNED=0 INITIALIZED=0
+# shellcheck disable=SC2329 # Called by the EXIT trap handler.
+cleanup_work() {
+  if [ "$INITIALIZED" = 1 ]; then
+    # 20+2 quiesce, 15+2 export, 25+2 copy, 25+2 purge: <=93 seconds.
+    timeout --kill-after=2 20 "${SSH[@]}" "bash \"\$HOME/$REMOTE/live/remote.sh\" quiesce" || return 1
+    timeout --kill-after=2 15 "${SSH[@]}" "bash \"\$HOME/$REMOTE/live/remote.sh\" export" || return 1
+    timeout --kill-after=2 25 rsync -qrlt --timeout=20 -e "$RSYNC_SSH" "$TARGET:$REMOTE/export/" "$OUT/results/" || {
+      echo 'Final evidence copy failed: remote root retained'; return 1;
+    }
+    timeout --kill-after=2 25 "${SSH[@]}" "bash \"\$HOME/$REMOTE/live/remote.sh\" purge" >"$OUT/cleanup.txt" || return 1
+    grep -q CLEANUP_OK "$OUT/cleanup.txt"
+  elif [ "$ROOT_OWNED" = 1 ]; then
+    # No init/launch has occurred, so there is no detached worker to drain.
+    timeout --kill-after=2 15 "${SSH[@]}" "rm -rf -- \"\$HOME/$REMOTE\""
+  fi
 }
-if [ "$PURGE" = 1 ]; then cleanup; exit; fi
-# Authenticated download is local only. Never copy a token or credentials to the rental.
-GH_TOKEN="$(printf 'protocol=https\nhost=github.com\n\n' | git credential fill 2>/dev/null | sed -n 's/^password=//p')"
+# shellcheck disable=SC2329 # Invoked by trap.
+finish() {
+  local result=$?
+  unset GH_TOKEN
+  trap '' TERM INT
+  trap - EXIT
+  if ! cleanup_work; then
+    echo 'Cleanup incomplete; retain evidence and stop billing at the cap' >&2
+    result=1
+  fi
+  exit "$result"
+}
+trap finish EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+if [ "$PURGE" = 1 ]; then INITIALIZED=1; exit; fi
+# Download only published assets; a selected local release never reaches gh.
+# Credentials stay on the workstation and are never written to evidence.
+GH_TOKEN="$(printf 'protocol=https\nhost=github.com\n\n' | git credential fill 2>/dev/null | sed -n 's/^password=//p')" || true
 export GH_TOKEN
 for version in 0.1.12 0.2.0 "$RELEASE_VERSION"; do
+  dir=$OUT/assets/$version
   name=capyctl-$version-linux-x86_64.tar.gz
-  if [ ! -f "$OUT/assets/$name" ]; then
-    gh release download "v$version" --repo edurdias/capyctl --dir "$OUT/assets" --pattern "$name" --pattern "$name.sha256"
+  mkdir -p "$dir"
+  if [ "$version" = "$RELEASE_VERSION" ] && [ -n "$LOCAL_ASSETS" ]; then
+    for file in install.sh SHA256SUMS "$name"; do
+      if [ ! "$LOCAL_ASSETS/$file" -ef "$dir/$file" ]; then cp "$LOCAL_ASSETS/$file" "$dir/$file"; fi
+    done
+    if [ -f "$LOCAL_ASSETS/$name.sha256" ] && [ ! "$LOCAL_ASSETS/$name.sha256" -ef "$dir/$name.sha256" ]; then
+      cp "$LOCAL_ASSETS/$name.sha256" "$dir/$name.sha256"
+    fi
+  elif [ ! -f "$dir/install.sh" ] || [ ! -f "$dir/SHA256SUMS" ] || [ ! -f "$dir/$name" ]; then
+    gh release download "v$version" --repo edurdias/capyctl --dir "$dir" --clobber \
+      --pattern install.sh --pattern SHA256SUMS --pattern "$name"
   fi
-  (cd "$OUT/assets"; sha256sum -c "$name.sha256")
+  verify_release "$dir" "$version"
 done
-UV_ARCHIVE=uv-x86_64-unknown-linux-gnu.tar.gz
-if [ ! -f "$OUT/assets/$UV_ARCHIVE" ]; then
-  gh release download 0.12.0 --repo astral-sh/uv --dir "$OUT/assets" --pattern "$UV_ARCHIVE" --pattern "$UV_ARCHIVE.sha256"
+UV_ARCHIVE='uv-x86_64-unknown-linux-gnu.tar.gz'
+if [ ! -f "$OUT/assets/$UV_ARCHIVE" ] || [ ! -f "$OUT/assets/$UV_ARCHIVE.sha256" ]; then
+  gh release download 0.12.0 --repo astral-sh/uv --dir "$OUT/assets" --clobber --pattern "$UV_ARCHIVE" --pattern "$UV_ARCHIVE.sha256"
 fi
-(cd "$OUT/assets"; sha256sum -c "$UV_ARCHIVE.sha256")
+(cd "$OUT/assets"; sha256sum --status -c "$UV_ARCHIVE.sha256")
 unset GH_TOKEN
 if [ "$WITH_INSTALL" = 1 ]; then
   [ -x "$FEATURE" ] && [ -f "$(dirname "$FEATURE")/source-commit" ] || { echo 'Feature binary and sibling source-commit required; see PLAN.md'; exit 1; }
   grep -qx b29a0f402d09b851c0d0f6d7a2f23ceacfefbf46 "$(dirname "$FEATURE")/source-commit" || { echo 'Feature commit differs from prepared description'; exit 1; }
 fi
 # Refuse a busy or unsuitable machine before installing anything. No package changes.
+# Run before even the resume probe: published binaries need Ubuntu 24.04's libc.
+# shellcheck disable=SC2016
+if ! timeout --kill-after=2 20 "${SSH[@]}" 'python3 -c '\''import os, re, sys; value = os.confstr("CS_GNU_LIBC_VERSION") or ""; match = re.fullmatch(r"glibc ([0-9]+)\.([0-9]+)", value); sys.exit(0 if match and tuple(map(int, match.groups())) >= (2, 39) else 1)'\''' 2>/dev/null; then
+  echo 'glibc 2.39 or newer required by selected CapyCTL binaries; choose Ubuntu24.04; no system change attempted' >&2
+  exit 1
+fi
 EXISTING=0
 if timeout 20 "${SSH[@]}" "test -f \"\$HOME/$REMOTE/session.json\""; then EXISTING=1; fi
 if [ "$EXISTING" = 0 ]; then
 # shellcheck disable=SC2016
 timeout --kill-after=2 30 "${SSH[@]}" 'set -eu; test "$(uname -m)" = x86_64; for c in bash python3 curl tar gzip xz sha256sum findmnt nvidia-smi timeout setsid rsync git cc c++ make strace unshare ip jq; do command -v "$c" >/dev/null; done; sudo -n true; test -z "$(nvidia-smi --query-compute-apps=pid --format=csv,noheader)"; python3 -c '\''import shutil; assert shutil.disk_usage(".").free >= 120*1024**3, "120 GiB free required"'\''; nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | awk '\''NR==1 {if ($1<24000) exit 1} END {if (NR!=1) exit 1}'\'''
 fi
-"${SSH[@]}" "umask 077; mkdir -m 700 -p \"\$HOME/$REMOTE/live\" \"\$HOME/$REMOTE/assets\""
+# Record ownership before mkdir: a disconnected mkdir can still have created it.
+if [ "$EXISTING" = 0 ]; then ROOT_OWNED=1; fi
+timeout --kill-after=2 30 "${SSH[@]}" "umask 077; mkdir -m 700 -p \"\$HOME/$REMOTE/live\" \"\$HOME/$REMOTE/assets\""
 # A stable settings file is part of resume identity; never silently switch versions/options.
 HARNESS=(remote.sh session.py probe.py ab.sh cd.sh install-description.json)
 HARNESS_SHA=$(cd "$HERE" && sha256sum run.sh "${HARNESS[@]}" | sha256sum | cut -d' ' -f1)
-printf 'RELEASE_VERSION=%q\nWITH_INSTALL=%q\nWITH_ADOPT=%q\nMAX_SECONDS=%q\nHARNESS_SHA=%q\n' "$RELEASE_VERSION" "$WITH_INSTALL" "$WITH_ADOPT" "$MAX_SECONDS" "$HARNESS_SHA" >"$OUT/settings.env"
+ASSETS_SHA=$(cd "$OUT/assets" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
+INSTANCE_SHA=$(printf %s "$INSTANCE" | sha256sum | cut -d' ' -f1)
+TRANSPORT_SHA=$(printf '%s\n' "$TARGET" "$SSH_PORT" "$SSH_KEY" | sha256sum | cut -d' ' -f1)
+printf 'RELEASE_VERSION=%q\nUPGRADE_VERSION=%q\nWITH_INSTALL=%q\nWITH_ADOPT=%q\nMAX_SECONDS=%q\nHARNESS_SHA=%q\nASSETS_SHA=%q\nREBOOT_MODE=%q\nINSTANCE_SHA=%q\n' "$RELEASE_VERSION" "$RELEASE_VERSION" "$WITH_INSTALL" "$WITH_ADOPT" "$MAX_SECONDS" "$HARNESS_SHA" "$ASSETS_SHA" "$REBOOT_MODE" "$INSTANCE_SHA" >"$OUT/settings.env"
+printf 'TRANSPORT_SHA=%q\n' "$TRANSPORT_SHA" >>"$OUT/settings.env"
 timeout 30 rsync -qz --timeout=20 -e "$RSYNC_SSH" "$OUT/settings.env" "$TARGET:$REMOTE/settings.candidate"
 timeout 30 "${SSH[@]}" "set -eu; cd \"\$HOME/$REMOTE\"; if test -f settings.env; then cmp settings.env settings.candidate; else mv settings.candidate settings.env; fi"
 timeout 30 rsync -qrlt --timeout=20 -e "$RSYNC_SSH" "${HARNESS[@]/#/$HERE/}" "$TARGET:$REMOTE/live/"
@@ -103,22 +178,31 @@ if [ "$WITH_INSTALL" = 1 ]; then
   timeout 30 rsync -qz --timeout=20 -e "$RSYNC_SSH" "$(dirname "$FEATURE")/source-commit" "$TARGET:$REMOTE/bin/install-feature/"
 fi
 remote init
+INITIALIZED=1
 start=$SECONDS
 while [ $((SECONDS - start)) -lt "$MAX_SECONDS" ]; do
-  action=$(remote next) || { collect || true; exit 1; }
+  action=$(remote next) || exit 1
   case $action in
-    done) cleanup; printf 'Session complete; evidence collected. Shut down/delete the rental now.\n'; exit ;;
+    done) printf 'Session complete; collecting evidence and cleaning up.\n'; exit ;;
     reboot)
       armed=$(remote arm)
       collect
       # An SSH disconnect after the accepted reboot is expected. No blind reboot retry.
-      if [ "$armed" = new ]; then remote reboot || true; fi
+      if [ "$armed" = new ]; then
+        if [ "$REBOOT_MODE" = shade ]; then
+          if ! shade instances restart "$INSTANCE" --agent-mode=false --no-interactive --output-format json --timeout 30s >/dev/null 2>&1; then
+            echo 'Provider restart request failed (details withheld)' >&2; exit 1
+          fi
+          echo 'Provider restart request accepted'
+        else remote reboot || true
+        fi
+      fi
       connected=0
       for ((waited=0; waited<600; waited+=10)); do
         sleep 10
         if remote resume; then connected=1; break; fi
       done
-      [ "$connected" = 1 ] || { echo 'Reboot did not return with the same disk, state and hostname in ten minutes; stop rental'; exit 1; }
+      [ "$connected" = 1 ] || { echo 'Reboot did not return at the configured SSH target with unchanged disk/state/hostname and a new boot ID; address may have changed. Stop rental.'; exit 1; }
       ;;
     *)
       if [ "$RESUME_STAGE" = 1 ]; then remote retry "$action"; RESUME_STAGE=0; fi
@@ -137,7 +221,6 @@ while [ $((SECONDS - start)) -lt "$MAX_SECONDS" ]; do
       done
       if [ "$status" != 0 ]; then
         printf 'Stage %s failed; collected evidence, refusing later stages\n' "$action"
-        cleanup || true
         exit 1
       fi
       remote complete "$action"
