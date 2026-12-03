@@ -41,10 +41,20 @@ fn bound_error(
     allowed: impl std::fmt::Display,
 ) -> ConfigError {
     ConfigError::new(
-        ConfigErrorCode::UnsupportedCombination,
+        ConfigErrorCode::InvalidValue,
         path,
         format!("given {value}; allowed range: {allowed}"),
     )
+}
+
+fn combination_bound_error(
+    path: impl Into<String>,
+    value: impl std::fmt::Display,
+    allowed: impl std::fmt::Display,
+) -> ConfigError {
+    let mut error = bound_error(path, value, allowed);
+    error.code = ConfigErrorCode::UnsupportedCombination;
+    error
 }
 
 fn check_bound(path: &str, value: i64, min: i64, max: i64, unit: &str) -> Result<(), ConfigError> {
@@ -94,7 +104,7 @@ impl ResourceControls {
             "",
         )?;
         if context.endpoint_port_range.start > context.endpoint_port_range.end {
-            return Err(bound_error(
+            return Err(combination_bound_error(
                 "resource_policy.endpoint_port_range.end",
                 context.endpoint_port_range.end,
                 format_args!(
@@ -201,7 +211,7 @@ impl ResourceControls {
             "",
         )?;
         if self.queue.max_pending_per_deployment > self.queue.max_pending_total {
-            return Err(bound_error(
+            return Err(combination_bound_error(
                 "resource_policy.queue.max_pending_per_deployment",
                 self.queue.max_pending_per_deployment,
                 format_args!(
@@ -234,7 +244,7 @@ impl ResourceControls {
             " ms",
         )?;
         if self.queue.admission_window_ms > self.queue.request_deadline_ms {
-            return Err(bound_error(
+            return Err(combination_bound_error(
                 "resource_policy.queue.admission_window",
                 format_args!("{} ms", self.queue.admission_window_ms),
                 format_args!(

@@ -2003,12 +2003,8 @@ async fn start_standalone_in(
         let config_dir = absolute(path.parent().unwrap_or(Path::new(".")));
         let load = || -> Result<_, StartError> {
             let text = std::fs::read_to_string(&path)?;
-            let invalid = |error: capyctl_config::ConfigError| {
-                StartError::Deploy(format!(
-                    "standalone configuration: {}",
-                    overrides.annotate(error)
-                ))
-            };
+            let invalid =
+                |error: capyctl_config::ConfigError| StartError::Config(overrides.annotate(error));
             // Owner decision 2026-09-25: the generic overrides are applied to
             // the document before it is validated, exactly as if it stated
             // them.
@@ -2029,35 +2025,22 @@ async fn start_standalone_in(
         };
         let (document, ignored) = load()?;
         (
-            capyctl_config::remote_roles::switch_drain_timeout(&document["server"]).map_err(
-                |error| StartError::Deploy(format!("standalone configuration: {error}")),
-            )?,
-            // SPEC §6.5 (W5): `server.lifecycle_defaults`, off unless named, as
-            // in a server document.
-            capyctl_config::remote_roles::idle_timeouts(&document["server"]).map_err(|error| {
-                StartError::Deploy(format!("standalone configuration: {error}"))
-            })?,
+            capyctl_config::remote_roles::switch_drain_timeout(&document["server"])?,
+            // SPEC §6.5 (W5): `server.lifecycle_defaults`, off unless named.
+            capyctl_config::remote_roles::idle_timeouts(&document["server"])?,
             // SPEC §17 (M80): `server.observability.timing_header`, off unless set.
-            capyctl_config::remote_roles::timing_header(&document["server"]).map_err(|error| {
-                StartError::Deploy(format!("standalone configuration: {error}"))
-            })?,
+            capyctl_config::remote_roles::timing_header(&document["server"])?,
             ignored.iter().map(ToString::to_string).collect::<Vec<_>>(),
             // Design §9: validated by `check_honoured` above. An explicit bind
             // is always honoured (owner decision 2026-09-29).
-            capyctl_config::standalone::inference_bind(&document).map_err(|error| {
-                StartError::Deploy(format!("standalone configuration: {error}"))
-            })?,
+            capyctl_config::standalone::inference_bind(&document)?,
             // Owner decision 2026-09-25, ADR 0040 §1: validated by
             // `check_honoured` above.
-            capyctl_config::standalone::management_listener(&document).map_err(|error| {
-                StartError::Deploy(format!("standalone configuration: {error}"))
-            })?,
+            capyctl_config::standalone::management_listener(&document)?,
             // Design §9: `server.listeners.inference.authentication`
             // (`api_key` unless the document states `none`). The flag and
             // CAPYCTL_INFERENCE_AUTH are applied by the caller for this run.
-            capyctl_config::standalone::inference_auth(&document, false).map_err(|error| {
-                StartError::Deploy(format!("standalone configuration: {error}"))
-            })?,
+            capyctl_config::standalone::inference_auth(&document, false)?,
             // Owner decision 2026-09-25: `host.model_store` and
             // `host.model_sources`, validated by `check_honoured` above.
             document["host"].clone(),
@@ -2067,15 +2050,12 @@ async fn start_standalone_in(
             // malformed or zero value refuses the start); standalone never
             // runs a group, so no request of it is watched.
             capyctl_config::remote_roles::server_groups(&document["server"])
-                .and_then(|groups| groups.with_overrides(None, &|name| std::env::var(name).ok()))
-                .map_err(|error| StartError::Deploy(format!("standalone configuration: {error}")))?
+                .and_then(|groups| groups.with_overrides(None, &|name| std::env::var(name).ok()))?
                 .stall_timeout,
             // ADR 0037 §12, T03: `server.observability.tracing` covers the
             // whole process; `host.observability.tracing` takes only
             // `engines`, exporting to the server block's loopback endpoint.
-            capyctl_config::tracing::standalone_tracing(&document).map_err(|error| {
-                StartError::Deploy(format!("standalone configuration: {error}"))
-            })?,
+            capyctl_config::tracing::standalone_tracing(&document)?,
         )
     };
     // Owner decision 2026-10-20: `host.engine_logs` (validated by
@@ -2218,18 +2198,15 @@ async fn start_standalone_in(
         // ADR 0033 §9, §10: the stated `lmcache` and `retention`, published.
         capyctl_config::standalone::publish_host_settings(&mut host, &stated_host);
         // ADR 0028 §3: the host's group policy, by the shared writer.
-        role.groups
-            .write_into(&mut host)
-            .map_err(|error| StartError::Deploy(format!("host policy invalid: {error}")))?;
+        role.groups.write_into(&mut host)?;
         crate::standalone_config::apply_stated_memory(&mut host, &stated_host, capacity_bytes)
-            .map_err(|error| StartError::Deploy(format!("host policy invalid: {error}")))?;
+            .map_err(StartError::Setting)?;
         // The host's own policy, normalized exactly as resolution normalizes
         // it (`resolve_effective(..).host` is this same value). Nothing here
         // sizes a deployment: a card too small for any template boots and
         // refuses each deployment with `insufficient_device_memory` and its
         // numbers, instead of the whole start failing on a sized probe.
-        normalize_standalone_host_policy(&host)
-            .map_err(|error| StartError::Deploy(format!("host policy invalid: {error}")))?
+        normalize_standalone_host_policy(&host)?
     };
 
     // SPEC §15.2 (existing identity mismatched: fail for recovery): state

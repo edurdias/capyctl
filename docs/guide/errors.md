@@ -101,6 +101,19 @@ warning rather than stopping unrelated profiles.
 The systemd units restart CapyCTL when it fails, except on exits a restart cannot
 fix: 2, 3 and 5, and 14 for a host.
 
+An invalid server, host or standalone role setting reports `invalid_config`
+and exits 2, whether it comes from YAML, `--set` or an environment override.
+The message names the field, rejected value and allowed range or rule. For
+example, `control.heartbeat_suspend_after: 1s` is outside the inclusive
+range 2s to 120s. Fix the value and start the role again; restarting it
+without a correction cannot help.
+
+A single out-of-range role setting is not an `unsupported_combination`,
+and its message has no `deploy:` prefix. Genuine conflicting
+settings still report `unsupported_combination`; genuine internal, storage
+and I/O failures still report `internal` (exit 13). Invalid explicit
+configuration fails rather than falling back to defaults.
+
 A fresh operator start whose targeted instances are recorded as running is
 refused with `deployment_already_running` (HTTP 409; CLI `command_rejected`,
 exit 2), in text and JSON. Inspect status, or stop it before starting again.

@@ -772,3 +772,62 @@ fn a_named_state_directory_moves_identity_and_runtime_with_it() {
     .with_state_dir(other.clone());
     assert_eq!(server.identity_dir, other.join("identity"));
 }
+
+// T03 T17: a single out-of-range role duration is not a settings conflict.
+#[test]
+fn role_duration_ranges_name_the_value_and_keep_conflicts_distinct() {
+    use capyctl_config::remote_roles::{
+        drain_timeout, group_stall_timeout_value, heartbeat_timeouts, idle_timeouts,
+        switch_drain_timeout,
+    };
+    use capyctl_config::ConfigErrorCode;
+    use serde_json::json;
+
+    let cases = [
+        (
+            drain_timeout(&json!({"shutdown": {"drain_timeout": "12h"}})).unwrap_err(),
+            "shutdown.drain_timeout",
+            "0s to 600s",
+        ),
+        (
+            switch_drain_timeout(&json!({"switching": {"drain_timeout": "12h"}})).unwrap_err(),
+            "switching.drain_timeout",
+            "1s to 600s",
+        ),
+        (
+            heartbeat_timeouts(&json!({"control": {"heartbeat_suspend_after": "12h"}}))
+                .unwrap_err(),
+            "control.heartbeat_suspend_after",
+            "2s to 120s",
+        ),
+        (
+            idle_timeouts(&json!({"lifecycle_defaults": {"ready_idle_timeout": "12d"}}))
+                .unwrap_err(),
+            "lifecycle_defaults.ready_idle_timeout",
+            "1s to 7d",
+        ),
+        (
+            group_stall_timeout_value("CAPYCTL_GROUP_STALL_TIMEOUT", "12h").unwrap_err(),
+            "CAPYCTL_GROUP_STALL_TIMEOUT",
+            "1s to 3600s",
+        ),
+    ];
+    for (error, path, range) in cases {
+        assert_eq!(error.code, ConfigErrorCode::InvalidValue);
+        assert_eq!(error.path, path);
+        assert!(
+            error.detail.contains("given ") && error.detail.contains("12"),
+            "{error}"
+        );
+        assert!(
+            error.detail.contains(&format!("allowed range: {range}")),
+            "{error}"
+        );
+        assert!(!error.to_string().contains("unsupported combination"));
+    }
+    let conflict = heartbeat_timeouts(&json!({
+        "control": {"heartbeat_suspend_after": "10s", "heartbeat_lost_after": "5s"}
+    }))
+    .unwrap_err();
+    assert_eq!(conflict.code, ConfigErrorCode::UnsupportedCombination);
+}

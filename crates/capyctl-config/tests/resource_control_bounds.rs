@@ -51,7 +51,6 @@ fn assert_diagnostic(
     detail: &str,
 ) {
     let error = controls.validate(context).unwrap_err();
-    assert_eq!(error.code, ConfigErrorCode::UnsupportedCombination);
     assert_eq!(error.path, path);
     assert_eq!(error.detail, detail);
     assert!(error.to_string().contains(path));
@@ -75,6 +74,10 @@ fn assert_bounds(
         };
         let (context, mut controls) = fixture();
         set(&mut controls, *value);
+        assert_eq!(
+            controls.validate(&context).unwrap_err().code,
+            ConfigErrorCode::InvalidValue
+        );
         assert_diagnostic(
             &controls,
             &context,
@@ -244,6 +247,10 @@ fn pending_queue_relationship_bound_diagnostic() {
     let (context, mut controls) = fixture();
     controls.queue.max_pending_total = 100;
     controls.queue.max_pending_per_deployment = 101;
+    assert_eq!(
+        controls.validate(&context).unwrap_err().code,
+        ConfigErrorCode::UnsupportedCombination
+    );
     assert_diagnostic(
         &controls,
         &context,
@@ -259,6 +266,10 @@ fn admission_deadline_relationship_bound_diagnostic() {
     let (context, mut controls) = fixture();
     controls.queue.request_deadline_ms = 100;
     controls.queue.admission_window_ms = 101;
+    assert_eq!(
+        controls.validate(&context).unwrap_err().code,
+        ConfigErrorCode::UnsupportedCombination
+    );
     assert_diagnostic(
         &controls,
         &context,
@@ -346,6 +357,10 @@ fn endpoint_port_start_bound_diagnostic() {
 fn endpoint_port_end_relationship_bound_diagnostic() {
     let (mut context, controls) = fixture();
     context.endpoint_port_range.end = 19_999;
+    assert_eq!(
+        controls.validate(&context).unwrap_err().code,
+        ConfigErrorCode::UnsupportedCombination
+    );
     assert_diagnostic(
         &controls,
         &context,

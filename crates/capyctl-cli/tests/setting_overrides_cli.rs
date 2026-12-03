@@ -343,6 +343,161 @@ fn a_bad_override_refuses_a_role_start() {
     }
 }
 
+// T01 T03 T14: scalar bounds are configuration refusals for every role and
+// input source, not deployment faults or conflicts between valid settings.
+#[test]
+fn role_scalar_bounds_are_invalid_config() {
+    for (role, path, value, low, high) in [
+        (
+            "host",
+            "resource_policy.queue.max_pending_total",
+            "16385",
+            "1",
+            "16384",
+        ),
+        (
+            "standalone",
+            "host.resource_policy.queue.max_pending_total",
+            "16385",
+            "1",
+            "16384",
+        ),
+        (
+            "host",
+            "resource_policy.queue.request_deadline",
+            "12h",
+            "1",
+            "3600000",
+        ),
+        (
+            "standalone",
+            "host.resource_policy.queue.request_deadline",
+            "12h",
+            "1",
+            "3600000",
+        ),
+        ("server", "groups.stall_timeout", "3601s", "1s", "3600s"),
+        (
+            "standalone",
+            "server.groups.stall_timeout",
+            "3601s",
+            "1s",
+            "3600s",
+        ),
+        ("server", "switching.drain_timeout", "601s", "1s", "600s"),
+        (
+            "standalone",
+            "server.switching.drain_timeout",
+            "601s",
+            "1s",
+            "600s",
+        ),
+    ] {
+        for source in ["yaml", "set", "env", "named_env"] {
+            if source == "named_env" && !path.contains("groups") {
+                continue;
+            }
+            let state = support::safe_state_dir();
+            let document = state.path().join("role.yaml");
+            let mut yaml =
+                std::fs::read_to_string(repo(&format!("docs/examples/{role}.yaml"))).unwrap();
+            if role == "standalone" {
+                let document = capyctl_config::parse_document(&yaml).unwrap();
+                for part in ["server", "host"] {
+                    let original = document[part]["state_dir"].as_str().unwrap();
+                    yaml = yaml.replace(original, state.path().join(part).to_str().unwrap());
+                }
+            }
+            if source == "yaml" {
+                if role == "host" {
+                    let original = if path.ends_with("request_deadline") {
+                        "request_deadline: \"1800s\""
+                    } else {
+                        "max_pending_total: 256"
+                    };
+                    let field = path.rsplit('.').next().unwrap();
+                    assert!(yaml.contains(original));
+                    yaml = yaml.replace(original, &format!("{field}: {value}"));
+                } else if path.contains("queue") {
+                    assert!(yaml.contains("  resource_policy:\n"));
+                    yaml = yaml.replace(
+                        "  resource_policy:\n",
+                        &format!(
+                            "  resource_policy:\n    queue:\n      {}: {value}\n",
+                            path.rsplit('.').next().unwrap()
+                        ),
+                    );
+                } else {
+                    let section = if path.contains("groups") {
+                        "groups"
+                    } else {
+                        "switching"
+                    };
+                    let field = path.rsplit('.').next().unwrap();
+                    if role == "standalone" {
+                        assert!(yaml.contains("server:\n"));
+                        yaml = yaml.replace(
+                            "server:\n",
+                            &format!("server:\n  {section}:\n    {field}: \"{value}\"\n"),
+                        );
+                    } else {
+                        yaml.push_str(&format!("\n{section}:\n  {field}: \"{value}\"\n"));
+                    }
+                }
+            }
+            std::fs::write(&document, yaml).unwrap();
+            let set = format!("{path}={value}");
+            let env_key = format!("CAPYCTL_SET__{}", path.replace('.', "__").to_uppercase());
+            let mut command = support::capyctl();
+            for (key, _) in std::env::vars() {
+                if key.starts_with("CAPYCTL_") || key == "HF_ENDPOINT" {
+                    command.env_remove(key);
+                }
+            }
+            command.args([
+                "--state-dir",
+                state.path().to_str().unwrap(),
+                "start",
+                role,
+                "--config",
+                document.to_str().unwrap(),
+                "--json",
+            ]);
+            if source == "set" {
+                command.args(["--set", &set]);
+            } else if source == "env" {
+                command.env(&env_key, value);
+            } else if source == "named_env" {
+                command.env("CAPYCTL_GROUP_STALL_TIMEOUT", value);
+            }
+            support::pin_machine(&mut command);
+            let out =
+                support::process::output_within(&mut command, std::time::Duration::from_secs(10));
+            let text = said(&out);
+            let context = format!("{role} {source} {path}: {text}");
+            assert_eq!(out.status.code(), Some(2), "{context}");
+            assert!(text.contains("invalid_config"), "{context}");
+            let field = if source == "named_env" {
+                "CAPYCTL_GROUP_STALL_TIMEOUT"
+            } else {
+                path.rsplit('.').next().unwrap()
+            };
+            let given = if path.ends_with("request_deadline") {
+                "43200000"
+            } else {
+                value
+            };
+            for expected in [field, given, low, high] {
+                assert!(text.contains(expected), "missing {expected}: {context}");
+            }
+            assert!(text.contains("range") || text.contains("from"), "{context}");
+            assert!(!text.contains("deploy:"), "{context}");
+            assert!(!text.contains("unsupported combination"), "{context}");
+            assert!(!text.contains("unsupported_combination"), "{context}");
+        }
+    }
+}
+
 // T03 T37 (owner decision 2026-09-25): the standalone listeners and the
 // switch drain bound follow the overrides at boot, `--set` over
 // `CAPYCTL_SET__…` over the document; management stays on loopback.

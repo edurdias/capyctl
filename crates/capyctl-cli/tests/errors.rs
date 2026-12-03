@@ -74,6 +74,18 @@ fn internal_failures_exit_13_not_invalid_config() {
     assert_ne!(internal.exit_code(), config.exit_code());
 }
 
+// T01 T03: genuine boot faults retain the internal class even when scalar
+// configuration refusals are removed from the deployment-error path.
+#[test]
+fn a_start_deploy_fault_remains_internal() {
+    let error = StructuredError::from(capyctl_cli::roles::StartError::Deploy(
+        "ownership mutex poisoned".into(),
+    ));
+    assert_eq!(error.code, "internal");
+    assert_eq!(error.exit_code(), ExitCode(13));
+    assert!(error.message.contains("ownership mutex poisoned"));
+}
+
 // T33 (SPEC §13.2): a store written by a newer capyctl is reported with its own
 // code and a recovery hint, and exits as unsupported (5), which the packaged
 // service units do not restart: restarting the same binary never heals it.

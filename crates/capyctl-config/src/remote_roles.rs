@@ -93,9 +93,9 @@ pub fn switch_drain_timeout(document: &Value) -> Result<Duration, ConfigError> {
             .filter(|bound| (MIN_SWITCH_DRAIN_TIMEOUT..=MAX_SWITCH_DRAIN_TIMEOUT).contains(bound))
             .ok_or_else(|| {
                 ConfigError::new(
-                    ConfigErrorCode::UnsupportedCombination,
+                    ConfigErrorCode::InvalidValue,
                     "switching.drain_timeout",
-                    "must be a duration from 1s to 600s",
+                    format!("given {value}; allowed range: 1s to 600s"),
                 )
             }),
     }
@@ -139,9 +139,9 @@ pub fn group_stall_timeout_value(name: &str, text: &str) -> Result<Duration, Con
         .filter(|timeout| (MIN_GROUP_STALL_TIMEOUT..=MAX_GROUP_STALL_TIMEOUT).contains(timeout))
         .ok_or_else(|| {
             ConfigError::new(
-                ConfigErrorCode::UnsupportedCombination,
+                ConfigErrorCode::InvalidValue,
                 name,
-                "must be a duration from 1s to 3600s",
+                format!("given {text}; allowed range: 1s to 3600s"),
             )
         })
 }
@@ -154,9 +154,9 @@ pub fn server_groups(document: &Value) -> Result<ServerGroups, ConfigError> {
         Some(value) => {
             let text = value.as_str().ok_or_else(|| {
                 ConfigError::new(
-                    ConfigErrorCode::UnsupportedCombination,
+                    ConfigErrorCode::InvalidValue,
                     PATH,
-                    "must be a duration from 1s to 3600s",
+                    format!("given {value}; allowed range: 1s to 3600s"),
                 )
             })?;
             Ok(ServerGroups {
@@ -231,9 +231,9 @@ pub fn heartbeat_timeouts(document: &Value) -> Result<HeartbeatTimeouts, ConfigE
                 .filter(|bound| (min..=max).contains(bound))
                 .ok_or_else(|| {
                     ConfigError::new(
-                        ConfigErrorCode::UnsupportedCombination,
+                        ConfigErrorCode::InvalidValue,
                         format!("control.{field}"),
-                        format!("must be a duration from {bounds}"),
+                        format!("given {value}; allowed range: {bounds}"),
                     )
                 }),
         };
@@ -292,9 +292,9 @@ pub fn idle_timeouts(document: &Value) -> Result<IdleTimeouts, ConfigError> {
                 .map(Some)
                 .ok_or_else(|| {
                     ConfigError::new(
-                        ConfigErrorCode::UnsupportedCombination,
+                        ConfigErrorCode::InvalidValue,
                         format!("lifecycle_defaults.{field}"),
-                        "must be a duration from 1s to 7d",
+                        format!("given {value}; allowed range: 1s to 7d"),
                     )
                 }),
         }
@@ -374,9 +374,9 @@ pub fn drain_timeout(document: &Value) -> Result<Duration, ConfigError> {
             .filter(|bound| *bound <= MAX_DRAIN_TIMEOUT)
             .ok_or_else(|| {
                 ConfigError::new(
-                    ConfigErrorCode::UnsupportedCombination,
+                    ConfigErrorCode::InvalidValue,
                     "shutdown.drain_timeout",
-                    "must be a duration from 0s to 600s",
+                    format!("given {value}; allowed range: 0s to 600s"),
                 )
             }),
     }
@@ -861,7 +861,13 @@ impl HostConfig {
                 .filter(|period| {
                     (MIN_LOAD_REPORT_INTERVAL..=MAX_LOAD_REPORT_INTERVAL).contains(period)
                 })
-                .ok_or_else(|| invalid("load_report_interval"))?,
+                .ok_or_else(|| {
+                    ConfigError::new(
+                        ConfigErrorCode::InvalidValue,
+                        "load_report_interval",
+                        format!("given {value}; allowed range: 250ms to 5s"),
+                    )
+                })?,
         };
         Ok(Self {
             name,
