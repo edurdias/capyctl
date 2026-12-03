@@ -4,8 +4,10 @@ import { checkInvocation, invocations, pageCommands, words } from '../scripts/li
 
 const HELP = {
   '': 'Usage: capyctl [OPTIONS] <COMMAND>\n\nCommands:\n  engine  Engines\n  list    Lists\n\nOptions:\n      --config <FILE>  The file\n  -h, --help  Help\n',
-  engine: 'Usage: capyctl engine <COMMAND>\n\nCommands:\n  add   Add one\n\nOptions:\n      --config <FILE>  The file\n',
+  engine: 'Usage: capyctl engine <COMMAND>\n\nCommands:\n  add   Add one\n  install  Prepare one\n\nOptions:\n      --config <FILE>  The file\n',
   'engine add': 'Usage: capyctl engine add [PATH]\n\nOptions:\n      --name <NAME>  The name; not --made-up\n      --config <FILE>  The file\n',
+  'engine install': 'Usage: capyctl engine install [OPTIONS] --file <FILE>\n       capyctl engine install <COMMAND>\n\nCommands:\n  status  Inspect\n  cancel  Cancel\n\nOptions:\n      --file <FILE>  The specification\n',
+  'engine install status': 'Usage: capyctl engine install status <OPERATION>\n',
   list: 'Usage: capyctl list <COMMAND>\n\nCommands:\n  hosts  Hosts\n',
   'list hosts': 'Usage: capyctl list hosts\n\nOptions:\n      --format <FORMAT>  table or json\n',
 };
@@ -46,4 +48,11 @@ test('an unknown command, an unfinished group or an unknown option fails', () =>
   assert.match(checkInvocation(['engine'], help)[0], /needs one of add/);
   assert.match(checkInvocation(['engine', 'add', '--made-up'], help)[0], /has no --made-up/);
   assert.match(checkInvocation(['list', 'hosts', '--config', 'c'], help)[0], /has no --config/);
+});
+
+// T56 / ADR 0044: installation accepts --file or an operation subcommand.
+test('alternative usage forms do not require a subcommand for installation', () => {
+  assert.deepEqual(checkInvocation(['engine', 'install', '--file', 'engine.yaml'], help), []);
+  assert.deepEqual(checkInvocation(['engine', 'install', 'status', 'operation'], help), []);
+  assert.match(checkInvocation(['engine', 'install', '--made-up'], help)[0], /has no --made-up/);
 });

@@ -80,7 +80,12 @@ export function parseHelp(text) {
     const o = line.match(/^\s+(?:-[A-Za-z], )?(--[a-z][a-z0-9-]*)/);
     if (o && section === 'Options:') options.add(o[1]);
   }
-  return { commands, options };
+  // T56 / ADR 0044: a command may accept flags OR a subcommand. Infer the
+  // requirement from every rendered usage form, not the Commands section.
+  const usages = text.match(/^(?:Usage: | {7})capyctl[^\n]*$/gm) ?? [];
+  const commandRequired = commands.size > 0
+    && (!usages.length || usages.every((line) => line.includes('<COMMAND>')));
+  return { commands, options, commandRequired };
 }
 
 // Check one invocation with `help(path)`, which returns the `--help` text of
@@ -99,7 +104,7 @@ export function checkInvocation(args, help) {
   const informational = args.some((a) => ['--help', '-h', '--version', '-V'].includes(a));
   if (!path.length && !informational) {
     problems.push(`${shown}: "${args[0]}" is not a command`);
-  } else if (info.commands.size && !informational) {
+  } else if (info.commandRequired && !informational) {
     problems.push(`${shown}: "capyctl ${path.join(' ')}" needs one of ${[...info.commands].join(', ')}`);
   }
   for (const a of args.slice(i)) {
