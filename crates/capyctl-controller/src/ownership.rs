@@ -310,49 +310,61 @@ pub fn validate_directory_name(path: &Path) -> io::Result<()> {
 fn validate_directory(path: &Path, uid: u32) -> io::Result<()> {
     validate_directory_name(path)?;
     let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_dir() || metadata.uid() != uid {
-        return Err(unsafe_path(path, "not a directory owned by you"));
-    }
-    if metadata.mode() & 0o7777 != 0o700 {
-        return Err(unsafe_path(
-            path,
-            &format!(
-                "its mode is {:o}; capyctl's state directory must be 0700",
-                metadata.mode() & 0o7777
-            ),
-        ));
-    }
+    validate_directory_metadata(path, uid, &metadata, metadata.mode() & 0o7777)?;
     if path.canonicalize()? != path {
         return Err(unsafe_path(
             path,
             "it is reached through a symbolic link; name its real path",
         ));
     }
-    // ControllerLock additionally verifies every canonical ancestor before
-    // creating the lock, so shared/writable parent directories are rejected.
+    // ControllerLock checks every ancestor before creating the lock.
+    Ok(())
+}
+
+/// Startup's directory predicate, applied to actual or explicitly planned mode.
+/// A planned mode must come from the guarded startup permission-repair decision.
+pub fn validate_directory_metadata(
+    path: &Path,
+    uid: u32,
+    metadata: &fs::Metadata,
+    effective_mode: u32,
+) -> io::Result<()> {
+    if !metadata.is_dir() || metadata.uid() != uid {
+        return Err(unsafe_path(path, "not a directory owned by you"));
+    }
+    if effective_mode != 0o700 {
+        return Err(unsafe_path(
+            path,
+            &format!(
+                "its mode is {effective_mode:o}; capyctl's state directory must be 0700",
+            ),
+        ));
+    }
     Ok(())
 }
 
 /// The startup SQLite leaf rule; a missing leaf is allowed, never created.
-pub fn validate_database_file(path: &Path, uid: u32) -> io::Result<()> {
-    validate_database_file_with(path, uid, &|path| fs::symlink_metadata(path))
-}
-
-/// Apply startup's SQLite rules with a caller-selected metadata resolver.
-pub fn validate_database_file_with(
-    path: &Path,
-    uid: u32,
-    metadata_at: &impl Fn(&Path) -> io::Result<fs::Metadata>,
-) -> io::Result<()> {
-    let metadata = match metadata_at(path) {
+fn validate_database_file(path: &Path, uid: u32) -> io::Result<()> {
+    let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
+    validate_database_metadata(path, uid, &metadata, metadata.mode() & 0o7777)
+}
+
+/// Startup's SQLite predicate, using an actual or planned permission mode.
+/// Planning never relaxes owner, type or hard-link checks.
+pub fn validate_database_metadata(
+    path: &Path,
+    uid: u32,
+    metadata: &fs::Metadata,
+    effective_mode: u32,
+) -> io::Result<()> {
     if !metadata.is_file()
         || metadata.nlink() != 1
         || metadata.uid() != uid
-        || metadata.mode() & 0o7777 != 0o600
+        || effective_mode != 0o600
     {
         return Err(unsafe_path(
             path,
@@ -360,4 +372,38 @@ pub fn validate_database_file_with(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn planned_modes_use_the_same_strict_startup_predicate() {
+        let root = tempfile::tempdir().unwrap();
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        let directory = fs::symlink_metadata(root.path()).unwrap();
+        let uid = directory.uid();
+        let path = Path::new("/home/me/state");
+        assert!(validate_directory_metadata(path, uid, &directory, 0o755).is_err());
+        let mode = capyctl_launchers::directory_permission_repair(path, &directory, uid)
+            .unwrap()
+            .unwrap();
+        assert!(validate_directory_metadata(path, uid, &directory, mode).is_ok());
+        assert!(validate_directory_metadata(path, uid.wrapping_add(1), &directory, mode).is_err());
+
+        let database = root.path().join("state.db");
+        fs::write(&database, []).unwrap();
+        fs::set_permissions(&database, fs::Permissions::from_mode(0o644)).unwrap();
+        let metadata = fs::symlink_metadata(&database).unwrap();
+        assert!(validate_database_metadata(path, uid, &metadata, 0o644).is_err());
+        let mode = capyctl_launchers::database_permission_repair(&metadata, uid).unwrap();
+        assert!(validate_database_metadata(path, uid, &metadata, mode).is_ok());
+        assert!(validate_database_metadata(path, uid, &directory, mode).is_err());
+        fs::hard_link(&database, root.path().join("alias.db")).unwrap();
+        let linked = fs::symlink_metadata(&database).unwrap();
+        assert!(capyctl_launchers::database_permission_repair(&linked, uid).is_none());
+        assert!(validate_database_metadata(path, uid, &linked, mode).is_err());
+    }
 }

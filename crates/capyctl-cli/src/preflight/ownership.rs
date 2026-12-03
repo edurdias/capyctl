@@ -10,10 +10,23 @@ use serde_json::{json, Value};
 use super::readonly::same;
 
 fn proc_text(path: &str) -> io::Result<String> {
-    // procfs has no persistent access times. Do not use an ordinary file read
-    // for any of the caller's state or config files.
+    // Resolve from a verified procfs descriptor without mount crossings, so a
+    // masked /proc/locks is unknown, never an empty table or an atime read.
+    let relative = path.strip_prefix("/proc/").ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a procfs evidence path",
+        )
+    })?;
+    let resolved;
+    let relative = if let Some(suffix) = relative.strip_prefix("self/") {
+        resolved = format!("{}/{suffix}", std::process::id());
+        resolved.as_str()
+    } else {
+        relative
+    };
     let mut text = String::new();
-    fs::File::open(path)?.read_to_string(&mut text)?;
+    super::readonly::proc_file(Path::new(relative))?.read_to_string(&mut text)?;
     Ok(text)
 }
 
@@ -139,6 +152,7 @@ fn complete_visibility() -> bool {
 pub(super) struct Observation {
     pub(super) value: Value,
     pub(super) refusal: Option<(&'static str, String)>,
+    pub(super) exit: u8,
     lock: Option<fs::Metadata>,
     identity_available: bool,
     changed: bool,
@@ -167,10 +181,25 @@ impl Observation {
     }
 }
 
+fn unavailable(mut observation: Observation, error: io::Error) -> Observation {
+    let failure = super::readonly::Failure::io(error);
+    observation.exit = if failure.exit == 13 { 13 } else { 6 };
+    observation.refusal = Some((
+        if observation.exit == 13 {
+            failure.code
+        } else {
+            "ownership_unavailable"
+        },
+        failure.detail,
+    ));
+    observation
+}
+
 pub(super) fn observe(path: &Path) -> Observation {
     let mut observation = Observation {
         value: json!({"state":"unknown"}),
         refusal: None,
+        exit: 6,
         lock: None,
         identity_available: false,
         changed: false,
@@ -182,23 +211,17 @@ pub(super) fn observe(path: &Path) -> Observation {
     observation.lock = match super::readonly::metadata(path) {
         Ok(metadata) => Some(metadata),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return unknown(observation, "ownership_unavailable", error.to_string()),
+        Err(error) => return unavailable(observation, error),
     };
     observation.identity_available = true;
     let locks = match proc_text("/proc/locks") {
         Ok(locks) => locks,
-        Err(error) => {
-            return unknown(
-                observation,
-                "ownership_unavailable",
-                format!("kernel lock information is inaccessible: {error}"),
-            )
-        }
+        Err(error) => return unavailable(observation, error),
     };
     let identity = match observation.lock.as_ref() {
         Some(metadata) => match kernel_identity(path, metadata) {
             Ok(identity) => Some(identity),
-            Err(error) => return unknown(observation, "ownership_unavailable", error.to_string()),
+            Err(error) => return unavailable(observation, error),
         },
         None => None,
     };
@@ -315,6 +338,7 @@ mod tests {
         let observation = |value, refusal, changed| Observation {
             value,
             refusal,
+            exit: 6,
             lock: None,
             identity_available: true,
             changed,

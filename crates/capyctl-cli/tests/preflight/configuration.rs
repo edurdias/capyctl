@@ -72,36 +72,88 @@ fn invalid_field(value: &Value, field: &str) {
 }
 
 #[test]
+fn explicit_first_credentials_allow_only_the_expected_root_repair() {
+    let parent = fixture();
+    let root = parent.path().join("state");
+    mkdir(&root);
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o770)).unwrap();
+    let config = document(parent.path(), &standalone());
+    let (value, status) = checked_invocation(
+        parent.path(),
+        &mut invocation(parent.path(), &root, &config, "standalone"),
+    );
+    determinate_exit(&value, status);
+    assert!(value["path"]["would_repair_permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|repair| repair["current_mode"] == "0770" && repair["required_mode"] == "0700"));
+    mkdir(&root.join("identity"));
+    file(&root.join("identity/credentials"), b"existing credentials");
+    let (value, status) = checked_invocation(
+        parent.path(),
+        &mut invocation(parent.path(), &root, &config, "standalone"),
+    );
+    assert_eq!(status, 2, "{value}");
+    assert!(code(&value, "unsafe_state_path"));
+}
+
+#[test]
+fn server_does_not_predict_standalone_permission_repairs() {
+    let parent = fixture();
+    let root = parent.path().join("state");
+    let path = root.join("srv.sqlite3");
+    database(&path, 66, true);
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    let config = parent.path().join("server.yaml");
+    file(
+        &config,
+        capyctl_config::remote_roles::ServerConfig::template(&root),
+    );
+    let (value, status) = checked_invocation(
+        parent.path(),
+        &mut invocation(parent.path(), &root, &config, "server"),
+    );
+    assert_eq!(status, 2, "{value}");
+    assert!(code(&value, "unsafe_state_path"));
+    assert_eq!(
+        value["path"]["would_repair_permissions"],
+        serde_json::json!([])
+    );
+}
+
+#[test]
 fn standalone_runtime_bounds_are_checked_without_changing_aged_metadata() {
     for (section, field, value) in [
         (
             "server",
-            "switching.drain_timeout",
+            "server.switching.drain_timeout",
             serde_json::json!({"switching": {"drain_timeout": "0s"}}),
         ),
         (
             "server",
-            "switching.drain_timeout",
+            "server.switching.drain_timeout",
             serde_json::json!({"switching": {"drain_timeout": "601s"}}),
         ),
         (
             "server",
-            "lifecycle_defaults.ready_idle_timeout",
+            "server.lifecycle_defaults.ready_idle_timeout",
             serde_json::json!({"lifecycle_defaults": {"ready_idle_timeout": "0s"}}),
         ),
         (
             "server",
-            "lifecycle_defaults.parked_idle_timeout",
+            "server.lifecycle_defaults.parked_idle_timeout",
             serde_json::json!({"lifecycle_defaults": {"parked_idle_timeout": "169h"}}),
         ),
         (
             "server",
-            "observability.timing_header",
+            "server.observability.timing_header",
             serde_json::json!({"observability": {"timing_header": "not-a-boolean"}}),
         ),
         (
             "server",
-            "groups.stall_timeout",
+            "server.groups.stall_timeout",
             serde_json::json!({"groups": {"stall_timeout": "0s"}}),
         ),
         (
@@ -162,7 +214,7 @@ fn environment_overrides_yaml_and_last_cli_set_overrides_environment() {
     command.env("CAPYCTL_SET__SERVER__SWITCHING__DRAIN_TIMEOUT", "0s");
     let (value, status) = checked_invocation(parent.path(), &mut command);
     assert_eq!(status, 2, "{value}");
-    invalid_field(&value, "switching.drain_timeout");
+    invalid_field(&value, "server.switching.drain_timeout");
     command.args([
         "--set",
         "server.switching.drain_timeout=0s",
@@ -231,6 +283,7 @@ fn explicit_state_root_wins_over_named_environment_and_document_but_must_agree_w
 fn server_configuration_uses_the_same_generic_override_precedence() {
     let parent = fixture();
     let root = parent.path().join("state");
+    mkdir(&root);
     let config: Value =
         serde_json::from_str(&capyctl_config::remote_roles::ServerConfig::template(
             &parent.path().join("document-state"),
@@ -261,7 +314,7 @@ fn invalid_override_diagnostics_do_not_echo_values() {
     );
     let (value, status) = checked_invocation(parent.path(), &mut command);
     assert_eq!(status, 2, "{value}");
-    invalid_field(&value, "observability.timing_header");
+    invalid_field(&value, "server.observability.timing_header");
     assert!(!value.to_string().contains(sensitive));
 }
 
@@ -271,17 +324,17 @@ fn invalid_runtime_overrides_are_refused_even_when_defaults_would_be_generated()
         (
             "CAPYCTL_SET__SERVER__SWITCHING__DRAIN_TIMEOUT",
             "0s",
-            "switching.drain_timeout",
+            "server.switching.drain_timeout",
         ),
         (
             "CAPYCTL_SET__SERVER__OBSERVABILITY__TIMING_HEADER",
             "invalid",
-            "observability.timing_header",
+            "server.observability.timing_header",
         ),
         (
             "CAPYCTL_GROUP_STALL_TIMEOUT",
             "0s",
-            "CAPYCTL_GROUP_STALL_TIMEOUT",
+            "server.groups.stall_timeout",
         ),
     ] {
         let parent = fixture();
@@ -355,7 +408,7 @@ fn config_environment_is_used_unless_explicit_config_wins() {
         .env("TMPDIR", parent.path().join("must-not-create-temp"));
     let (value, status) = checked_invocation(parent.path(), &mut command);
     assert_eq!(status, 2, "{value}");
-    invalid_field(&value, "switching.drain_timeout");
+    invalid_field(&value, "server.switching.drain_timeout");
     command.env("CAPYCTL_CONFIG", &explicit);
     let (value, status) = checked_invocation(parent.path(), &mut command);
     assert!(configuration_valid(&value), "{value}");
@@ -414,6 +467,9 @@ fn relative_state_and_config_paths_resolve_without_access_changes() {
         let (value, status) = checked_invocation(parent.path(), &mut command);
         assert!(configuration_valid(&value), "{value}");
         assert_eq!(value["state_dir"], root.to_str().unwrap());
+        if !inspection_visible(&value, status) {
+            continue;
+        }
         assert_eq!(value["store"]["stamp"], 66);
         assert_eq!(value["store"]["read_basis"], "immutable_main");
         assert_eq!(
@@ -428,4 +484,112 @@ fn relative_state_and_config_paths_resolve_without_access_changes() {
         );
         determinate_exit(&value, status);
     }
+}
+
+// T01 T03: an empty named-config environment is absent, as it is at start.
+#[test]
+fn empty_config_environment_uses_implicit_defaults() {
+    let parent = fixture();
+    let root = parent.path().join("state");
+    let mut command = support::capyctl();
+    command
+        .args(["preflight", "--role", "standalone", "--state-dir"])
+        .arg(&root)
+        .arg("--json")
+        .env("CAPYCTL_CONFIG", "")
+        .env("HOME", parent.path())
+        .env("XDG_CONFIG_HOME", parent.path().join("legacy"));
+    let (value, status) = checked_invocation(parent.path(), &mut command);
+    assert!(value["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|check| check["code"] == "configuration_would_generate"));
+    determinate_exit(&value, status);
+}
+
+// T03: startup validates the saved standalone document before overrides.
+#[test]
+fn overrides_cannot_repair_an_invalid_saved_document() {
+    let parent = fixture();
+    let root = parent.path().join("state");
+    let mut config = standalone();
+    config["server"]["switching"] = serde_json::json!({"drain_timeout": "not-a-duration"});
+    let path = document(parent.path(), &config);
+    let mut command = invocation(parent.path(), &root, &path, "standalone");
+    command.args(["--set", "server.switching.drain_timeout=2s"]);
+    let (value, status) = checked_invocation(parent.path(), &mut command);
+    assert_eq!(status, 2, "{value}");
+    assert!(code(&value, "invalid_config"));
+}
+
+// T03 T37: server bootstrap and initialized-state checks are distinct.
+#[test]
+fn server_missing_named_state_and_existing_implicit_identity_are_refused() {
+    let parent = fixture();
+    let root = parent.path().join("state");
+    let path = parent.path().join("server.yaml");
+    file(
+        &path,
+        capyctl_config::remote_roles::ServerConfig::template(&root),
+    );
+    let (value, status) = checked_invocation(
+        parent.path(),
+        &mut invocation(parent.path(), &root, &path, "server"),
+    );
+    assert_eq!(status, 2, "{value}");
+    assert_eq!(value["path"]["safe"], false);
+    assert!(code(&value, "unsafe_state_path"));
+    mkdir(&root.join("identity"));
+    file(&root.join("identity/server-credentials.json"), b"not read");
+    let mut command = support::capyctl();
+    command
+        .args(["preflight", "--role", "server", "--state-dir"])
+        .arg(&root)
+        .arg("--json")
+        .env("HOME", parent.path());
+    let (value, status) = checked_invocation(parent.path(), &mut command);
+    assert_eq!(status, 2, "{value}");
+    assert!(value["refusals"].as_array().unwrap().iter().any(|refusal| {
+        refusal["code"] == "invalid_config"
+            && refusal["detail"] == "Server identity already exists; use its saved configuration"
+    }));
+}
+
+// T03 T37: unused registrations cannot refuse a server or require a legacy copy.
+#[test]
+fn unused_registration_links_do_not_make_copy_predictions_unknown() {
+    let parent = fixture();
+    let root = parent.path().join("state");
+    mkdir(&root);
+    let server = parent.path().join("server.yaml");
+    file(
+        &server,
+        capyctl_config::remote_roles::ServerConfig::template(&root),
+    );
+    for name in ["engines.yaml", "custom-engines.yaml"] {
+        std::os::unix::fs::symlink(parent.path().join("missing"), root.join(name)).unwrap();
+    }
+    let (value, status) = checked_invocation(
+        parent.path(),
+        &mut invocation(parent.path(), &root, &server, "server"),
+    );
+    assert!(!code(&value, "registration_presence_unknown"), "{value}");
+    assert_eq!(value["registrations"][0]["would_copy"], false);
+    determinate_exit(&value, status);
+    for name in ["engines.yaml", "custom-engines.yaml"] {
+        fs::remove_file(root.join(name)).unwrap();
+        file(&root.join(name), b"not read");
+        std::os::unix::fs::symlink(parent.path().join("missing"), parent.path().join(name))
+            .unwrap();
+    }
+    let config = document(parent.path(), &standalone());
+    let (value, status) = checked_invocation(
+        parent.path(),
+        &mut invocation(parent.path(), &root, &config, "standalone"),
+    );
+    assert!(!code(&value, "registration_presence_unknown"), "{value}");
+    assert_eq!(value["registrations"][0]["legacy_exists"], Value::Null);
+    assert_eq!(value["registrations"][0]["would_copy"], false);
+    determinate_exit(&value, status);
 }

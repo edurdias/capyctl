@@ -9,6 +9,8 @@ refusals still produce the complete report, with exit precedence 13, 5, 2, 6.
 I apply startup's configuration selection and override precedence, including
 `CAPYCTL_CONFIG` and `--set`, and share its pure runtime-setting checks.
 Missing implicit defaults are validated in memory, not generated.
+I describe the existing standalone permission repairs without doing them;
+server remains strict, and a prepared writable outer root stays refused.
 
 I inspect a closed store's main image with `immutable=1` through a no-atime,
 write-rejecting VFS. Missing or empty WAL permits a definite compatibility
@@ -26,16 +28,21 @@ literal metadata guarantee.
 
 I added T01/T03/T04/T33/T37 regression coverage for whole-tree and parent
 snapshots, access metadata, names, modes, sizes, hashes and sidecars across
-missing, empty, older/current/newer, lineage, unsafe-path, held-lock, live WAL
-and hot-journal cases, plus a read-only mount check when private mounts are
-permitted. CPU and Fake-engine tests are not engine or hardware qualification.
+missing, empty, older/current/newer, lineage, unsafe-path, held-lock, live WAL,
+hot-journal and planned-permission cases, plus a read-only mount check when
+private mounts are permitted. CPU and Fake-engine tests are not engine or
+hardware qualification.
+I still need the release's live engine and hardware checks; this offline
+inspection changes neither their status nor their qualification requirements.
 
 I kept this independent of issue #361's earlier-startup-lock change: neither
 requires the other, and neither changes a protocol, schema stamp, lock path or
 format, or durable session format (ADR 0017 §2). If both touch ownership
-composition, I retain the shared pure path validators and unchanged refusal
-messages alongside #361's staged ownership/store/session guard. Compatibility
-inspection remains the same pure decision used by normal migration startup.
+composition, I retain the shared pure metadata/startup-permission validators
+and unchanged messages alongside #361's staged guard and lock-access refusals.
+Standalone's existing repair scope and the server's strict rules remain
+distinct. Compatibility inspection remains the same pure decision used by
+normal migration startup.
 
 # Release note: Fixes
 

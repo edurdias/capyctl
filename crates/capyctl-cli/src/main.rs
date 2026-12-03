@@ -30,10 +30,6 @@ fn main() -> ExitCode {
             .state_dir
             .as_deref()
             .map(capyctl_cli::engine::absolute);
-        invocation.config =
-            capyctl_cli::engine::named_role_document(invocation.config.as_deref(), &|key| {
-                std::env::var(key).ok()
-            });
         let format = OutputFormat::resolve(
             invocation.format.as_deref(),
             invocation.output.as_deref(),

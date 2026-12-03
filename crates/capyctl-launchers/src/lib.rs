@@ -28,6 +28,7 @@ pub use spawn_policy::SpawnPolicy;
 pub use capyctl_adapters::protected::ProtectedLaunchDescriptors;
 pub use owned_launch::DurableProcessLaunch;
 pub use ownership::{
+    database_permission_repair, directory_permission_repair,
     validate_controller_lock_metadata, validate_controller_lock_path,
     validate_controller_lock_path_with, validate_controller_lock_path_with_repairable_root,
     ControllerLock,

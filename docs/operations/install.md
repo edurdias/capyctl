@@ -1653,6 +1653,8 @@ paths resolve lexically against the working directory without following
 symbolic links. I supply the same `--set` options and environment overrides
 that I will give startup. An absent implicit document is validated from its
 real template in memory, without generating it.
+Start-only named flags such as `--listen` are not preflight options; this
+check covers the document, `--set`, and environment settings only.
 
 I get the binary version, supported store range and maximum, existence,
 maximum migration stamp, released-v59 lineage, compatibility, pending count
@@ -1663,9 +1665,16 @@ inspected empty schema. Newer stores and stamps at least 59 missing
 different explanations. This checks lineage markers, not full integrity.
 The report also checks startup's normalized path, ancestor, symlink,
 ownership, mode and link-count rules. Missing directories are listed as
-would-need-creation. Current and legacy registration paths and would-copy
-decisions are shown without reading their contents or copying them. A symbolic
-link leaves its copy decision unknown; inspection does not follow it.
+would-need-creation. `path.would_repair_permissions` lists the octal current
+and required modes that an accepted standalone start would repair, without
+changing them. An initialized server keeps its strict permission requirements;
+implicit server initialization can prepare the root but not repair existing
+SQLite leaves. Standalone always repairs its `server` subdirectory; its outer
+root is repairable only for first-run generation or credentials, so an already
+prepared writable outer root remains unsafe. Current and legacy registration
+paths and would-copy decisions are shown without reading or copying them.
+An unneeded legacy copy is still `false` if its presence is unknown; a server
+never copies registrations. Links that matter to a copy decision stay unknown.
 
 The command creates or changes no directories, files, temporary files,
 permissions, migrations, sessions, secrets, registrations or runtime helpers.
@@ -1677,10 +1686,14 @@ The strict guarantee currently accepts ext2/3/4, XFS, Btrfs, tmpfs, ramfs and
 F2FS. I get `inspection_noatime_unavailable` before data reads on NFS, CIFS,
 FUSE, overlay or an unrecognized filesystem: a successful `O_NOATIME` open
 alone cannot prove that a server or stacked implementation preserves atime.
+`O_NOATIME` can also be refused for a document owned by another user even when
+ordinary reads are permitted; I get an unknown result, not a configuration refusal.
 It does not acquire the controller lock. I get `held` only from a matching
 device/inode flock in Linux `/proc/locks`, `observed_unheld` only with complete
-visibility, or `unknown` for restricted namespaces, inaccessible information
-or identity races. A lock file's existence is not liveness, and a visible PID
+visibility, or `unknown` for restricted namespaces, masked kernel evidence,
+inaccessible information or identity races. Kernel evidence is read from a
+verified procfs mount without following links or crossing child mounts.
+A lock file's existence is not liveness, and a visible PID
 is diagnostic, not an authorization token. I do not delete or recreate a
 lock file to clear an owner.
 

@@ -232,7 +232,7 @@ fn assert_not_quiescent(value: &Value, status: i32) {
         "{value}"
     );
 }
-fn determinate_exit(value: &Value, status: i32) {
+fn complete_visibility() -> bool {
     let initial = fs::metadata("/proc/self/ns/pid").unwrap().ino() == 0xEFFF_FFFC
         && fs::metadata("/proc/self/ns/user").unwrap().ino() == 0xEFFF_FFFD;
     let status_text = fs::read_to_string("/proc/self/status").unwrap();
@@ -240,15 +240,30 @@ fn determinate_exit(value: &Value, status: i32) {
         .lines()
         .find_map(|line| line.strip_prefix("NSpid:"))
         .map(|line| line.split_whitespace().count());
-    if initial && depth == Some(1) && fs::read_to_string("/proc/locks").is_ok() {
+    initial && depth == Some(1) && fs::read_to_string("/proc/locks").is_ok()
+}
+
+// Establish the environment independently, never accept a production
+// "unknown" as an excuse to skip definite assertions on an observable host.
+fn inspection_visible(value: &Value, status: i32) -> bool {
+    if complete_visibility() {
         assert_eq!(value["ownership"]["state"], "observed_unheld");
-        assert_eq!(status, 0);
+        true
     } else {
         assert_eq!(value["ownership"]["state"], "unknown");
+        assert_eq!(value["store"]["stamp"], Value::Null);
+        assert_eq!(value["store"]["compatibility"], "unknown");
         assert_eq!(status, 6);
         assert!(
             code(value, "ownership_visibility_restricted") || code(value, "ownership_unavailable")
         );
+        false
+    }
+}
+
+fn determinate_exit(value: &Value, status: i32) {
+    if inspection_visible(value, status) {
+        assert_eq!(status, 0);
     }
 }
 
@@ -258,6 +273,9 @@ fn absent_empty_and_existing_empty_database_leave_parent_and_tree_unchanged() {
     let parent = fixture();
     let root = parent.path().join("state");
     let (value, status) = checked(parent.path(), &root, &[]);
+    if !inspection_visible(&value, status) {
+        return;
+    }
     assert_eq!(value["store"]["exists"], false);
     assert_eq!(value["store"]["stamp"], Value::Null);
     assert_eq!(value["store"]["compatibility"], "new");
@@ -305,12 +323,32 @@ fn current_older_newer_and_prerelease_lineage_are_non_writing() {
         assert_eq!(&header[18..20], &[2, 2]);
         assert!(!root.join("server/srv.sqlite3-wal").exists());
         assert!(!root.join("server/srv.sqlite3-shm").exists());
+        mkdir(&root.join("config"));
+        file(
+            &root.join("config/standalone.yaml"),
+            capyctl_config::defaults::render_standalone(&root),
+        );
+        fs::set_permissions(root.join("server"), fs::Permissions::from_mode(0o775)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         age_access(&path);
         age_access(parent.path());
         let (value, status) = checked(parent.path(), &root, &[]);
+        if !inspection_visible(&value, status) {
+            continue;
+        }
         assert_eq!(value["store"]["stamp"], stamp, "{value}");
         assert_eq!(value["store"]["compatibility"], compatibility, "{value}");
         assert_eq!(value["binary"]["store_max"], 66);
+        assert!(value["path"]["would_repair_permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|repair| repair["current_mode"] == "0644" && repair["required_mode"] == "0600"));
+        assert!(value["path"]["would_repair_permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|repair| repair["current_mode"] == "0775" && repair["required_mode"] == "0700"));
         if expected_exit == 0 {
             determinate_exit(&value, status);
         } else {
@@ -352,8 +390,19 @@ fn unsafe_ancestors_leaves_links_and_normalization_are_refused_without_repair() 
     let parent = fixture();
     let root = parent.path().join("state");
     database(&root.join("server/srv.sqlite3"), 67, true);
+    mkdir(&root.join("config"));
+    file(
+        &root.join("config/standalone.yaml"),
+        capyctl_config::defaults::render_standalone(&root),
+    );
     fs::set_permissions(&root, fs::Permissions::from_mode(0o770)).unwrap();
     let (value, status) = checked(parent.path(), &root, &[]);
+    if !complete_visibility() {
+        assert_eq!(status, 2);
+        assert_eq!(value["path"]["safe"], false);
+        assert_eq!(value["store"]["compatibility"], "unknown");
+        return;
+    }
     assert_eq!(
         status, 5,
         "incompatibility takes precedence over unsafe path"
@@ -376,8 +425,14 @@ fn unsafe_ancestors_leaves_links_and_normalization_are_refused_without_repair() 
         fs::Permissions::from_mode(0o640),
     )
     .unwrap();
-    let (value, _) = checked(parent.path(), &root, &[]);
-    assert!(code(&value, "unsafe_state_path"));
+    let (value, status) = checked(parent.path(), &root, &[]);
+    assert_eq!(status, 5);
+    assert!(!code(&value, "unsafe_state_path"));
+    assert!(value["path"]["would_repair_permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|repair| repair["current_mode"] == "0640"));
     fs::set_permissions(
         root.join("server/srv.sqlite3"),
         fs::Permissions::from_mode(0o600),
@@ -414,11 +469,16 @@ fn held_and_unheld_kernel_locks_do_not_change_files() {
     age_access(parent.path());
     let path = root.join("server/controller.lock");
     file(&path, b"retained lock contents");
-    let lock = OpenOptions::new().read(true).open(&path).unwrap();
-    assert_eq!(
-        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-        0
-    );
+    let mut holder = spawn_writer(&path, "controller");
+    let mut lines = std::io::BufReader::new(holder.0.stdout.take().unwrap());
+    loop {
+        use std::io::BufRead;
+        let mut line = String::new();
+        assert_ne!(lines.read_line(&mut line).unwrap(), 0);
+        if line.contains("controller-ready") {
+            break;
+        }
+    }
     let (value, status) = checked(parent.path(), &root, &[]);
     if filesystem_magic(&path) == 0x9123_683e {
         // T04 T33: the kernel tuple cannot identify a Btrfs subvolume;
@@ -430,13 +490,49 @@ fn held_and_unheld_kernel_locks_do_not_change_files() {
     } else {
         assert_not_quiescent(&value, status);
         assert_eq!(value["ownership"]["state"], "held");
+        assert_eq!(value["ownership"]["pid"], holder.0.id());
         assert!(code(&value, "controller_owned"));
     }
-    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_UN) }, 0);
+    assert!(holder.0.try_wait().unwrap().is_none());
+    holder.release();
     let (value, status) = checked(parent.path(), &root, &[]);
+    if !inspection_visible(&value, status) {
+        return;
+    }
     assert_eq!(value["store"]["stamp"], 66);
     assert_ne!(value["ownership"]["state"], "held");
     determinate_exit(&value, status);
+}
+
+// T03 T37: an unsafe ancestor has the same refusal as startup, independently
+// of compatibility refusals, and inspection does not repair that ancestor.
+#[test]
+fn unsafe_ancestor_has_startups_exact_message_and_exit_without_writes() {
+    let parent = fixture();
+    let root = parent.path().join("state");
+    let store = root.join("server/srv.sqlite3");
+    mkdir(store.parent().unwrap());
+    drop(capyctl_store::Store::open(&store).unwrap());
+    fs::set_permissions(parent.path(), fs::Permissions::from_mode(0o770)).unwrap();
+    let expected =
+        capyctl_launchers::validate_controller_lock_path(&root.join("server/controller.lock"))
+            .unwrap_err()
+            .to_string();
+    age_access(&store);
+    age_access(parent.path());
+    let (value, status) = checked(parent.path(), &root, &[]);
+    assert_eq!(status, 2, "{value}");
+    assert_eq!(value["path"]["safe"], false);
+    if complete_visibility() {
+        assert_eq!(value["store"]["stamp"], 66);
+        assert_eq!(value["store"]["compatibility"], "compatible");
+    } else {
+        assert_eq!(value["store"]["stamp"], Value::Null);
+        assert_eq!(value["store"]["compatibility"], "unknown");
+    }
+    assert!(value["refusals"].as_array().unwrap().iter().any(|refusal| {
+        refusal["code"] == "unsafe_state_path" && refusal["detail"] == expected
+    }));
 }
 
 // T03 T37: config is read without generation, probing or access-time changes;
@@ -489,7 +585,9 @@ fn config_registration_presence_and_text_json_follow_the_offline_contract() {
     assert_eq!(tree(parent.path()), before);
     let text = String::from_utf8(text.stdout).unwrap();
     assert!(text.starts_with("State preflight"));
-    assert!(text.contains("would migrate from 58 to 66 (8 migrations)"));
+    if complete_visibility() {
+        assert!(text.contains("would migrate from 58 to 66 (8 migrations)"));
+    }
     assert!(text.contains("not authorization to start models"));
     file(
         &config,
@@ -566,6 +664,9 @@ fn live_and_crashed_wal_never_return_a_stale_main_file_stamp() {
     // A clean close checkpoints the main image; no caller-side copy or
     // special command mode is needed to inspect the now-stopped store.
     let (value, status) = checked(parent.path(), &root, &[]);
+    if !inspection_visible(&value, status) {
+        return;
+    }
     assert_eq!(value["store"]["read_basis"], "immutable_main");
     assert_eq!(value["store"]["stamp"], 67);
     assert_eq!(status, 5);
@@ -588,6 +689,9 @@ fn server_role_and_uri_special_characters_keep_the_same_read_only_boundary() {
         .unwrap();
     assert_eq!(tree(parent.path()), before);
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    if !inspection_visible(&value, output.status.code().unwrap()) {
+        return;
+    }
     assert_eq!(
         value["store"]["path"],
         root.join("srv.sqlite3").to_str().unwrap()
@@ -626,6 +730,9 @@ fn readonly_filesystem_is_inspected_without_writes_when_namespaces_are_allowed()
         return;
     }
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    if !inspection_visible(&value, output.status.code().unwrap()) {
+        return;
+    }
     assert_eq!(value["store"]["stamp"], 66, "{value}");
     assert_eq!(value["store"]["compatibility"], "compatible");
 }
@@ -652,12 +759,39 @@ fn cleanly_closed_current_wal_store_is_definite_without_creating_sidecars() {
             age_access(&wal);
         }
         let (value, status) = checked(parent.path(), &root, &[]);
+        if !inspection_visible(&value, status) {
+            continue;
+        }
         assert_eq!(value["store"]["read_basis"], "immutable_main");
         assert_eq!(value["store"]["stamp"], 66);
         assert_eq!(value["store"]["lineage"], "released");
         assert_eq!(value["store"]["compatibility"], "compatible");
         determinate_exit(&value, status);
     }
+}
+
+#[test]
+fn first_run_root_repairs_are_predictions_and_trailing_slashes_are_supported() {
+    let parent = fixture();
+    let root = parent.path().join("state");
+    mkdir(&root);
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o770)).unwrap();
+    let (value, status) = checked(parent.path(), &root.join(""), &[]);
+    determinate_exit(&value, status);
+    assert_eq!(value["path"]["safe"], true);
+    assert!(value["path"]["would_repair_permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|repair| repair["current_mode"] == "0770" && repair["required_mode"] == "0700"));
+    mkdir(&root.join("config"));
+    file(
+        &root.join("config/standalone.yaml"),
+        capyctl_config::defaults::render_standalone(&root),
+    );
+    let (value, status) = checked(parent.path(), &root, &[]);
+    assert_eq!(status, 2, "{value}");
+    assert!(code(&value, "unsafe_state_path"));
 }
 
 // T03 T37: even an unrepresentable/unsafe path must produce the normal JSON
@@ -749,7 +883,7 @@ fn aged_intermediate_links_never_change_parent_or_tree_access_times() {
     std::os::unix::fs::symlink(&target, &implicit_config).unwrap();
     age_link(&implicit_config);
     let (_, status) = checked(parent.path(), &root, &[]);
-    assert_eq!(status, 2);
+    assert_eq!(status, 6);
     fs::remove_file(&implicit_config).unwrap();
     let link = parent.path().join("linked");
     std::os::unix::fs::symlink(&target, &link).unwrap();
@@ -759,7 +893,7 @@ fn aged_intermediate_links_never_change_parent_or_tree_access_times() {
         &root,
         &["--config", link.join("standalone.yaml").to_str().unwrap()],
     );
-    assert_eq!(status, 2);
+    assert_eq!(status, 6);
     for index in [0, 1] {
         assert_eq!(value["registrations"][index]["would_copy"], Value::Null);
     }
@@ -837,6 +971,11 @@ fn unsupported_filesystem_returns_named_unknown_without_reading() {
     let root = parent.path().join("state");
     database(&root.join("server/srv.sqlite3"), 66, true);
     let (value, status) = checked(parent.path(), &root, &[]);
+    if !complete_visibility() {
+        assert_eq!(status, 6);
+        assert_eq!(value["ownership"]["state"], "unknown");
+        return;
+    }
     assert_eq!(status, 6);
     assert!(code(&value, "inspection_noatime_unavailable"));
     assert_eq!(value["store"]["stamp"], Value::Null);
@@ -852,6 +991,16 @@ fn preflight_writer_child() {
         return;
     };
     let mode = std::env::var("CAPYCTL_PREFLIGHT_WRITER_MODE").unwrap();
+    if mode == "controller" {
+        let guard = capyctl_launchers::ControllerLock::acquire(Path::new(&path)).unwrap();
+        println!("controller-ready");
+        std::io::stdout().flush().unwrap();
+        let mut byte = [0];
+        std::io::stdin().read_exact(&mut byte).unwrap();
+        assert_eq!(byte, [b'r']);
+        drop(guard);
+        return;
+    }
     let connection = Connection::open(Path::new(&path)).unwrap();
     connection
         .busy_timeout(std::time::Duration::from_secs(20))
@@ -1047,5 +1196,68 @@ fn pending_and_exclusive_writer_processes_never_publish_a_stale_stamp() {
             reader.release();
         }
         writer.release();
+    }
+}
+
+// T04 T33 T37: even complete namespace IDs cannot make a masked lock table
+// authoritative. Namespace/mount cases are conditional on local permission.
+#[test]
+fn masked_or_namespaced_kernel_lock_evidence_is_unknown_without_file_access() {
+    let parent = fixture();
+    let root = parent.path().join("state");
+    mkdir(&root.join("server"));
+    drop(capyctl_store::Store::open(&root.join("server/srv.sqlite3")).unwrap());
+    let mask = parent.path().join("masked-locks");
+    file(&mask, b"");
+    age_access(&mask);
+    for restricted_namespace in [false, true] {
+        let before = tree(parent.path());
+        let mut command = std::process::Command::new("unshare");
+        support::isolate(&mut command);
+        command.arg("--mount");
+        if restricted_namespace {
+            command.args(["--pid", "--fork", "--mount-proc"]);
+        }
+        let script = if restricted_namespace {
+            "exec \"$2\" preflight --role standalone --state-dir \"$3\" --json"
+        } else {
+            "mount --bind \"$1\" /proc/locks 2>/dev/null || exit 77; exec \"$2\" preflight --role standalone --state-dir \"$3\" --json"
+        };
+        let output = command
+            .args(["sh", "-c", script, "preflight-kernel-evidence"])
+            .arg(&mask)
+            .arg(support::capyctl().get_program())
+            .arg(&root)
+            .env("HOME", parent.path())
+            .env("XDG_CONFIG_HOME", parent.path().join("legacy"))
+            .output();
+        let output = match output {
+            Ok(output) => output,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("kernel evidence mount case unavailable: unshare not installed");
+                return;
+            }
+            Err(error) => panic!("{error}"),
+        };
+        assert_eq!(tree(parent.path()), before);
+        if output.status.code() == Some(77)
+            || String::from_utf8_lossy(&output.stderr).contains("Operation not permitted")
+        {
+            eprintln!("kernel evidence mount case unavailable: private namespace/mount denied");
+            continue;
+        }
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(6), "{value}");
+        assert_eq!(value["ownership"]["state"], "unknown");
+        assert_eq!(value["store"]["stamp"], Value::Null);
+        assert_eq!(value["store"]["compatibility"], "unknown");
+        assert!(code(
+            &value,
+            if restricted_namespace {
+                "ownership_visibility_restricted"
+            } else {
+                "ownership_unavailable"
+            }
+        ));
     }
 }

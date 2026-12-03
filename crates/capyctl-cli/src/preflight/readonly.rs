@@ -7,7 +7,7 @@ use std::fs::{File, Metadata};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileExt, MetadataExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,6 +29,7 @@ impl Failure {
             }
             io::ErrorKind::NotFound | io::ErrorKind::WouldBlock => ("inspection_changed", 6),
             io::ErrorKind::NotADirectory => ("unsafe_state_path", 2),
+            _ if error.raw_os_error() == Some(libc::ELOOP) => ("inspection_changed", 6),
             _ => ("inspection_io", 13),
         };
         Self {
@@ -105,6 +106,15 @@ pub(super) fn metadata(path: &Path) -> io::Result<Metadata> {
 }
 
 fn open_nofollow(path: &Path, flags: c_int) -> io::Result<File> {
+    open_nofollow_at(libc::AT_FDCWD, path, flags, false)
+}
+
+fn open_nofollow_at(
+    directory: c_int,
+    path: &Path,
+    flags: c_int,
+    same_mount: bool,
+) -> io::Result<File> {
     #[repr(C)]
     struct OpenHow {
         flags: u64,
@@ -118,12 +128,12 @@ fn open_nofollow(path: &Path, flags: c_int) -> io::Result<File> {
         flags: flags as u64,
         mode: 0,
         // Linux openat2: reject links anywhere, including raced-in parents.
-        resolve: 0x04 | 0x02,
+        resolve: 0x04 | 0x02 | if same_mount { 0x09 } else { 0 },
     };
     let descriptor = unsafe {
         libc::syscall(
             libc::SYS_openat2,
-            libc::AT_FDCWD,
+            directory,
             name.as_ptr(),
             &how,
             std::mem::size_of::<OpenHow>(),
@@ -157,6 +167,40 @@ pub(super) fn filesystem_magic(file: &File) -> io::Result<u64> {
         return Err(io::Error::last_os_error());
     }
     Ok(unsafe { filesystem.assume_init() }.f_type as u64)
+}
+
+/// Read kernel evidence only from this procfs mount, never a masked file.
+pub(super) fn proc_file(path: &Path) -> io::Result<File> {
+    let root = path_file(Path::new("/proc"))?;
+    if filesystem_magic(&root)? & 0xffff_ffff != 0x9fa0 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "kernel evidence is not on a verified procfs mount",
+        ));
+    }
+    let file = open_nofollow_at(
+        root.as_raw_fd(),
+        path,
+        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+        true,
+    )
+    .map_err(|error| {
+        if matches!(error.raw_os_error(), Some(libc::EXDEV | libc::ELOOP)) {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "kernel evidence crosses a mount or symbolic link",
+            )
+        } else {
+            error
+        }
+    })?;
+    if filesystem_magic(&file)? & 0xffff_ffff != 0x9fa0 || !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "kernel evidence is not a regular procfs file",
+        ));
+    }
+    Ok(file)
 }
 
 // No fallback: read(2) and pread(2) must not update access metadata.
@@ -206,6 +250,7 @@ pub(super) fn same(a: &Metadata, b: &Metadata) -> bool {
 
 struct Context {
     main: PathBuf,
+    expected: Metadata,
     error: Option<io::Error>,
 }
 
@@ -252,6 +297,18 @@ unsafe extern "C" fn open(
     }
     match open_noatime(path) {
         Ok(file) => {
+            match file.metadata() {
+                Ok(opened) if same(&context.expected, &opened) => {}
+                result => {
+                    context.error = Some(result.err().unwrap_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::WouldBlock,
+                            "database descriptor does not match the captured snapshot",
+                        )
+                    }));
+                    return ffi::SQLITE_CANTOPEN;
+                }
+            }
             ptr::write(
                 out.cast::<ReadFile>(),
                 ReadFile {
@@ -284,24 +341,29 @@ unsafe extern "C" fn read(
     count: c_int,
     offset: i64,
 ) -> c_int {
-    if count < 0 || offset < 0 {
+    if count < 0 || offset < 0 || offset.checked_add(i64::from(count)).is_none() {
         return ffi::SQLITE_IOERR_READ;
     }
     let h = handle(file);
-    let bytes = std::slice::from_raw_parts_mut(out.cast::<u8>(), count as usize);
+    // SQLite may supply uninitialized page-cache storage. Never form a Rust
+    // byte slice before pread has initialized it.
+    let count = count as usize;
     let mut done = 0;
-    while done < bytes.len() {
-        match h
-            .file
-            .read_at(&mut bytes[done..], offset as u64 + done as u64)
-        {
-            Ok(0) => {
-                bytes[done..].fill(0);
-                return ffi::SQLITE_IOERR_SHORT_READ;
-            }
-            Ok(n) => done += n,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => {
+    while done < count {
+        let n = libc::pread(
+            h.file.as_raw_fd(),
+            out.cast::<u8>().add(done).cast(),
+            count - done,
+            offset + done as i64,
+        );
+        if n > 0 {
+            done += n as usize;
+        } else if n == 0 {
+            ptr::write_bytes(out.cast::<u8>().add(done), 0, count - done);
+            return ffi::SQLITE_IOERR_SHORT_READ;
+        } else {
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
                 (*h.context).error = Some(error);
                 return ffi::SQLITE_IOERR_READ;
             }
@@ -433,7 +495,7 @@ struct Registered {
     context: Box<Context>,
 }
 impl Registered {
-    fn new(path: &Path) -> Result<Self, Failure> {
+    fn new(path: &Path, expected: &Metadata) -> Result<Self, Failure> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let name = CString::new(format!(
             "capyctl-preflight-{}",
@@ -442,6 +504,7 @@ impl Registered {
         .expect("numeric name");
         let mut context = Box::new(Context {
             main: path.to_path_buf(),
+            expected: expected.clone(),
             error: None,
         });
         unsafe {
@@ -519,8 +582,11 @@ unsafe extern "C" fn authorize(
     }
 }
 
-pub(super) fn inspect(path: &Path) -> Result<migrations::SchemaMetadata, Failure> {
-    let mut registered = Registered::new(path)?;
+pub(super) fn inspect(
+    path: &Path,
+    expected: &Metadata,
+) -> Result<migrations::SchemaMetadata, Failure> {
+    let mut registered = Registered::new(path, expected)?;
     // URI encoding prevents a filename containing '?' or '#' from injecting
     // options. The caller establishes that the closed main DB is authoritative.
     let mut uri = String::from("file:");
@@ -629,6 +695,48 @@ mod tests {
         let failure = Failure::io(io::Error::from_raw_os_error(libc::ENOTDIR));
         assert_eq!(failure.code, "unsafe_state_path");
         assert_eq!(failure.exit, 2);
+        let failure = Failure::io(io::Error::from_raw_os_error(libc::ELOOP));
+        assert_eq!(failure.code, "inspection_changed");
+        assert_eq!(failure.exit, 6);
+        let failure = Failure::io(io::Error::from_raw_os_error(libc::EIO));
+        assert_eq!(failure.code, "inspection_io");
+        assert_eq!(failure.exit, 13);
+    }
+
+    // T33 T37: SQLite hands xRead uninitialized storage; short reads must
+    // initialize the complete output, including the required zero-filled tail.
+    #[test]
+    fn raw_sqlite_read_initializes_a_short_page() {
+        use std::io::Write;
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(b"abc").unwrap();
+        let mut context = Context {
+            main: PathBuf::new(),
+            expected: file.metadata().unwrap(),
+            error: None,
+        };
+        let mut handle = ReadFile {
+            base: ffi::sqlite3_file { pMethods: &METHODS },
+            file,
+            context: &mut context,
+        };
+        let mut out = [std::mem::MaybeUninit::<u8>::uninit(); 8];
+        let result = unsafe { read(&mut handle.base, out.as_mut_ptr().cast(), 8, 0) };
+        assert_eq!(result, ffi::SQLITE_IOERR_SHORT_READ);
+        assert_eq!(
+            out.map(|byte| unsafe { byte.assume_init() }),
+            *b"abc\0\0\0\0\0"
+        );
+        assert!(context.error.is_none());
+    }
+
+    // T04 T37: self is a procfs symlink, not a permitted evidence shortcut.
+    #[test]
+    fn proc_evidence_rejects_links_before_reading() {
+        assert!(proc_file(Path::new("locks")).is_ok());
+        let error = proc_file(Path::new("self/status")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert!(proc_file(Path::new("../etc/passwd")).is_err());
     }
 
     // T37: flags/query_only are not the write boundary; every VFS mutation
@@ -668,8 +776,12 @@ mod tests {
                 ffi::SQLITE_IOERR_ACCESS
             );
         }
-        let mut registered = Registered::new(Path::new("/home/me/state/server/srv.sqlite3"))
-            .unwrap_or_else(|e| panic!("{}", e.detail));
+        let fixture = tempfile::tempdir().unwrap();
+        let mut registered = Registered::new(
+            Path::new("/home/me/state/server/srv.sqlite3"),
+            &metadata(fixture.path()).unwrap(),
+        )
+        .unwrap_or_else(|e| panic!("{}", e.detail));
         let mut storage = std::mem::MaybeUninit::<ReadFile>::uninit();
         let result = unsafe {
             open(
@@ -789,7 +901,9 @@ mod tests {
                 Some(directory)
             })
             .expect("preflight test prerequisite unmet: provide CAPYCTL_PREFLIGHT_TEST_ROOT on supported no-atime storage, or supported HOME/XDG_RUNTIME_DIR");
-        let path = directory.path().join("store?#.sqlite3");
+        let image = directory.path().join("image");
+        fs::create_dir(&image).unwrap();
+        let path = image.join("store?#.sqlite3");
         let current = migrations::latest_version();
         for declaration in [
             "CREATE TABLE schema_migrations(version INTEGER);",
@@ -811,7 +925,8 @@ mod tests {
                     }
                     connection.close().unwrap();
                     let before = metadata(&path).unwrap();
-                    let actual = inspect(&path).unwrap_or_else(|error| panic!("{}", error.detail));
+                    let actual =
+                        inspect(&path, &before).unwrap_or_else(|error| panic!("{}", error.detail));
                     assert_eq!(
                         actual,
                         migrations::SchemaMetadata {
@@ -821,6 +936,23 @@ mod tests {
                         "{declaration} stamp={stamp} lineage={lineage}"
                     );
                     assert!(same(&before, &metadata(&path).unwrap()));
+                    if stamp == current && lineage {
+                        // Temporarily substitute B and then restore A: matching
+                        // outer stats must never authorize reading B's image.
+                        let saved = directory.path().join("saved.sqlite3");
+                        fs::rename(&image, &saved).unwrap();
+                        fs::create_dir(&image).unwrap();
+                        fs::write(&path, b"substituted database").unwrap();
+                        let replacement = metadata(&path).unwrap();
+                        let failure = inspect(&path, &before).expect_err("snapshot mismatch");
+                        assert_eq!(failure.code, "inspection_changed");
+                        assert_eq!(failure.exit, 6);
+                        assert!(same(&replacement, &metadata(&path).unwrap()));
+                        fs::remove_file(&path).unwrap();
+                        fs::remove_dir(&image).unwrap();
+                        fs::rename(saved, &image).unwrap();
+                        assert!(same(&before, &metadata(&path).unwrap()));
+                    }
                     for suffix in ["-wal", "-shm", "-journal"] {
                         let sidecar = path.with_file_name(format!("store?#.sqlite3{suffix}"));
                         assert_eq!(

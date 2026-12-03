@@ -13,17 +13,35 @@ fn reject(at: &Path, why: &str) -> io::Error {
 // O_PATH retains unreadable directories/files without needing access that
 // 0.2.0 repaired. Linux procfs resolves this held descriptor, not the original
 // mutable pathname. Allocate only when an actual permission repair is needed.
-fn repair_mode(file: &File, metadata: &std::fs::Metadata, mode: u32) -> io::Result<()> {
+fn repair_mode(file: &File, mode: u32) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::PermissionsExt;
 
-    if metadata.mode() & 0o7777 != mode {
-        std::fs::set_permissions(
-            format!("/proc/self/fd/{}", file.as_raw_fd()),
-            std::fs::Permissions::from_mode(mode),
-        )?;
+    std::fs::set_permissions(
+        format!("/proc/self/fd/{}", file.as_raw_fd()),
+        std::fs::Permissions::from_mode(mode),
+    )
+}
+
+/// The exact directory decision performed under controller ownership.
+pub fn directory_permission_repair(
+    path: &Path,
+    metadata: &std::fs::Metadata,
+    uid: u32,
+) -> io::Result<Option<u32>> {
+    if !metadata.is_dir() || metadata.uid() != uid {
+        return Err(reject(path, "not a directory owned by you"));
     }
-    Ok(())
+    Ok((metadata.mode() & 0o7777 != 0o700).then_some(0o700))
+}
+
+/// The exact SQLite permission repair; unsafe leaves are left for validation.
+pub fn database_permission_repair(metadata: &std::fs::Metadata, uid: u32) -> Option<u32> {
+    (metadata.is_file()
+        && metadata.nlink() == 1
+        && metadata.uid() == uid
+        && metadata.mode() & 0o7777 != 0o600)
+        .then_some(0o600)
 }
 
 fn missing_directory_permission(at: &Path, permission: &str, mode: &str) -> io::Error {
@@ -284,10 +302,9 @@ impl ControllerLock {
                 )
                 .open(component)?;
             let before = opened.metadata()?;
-            if !before.is_dir() || before.uid() != service_uid {
-                return Err(reject(component, "not a directory owned by you"));
+            if let Some(mode) = directory_permission_repair(component, &before, service_uid)? {
+                repair_mode(&opened, mode)?;
             }
-            repair_mode(&opened, &before, 0o700)?;
             let named = std::fs::symlink_metadata(component)?;
             if named.dev() != before.dev() || named.ino() != before.ino() {
                 return Err(reject(
@@ -306,8 +323,8 @@ impl ControllerLock {
                 continue;
             };
             let metadata = opened.metadata()?;
-            if metadata.is_file() && metadata.nlink() == 1 && metadata.uid() == service_uid {
-                repair_mode(&opened, &metadata, 0o600)?;
+            if let Some(mode) = database_permission_repair(&metadata, service_uid) {
+                repair_mode(&opened, mode)?;
             }
         }
         Ok(())
@@ -318,6 +335,38 @@ impl ControllerLock {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn startup_repairs_stop_at_the_owner_held_root() {
+        let fixture = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(fixture.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+        let writable = std::fs::symlink_metadata(fixture.path()).unwrap();
+        std::fs::set_permissions(fixture.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let protected = std::fs::symlink_metadata(fixture.path()).unwrap();
+        let root = Path::new("/home/me/state");
+        let lock = Path::new("/home/me/state/server/controller.lock");
+        let metadata_at = |path: &Path| {
+            Ok(if path.starts_with(root) {
+                writable.clone()
+            } else {
+                protected.clone()
+            })
+        };
+        assert!(validate_controller_lock_path_with(lock, None, &metadata_at).is_err());
+        assert!(validate_controller_lock_path_with(lock, Some(root), &metadata_at).is_ok());
+        assert!(validate_controller_lock_path_with(
+            lock,
+            Some(Path::new("/home/me/state/")),
+            &metadata_at,
+        )
+        .is_ok());
+        let error = validate_controller_lock_path_with(lock, Some(root), &|_| Ok(writable.clone()))
+            .unwrap_err();
+        assert!(error.to_string().contains("/home/me:"));
+        assert!(error
+            .to_string()
+            .contains("writable by group or other users"));
+    }
 
     // T37 (found live 2026-10-03): a lock under a directory others may write
     // is refused naming that directory and the rule, not a bare "unsafe path".

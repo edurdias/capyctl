@@ -15,7 +15,7 @@ fn invalid(report: &mut Report, error: ConfigError) {
         "refused",
         "invalid_config",
         format!(
-            "role document is invalid at {} ({:?}); use validate config for document diagnostics",
+            "role document is invalid at {} ({}); use validate config for document diagnostics",
             error.path, error.code,
         ),
         2,
@@ -38,6 +38,10 @@ fn validate(
     overrides: &SettingOverrides,
     invocation: &Invocation,
 ) -> Result<(), ConfigError> {
+    if role == PreflightRole::Standalone {
+        // resolve_startup validates the saved document before applying overrides.
+        capyctl_config::strict_yaml::validate(text, ConfigKind::Standalone)?;
+    }
     let document = capyctl_config::parse_document(text)
         .and_then(|document| overrides.apply_and_validate(document))?;
     let env = |name: &str| std::env::var(name).ok();
@@ -99,7 +103,7 @@ pub(super) fn check(
     role: PreflightRole,
     named: Option<&Path>,
     invocation: &Invocation,
-) {
+) -> bool {
     let kind = match role {
         PreflightRole::Standalone => ConfigKind::Standalone,
         PreflightRole::Server => ConfigKind::Server,
@@ -112,7 +116,7 @@ pub(super) fn check(
         Ok(overrides) => overrides,
         Err(error) => {
             invalid(report, error);
-            return;
+            return false;
         }
     };
     let implicit = root.join("config").join(format!("{}.yaml", kind.as_str()));
@@ -128,7 +132,27 @@ pub(super) fn check(
                     "the explicit role document does not exist",
                     2,
                 );
-                return;
+                return false;
+            }
+            if role == PreflightRole::Server {
+                let credentials = root.join("identity/server-credentials.json");
+                match readonly::metadata(&credentials) {
+                    Ok(_) => {
+                        report.check(
+                            "configuration",
+                            "refused",
+                            "invalid_config",
+                            "Server identity already exists; use its saved configuration",
+                            2,
+                        );
+                        return false;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        report.io("configuration", error);
+                        return false;
+                    }
+                }
             }
             // Render only the real startup template in memory. This never calls
             // generation, reads entropy, or prepares a directory or credentials.
@@ -156,11 +180,24 @@ pub(super) fn check(
                 ),
                 Err(error) => invalid(report, error),
             }
-            return;
+            return true;
+        }
+        Err(error)
+            if error.kind() == io::ErrorKind::PermissionDenied
+                && error.to_string().contains("symbolic link") =>
+        {
+            report.check(
+                "configuration",
+                "unknown",
+                "inspection_noatime_unavailable",
+                "the role document traverses a symbolic link; inspection will not read it",
+                6,
+            );
+            return false;
         }
         Err(error) => {
             report.io("configuration", error);
-            return;
+            return false;
         }
     };
     if before.file_type().is_symlink() {
@@ -171,13 +208,13 @@ pub(super) fn check(
             "the role document is a symbolic link; inspection will not read it",
             6,
         );
-        return;
+        return false;
     }
     let mut file = match readonly::open_noatime(path) {
         Ok(file) => file,
         Err(error) => {
             report.io("configuration", error);
-            return;
+            return false;
         }
     };
     match file.metadata() {
@@ -190,11 +227,11 @@ pub(super) fn check(
                 "role document changed during inspection",
                 6,
             );
-            return;
+            return false;
         }
         Err(error) => {
             report.io("configuration", error);
-            return;
+            return false;
         }
     }
     let mut text = String::new();
@@ -210,7 +247,7 @@ pub(super) fn check(
         } else {
             report.io("configuration", error);
         }
-        return;
+        return false;
     }
     match readonly::metadata(path) {
         Ok(after) if readonly::same(&before, &after) => {}
@@ -222,11 +259,11 @@ pub(super) fn check(
                 "role document changed during inspection",
                 6,
             );
-            return;
+            return false;
         }
         Err(error) => {
             report.io("configuration", error);
-            return;
+            return false;
         }
     }
     match validate(
@@ -246,4 +283,5 @@ pub(super) fn check(
         ),
         Err(error) => invalid(report, error),
     }
+    false
 }

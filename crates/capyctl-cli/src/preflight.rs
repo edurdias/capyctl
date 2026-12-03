@@ -10,8 +10,12 @@ use std::path::{Path, PathBuf};
 
 use capyctl_controller::ownership::{
     validate_database_file_with, validate_directory_name, validate_directory_with,
+    validate_startup_database_file_with, validate_startup_directory_with,
 };
-use capyctl_launchers::{validate_controller_lock_metadata, validate_controller_lock_path_with};
+use capyctl_launchers::{
+    validate_controller_lock_metadata, validate_controller_lock_path_with,
+    validate_startup_lock_path_with,
+};
 use capyctl_store::migrations;
 use serde_json::{json, Value};
 
@@ -99,16 +103,14 @@ fn no_symlink_chain(path: &Path) -> io::Result<bool> {
 
 fn check_paths(
     report: &mut Report,
-    root: &Path,
     state: &Path,
     store_paths: &[&Path; 4],
     lock: &Path,
+    standalone: bool,
+    repairable_root: Option<&Path>,
 ) {
     let start = report.value["refusals"].as_array().expect("array").len();
     let uid = unsafe { libc::geteuid() };
-    if let Err(error) = validate_directory_name(root) {
-        report.io("state_path", error);
-    }
     if let Err(error) = validate_directory_name(state) {
         report.io("state_path", error);
     }
@@ -122,12 +124,34 @@ fn check_paths(
             Err(error) => report.io("state_path", error),
         }
     }
-    if exists(report, "state_directory", state) == Some(true) {
+    let directory_exists = exists(report, "state_directory", state);
+    if !standalone && repairable_root.is_none() && directory_exists == Some(false) {
         if let Err(error) = validate_directory_with(state, uid, &readonly::metadata) {
+            report.check(
+                "state_path",
+                "refused",
+                "unsafe_state_path",
+                error.to_string(),
+                2,
+            );
+        }
+    }
+    if directory_exists == Some(true) {
+        let validate = if standalone || repairable_root.is_some() {
+            validate_startup_directory_with
+        } else {
+            validate_directory_with
+        };
+        if let Err(error) = validate(state, uid, &readonly::metadata) {
             report.io("state_path", error);
         }
     }
-    if let Err(error) = validate_controller_lock_path_with(lock, &readonly::metadata) {
+    let lock_validation = if repairable_root.is_some() {
+        validate_startup_lock_path_with(lock, repairable_root, &readonly::metadata)
+    } else {
+        validate_controller_lock_path_with(lock, &readonly::metadata)
+    };
+    if let Err(error) = lock_validation {
         report.io("state_path", error);
     }
     match readonly::metadata(lock) {
@@ -140,8 +164,49 @@ fn check_paths(
         Err(error) => report.io("lock_path", error),
     }
     for path in store_paths {
-        if let Err(error) = validate_database_file_with(path, uid, &readonly::metadata) {
+        let validate = if standalone {
+            validate_startup_database_file_with
+        } else {
+            validate_database_file_with
+        };
+        if let Err(error) = validate(path, uid, &readonly::metadata) {
             report.io("store_path", error);
+        }
+    }
+    if standalone || repairable_root.is_some() {
+        let repairs = std::iter::once((state, 0o700))
+            .chain(
+                repairable_root
+                    .filter(|path| *path != state)
+                    .map(|path| (path, 0o700)),
+            )
+            .chain(
+                store_paths
+                    .iter()
+                    .filter(|_| standalone)
+                    .map(|path| (*path, 0o600)),
+            );
+        for (path, required) in repairs {
+            if let Ok(metadata) = readonly::metadata(path) {
+                let current = metadata.mode() & 0o7777;
+                if metadata.uid() == uid
+                    && (if required == 0o700 {
+                        metadata.is_dir()
+                    } else {
+                        metadata.is_file() && metadata.nlink() == 1
+                    })
+                    && current != required
+                {
+                    report.value["path"]["would_repair_permissions"]
+                        .as_array_mut()
+                        .expect("report array")
+                        .push(json!({
+                            "path": path.to_string_lossy(),
+                            "current_mode": format!("{current:04o}"),
+                            "required_mode": format!("{required:04o}"),
+                        }));
+                }
+            }
         }
     }
     missing.reverse();
@@ -181,10 +246,11 @@ fn registrations(report: &mut Report, root: &Path, role: PreflightRole, named: O
         config_home, custom_engines_beside, engines_path, legacy_engines_path,
     };
     use std::os::unix::fs::MetadataExt;
-    fn presence(report: &mut Report, path: &Path) -> Option<bool> {
+    fn presence(report: &mut Report, path: &Path, required: bool) -> Option<bool> {
         match readonly::metadata(path) {
             Ok(metadata) if metadata.is_file() && metadata.nlink() == 1 => Some(true),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Some(false),
+            _ if !required => None,
             _ => {
                 report.check("registrations", "unknown", "registration_presence_unknown",
                     format!("{} cannot be inspected as an unambiguous regular registration file without following links", path.display()), 6);
@@ -212,13 +278,17 @@ fn registrations(report: &mut Report, root: &Path, role: PreflightRole, named: O
                 path.clone()
             }
         });
-        let present = presence(report, &path);
-        let old_present = old.as_ref().and_then(|path| presence(report, path));
+        let relevant = role == PreflightRole::Standalone;
+        let present = presence(report, &path, relevant);
+        let old_present = old
+            .as_ref()
+            .and_then(|path| presence(report, path, relevant && present != Some(true)));
         let would_copy = match (present, old_present) {
+            _ if !relevant => Some(false),
+            (Some(true), _) => Some(false),
             (None, _) => None,
             (_, None) if old.is_some() => None,
-            (_, _) if role == PreflightRole::Server => Some(false),
-            (Some(true), _) | (_, Some(false)) => Some(false),
+            (_, Some(false)) => Some(false),
             (Some(false), Some(true)) => Some(old.as_ref() != Some(&path)),
             (Some(false), None) if old.is_none() => Some(false),
             _ => None,
@@ -299,7 +369,7 @@ fn record_ownership(report: &mut Report, observation: ownership::Observation) {
         } else {
             "refused"
         };
-        report.check("ownership", result, code, detail, 6);
+        report.check("ownership", result, code, detail, observation.exit);
     } else {
         report.check(
             "ownership",
@@ -311,7 +381,7 @@ fn record_ownership(report: &mut Report, observation: ownership::Observation) {
     }
 }
 
-fn store(report: &mut Report, state: &Path, paths: &[&Path; 4], lock: &Path) {
+fn store(report: &mut Report, state: &Path, paths: &[&Path; 4], lock: &Path, standalone: bool) {
     let owner_before = ownership::observe(lock);
     let before = paths.map(|path| PathSignature::capture(report, path));
     // Retain every ancestor's identity, including missing directories. A
@@ -333,7 +403,12 @@ fn store(report: &mut Report, state: &Path, paths: &[&Path; 4], lock: &Path) {
     let read = (|| {
         let uid = unsafe { libc::geteuid() };
         for path in paths {
-            if let Err(error) = validate_database_file_with(path, uid, &readonly::metadata) {
+            let validate = if standalone {
+                validate_startup_database_file_with
+            } else {
+                validate_database_file_with
+            };
+            if let Err(error) = validate(path, uid, &readonly::metadata) {
                 report.io("store", error);
                 return None;
             }
@@ -372,7 +447,10 @@ fn store(report: &mut Report, state: &Path, paths: &[&Path; 4], lock: &Path) {
             );
             return None;
         }
-        Some(readonly::inspect(paths[0]))
+        let PathSignature::Present(expected) = &before[0] else {
+            return None;
+        };
+        Some(readonly::inspect(paths[0], expected))
     })();
     let after = paths.map(|path| PathSignature::capture(report, path));
     let mut changed = before.iter().zip(&after).any(|(a, b)| !a.same(b));
@@ -397,13 +475,35 @@ fn store(report: &mut Report, state: &Path, paths: &[&Path; 4], lock: &Path) {
         }
     });
     let ownership_known = owner_before.observed_unheld() && owner_after.observed_unheld();
+    let ownership_changed = !owner_before.same_evidence(&owner_after);
     let not_quiescent = changed
-        || !owner_before.same_evidence(&owner_after)
+        || ownership_changed
         || owner_before.held()
         || owner_after.held()
         || needs_recovery(&before)
         || needs_recovery(&after);
-    record_ownership(report, owner_after);
+    if ownership_changed {
+        let evidence = json!({
+            "state": "unknown",
+            "observations": [owner_before.value, owner_after.value],
+        });
+        if owner_before.refusal.is_some() {
+            record_ownership(report, owner_before);
+        }
+        if owner_after.refusal.is_some() {
+            record_ownership(report, owner_after);
+        }
+        report.value["ownership"] = evidence;
+        report.check(
+            "ownership",
+            "unknown",
+            "ownership_changed",
+            "controller ownership evidence changed during inspection",
+            6,
+        );
+    } else {
+        record_ownership(report, owner_after);
+    }
     if not_quiescent {
         report.check(
             "store",
@@ -513,7 +613,7 @@ pub fn execute(
             "state_dir":root.to_string_lossy(),"role":name,
             "store":{"path":store_path.to_string_lossy(),"exists":null,"stamp":null,"lineage":"unknown",
                 "compatibility":"unknown","pending_migrations":null,"read_basis":"unavailable"},
-            "path":{"safe":null,"would_need_creation":[]},"ownership":{"state":"unknown"},
+            "path":{"safe":null,"would_need_creation":[],"would_repair_permissions":[]},"ownership":{"state":"unknown"},
             "registrations":[],"checks":[],"refusals":[],
             "limitations":[
                 "This is a snapshot, not a reservation: startup must recheck paths, compatibility and ownership.",
@@ -526,10 +626,38 @@ pub fn execute(
         }),
         exit: 0,
     };
-    check_paths(&mut report, root, &state, &store_paths, &lock);
-    configuration::check(&mut report, root, role, named.as_deref(), invocation);
+    let needs_generation =
+        configuration::check(&mut report, root, role, named.as_deref(), invocation);
+    let standalone = role == PreflightRole::Standalone;
+    // Borrow the normalized ancestor produced by ROOT/server, including ROOT/.
+    let normalized_root = state.parent().unwrap_or(root);
+    let first_credentials = standalone
+        && named.is_some()
+        && exists(&mut report, "store_path", &store_path) == Some(false)
+        && exists(
+            &mut report,
+            "credentials_path",
+            &crate::roles::credentials_path(root),
+        ) == Some(false);
+    let repairable_root = if standalone {
+        Some(if needs_generation || first_credentials {
+            normalized_root
+        } else {
+            state.as_path()
+        })
+    } else {
+        needs_generation.then_some(state.as_path())
+    };
+    check_paths(
+        &mut report,
+        &state,
+        &store_paths,
+        &lock,
+        standalone,
+        repairable_root,
+    );
     registrations(&mut report, root, role, named.as_deref());
-    store(&mut report, &state, &store_paths, &lock);
+    store(&mut report, &state, &store_paths, &lock, standalone);
     (report.value, report.exit)
 }
 
@@ -538,7 +666,7 @@ pub fn render(value: &Value) -> String {
     let mut text = crate::detail::record(
         "State preflight (snapshot only)",
         &json!({
-            "binary_version":value["binary"]["version"],"store_max":value["binary"]["store_max"],
+            "binary_version":value["binary"]["version"],"store_min":value["binary"]["store_min"],"store_max":value["binary"]["store_max"],
             "state_dir":value["state_dir"],"role":value["role"],"store":value["store"],
             "path":value["path"],"ownership":value["ownership"],"registrations":value["registrations"],
         }),

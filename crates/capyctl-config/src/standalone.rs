@@ -724,11 +724,19 @@ pub fn runtime_settings(
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<RuntimeSettings, ConfigError> {
     let server = &document["server"];
-    Ok(RuntimeSettings {
-        switch_drain_timeout: crate::remote_roles::switch_drain_timeout(server)?,
-        idle: crate::remote_roles::idle_timeouts(server)?,
-        timing_header: crate::remote_roles::timing_header(server)?,
-        groups: crate::remote_roles::server_groups(server)?.with_overrides(None, env)?,
+    let resolve = || {
+        Ok(RuntimeSettings {
+            switch_drain_timeout: crate::remote_roles::switch_drain_timeout(server)?,
+            idle: crate::remote_roles::idle_timeouts(server)?,
+            timing_header: crate::remote_roles::timing_header(server)?,
+            groups: crate::remote_roles::server_groups(server)?.with_overrides(None, env)?,
+        })
+    };
+    resolve().map_err(|mut error: ConfigError| {
+        if !error.path.starts_with("CAPYCTL_") {
+            error.path.insert_str(0, "server.");
+        }
+        error
     })
 }
 
