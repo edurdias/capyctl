@@ -5,9 +5,7 @@ question on 2026-10-27, and the answers are recorded below ("Owner decisions of
 2026-10-27"). Three answers differ from the recommendations: Open MPI and the CUDA 13.1
 toolkit are installed system-wide on host A (decision 4), the 1.3 and 1.4 pre-releases were
 originally intended for qualification in 0.2.0 (decision 7, §2a), and the engine kind is
-`tensorrt-llm` (decision 8). **Not supported by CapyCTL**, by the owner
-decision of 2026-12-03; removal is planned for the next minor release.
-The implementation is retained in 0.2.x, but no installation is accepted.
+`tensorrt-llm` (decision 8). **Current support:** see the 2026-12-03 amendment below.
 **Amends (with the implementation):** `SPEC.md` §1.1 (R01, supported engines), §9.4 (later
 backends), §20 (T49, live rows TR1–TR11 for 1.2.1, TR1a–TR11a for the 1.3 pre-release and
 TR1b–TR11b for the 1.4 pre-release); ADR 0018 §1 (a sixth installation kind: detection, the
@@ -24,11 +22,13 @@ idle signal; the loopback listener check), ADR 0032 (cancelled-request settlemen
 0033 and ADR 0034 (LMCache), ADR 0035 (several GPUs on one host), ADR 0036 (embeddings),
 ADR 0037 (trace context).
 
+The following amendment's return target is **superseded 2026-12-03, see below**.
+
 ### Accepted amendment: owner decision of 2026-11-11 — release holdout
 
-This ADR remains **Accepted** as the record of the retained implementation.
-The owner decision of 2026-12-03 supersedes the earlier return target:
-TensorRT-LLM is not supported by CapyCTL and will be removed in the next minor release.
+This ADR remains **Accepted**. TensorRT-LLM is unavailable in CapyCTL 0.2.0
+and returns in 0.2.x. This supersedes the original target and permission to
+run uncertified TensorRT-LLM installations in 0.2.0 (SPEC R01, §9.4, T49).
 
 CapyCTL requires `TLLM_WORKER_USE_SINGLE_PROCESS=1`. In TensorRT-LLM 1.2.1
 and 1.4.0rc3, this mode leaves the iteration statistics consumed by
@@ -53,7 +53,19 @@ profile and `capyctl engine remove <name>`. Other profiles continue. A
 deployment naming a held-out profile is refused with the same reason.
 Source files are not rewritten. Protocol and stored engine kinds remain
 decodable for mixed-version operation and release-candidate databases.
-Low-level integration tests remain meaningful for the retained implementation.
+Low-level integration tests remain meaningful; the TR rows still gate the
+0.2.x return.
+
+### Amendment: owner decision of 2026-12-03: not supported in 0.2.x; removal in the next minor release
+
+TensorRT-LLM is not supported in CapyCTL 0.2.x and will be removed in the
+next minor release. This supersedes the 2026-11-11 amendment's return target,
+confirmed 2026-11-30, without changing its refusal contract.
+
+Registration, configuration, deployment admission and launch continue to refuse
+`engine_unavailable_in_release:tensorrt_llm` with the existing exit statuses.
+Use another engine; remove a saved profile with `capyctl engine remove <name>`.
+The implementation and instructions remain in 0.2.x, not as a promise of support.
 
 ## Context
 

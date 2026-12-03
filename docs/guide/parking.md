@@ -38,6 +38,7 @@ for them:
 
 TensorRT-LLM is not supported by CapyCTL. The following describes retained
 implementation, not a bypass for `engine_unavailable_in_release:tensorrt_llm`.
+TensorRT-LLM will be removed in the next minor release.
 
 TensorRT-LLM never parks: its deployments are `restart_only`.
 `residency: deep` or `host_backed` is refused

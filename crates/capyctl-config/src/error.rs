@@ -5,7 +5,7 @@ use thiserror::Error;
 /// Machine-readable error code for a config failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum ConfigErrorCode {
-    /// SPEC R01/T49, ADR 0038 amendment: held out pending readiness qualification.
+    /// SPEC R01/T49, ADR 0038 amendment: TensorRT-LLM is not supported in 0.2.x.
     #[error("engine_unavailable_in_release:tensorrt_llm")]
     EngineUnavailableInRelease,
     /// SPEC §7.2 / T26: placement needs a budget or fails the existing device bound.

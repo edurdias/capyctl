@@ -454,6 +454,7 @@ async fn a_tensorrt_llm_deployment_is_refused_before_embedded_admission() {
                     "{body}"
                 );
                 assert!(message.contains("not supported"), "{body}");
+                assert!(!message.contains("returns"), "{body}");
                 assert_eq!(body["error"]["retryable"], false);
                 assert!(body["error"]["operation_id"].is_null());
             }

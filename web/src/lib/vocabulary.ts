@@ -277,7 +277,7 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     reason: 'This engine installation does not support the requested setup.',
     action: 'Choose a supported engine installation or change the requested settings.',
   },
-  // SPEC R01/T49; ADR 0038: held out of 0.2.0, not removed from history.
+  // SPEC R01/T49; ADR 0038: unsupported in 0.2.x; the refusal code stays.
   'engine_unavailable_in_release:tensorrt_llm': {
     reason: 'TensorRT-LLM is not supported by CapyCTL.',
     action: 'Choose another engine. Remove a saved profile with `capyctl engine remove <name>`.',

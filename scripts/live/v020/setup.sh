@@ -61,7 +61,7 @@ Setup (rented x86_64 VM only; approximately 60 minutes, downloads/installations 
      and the archive's own SHA256SUMS; install only bin/capyctl as bin/capyctl-old.
  11. Tracing rows run a loopback Python OTLP/HTTP protobuf receiver with the
      tracing environment's opentelemetry-proto; no collector binary is installed.
- 12. TensorRT-LLM is not supported by CapyCTL. TR/P3-TENSORRT rows skip without
+ 12. TensorRT-LLM is held out of 0.2.0. TR/P3-TENSORRT rows skip without
      installing engines, CUDA 13.1/13.4, Open MPI or mpi4py.
  13. Download pinned models concurrently with engine jobs. Record sanitized package
      freezes, RECORD/binary fingerprints, source commits, model lock and availability.

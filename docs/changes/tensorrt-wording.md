@@ -4,4 +4,4 @@ I applied the owner's 2026-12-03 decision to the refusal messages, web vocabular
 
 # Release note: Fixes
 
-- TensorRT-LLM refusal messages and documentation now say it is not supported instead of promising a return in 0.2.x.
+- TensorRT-LLM refusal messages and documentation now say it is not supported and will be removed in the next minor release instead of promising a return in 0.2.x.

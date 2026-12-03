@@ -1133,6 +1133,7 @@ profiles continue. Deployments naming it receive the same refusal. The
 saved file is not rewritten and stored/protocol values remain readable.
 Use another engine. The instructions below describe the retained
 implementation, not a way around the release gate.
+TensorRT-LLM will be removed in the next minor release.
 
 TensorRT-LLM needs two system packages that its Python
 environment does not carry. Install them once, as an administrator:

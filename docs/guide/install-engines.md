@@ -345,6 +345,7 @@ deep-park requests. Detection does not offer it. Use another engine.
 
 The installation steps below describe the retained implementation; they do
 not enable TensorRT-LLM in CapyCTL.
+TensorRT-LLM will be removed in the next minor release.
 
 TensorRT-LLM needs two things outside its environment, installed once by an
 administrator:

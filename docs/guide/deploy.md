@@ -322,10 +322,11 @@ server integration.
 The current built-in engine paths refuse `api: extractions` with
 `capability_missing:extractions`. Native support requires a qualified amendment;
 choosing a newer version or renaming a built-in profile does not enable it.
-A patched or custom variant of vLLM, SGLang, llama.cpp, TensorRT-LLM or
+A patched or custom variant of vLLM, SGLang, llama.cpp or
 TensorFold can instead use the existing [custom-engine registration](engines.md#example-a-patched-extraction-engine),
 provided it serves the `fields` contract. The manifest declares the types it
-actually answers. For a patched vLLM executable, for example:
+actually answers. TensorRT-LLM is not supported; custom registration does not
+bypass its refusal. For a patched vLLM executable, for example:
 
 ```yaml title="vllm-extraction.yaml"
 kind: custom_engine
