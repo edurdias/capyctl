@@ -1,5 +1,153 @@
 # Current implementation and launch status
 
+## Non-writing state preflight — 2026-12-02 (branch `feat/state-preflight`)
+
+I added `capyctl preflight --state-dir ROOT --role standalone|server`, with
+text by default and JSON on request (ADR 0021; SPEC §§14, 15.3; issue #360).
+I report the binary's store range, migration stamp, released-v59 lineage,
+compatibility and pending migrations, startup path rules, registration
+presence/would-copy decisions and kernel controller-lock observations. Normal
+refusals still produce the report, with `schema_version: 1` and an overall
+accepted, refused, retry, unavailable or failed verdict. An internal preflight
+failure is `failed`, not a predicted startup refusal. I reserve exit 6 for a
+positively held owner or changing evidence; exit 28 emits the top-level
+`preflight_unavailable` code when the environment or unrecovered store prevents
+a decision here, while checks retain its specific cause.
+I apply startup's configuration selection and override precedence, including
+`CAPYCTL_CONFIG` and `--set`, using the same pure setting checks.
+Missing implicit defaults are validated in memory, not generated.
+I describe the existing standalone permission repairs without doing them;
+server remains strict, and a prepared writable outer root stays refused.
+
+I inspect a closed store's main image with `immutable=1` through a
+write-rejecting VFS. Missing or empty WAL permits a definite compatibility
+decision; I compare database, sidecar, directory-custody and ownership
+observations before and after reading. Nonempty WAL/journals, held ownership
+or changing observations remain unknown, with recovery-required and retry
+results kept distinct. The answer is for that instant, not a reservation.
+An initialized server currently leaves a nonempty WAL after a normal stop,
+so its preflight reports 28. I keep `--role server` for its path and
+configuration checks and read acceptance from the normal server start,
+without replacing registrations first. A normal standalone stop closes its
+store and removes or empties its WAL.
+I neither take controller ownership nor create, repair, chmod, migrate,
+copy registrations, initialize sessions, refresh runtime helpers, probe engines
+or contact hosts. The existing newer-store and prerelease-lineage messages
+remain distinct under `store_from_newer_version` (SPEC §13.2, T33). Invalid
+SQLite predicts a store failure, not a temporary inspection limitation.
+
+I request no-atime reads. A readable file owned by another user can fall back
+to ordinary read-only access with an explicit per-path access-time exception;
+contents and all other metadata remain protected. Unsupported filesystems,
+restricted kernel visibility and unavailable no-follow boundaries stay
+unavailable. The operations guide says when exit 0 is unreachable and how I
+use normal startup's result without replacing registrations first.
+
+I added T01/T03/T04/T33/T37 regression coverage for whole-tree and parent
+snapshots, access metadata, names, modes, sizes, hashes and sidecars across
+missing, empty, older/current/newer, lineage, unsafe-path, held-lock, live WAL,
+hot-journal and planned-permission cases, plus a read-only mount check when
+private mounts are permitted. CPU and Fake-engine tests are not engine or
+hardware qualification.
+The local fast gate provisions protected scratch and runs the preflight
+integration target explicitly. Missing supported scratch fails unless an
+explicit test-only opt-out is set; capability-specific probes remain optional.
+I still need the release's live engine and hardware checks; this offline
+inspection changes neither their status nor their qualification requirements.
+
+I build on issue #361's early controller ownership and reuse the actual
+startup decisions for path access, creation and permission repair. I keep
+startup's error priority, missing-ancestor checks, setting-validation order
+and repair boundary unchanged; preflight does not introduce permissive
+parallel validators. Existing server directories remain strict on first
+start as well as later starts. Neither change adds a protocol, migration,
+lock path or format, or durable-session format (ADR 0017 §2). Compatibility
+inspection remains the same pure decision used by normal migration startup.
+I share startup's missing-directory plan and ask the kernel whether its
+nearest existing parent permits creation, without trying mkdir. Startup
+still obtains its creation result from the actual mkdir; I add no new kernel
+inspection requirement to normal startup.
+
+## Acquire role ownership before startup writes — 2026-12-02 (branch `fix/standalone-lock-before-writes`)
+
+I moved standalone ownership ahead of startup preparation (#361; SPEC §§13.2, 15.2; ADR 0002). Its configuration and debug/tracing refusals still precede every write. After validating protected ancestors, I create only missing lock-parent directories with private modes at creation, take the existing lock, and perform generation, permission repairs, SQLite opening and migrations, legacy registration copying, runtime preparation, key creation and session initialization under it. SQLite and any retained observation or browser connections drop before their guards.
+
+I checked the other foreground roles too. The server previously initialized defaults and recorded its document before controller ownership; it now takes its existing `controller.lock` first. A host previously migrated registrations, probed environment installations and prepared its runtime before opening its identity directory; it now retains its existing `identity.lock` before those steps. I did not introduce another host lock or change its journal ownership.
+
+I added T02/T04/T33/T37 regressions for a same-binary refused second start with exact state-tree names, sizes, modes, modification times and hashes; first-run and crash recovery; ordinary permission repairs; pending migrations; 0.1.12 legacy registrations; unsafe ancestors; and connection guard lifetimes. The stamp-58 SQL fixture comes from the unchanged migration prefix applied through 58, including Rust-side DDL, not a released binary's database. The migration helper is crate-private; I kept the fixture rather than adding a production test API. These are CPU tests, not native-engine qualification. I have not tested different binaries or different embedded-runtime manifests.
+
+I kept this change independently mergeable from #360: it neither implements nor depends on the non-writing compatibility preflight. Both changes touch ownership-path validation and the installation guide; when merging both, I retain the shared pure validators from #360 and the lock-before-generation ordering here. I changed no protocol, migration stamp, schema, lock location/format or durable session format (ADR 0017 §2).
+
+I no longer automatically repair directory permissions that prevent reaching or creating the lock. The refusal names the directory and the exact `chmod u+x` or `chmod u+w` command to run before starting again. 0.2.0 repaired these standalone modes; taking ownership first cannot do so without writing first. No ordinary installation creates them. I kept other ordinary standalone permission repairs under the guard and kept the server's existing strict permission requirements.
+
+Operator remark: I stop the old role before upgrading and upgrade every possible contender. Old binaries retain their own unsafe pre-lock ordering. I never unlink a lock file: process exit releases its kernel flock, and the next start reuses it. A crash immediately after locking needs no lock repair. Preparation before SQLite opens may already have generated configuration and credentials; a retry reuses them, including after failure before session creation. I describe both recovery windows in the [installation guide](../operations/install.md#startup-ownership-and-duplicate-starts).
+
+## a runtime test no longer depends on the process umask — 2026-12-03 (branch `fix/runtime-test-umask`)
+
+`runtime/tests/test_loopback_rendezvous.py`
+`test_a_host_named_directory_is_refused_unless_fresh_and_private` (T21) made
+its group-readable fixture directory with `os.mkdir(path, 0o755)`. The process
+umask narrows that mode: under a umask of 077 the directory came out 0700,
+which is private, so the refusal the test expects did not happen and the local
+gate's runtime step failed in a shell with that umask. The fixture now sets the
+mode with `chmod` after creating the directory. The code under test is
+unchanged.
+
+Checked by running that test file under umask 077 (failed before, passes
+after) and under 022. CPU and Fake-engine tests are not qualification; no live
+check is needed for a test fixture.
+
+## Role-setting refusals use the configuration error code — 2026-12-02 (branch `fix/role-setting-refusal-code`)
+
+Issue #355 corrects invalid server, host and standalone role settings to report
+`invalid_config` and exit 2, rather than `internal` and exit 13. The diagnostic
+names the field, rejected value and allowed range or rule. YAML, `--set` and
+environment overrides use the same classification. A single out-of-range value
+is reported as `invalid value`, and a role-setting refusal has no
+`deploy:` prefix. Genuine conflicting settings retain
+`unsupported combination`; genuine internal, storage and I/O faults retain
+`internal`.
+
+The governing requirements are [SPEC §15.2–§15.3](../SPEC.md#15-configuration-model-and-generated-defaults)
+and [T03](../SPEC.md#20-acceptance-test-matrix): invalid explicit configuration
+must fail clearly before side effects, without fallback or overwriting the
+file. T01 covers role startup; T02 covers the separate missing-implicit-config
+case. Regression coverage checks every role through YAML, `--set` and generic
+environment overrides, named group-timeout environment overrides where supported,
+field/value/range diagnostics, real conflicts and retained internal errors.
+
+I checked the restart policies of all six shipped systemd units: server, host
+and standalone, in both the system and user directories. Every unit has
+`Restart=on-failure` and prevents restart on exits 2, 3 and 5; both host units
+also prevent restart on exit 14. Exit 13 is not prevented, so it restarts under
+that policy. This agrees with the [installation exit guidance](../operations/install.md#exit-codes-and-restarts).
+Classifying a configuration refusal as exit 2 therefore avoids a restart loop
+for a value that cannot heal by restarting. No unit changes are needed or made.
+
+**Restart-policy follow-up:** pre-existing mismatches remain out of scope:
+exit-2 device-policy and host journal, memory-inventory or boot-identity
+failures may need a retry, while `profile_exists` (19) and
+`insufficient_device_memory` (4) can restart without a configuration correction.
+Review those classifications separately; this fix changes no units.
+
+CPU and Fake-engine tests are not qualification. No host or engine qualification
+is claimed or needed for this error-classification correction; native-engine
+qualification remains separate.
+
+## Explain llama.cpp placement sizing before checkpoint work — 2026-12-02 (branch `fix/llamacpp-split-refusal`)
+
+Planned for 0.2.1; this change is not part of 0.2.0.
+
+Issue #337 changes refusal timing and guidance, not sizing, placement or memory charges (SPEC T14, T44; ADR 0029 §9; ADR 0031 §§2, 4). A new built-in llama.cpp deployment with a placement setting and none of `engine_config.memory.request`, `engine_config.memory.kv_cache` or `resources` is refused early. Any numeric GPU-layer count needs a budget; zero is CPU-only. Any one of the budget declarations passes the offline placement check, and previously accepted revisions remain readable and launchable.
+
+On unified memory, declared GPU and RAM figures charge the shared pool. On a discrete card, budgeted CPU placement remains accepted with a note: the built-in bound reserves the whole model on the card and CPU-part host memory counts only through `resources.ram`. If the existing whole-model bound fails, `llamacpp_split_memory_unsupported` offers both remedies: raise the GPU budget so it holds the whole model, or use a custom engine with measured GPU and RAM resources for a real split. For a new deployment with a declared budget on a discrete card, refusal comes after the first checkpoint measurement, not before hashing or during offline validation. The stored diagnostic keeps the closed capacity code leading, so start retains exit 4; the split explanation and both remedies remain in the message. A request that alone exceeds the card limit keeps its original capacity diagnostic. The [engine guide](../guide/engines.md#cpu-offloaded-weights-and-cache), flags guide and ADR 0029 describe the same rule. The [custom-engine example](../guide/engines.md#example-llamacpp-cpu-offload) keeps its exact tested manifest and deployment, including separate 7 GiB GPU / 12 GiB RAM declarations for a 17 GiB checkpoint. Verification of this rework is pending.
+
+The web maps the typed server refusal to a llama.cpp-specific reason and both recovery actions, while preserving the exact diagnostic in details. Vocabulary completeness coverage includes the new code; regressions cover the no-budget check and whole-model sizing messages. For a deployment with a placement setting, a web preview with only aggregate checkpoint bytes reports an unknown fit, not a selected-GGUF sizing refusal. The existing custom-example regression remains unchanged.
+
+Exact loaded-model sizing facts are not collected before hashing by this change.
+
+CPU and Fake-engine tests are not qualification. This change does not qualify CPU/GPU offload or a custom-engine recipe; native GPU evidence is still required for any such claim.
+
 ## Embeddings deployment labels removed — 2026-12-02 (branch `fix/embeddings-no-certification-label`)
 
 I applied the owner decision recorded in the 2026-12-02 amendment to ADR 0036: embeddings deployments have no certified or uncertified status for now. SPEC §15.1 and T47 no longer require the label. Status text shows `API     embeddings`; the `certification` JSON field is gone from effective configuration, status and the management API, with no compatibility shim. Repository consumers use the API kind rather than a version-derived label.

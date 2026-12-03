@@ -23,12 +23,13 @@ mutual TLS. [How it works](docs/guide/how-it-works.md) has a picture.
 
 ## Status
 
-0.2.0 is prepared for the final release; only the owner publishes it. Live
-qualification of its new features and fixes is still pending. CPU and Fake-engine
-tests are not qualification. It is early software: expect rough edges and
-breaking changes between minor versions.
+0.2.1 adds patch fixes for role settings, startup ownership and llama.cpp split
+refusal, plus read-only state preflight for supervisors; only the owner publishes
+it. Live qualification of the core 0.2 features and fixes is still pending. CPU
+and Fake-engine tests are not qualification. It is early software: expect rough
+edges and breaking changes between minor versions.
 
-Capabilities carried into 0.2.0 (CPU and Fake-engine tests are not qualification):
+Capabilities carried into 0.2.1 (CPU and Fake-engine tests are not qualification):
 
 - vLLM, SGLang, TensorFold and llama.cpp engines, one GPU per model, on unified-memory
   machines and on discrete NVIDIA cards, where CapyCTL counts the card's memory apart from
@@ -92,7 +93,7 @@ capyctl --version
 
 The installer checks every download against the release's `SHA256SUMS` and
 refuses on a mismatch. To install a particular release, add
-`-s -- --version v0.2.0`. See [`docs/guide/install.md`](docs/guide/install.md)
+`-s -- --version v0.2.1`. See [`docs/guide/install.md`](docs/guide/install.md)
 to get started, and [`docs/operations/install.md`](docs/operations/install.md)
 for services, upgrades and rollback. Building from source needs stable Rust
 and `protoc` (`sudo apt install protobuf-compiler`), on ARM64 too:
@@ -109,7 +110,7 @@ capyctl start standalone          # inference on 0.0.0.0:8443, API key required
 ```
 
 ```text
-capyctl 0.2.0 standalone ready
+capyctl 0.2.1 standalone ready
 
   Inference     0.0.0.0:8443 (API key required)
   Management    127.0.0.1:7443
@@ -234,7 +235,7 @@ capyctl park deployment <name>
 ```text
 $ capyctl list hosts
 NAME      STATE    ELIGIBLE   VERSION   COMPATIBILITY   GPU (FREE / TOTAL)    RAM (FREE / TOTAL)    ENGINES
-gpu-box   online   yes        0.2.0        supported       12.3 GiB / 16.0 GiB   34.2 GiB / 61.2 GiB   vllm
+gpu-box   online   yes        0.2.1        supported       12.3 GiB / 16.0 GiB   34.2 GiB / 61.2 GiB   vllm
 
 $ capyctl list deployments
 NAME           STATE    READY   REVISION   HOSTS
@@ -263,8 +264,8 @@ Upgrade the server first, then the hosts one at a time.
   the inference endpoint on your network, its API key, and a TLS proxy.
 - [`docs/operations/data-retention.md`](docs/operations/data-retention.md):
   what CapyCTL keeps about requests, where and for how long.
-- [`docs/operations/release-notes-0.2.0.md`](docs/operations/release-notes-0.2.0.md):
-  what changed in 0.2.0.
+- [`docs/operations/release-notes-0.2.1.md`](docs/operations/release-notes-0.2.1.md):
+  what changed in 0.2.1.
 - [`docs/examples/`](docs/examples/): example server, host, standalone and
   deployment documents. A test checks that `capyctl validate config` accepts
   them; they show the schema and are not tested engine recipes.

@@ -42,7 +42,7 @@ Reference: [CLI](/docs/reference/cli/), [configuration files](configuration.md),
 [data retention](../operations/data-retention.md),
 [installer options](installer.md), [exit codes and errors](errors.md).
 
-What changed in the latest release: [release notes for 0.2.0](../operations/release-notes-0.2.0.md).
+What changed in the latest release: [release notes for 0.2.1](../operations/release-notes-0.2.1.md).
 
 CapyCTL does not install engines or GPU drivers. Bring your own vLLM, SGLang or
 TensorFold installation, llama.cpp build or other server;
