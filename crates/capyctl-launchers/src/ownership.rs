@@ -44,6 +44,19 @@ pub fn database_permission_repair(metadata: &std::fs::Metadata, uid: u32) -> Opt
         .then_some(0o600)
 }
 
+/// The exact parent-first directory scope of guarded startup permission repairs.
+pub fn permission_repair_directories<'a>(
+    directory: &'a Path,
+    repairable_root: &Path,
+) -> Vec<&'a Path> {
+    let mut directories: Vec<_> = directory
+        .ancestors()
+        .take_while(|component| component.starts_with(repairable_root))
+        .collect();
+    directories.reverse();
+    directories
+}
+
 fn missing_directory_permission(at: &Path, permission: &str, mode: &str) -> io::Error {
     // State path validation guarantees UTF-8. Single-quote the operand, escaping
     // embedded quotes, so copying this command never interprets path contents.
@@ -68,11 +81,9 @@ pub fn validate_controller_lock_path_with_repairable_root(
     path: &Path,
     repairable_root: &Path,
 ) -> io::Result<()> {
-    validate_controller_lock_path_with(
-        path,
-        Some(repairable_root),
-        &|path| std::fs::symlink_metadata(path),
-    )
+    validate_controller_lock_path_with(path, Some(repairable_root), &|path| {
+        std::fs::symlink_metadata(path)
+    })
 }
 
 /// The startup path decision with a caller-selected non-writing resolver.
@@ -223,11 +234,9 @@ impl ControllerLock {
     fn acquire_checked(path: &Path, repairable_root: Option<&Path>) -> io::Result<Self> {
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
-        validate_controller_lock_path_with(
-            path,
-            repairable_root,
-            &|path| std::fs::symlink_metadata(path),
-        )?;
+        validate_controller_lock_path_with(path, repairable_root, &|path| {
+            std::fs::symlink_metadata(path)
+        })?;
         let service_uid = std::fs::metadata("/proc/self")?.uid();
 
         let file = std::fs::OpenOptions::new()
@@ -286,11 +295,7 @@ impl ControllerLock {
         }
         let service_uid = std::fs::metadata("/proc/self")?.uid();
         self.holds(lock_path)?;
-        let mut chain: Vec<&Path> = directory
-            .ancestors()
-            .take_while(|component| component.starts_with(repairable_root))
-            .collect();
-        chain.reverse();
+        let chain = permission_repair_directories(directory, repairable_root);
         for component in chain {
             let opened = std::fs::OpenOptions::new()
                 .read(true)

@@ -491,6 +491,7 @@ impl StructuredError {
             return exit;
         }
         match code {
+            "preflight_unavailable" => ExitCode::PREFLIGHT_UNAVAILABLE,
             "internal" | "management_unavailable" | "operation_failed" => ExitCode::INTERNAL,
             "invalid_config" | "command_rejected" | "not_found" => ExitCode::INVALID_CONFIG,
             "unauthorized" => ExitCode::UNAUTHORIZED,

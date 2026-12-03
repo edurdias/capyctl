@@ -1069,7 +1069,7 @@ explicit (ADR 0021); both MUST include an overall verdict and normal negative
 results MUST still print a report with `schema_version: 1`.
 
 Preflight exits are 0 for completed inspected checks with no predicted
-refusal, 2 for path/configuration refusals, 5 for incompatible stores, 6 for
+refusal, 2 for startup's `invalid_config` refusals, 5 for incompatible stores, 6 for
 positively held ownership or changing evidence, 13 for store/unexpected
 I/O/internal failure, and 28 (`preflight_unavailable`) when the environment or
 unrecovered store prevents a decision here. Stable WAL requiring recovery,

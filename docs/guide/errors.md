@@ -101,6 +101,7 @@ warning rather than stopping unrelated profiles.
 | 25 | `still_stopping` | A `start` came right after a `stop`, before the engine finished going away, or while CapyCTL was still confirming that a slow stop's engine exited; nothing was started. | Retry in a moment, or run `capyctl start deployment <name> --wait`, which waits for the stop and then starts. |
 | 26 | `toolchain_missing` | `capyctl engine add` found a TensorFold installation, but `ninja`, `nvcc` or a C++ compiler is not on the engine's PATH (its `bin`, the CUDA toolkit's `bin`, then `/usr/local/bin`, `/usr/bin`, `/bin`). TensorFold builds CUDA kernels on its first start. Nothing was written. | Install what the message names into one of those directories, or set `CUDA_HOME` to a toolkit that has `nvcc`, then add the engine again. |
 | 27 | `custom_manifest_invalid` | `capyctl engine add --custom` could not use the manifest: it is unreadable, larger than 64 KiB, has an unknown field, uses an unknown placeholder or leaves out `{host}`, `{port}` or `{model_dir}`, puts a placeholder in `health` or `idle` or `{api_key}` outside `args` and `env`, has a `health` or `idle.url` that is not a path, or an `environment` that is not an absolute directory. Also a hand-written custom engine profile whose `manifest_digest` does not match. Nothing was written. | Fix what the message names ([The manifest](engines.md#the-manifest)), then add the engine again. |
+| 28 | `preflight_unavailable` | The non-writing state preflight cannot determine startup acceptance in this environment or before store recovery. This new status does not reuse an existing exit-table number; 9 remains unused. | Leave registrations alone and follow the [supervisor action](../operations/install.md#exit-status-and-supervisor-action), rather than looping on unknown. |
 
 The systemd units restart CapyCTL when it fails, except on exits a restart cannot
 fix: 2, 3 and 5, and 14 for a host.
@@ -695,7 +696,7 @@ describes the non-writing checks and their instant-of-check guarantee.
 | Exit | Preflight code | Meaning and next step |
 |---|---|---|
 | 0 | `store_new`, `store_compatible`, `store_upgrade_needed` | The inspected startup checks passed. An older store reports the pending migration count; no migration ran. This is only a snapshot. |
-| 2 | `invalid_config` | I fix the named document or startup path rule before starting. Missing directories are not created and planned permission repairs are not performed. |
+| 2 | `invalid_config` | I fix the named document/path rule. Server also retains startup's existing `invalid_config` mapping for other controller-state faults; standalone reports store faults as `internal`/13. Missing directories and planned repairs are never performed by preflight. |
 | 5 | `store_from_newer_version` | I use the distinct newer-store or incompatible-v59-lineage explanation above. |
 | 6 | `controller_owned` | `/proc/locks` positively identifies a held flock. I stop or coordinate with its owner; I never unlink the lock. |
 | 6 | `ownership_changed`, `inspection_changed`, `inspection_not_quiescent` | Ownership, database, sidecar or directory custody changed, or ownership was held. I coordinate with the owner and retry a stable stopped snapshot. |

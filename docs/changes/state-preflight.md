@@ -51,6 +51,10 @@ parallel validators. Existing server directories remain strict on first
 start as well as later starts. Neither change adds a protocol, migration,
 lock path or format, or durable-session format (ADR 0017 §2). Compatibility
 inspection remains the same pure decision used by normal migration startup.
+I share startup's missing-directory plan and ask the kernel whether its
+nearest existing parent permits creation, without trying mkdir. Startup
+still obtains its creation result from the actual mkdir; I add no new kernel
+inspection requirement to normal startup.
 
 # Release note: New features
 

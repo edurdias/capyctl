@@ -3,10 +3,9 @@
 mod support;
 
 use std::collections::BTreeMap;
-use std::ffi::CStr;
 use std::fs::{self, OpenOptions};
 use std::io::Read;
-use std::os::fd::{AsRawFd, IntoRawFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -36,12 +35,11 @@ fn filesystem_magic(path: &Path) -> u64 {
         .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
         .open(path)
         .unwrap();
-    let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
-    assert_eq!(
-        unsafe { libc::fstatfs(file.as_raw_fd(), stat.as_mut_ptr()) },
-        0
-    );
-    unsafe { stat.assume_init() }.f_type as u64 & 0xffff_ffff
+    nix::sys::statfs::fstatfs(&file)
+        .unwrap()
+        .filesystem_type()
+        .0 as u64
+        & 0xffff_ffff
 }
 
 fn protected_fixture(supported: bool) -> Option<tempfile::TempDir> {
@@ -82,7 +80,9 @@ fn mkdir(path: &Path) {
     let mut ancestor = path;
     while !ancestor.exists() {
         missing.push(ancestor);
-        ancestor = ancestor.parent().expect("fixture path has an existing ancestor");
+        ancestor = ancestor
+            .parent()
+            .expect("fixture path has an existing ancestor");
     }
     for directory in missing.into_iter().rev() {
         fs::create_dir(directory).unwrap();
@@ -141,22 +141,17 @@ fn directory_names(path: &Path) -> Vec<PathBuf> {
         .custom_flags(libc::O_DIRECTORY | libc::O_NOATIME)
         .open(path)
         .unwrap();
-    let directory = unsafe { libc::fdopendir(file.into_raw_fd()) };
-    assert!(!directory.is_null());
+    let mut directory = nix::dir::Dir::from(file).unwrap();
     let mut names = Vec::new();
-    loop {
-        let entry = unsafe { libc::readdir(directory) };
-        if entry.is_null() {
-            break;
-        }
-        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
-        if matches!(name.to_bytes(), b"." | b"..") {
+    for entry in directory.iter() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().to_bytes();
+        if matches!(name, b"." | b"..") {
             continue;
         }
         use std::os::unix::ffi::OsStrExt;
-        names.push(path.join(std::ffi::OsStr::from_bytes(name.to_bytes())));
+        names.push(path.join(std::ffi::OsStr::from_bytes(name)));
     }
-    assert_eq!(unsafe { libc::closedir(directory) }, 0);
     names.sort();
     names
 }
@@ -261,26 +256,13 @@ fn assert_requires_recovery(value: &Value, status: i32) {
         );
     }
 }
-fn assert_live_sqlite_writer(value: &Value, status: i32) {
-    if !complete_visibility() {
-        assert_eq!(status, 28, "{value}");
-        assert_eq!(value["verdict"], "unavailable");
-        assert!(
-            code(value, "ownership_visibility_restricted") || code(value, "ownership_unavailable"),
-            "{value}"
-        );
-        return;
-    }
-    assert_eq!(status, 6, "{value}");
-    assert_eq!(value["verdict"], "retry");
-    assert_eq!(value["store"]["stamp"], Value::Null);
-    assert_eq!(value["store"]["compatibility"], "unknown");
-    assert!(code(value, "inspection_not_quiescent"), "{value}");
-}
 fn complete_visibility() -> bool {
-    let initial = fs::metadata("/proc/self/ns/pid").unwrap().ino() == 0xEFFF_FFFC
-        && fs::metadata("/proc/self/ns/user").unwrap().ino() == 0xEFFF_FFFD;
-    let status_text = fs::read_to_string("/proc/self/status").unwrap();
+    let initial = fs::metadata("/proc/self/ns/pid")
+        .is_ok_and(|metadata| metadata.ino() == 0xEFFF_FFFC)
+        && fs::metadata("/proc/self/ns/user").is_ok_and(|metadata| metadata.ino() == 0xEFFF_FFFD);
+    let Ok(status_text) = fs::read_to_string("/proc/self/status") else {
+        return false;
+    };
     let depth = status_text
         .lines()
         .find_map(|line| line.strip_prefix("NSpid:"))
@@ -448,7 +430,10 @@ fn unsafe_ancestors_leaves_links_and_normalization_are_refused_without_repair() 
         assert_eq!(value["store"]["compatibility"], "unknown");
         return;
     }
-    assert_eq!(status, 2, "startup validates the path before store compatibility");
+    assert_eq!(
+        status, 2,
+        "startup validates the path before store compatibility"
+    );
     assert_eq!(value["path"]["safe"], false);
     assert!(code(&value, "invalid_config"));
     assert!(!code(&value, "store_from_newer_version"));
@@ -529,7 +514,8 @@ fn held_and_unheld_kernel_locks_do_not_change_files() {
         assert_eq!(value["ownership"]["state"], "unknown");
         assert_eq!(value["store"]["stamp"], Value::Null);
         assert!(
-            code(&value, "ownership_unavailable") || code(&value, "ownership_visibility_restricted")
+            code(&value, "ownership_unavailable")
+                || code(&value, "ownership_visibility_restricted")
         );
     } else {
         assert_not_quiescent(&value, status);
@@ -569,9 +555,11 @@ fn unsafe_ancestor_has_startups_exact_message_and_exit_without_writes() {
     assert_eq!(value["path"]["safe"], false);
     assert_eq!(value["store"]["stamp"], Value::Null);
     assert_eq!(value["store"]["compatibility"], "unknown");
-    assert!(value["refusals"].as_array().unwrap().iter().any(|refusal| {
-        refusal["code"] == "invalid_config" && refusal["detail"] == expected
-    }));
+    assert!(value["refusals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|refusal| { refusal["code"] == "invalid_config" && refusal["detail"] == expected }));
 }
 
 // T03 T37: config is read without generation, probing or access-time changes;
@@ -677,7 +665,7 @@ fn live_and_crashed_wal_never_return_a_stale_main_file_stamp() {
     );
     assert!(writer.0.try_wait().unwrap().is_none());
     let (value, status) = checked(parent.path(), &root, &[]);
-    assert_live_sqlite_writer(&value, status);
+    assert_requires_recovery(&value, status);
     let crashed = parent.path().join("crashed");
     mkdir(&crashed.join("server"));
     let destination = crashed.join("server/srv.sqlite3");
@@ -922,7 +910,7 @@ fn aged_intermediate_links_never_change_parent_or_tree_access_times() {
     std::os::unix::fs::symlink(&target, &implicit_config).unwrap();
     age_link(&implicit_config);
     let (_, status) = checked(parent.path(), &root, &[]);
-    assert_eq!(status, 2);
+    assert_eq!(status, 28);
     fs::remove_file(&implicit_config).unwrap();
     let link = parent.path().join("linked");
     std::os::unix::fs::symlink(&target, &link).unwrap();
@@ -932,8 +920,8 @@ fn aged_intermediate_links_never_change_parent_or_tree_access_times() {
         &root,
         &["--config", link.join("standalone.yaml").to_str().unwrap()],
     );
-    assert_eq!(status, 2);
-    assert!(code(&value, "invalid_config"));
+    assert_eq!(status, 28);
+    assert!(code(&value, "inspection_document_link"));
     let state_link = parent.path().join("linked-state");
     std::os::unix::fs::symlink(&root, &state_link).unwrap();
     age_link(&state_link);
@@ -1013,7 +1001,7 @@ fn unsupported_filesystem_returns_named_unknown_without_reading() {
         return;
     }
     assert_eq!(status, 28);
-    assert!(code(&value, "inspection_noatime_unavailable"));
+    assert!(code(&value, "inspection_unavailable"));
     assert_eq!(value["store"]["stamp"], Value::Null);
     assert_eq!(value["store"]["compatibility"], "unknown");
 }
@@ -1226,7 +1214,7 @@ fn pending_and_exclusive_writer_processes_never_publish_a_stale_stamp() {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let (value, status) = checked(parent.path(), &root, &[]);
-        assert_live_sqlite_writer(&value, status);
+        assert_requires_recovery(&value, status);
         assert!(writer.0.try_wait().unwrap().is_none());
         if let Some(reader) = &mut reader {
             reader.release();

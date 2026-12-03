@@ -50,7 +50,25 @@ fn validate(
             capyctl_config::standalone::check_honoured(&document, config_dir, root)?;
             // Exactly the values startup resolves; never resolve a provider, engine
             // installation, registered profile, tracing headers or observed capacity.
-            capyctl_config::standalone::runtime_settings(&document, &env)?;
+            let server_invalid = |mut error: ConfigError| {
+                if !error.path.starts_with("CAPYCTL_") {
+                    error.path.insert_str(0, "server.");
+                }
+                error
+            };
+            capyctl_config::remote_roles::switch_drain_timeout(&document["server"])
+                .map_err(server_invalid)?;
+            capyctl_config::remote_roles::idle_timeouts(&document["server"])
+                .map_err(server_invalid)?;
+            capyctl_config::remote_roles::timing_header(&document["server"])
+                .map_err(server_invalid)?;
+            capyctl_config::standalone::inference_bind(&document)?;
+            capyctl_config::standalone::management_listener(&document)?;
+            capyctl_config::standalone::inference_auth(&document, false)?;
+            capyctl_config::remote_roles::server_groups(&document["server"])
+                .and_then(|groups| groups.with_overrides(None, &env))
+                .map_err(server_invalid)?;
+            capyctl_config::tracing::standalone_tracing(&document)?;
             // The standalone executable checks this separately before booting.
             capyctl_config::remote_roles::drain_timeout(&document)?;
             crate::roles::inference_override(invocation.listen)
@@ -190,7 +208,10 @@ pub(super) fn check(
                 "configuration",
                 "unknown",
                 "inspection_document_link",
-                format!("{} traverses a symbolic link; inspection will not read it", path.display()),
+                format!(
+                    "{} traverses a symbolic link; inspection will not read it",
+                    path.display()
+                ),
                 28,
             );
             return false;
@@ -205,7 +226,10 @@ pub(super) fn check(
             "configuration",
             "unknown",
             "inspection_document_link",
-            format!("{} is a symbolic link; inspection will not read it", path.display()),
+            format!(
+                "{} is a symbolic link; inspection will not read it",
+                path.display()
+            ),
             28,
         );
         return false;

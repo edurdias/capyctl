@@ -17,7 +17,8 @@ impl Drop for RestrictedMode {
 
 pub(super) fn restrict(path: &Path, mode: u32) -> RestrictedMode {
     let file = fs::File::open(path).unwrap();
-    file.set_permissions(fs::Permissions::from_mode(mode)).unwrap();
+    file.set_permissions(fs::Permissions::from_mode(mode))
+        .unwrap();
     RestrictedMode(file)
 }
 
@@ -56,25 +57,15 @@ impl Snapshot {
                     file.read_exact_at(&mut bytes, 0).unwrap();
                     hash = Sha256::digest(bytes).to_vec();
                 } else if metadata.is_dir() {
-                    // dup shares the directory offset, so rewind each snapshot.
-                    assert_eq!(
-                        unsafe { libc::lseek(file.as_raw_fd(), 0, libc::SEEK_SET) },
-                        0
-                    );
-                    let directory =
-                        unsafe { libc::fdopendir(file.try_clone().unwrap().into_raw_fd()) };
-                    assert!(!directory.is_null());
-                    loop {
-                        let entry = unsafe { libc::readdir(directory) };
-                        if entry.is_null() {
-                            break;
-                        }
-                        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes();
+                    // Dir's iterator rewinds the shared description when done.
+                    let mut directory = nix::dir::Dir::from(file.try_clone().unwrap()).unwrap();
+                    for entry in directory.iter() {
+                        let entry = entry.unwrap();
+                        let name = entry.file_name().to_bytes();
                         if !matches!(name, b"." | b"..") {
-                            names.push((name.to_vec(), unsafe { (*entry).d_ino }));
+                            names.push((name.to_vec(), entry.ino()));
                         }
                     }
-                    assert_eq!(unsafe { libc::closedir(directory) }, 0);
                     names.sort();
                 }
                 (
@@ -122,6 +113,15 @@ pub(super) fn run(command: &mut Command, role: &str, expected: i32, error_code: 
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if role == "server" {
+        command.args([
+            "--set",
+            &format!(
+                "listeners.control.bind={}",
+                support::process::free_address()
+            ),
+        ]);
+    }
     let mut child = support::process::Guarded::spawn(command);
     let (send, lines) = mpsc::channel();
     let readers: Vec<_> = [
@@ -153,8 +153,8 @@ pub(super) fn run(command: &mut Command, role: &str, expected: i32, error_code: 
     loop {
         match lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(line) => {
-                let is_ready = serde_json::from_str::<Value>(&line)
-                    .is_ok_and(|value| value["role"] == role);
+                let is_ready =
+                    serde_json::from_str::<Value>(&line).is_ok_and(|value| value["role"] == role);
                 output.push(line);
                 if is_ready {
                     assert_eq!(expected, 0, "refused fixture reached ready: {output:?}");
@@ -185,6 +185,29 @@ pub(super) fn run(command: &mut Command, role: &str, expected: i32, error_code: 
     }
 }
 
+// Startup uses ordinary configuration reads; unlike preflight it does not
+// promise to preserve atime. Every other inode and directory field must match.
+pub(super) fn assert_no_startup_writes(before: &TreeSnapshot, after: &TreeSnapshot) {
+    assert!(
+        before.keys().eq(after.keys()),
+        "startup changed tree entries"
+    );
+    for (path, (found, names)) in after {
+        let (expected, old_names) = &before[path];
+        assert_eq!(names, old_names, "{path:?}");
+        assert_eq!(found.mode, expected.mode, "{path:?}");
+        assert_eq!(found.uid, expected.uid, "{path:?}");
+        assert_eq!(found.gid, expected.gid, "{path:?}");
+        assert_eq!(found.links, expected.links, "{path:?}");
+        assert_eq!(found.inode, expected.inode, "{path:?}");
+        assert_eq!(found.dev, expected.dev, "{path:?}");
+        assert_eq!(found.size, expected.size, "{path:?}");
+        assert_eq!(found.mtime, expected.mtime, "{path:?}");
+        assert_eq!(found.ctime, expected.ctime, "{path:?}");
+        assert_eq!(found.hash, expected.hash, "{path:?}");
+    }
+}
+
 pub(super) fn predictions(value: &Value) -> (Vec<PathBuf>, Vec<(PathBuf, u32)>) {
     let missing = value["path"]["would_need_creation"]
         .as_array()
@@ -199,8 +222,13 @@ pub(super) fn predictions(value: &Value) -> (Vec<PathBuf>, Vec<(PathBuf, u32)>) 
         .map(|repair| {
             let path = PathBuf::from(repair["path"].as_str().unwrap());
             let current = u32::from_str_radix(repair["current_mode"].as_str().unwrap(), 8).unwrap();
-            let required = u32::from_str_radix(repair["required_mode"].as_str().unwrap(), 8).unwrap();
-            assert_eq!(fs::metadata(&path).unwrap().mode() & 0o7777, current, "{value}");
+            let required =
+                u32::from_str_radix(repair["required_mode"].as_str().unwrap(), 8).unwrap();
+            assert_eq!(
+                fs::metadata(&path).unwrap().mode() & 0o7777,
+                current,
+                "{value}"
+            );
             assert_ne!(current, required, "{value}");
             (path, required)
         })
@@ -245,7 +273,16 @@ pub(super) fn without_fowner(command: &mut Command) {
             if libc::syscall(libc::SYS_capget, &mut header, capabilities.as_mut_ptr()) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
-            capabilities[0] &= !(1 << 3); // CAP_FOWNER, effective low word.
+            // Root exec can restore effective capabilities from its bounding
+            // set. Remove FOWNER there and from all three credential sets.
+            // SAFETY: these Linux ABI records live on the stack; only this
+            // forked child's credentials change before exec.
+            if libc::prctl(libc::PR_CAPBSET_DROP, 3 as libc::c_ulong, 0, 0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            for word in &mut capabilities[..3] {
+                *word &= !(1 << 3); // effective, permitted and inheritable.
+            }
             if libc::syscall(libc::SYS_capset, &header, capabilities.as_ptr()) != 0 {
                 return Err(std::io::Error::last_os_error());
             }

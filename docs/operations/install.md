@@ -1732,7 +1732,7 @@ Normal negative results still print the report, including JSON:
 | Exit | Verdict | Meaning |
 |---|---|---|
 | 0 | `accepted` | The inspected checks predict no startup refusal. |
-| 2 | `refused` | The named configuration or startup path rule refuses. |
+| 2 | `refused` | The named configuration/path rule refuses, or server startup maps a controller-state fault to its existing `invalid_config` class. |
 | 5 | `refused` | The store is newer or has incompatible released-v59 lineage. |
 | 6 | `retry` | Ownership is positively held, or evidence changed during this inspection. |
 | 13 | `refused` | A store, unexpected I/O or internal failure occurred, including invalid SQLite. |
@@ -1746,7 +1746,7 @@ Independent failures observed in the same phase use precedence
 I prepare registrations only after exit 0, while holding my supervisor's
 outer lock. I coordinate with the owner or retry after exit 6; I do not
 treat exit 28 as a retry loop. **Exit 0 is unreachable without an environment
-change** when procfs visibility is restricted, the filesystem is unsupported,
+change** when procfs visibility is restricted, a required data read uses an unsupported filesystem,
 `openat2` is unavailable, or a Btrfs lock identity is ambiguous. In those
 environments, or when WAL recovery is required, I leave registrations and
 runtime files alone, let normal startup run its own checks under my outer
@@ -1767,7 +1767,7 @@ Null means unobserved or indeterminate, never false:
 | `store.compatibility` | `new`, `compatible`, `upgrade_needed`, `refused` or `unknown`. |
 | `store.pending_migrations`, `store.read_basis` | Pending count and `immutable_main` or `unavailable`. |
 | `path.safe` | Whether the inspected startup path rules pass; null if not established. |
-| `path.would_need_creation` | Missing directories startup would create, in parent-first order. |
+| `path.would_need_creation` | Missing lock-parent directories startup would create, in parent-first order. |
 | `path.would_repair_permissions` | Planned `path`, `current_mode` and `required_mode`, with four-digit octal modes. |
 | `ownership.state`, `ownership.pid` | `held`, `observed_unheld` or `unknown`; optional diagnostic PID. |
 | `ownership.observations` | Before/after ownership evidence when it changed. |

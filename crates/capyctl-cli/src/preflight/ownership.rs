@@ -224,11 +224,19 @@ pub(super) fn observe(path: &Path) -> Observation {
     let identity = match observation.lock.as_ref() {
         Some(metadata) => match kernel_identity(path, metadata) {
             Ok(identity) => Some(identity),
-            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::WouldBlock) => {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::WouldBlock
+                ) =>
+            {
                 return unknown(
                     observation,
                     "ownership_changed",
-                    format!("controller lock {} changed during observation: {error}", path.display()),
+                    format!(
+                        "controller lock {} changed during observation: {error}",
+                        path.display()
+                    ),
                 );
             }
             Err(error) => return unavailable(observation, error),

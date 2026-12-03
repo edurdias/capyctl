@@ -908,7 +908,7 @@ fn declared_kv_cache(installation: &EngineInstallation) -> Result<Option<i64>, S
         })
 }
 
-fn startup_ownership_error(
+pub(crate) fn startup_ownership_error(
     error: capyctl_controller::OwnedStateError,
     preparing_new_state: bool,
 ) -> StartError {
@@ -2048,14 +2048,19 @@ async fn start_standalone_in(
             Ok((document, ignored))
         };
         let (document, ignored) = load()?;
-        let runtime = capyctl_config::standalone::runtime_settings(&document, &|name| {
-            std::env::var(name).ok()
-        })
-        .map_err(|error| StartError::Config(overrides.annotate(error)))?;
+        let server_invalid = |mut error: capyctl_config::ConfigError| {
+            if !error.path.starts_with("CAPYCTL_") {
+                error.path.insert_str(0, "server.");
+            }
+            StartError::Config(overrides.annotate(error))
+        };
         (
-            runtime.switch_drain_timeout,
-            runtime.idle,
-            runtime.timing_header,
+            capyctl_config::remote_roles::switch_drain_timeout(&document["server"])
+                .map_err(server_invalid)?,
+            capyctl_config::remote_roles::idle_timeouts(&document["server"])
+                .map_err(server_invalid)?,
+            capyctl_config::remote_roles::timing_header(&document["server"])
+                .map_err(server_invalid)?,
             ignored.iter().map(ToString::to_string).collect::<Vec<_>>(),
             // Design §9: validated by `check_honoured` above. An explicit bind
             // is always honoured (owner decision 2026-09-29).
@@ -2075,7 +2080,10 @@ async fn start_standalone_in(
             // CAPYCTL_GROUP_STALL_TIMEOUT are honoured as on a server (a
             // malformed or zero value refuses the start); standalone never
             // runs a group, so no request of it is watched.
-            runtime.groups.stall_timeout,
+            capyctl_config::remote_roles::server_groups(&document["server"])
+                .and_then(|groups| groups.with_overrides(None, &|name| std::env::var(name).ok()))
+                .map_err(server_invalid)?
+                .stall_timeout,
             // ADR 0037 §12, T03: `server.observability.tracing` covers the
             // whole process; `host.observability.tracing` takes only
             // `engines`, exporting to the server block's loopback endpoint.

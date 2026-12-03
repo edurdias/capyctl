@@ -9,12 +9,12 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use capyctl_controller::ownership::{
-    validate_database_file_with, validate_directory_name, validate_directory_with,
-    validate_startup_database_file_with, validate_startup_directory_with,
+    missing_state_directories_with, validate_database_metadata, validate_directory_metadata,
+    validate_directory_name,
 };
 use capyctl_launchers::{
+    database_permission_repair, directory_permission_repair, permission_repair_directories,
     validate_controller_lock_metadata, validate_controller_lock_path_with,
-    validate_startup_lock_path_with,
 };
 use capyctl_store::migrations;
 use serde_json::{json, Value};
@@ -65,6 +65,7 @@ impl Report {
         let failure = readonly::Failure::io(error);
         if kind == io::ErrorKind::NotADirectory || failure.detail.starts_with("unsafe controller ")
         {
+            self.value["path"]["safe"] = json!(false);
             self.check(name, "refused", "invalid_config", failure.detail, 2);
         } else if kind == io::ErrorKind::PermissionDenied {
             self.check(
@@ -112,6 +113,53 @@ impl Report {
     }
 }
 
+fn startup_refusal(
+    report: &mut Report,
+    check: &str,
+    path: &Path,
+    error: crate::output::StructuredError,
+) {
+    let exit = error.exit_code().0 as u8;
+    report.check(
+        check,
+        "refused",
+        error.code,
+        format!("{}: {}", path.display(), error.message),
+        exit,
+    );
+}
+
+fn startup_io(
+    report: &mut Report,
+    check: &str,
+    path: &Path,
+    error: io::Error,
+    standalone: bool,
+    preparing_new_state: bool,
+) {
+    if error.kind() == io::ErrorKind::Unsupported {
+        report.io(check, error);
+        return;
+    }
+    let cause = error.to_string();
+    let error = capyctl_controller::OwnedStateError::Ownership(error);
+    let mut error: crate::output::StructuredError = if standalone {
+        crate::roles::startup_ownership_error(error, preparing_new_state).into()
+    } else {
+        crate::remote_roles::owned_state_refused(error)
+    };
+    if !error.message.contains(&cause) {
+        error.message.push_str(": ");
+        error.message.push_str(&cause);
+    }
+    if cause.starts_with("unsafe controller ") {
+        let exit = error.exit_code().0 as u8;
+        report.check(check, "refused", error.code, cause, exit);
+    } else {
+        startup_refusal(report, check, path, error);
+    }
+}
+
 fn rank(exit: u8) -> u8 {
     match exit {
         13 => 5,
@@ -147,144 +195,76 @@ fn no_symlink_chain(path: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
-fn check_paths(
-    report: &mut Report,
-    state: &Path,
-    store_paths: &[&Path; 4],
+struct PathPlan<'a> {
+    missing: Vec<&'a Path>,
+    repairs: Vec<(&'a Path, u32, u32)>,
+}
+
+fn check_paths<'a>(
+    state: &'a Path,
+    store_paths: &[&'a Path; 4],
     lock: &Path,
     standalone: bool,
     repairable_root: Option<&Path>,
-) {
-    let start = report.value["refusals"].as_array().expect("array").len();
-    let uid = unsafe { libc::geteuid() };
-    if let Err(error) = validate_directory_name(state) {
-        report.io("state_path", error);
+) -> io::Result<PathPlan<'a>> {
+    let uid = nix::unistd::geteuid().as_raw();
+    validate_directory_name(state)?;
+    validate_controller_lock_path_with(lock, repairable_root, &readonly::metadata)?;
+    let missing = missing_state_directories_with(state, &readonly::metadata)?;
+    if let Some(parent) = missing.first().and_then(|directory| directory.parent()) {
+        readonly::directory_creation_access(parent)?;
     }
-    let mut missing = Vec::new();
-    for ancestor in state.ancestors() {
-        match readonly::metadata(ancestor) {
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                missing.push(ancestor.to_string_lossy().into_owned())
+    let mut repairs = Vec::new();
+    if let Some(root) = repairable_root {
+        for directory in permission_repair_directories(state, root) {
+            match readonly::metadata(directory) {
+                Ok(metadata) => {
+                    if let Some(required) = directory_permission_repair(directory, &metadata, uid)?
+                    {
+                        repairs.push((directory, metadata.mode() & 0o7777, required));
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
             }
-            Err(error) => report.io("state_path", error),
         }
     }
-    let directory_exists = exists(report, "state_directory", state);
-    if !standalone && repairable_root.is_none() && directory_exists == Some(false) {
-        if let Err(error) = validate_directory_with(state, uid, &readonly::metadata) {
-            report.check(
-                "state_path",
-                "refused",
-                "unsafe_state_path",
-                error.to_string(),
-                2,
-            );
-        }
-    }
-    if directory_exists == Some(true) {
-        let validate = if standalone || repairable_root.is_some() {
-            validate_startup_directory_with
-        } else {
-            validate_directory_with
-        };
-        if let Err(error) = validate(state, uid, &readonly::metadata) {
-            report.io("state_path", error);
-        }
-    }
-    let lock_validation = if repairable_root.is_some() {
-        validate_startup_lock_path_with(lock, repairable_root, &readonly::metadata)
-    } else {
-        validate_controller_lock_path_with(lock, &readonly::metadata)
-    };
-    if let Err(error) = lock_validation {
-        report.io("state_path", error);
-    }
-    match readonly::metadata(lock) {
+    match readonly::metadata(state) {
         Ok(metadata) => {
-            if let Err(error) = validate_controller_lock_metadata(lock, &metadata, uid) {
-                report.io("lock_path", error);
-            }
+            let mode = repairs
+                .iter()
+                .find(|(path, _, _)| *path == state)
+                .map_or(metadata.mode() & 0o7777, |(_, _, required)| *required);
+            validate_directory_metadata(state, uid, &metadata, mode)?;
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => report.io("lock_path", error),
+        Err(error) => return Err(error),
     }
-    for path in store_paths {
-        let validate = if standalone {
-            validate_startup_database_file_with
-        } else {
-            validate_database_file_with
-        };
-        if let Err(error) = validate(path, uid, &readonly::metadata) {
-            report.io("store_path", error);
+    match readonly::metadata(lock) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(io::Error::from_raw_os_error(libc::ELOOP));
         }
+        Ok(metadata) if metadata.is_dir() => {
+            return Err(io::Error::from_raw_os_error(libc::EISDIR));
+        }
+        Ok(metadata) => validate_controller_lock_metadata(lock, &metadata, uid)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
     }
-    if standalone || repairable_root.is_some() {
-        let repairs = std::iter::once((state, 0o700))
-            .chain(
-                repairable_root
-                    .filter(|path| *path != state)
-                    .map(|path| (path, 0o700)),
-            )
-            .chain(
-                store_paths
-                    .iter()
-                    .filter(|_| standalone)
-                    .map(|path| (*path, 0o600)),
-            );
-        for (path, required) in repairs {
-            if let Ok(metadata) = readonly::metadata(path) {
-                let current = metadata.mode() & 0o7777;
-                if metadata.uid() == uid
-                    && (if required == 0o700 {
-                        metadata.is_dir()
-                    } else {
-                        metadata.is_file() && metadata.nlink() == 1
-                    })
-                    && current != required
-                {
-                    report.value["path"]["would_repair_permissions"]
-                        .as_array_mut()
-                        .expect("report array")
-                        .push(json!({
-                            "path": path.to_string_lossy(),
-                            "current_mode": format!("{current:04o}"),
-                            "required_mode": format!("{required:04o}"),
-                        }));
+    if standalone {
+        for &path in store_paths {
+            match readonly::metadata(path) {
+                Ok(metadata) => {
+                    if let Some(required) = database_permission_repair(&metadata, uid) {
+                        repairs.push((path, metadata.mode() & 0o7777, required));
+                    }
                 }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
             }
         }
     }
-    missing.reverse();
-    let missing_count = missing.len();
-    report.value["path"]["would_need_creation"] =
-        Value::Array(missing.into_iter().map(Value::String).collect());
-    let (complete, unsafe_path) = {
-        let refusals = &report.value["refusals"].as_array().expect("array")[start..];
-        (refusals.is_empty(), refusals.iter().any(|r| r["exit"] == 2))
-    };
-    report.value["path"]["safe"] = if complete {
-        json!(true)
-    } else if unsafe_path {
-        json!(false)
-    } else {
-        Value::Null
-    };
-    if complete {
-        report.check(
-            "path",
-            "pass",
-            "safe_state_path",
-            if missing_count == 0 {
-                "existing state paths satisfy startup's path rules".into()
-            } else {
-                format!(
-                    "{missing_count} missing directories would need creation; none were created"
-                )
-            },
-            0,
-        );
-    }
+    Ok(PathPlan { missing, repairs })
 }
 
 fn registrations(report: &mut Report, root: &Path, role: PreflightRole, named: Option<&Path>) {
@@ -299,7 +279,7 @@ fn registrations(report: &mut Report, root: &Path, role: PreflightRole, named: O
             _ if !required => None,
             _ => {
                 report.check("registrations", "unknown", "registration_presence_unknown",
-                    format!("{} cannot be inspected as an unambiguous regular registration file without following links", path.display()), 6);
+                    format!("{} cannot be inspected as an unambiguous regular registration file without following links", path.display()), 28);
                 None
             }
         }
@@ -427,7 +407,13 @@ fn record_ownership(report: &mut Report, observation: ownership::Observation) {
     }
 }
 
-fn store(report: &mut Report, state: &Path, paths: &[&Path; 4], lock: &Path, standalone: bool) {
+fn store(
+    report: &mut Report,
+    state: &Path,
+    paths: &[&Path; 4],
+    lock: &Path,
+    standalone: bool,
+) -> bool {
     let owner_before = ownership::observe(lock);
     let before = paths.map(|path| PathSignature::capture(report, path));
     // Retain every ancestor's identity, including missing directories. A
@@ -447,15 +433,36 @@ fn store(report: &mut Report, state: &Path, paths: &[&Path; 4], lock: &Path, sta
             .iter()
             .all(|(_, signature)| signature.available());
     let read = (|| {
-        let uid = unsafe { libc::geteuid() };
-        for path in paths {
-            let validate = if standalone {
-                validate_startup_database_file_with
-            } else {
-                validate_database_file_with
+        if !available || !owner_before.observed_unheld() {
+            return None;
+        }
+        let uid = nix::unistd::geteuid().as_raw();
+        for (index, (path, signature)) in paths.iter().zip(&before).enumerate() {
+            let PathSignature::Present(metadata) = signature else {
+                continue;
             };
-            if let Err(error) = validate(path, uid, &readonly::metadata) {
-                report.io("store", error);
+            if standalone && index == 0 && metadata.is_dir() {
+                report.value["store"]["compatibility"] = json!("refused");
+                report.check(
+                    "store",
+                    "refused",
+                    "internal",
+                    format!(
+                        "{} is a directory, not a SQLite store; startup would fail to open it",
+                        path.display()
+                    ),
+                    13,
+                );
+                return None;
+            }
+            let mode = if standalone {
+                database_permission_repair(metadata, uid).unwrap_or(metadata.mode() & 0o7777)
+            } else {
+                metadata.mode() & 0o7777
+            };
+            if let Err(error) = validate_database_metadata(path, uid, metadata, mode) {
+                report.value["path"]["safe"] = json!(false);
+                startup_io(report, "store", path, error, standalone, false);
                 return None;
             }
         }
@@ -511,25 +518,39 @@ fn store(report: &mut Report, state: &Path, paths: &[&Path; 4], lock: &Path, sta
             report.record_access(paths[0], inspection.atime_preserved);
             Some(inspection.metadata)
         }
-        Err(failure) => {
+        Err(mut failure) => {
             report.record_access(paths[0], failure.atime_preserved);
             changed |= failure.code == "inspection_changed";
-            report.check(
-                "store",
-                "unknown",
-                failure.code,
-                failure.detail,
-                failure.exit,
-            );
+            if let Some(error) = failure.store_error.take() {
+                report.value["store"]["compatibility"] = json!("refused");
+                let detail = error.to_string();
+                let mut error: crate::output::StructuredError = if standalone {
+                    crate::roles::StartError::Store(error).into()
+                } else {
+                    crate::remote_roles::owned_state_refused(
+                        capyctl_controller::OwnedStateError::Store(error),
+                    )
+                };
+                if !error.message.contains(&detail) {
+                    error.message.push_str(": ");
+                    error.message.push_str(&detail);
+                }
+                startup_refusal(report, "store", paths[0], error);
+            } else {
+                report.check(
+                    "store",
+                    "unknown",
+                    failure.code,
+                    failure.detail,
+                    failure.exit,
+                );
+            }
             None
         }
     });
     let ownership_known = owner_before.observed_unheld() && owner_after.observed_unheld();
     let ownership_changed = !owner_before.same_evidence(&owner_after);
-    let not_quiescent = changed
-        || ownership_changed
-        || owner_before.held()
-        || owner_after.held();
+    let not_quiescent = changed || ownership_changed || owner_before.held() || owner_after.held();
     if ownership_changed {
         let evidence = json!({
             "state": "unknown",
@@ -553,16 +574,29 @@ fn store(report: &mut Report, state: &Path, paths: &[&Path; 4], lock: &Path, sta
         record_ownership(report, owner_after);
     }
     if not_quiescent {
+        report.value["store"]["compatibility"] = json!("unknown");
+        let retry_exit = if changed
+            && !report.value["refusals"]
+                .as_array()
+                .expect("refusals")
+                .iter()
+                .any(|refusal| refusal["exit"] == 6)
+        {
+            6
+        } else {
+            0
+        };
         report.check(
             "store",
             "unknown",
             "inspection_not_quiescent",
             "a role appears to be running or the store was not closed cleanly",
-            6,
+            retry_exit,
         );
-        return;
+        return false;
     }
     if needs_recovery(&before) || needs_recovery(&after) {
+        report.value["store"]["compatibility"] = json!("unknown");
         report.check(
             "store",
             "unknown",
@@ -570,7 +604,7 @@ fn store(report: &mut Report, state: &Path, paths: &[&Path; 4], lock: &Path, sta
             "the store has a non-empty WAL or rollback journal; a role appears to be running or the store was not closed cleanly; normal startup must recover it before immutable inspection",
             28,
         );
-        return;
+        return false;
     }
     if !ownership_known {
         report.check(
@@ -578,22 +612,22 @@ fn store(report: &mut Report, state: &Path, paths: &[&Path; 4], lock: &Path, sta
             "unknown",
             "inspection_unavailable",
             "complete observed-unheld ownership could not be established; no database was opened",
-            28,
+            0,
         );
-        return;
+        return false;
     }
     if !available {
-        return;
+        return false;
     }
     if present == Some(false) {
         report.value["store"]["compatibility"] = json!("new");
         report.value["store"]["lineage"] = json!("not_applicable");
         report.value["store"]["pending_migrations"] = json!(migrations::latest_version());
         report.check("store", "pass", "store_new", "store is absent; startup would create it and apply all migrations; inspection created nothing", 0);
-        return;
+        return true;
     }
     let Some(metadata) = read else {
-        return;
+        return true;
     };
     report.value["store"]["stamp"] = json!(metadata.stamp);
     report.value["store"]["read_basis"] = json!("immutable_main");
@@ -630,6 +664,7 @@ fn store(report: &mut Report, state: &Path, paths: &[&Path; 4], lock: &Path, sta
             );
         }
     }
+    true
 }
 
 /// The command returns its report even on ordinary refusals (ADR 0021).
@@ -685,14 +720,27 @@ pub fn execute(
         }),
         exit: 0,
     };
+    let standalone = role == PreflightRole::Standalone;
+    // Use the most permissive real repair boundary until configuration tells
+    // whether startup may repair ROOT or only ROOT/server. Structural and
+    // protected-ancestor refusals do not depend on that later distinction.
+    let normalized_root = state.parent().unwrap_or(root);
+    let preliminary = validate_directory_name(&state).and_then(|()| {
+        validate_controller_lock_path_with(
+            &lock,
+            standalone.then_some(normalized_root),
+            &readonly::metadata,
+        )
+    });
+    if let Err(error) = preliminary {
+        report.io("state_path", error);
+        return report.finish();
+    }
     let needs_generation =
         configuration::check(&mut report, root, role, named.as_deref(), invocation);
     if report.exit != 0 {
         return report.finish();
     }
-    let standalone = role == PreflightRole::Standalone;
-    // Borrow the normalized ancestor produced by ROOT/server, including ROOT/.
-    let normalized_root = state.parent().unwrap_or(root);
     let first_credentials = standalone
         && named.is_some()
         && exists(&mut report, "store_path", &store_path) == Some(false)
@@ -708,25 +756,86 @@ pub fn execute(
             state.as_path()
         })
     } else {
-        needs_generation.then_some(state.as_path())
+        None
     };
-    check_paths(
-        &mut report,
-        &state,
-        &store_paths,
-        &lock,
-        standalone,
-        repairable_root,
-    );
-    registrations(&mut report, root, role, named.as_deref());
-    store(&mut report, &state, &store_paths, &lock, standalone);
+    if !standalone && needs_generation {
+        if let Ok(metadata) = readonly::metadata(&state) {
+            if let Err(error) = crate::remote_roles::validate_private_directory(&metadata) {
+                report.value["path"]["safe"] = json!(false);
+                startup_refusal(&mut report, "state_path", &state, error);
+                return report.finish();
+            }
+        }
+    }
+    if !standalone {
+        let identity = state.join("identity");
+        let missing = readonly::metadata(&identity)
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+        if !needs_generation || !missing {
+            if let Err(failure) = capyctl_agent::identity_storage::validate_directory_with(
+                &identity,
+                nix::unistd::geteuid().as_raw(),
+                &readonly::metadata,
+                &no_symlink_chain,
+            ) {
+                report.value["path"]["safe"] = json!(false);
+                let error = crate::remote_roles::identity_refused_with(
+                    "Server identity",
+                    &identity,
+                    &failure,
+                    "; run init server first",
+                    &readonly::metadata,
+                );
+                startup_refusal(&mut report, "identity", &identity, error);
+                return report.finish();
+            }
+        }
+    }
+    let plan = match check_paths(&state, &store_paths, &lock, standalone, repairable_root) {
+        Ok(plan) => plan,
+        Err(error) => {
+            report.value["path"]["safe"] = json!(false);
+            startup_io(
+                &mut report,
+                "state_path",
+                &state,
+                error,
+                standalone,
+                needs_generation || first_credentials,
+            );
+            return report.finish();
+        }
+    };
+    report.value["path"]["safe"] = json!(true);
+    report.check("path", "pass", "safe_state_path",
+        "state paths satisfy the same access, creation and permission decisions startup uses; nothing was changed", 0);
+    let stable = store(&mut report, &state, &store_paths, &lock, standalone);
+    if stable
+        && report.value["ownership"]["state"] == "observed_unheld"
+        && !matches!(report.exit, 6 | 28)
+    {
+        report.value["path"]["would_need_creation"] = json!(plan.missing);
+        report.value["path"]["would_repair_permissions"] = json!(plan.repairs.into_iter().map(|(path, current, required)| json!({
+            "path": path, "current_mode": format!("{current:04o}"), "required_mode": format!("{required:04o}"),
+        })).collect::<Vec<_>>());
+        if needs_generation {
+            report.check("configuration", "pass", "configuration_would_generate",
+                "startup would generate the missing implicit role document after taking ownership; inspection generated nothing", 0);
+        }
+    }
+    if report.exit == 0 {
+        registrations(&mut report, root, role, named.as_deref());
+    }
     report.finish()
 }
 
 /// Text is projected from exactly the same report as JSON (ADR 0021).
 pub fn render(value: &Value) -> String {
     let mut text = crate::detail::record(
-        "State preflight (snapshot only)",
+        &format!(
+            "State preflight: {} (snapshot only)",
+            value["verdict"].as_str().unwrap_or("unavailable")
+        ),
         &json!({
             "binary_version":value["binary"]["version"],"store_min":value["binary"]["store_min"],"store_max":value["binary"]["store_max"],
             "verdict":value["verdict"],"schema_version":value["schema_version"],
@@ -792,7 +901,13 @@ mod tests {
             exit: 0,
         };
         for check in ["state", "database", "wal"] {
-            report.check(check, "refused", "invalid_config", "/state/link: symbolic link", 2);
+            report.check(
+                check,
+                "refused",
+                "invalid_config",
+                "/state/link: symbolic link",
+                2,
+            );
         }
         assert_eq!(report.value["refusals"].as_array().unwrap().len(), 1);
         let (value, exit) = report.finish();

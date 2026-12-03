@@ -45,7 +45,7 @@ fn from_newer_version(message: String) -> StructuredError {
     }
 }
 
-fn owned_state_refused(failure: capyctl_controller::OwnedStateError) -> StructuredError {
+pub(crate) fn owned_state_refused(failure: capyctl_controller::OwnedStateError) -> StructuredError {
     match failure {
         // SPEC §13.2 / T33: say what happened and how to recover.
         capyctl_controller::OwnedStateError::Store(
@@ -75,9 +75,21 @@ fn identity_refused(
     refusal: &capyctl_agent::identity_storage::StorageError,
     hint: &str,
 ) -> StructuredError {
+    identity_refused_with(what, path, refusal, hint, &|path| {
+        fs::symlink_metadata(path)
+    })
+}
+
+pub(crate) fn identity_refused_with(
+    what: &str,
+    path: &Path,
+    refusal: &capyctl_agent::identity_storage::StorageError,
+    hint: &str,
+    metadata_at: &impl Fn(&Path) -> std::io::Result<fs::Metadata>,
+) -> StructuredError {
     error(&format!(
         "{what} refused: {}{hint}",
-        capyctl_agent::identity_storage::describe_refusal(path, refusal)
+        capyctl_agent::identity_storage::describe_refusal_with(path, refusal, metadata_at)
     ))
 }
 /// A listener that cannot bind names itself, its address and the reason, so
@@ -125,17 +137,22 @@ fn token() -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
+/// The existing-directory rule used by initialization, without repairing it.
+pub(crate) fn validate_private_directory(meta: &fs::Metadata) -> Result<(), StructuredError> {
+    if !meta.is_dir()
+        || meta.uid() != nix::unistd::geteuid().as_raw()
+        || meta.mode() & 0o7777 != 0o700
+    {
+        return Err(error(
+            "Existing role state directory is unsafe; no permissions were changed",
+        ));
+    }
+    Ok(())
+}
+
 fn private_dir(path: &Path) -> Result<(), StructuredError> {
     match fs::symlink_metadata(path) {
-        Ok(meta)
-            if meta.is_dir()
-                && meta.uid() == unsafe { libc::geteuid() }
-                && meta.mode() & 0o7777 == 0o700 => {}
-        Ok(_) => {
-            return Err(error(
-                "Existing role state directory is unsafe; no permissions were changed",
-            ))
-        }
+        Ok(meta) => validate_private_directory(&meta)?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let parent = path
                 .parent()

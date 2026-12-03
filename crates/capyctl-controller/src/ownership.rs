@@ -127,16 +127,9 @@ const DATABASE_FILES: [&str; 4] = [
 ];
 
 fn create_missing_directories(state_dir: &Path, uid: u32) -> io::Result<()> {
-    let mut missing = Vec::new();
-    for ancestor in state_dir.ancestors() {
-        match fs::symlink_metadata(ancestor) {
-            Ok(_) => break,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => missing.push(ancestor),
-            Err(error) => return Err(error),
-        }
-    }
     use std::os::unix::fs::DirBuilderExt;
-    for directory in missing.into_iter().rev() {
+    let missing = missing_state_directories_with(state_dir, &|path| fs::symlink_metadata(path))?;
+    for directory in missing {
         match fs::DirBuilder::new().mode(0o700).create(directory) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -148,6 +141,23 @@ fn create_missing_directories(state_dir: &Path, uid: u32) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Startup's parent-first creation plan, without creating anything.
+pub fn missing_state_directories_with<'a>(
+    state_dir: &'a Path,
+    metadata_at: &impl Fn(&Path) -> io::Result<fs::Metadata>,
+) -> io::Result<Vec<&'a Path>> {
+    let mut missing = Vec::new();
+    for ancestor in state_dir.ancestors() {
+        match metadata_at(ancestor) {
+            Ok(_) => break,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => missing.push(ancestor),
+            Err(error) => return Err(error),
+        }
+    }
+    missing.reverse();
+    Ok(missing)
 }
 
 /// Preparation keeps the connection before its guard in drop order, including
@@ -335,9 +345,7 @@ pub fn validate_directory_metadata(
     if effective_mode != 0o700 {
         return Err(unsafe_path(
             path,
-            &format!(
-                "its mode is {effective_mode:o}; capyctl's state directory must be 0700",
-            ),
+            &format!("its mode is {effective_mode:o}; capyctl's state directory must be 0700",),
         ));
     }
     Ok(())
