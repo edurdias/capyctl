@@ -55,6 +55,7 @@ enum Request {
     Start {
         #[serde(default)]
         operation_id: Option<String>,
+        #[serde(default)]
         digest: String,
         confirm_name: String,
         #[serde(default)]
@@ -80,6 +81,7 @@ enum Request {
     },
     Uninstall {
         operation_id: String,
+        #[serde(default)]
         digest: String,
         confirm_name: String,
     },
@@ -629,13 +631,29 @@ fn load_preview(
     operation: Option<&str>,
     digest: Option<&str>,
 ) -> super::Result<Preview> {
+    let digest = digest
+        .map(|value| {
+            spec::normalize_confirmation_digest(value)
+                .ok_or_else(|| Error::refuse("confirmation_required"))
+        })
+        .transpose()?;
+    let digest = digest.as_deref();
     let indexed;
     let operation = if let Some(operation) = operation {
         operation
     } else {
         let hash = sha(digest.ok_or_else(|| Error::refuse("confirmation_required"))?)?;
-        indexed = String::from_utf8(dir.read(&PathBuf::from(format!("digests/{hash}")), 128)?)
-            .map_err(|_| Error::refuse("invalid_preview"))?;
+        indexed = String::from_utf8(
+            dir.read(&PathBuf::from(format!("digests/{hash}")), 128)
+                .map_err(|error| {
+                    if error.kind() == std::io::ErrorKind::NotFound {
+                        Error::refuse("confirmation_stale")
+                    } else {
+                        Error::Io(error)
+                    }
+                })?,
+        )
+        .map_err(|_| Error::refuse("invalid_preview"))?;
         &indexed
     };
     super::token(operation)?;
@@ -1430,12 +1448,15 @@ async fn handle(
                 let mut plan = executor.uninstall_preview(&operation_id, &usage)?;
                 // ADR 0044 §5: fresh deletion consent is distinct from a
                 // previously revoked/queued request, even for identical bytes.
-                let digest = super::digest(&serde_json::to_vec(&(
-                    "capyctl.engine-uninstall.confirm.v1",
-                    &operation_id,
-                    &plan.digest,
-                    ulid::Ulid::new().to_string(),
-                ))?);
+                let digest = format!(
+                    "sha256:{}",
+                    super::digest(&serde_json::to_vec(&(
+                        "capyctl.engine-uninstall.confirm.v1",
+                        &operation_id,
+                        &plan.digest,
+                        ulid::Ulid::new().to_string(),
+                    ))?)
+                );
                 let consent = UninstallConsent {
                     digest: digest.clone(),
                     worker_digest: plan.digest,
@@ -1456,6 +1477,9 @@ async fn handle(
             digest,
             confirm_name,
         } => {
+            let digest = spec::normalize_confirmation_digest(&digest)
+                .ok_or_else(|| Error::refuse("confirmation_required"))?
+                .into_owned();
             if operation_id != confirm_name {
                 return Err(Error::refuse("confirmation_required"));
             }
@@ -1475,7 +1499,9 @@ async fn handle(
                 )
                 .map_err(|e| Error::refuse(format!("usage_unavailable: {}", e.detail)))?;
                 if let Some(tombstone) = tombstone(&dir, &host_id, &operation_id)? {
-                    if tombstone.digest != digest {
+                    if spec::normalize_confirmation_digest(&tombstone.digest).as_deref()
+                        != Some(digest.as_str())
+                    {
                         return Err(Error::refuse("confirmation_stale"));
                     }
                     return with_staging(tombstone.value(), &dir);
@@ -1503,7 +1529,10 @@ async fn handle(
                         }
                         Err(error) => return Err(error.into()),
                     };
-                if consent.digest != digest || consent.denied {
+                if spec::normalize_confirmation_digest(&consent.digest).as_deref()
+                    != Some(digest.as_str())
+                    || consent.denied
+                {
                     return Err(Error::refuse("confirmation_stale"));
                 }
                 let _staging = staging_lock(&dir)?;
@@ -1548,9 +1577,8 @@ async fn reconcile_uninstall(
     operation: &str,
     digest: &str,
 ) -> super::Result<Value> {
-    if digest.is_empty() || digest.len() > 128 {
-        return Err(Error::refuse("confirmation_stale"));
-    }
+    let digest = spec::normalize_confirmation_digest(digest)
+        .ok_or_else(|| Error::refuse("confirmation_stale"))?;
     let preview = load_preview(target, dir, host_id, Some(operation), None)?;
     let snapshot = Directory::open(&snapshot_path(target, operation))?;
     let _admission = loop {
@@ -1598,7 +1626,9 @@ async fn reconcile_uninstall(
     match snapshot.read(Path::new("uninstall-preview.json"), MAX_PLAN) {
         Ok(bytes) => {
             let mut consent: UninstallConsent = serde_json::from_slice(&bytes)?;
-            if consent.digest == digest {
+            if spec::normalize_confirmation_digest(&consent.digest).as_deref()
+                == Some(digest.as_ref())
+            {
                 consent.denied = true;
                 snapshot.write(
                     Path::new("uninstall-preview.json"),

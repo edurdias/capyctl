@@ -57,7 +57,8 @@ and not group- or other-writable; downloaded tool payloads cannot replace that
 Git. These permissions are not integrity protection against same-user standard
 builds. Receipts distinguish source Git from a separately locked build Git.
 
-Confirm the digest from that preview, then answer the terminal confirmation:
+Copy the complete `sha256:…` digest from that preview verbatim, then answer the
+terminal confirmation. The bare 64-character lowercase hash is also accepted:
 
 ```bash
 capyctl engine install --file engine.yaml --confirm DIGEST

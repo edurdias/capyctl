@@ -622,7 +622,7 @@ enum EngineArgs {
         #[arg(long, value_name = "DIGEST")]
         confirm: Option<String>,
         /// Confirm without a terminal; always requires --confirm.
-        #[arg(long, requires = "confirm")]
+        #[arg(long)]
         yes: bool,
     },
     /// List managed installation receipts and jobs.
@@ -637,7 +637,7 @@ enum EngineArgs {
         host: Option<String>,
         #[arg(long, value_name = "DIGEST")]
         confirm: Option<String>,
-        #[arg(long, requires = "confirm")]
+        #[arg(long)]
         yes: bool,
     },
     /// Register an installation as a runtime profile and publish it.

@@ -51,6 +51,21 @@ fn hash(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
+/// ADR 0044 §3: public confirmation digests use `sha256:<lowercase hex>`.
+/// Accept the unambiguous bare spelling at input boundaries, never truncated,
+/// uppercase or differently labelled hashes.
+pub fn normalize_confirmation_digest(value: &str) -> Option<std::borrow::Cow<'_, str>> {
+    let hex = value.strip_prefix("sha256:").unwrap_or(value);
+    if !hex_pin(hex, 64) {
+        return None;
+    }
+    Some(if hex.len() == value.len() {
+        std::borrow::Cow::Owned(format!("sha256:{hex}"))
+    } else {
+        std::borrow::Cow::Borrowed(value)
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Platform {

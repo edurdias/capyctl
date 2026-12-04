@@ -43,9 +43,7 @@ pub(super) async fn execute(
                     "--yes requires --confirm DIGEST",
                 ));
             }
-            if let Some(digest) = confirm {
-                validate_digest(digest)?;
-            }
+            let confirm = confirm.as_deref().map(validate_digest).transpose()?;
             let inputs = inputs(file)?;
             let api = crate::client::EngineInstallClient::new(state_dir, config)?;
             let path = host_path(host.as_deref())?;
@@ -169,7 +167,7 @@ pub(super) async fn execute(
                 segment(installation)?
             );
             if let Some(digest) = confirm {
-                validate_digest(digest)?;
+                let digest = validate_digest(digest)?;
                 confirm_name(installation, *yes, false)?;
                 api.request(Method::POST, &path, Some(json!({
                     "operation_id": installation, "digest": digest, "confirm_name": installation,
@@ -210,18 +208,13 @@ fn host_path(host: Option<&str>) -> Result<String, StructuredError> {
     ))
 }
 
-fn validate_digest(digest: &str) -> Result<(), StructuredError> {
-    if digest.len() != 64
-        || !digest
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
-        return Err(error(
+fn validate_digest(digest: &str) -> Result<std::borrow::Cow<'_, str>, StructuredError> {
+    engine_install::normalize_confirmation_digest(digest).ok_or_else(|| {
+        error(
             "confirmation_required",
-            "--confirm requires the complete lowercase SHA-256 plan digest",
-        ));
-    }
-    Ok(())
+            "--confirm requires the complete sha256: lowercase digest from the preview",
+        )
+    })
 }
 
 fn confirm_name(name: &str, yes: bool, installation: bool) -> Result<(), StructuredError> {

@@ -85,8 +85,8 @@ async fn resources_dispatch_bounded_controls_not_synchronous_builds() {
         (
             "POST",
             "/management/v1/hosts/selected/engine-installs",
-            Some(json!({"digest":"plan","confirm_name":"sglang"})),
-            json!({"action":"start","digest":"plan","confirm_name":"sglang"}),
+            Some(json!({"digest":"a".repeat(64),"confirm_name":"sglang"})),
+            json!({"action":"start","digest":format!("sha256:{}", "a".repeat(64)),"confirm_name":"sglang"}),
             202,
         ),
         (
@@ -120,8 +120,8 @@ async fn resources_dispatch_bounded_controls_not_synchronous_builds() {
         (
             "POST",
             "/management/v1/hosts/selected/engine-installs/job-one/uninstall",
-            Some(json!({"digest":"remove","confirm_name":"job-one"})),
-            json!({"action":"uninstall","operation_id":"job-one","digest":"remove","confirm_name":"job-one"}),
+            Some(json!({"digest":format!("sha256:{}", "b".repeat(64)),"confirm_name":"job-one"})),
+            json!({"action":"uninstall","operation_id":"job-one","digest":format!("sha256:{}", "b".repeat(64)),"confirm_name":"job-one"}),
             200,
         ),
     ] {
@@ -167,6 +167,32 @@ async fn installation_routes_keep_authentication_and_usage_boundary() {
             call(&app, "POST", path, Some(body), Some(ADMIN)).await.0,
             400
         );
+    }
+    assert!(source.0.lock().unwrap().is_empty());
+}
+
+// T58: every HTTP client, including a browser, receives the same confirmation
+// errors before any installation or removal can reach the host.
+#[tokio::test]
+async fn missing_or_malformed_confirmation_never_dispatches() {
+    let source = Arc::new(Recorder::default());
+    let app = router(source.clone());
+    for path in [
+        "/management/v1/hosts/selected/engine-installs",
+        "/management/v1/hosts/selected/engine-installs/job-one/uninstall",
+    ] {
+        for digest in [Value::Null, json!("short"), json!("A".repeat(64))] {
+            let (status, response) = call(
+                &app,
+                "POST",
+                path,
+                Some(json!({"digest":digest,"confirm_name":"job-one"})),
+                Some(ADMIN),
+            )
+            .await;
+            assert_eq!(status, 409, "{response}");
+            assert_eq!(response["error"]["code"], "confirmation_required");
+        }
     }
     assert!(source.0.lock().unwrap().is_empty());
 }

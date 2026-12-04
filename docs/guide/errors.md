@@ -767,7 +767,8 @@ Installation, registration and deployment each require separate confirmation.
 | `result_limit` | Inspect the operation and its completion record on the host; its result cannot be transferred within the limit. |
 | `result_digest_mismatch`, `invalid_result_offset` | Read the same operation again from the beginning. Do not start another build. |
 | `engine_install_accounting` | The host's answer could not be recorded safely. Inspect the same operation before making another request. |
-| `confirmation_required`, `confirmation_stale` | Review a fresh preview and confirm its digest. `--yes` never replaces the digest. |
+| `confirmation_required` | Supply the complete digest from the preview and the requested name. `--yes` never replaces the digest. Missing, truncated or malformed digests do not authorize installation or removal. |
+| `confirmation_stale` | That digest no longer identifies the retained plan, or its inputs or host facts changed. Review a fresh preview and confirm its new digest. |
 | `installation_in_use` | Stop deployments using the installation and remove its engine registration before uninstalling. Retained deployment bindings must no longer use it. |
 | `usage_unavailable` | CapyCTL cannot prove that removal is safe. Restore the host connection and inspect its usage before trying again. |
 | `invalid_install_receipt` | The managed output does not match retained role evidence, or registration is using the wrong identity or role records. Run as the installation role’s user with its actual home/data environment, configuration and state directory. Do not repair or recreate receipt/completion records. Lost or invalid evidence requires a separately previewed installation, not a reconstructed receipt. |

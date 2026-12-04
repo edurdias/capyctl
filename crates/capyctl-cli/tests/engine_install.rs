@@ -388,7 +388,7 @@ impl ScriptedManagement {
                     }));
                 }
                 (StatusCode::OK, Json(json!({
-                    "operation_id": "retained-operation", "digest": "a".repeat(64),
+                    "operation_id": "retained-operation", "digest": format!("sha256:{}", "a".repeat(64)),
                     "registration": {
                         "command": "capyctl engine add /home/me/install/bin/python --name test",
                         "approvals": ["--approve-env BUILD_JOBS"]
@@ -489,7 +489,7 @@ async fn confirmed_start_and_lifecycle_use_management_without_new_preview() {
     use sha2::{Digest, Sha256};
     let fixture = Fixture::new();
     let api = ScriptedManagement::new(fixture.dir.path()).await;
-    let digest = "a".repeat(64);
+    let digest = format!("sha256:{}", "a".repeat(64));
     let spec_digest: String = Sha256::digest(std::fs::read(&fixture.file).unwrap())
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -764,4 +764,194 @@ async fn installs_refuses_overall_entry_limit_and_repeated_cursor() {
         assert!(error.message.contains(message), "{error}");
         assert_eq!(api.requests.lock().unwrap().len(), count);
     }
+}
+
+// T58 / ADR 0044 §§3–5: cross the real binary grammar, rendering, authenticated
+// management routes and host service. A failed offline download is intentional:
+// this tests durable admission and identifier handoff, not engine qualification.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn printed_preview_digest_can_confirm_through_the_real_management_path() {
+    use serde_json::json;
+    use std::time::{Duration, Instant};
+    const CHILD: &str = "CAPYCTL_INSTALL_ROUNDTRIP_CHILD";
+    const TEST: &str = "printed_preview_digest_can_confirm_through_the_real_management_path";
+    let Ok(home) = std::env::var(CHILD) else {
+        // The service reads role-owned HOME/XDG settings. Isolate those settings
+        // in a fresh test process rather than mutate the parallel test runner.
+        let root = support::safe_state_dir();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        support::isolate(&mut child);
+        let result = child
+            .args(["--exact", TEST, "--nocapture"])
+            .env(CHILD, root.path())
+            .env("HOME", root.path())
+            .env("XDG_DATA_HOME", root.path().join("data"))
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        return;
+    };
+    let home = Path::new(&home);
+    let state = home.join("state");
+    let app = support::boot(&state).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = app.management_router();
+    let server =
+        tokio::spawn(async move { support::serve_management(listener, router).await.unwrap() });
+    let file = home.join("engine.yaml");
+    let original = json!({
+        "schema_version":1,"kind":"engine_install","engine":"tensorfold",
+        "platform":{"os":std::env::consts::OS,"arch":std::env::consts::ARCH},
+        "archive":{"url":"https://fixture.invalid/archive.tar","bytes":2048,"sha256":"a".repeat(64)},
+        "build":{"backend":"native_archive","limits":{
+            "memory":"64MiB","swap":"0GiB","cpus":1,"timeout":"1s","disk":"16MiB","processes":32
+        }}
+    })
+    .to_string();
+    std::fs::write(&file, &original).unwrap();
+    let run = |args: &[&str]| {
+        support::capyctl()
+            .env("HOME", home)
+            .env("XDG_DATA_HOME", home.join("data"))
+            .env("CAPYCTL_MANAGEMENT_ADDR", address.to_string())
+            .arg("--state-dir")
+            .arg(&state)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let success = |output: std::process::Output| {
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let failure = |output: std::process::Output, code: &str| {
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["code"], code, "{error}");
+    };
+    let preview_field = |shown: &str, format: &str, key: &str| -> String {
+        if format == "json" {
+            serde_json::from_str::<Value>(shown).unwrap()[key]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        } else {
+            shown
+                .lines()
+                .find_map(|line| {
+                    let mut fields = line.split_whitespace();
+                    (fields.next()? == key)
+                        .then(|| fields.next().unwrap().trim_matches('"').to_owned())
+                })
+                .unwrap_or_else(|| panic!("preview must print {key}: {shown}"))
+        }
+    };
+    let install = ["engine", "install", "--file", file.to_str().unwrap()];
+    failure(
+        run(&[&install[..], &["--yes", "--json"]].concat()),
+        "confirmation_required",
+    );
+    for format in ["json", "text"] {
+        let shown = success(run(&[
+            &install[..],
+            if format == "json" { &["--json"] } else { &[] },
+        ]
+        .concat()));
+        let digest = preview_field(&shown, format, "digest");
+        let preview_operation = preview_field(&shown, format, "operation_id");
+        assert!(digest.starts_with("sha256:"), "{shown}");
+        failure(
+            run(&[
+                &install[..],
+                &[
+                    "--confirm",
+                    &format!("sha256:{}", "0".repeat(64)),
+                    "--yes",
+                    "--json",
+                ],
+            ]
+            .concat()),
+            "confirmation_stale",
+        );
+        std::fs::write(&file, format!("{original}\n ")).unwrap();
+        failure(
+            run(&[&install[..], &["--confirm", &digest, "--yes", "--json"]].concat()),
+            "confirmation_stale",
+        );
+        std::fs::write(&file, &original).unwrap();
+        let admitted: Value = serde_json::from_str(&success(run(&[
+            &install[..],
+            &["--confirm", &digest, "--yes", "--json"],
+        ]
+        .concat())))
+        .unwrap();
+        let operation = admitted["operation_id"].as_str().unwrap();
+        assert_eq!(operation, preview_operation);
+        // A bare digest is an unambiguous alias, not different consent.
+        let replay: Value = serde_json::from_str(&success(run(&[
+            &install[..],
+            &[
+                "--confirm",
+                digest.strip_prefix("sha256:").unwrap(),
+                "--yes",
+                "--json",
+            ],
+        ]
+        .concat())))
+        .unwrap();
+        assert_eq!(replay["operation_id"], operation);
+        // Both printed forms recover the original operation, not a new preview.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let status: Value = serde_json::from_str(&success(run(&[
+                "engine", "install", "status", operation, "--json",
+            ])))
+            .unwrap();
+            assert_eq!(status["operation_id"], operation);
+            if status["charged"] == false {
+                assert_eq!(status["state"], "failed", "{status}");
+                break;
+            }
+            assert!(Instant::now() < deadline, "{status}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let cancelled: Value = serde_json::from_str(&success(run(&[
+            "engine", "install", "cancel", operation, "--json",
+        ])))
+        .unwrap();
+        assert_eq!(cancelled["operation_id"], operation);
+        let listed: Value =
+            serde_json::from_str(&success(run(&["engine", "installs", "--json"]))).unwrap();
+        assert!(listed["installations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|job| job["operation_id"] == operation));
+        failure(
+            run(&["engine", "uninstall", operation, "--yes", "--json"]),
+            "confirmation_required",
+        );
+        let removal = success(run(&[
+            &["engine", "uninstall", operation][..],
+            if format == "json" { &["--json"] } else { &[] },
+        ]
+        .concat()));
+        let removal_digest = preview_field(&removal, format, "digest");
+        assert!(removal_digest.starts_with("sha256:"), "{removal}");
+        let removed: Value = serde_json::from_str(&success(run(&[
+            "engine",
+            "uninstall",
+            operation,
+            "--confirm",
+            &removal_digest,
+            "--yes",
+            "--json",
+        ])))
+        .unwrap();
+        assert_eq!(removed["operation_id"], operation);
+        assert_eq!(removed["state"], "uninstalled", "{removed}");
+    }
+    server.abort();
+    app.shutdown().await.unwrap();
 }

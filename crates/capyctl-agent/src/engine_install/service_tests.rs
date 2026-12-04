@@ -317,6 +317,25 @@ async fn inert_preview_retains_operation_inputs_and_resolves_by_host_bound_diges
     )
     .unwrap();
     assert_eq!(stored.operation_id, fixture.operation());
+    let bare = fixture.digest().strip_prefix("sha256:").unwrap();
+    assert_eq!(
+        load_preview(&fixture.target, &dir, "host-a", None, Some(bare))
+            .unwrap()
+            .operation_id,
+        fixture.operation()
+    );
+    for (digest, reason) in [
+        ("short".to_owned(), "confirmation_required"),
+        (format!("sha256:{}", "0".repeat(64)), "confirmation_stale"),
+    ] {
+        assert_eq!(
+            load_preview(&fixture.target, &dir, "host-a", None, Some(&digest))
+                .err()
+                .unwrap()
+                .to_string(),
+            reason
+        );
+    }
     assert_eq!(
         stored.plan.destination,
         fixture.host.install_root.join(fixture.operation())

@@ -259,7 +259,9 @@ describe('host administration', () => {
   // preview's digest and the same directories. A stale digest re-previews.
   it('previews and confirms an engine found under extra directories', async () => {
     const adds: Record<string, unknown>[] = [];
-    let digest = 'sha256:first';
+    const firstDigest = `sha256:${'a'.repeat(64)}`;
+    const secondDigest = `sha256:${'b'.repeat(64)}`;
+    let digest = firstDigest;
     role({
       snapshots: [snapshotWith([])],
       route: (call) => {
@@ -273,7 +275,7 @@ describe('host administration', () => {
             return json({ command: ['/opt/vllm/bin/vllm', 'serve'], summary: 'vllm 0.32.0', digest });
           }
           if (body.digest !== digest) {
-            digest = 'sha256:second';
+            digest = secondDigest;
             return managementError(409, 'confirmation_stale');
           }
           return json({ profile: 'vllm' });
@@ -297,18 +299,18 @@ describe('host administration', () => {
     await type('engine-confirm', 'vllm');
     expect(confirm.disabled).toBe(false);
     // The host changed under the preview: the first confirmation is stale.
-    digest = 'sha256:changed';
+    digest = `sha256:${'c'.repeat(64)}`;
     confirm.click();
     await tick();
     await tick();
     expect(adds.slice(1)).toEqual([
-      { path: '/opt/vllm/bin/vllm', paths, digest: 'sha256:first', confirm_name: 'vllm' },
+      { path: '/opt/vllm/bin/vllm', paths, digest: firstDigest, confirm_name: 'vllm' },
       { path: '/opt/vllm/bin/vllm', paths, preview: true },
     ]);
     await type('engine-confirm', 'vllm');
     Array.from(document.querySelectorAll('button')).find((b) => b.textContent === 'Confirm' && b.closest('.review'))!.click();
     await tick();
-    expect(adds.at(-1)).toEqual({ path: '/opt/vllm/bin/vllm', paths, digest: 'sha256:second', confirm_name: 'vllm' });
+    expect(adds.at(-1)).toEqual({ path: '/opt/vllm/bin/vllm', paths, digest: secondDigest, confirm_name: 'vllm' });
     expect(document.querySelector('.review')).toBeNull();
   });
 

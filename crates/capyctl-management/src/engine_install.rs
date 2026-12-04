@@ -107,6 +107,21 @@ async fn dispatch(
     {
         return invalid().response();
     }
+    if matches!(action, "start" | "uninstall") {
+        let Some(digest) = value["digest"]
+            .as_str()
+            .and_then(capyctl_config::engine_install::normalize_confirmation_digest)
+        else {
+            return Failure {
+                code: "confirmation_required".into(),
+                message: "Supply the complete SHA-256 confirmation digest from the preview".into(),
+            }
+            .response();
+        };
+        if let std::borrow::Cow::Owned(digest) = digest {
+            value["digest"] = json!(digest);
+        }
+    }
     value["action"] = json!(action);
     if let Some(id) = id {
         if value.get("operation_id").is_some_and(|v| v != &id) {

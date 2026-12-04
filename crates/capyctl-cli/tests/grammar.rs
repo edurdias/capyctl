@@ -39,15 +39,6 @@ fn engine_install_preview_grammar() {
         "install",
         "--file",
         "engine.yaml",
-        "--yes"
-    ])
-    .is_err());
-    assert!(parse([
-        "capyctl",
-        "engine",
-        "install",
-        "--file",
-        "engine.yaml",
         "--preview",
         "--confirm",
         "digest"
@@ -58,7 +49,7 @@ fn engine_install_preview_grammar() {
 // T58 / ADR 0044 §3: confirmation requires a digest; status/cancel retain identity.
 #[test]
 fn engine_install_execution_grammar() {
-    let digest = "a".repeat(64);
+    let digest = format!("sha256:{}", "a".repeat(64));
     assert!(matches!(
         parse(["capyctl", "engine", "install", "--file", "engine.yaml", "--host", "worker", "--confirm", &digest, "--yes"]).unwrap(),
         Command::EngineInstall { host: Some(host), confirm: Some(confirm), yes: true, preview: false, .. }
@@ -102,7 +93,6 @@ fn engine_install_execution_grammar() {
             yes: false
         }
     );
-    assert!(parse(["capyctl", "engine", "uninstall", "receipt", "--yes"]).is_err());
     assert!(matches!(
         parse(["capyctl", "engine", "uninstall", "receipt", "--confirm", &digest, "--yes"]).unwrap(),
         Command::EngineUninstall { confirm: Some(confirm), yes: true, .. } if confirm == digest

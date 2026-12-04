@@ -20,6 +20,12 @@ Downloads require successful HTTP status and distinguish redirects from mismatch
 
 S4 commands preview and confirm installation, inspect or cancel the same durable operation, list jobs and receipts, and separately preview and confirm uninstall. Inputs cross the management boundary as bounded digest-verified chunks. A disconnected reply never starts another build. Success prints the exact registration command and existing approval requirements without registering or approving anything. Receipt identity accompanies, never replaces, the measured registration fingerprint; manual registration is unchanged.
 
+Installation and removal previews print a complete `sha256:…` confirmation
+digest, accepted verbatim by `--confirm` and the management API. The bare
+64-character lowercase hash is also accepted. Missing or malformed confirmation
+reports `confirmation_required`; an unknown or changed plan reports
+`confirmation_stale`. Neither starts a new build.
+
 Build admission adds a separate owner to the real host resource ledger, using server-received fresh host observations, the host's selected memory policy and existing deployment commitments. It never evicts models or stacks a second host build charge behind an uncertain operation. A status watchdog reconciles the same operation after disconnect or role restart. A never-started operation is abandoned under the host start lock before its charge is released, so a delayed start cannot run after settlement. A confirmation typo neither consumes consent nor releases another request's reservation. Standard-mode fallback still cannot enforce a memory overrun.
 
 Uninstall checks real retained bindings and process usage, serializes with local registration and fences new store bindings while deletion is outstanding. Definitive host refusals release the fence only after digest-bound host reconciliation prevents a delayed confirmation from deleting the retained installation. Lost replies and partial deletion retain it. A fenced host may reconnect for reconciliation without granting placement authority; publication can retry after the fence is cleared. Preview and confirmation verify the receipt manifest and bounded path/size/symlink metadata on the blocking pool, not a new hash of every installed byte. Traversal and deletion have explicit entry, size and five-second bounds.
