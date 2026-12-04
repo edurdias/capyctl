@@ -1106,7 +1106,12 @@ impl Worker {
     }
     fn uncertain_directory(&self, operation: &str, error: Error) -> Result<Job> {
         let directory = job_directory(&self.host, operation);
-        let metadata = std::fs::symlink_metadata(&directory)?;
+        let metadata = match std::fs::symlink_metadata(&directory) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(Error::refuse("operation_not_found"));
+            }
+            result => result?,
+        };
         if !metadata.is_dir() {
             return Err(error);
         }

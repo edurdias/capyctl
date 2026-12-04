@@ -456,22 +456,28 @@ fn t58_pending_uninstall_survives_restart_and_keeps_removed_path_fenced() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("store.db");
     let store = crate::Store::open(&path).unwrap();
+    let digest = "a".repeat(64);
+    store
+        .claim_engine_uninstall("host-a", "build-a", Path::new("/installs/build-a"), &digest)
+        .unwrap();
+    drop(store);
+    let store = crate::Store::open(&path).unwrap();
+    // A retry through the canonical public form is the same consent. Do not
+    // replace its retained spelling: conditional release uses that exact value.
     store
         .claim_engine_uninstall(
             "host-a",
             "build-a",
             Path::new("/installs/build-a"),
-            "remove-digest",
+            &format!("sha256:{digest}"),
         )
         .unwrap();
-    drop(store);
-    let store = crate::Store::open(&path).unwrap();
     assert_eq!(
         store
             .pending_engine_uninstall_digest("host-a", "build-a")
             .unwrap()
             .as_deref(),
-        Some("remove-digest")
+        Some(digest.as_str())
     );
     assert_eq!(
         store.pending_engine_uninstalls("host-a").unwrap(),

@@ -205,13 +205,14 @@ async fn wrong_confirmation_does_not_inspect_or_burn_preview() {
         .is_empty());
 }
 
-// T58 / ADR 0044 §5: restart reconciliation clears a refused removal only
-// from authoritative host status; lost status retains the publication fence.
+// T58 / ADR 0044 §5: a canonical host reply clears a legacy bare-digest claim;
+// lost status retains the publication fence.
 #[tokio::test]
-async fn resume_reconciles_refusal_but_retains_lost_reply() {
+async fn resume_reconciles_legacy_bare_claim_but_retains_lost_reply() {
     for lost in [false, true] {
         let (_temp, owner) = owner();
         let (_inspection_tasks, inspections) = inspections();
+        let digest = "a".repeat(64);
         owner
             .lock()
             .unwrap()
@@ -220,22 +221,23 @@ async fn resume_reconciles_refusal_but_retains_lost_reply() {
                 "host-a",
                 "build-a",
                 std::path::Path::new("/home/me/installs/build-a"),
-                "remove-digest",
+                &digest,
             )
             .unwrap();
         let calls = Arc::new(Mutex::new(Vec::new()));
         let recorded = calls.clone();
+        let stored_digest = digest.clone();
         let transport: Transport = Arc::new(move |request, _| {
             recorded.lock().unwrap().push(request.clone());
             Box::pin(async move {
                 assert_eq!(request["action"], "reconcile_uninstall");
-                assert_eq!(request["digest"], "remove-digest");
+                assert_eq!(request["digest"], "a".repeat(64));
                 if lost {
                     return Err(failure("lost reply"));
                 }
                 Ok(
                     json!({"operation_id":"build-a", "state":"retained", "charged":false,
-                    "disk_bytes":42, "uninstall_pending":false,"digest":"remove-digest"}),
+                    "disk_bytes":42, "uninstall_pending":false,"digest":format!("sha256:{}", "a".repeat(64))}),
                 )
             })
         });
@@ -252,6 +254,15 @@ async fn resume_reconciles_refusal_but_retains_lost_reply() {
                 .unwrap()
                 .is_empty(),
             !lost
+        );
+        assert_eq!(
+            owner
+                .lock()
+                .unwrap()
+                .store()
+                .pending_engine_uninstall_digest("host-a", "build-a")
+                .unwrap(),
+            lost.then_some(stored_digest)
         );
     }
 }
@@ -328,7 +339,7 @@ async fn uninstall_transport_outcomes_control_fences() {
                     "status" => Ok(json!({"operation_id":"build-a","state":"installed",
                     "directory":"/home/me/installs/build-a","charged":false,"disk_bytes":42})),
                     "resolve" => Ok(json!({"directory":"/home/me/installs/build-a"})),
-                    "uninstall_preview" => Ok(json!({"digest":"remove-digest"})),
+                    "uninstall_preview" => Ok(json!({"digest":"a".repeat(64)})),
                     "uninstall" if outcome == "removed" => Ok(json!({"operation_id":"build-a",
                     "state":"uninstalled","charged":false,"disk_bytes":0})),
                     "uninstall" => Err(Failure {
@@ -338,16 +349,16 @@ async fn uninstall_transport_outcomes_control_fences() {
                     "reconcile_uninstall" if outcome == "outcome_unknown" => {
                         Err(failure("still disconnected"))
                     }
-                    "reconcile_uninstall" => {
-                        Ok(json!({"operation_id":"build-a","digest":"remove-digest",
-                    "state":"retained","charged":false,"disk_bytes":42,"uninstall_pending":false}))
-                    }
+                    "reconcile_uninstall" => Ok(
+                        json!({"operation_id":"build-a","digest":format!("sha256:{}", "a".repeat(64)),
+                    "state":"retained","charged":false,"disk_bytes":42,"uninstall_pending":false}),
+                    ),
                     _ => panic!("unexpected request"),
                 }
             })
         });
         let result = execute(owner.clone(),"host-a".into(),json!({
-            "action":"uninstall","operation_id":"build-a","digest":"remove-digest","confirm_name":"build-a"
+            "action":"uninstall","operation_id":"build-a","digest":"a".repeat(64),"confirm_name":"build-a"
         }),transport, &inspections).await;
         assert_eq!(result.is_ok(), outcome == "removed");
         let guard = owner.lock().unwrap();
@@ -726,9 +737,13 @@ async fn reconciled_lost_removal_revokes_queued_consent_and_allows_fresh_preview
                     "directory":"/home/me/installs/build-a","charged":false,"disk_bytes":42,"uninstall_pending":false}),
                 ),
                 "resolve" => Ok(json!({"directory":"/home/me/installs/build-a"})),
-                "uninstall_preview" => Ok(json!({"digest":"fresh-consent"})),
+                "uninstall_preview" => Ok(json!({"digest":format!("sha256:{}", "b".repeat(64))})),
                 "reconcile_uninstall" => {
-                    let digest = request["digest"].as_str().unwrap().to_owned();
+                    let digest = capyctl_config::engine_install::normalize_confirmation_digest(
+                        request["digest"].as_str().unwrap(),
+                    )
+                    .unwrap()
+                    .into_owned();
                     host.revoked.insert(digest.clone());
                     Ok(
                         json!({"operation_id":"build-a","digest":digest,"state":"retained",
@@ -736,8 +751,11 @@ async fn reconciled_lost_removal_revokes_queued_consent_and_allows_fresh_preview
                     )
                 }
                 "uninstall" => {
-                    let digest = request["digest"].as_str().unwrap();
-                    if host.revoked.contains(digest) {
+                    let digest = capyctl_config::engine_install::normalize_confirmation_digest(
+                        request["digest"].as_str().unwrap(),
+                    )
+                    .unwrap();
+                    if host.revoked.contains(digest.as_ref()) {
                         return Err(Failure {
                             code: "confirmation_stale".into(),
                             message: "consent revoked".into(),
@@ -750,7 +768,7 @@ async fn reconciled_lost_removal_revokes_queued_consent_and_allows_fresh_preview
                             message: "queued reply lost".into(),
                         });
                     }
-                    assert_eq!(digest, "fresh-consent");
+                    assert_eq!(digest, format!("sha256:{}", "b".repeat(64)));
                     host.removed = true;
                     Ok(
                         json!({"operation_id":"build-a","state":"uninstalled","charged":false,"disk_bytes":0}),
@@ -760,7 +778,7 @@ async fn reconciled_lost_removal_revokes_queued_consent_and_allows_fresh_preview
             }
         })
     });
-    let queued = json!({"action":"uninstall","operation_id":"build-a","digest":"old-consent","confirm_name":"build-a"});
+    let queued = json!({"action":"uninstall","operation_id":"build-a","digest":"a".repeat(64),"confirm_name":"build-a"});
     assert_eq!(
         execute(
             owner.clone(),

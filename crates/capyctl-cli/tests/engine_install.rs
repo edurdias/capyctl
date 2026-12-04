@@ -852,6 +852,22 @@ async fn printed_preview_digest_can_confirm_through_the_real_management_path() {
         run(&[&install[..], &["--yes", "--json"]].concat()),
         "confirmation_required",
     );
+    // Cancelling an unconfirmed preview leaves no installation to remove.
+    let unstarted = success(run(&[&install[..], &["--json"]].concat()));
+    let unstarted_operation = preview_field(&unstarted, "json", "operation_id");
+    let cancelled: Value = serde_json::from_str(&success(run(&[
+        "engine",
+        "install",
+        "cancel",
+        &unstarted_operation,
+        "--json",
+    ])))
+    .unwrap();
+    assert_eq!(cancelled["state"], "cancelled");
+    failure(
+        run(&["engine", "uninstall", &unstarted_operation, "--json"]),
+        "operation_not_found",
+    );
     for format in ["json", "text"] {
         let shown = success(run(&[
             &install[..],
@@ -880,6 +896,17 @@ async fn printed_preview_digest_can_confirm_through_the_real_management_path() {
             "confirmation_stale",
         );
         std::fs::write(&file, &original).unwrap();
+        // A refused start registers reconciliation, which may abandon that
+        // never-started operation. Successful confirmation uses fresh consent,
+        // never a race with the watchdog's first poll of the stale preview.
+        let fresh = success(run(&[
+            &install[..],
+            if format == "json" { &["--json"] } else { &[] },
+        ]
+        .concat()));
+        let digest = preview_field(&fresh, format, "digest");
+        let fresh_operation = preview_field(&fresh, format, "operation_id");
+        assert_ne!(fresh_operation, preview_operation);
         let admitted: Value = serde_json::from_str(&success(run(&[
             &install[..],
             &["--confirm", &digest, "--yes", "--json"],
@@ -887,7 +914,7 @@ async fn printed_preview_digest_can_confirm_through_the_real_management_path() {
         .concat())))
         .unwrap();
         let operation = admitted["operation_id"].as_str().unwrap();
-        assert_eq!(operation, preview_operation);
+        assert_eq!(operation, fresh_operation);
         // A bare digest is an unambiguous alias, not different consent.
         let replay: Value = serde_json::from_str(&success(run(&[
             &install[..],

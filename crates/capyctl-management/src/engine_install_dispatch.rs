@@ -372,8 +372,16 @@ async fn reconcile_removal(
     if job["state"] == "uninstalled" && job["charged"].as_bool() == Some(false) {
         return Ok(true);
     }
+    // Legacy claims retain a bare hash. Compare confirmation identities, but
+    // keep the original stored spelling for the conditional deletion below.
+    let confirmed_digest = job["digest"]
+        .as_str()
+        .and_then(capyctl_config::engine_install::normalize_confirmation_digest);
+    let stored_digest = capyctl_config::engine_install::normalize_confirmation_digest(&digest);
     if job["operation_id"] == id
-        && job["digest"] == digest
+        && confirmed_digest
+            .zip(stored_digest)
+            .is_some_and(|(confirmed, stored)| confirmed == stored)
         && job["uninstall_pending"].as_bool() == Some(false)
     {
         inspections

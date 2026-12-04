@@ -384,10 +384,13 @@ impl crate::Store {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let previous: Option<(String,String)> = tx.query_row("SELECT directory,digest FROM engine_install_uninstall_claims WHERE host_id=?1 AND operation_id=?2",
             params![host_id,install_id], |r| Ok((r.get(0)?,r.get(1)?))).optional()?;
-        if previous
-            .as_ref()
-            .is_some_and(|(p, d)| Path::new(p) != directory || d != digest)
-        {
+        if previous.as_ref().is_some_and(|(p, d)| {
+            Path::new(p) != directory
+                || (d != digest
+                    && !capyctl_config::engine_install::normalize_confirmation_digest(d)
+                        .zip(capyctl_config::engine_install::normalize_confirmation_digest(digest))
+                        .is_some_and(|(stored, supplied)| stored == supplied))
+        }) {
             return Err(EngineInstallStoreError::Conflict);
         }
         let usage = usage::read(&tx, host_id, install_id, directory)?;

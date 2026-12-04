@@ -20,11 +20,15 @@ Downloads require successful HTTP status and distinguish redirects from mismatch
 
 S4 commands preview and confirm installation, inspect or cancel the same durable operation, list jobs and receipts, and separately preview and confirm uninstall. Inputs cross the management boundary as bounded digest-verified chunks. A disconnected reply never starts another build. Success prints the exact registration command and existing approval requirements without registering or approving anything. Receipt identity accompanies, never replaces, the measured registration fingerprint; manual registration is unchanged.
 
-Installation and removal previews print a complete `sha256:…` confirmation
-digest, accepted verbatim by `--confirm` and the management API. The bare
-64-character lowercase hash is also accepted. Missing or malformed confirmation
+Retained installation and removal previews print a complete `sha256:…`
+confirmation digest, accepted verbatim by `--confirm` and the management API.
+The bare 64-character lowercase hash is also accepted. An explicit local
+`--preview` without `--host` is read-only and cannot be confirmed; omit
+`--preview` to retain a confirmable host plan. Missing or malformed confirmation
 reports `confirmation_required`; an unknown or changed plan reports
 `confirmation_stale`. Neither starts a new build.
+A cancelled preview that never created an installation has nothing to uninstall
+and reports `operation_not_found`.
 
 Build admission adds a separate owner to the real host resource ledger, using server-received fresh host observations, the host's selected memory policy and existing deployment commitments. It never evicts models or stacks a second host build charge behind an uncertain operation. A status watchdog reconciles the same operation after disconnect or role restart. A never-started operation is abandoned under the host start lock before its charge is released, so a delayed start cannot run after settlement. A confirmation typo neither consumes consent nor releases another request's reservation. Standard-mode fallback still cannot enforce a memory overrun.
 
