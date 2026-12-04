@@ -1,3 +1,4 @@
+pub use super::transaction::Changes;
 use super::{
     document::Document,
     storage::{conflict, Image},
@@ -21,13 +22,14 @@ pub struct History {
     changed_outside_registration: bool,
 }
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Record {
     pub registration: String,
     pub dir: PathBuf,
     pub model_file: String,
     pub settings_file: String,
     pub endpoint: String,
-    pub ledger: Option<String>,
+    pub store_id: Option<String>,
     pub key_id: Option<String>,
     pub provider: Value,
     pub models: History,
@@ -42,7 +44,7 @@ impl Record {
         model_file: &Path,
         settings_file: &Path,
         endpoint: String,
-        ledger: Option<String>,
+        store_id: Option<String>,
     ) -> Self {
         Self {
             registration: format!("{:032x}", u128::from(ulid::Ulid::new())),
@@ -50,7 +52,7 @@ impl Record {
             model_file: model_file.file_name().unwrap().to_str().unwrap().into(),
             settings_file: settings_file.file_name().unwrap().to_str().unwrap().into(),
             endpoint,
-            ledger,
+            store_id,
             key_id: None,
             provider: Value::Null,
             models: History::default(),
@@ -61,7 +63,12 @@ impl Record {
         }
     }
     pub fn valid(&self) -> bool {
-        self.registration.len() == 32
+        let store_valid = self
+            .store_id
+            .as_deref()
+            .is_none_or(|id| ulid::Ulid::from_string(id).is_ok());
+        store_valid
+            && self.registration.len() == 32
             && self.registration.bytes().all(|b| b.is_ascii_hexdigit())
             && self.dir.is_absolute()
             && matches!(
@@ -92,37 +99,6 @@ impl Record {
         state.join(format!("key-{}", self.registration))
     }
 }
-pub struct Change {
-    file: Image,
-    bytes: Option<Vec<u8>>,
-    mode: u32,
-}
-#[derive(Default)]
-pub struct Changes(Vec<Change>);
-impl Changes {
-    pub fn push(&mut self, file: Image, bytes: Option<Vec<u8>>, mode: u32) {
-        if file.bytes != bytes || file.mode() != mode {
-            self.0.push(Change { file, bytes, mode });
-        }
-    }
-    pub fn apply(self) -> Result<()> {
-        for c in &self.0 {
-            c.file.check()?;
-        }
-        for (index, c) in self.0.iter().enumerate() {
-            if let Err(err) = c.file.replace(c.bytes.as_deref(), c.mode) {
-                for applied in self.0[..=index].iter().rev() {
-                    let current = Image::read(&applied.file.path, applied.file.private())?;
-                    if current.bytes == applied.bytes {
-                        current.replace(applied.file.bytes.as_deref(), applied.file.mode())?;
-                    }
-                }
-                return Err(err);
-            }
-        }
-        Ok(())
-    }
-}
 pub fn backup(
     file: &Image,
     state: &Path,
@@ -141,7 +117,7 @@ pub fn backup(
     backups.push(name.clone());
     Ok(Some(name))
 }
-fn digest(bytes: &[u8]) -> String {
+pub(super) fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 pub fn save(
@@ -173,7 +149,8 @@ pub fn save(
         history.changed_outside_registration = true;
     }
     history.written = digest(&bytes);
-    changes.push(doc.file, Some(bytes), 0o600);
+    let mode = doc.file.mode();
+    changes.push(doc.file, Some(bytes), mode);
     Ok(())
 }
 pub fn restore(
@@ -197,12 +174,18 @@ pub fn restore(
                 b.bytes.ok_or_else(|| conflict(&b.path, "backup missing"))
             })
             .transpose()?;
-        changes.push(doc.file, original, history.mode);
+        let mode = if doc.file.bytes.is_some() {
+            doc.file.mode()
+        } else {
+            history.mode
+        };
+        changes.push(doc.file, original, mode);
         Ok(true)
     } else {
         let bytes = doc.bytes().to_vec();
         if doc.file.bytes.is_some() {
-            changes.push(doc.file, Some(bytes), 0o600);
+            let mode = doc.file.mode();
+            changes.push(doc.file, Some(bytes), mode);
         }
         Ok(false)
     }
