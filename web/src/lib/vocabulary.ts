@@ -490,7 +490,19 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
   },
   uninstall_inventory_limit: {
     reason: 'The installation inventory exceeded a safety limit. The details give the measured value and the limit.',
-    action: 'Inspect the operation on its host. If removal began, do not assume all files were removed or disk space was released.',
+    action: 'Correct the reported limit, then preview and confirm the remaining files in the same installation.',
+  },
+  uninstall_interrupted: {
+    reason: 'Removal stopped before the host verified that the installation directory was gone.',
+    action: 'Correct the reported cause, preview the same installation again and confirm the new digest to remove what remains.',
+  },
+  uninstall_mount_boundary: {
+    reason: 'A different filesystem is mounted inside the installation.',
+    action: 'Unmount that filesystem, then preview and confirm the same installation again.',
+  },
+  uninstall_root_changed: {
+    reason: 'The directory at the installation path is not the one whose removal began.',
+    action: 'Restore the original directory at its recorded path before requesting a new removal preview.',
   },
   uninstall_preflight_failed: {
     reason: 'CapyCTL cannot prove process ownership or safe cleanup.',

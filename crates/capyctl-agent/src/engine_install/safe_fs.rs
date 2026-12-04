@@ -27,6 +27,25 @@ static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug)]
 pub(crate) struct Directory(File);
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub(super) struct DirectoryId {
+    pub(super) device: libc::dev_t,
+    inode: libc::ino_t,
+}
+
+impl From<&libc::stat> for DirectoryId {
+    fn from(st: &libc::stat) -> Self {
+        Self {
+            device: st.st_dev,
+            inode: st.st_ino,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("uninstall_mount_boundary: a mounted filesystem is not part of this installation")]
+pub(super) struct MountBoundary;
+
 /// SPEC §4.2 / ADR 0044 §4: blocking work retains the operation lock and
 /// observes the same cancellation marker and wall-clock deadline as processes.
 pub(super) struct Control {
@@ -73,6 +92,19 @@ pub struct Entry {
 }
 
 impl Directory {
+    pub(super) fn identity(&self) -> io::Result<DirectoryId> {
+        Ok(DirectoryId::from(&stat_file(&self.0)?))
+    }
+
+    pub(super) fn absent(&self, relative: &Path) -> io::Result<bool> {
+        let (parent, name) = self.parent(relative)?;
+        match stat_at(&parent, &name) {
+            Ok(_) => Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+            Err(e) => Err(e),
+        }
+    }
+
     pub(super) fn try_clone(&self) -> io::Result<Self> {
         self.0.try_clone().map(Self)
     }
@@ -357,15 +389,20 @@ impl Directory {
         }
     }
 
-    pub(super) fn remove_bounded(&self, relative: &Path, inventoried: usize) -> io::Result<()> {
+    pub(super) fn remove_installation(
+        &self,
+        relative: &Path,
+        installed: &Directory,
+    ) -> io::Result<()> {
         let (parent, name) = self.parent(relative)?;
-        // The inventory counts children of this root, not the root itself.
-        remove_at(
-            &parent,
-            &name,
-            0,
-            &mut Budget::uninstall(inventoried, inventoried),
-        )?;
+        let id = installed.identity()?;
+        let mut budget = Budget {
+            device: Some(id.device),
+            ..Budget::default()
+        };
+        // Keep the verified root descriptor through unlink, even when the job's
+        // own lock and receipt are among the first entries to be removed.
+        remove_directory(&parent, &name, &installed.0, id, 0, &mut budget)?;
         parent.sync_all()
     }
 
@@ -400,7 +437,10 @@ impl Directory {
             &self.0,
             "",
             0,
-            &mut Budget::uninstall(recorded, MAX_ENTRIES),
+            &mut Budget {
+                device: Some(self.identity()?.device),
+                ..Budget::inventory(recorded)
+            },
             &mut entries,
             false,
             false,
@@ -640,11 +680,7 @@ pub(super) struct TraversalLimit {
 
 enum TimedWalk {
     Staging(Instant),
-    Uninstall {
-        start: Instant,
-        recorded: usize,
-        maximum: usize,
-    },
+    Uninstall { start: Instant, recorded: usize },
 }
 
 #[derive(Default)]
@@ -652,6 +688,7 @@ struct Budget<'a> {
     entries: usize,
     metadata: usize,
     bytes: u64,
+    device: Option<libc::dev_t>,
     timed: Option<TimedWalk>,
     control: Option<&'a dyn Fn() -> io::Result<()>>,
 }
@@ -664,12 +701,11 @@ impl Budget<'_> {
         }
     }
 
-    fn uninstall(recorded: usize, maximum: usize) -> Self {
+    fn inventory(recorded: usize) -> Self {
         Self {
             timed: Some(TimedWalk::Uninstall {
                 start: Instant::now(),
                 recorded: recorded.min(MAX_ENTRIES),
-                maximum: maximum.min(MAX_ENTRIES),
             }),
             ..Self::default()
         }
@@ -693,34 +729,35 @@ impl Budget<'_> {
     fn entry(&mut self, name_bytes: usize, depth: usize) -> io::Result<()> {
         self.check()?;
         self.entries += 1;
-        let maximum = match self.timed {
+        match self.timed {
             Some(TimedWalk::Staging(deadline)) => {
                 if Instant::now() >= deadline || self.entries > 100_000 {
                     return Err(invalid("staging traversal exceeds time or entry limit"));
                 }
-                MAX_ENTRIES
             }
-            Some(TimedWalk::Uninstall {
-                start,
-                recorded,
-                maximum,
-            }) => {
+            Some(TimedWalk::Uninstall { start, recorded }) => {
                 // A receipt describes output files, not its directories or build
                 // scratch. Grant time for the larger of recorded and visited counts.
-                let count = recorded.max(self.entries).min(maximum);
+                let count = recorded.max(self.entries).min(MAX_ENTRIES);
                 let allowance = 5_000 + (count as u64).div_ceil(4);
                 Self::limit(
                     "elapsed milliseconds",
                     start.elapsed().as_millis() as u64,
                     allowance,
                 )?;
-                maximum
             }
-            None => MAX_ENTRIES,
+            None => {}
         };
-        Self::limit("entries", self.entries as u64, maximum as u64)?;
+        Self::limit("entries", self.entries as u64, MAX_ENTRIES as u64)?;
         Self::limit("depth", depth as u64, MAX_DEPTH as u64)?;
         self.metadata(name_bytes)?;
+        Ok(())
+    }
+
+    fn same_filesystem(&self, device: libc::dev_t) -> io::Result<()> {
+        if self.device.is_some_and(|root| root != device) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, MountBoundary));
+        }
         Ok(())
     }
 
@@ -817,6 +854,7 @@ fn remove_at(parent: &File, name: &CStr, depth: usize, budget: &mut Budget<'_>) 
         budget.entry(name.to_bytes().len(), depth)?;
     }
     let before = stat_at(parent, name)?;
+    budget.same_filesystem(before.st_dev)?;
     match kind(&before) {
         libc::S_IFDIR => {
             let directory = open_dir(parent, name)?;
@@ -824,18 +862,49 @@ fn remove_at(parent: &File, name: &CStr, depth: usize, budget: &mut Budget<'_>) 
             if before.st_dev != opened.st_dev || before.st_ino != opened.st_ino {
                 return Err(invalid("receipt directory changed while opening"));
             }
-            visit(&directory, |child| {
-                remove_at(&directory, child, depth + 1, budget)
-            })?;
-            let current = stat_at(parent, name)?;
-            if current.st_dev != opened.st_dev || current.st_ino != opened.st_ino {
-                return Err(invalid("receipt directory changed while removing"));
-            }
-            unlink(parent, name, true)
+            remove_directory(
+                parent,
+                name,
+                &directory,
+                DirectoryId::from(&opened),
+                depth,
+                budget,
+            )
         }
         // unlinkat removes only this inode; opening a FIFO/device would be
         // unsafe, but deleting its receipt-relative directory entry is not.
         _ => unlink(parent, name, false),
+    }
+}
+
+fn remove_directory(
+    parent: &File,
+    name: &CStr,
+    directory: &File,
+    id: DirectoryId,
+    depth: usize,
+    budget: &mut Budget<'_>,
+) -> io::Result<()> {
+    loop {
+        if DirectoryId::from(&stat_at(parent, name)?) != id {
+            return Err(invalid("receipt directory changed while removing"));
+        }
+        visit(directory, |child| {
+            remove_at(directory, child, depth + 1, budget)
+        })?;
+        if DirectoryId::from(&stat_at(parent, name)?) != id {
+            return Err(invalid("receipt directory changed while removing"));
+        }
+        match unlink(parent, name, true) {
+            // Catch files created since readdir. All passes share the same
+            // budget, including retries when competing writers remove files.
+            Err(error)
+                if budget.device.is_some() && error.kind() == io::ErrorKind::DirectoryNotEmpty =>
+            {
+                budget.entry(name.to_bytes().len(), depth)?
+            }
+            result => return result,
+        }
     }
 }
 
@@ -901,6 +970,7 @@ fn manifest(
         };
         budget.entry(path.len(), depth + 1)?;
         let before = stat_at(directory, name)?;
+        budget.same_filesystem(before.st_dev)?;
         match kind(&before) {
             libc::S_IFDIR => {
                 let child = open_dir(directory, name)?;
@@ -1026,6 +1096,95 @@ fn hash_file(
 
 #[cfg(test)]
 mod tests {
+    #[test] // T57: consent is checked before unlink, not an exact unlink quota.
+    fn uninstall_removes_an_entry_created_after_the_inventory() {
+        let home = tempfile::tempdir().unwrap();
+        let parent = Directory::create(&home.path().join("installs")).unwrap();
+        parent.create_dir(Path::new("job")).unwrap();
+        let job = parent.open_directory(Path::new("job")).unwrap();
+        job.write(Path::new("original"), b"data").unwrap();
+        assert_eq!(job.metadata_entries(0).unwrap().len(), 1);
+        job.write(Path::new("late"), b"new").unwrap();
+        parent.remove_installation(Path::new("job"), &job).unwrap();
+        assert!(parent.absent(Path::new("job")).unwrap());
+    }
+
+    #[test] // T57: a foreign device is never eligible for descent.
+    fn uninstall_refuses_a_foreign_device() {
+        let budget = Budget {
+            device: Some(7),
+            ..Budget::default()
+        };
+        budget.same_filesystem(7).unwrap();
+        assert!(budget
+            .same_filesystem(8)
+            .unwrap_err()
+            .get_ref()
+            .unwrap()
+            .is::<MountBoundary>());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test] // T57: place a real tmpfs in a private, unprivileged mount namespace.
+    fn uninstall_inventory_refuses_a_mounted_subtree() {
+        const CHILD: &str = "CAPYCTL_T57_MOUNTED_RECEIPT";
+        if let Some(path) = std::env::var_os(CHILD) {
+            let dir = Directory::open(Path::new(&path)).unwrap();
+            let error = dir.metadata_entries(0).unwrap_err();
+            assert!(error.get_ref().unwrap().is::<MountBoundary>(), "{error}");
+            assert_eq!(dir.read(Path::new("keep"), 16).unwrap(), b"untouched");
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("receipt");
+        let dir = Directory::create(&path).unwrap();
+        dir.create_dir(Path::new("mounted")).unwrap();
+        dir.write(Path::new("keep"), b"untouched").unwrap();
+        let result = std::process::Command::new("bwrap")
+            .args([
+                "--unshare-user",
+                "--unshare-pid",
+                "--ro-bind",
+                "/",
+                "/",
+                "--proc",
+                "/proc",
+                "--dev",
+                "/dev",
+                "--tmpfs",
+            ])
+            .arg(path.join("mounted"))
+            .arg("--")
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "engine_install::safe_fs::tests::uninstall_inventory_refuses_a_mounted_subtree",
+            ])
+            .env(CHILD, &path)
+            .output();
+        let output = match result {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                eprintln!("skip live mount: bwrap unavailable");
+                return;
+            }
+            result => result.unwrap(),
+        };
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !output.status.success()
+            && stderr.starts_with("bwrap:")
+            && (stderr.contains("namespace") || stderr.contains("Operation not permitted"))
+        {
+            eprintln!("skip live mount: unprivileged namespaces unavailable");
+            return;
+        }
+        assert!(
+            output.status.success(),
+            "{}\n{stderr}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    }
+
     use super::*;
     use std::fs;
     use std::os::unix::fs::{symlink, MetadataExt};
@@ -1252,7 +1411,7 @@ mod tests {
         let entries = directory.metadata_entries(0).unwrap();
         assert_eq!(entries[0].bytes, 8 << 30);
         assert_eq!(entries[0].sha256, None);
-        let mut budget = Budget::uninstall(100_000, MAX_ENTRIES);
+        let mut budget = Budget::inventory(100_000);
         let Some(TimedWalk::Uninstall { start, .. }) = &mut budget.timed else {
             unreachable!()
         };

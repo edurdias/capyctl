@@ -121,21 +121,32 @@ fn recovering() -> Failure {
     }
 }
 
-async fn removal_reconciled(
+async fn pending_removal(
     owner: SharedCoordinatorState,
     host: String,
     id: String,
     inspections: &InspectionSpawner,
-) -> Result<(), Failure> {
-    let pending = inspections
+) -> Result<Option<String>, Failure> {
+    inspections
         .blocking(owner, move |owner| {
             owner
                 .store()
                 .pending_engine_uninstall_digest(&host, &id)
                 .map_err(failure)
         })
-        .await??;
-    if pending.is_some() {
+        .await?
+}
+
+async fn removal_reconciled(
+    owner: SharedCoordinatorState,
+    host: String,
+    id: String,
+    inspections: &InspectionSpawner,
+) -> Result<(), Failure> {
+    if pending_removal(owner, host, id, inspections)
+        .await?
+        .is_some()
+    {
         Err(recovering())
     } else {
         Ok(())
@@ -447,6 +458,15 @@ pub async fn settle(
     let id = id.to_owned();
     inspections
         .blocking(owner, move |owner| {
+            // A delayed terminal build report predates a pending removal. It
+            // is not evidence that the remaining installation bytes are gone.
+            let verified = verified
+                && (removed
+                    || owner
+                        .store()
+                        .pending_engine_uninstall_digest(&host, &id)
+                        .map_err(failure)?
+                        .is_none());
             owner
                 .store()
                 .settle_engine_install(&host, &id, verified, disk)
@@ -801,7 +821,7 @@ pub async fn execute(
     }
     if matches!(action.as_str(), "uninstall_preview" | "uninstall") {
         let id = text(&request, "operation_id")?.to_owned();
-        removal_reconciled(owner.clone(), host.clone(), id.clone(), inspections).await?;
+        let pending = pending_removal(owner.clone(), host.clone(), id.clone(), inspections).await?;
         let status = transport(
             json!({"action":"status","operation_id":id}),
             EngineInstallUsage::default(),
@@ -812,6 +832,9 @@ pub async fn execute(
             settle(owner, host, status.clone(), inspections).await?;
             return Ok(status);
         }
+        if pending.is_some() && job["uninstall_pending"] != true {
+            return Err(recovering());
+        }
         // ADR 0044 §5: public status omits host paths; only the trusted
         // control-only resolver supplies the authoritative uninstall location.
         let resolved = transport(
@@ -819,6 +842,16 @@ pub async fn execute(
             EngineInstallUsage::default(),
         )
         .await?;
+        // Reuse rather than replace the original fence. Only the trusted
+        // resolver can prove that this is that same interrupted removal.
+        match (pending.as_deref(), resolved["uninstall_claim"].as_str()) {
+            (None, None) => {}
+            (Some(stored), Some(host))
+                if capyctl_config::engine_install::normalize_confirmation_digest(stored)
+                    .zip(capyctl_config::engine_install::normalize_confirmation_digest(host))
+                    .is_some_and(|(a, b)| a == b) => {}
+            _ => return Err(recovering()),
+        }
         let directory = PathBuf::from(text(&resolved, "directory")?);
         let mut usage = usage(
             owner.clone(),
@@ -841,7 +874,7 @@ pub async fn execute(
             let read_owner = owner.clone();
             let read_host = host.clone();
             let read_id = id.clone();
-            let claim_digest = digest.clone();
+            let claim_digest = pending.unwrap_or(digest);
             usage = inspections
                 .blocking(read_owner, move |owner| {
                     owner

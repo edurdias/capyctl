@@ -371,6 +371,21 @@ const GROUP_CODES: &[(&str, Named, Option<ExitCode>)] = &[
         Named::Bare,
         Some(ExitCode::INVALID_CONFIG),
     ),
+    (
+        "uninstall_mount_boundary",
+        Named::Bare,
+        Some(ExitCode::INVALID_CONFIG),
+    ),
+    (
+        "uninstall_root_changed",
+        Named::Bare,
+        Some(ExitCode::UNRECONCILED),
+    ),
+    (
+        "uninstall_interrupted",
+        Named::Bare,
+        Some(ExitCode::UNRECONCILED),
+    ),
     ("input_limit", Named::Bare, Some(ExitCode::INVALID_CONFIG)),
     (
         "invalid_operation_id",
@@ -993,6 +1008,9 @@ mod installer_errors {
             ("installation_busy", ExitCode::INSUFFICIENT_RESOURCES),
             ("installation_in_use", ExitCode::PROFILE_IN_USE),
             ("uninstall_inventory_limit", ExitCode::INVALID_CONFIG),
+            ("uninstall_mount_boundary", ExitCode::INVALID_CONFIG),
+            ("uninstall_root_changed", ExitCode::UNRECONCILED),
+            ("uninstall_interrupted", ExitCode::UNRECONCILED),
             ("confirmation_stale", ExitCode::INVALID_CONFIG),
             ("confirmation_required", ExitCode::INVALID_CONFIG),
             ("operation_not_found", ExitCode::INVALID_CONFIG),
