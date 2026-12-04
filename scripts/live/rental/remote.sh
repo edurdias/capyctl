@@ -511,9 +511,14 @@ worker_idle() {
   # engine and installer logs, downloads and package caches all count as progress.
   # The driver's own collection (export tree and its cache) does not.
   local newest
+  # Nothing found (no file yet, or an awk that cannot print a large number) is
+  # unknown, not a stall: report 0 rather than the age of the epoch.
   newest=$(find "$ROOT" \( -path "$ROOT/export" -o -name 'export-cache.json*' \) -prune -o -type f -printf '%T@\n' 2>/dev/null |
-    awk '$1 > newest { newest = $1 } END { printf "%d\n", newest }') || newest=0
-  echo $(($(date +%s) - ${newest:-0}))
+    cut -d. -f1 | sort -n | tail -1) || newest=
+  if [[ ! $newest =~ ^[0-9]+$ ]] || ((newest <= 0)); then echo 0; return; fi
+  local age=$(($(date +%s) - newest))
+  ((age >= 0)) || age=0
+  echo "$age"
 }
 worker_stall() {
   # The driver found no progress: keep the hung process tree as evidence before
