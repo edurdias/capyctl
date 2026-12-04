@@ -1615,6 +1615,16 @@ fn killed_server_preserves_wal_and_next_start_recovers() {
 /// five-minute lifetime; inspect the log before dropping the client response.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn server_stop_with_open_management_events_closes_wal() {
+    assert_stop_with_open_events(false).await;
+}
+
+/// T61: a read grant holds both a stream slot and a live grant verifier.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn server_stop_with_open_desktop_grant_events_closes_wal() {
+    assert_stop_with_open_events(true).await;
+}
+
+async fn assert_stop_with_open_events(desktop_grant: bool) {
     let Some((root, state, config)) =
         protected_server_installation(&format!("127.0.0.1:{}", free_port()))
     else {
@@ -1638,11 +1648,28 @@ async fn server_stop_with_open_management_events_closes_wal() {
     )
     .unwrap();
     let client = reqwest::Client::new();
+    let admin = credentials["admin_token"].as_str().unwrap();
+    let issued: Value;
+    let (token, query) = if desktop_grant {
+        let response = client
+            .post(format!("http://{management}/management/v1/desktop/grants"))
+            .bearer_auth(admin)
+            .json(&json!({"name":"shutdown-test","scope":"read"}))
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 201);
+        issued = response.json().await.unwrap();
+        (issued["token"].as_str().unwrap(), "?view=desktop")
+    } else {
+        (admin, "")
+    };
     let mut events = tokio::time::timeout(
         Duration::from_secs(20),
         client
-            .get(format!("http://{management}/management/v1/events"))
-            .bearer_auth(credentials["admin_token"].as_str().unwrap())
+            .get(format!("http://{management}/management/v1/events{query}"))
+            .bearer_auth(token)
             .send(),
     )
     .await

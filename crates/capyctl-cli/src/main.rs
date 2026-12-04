@@ -61,7 +61,14 @@ fn main() -> ExitCode {
         .map(capyctl_cli::engine::absolute);
     // Owner rule 2026-09-25: the state root, `--state-dir` > `CAPYCTL_STATE_DIR`
     // > the per-user default, resolved once for every command.
-    let state_root = state_root(&invocation);
+    // ADR 0046 / T61: explicit grants must not even discover a role document.
+    let state_root = if invocation.desktop_action.is_some()
+        || matches!(&invocation.command, Command::DesktopRead { .. })
+    {
+        PathBuf::new()
+    } else {
+        state_root(&invocation)
+    };
     // ADR 0021: one format rule for commands and roles.
     let role = matches!(
         invocation.command,
@@ -383,6 +390,66 @@ fn main() -> ExitCode {
             }
         };
     }
+    // ADR 0046 / T61: explicit lifecycle grants bypass role/admin state and journals.
+    if invocation.desktop_action.is_some() {
+        let runtime = match tokio::runtime::Runtime::new() {
+            Ok(runtime) => runtime,
+            Err(_) => return ExitCode::from(output::ExitCode::INTERNAL.0 as u8),
+        };
+        return match runtime.block_on(capyctl_cli::desktop_grants::execute_action(&invocation)) {
+            Ok(value) => {
+                emit(&invocation.command, &value, format, &context);
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                output::print_error(&error, format);
+                ExitCode::from(error.exit_code().0 as u8)
+            }
+        };
+    }
+    // ADR 0046 / T61: explicit desktop credentials bypass all role/admin reads.
+    if capyctl_cli::desktop_grants::supports(&invocation.command) {
+        let runtime = match tokio::runtime::Runtime::new() {
+            Ok(runtime) => runtime,
+            Err(_) => return ExitCode::from(output::ExitCode::INTERNAL.0 as u8),
+        };
+        return match runtime.block_on(capyctl_cli::desktop_grants::execute(
+            &invocation.command,
+            &state_root,
+            invocation.config.as_deref(),
+            format,
+        )) {
+            Ok(Some(value)) => {
+                emit(&invocation.command, &value, format, &context);
+                ExitCode::SUCCESS
+            }
+            Ok(None) => ExitCode::SUCCESS,
+            Err(error) => {
+                output::print_error(&error, format);
+                ExitCode::from(error.exit_code().0 as u8)
+            }
+        };
+    }
+    // ADR 0046 / T60: the broker owns complete records, cancellation and stdout.
+    // It never enters the one-shot emitter or performs host-name side reads.
+    if let Command::DesktopWatch { after } = &invocation.command {
+        let runtime = match tokio::runtime::Runtime::new() {
+            Ok(runtime) => runtime,
+            Err(_) => return ExitCode::from(output::ExitCode::INTERNAL.0 as u8),
+        };
+        return match runtime.block_on(capyctl_cli::desktop_watch::run(
+            &state_root,
+            invocation.config.as_deref(),
+            after.as_deref(),
+            format,
+        )) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                output::print_error(&error, format);
+                ExitCode::from(error.exit_code().0 as u8)
+            }
+        };
+    }
     if capyctl_cli::client::supports(&invocation.command) {
         let runtime = match tokio::runtime::Runtime::new() {
             Ok(runtime) => runtime,
@@ -504,6 +571,7 @@ fn run_standalone(
             let err = StructuredError {
                 code: "internal",
                 message: format!("failed to start async runtime: {e}"),
+                retry_after_ms: None,
             };
             output::print_error(&err, format);
             return ExitCode::from(output::ExitCode::INTERNAL.0 as u8);

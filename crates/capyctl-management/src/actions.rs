@@ -40,6 +40,84 @@ pub struct ActionCommand {
     #[serde(default)]
     pub evict: bool,
 }
+
+// ADR 0046 / T61: grants must omit deadlines; privileged callers must supply one.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RequestedAction {
+    expected_revision: i64,
+    action: Action,
+    #[serde(default, deserialize_with = "requested_deadline")]
+    deadline_ms: Option<i64>,
+    #[serde(default)]
+    evict: bool,
+}
+fn requested_deadline<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<i64>, D::Error> {
+    i64::deserialize(deserializer).map(Some)
+}
+impl RequestedAction {
+    fn command(self, granted: bool) -> Result<ActionCommand, ConfigurationFailure> {
+        if self.expected_revision < 1
+            || self.deadline_ms.is_some_and(|deadline| deadline < 1)
+            || (!granted && self.deadline_ms.is_none())
+            || (granted && self.deadline_ms.is_some())
+        {
+            return Err(ConfigurationFailure::InvalidRequest);
+        }
+        Ok(ActionCommand {
+            expected_revision: self.expected_revision,
+            action: self.action,
+            deadline_ms: self.deadline_ms.unwrap_or(0),
+            evict: self.evict,
+        })
+    }
+}
+
+#[cfg(test)]
+mod desktop_deadline_tests {
+    use super::*;
+    // T61 / ADR 0046: presence is forbidden even when null or positive;
+    // privileged callers retain their required positive explicit deadline.
+    #[test]
+    fn grant_deadlines_are_always_server_owned() {
+        for deadline in [
+            serde_json::json!(1),
+            serde_json::json!(i64::MAX),
+            serde_json::json!(0),
+            serde_json::json!(-1),
+            serde_json::Value::Null,
+        ] {
+            let body =
+                serde_json::json!({"action":"start","expected_revision":1,"deadline_ms":deadline});
+            let parsed = serde_json::from_value::<RequestedAction>(body);
+            assert!(parsed.map_or(true, |value| value.command(true).is_err()));
+        }
+        let omitted = serde_json::json!({"action":"start","expected_revision":1});
+        assert_eq!(
+            serde_json::from_value::<RequestedAction>(omitted.clone())
+                .unwrap()
+                .command(true)
+                .unwrap()
+                .deadline_ms,
+            0
+        );
+        assert!(serde_json::from_value::<RequestedAction>(omitted)
+            .unwrap()
+            .command(false)
+            .is_err());
+        let explicit = serde_json::json!({"action":"start","expected_revision":1,"deadline_ms":1});
+        assert_eq!(
+            serde_json::from_value::<RequestedAction>(explicit)
+                .unwrap()
+                .command(false)
+                .unwrap()
+                .deadline_ms,
+            1
+        );
+    }
+}
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
@@ -84,6 +162,29 @@ pub trait ActionSource: Send + Sync + 'static {
         command: ActionCommand,
     ) -> Result<ActionReceipt, ConfigurationFailure>;
 
+    /// ADR 0046 / T61: a source must explicitly support grant attribution and
+    /// private default windows; falling back to the local principal is unsafe.
+    fn accept_desktop_action(
+        &self,
+        _grant: &crate::desktop_grants::DesktopPrincipal,
+        _deployment: &str,
+        _key: &str,
+        _command: ActionCommand,
+    ) -> Result<ActionReceipt, ConfigurationFailure> {
+        Err(ConfigurationFailure::Unsupported)
+    }
+
+    fn accept_desktop_instance_action(
+        &self,
+        _grant: &crate::desktop_grants::DesktopPrincipal,
+        _deployment: &str,
+        _instance: u32,
+        _key: &str,
+        _command: ActionCommand,
+    ) -> Result<InstanceActionReceipt, ConfigurationFailure> {
+        Err(ConfigurationFailure::Unsupported)
+    }
+
     /// Owner decision 2026-09-23: the switcher `start --evict` runs, shared
     /// with request-driven switching. `None`: eviction is unsupported here.
     fn switcher(&self) -> Option<Arc<capyctl_controller::switching::Switcher>> {
@@ -124,6 +225,7 @@ pub struct OwnedActionSource {
     commands: CoordinatorCommands,
     /// Owner decision 2026-09-23: runs `start --evict`.
     switcher: Option<Arc<capyctl_controller::switching::Switcher>>,
+    pub(crate) refusals: crate::desktop::Refusals,
 }
 impl OwnedActionSource {
     pub fn new(
@@ -137,6 +239,7 @@ impl OwnedActionSource {
             configuration,
             commands,
             switcher: None,
+            refusals: Default::default(),
         })
     }
 
@@ -205,8 +308,47 @@ impl ActionSource for OwnedActionSource {
         key: &str,
         command: ActionCommand,
     ) -> Result<ActionReceipt, ConfigurationFailure> {
-        self.deployment_action(deployment, key, command)
+        self.deployment_action(self.configuration.principal(), deployment, key, command)
             .map_err(|failure| self.explain(deployment, failure))
+    }
+
+    fn accept_desktop_action(
+        &self,
+        grant: &crate::desktop_grants::DesktopPrincipal,
+        deployment: &str,
+        key: &str,
+        command: ActionCommand,
+    ) -> Result<ActionReceipt, ConfigurationFailure> {
+        self.granted_action(
+            grant,
+            deployment,
+            None,
+            key,
+            command,
+            |principal, command| self.deployment_action(principal, deployment, key, command),
+            |receipt| Some(receipt.operation_id.as_str()),
+        )
+    }
+
+    fn accept_desktop_instance_action(
+        &self,
+        grant: &crate::desktop_grants::DesktopPrincipal,
+        deployment: &str,
+        instance: u32,
+        key: &str,
+        command: ActionCommand,
+    ) -> Result<InstanceActionReceipt, ConfigurationFailure> {
+        self.granted_action(
+            grant,
+            deployment,
+            Some(instance),
+            key,
+            command,
+            |principal, command| {
+                self.instance_action(principal, deployment, instance, key, command)
+            },
+            |receipt| receipt.operation_id.as_deref(),
+        )
     }
 
     fn check_evicting_start(
@@ -234,12 +376,123 @@ impl ActionSource for OwnedActionSource {
         key: &str,
         command: ActionCommand,
     ) -> Result<InstanceActionReceipt, ConfigurationFailure> {
-        self.instance_action(deployment, instance, key, command)
-            .map_err(|failure| self.explain(deployment, failure))
+        self.instance_action(
+            self.configuration.principal(),
+            deployment,
+            instance,
+            key,
+            command,
+        )
+        .map_err(|failure| self.explain(deployment, failure))
     }
 }
 
 impl OwnedActionSource {
+    /// ADR 0046 / T61: audit before effects and record the honest outcome.
+    /// Lifecycle receipts use the grant identity, never the local principal.
+    #[allow(clippy::too_many_arguments)]
+    fn granted_action<T>(
+        &self,
+        grant: &crate::desktop_grants::DesktopPrincipal,
+        deployment: &str,
+        instance: Option<u32>,
+        key: &str,
+        mut command: ActionCommand,
+        accept: impl FnOnce(&str, ActionCommand) -> Result<T, ConfigurationFailure>,
+        operation: impl Fn(&T) -> Option<&str>,
+    ) -> Result<T, ConfigurationFailure> {
+        let action = match command.action {
+            Action::Start => "start",
+            Action::Park => "park",
+            Action::Stop => "stop",
+            Action::Delete => "delete",
+            _ => return Err(ConfigurationFailure::DesktopScopeRefused),
+        };
+        let principal = format!("desktop:{}", grant.id());
+        let audit = |outcome, operation_id| {
+            self.commands
+                .read(|store| {
+                    store.record_desktop_action(
+                        grant.id(),
+                        grant.name(),
+                        deployment,
+                        instance,
+                        action,
+                        key,
+                        outcome,
+                        operation_id,
+                    )
+                })
+                .map_err(|_| ConfigurationFailure::Internal)
+        };
+        grant.audit_available()?;
+        let exists = self
+            .commands
+            .read(|store| Ok(crate::desktop::on_record(store, deployment, instance)))
+            .map_err(|_| ConfigurationFailure::Internal)?;
+        if !exists {
+            if instance.is_some()
+                || !matches!(command.action, Action::Delete)
+                || !self
+                    .commands
+                    .read(|store| {
+                        Ok(store
+                            .get_deployment(deployment)?
+                            .is_some_and(|row| row.kind == "deleted"))
+                    })
+                    .map_err(|_| ConfigurationFailure::Internal)?
+            {
+                return Err(ConfigurationFailure::NotFound);
+            }
+            // Only an existing receipt may reach the ordinary fingerprint/scope
+            // checks on a tombstone. Never manufacture another audit intent.
+            let deadline = self
+                .commands
+                .read(|store| store.desktop_action_deadline(&principal, deployment, instance, key))
+                .map_err(|_| ConfigurationFailure::Internal)?
+                .ok_or(ConfigurationFailure::NotFound)?;
+            command.deadline_ms = deadline;
+            return accept(&principal, command);
+        }
+        grant.audit_attempt()?;
+        audit("requested", None)?;
+        let result = (|| {
+            if command.deadline_ms == 0 {
+                command.deadline_ms = self
+                    .commands
+                    .read(|store| {
+                        if let Some(deadline) =
+                            store.desktop_action_deadline(&principal, deployment, instance, key)?
+                        {
+                            return Ok(Some(deadline));
+                        }
+                        Ok(store.lifecycle_windows(deployment)?.and_then(|windows| {
+                            let window = if matches!(command.action, Action::Start) {
+                                windows.initialize_ms
+                            } else {
+                                windows.stop_ms
+                            };
+                            capyctl_protocol::now_unix_ms().checked_add(window)
+                        }))
+                    })
+                    .map_err(|_| ConfigurationFailure::Internal)?
+                    .ok_or(ConfigurationFailure::NotFound)?;
+            }
+            accept(&principal, command).map_err(|failure| self.explain(deployment, failure))
+        })();
+        let _ = audit(
+            if result.is_ok() {
+                "accepted"
+            } else {
+                "refused"
+            },
+            result.as_ref().ok().and_then(operation),
+        );
+        // ADR 0046 / T61: the operation/actor event commits with acceptance.
+        // Missing outcome telemetry cannot change either acceptance or refusal.
+        result
+    }
+
     /// Owner decision 2026-09-25: a start refused because no allowed host is
     /// eligible names each host and why, instead of reporting capacity.
     fn explain(&self, deployment: &str, failure: ConfigurationFailure) -> ConfigurationFailure {
@@ -294,11 +547,11 @@ impl OwnedActionSource {
 
     fn deployment_action(
         &self,
+        principal: &str,
         deployment: &str,
         key: &str,
         command: ActionCommand,
     ) -> Result<ActionReceipt, ConfigurationFailure> {
-        let principal = self.configuration.principal();
         match command.action {
             Action::Start => {
                 // Owner decision Q5: an explicit start targets all N instances,
@@ -306,7 +559,7 @@ impl OwnedActionSource {
                 // start is refused. SPEC §6.4: an exact retry (or a reused key)
                 // is answered from history below and changes no mark first, so
                 // a replayed start never lifts a stop made after it.
-                let replay = self.start_key_used(deployment, None, key, &command)?;
+                let replay = self.start_key_used(principal, deployment, None, key, &command)?;
                 let previous = if replay.is_some() {
                     Vec::new()
                 } else {
@@ -485,7 +738,13 @@ impl OwnedActionSource {
         // An exact retry is answered from its receipt, even for a deployment
         // deleted since (SPEC §6.3, W6).
         if self
-            .start_key_used(deployment, instance, key, command)?
+            .start_key_used(
+                self.configuration.principal(),
+                deployment,
+                instance,
+                key,
+                command,
+            )?
             .is_some()
         {
             return Ok(true);
@@ -527,12 +786,12 @@ impl OwnedActionSource {
 
     fn instance_action(
         &self,
+        principal: &str,
         deployment: &str,
         instance: u32,
         key: &str,
         command: ActionCommand,
     ) -> Result<InstanceActionReceipt, ConfigurationFailure> {
-        let principal = self.configuration.principal();
         let stop = match command.action {
             Action::Stop => true,
             Action::Start => false,
@@ -545,11 +804,12 @@ impl OwnedActionSource {
         // lifted (or a replayed start lift a later stop).
         let (replay, start_replay) = if stop {
             (
-                self.stop_key_used(deployment, instance, key, &command)?,
+                self.stop_key_used(principal, deployment, instance, key, &command)?,
                 None,
             )
         } else {
-            let found = self.start_key_used(deployment, Some(instance), key, &command)?;
+            let found =
+                self.start_key_used(principal, deployment, Some(instance), key, &command)?;
             (found.is_some(), found)
         };
         let previous = if replay {
@@ -685,6 +945,7 @@ impl OwnedActionSource {
     /// idempotency conflict), so nothing may be changed before them.
     fn start_key_used(
         &self,
+        principal: &str,
         deployment: &str,
         instance: Option<u32>,
         key: &str,
@@ -694,7 +955,6 @@ impl OwnedActionSource {
             .commands
             .owner_for_read()
             .map_err(|_| ConfigurationFailure::Internal)?;
-        let principal = self.configuration.principal();
         let started = owner.store().scoped_start_command_receipt(
             owner.session(),
             principal,
@@ -727,6 +987,7 @@ impl OwnedActionSource {
     /// SPEC §6.4: as [`Self::start_key_used`], for one instance's stop.
     fn stop_key_used(
         &self,
+        principal: &str,
         deployment: &str,
         instance: u32,
         key: &str,
@@ -738,7 +999,7 @@ impl OwnedActionSource {
             .map_err(|_| ConfigurationFailure::Internal)?;
         key_used(owner.store().instance_stop_command_receipt(
             owner.session(),
-            self.configuration.principal(),
+            principal,
             deployment,
             instance,
             command.expected_revision,
@@ -1140,11 +1401,27 @@ async fn accept_inner(
         return Err(InvalidRequest);
     }
     let id = id.to_owned();
+    let grant = request
+        .extensions()
+        .get::<crate::ui_sessions::Principal>()
+        .and_then(|principal| match principal {
+            crate::ui_sessions::Principal::Desktop(grant) => Some(grant.clone()),
+            _ => None,
+        });
     let (key, body, permit) = configuration::read_command(&state, request).await?;
-    let command: ActionCommand = serde_json::from_slice(&body).map_err(|_| InvalidRequest)?;
-    if command.expected_revision < 1 || command.deadline_ms < 1 {
-        return Err(InvalidRequest);
+    let requested: RequestedAction = serde_json::from_slice(&body).map_err(|_| InvalidRequest)?;
+    if let Some(grant) = &grant {
+        let manage = grant.scope() == capyctl_store::desktop_grants::DesktopScope::Manage;
+        if requested.evict
+            || !(matches!(
+                requested.action,
+                Action::Start | Action::Park | Action::Stop
+            ) || (manage && matches!(requested.action, Action::Delete)))
+        {
+            return Err(DesktopScopeRefused);
+        }
     }
+    let command = requested.command(grant.is_some())?;
     if !matches!(
         command.action,
         Action::Start | Action::Stop | Action::Delete | Action::Park | Action::Preinitialize
@@ -1170,7 +1447,10 @@ async fn accept_inner(
         (receipt, Some(evicted), None)
     } else {
         let (receipt, operation) = configuration::accept_blocking(permit, move || {
-            let receipt = source.accept_action(&id, &key, command)?;
+            let receipt = match grant {
+                Some(grant) => source.accept_desktop_action(&grant, &id, &key, command)?,
+                None => source.accept_action(&id, &key, command)?,
+            };
             let operation = if stop {
                 stop_operation(snapshots.as_ref(), &receipt.operation_id)
             } else {
@@ -1230,11 +1510,21 @@ async fn accept_instance_inner(
         .filter(|n| index == n.to_string() && *n < capyctl_config::instances::MAX_INSTANCES)
         .ok_or(InvalidRequest)?;
     let id = id.to_owned();
+    let grant = request
+        .extensions()
+        .get::<crate::ui_sessions::Principal>()
+        .and_then(|principal| match principal {
+            crate::ui_sessions::Principal::Desktop(grant) => Some(grant.clone()),
+            _ => None,
+        });
     let (key, body, permit) = configuration::read_command(&state, request).await?;
-    let command: ActionCommand = serde_json::from_slice(&body).map_err(|_| InvalidRequest)?;
-    if command.expected_revision < 1 || command.deadline_ms < 1 {
-        return Err(InvalidRequest);
+    let requested: RequestedAction = serde_json::from_slice(&body).map_err(|_| InvalidRequest)?;
+    if grant.is_some()
+        && (requested.evict || !matches!(requested.action, Action::Start | Action::Stop))
+    {
+        return Err(DesktopScopeRefused);
     }
+    let command = requested.command(grant.is_some())?;
     if !matches!(command.action, Action::Start | Action::Stop) {
         return Err(Unsupported);
     }
@@ -1266,7 +1556,12 @@ async fn accept_instance_inner(
         )
     } else {
         let (receipt, operation) = configuration::accept_blocking(permit, move || {
-            let receipt = source.accept_instance_action(&id, index, &key, command)?;
+            let receipt = match grant {
+                Some(grant) => {
+                    source.accept_desktop_instance_action(&grant, &id, index, &key, command)?
+                }
+                None => source.accept_instance_action(&id, index, &key, command)?,
+            };
             let operation = if stop {
                 receipt
                     .operation_id
@@ -1297,6 +1592,33 @@ async fn accept_instance_inner(
 
 #[cfg(test)]
 mod tests {
+    // T61 / ADR 0046: omission under a grant selects the private normal
+    // window. Admin omission, explicit null/zero and unknown fields fail.
+    #[test]
+    fn t61_grant_deadline_omission_does_not_relax_admin_or_explicit_values() {
+        let requested: RequestedAction =
+            serde_json::from_str(r#"{"expected_revision":1,"action":"stop"}"#).unwrap();
+        assert!(requested.command(false).is_err());
+        let requested: RequestedAction =
+            serde_json::from_str(r#"{"expected_revision":1,"action":"stop"}"#).unwrap();
+        assert_eq!(requested.command(true).unwrap().deadline_ms, 0);
+        for deadline in ["null", "\"1000\""] {
+            let body =
+                format!(r#"{{"expected_revision":1,"action":"stop","deadline_ms":{deadline}}}"#);
+            assert!(serde_json::from_str::<RequestedAction>(&body).is_err());
+        }
+        for deadline in [0, -1] {
+            let requested: RequestedAction = serde_json::from_value(serde_json::json!({
+                "expected_revision":1,"action":"stop","deadline_ms":deadline,
+            }))
+            .unwrap();
+            assert!(requested.command(true).is_err());
+        }
+        assert!(serde_json::from_str::<RequestedAction>(
+            r#"{"expected_revision":1,"action":"delete","grant_scope":"manage"}"#,
+        )
+        .is_err());
+    }
     use super::*;
 
     // T10 (SPEC §6.4): a pending deferred Stop is accepted, not refused, and

@@ -80,6 +80,8 @@ impl EventStreamOptions {
 #[derive(Clone, Copy)]
 enum Failure {
     Invalid,
+    InvalidRequest,
+    ScopeRefused,
     Expired,
     Internal,
     Busy,
@@ -88,6 +90,8 @@ impl Failure {
     fn code(self) -> &'static str {
         match self {
             Self::Invalid => "invalid_cursor",
+            Self::InvalidRequest => "invalid_request",
+            Self::ScopeRefused => "desktop_scope_refused",
             Self::Expired => "cursor_expired",
             Self::Internal => "internal",
             Self::Busy => "queue_full",
@@ -96,7 +100,8 @@ impl Failure {
     fn response(self) -> Response {
         error(
             match self {
-                Self::Invalid => StatusCode::BAD_REQUEST,
+                Self::Invalid | Self::InvalidRequest => StatusCode::BAD_REQUEST,
+                Self::ScopeRefused => StatusCode::FORBIDDEN,
                 Self::Expired => StatusCode::GONE,
                 Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
                 Self::Busy => StatusCode::TOO_MANY_REQUESTS,
@@ -159,16 +164,37 @@ fn decode(value: &str) -> Result<String, Failure> {
     }
     String::from_utf8(bytes).map_err(|_| Failure::Invalid)
 }
-fn requested_cursor(request: &Request) -> Result<Option<String>, Failure> {
-    let query = match request.uri().query() {
-        None => None,
-        Some(query) => {
-            let (key, value) = query.split_once('=').ok_or(Failure::Invalid)?;
-            if query.contains('&') || decode(key)? != "after" {
-                return Err(Failure::Invalid);
+#[derive(Clone, Copy)]
+enum View {
+    Raw,
+    Desktop,
+}
+
+fn view_permitted(scoped: bool, view: View) -> Result<(), Failure> {
+    if scoped && matches!(view, View::Raw) {
+        Err(Failure::ScopeRefused)
+    } else {
+        Ok(())
+    }
+}
+
+fn requested_cursor(request: &Request) -> Result<(Option<String>, View), Failure> {
+    let mut query_cursor = None;
+    let mut query_view = None;
+    if let Some(query) = request.uri().query() {
+        for pair in query.split('&') {
+            let (key, value) = pair.split_once('=').ok_or(Failure::Invalid)?;
+            match decode(key)?.as_str() {
+                "after" if query_cursor.is_none() => query_cursor = Some(decode(value)?),
+                "view" if query_view.is_none() => query_view = Some(decode(value)?),
+                _ => return Err(Failure::Invalid),
             }
-            Some(decode(value)?)
         }
+    }
+    let view = match query_view.as_deref() {
+        None => View::Raw,
+        Some("desktop") => View::Desktop,
+        Some(_) => return Err(Failure::InvalidRequest),
     };
     let mut headers = request.headers().get_all("last-event-id").iter();
     let header = headers
@@ -178,25 +204,29 @@ fn requested_cursor(request: &Request) -> Result<Option<String>, Failure> {
     if headers.next().is_some() {
         return Err(Failure::Invalid);
     }
-    if let (Some(query), Some(header)) = (&query, &header) {
+    if let (Some(query), Some(header)) = (&query_cursor, &header) {
         if query != header {
             return Err(Failure::Invalid);
         }
     }
-    let result = query.or(header);
+    let result = query_cursor.or(header);
     if let Some(value) = &result {
         cursor(value)?;
     }
-    Ok(result)
+    Ok((result, view))
 }
 
 struct Page {
     events: Vec<(String, Event)>,
     empty_cursor: String,
 }
-async fn read(state: &Arc<AppState>, after: Option<String>) -> Result<Page, Failure> {
-    let permit = state
-        .reads
+async fn read(
+    state: &Arc<AppState>,
+    reads: &Arc<tokio::sync::Semaphore>,
+    after: Option<String>,
+    view: View,
+) -> Result<Page, Failure> {
+    let permit = reads
         .clone()
         .try_acquire_owned()
         .map_err(|_| Failure::Busy)?;
@@ -207,7 +237,7 @@ async fn read(state: &Arc<AppState>, after: Option<String>) -> Result<Page, Fail
         let page = source
             .events_after(after.as_deref(), options.page_size)
             .map_err(Failure::from)?;
-        project_page(page, after.as_deref(), &options)
+        project_page(page, after.as_deref(), &options, view)
     })
     .await
     .map_err(|_| Failure::Internal)?
@@ -223,12 +253,31 @@ pub(crate) async fn subscribe(State(state): State<Arc<AppState>>, request: Reque
     else {
         return error(StatusCode::UNAUTHORIZED, "unauthenticated", false);
     };
-    let after = match requested_cursor(&request) {
+    let (after, view) = match requested_cursor(&request) {
         Ok(v) => v,
         Err(e) => return e.response(),
     };
-    let stream_permit = match state.streams.clone().try_acquire_owned() {
-        Ok(v) => v,
+    if let Err(error) = view_permitted(principal.desktop_scope().is_some(), view) {
+        return error.response();
+    }
+    // ADR 0046 M2: a grant holds at most two streams and draws on its own
+    // stream and read budgets, never the admin and session ones.
+    let desktop = principal.desktop_scope().is_some();
+    let reads = state.reads_for(desktop);
+    let grant_permit = match &principal {
+        crate::ui_sessions::Principal::Desktop(grant) => {
+            if let Err(limit) = grant.attempt(crate::desktop_grants::Attempt::Stream) {
+                return limit.response();
+            }
+            let Some(permit) = grant.stream_permit() else {
+                return Failure::Busy.response();
+            };
+            Some(permit)
+        }
+        _ => None,
+    };
+    let stream_permit = match state.streams_for(desktop).try_acquire_owned() {
+        Ok(v) => (v, grant_permit),
         Err(_) => return Failure::Busy.response(),
     };
     let options = state.event_options.clone();
@@ -236,7 +285,7 @@ pub(crate) async fn subscribe(State(state): State<Arc<AppState>>, request: Reque
     let first = tokio::select! {
         biased;
         _ = principal.revoked() => return error(StatusCode::UNAUTHORIZED, "unauthenticated", false),
-        result = tokio::time::timeout_at(deadline, read(&state, after)) => match result {
+        result = tokio::time::timeout_at(deadline, read(&state, &reads, after, view)) => match result {
             Ok(Ok(page)) => page,
             Ok(Err(e)) => return e.response(),
             Err(_) => return Failure::Busy.response(),
@@ -247,7 +296,7 @@ pub(crate) async fn subscribe(State(state): State<Arc<AppState>>, request: Reque
         // Client drop wakes closed(); expiry/slow sends also free stream capacity.
         // Blocking workers independently retain read capacity until completion.
         let _stream_permit = stream_permit;
-        let work = follow(state, first, &tx);
+        let work = follow(state, reads, first, &tx, view);
         tokio::select! {
             _ = tx.closed() => {},
             _ = tokio::time::sleep_until(deadline) => {},
@@ -269,7 +318,13 @@ async fn send(tx: &mpsc::Sender<Event>, event: Event, timeout: Duration) -> bool
         Ok(Ok(()))
     )
 }
-async fn follow(state: Arc<AppState>, mut page: Page, tx: &mpsc::Sender<Event>) {
+async fn follow(
+    state: Arc<AppState>,
+    reads: Arc<tokio::sync::Semaphore>,
+    mut page: Page,
+    tx: &mpsc::Sender<Event>,
+    view: View,
+) {
     let options = &state.event_options;
     let mut heartbeat = tokio::time::Instant::now() + options.heartbeat_interval;
     loop {
@@ -296,7 +351,7 @@ async fn follow(state: Arc<AppState>, mut page: Page, tx: &mpsc::Sender<Event>) 
                 heartbeat = tokio::time::Instant::now() + options.heartbeat_interval;
             }
         }
-        match read(&state, Some(after)).await {
+        match read(&state, &reads, Some(after), view).await {
             Ok(next) => page = next,
             Err(error) => {
                 send(tx, error.terminal(), options.send_timeout).await;
@@ -310,6 +365,7 @@ fn project_page(
     page: EventPage,
     after: Option<&str>,
     options: &EventStreamOptions,
+    view: View,
 ) -> Result<Page, Failure> {
     if page.events.len() > options.page_size {
         return Err(Failure::Internal);
@@ -336,18 +392,23 @@ fn project_page(
             return Err(Failure::Internal);
         }
         previous = event.cursor.sequence;
-        let data = project(&event)?;
         let id = event.cursor.to_string();
+        // P4: never inspect raw payloads for desktop credentials. Even an
+        // unknown future kind carries only the cursor already in status.
+        let (kind, data) = match view {
+            View::Raw => (event.kind.as_str(), project(&event)?),
+            View::Desktop => (
+                "desktop_changed",
+                serde_json::json!({"api_version":"1","cursor":id}).to_string(),
+            ),
+        };
         bytes = bytes
-            .checked_add(data.len() + id.len() + event.kind.len() + 32)
+            .checked_add(data.len() + id.len() + kind.len() + 32)
             .ok_or(Failure::Internal)?;
         if bytes > options.page_bytes {
             return Err(Failure::Internal);
         }
-        events.push((
-            id.clone(),
-            Event::default().id(id).event(event.kind).data(data),
-        ));
+        events.push((id.clone(), Event::default().id(id).event(kind).data(data)));
     }
     Ok(Page {
         events,
@@ -388,8 +449,15 @@ fn unique_object(input: &str) -> Result<Map<String, Value>, Failure> {
 enum Field {
     /// A ULID identifier, rendered as is.
     Id,
+    /// A ULID or null when a request did not create an operation.
+    OptionalId,
     /// A non-negative integer, rendered as a decimal string.
     Number,
+    /// A non-negative integer or null for a deployment-wide request.
+    OptionalNumber,
+    DesktopAction,
+    DesktopOutcome,
+    DesktopPrincipal,
     /// `committed_epoch`: null or a positive integer, per the transition.
     Epoch,
     /// The step transition, which must match the event kind.
@@ -552,6 +620,23 @@ fn project(event: &ManagementEvent) -> Result<String, Failure> {
         )
     });
     let fields: &[(&str, Field)] = match event.kind.as_str() {
+        // ADR 0046 / T61: admin activity retains the named grant and honest
+        // request outcome. Desktop streams bypass this payload projection.
+        "operation_command_accepted" => &[
+            ("principal_id", Field::DesktopPrincipal),
+            ("operation_id", Id),
+            ("deployment_id", Id),
+        ],
+        "desktop_action_requested" | "desktop_action_accepted" | "desktop_action_refused" => &[
+            ("grant_id", Id),
+            ("grant_name", Text),
+            ("deployment_id", Id),
+            ("instance_index", Field::OptionalNumber),
+            ("action", Field::DesktopAction),
+            ("idempotency_key", Text),
+            ("outcome", Field::DesktopOutcome),
+            ("operation_id", Field::OptionalId),
+        ],
         // SPEC §§10, 13.3, ADR 0040: transport diagnostics are role-log
         // events, not durable management events or part of the web vocabulary.
         // Fail closed if one is ever supplied by an event source.
@@ -709,7 +794,8 @@ fn project(event: &ManagementEvent) -> Result<String, Failure> {
     for &(field, kind) in fields {
         let value = input.get(field).ok_or(Failure::Internal)?;
         let projected = match kind {
-            Field::Id => {
+            Field::OptionalId if value.is_null() => Value::Null,
+            Field::Id | Field::OptionalId => {
                 let id = value.as_str().ok_or(Failure::Internal)?;
                 if id.len() != 26 || id.parse::<ulid::Ulid>().is_err() {
                     return Err(Failure::Internal);
@@ -739,7 +825,8 @@ fn project(event: &ManagementEvent) -> Result<String, Failure> {
                     Value::String(value.as_u64().ok_or(Failure::Internal)?.to_string())
                 }
             }
-            Field::Number => {
+            Field::OptionalNumber if value.is_null() => Value::Null,
+            Field::Number | Field::OptionalNumber => {
                 let number = value.as_u64().ok_or(Failure::Internal)?;
                 if field != "ledger_epoch" && number > i64::MAX as u64 {
                     return Err(Failure::Internal);
@@ -756,6 +843,31 @@ fn project(event: &ManagementEvent) -> Result<String, Failure> {
             }
             Field::CanaryVerdict => {
                 if !matches!(value.as_str(), Some("pass" | "fail")) {
+                    return Err(Failure::Internal);
+                }
+                value.clone()
+            }
+            Field::DesktopAction => {
+                if !matches!(value.as_str(), Some("start" | "park" | "stop" | "delete")) {
+                    return Err(Failure::Internal);
+                }
+                value.clone()
+            }
+            Field::DesktopOutcome => {
+                if value.as_str() != event.kind.strip_prefix("desktop_action_") {
+                    return Err(Failure::Internal);
+                }
+                value.clone()
+            }
+            Field::DesktopPrincipal => {
+                let grant = value
+                    .as_str()
+                    .and_then(|principal| principal.strip_prefix("desktop:"))
+                    .ok_or(Failure::Internal)?;
+                if !grant
+                    .parse::<ulid::Ulid>()
+                    .is_ok_and(|id| id.to_string() == grant)
+                {
                     return Err(Failure::Internal);
                 }
                 value.clone()
@@ -824,4 +936,107 @@ fn project(event: &ManagementEvent) -> Result<String, Failure> {
         }
     }
     Ok(serde_json::json!({"api_version":"1", "recorded_at_ms":event.recorded_at_ms.to_string(), "deployment_id":event.deployment_id, "operation_id":event.operation_id, "payload":payload}).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // T61: a grant confined to the desktop vocabulary may open the filtered
+    // view only; the admin token and sessions may open either.
+    #[test]
+    fn t61_scoped_principals_reach_only_the_desktop_view() {
+        assert!(view_permitted(true, View::Desktop).is_ok());
+        assert!(matches!(
+            view_permitted(true, View::Raw),
+            Err(Failure::ScopeRefused)
+        ));
+        assert!(view_permitted(false, View::Raw).is_ok());
+        assert!(view_permitted(false, View::Desktop).is_ok());
+        assert_eq!(Failure::ScopeRefused.code(), "desktop_scope_refused");
+        assert_eq!(
+            Failure::ScopeRefused.response().status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(Failure::InvalidRequest.code(), "invalid_request");
+    }
+
+    // T61 / ADR 0046: the receipt's durable actor link is admin-only, even
+    // when there is no separate desktop_action_accepted outcome event.
+    #[tokio::test]
+    async fn t61_operation_actor_projects_to_admin_and_only_a_desktop_dirty_hint() {
+        let id = "01BX5ZZKBKACTAV9WEVGEMMVRZ";
+        let operation = "01BX5ZZKBKACTAV9WEVGEMMVS0";
+        let principal = format!("desktop:{id}");
+        let event = ManagementEvent {
+            cursor: capyctl_store::events::EventCursor {
+                incarnation: id.into(),
+                sequence: 1,
+            },
+            recorded_at_ms: 1,
+            kind: "operation_command_accepted".into(),
+            deployment_id: Some(id.into()),
+            operation_id: Some(operation.into()),
+            payload_json: serde_json::json!({
+                "version": "1",
+                "principal_id": principal,
+                "operation_id": operation,
+                "deployment_id": id,
+            })
+            .to_string(),
+        };
+        let admin: Value = serde_json::from_str(&project(&event).ok().unwrap()).unwrap();
+        assert_eq!(admin["payload"]["principal_id"], principal);
+        assert_eq!(admin["payload"]["operation_id"], operation);
+        assert_eq!(admin["operation_id"], operation);
+        assert_eq!(admin["payload"].as_object().unwrap().len(), 3);
+
+        let page = project_page(
+            EventPage {
+                high_water: event.cursor.clone(),
+                events: vec![event.clone()],
+            },
+            None,
+            &EventStreamOptions::default(),
+            View::Desktop,
+        )
+        .ok()
+        .unwrap();
+        let stream = futures::stream::iter(
+            page.events
+                .into_iter()
+                .map(|(_, frame)| Ok::<_, Infallible>(frame)),
+        );
+        let response = Sse::new(stream).into_response();
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let body = std::str::from_utf8(&body).unwrap();
+        let data = body
+            .lines()
+            .find_map(|line| line.strip_prefix("data: "))
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(data).unwrap(),
+            serde_json::json!({"api_version":"1","cursor":format!("{id}:1")})
+        );
+        assert!(body.contains("event: desktop_changed"));
+        assert!(!body.contains("principal"));
+        assert!(!body.contains(operation));
+
+        for invalid in [
+            serde_json::json!({"principal_id":"local"}),
+            serde_json::json!({"principal_id":"desktop:not-an-id"}),
+            serde_json::json!({"grant_name":"Panel"}),
+            serde_json::json!({"operation_id":id}),
+        ] {
+            let mut corrupt = event.clone();
+            let mut payload: Value = serde_json::from_str(&corrupt.payload_json).unwrap();
+            for (key, value) in invalid.as_object().unwrap() {
+                payload[key] = value.clone();
+            }
+            corrupt.payload_json = payload.to_string();
+            assert!(project(&corrupt).is_err());
+        }
+    }
 }

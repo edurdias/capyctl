@@ -1016,6 +1016,7 @@ impl From<StartError> for StructuredError {
         StructuredError {
             code,
             message: err.to_string(),
+            retry_after_ms: None,
         }
     }
 }

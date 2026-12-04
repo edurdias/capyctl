@@ -267,3 +267,55 @@ fn status_derives_queued_starting_stopping_and_reconciling() {
         assert!(deployment.get("operator_action").is_none());
     }
 }
+
+// T59 / ADR 0046: exact millisecond acceptance, not a rounded Julian-day
+// conversion or a deadline/collection-time estimate. Invalid time is unknown.
+#[test]
+fn desktop_operation_acceptance_time_is_exact_or_unavailable() {
+    let (_dir, store, writer) = fixture();
+    for (recorded, expected) in [
+        ("2000-01-01T00:00:00.123Z", Some(946_684_800_123_i64)),
+        ("2000-01-01T00:00:00.999Z", Some(946_684_800_999)),
+        ("1970-01-01T00:00:00.000Z", Some(0)),
+        ("1969-12-31T23:59:59.999Z", Some(-1)),
+        ("", None),
+        ("not a timestamp", None),
+        ("2000-02-31T00:00:00.000Z", None),
+        ("2000-01-01T24:00:00.000Z", None),
+        ("2000-01-01T00:00:00.1234Z", None),
+        ("2000-01-01T00:00:00.abcZ", None),
+    ] {
+        writer
+            .execute(
+                "UPDATE operations SET accepted_at=?1 WHERE id='o'",
+                [recorded],
+            )
+            .unwrap();
+        let snapshot = store.snapshot().unwrap();
+        assert_eq!(
+            snapshot.deployments[0]
+                .latest_operation
+                .as_ref()
+                .unwrap()
+                .accepted_at_ms,
+            expected,
+            "{recorded}"
+        );
+        let value = serde_json::to_value(snapshot).unwrap();
+        assert!(value["deployments"][0]["latest_operation"]
+            .get("accepted_at_ms")
+            .is_none());
+    }
+}
+
+// T59: internal typed summary metadata is not a raw configuration export, nor
+// an additive change to the existing privileged snapshot's wire contract.
+#[test]
+fn undecodable_revision_has_no_desktop_summary_metadata() {
+    let (_dir, store, _writer) = fixture();
+    let snapshot = store.snapshot().unwrap();
+    assert_eq!(snapshot.deployments[0].revision_summary, None);
+    assert!(serde_json::to_value(snapshot).unwrap()["deployments"][0]
+        .get("revision_summary")
+        .is_none());
+}

@@ -389,6 +389,9 @@ impl CoordinatorCommands {
             .map_err(|error| {
                 crate::fault::LifecycleFault::Blocked(format!("resource policy refused: {error}"))
             })?;
+        // ADR 0046 P3 / T59: keep the policy publication's existing sample,
+        // including standalone startup, without requesting another reading.
+        owner.observations().record(&host.name, observations);
         Ok(())
     }
 
@@ -1977,6 +1980,16 @@ impl OwnedCoordinator {
                 "session already has an owned worker".into(),
             ));
         }
+        // ADR 0046 P3 / T59: retain only samples already requested by this
+        // coordinator. This wrapper introduces no timer or observation call.
+        let observations: Arc<dyn ServiceObservation> =
+            Arc::new(crate::observation_cache::CachedObservation {
+                source: observations,
+                cache: owner
+                    .lock()
+                    .map_err(|_| CoordinatorError::Service("ownership mutex poisoned".into()))?
+                    .observations(),
+            });
         // SPEC §6.5: idleness is never counted from before this worker ran.
         let started_ms = clock().unwrap_or(0);
         let shared = Arc::new(Shared {

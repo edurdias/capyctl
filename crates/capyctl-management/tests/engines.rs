@@ -427,6 +427,7 @@ async fn standalone_serves_its_embedded_host_at_the_inventory_routes() {
                             }
                         };
                         let outside = capyctl_domain::resources::OutsideProcesses {
+                            complete: false,
                             processes: vec![
                                 capyctl_domain::resources::OutsideProcess {
                                     pid: 42,
@@ -468,6 +469,7 @@ async fn standalone_serves_its_embedded_host_at_the_inventory_routes() {
                                 observation(
                                     "empty",
                                     Some(capyctl_domain::resources::OutsideProcesses {
+                                        complete: false,
                                         processes: Vec::new(),
                                         remainder: None,
                                     }),

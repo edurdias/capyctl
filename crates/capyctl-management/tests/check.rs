@@ -732,6 +732,7 @@ async fn low_observed_free_memory_returns_the_actual_start_refusal() {
     for observation in p.readings.0.lock().unwrap().iter_mut() {
         if observation.domain == "vram" {
             observation.outside_processes = Some(capyctl_domain::resources::OutsideProcesses {
+                complete: false,
                 processes: vec![capyctl_domain::resources::OutsideProcess {
                     pid: 4242,
                     name: Some("trainer".into()),

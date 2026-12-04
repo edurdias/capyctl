@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "kind": "status",
+  "cursor": "01M5E0M1C4VQT1DXDZNMJ75NRN:13",
+  "collected_at_ms": 1800000001000,
+  "status": {
+    "schema_version": 1,
+    "api_version": "1",
+    "controller": {
+      "role": "standalone",
+      "version": "0.2.0",
+      "installation_id": "01M5E0M1C4VQT1DXDZNMJ75NRN"
+    },
+    "cursor": "01M5E0M1C4VQT1DXDZNMJ75NRN:13",
+    "collected_at_ms": 1800000001000,
+    "capabilities": {
+      "projection_version": 1,
+      "cached_only": true,
+      "watch": true,
+      "desktop_grants": true,
+      "credential_kind": "admin",
+      "grant_scope": null,
+      "actions": [
+        "start",
+        "park",
+        "stop",
+        "delete"
+      ]
+    },
+    "hosts": [],
+    "deployments": []
+  }
+}

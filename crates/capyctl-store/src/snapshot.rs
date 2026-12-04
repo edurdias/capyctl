@@ -56,6 +56,19 @@ fn serialize_cursor<S: Serializer>(cursor: &EventCursor, serializer: S) -> Resul
     serializer.collect_str(cursor)
 }
 
+/// ADR 0046: whether a frozen revision parks, from its resolved residency and
+/// the host's deep-parking policy (`ordinary_lifecycle::park::parks`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RevisionParks {
+    /// The engine parks at the declared tier.
+    Engine,
+    /// `restart_only`: a park is accepted only for a group (a group stop) or
+    /// a launch whose LMCache server keeps its cache across the engine stop.
+    RestartOnly,
+    /// Not `restart_only`, but the host's deep parking is off: a park is refused.
+    Never,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DeploymentSnapshot {
     pub id: String,
@@ -158,6 +171,18 @@ pub struct DeploymentSnapshot {
     /// for `chat` and for a revision that does not decode.
     #[serde(skip_serializing_if = "capyctl_config::effective::DeploymentApi::is_chat")]
     pub api: capyctl_config::effective::DeploymentApi,
+    /// ADR 0046: closed summaries from the same typed current frozen revision.
+    /// Internal projection metadata, never the raw revision or a guessed API.
+    #[serde(skip)]
+    pub revision_summary: Option<(
+        capyctl_config::engine_policy::Engine,
+        capyctl_config::effective::DeploymentApi,
+    )>,
+    /// ADR 0046: how the current frozen revision parks, by the same rule
+    /// `park deployment` admits with. `None` when the revision does not decode.
+    /// Internal projection metadata.
+    #[serde(skip)]
+    pub revision_parks: Option<RevisionParks>,
     /// ADR 0035 §1, §1a: the current revision on several GPUs of one host or
     /// under `topology: auto`, as resolved on its first host: its GPUs, the
     /// charge on each GPU and on host RAM, and under `auto` the candidate
@@ -188,6 +213,11 @@ type LaunchStatus = (
     Option<capyctl_config::parsers::Parsers>,
     capyctl_config::effective::DeploymentApi,
     Vec<String>,
+    Option<(
+        capyctl_config::engine_policy::Engine,
+        capyctl_config::effective::DeploymentApi,
+    )>,
+    Option<RevisionParks>,
 );
 
 /// ADR 0024: the parsers are chosen where the context is fitted, the same way.
@@ -203,14 +233,24 @@ fn context_status(
             .map(|error| error.detail)
             .into_iter()
             .collect();
-        return Ok((None, None, Default::default(), notes));
+        return Ok((None, None, Default::default(), notes, None, None));
     };
+    let summary = Some((effective.profile.engine, effective.api));
+    let parks = Some(if crate::ordinary_lifecycle::park::parks(&effective) {
+        RevisionParks::Engine
+    } else if effective.residency == capyctl_config::effective::Residency::RestartOnly {
+        RevisionParks::RestartOnly
+    } else {
+        RevisionParks::Never
+    });
     Ok(if remote {
         (
             Some(capyctl_config::context_fit::fit_on_remote_host(&effective)),
             capyctl_config::parsers::parsers_on_remote_host(&effective),
             effective.api,
             capyctl_config::tensorfold_native::deployment_notes(&effective, false),
+            summary,
+            parks,
         )
     } else {
         (
@@ -218,6 +258,8 @@ fn context_status(
             capyctl_config::parsers::parsers_for_effective(&effective),
             effective.api,
             capyctl_config::tensorfold_native::deployment_notes(&effective, true),
+            summary,
+            parks,
         )
     })
 }
@@ -368,6 +410,9 @@ pub struct LatestOperation {
     pub id: String,
     pub kind: String,
     pub state: String,
+    /// ADR 0046: exact durable acceptance time, including time queued.
+    #[serde(skip)]
+    pub accepted_at_ms: Option<i64>,
     /// Only a closed code (`[a-z0-9_:.]`); anything else is not shown.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
@@ -1049,6 +1094,8 @@ impl Store {
                 context: None,
                 parsers: None,
                 api: Default::default(),
+                revision_summary: None,
+                revision_parks: None,
                 topology: None,
                 notes: Vec::new(),
                 actions: Vec::new(),
@@ -1089,8 +1136,14 @@ impl Store {
             entry.startup = crate::ordinary_lifecycle::startup::status(&tx, &entry.id)?;
             entry.parked = crate::ordinary_lifecycle::parked_charge::status(&tx, &entry.id)?;
             entry.topology = crate::ordinary_lifecycle::startup::topology_status(&tx, &entry.id)?;
-            (entry.context, entry.parsers, entry.api, entry.notes) =
-                context_status(&tx, &entry.id)?;
+            (
+                entry.context,
+                entry.parsers,
+                entry.api,
+                entry.notes,
+                entry.revision_summary,
+                entry.revision_parks,
+            ) = context_status(&tx, &entry.id)?;
             entry.switch = crate::switch_state::status(&tx, &entry.id)?;
             entry.warm = crate::switch_state::is_warm(&tx, &entry.id)?;
             if crate::switch_state::is_explicit_activation(&tx, &entry.id)? {
@@ -1848,7 +1901,10 @@ fn instance_lmcache(
 
 /// SPEC §6.4: the columns [`latest_operation`] reads, the operation aliased
 /// `o`: its latest journal evidence is cut in SQL before it is read.
-const LATEST_OPERATION: &str = "o.id,o.kind,o.state,o.error_code,(SELECT substr(j.evidence,1,4096) FROM journal_entries j WHERE j.operation_id=o.id ORDER BY j.rowid DESC LIMIT 1),(SELECT j.state='given_up' FROM journal_entries j WHERE j.operation_id=o.id ORDER BY j.rowid DESC LIMIT 1)";
+// The durable writer uses UTC YYYY-MM-DDTHH:MM:SS.SSSZ. Normalize first to
+// reject impossible dates/hours, then combine whole seconds and milliseconds
+// as integers: Julian-day floating point would lose exact acceptance time.
+const LATEST_OPERATION: &str = "o.id,o.kind,o.state,o.error_code,(SELECT substr(j.evidence,1,4096) FROM journal_entries j WHERE j.operation_id=o.id ORDER BY j.rowid DESC LIMIT 1),(SELECT j.state='given_up' FROM journal_entries j WHERE j.operation_id=o.id ORDER BY j.rowid DESC LIMIT 1),CASE WHEN length(o.accepted_at)=24 AND strftime('%Y-%m-%dT%H:%M:%fZ',o.accepted_at,'+0 days')=o.accepted_at THEN unixepoch(substr(o.accepted_at,1,19)||'Z')*1000+CAST(substr(o.accepted_at,21,3) AS INTEGER) END";
 
 /// SPEC §6.4: one latest operation, with its closed error code and, when it did
 /// not succeed, its bounded reason and hint.
@@ -1893,6 +1949,7 @@ fn latest_operation(
         id: r.get(0)?,
         kind: r.get(1)?,
         state,
+        accepted_at_ms: r.get(6)?,
         error_code,
         reason,
         hint,

@@ -400,6 +400,8 @@ pub(crate) fn outside_processes_of(
         return None;
     }
     Some(capyctl_domain::resources::OutsideProcesses {
+        // The existing wire report carries diagnostics, not completeness.
+        complete: false,
         processes: d
             .outside_processes
             .iter()
@@ -2652,6 +2654,7 @@ impl crate::coordinator::ServiceObservation for AgentSessions {
                         None
                     } else {
                         Some(capyctl_domain::resources::OutsideProcesses {
+                            complete: false,
                             processes: d.outside_processes,
                             remainder: d.outside_processes_remainder,
                         })

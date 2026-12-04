@@ -180,6 +180,7 @@ pub fn config_show(
     let invalid = |message: String| crate::output::StructuredError {
         code: "invalid_config",
         message,
+        retry_after_ms: None,
     };
     let named = crate::engine::named_role_document(invocation.config.as_deref(), &env);
     let role_kind = |role: Role| match role {

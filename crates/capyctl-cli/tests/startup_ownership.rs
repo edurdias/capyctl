@@ -357,11 +357,11 @@ fn pending_migration_waits_for_controller_ownership() {
         "../../capyctl-store/tests/fixtures/without-installer-v67.sql"
     ))
     .unwrap();
-    db.execute_batch(
-        "DROP TABLE raw_host_publications;
-         DELETE FROM schema_migrations WHERE version>=66;",
-    )
-    .unwrap();
+    let stamp = 65;
+    db.execute_batch("DROP TABLE raw_host_publications;")
+        .unwrap();
+    db.execute("DELETE FROM schema_migrations WHERE version > ?1", [stamp])
+        .unwrap();
     drop(db);
     let owner = CoordinatorStateLock::bootstrap(&state.join("server")).unwrap();
     let before = tree(&state);
@@ -372,12 +372,13 @@ fn pending_migration_waits_for_controller_ownership() {
     stop(&mut next);
     let db = rusqlite::Connection::open(path).unwrap();
     assert_eq!(
-        db.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row
-            .get::<_, i64>(
-            0
-        ))
+        db.query_row(
+            "SELECT count(*) FROM schema_migrations WHERE version > ?1",
+            [stamp],
+            |row| row.get::<_, i64>(0)
+        )
         .unwrap(),
-        capyctl_store::migrations::latest_version()
+        capyctl_store::migrations::latest_version() - stamp
     );
     assert_eq!(db.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='raw_host_publications'", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
     assert_eq!(db.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='engine_install_charges'", [], |row| row.get::<_, i64>(0)).unwrap(), 1);

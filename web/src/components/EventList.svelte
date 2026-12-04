@@ -15,6 +15,23 @@
     return $snapshot?.deployments.find((d) => d.id === id)?.name ?? 'a deleted model';
   }
 
+  // T61 / ADR 0046: the administrator sees which grant asked. Payload text
+  // remains escaped; only the closed lifecycle verbs become action labels.
+  function desktopAudit(kind: string): boolean {
+    return kind === 'desktop_action_requested' || kind === 'desktop_action_accepted' || kind === 'desktop_action_refused';
+  }
+
+  function desktopAction(kind: string, action: unknown): string {
+    const outcome = kind === 'desktop_action_accepted' ? 'accepted' : kind === 'desktop_action_refused' ? 'refused' : 'requested';
+    switch (action) {
+      case 'start': return `Start ${outcome} from desktop`;
+      case 'park': return `Park ${outcome} from desktop`;
+      case 'stop': return `Stop ${outcome} from desktop`;
+      case 'delete': return `Delete ${outcome} from desktop`;
+      default: return eventWord(kind);
+    }
+  }
+
   function when(ms: string): string {
     return new Date(Number(ms)).toLocaleString();
   }
@@ -25,7 +42,16 @@
     <li>
       <time title={when(event.data.recorded_at_ms)} datetime={new Date(Number(event.data.recorded_at_ms)).toISOString()}>{relativeTime ? `${relative(Number(event.data.recorded_at_ms))} ago` : when(event.data.recorded_at_ms)}</time>
       <span class="severity" class:failure={/failed|refused|uncertain|expired|exited/.test(event.kind)} aria-label={/failed|refused|uncertain|expired|exited/.test(event.kind) ? 'warning' : 'activity'}></span>
-      <span class="what">{eventWord(event.kind)}</span>
+      <span class="what">{desktopAudit(event.kind) ? desktopAction(event.kind, event.data.payload.action) : eventWord(event.kind)}</span>
+      {#if desktopAudit(event.kind) && typeof event.data.payload.grant_name === 'string' && typeof event.data.payload.grant_id === 'string'}
+        <span class="grant">Desktop grant “{event.data.payload.grant_name}” ({event.data.payload.grant_id})</span>
+      {/if}
+      {#if event.kind === 'operation_command_accepted' && typeof event.data.payload.principal_id === 'string'}
+        <span class="grant">Actor: {event.data.payload.principal_id}</span>
+      {/if}
+      {#if event.data.operation_id !== null}
+        <span class="operation">Operation: {event.data.operation_id}</span>
+      {/if}
       {#if event.data.deployment_id !== null}
         <span class="model">{model(event.data.deployment_id)}</span>
       {/if}
@@ -54,6 +80,7 @@
   .model {
     font-weight: 600;
   }
+  .grant, .operation { overflow-wrap: anywhere; min-width: 0; }
   .severity { align-self: center; width: 6px; height: 6px; border-radius: 50%; background: var(--state-ready); }
   .severity.failure { background: var(--capyctl-danger); }
 </style>

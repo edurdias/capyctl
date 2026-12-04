@@ -648,7 +648,7 @@ fn store(
         "not_applicable"
     } else if metadata.stamp > migrations::latest_version() {
         "unknown"
-    } else if metadata.released_v59 {
+    } else if metadata.incompatible_lineage.is_none() {
         "released"
     } else {
         "incompatible"

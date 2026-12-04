@@ -126,6 +126,8 @@ pub const MIGRATIONS: &[&str] = &[
      );",
     // ADR 0044 §§4–5: installer owners, live observations and retained bytes.
     SCHEMA_V67,
+    // ADR 0046 P4 / T61: hash-only local desktop grants, separate from UI sessions.
+    crate::desktop_grants::SCHEMA,
 ];
 
 /// The newest schema version this binary knows how to read and write.
@@ -133,14 +135,24 @@ pub fn latest_version() -> i64 {
     MIGRATIONS.len() as i64
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum IncompatibleLineage {
+    #[error("lacks the released v59 UI-auth schema; pre-release extraction/0.2.0 builds used incompatible migration numbering")]
+    MissingBrowserAuth,
+    #[error("was stamped 67 by a desktop preview build: the desktop_grants table is present, and there is no upgrade path")]
+    DesktopPreview,
+    #[error("has a missing or different desktop_grants table definition for migration 68")]
+    DesktopGrantsSchema,
+}
+
 /// The only store facts needed for compatibility, not an integrity audit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SchemaMetadata {
     pub stamp: i64,
-    pub released_v59: bool,
+    pub incompatible_lineage: Option<IncompatibleLineage>,
 }
 
-/// Read only migration stamps and the released browser-auth lineage markers.
+/// Read migration stamps and schema lineage markers, never grant rows.
 /// Live inspectors must call this within one SQLite read transaction.
 pub fn schema_metadata(conn: &Connection) -> Result<SchemaMetadata, StoreError> {
     let migrations_table = conn
@@ -160,17 +172,38 @@ pub fn schema_metadata(conn: &Connection) -> Result<SchemaMetadata, StoreError> 
     } else {
         0
     };
-    // Newer stamps are refused without interpreting an unknown schema.
-    let released_v59 = (59..=latest_version()).contains(&stamp)
+    // Never interpret a newer binary's schema. The desktop preview reused
+    // the installer's stamp, so its grant table identifies that lineage.
+    let incompatible_lineage = if !(59..=latest_version()).contains(&stamp) {
+        None
+    } else if stamp == 67
         && conn.query_row(
-            "SELECT COUNT(*)=2 FROM sqlite_master
-          WHERE type='table' AND name IN ('ui_sessions','ui_signin_links')",
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='desktop_grants')",
             [],
-            |r| r.get(0),
-        )?;
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        Some(IncompatibleLineage::DesktopPreview)
+    } else if !conn.query_row(
+        "SELECT COUNT(*)=2 FROM sqlite_master WHERE type='table' AND name IN ('ui_sessions','ui_signin_links')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        Some(IncompatibleLineage::MissingBrowserAuth)
+    } else if stamp >= 68
+        && !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='desktop_grants' AND sql=?1)",
+            [crate::desktop_grants::SCHEMA.trim().trim_end_matches(';')],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        Some(IncompatibleLineage::DesktopGrantsSchema)
+    } else {
+        None
+    };
     Ok(SchemaMetadata {
         stamp,
-        released_v59,
+        incompatible_lineage,
     })
 }
 
@@ -182,12 +215,10 @@ pub fn check_compatibility(metadata: SchemaMetadata) -> Result<(), StoreError> {
             supported: latest_version(),
         });
     }
-    // Released v59 is browser auth. Pre-release extraction builds used v59
-    // for embeddings and v60–62 for other changes, so their stamps cannot
-    // safely select this migration sequence. Refuse before any write.
-    if metadata.stamp >= 59 && !metadata.released_v59 {
+    if let Some(reason) = metadata.incompatible_lineage {
         return Err(StoreError::IncompatiblePrereleaseSchema {
             found: metadata.stamp,
+            reason,
         });
     }
     Ok(())
@@ -443,8 +474,8 @@ mod tests {
         };
         let released_schema = schema();
         let retained_owners = owners();
-        apply(&conn).unwrap();
-        apply(&conn).unwrap();
+        apply_through(&conn, 67).unwrap();
+        apply_through(&conn, 67).unwrap();
         assert_eq!(schema(), released_schema);
         assert_eq!(owners(), retained_owners);
         let (version, stamps, epoch): (i64, i64, i64) = conn
@@ -531,7 +562,7 @@ mod tests {
                 let error = apply_through(&conn, last).unwrap_err();
                 assert!(matches!(
                     &error,
-                    StoreError::IncompatiblePrereleaseSchema { found } if *found == version
+                    StoreError::IncompatiblePrereleaseSchema { found, reason: IncompatibleLineage::MissingBrowserAuth } if *found == version
                 ));
                 let message = error.to_string();
                 assert!(message.contains("pre-release extraction/0.2.0"));

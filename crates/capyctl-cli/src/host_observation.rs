@@ -301,9 +301,17 @@ impl HostMemoryObservation {
             // together, once per observation, never with a second compute-apps query.
             let (residents, outside) = match residency {
                 Some(sampler) => {
-                    tokio::task::spawn_blocking(move || sampler.sample_fresh_with_outside())
-                        .await
-                        .unwrap_or_default()
+                    let devices: Vec<_> = sample
+                        .iter()
+                        .flat_map(|sample| &sample.devices)
+                        .filter(|device| device.memory.is_some())
+                        .map(|device| device.index)
+                        .collect();
+                    tokio::task::spawn_blocking(move || {
+                        sampler.sample_fresh_with_outside_for_devices(devices)
+                    })
+                    .await
+                    .unwrap_or_default()
                 }
                 None => (Vec::new(), BTreeMap::new()),
             };
@@ -610,6 +618,7 @@ mod tests {
     #[test]
     fn outside_holders_follow_the_device_domain_mapping() {
         let outside = OutsideProcesses {
+            complete: true,
             processes: vec![capyctl_domain::resources::OutsideProcess {
                 pid: 42,
                 name: Some("trainer".into()),
@@ -691,6 +700,41 @@ mod tests {
             assert_eq!(outside.processes[0].pid, 1);
             assert_eq!(outside.processes[0].bytes, 2 << 30);
         }
+    }
+
+    // T59 / ADR 0046: qualified zero uses this ordinary device sample, never
+    // an empty/missing diagnostic or an overlapping unified-memory reading.
+    #[tokio::test]
+    async fn qualified_zero_follows_only_the_ordinary_device_observation() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let collected = calls.clone();
+        let residency =
+            capyctl_agent::process_residency::ResidencySampler::with_qualified_collector(Arc::new(
+                move || {
+                    collected.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Some((Vec::new(), true))
+                },
+            ));
+        residency.set_owned_processes(Arc::new(|| Some(Vec::new())));
+        let observation = HostMemoryObservation::with_domains(vec![
+            ObservedDomain::Host("unified".into()),
+            ObservedDomain::Device {
+                domain: "accelerator".into(),
+                index: 0,
+            },
+        ])
+        .with_memory_reader(fixed_memory(8 << 30, 4 << 30))
+        .with_gpu_sampler(Arc::new(|| {
+            capyctl_agent::gpu_memory::parse_query_gpu(DISCRETE_ROW, 5)
+        }))
+        .with_process_residency(residency);
+        let observed = observation.observe("host".into()).await.unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(observed[0].outside_processes.is_none());
+        let outside = observed[1].outside_processes.as_ref().unwrap();
+        assert!(outside.complete);
+        assert!(outside.processes.is_empty());
+        assert!(outside.remainder.is_none());
     }
 
     /// A host that declared no domain has nothing to admit against. Reporting an

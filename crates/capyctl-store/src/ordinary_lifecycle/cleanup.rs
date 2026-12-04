@@ -1254,6 +1254,7 @@ impl crate::Store {
         };
         tx.execute("INSERT INTO lifecycle_steps(id,operation_id,ordinal,deployment_id,binding_id,session_id,state,step_json) VALUES(?1,?2,0,?3,?4,?5,'planned',?6)",params![receipt.step_id,receipt.operation_id,f.deployment_id,receipt.binding_id,s.id(),encode(&p)?])?;
         tx.execute("INSERT INTO command_receipts(principal_id,command_scope,idempotency_key,request_hash,operation_id,response_json) VALUES(?1,?2,?3,?4,?5,?6)",params![principal,receipt_scope,key,request_hash,receipt.operation_id,encode(&receipt)?])?;
+        crate::desktop_grants::record_operation_actor(tx, principal, &receipt.operation_id)?;
         // ADR 0013 §6: the stopping instance closes its own admission.
         tx.execute(
             "UPDATE deployment_instances SET admission_enabled=0 WHERE deployment_id=?1 AND instance_index=?2",

@@ -577,3 +577,93 @@ async fn a_pending_checkpoint_evicts_nothing() {
     }
     lab.worker.shutdown().await.unwrap();
 }
+
+// T61: an operate grant reaches ordinary capacity admission for deployment and
+// instance starts; it cannot make room, write a receipt or change held charges.
+#[tokio::test]
+async fn desktop_operate_cannot_bypass_capacity_or_evict_another_model() {
+    let lab = lab().await;
+    let (status, issued) = send(
+        &lab,
+        Request::post("/management/v1/desktop/grants")
+            .header("authorization", format!("Bearer {MANAGEMENT}"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"name":"desktop","scope":"operate"}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, 201);
+    let token = issued["token"].as_str().unwrap();
+    let (status, body) = send(&lab, action(&lab.a, "start-a", start(false))).await;
+    assert_eq!(status, 202, "{body}");
+    lab.until("A ready", |lab| lab.instance(&lab.a, 0).0 == "ready")
+        .await;
+    let charges = || {
+        serde_json::to_value(
+            lab.owner
+                .lock()
+                .unwrap()
+                .store()
+                .snapshot()
+                .unwrap()
+                .reservations,
+        )
+        .unwrap()
+    };
+    let before = charges();
+    let sql = rusqlite::Connection::open(lab.dir.path().join("srv.sqlite3")).unwrap();
+    let receipts = || {
+        sql.query_row("SELECT COUNT(*) FROM command_receipts", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    let count = receipts();
+    let granted_start = |evict| {
+        let mut body = start(evict);
+        body.as_object_mut().unwrap().remove("deadline_ms");
+        body
+    };
+    for (index, path) in [lab.b.clone(), format!("{}/instances/0", lab.b)]
+        .into_iter()
+        .enumerate()
+    {
+        let (admin_status, admin) = send(
+            &lab,
+            action(&path, &format!("admin-capacity-{index}"), start(false)),
+        )
+        .await;
+        let mut request = action(
+            &path,
+            &format!("grant-capacity-{index}"),
+            granted_start(false),
+        );
+        request
+            .headers_mut()
+            .insert("authorization", format!("Bearer {token}").parse().unwrap());
+        let (status, grant) = send(&lab, request).await;
+        assert_eq!((status, admin_status), (503, 503));
+        assert_eq!(grant["error"]["code"], "capacity_blocked");
+        assert_eq!(grant["error"]["code"], admin["error"]["code"]);
+        assert_eq!(grant["error"]["retryable"], admin["error"]["retryable"]);
+        assert!(!grant["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--evict"));
+        let mut request = action(&path, &format!("grant-evict-{index}"), granted_start(true));
+        request
+            .headers_mut()
+            .insert("authorization", format!("Bearer {token}").parse().unwrap());
+        let (status, refused) = send(&lab, request).await;
+        assert_eq!(status, 403);
+        assert_eq!(refused["error"]["code"], "desktop_scope_refused");
+    }
+    assert_eq!(receipts(), count);
+    assert_eq!(charges(), before);
+    assert_eq!(lab.instance(&lab.a, 0), ("ready".into(), true));
+    assert_eq!(lab.instance(&lab.b, 0).0, "stopped");
+    assert!(lab.switch_events().is_empty());
+    lab.worker.shutdown().await.unwrap();
+}

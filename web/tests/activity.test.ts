@@ -1,6 +1,8 @@
 // ADR 0040 (plan U13): Activity pages through the management event history.
 // Its own file: the live snapshot it starts from is module state.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { flushSync, mount, unmount } from 'svelte';
+import EventList from '../src/components/EventList.svelte';
 import { cursor, installFetch, managementError, StreamMock } from './helpers';
 import { button, deployment, DEPLOYMENT_ID, open, role, setUp, snapshotWith, tearDown, tick } from './fixtures';
 import { EVENT_KINDS } from '../src/lib/types';
@@ -35,6 +37,65 @@ describe('Activity', () => {
       'Ready',
     ]);
     expect(result.events.map((event) => event.cursor)).toEqual([cursor(1), cursor(2)]);
+  });
+
+  // T61 / ADR 0046 amendment 2026-12-02: administrators can identify the
+  // desktop grant behind each lifecycle outcome, including after deletion.
+  it.each([['start', 'Start'], ['park', 'Park'], ['stop', 'Stop'], ['delete', 'Delete']])(
+    'shows the grant identity behind each desktop %s outcome',
+    async (action, label) => {
+      const grantId = '01M5E0PW0GTNAZM76H039K3YFY';
+      for (const outcome of ['requested', 'accepted', 'refused'] as const) {
+        const component = mount(EventList, {
+          target: document.body,
+          props: { events: [{
+            cursor: cursor(1), kind: `desktop_action_${outcome}`,
+            data: {
+              api_version: '1', recorded_at_ms: '1793150000000', deployment_id: DEPLOYMENT_ID,
+              operation_id: null, payload: { grant_id: grantId, grant_name: 'Panel', action },
+            },
+          }] },
+        });
+        try {
+          flushSync();
+          const row = document.querySelector('.events li')!;
+          expect(row.textContent).toContain(`${label} ${outcome} from desktop`);
+          expect(row.textContent).toContain(`Desktop grant “Panel” (${grantId})`);
+          expect(row.textContent).toContain('a deleted model');
+        } finally {
+          await unmount(component);
+        }
+      }
+    },
+  );
+
+  // T61 / ADR 0046: the normal operation receipt remains attributable when
+  // the separate desktop outcome event could not be written.
+  it('shows the operation and actor without a desktop outcome event', async () => {
+    const principal = 'desktop:01M5E0PW0GTNAZM76H039K3YFY';
+    const operation = '01BX5ZZKBKACTAV9WEVGEMMVS0';
+    installFetch((call) => {
+      const stream = new StreamMock(call.signal);
+      stream.raw(`id: ${cursor(1)}\nevent: operation_command_accepted\ndata: ${JSON.stringify({
+        api_version: '1', recorded_at_ms: '1793150000000', deployment_id: DEPLOYMENT_ID,
+        operation_id: operation,
+        payload: { principal_id: principal, operation_id: operation, deployment_id: DEPLOYMENT_ID },
+      })}\n\n`);
+      return stream.response;
+    });
+    const result = await readActivityPage(cursor(0).split(':')[0], 1, new AbortController().signal);
+    expect(result.events.map((event) => event.kind)).toEqual(['operation_command_accepted']);
+    const component = mount(EventList, { target: document.body, props: { events: result.events } });
+    try {
+      flushSync();
+      const row = document.querySelector('.events li')!;
+      expect(row.textContent).toContain('Action accepted');
+      expect(row.textContent).toContain(`Actor: ${principal}`);
+      expect(row.textContent).toContain(`Operation: ${operation}`);
+      expect(row.textContent).toContain('a deleted model');
+    } finally {
+      await unmount(component);
+    }
   });
 
   // SPEC R14: docs/operations/data-retention.md.

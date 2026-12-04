@@ -44,6 +44,15 @@ pub type GpuReading = (u32, String, i64);
 /// Reads GPU memory per (process, GPU).
 pub type GpuCollector = dyn Fn() -> Option<Vec<GpuReading>> + Send + Sync;
 
+/// Rows plus explicit qualification: true only for complete, non-overlapping
+/// attribution across all process classes on the sampled physical devices.
+pub type QualifiedGpuCollector = dyn Fn() -> Option<(Vec<GpuReading>, bool)> + Send + Sync;
+
+enum Collector {
+    Rows(Arc<GpuCollector>),
+    Qualified(Arc<QualifiedGpuCollector>),
+}
+
 /// ADR 0035 §8 amendment: the largest outside holders shown on each device.
 pub const MAX_OUTSIDE_PROCESSES: usize = 16;
 const ANCESTOR_LEVELS: usize = 8;
@@ -61,7 +70,7 @@ struct State {
 /// Background sampler of per-process resident memory.
 pub struct ResidencySampler {
     state: Mutex<State>,
-    collect: Arc<GpuCollector>,
+    collect: Collector,
     owned: Mutex<Option<Arc<OwnedCollector>>>,
 }
 
@@ -73,19 +82,32 @@ impl ResidencySampler {
     /// sample.
     pub fn nvidia() -> Arc<Self> {
         let inventory: Mutex<BTreeMap<String, String>> = Mutex::default();
-        Self::with_collector(Arc::new(move || {
+        Self::with_source(Collector::Qualified(Arc::new(move || {
             let text = run_nvidia_smi()?;
             let mut known = inventory.lock().ok()?;
-            if let Some(rows) = parse_compute_apps(&text, &known) {
-                return Some(rows);
+            if let Some((rows, _)) = parse_compute_apps_qualified(&text, &known) {
+                // Compute-apps omits graphics processes. It remains useful
+                // resident evidence, but cannot certify all outside holders.
+                return Some((rows, false));
             }
             *known = inventory_devices(&crate::gpu_memory::sample()?);
-            parse_compute_apps(&text, &known)
-        }))
+            parse_compute_apps_qualified(&text, &known).map(|(rows, _)| (rows, false))
+        })))
     }
 
-    /// A sampler reading GPU memory per (process, GPU) through `collect`.
+    /// GPU process readings without a completeness guarantee. These retain
+    /// diagnostic/resident behavior but cannot establish outside-use zero.
     pub fn with_collector(collect: Arc<GpuCollector>) -> Arc<Self> {
+        Self::with_source(Collector::Rows(collect))
+    }
+
+    /// ADR 0046: an explicitly qualified source, including non-compute holders.
+    /// Set completeness false whenever any rows or device attribution are unknown.
+    pub fn with_qualified_collector(collect: Arc<QualifiedGpuCollector>) -> Arc<Self> {
+        Self::with_source(Collector::Qualified(collect))
+    }
+
+    fn with_source(collect: Collector) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::default(),
             collect,
@@ -164,6 +186,20 @@ impl ResidencySampler {
         sample
     }
 
+    /// ADR 0046: use the device inventory already read by this ordinary
+    /// observation to associate positively empty, qualified process readings.
+    /// No inventory read or additional collector call is introduced.
+    pub fn sample_fresh_with_outside_for_devices(
+        &self,
+        devices: impl IntoIterator<Item = u32>,
+    ) -> Sample {
+        let sample = self.sample_with_outside_for_devices(devices);
+        if let Ok(mut state) = self.state.lock() {
+            state.last = Some((Instant::now(), sample.clone()));
+        }
+        sample
+    }
+
     /// Take one sample now, on this thread. ADR 0035 §8: one entry per
     /// process, with its GPU memory per GPU (`per_device`) and their sum
     /// (`device_bytes`); its host pages are read once, never per GPU.
@@ -172,27 +208,62 @@ impl ResidencySampler {
     }
 
     fn sample_with_outside(&self) -> Sample {
-        let Some(gpu) = (self.collect)() else {
+        self.sample_with_outside_for_devices(std::iter::empty())
+    }
+
+    fn sample_with_outside_for_devices(&self, devices: impl IntoIterator<Item = u32>) -> Sample {
+        let collected = match &self.collect {
+            Collector::Rows(collect) => collect().map(|rows| (rows, false)),
+            Collector::Qualified(collect) => collect(),
+        };
+        let Some((gpu, mut complete)) = collected else {
             return Sample::default();
         };
         let collect = self.owned.lock().ok().and_then(|owned| owned.clone());
-        let outside = match collect {
+        let (mut outside, ownership_complete) = match collect {
             Some(collect) => match collect() {
                 Some(owned) => {
                     let boot = boot_id();
+                    let mut identities_known = true;
                     let rows = gpu.iter().filter(|(pid, _, _)| {
-                        !owned.iter().any(|identity| {
-                            identity.pid == *pid
-                                && Some(identity.boot_id.as_str()) == boot.as_deref()
-                                && start_ticks(*pid) == Some(identity.start_ticks)
+                        let mut identities = owned.iter().filter(|identity| identity.pid == *pid);
+                        let Some(identity) = identities.next() else {
+                            return true;
+                        };
+                        let (Some(boot), Some(ticks)) = (boot.as_deref(), start_ticks(*pid)) else {
+                            identities_known = false;
+                            return true;
+                        };
+                        !std::iter::once(identity).chain(identities).any(|identity| {
+                            identity.boot_id == boot && identity.start_ticks == ticks
                         })
                     });
-                    outside_processes(rows, Path::new("/proc"), std::process::id())
+                    let (outside, ancestry_known) =
+                        outside_processes(rows, Path::new("/proc"), std::process::id());
+                    (outside, identities_known && ancestry_known)
                 }
-                None => BTreeMap::new(),
+                None => (BTreeMap::new(), false),
             },
-            None => outside_processes(&gpu, Path::new("/proc"), std::process::id()),
+            None => {
+                let (outside, _) = outside_processes(&gpu, Path::new("/proc"), std::process::id());
+                (outside, false)
+            }
         };
+        complete &= ownership_complete;
+        if complete {
+            for device in devices {
+                outside
+                    .entry(format!("gpu{device}"))
+                    .or_insert_with(|| OutsideProcesses {
+                        complete: true,
+                        processes: Vec::new(),
+                        remainder: None,
+                    });
+            }
+        }
+        for attribution in outside.values_mut() {
+            attribution.complete = complete;
+        }
         (resident_processes(gpu), outside)
     }
 }
@@ -261,16 +332,18 @@ fn outside_processes<'a>(
     gpu: impl IntoIterator<Item = &'a GpuReading>,
     proc_root: &Path,
     own_pid: u32,
-) -> BTreeMap<String, OutsideProcesses> {
+) -> (BTreeMap<String, OutsideProcesses>, bool) {
     let deadline = Instant::now() + PROC_BOUND;
     let mut identities = BTreeMap::new();
     let mut devices: BTreeMap<String, Vec<OutsideProcess>> = BTreeMap::new();
+    let mut complete = true;
     for (pid, device, bytes) in gpu {
         if Instant::now() >= deadline {
             // An incomplete ownership pass must not label our own engines outside.
-            return BTreeMap::new();
+            return (BTreeMap::new(), false);
         }
         let Ok(bytes) = u64::try_from(*bytes) else {
+            complete = false;
             continue;
         };
         if bytes == 0 {
@@ -279,9 +352,10 @@ fn outside_processes<'a>(
         let identity = identities
             .entry(*pid)
             .or_insert_with(|| process_description(proc_root, *pid, own_pid));
-        let Some((name, capyctl)) = identity else {
+        let Some((name, capyctl, ancestry_known)) = identity else {
             continue;
         };
+        complete &= *ancestry_known;
         devices
             .entry(device.clone())
             .or_default()
@@ -293,27 +367,35 @@ fn outside_processes<'a>(
                 other_capyctl: capyctl.is_some(),
             });
     }
-    devices
+    let mut outside: BTreeMap<_, _> = devices
         .into_iter()
         .map(|(device, mut processes)| {
             processes.sort_unstable_by(|a, b| b.bytes.cmp(&a.bytes).then(a.pid.cmp(&b.pid)));
-            let remainder =
-                (processes.len() > MAX_OUTSIDE_PROCESSES).then(|| OutsideProcessRemainder {
+            let remainder = (processes.len() > MAX_OUTSIDE_PROCESSES).then(|| {
+                let bytes = processes[MAX_OUTSIDE_PROCESSES..]
+                    .iter()
+                    .try_fold(0_u64, |sum, p| sum.checked_add(p.bytes));
+                complete &= bytes.is_some();
+                OutsideProcessRemainder {
                     count: (processes.len() - MAX_OUTSIDE_PROCESSES) as u32,
-                    bytes: processes[MAX_OUTSIDE_PROCESSES..]
-                        .iter()
-                        .fold(0_u64, |sum, p| sum.saturating_add(p.bytes)),
-                });
+                    bytes: bytes.unwrap_or(u64::MAX),
+                }
+            });
             processes.truncate(MAX_OUTSIDE_PROCESSES);
             (
                 device,
                 OutsideProcesses {
+                    complete: false,
                     processes,
                     remainder,
                 },
             )
         })
-        .collect()
+        .collect();
+    for attribution in outside.values_mut() {
+        attribution.complete = complete;
+    }
+    (outside, complete)
 }
 
 /// None is ours; Some preserves an unknown name and unknown CapyCTL ownership.
@@ -321,7 +403,7 @@ fn process_description(
     root: &Path,
     pid: u32,
     own_pid: u32,
-) -> Option<(Option<String>, Option<Option<String>>)> {
+) -> Option<(Option<String>, Option<Option<String>>, bool)> {
     let name = proc_text(&root.join(pid.to_string()).join("comm"), 256)
         .map(|text| safe_text(text.trim(), 64).unwrap_or_else(|| "unprintable name".into()));
     let mut ancestor = pid;
@@ -344,14 +426,17 @@ fn process_description(
         let Some(parent) = proc_text(&root.join(ancestor.to_string()).join("stat"), 4096)
             .and_then(|stat| parent_pid(&stat))
         else {
-            break;
+            return Some((name, capyctl, false));
         };
-        if parent == 0 || parent == ancestor {
+        if parent == 0 {
+            return Some((name, capyctl, true));
+        }
+        if parent == ancestor {
             break;
         }
         ancestor = parent;
     }
-    Some((name, capyctl))
+    Some((name, capyctl, false))
 }
 
 fn proc_bytes(path: &Path, bound: usize) -> Option<Vec<u8>> {
@@ -424,10 +509,18 @@ pub fn parse_compute_apps(
     text: &str,
     inventory: &BTreeMap<String, String>,
 ) -> Option<Vec<GpuReading>> {
+    parse_compute_apps_qualified(text, inventory).map(|(rows, _)| rows)
+}
+
+fn parse_compute_apps_qualified(
+    text: &str,
+    inventory: &BTreeMap<String, String>,
+) -> Option<(Vec<GpuReading>, bool)> {
     if text.len() > 64 * 1024 {
         return None;
     }
     let mut out: Vec<GpuReading> = Vec::new();
+    let mut complete = true;
     for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
         let mut fields = line.split(',').map(str::trim);
         let (Some(pid), Some(uuid), Some(used), None) =
@@ -441,6 +534,7 @@ pub fn parse_compute_apps(
         }
         let device = inventory.get(uuid)?;
         if used.starts_with('[') {
+            complete = false;
             continue;
         }
         let mib: i64 = used.parse().ok()?;
@@ -456,7 +550,7 @@ pub fn parse_compute_apps(
             return None;
         }
     }
-    Some(out)
+    Some((out, complete))
 }
 
 fn run_nvidia_smi() -> Option<String> {
@@ -624,7 +718,7 @@ mod tests {
         for name in ["bad\u{202e}name", "bad\nname", &"x".repeat(100)] {
             let root = proc_fixture();
             fixture_process(root.path(), 10, 1, name, None);
-            let sample = outside_processes(&[(10, "gpu0".into(), 4096)], root.path(), 999);
+            let (sample, _) = outside_processes(&[(10, "gpu0".into(), 4096)], root.path(), 999);
             let process = &sample["gpu0"].processes[0];
             assert_eq!(process.name.as_deref(), Some("unprintable name"));
             assert_eq!((process.pid, process.bytes), (10, 4096));
@@ -645,7 +739,7 @@ mod tests {
             fixture_process(root.path(), 10, 11, "worker", None);
             let argv = format!("capyctl\0--state-dir\0{path}\0start\0host\0");
             fixture_process(root.path(), 11, 1, "capyctl", Some(argv.as_bytes()));
-            let sample = outside_processes(&[(10, "gpu0".into(), 4096)], root.path(), 999);
+            let (sample, _) = outside_processes(&[(10, "gpu0".into(), 4096)], root.path(), 999);
             let process = &sample["gpu0"].processes[0];
             assert_eq!((process.pid, process.bytes), (10, 4096));
             assert!(process.other_capyctl);
@@ -663,7 +757,7 @@ mod tests {
         fixture_process(root.path(), 12, 1, "capyctl", Some(
             b"/usr/local/bin/capyctl\0--state-dir\0/home/owner/other-capyctl\0--api-key\0SECRET\0start\0standalone\0",
         ));
-        let sample = outside_processes(&[(10, "gpu0".into(), 12800 << 20)], root.path(), 999);
+        let sample = outside_processes(&[(10, "gpu0".into(), 12800 << 20)], root.path(), 999).0;
         let process = &sample["gpu0"].processes[0];
         assert_eq!(process.name.as_deref(), Some("sglang::scheduler"));
         assert_eq!(
@@ -672,7 +766,11 @@ mod tests {
         );
         assert!(process.other_capyctl);
         assert!(!serde_json::to_string(process).unwrap().contains("SECRET"));
-        assert!(outside_processes(&[(10, "gpu0".into(), 1)], root.path(), 12).is_empty());
+        assert!(
+            outside_processes(&[(10, "gpu0".into(), 1)], root.path(), 12)
+                .0
+                .is_empty()
+        );
     }
 
     // T26: hidden /proc keeps the driver's PID and bytes. No NVIDIA tool or
@@ -680,7 +778,7 @@ mod tests {
     #[test]
     fn hidden_process_and_absent_nvidia_are_not_errors() {
         let root = proc_fixture();
-        let sample = outside_processes(&[(50, "gpu0".into(), 1024)], root.path(), 999);
+        let sample = outside_processes(&[(50, "gpu0".into(), 1024)], root.path(), 999).0;
         let process = &sample["gpu0"].processes[0];
         assert_eq!((process.pid, process.bytes), (50, 1024));
         assert_eq!(process.name, None);
@@ -699,8 +797,12 @@ mod tests {
         let rows: Vec<_> = (1..=20)
             .map(|pid| (pid, "gpu0".into(), i64::from(pid)))
             .collect();
-        let sample = outside_processes(&rows, root.path(), 999);
+        for (pid, _, _) in &rows {
+            fixture_process(root.path(), *pid, 0, "outside", None);
+        }
+        let sample = outside_processes(&rows, root.path(), 999).0;
         let device = &sample["gpu0"];
+        assert!(device.complete);
         assert_eq!(device.processes.len(), 16);
         assert_eq!(device.processes[0].pid, 20);
         assert_eq!(
@@ -928,5 +1030,91 @@ mod tests {
         // A collector that fails reports nothing.
         let failing = ResidencySampler::with_collector(Arc::new(|| None));
         assert!(failing.sample_now().is_empty());
+    }
+}
+
+// T59 / ADR 0046: unavailable driver values cannot certify complete attribution.
+#[cfg(test)]
+mod outside_qualification_tests {
+    use super::*;
+
+    #[test]
+    fn unreported_memory_is_incomplete_but_keeps_resident_rows() {
+        let inventory = BTreeMap::from([("GPU-a".into(), "gpu0".into())]);
+        let (rows, complete) =
+            parse_compute_apps_qualified("1, GPU-a, 2\n2, GPU-a, [N/A]", &inventory).unwrap();
+        assert_eq!(rows, vec![(1, "gpu0".into(), 2 << 20)]);
+        assert!(!complete);
+        assert!(parse_compute_apps_qualified("bad", &inventory).is_none());
+    }
+
+    #[test]
+    fn qualified_empty_sample_needs_successful_collection_and_ownership() {
+        let devices = [0, 1];
+        let sampler =
+            ResidencySampler::with_qualified_collector(Arc::new(|| Some((Vec::new(), true))));
+        assert!(sampler
+            .sample_fresh_with_outside_for_devices(devices)
+            .1
+            .is_empty());
+        sampler.set_owned_processes(Arc::new(|| Some(Vec::new())));
+        let outside = sampler.sample_fresh_with_outside_for_devices(devices).1;
+        assert_eq!(outside.len(), 2);
+        for attribution in outside.values() {
+            assert!(attribution.complete);
+            assert!(attribution.processes.is_empty());
+            assert!(attribution.remainder.is_none());
+        }
+        sampler.set_owned_processes(Arc::new(|| None));
+        assert!(sampler
+            .sample_fresh_with_outside_for_devices(devices)
+            .1
+            .is_empty());
+        let failed = ResidencySampler::with_qualified_collector(Arc::new(|| None));
+        failed.set_owned_processes(Arc::new(|| Some(Vec::new())));
+        assert!(failed
+            .sample_fresh_with_outside_for_devices(devices)
+            .1
+            .is_empty());
+        let legacy = ResidencySampler::with_collector(Arc::new(|| Some(Vec::new())));
+        legacy.set_owned_processes(Arc::new(|| Some(Vec::new())));
+        assert!(legacy
+            .sample_fresh_with_outside_for_devices(devices)
+            .1
+            .is_empty());
+    }
+
+    #[test]
+    fn incomplete_collection_never_fills_in_zero_for_a_device() {
+        let sampler =
+            ResidencySampler::with_qualified_collector(Arc::new(|| Some((Vec::new(), false))));
+        sampler.set_owned_processes(Arc::new(|| Some(Vec::new())));
+        assert!(sampler
+            .sample_fresh_with_outside_for_devices([0])
+            .1
+            .is_empty());
+    }
+
+    #[test]
+    fn only_owned_processes_positively_attribute_zero_outside_bytes() {
+        let me = std::process::id();
+        let sampler = ResidencySampler::with_qualified_collector(Arc::new(move || {
+            Some((vec![(me, "gpu0".into(), 1024)], true))
+        }));
+        sampler.set_owned_processes(Arc::new(|| Some(Vec::new())));
+        let outside = sampler.sample_fresh_with_outside_for_devices([0]).1;
+        assert!(outside["gpu0"].complete);
+        assert!(outside["gpu0"].processes.is_empty());
+        assert!(outside["gpu0"].remainder.is_none());
+    }
+
+    #[test]
+    fn unreadable_ancestry_and_overflowing_remainders_are_incomplete() {
+        let root = tempfile::tempdir().unwrap();
+        let rows: Vec<_> = (1..=20).map(|pid| (pid, "gpu0".into(), i64::MAX)).collect();
+        let (outside, complete) = outside_processes(&rows, root.path(), u32::MAX);
+        assert!(!complete);
+        assert!(!outside["gpu0"].complete);
+        assert_eq!(outside["gpu0"].remainder.as_ref().unwrap().bytes, u64::MAX);
     }
 }

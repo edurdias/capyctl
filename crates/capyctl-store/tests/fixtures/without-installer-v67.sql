@@ -1,5 +1,6 @@
--- T58 / SPEC §15.3: historical-store fixtures remove v67, not merely its stamp.
+-- T58/T61: restore the pre-installer schema, not merely the migration stamps.
 -- Preserve every deployment/member owner and restore the pre-installer shape.
+DROP TABLE desktop_grants;
 CREATE TABLE resource_owners_before_v67(
   owner_id TEXT PRIMARY KEY,
   footprint_json TEXT NOT NULL,

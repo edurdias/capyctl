@@ -59,6 +59,26 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     reason: 'This action needs access from the CapyCTL box.',
     action: 'Run the administrative command on the box.',
   },
+  desktop_scope_refused: {
+    reason: 'This desktop authorization does not allow that action.',
+    action: 'Ask the role owner for the required desktop scope, or open the full UI.',
+  },
+  desktop_grant_limit: {
+    reason: 'CapyCTL already has as many desktop authorizations as it allows.',
+    action: 'Revoke a desktop authorization you no longer use, then try again.',
+  },
+  desktop_grant_name_taken: {
+    reason: 'A desktop permission with this name already exists.',
+    action: 'Choose another name, or revoke the existing permission before creating it again.',
+  },
+  desktop_action_limit: {
+    reason: 'Too many actions from this desktop permission this week.',
+    action: 'Wait for the desktop action limit to reset, or open the full UI.',
+  },
+  desktop_storage_unsafe: {
+    reason: 'The desktop credential cannot be stored or read safely here.',
+    action: 'Choose a private directory and file owned by the desktop user.',
+  },
   sign_in_link_refused: {
     reason: 'This sign-in link cannot be used.',
     action: 'Run `capyctl open ui` on the box to create a new link.',

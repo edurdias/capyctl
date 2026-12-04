@@ -46,6 +46,8 @@ pub mod local_readiness;
 pub mod model_sources;
 pub mod native_launch;
 pub mod operations;
+// ADR 0046 P3: controller-owned passive last observations.
+pub mod observation_cache;
 pub mod ownership;
 pub mod port;
 pub mod request_leases;

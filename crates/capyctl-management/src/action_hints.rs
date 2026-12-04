@@ -19,7 +19,7 @@ pub(crate) fn map_reasons(snapshot: &mut Snapshot) {
 /// `Stale` to `ReconciliationRequired`), except that a delete answers
 /// `RuntimeRetained` as `DeleteRequiresCleanup`; each code as
 /// `ConfigurationFailure::response` writes it.
-fn code(action: HintedAction, refusal: ActionRefusal) -> &'static str {
+pub(crate) fn code(action: HintedAction, refusal: ActionRefusal) -> &'static str {
     match (action, refusal) {
         (HintedAction::Delete, ActionRefusal::RuntimeRetained) => "delete_requires_cleanup",
         (_, ActionRefusal::AlreadyRunning) => "deployment_already_running",

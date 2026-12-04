@@ -36,7 +36,11 @@ pub(crate) struct RequestJournal {
     guard: IdentityDirectory,
 }
 fn invalid() -> StructuredError {
-    StructuredError { code:"invalid_config", message:"Request identity conflicts with its saved command, or its private journal is unavailable".into() }
+    StructuredError {
+        code: "invalid_config",
+        message: "Request identity conflicts with its saved command, or its private journal is unavailable".into(),
+        retry_after_ms: None,
+    }
 }
 fn directory(path: &Path) -> Result<(), StructuredError> {
     match fs::symlink_metadata(path) {

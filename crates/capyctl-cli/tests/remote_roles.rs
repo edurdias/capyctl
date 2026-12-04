@@ -528,16 +528,25 @@ fn enrolls_and_reconnects(legacy_registration: bool) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let snapshot = loop {
         let snapshot = hosts(&server_root, &server_config, true, 1);
-        if snapshot["hosts"][0]["session"]["domains"]
-            .as_array()
-            .is_some_and(|d| !d.is_empty())
-            || std::time::Instant::now() > deadline
+        // First inventory publishes domains; only the subsequent completed
+        // history reconciliation can make that same session eligible.
+        if snapshot["hosts"][0]["session"]["reconciled"] == true
+            && snapshot["hosts"][0]["session"]["domains"]
+                .as_array()
+                .is_some_and(|d| !d.is_empty())
         {
             break snapshot;
         }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "host never reconciled: {snapshot}"
+        );
         std::thread::sleep(std::time::Duration::from_millis(100));
     };
-    assert_eq!(snapshot["hosts"][0]["eligible"], legacy_registration);
+    assert_eq!(
+        snapshot["hosts"][0]["eligible"], legacy_registration,
+        "{snapshot}"
+    );
     let domains = snapshot["hosts"][0]["session"]["domains"]
         .as_array()
         .unwrap();
