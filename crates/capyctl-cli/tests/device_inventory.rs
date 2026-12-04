@@ -635,7 +635,9 @@ fn a_unified_host_whose_sample_disagrees_publishes_no_uuid_and_still_resolves() 
     ] {
         let observed = sample(vec![disagreeing]);
         assert_eq!(
-            capyctl_agent::gpu_memory::shape(Some(&observed)),
+            capyctl_agent::gpu_memory::shape(&capyctl_agent::gpu_memory::GpuObservation::Sample(
+                observed.clone()
+            )),
             Ok(HostShape::Unified)
         );
         let published = collect_with(Path::new("/any"), Some(&observed), &|_root| single())

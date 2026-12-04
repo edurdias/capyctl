@@ -49,6 +49,41 @@ pub struct GpuSample {
     pub sampled_at_ms: i64,
 }
 
+/// What one attempt to read this machine's GPUs found.
+///
+/// The three outcomes are different facts and must never be folded into one:
+/// an answer, the absence of the tool that answers, and a tool that is there
+/// but did not answer. Only the first two say anything about the hardware.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GpuObservation {
+    /// `nvidia-smi` answered. A real run answers with at least one device; a
+    /// pinned test reading ([`TEST_PINNED_GPU_ENV`]) may state none.
+    Sample(GpuSample),
+    /// There is no `nvidia-smi` executable on this machine: the machine has no
+    /// NVIDIA driver to ask, which is a valid answer for a CPU-only host.
+    NoNvidia,
+    /// `nvidia-smi` is there but failed, overran its bound, or printed nothing
+    /// usable (empty or malformed). Nothing is known about the hardware.
+    Failed,
+}
+
+impl GpuObservation {
+    /// The sample, when the tool answered.
+    pub fn sample(&self) -> Option<&GpuSample> {
+        match self {
+            Self::Sample(sample) => Some(sample),
+            Self::NoNvidia | Self::Failed => None,
+        }
+    }
+
+    pub fn into_sample(self) -> Option<GpuSample> {
+        match self {
+            Self::Sample(sample) => Some(sample),
+            Self::NoNvidia | Self::Failed => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostShape {
     NoGpu,
@@ -60,6 +95,15 @@ pub enum HostShape {
 pub enum GpuShapeError {
     #[error("unsupported_gpu_topology: integrated and discrete GPUs on one host")]
     MixedTopology,
+    /// `nvidia-smi` is on this machine but gave no usable reading, so the
+    /// shape is unknown: it is neither "no GPU" nor "unified".
+    #[error(
+        "device_unobserved: nvidia-smi is installed but gave no usable GPU reading (it failed, \
+         timed out or printed nothing valid, even after retrying), so this machine's GPU shape \
+         is not known; nothing was generated or changed from a guess. Make `nvidia-smi` answer \
+         (check the NVIDIA driver), then start again"
+    )]
+    Unobserved,
 }
 
 impl GpuShapeError {
@@ -67,11 +111,69 @@ impl GpuShapeError {
     pub fn code(self) -> &'static str {
         match self {
             GpuShapeError::MixedTopology => "unsupported_gpu_topology",
+            GpuShapeError::Unobserved => "device_unobserved",
         }
     }
 }
 
 pub type GpuSampler = dyn Fn() -> Option<GpuSample> + Send + Sync;
+
+/// A boot-time reading of the GPUs that tells a missing tool from a failed
+/// one ([`GpuObservation`]).
+pub type GpuObserver = dyn Fn() -> GpuObservation + Send + Sync;
+
+/// Longest a role waits, at boot, for a present `nvidia-smi` to answer: no
+/// new attempt starts after this. A service started at boot races the driver
+/// (module load, persistence daemon), and a card is usually answering within
+/// seconds; half a minute covers a slow one. It is short enough that a
+/// machine whose tool is simply broken is reported promptly, and the packaged
+/// units restart a role that refuses with `device_unobserved` (exit 4), so a
+/// card that takes longer is picked up by the next start.
+pub const BOOT_RETRY_WINDOW: Duration = Duration::from_secs(30);
+/// The pause between two boot attempts.
+pub const BOOT_RETRY_PAUSE: Duration = Duration::from_secs(1);
+/// The bound on one boot attempt: longer than [`BOUND`], because the first
+/// run after the driver loads initialises the card and can outlast 3 s. A
+/// healthy machine answers at the first attempt and waits for none of this.
+pub const BOOT_RUN_BOUND: Duration = Duration::from_secs(10);
+
+/// How long a boot keeps asking a present but failing `nvidia-smi`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BootRetry {
+    /// No new attempt starts once this has elapsed since the first.
+    pub window: Duration,
+    /// The pause between attempts.
+    pub pause: Duration,
+}
+
+impl BootRetry {
+    /// The production bound ([`BOOT_RETRY_WINDOW`]).
+    pub const BOOT: Self = Self {
+        window: BOOT_RETRY_WINDOW,
+        pause: BOOT_RETRY_PAUSE,
+    };
+    /// A single attempt.
+    pub const ONCE: Self = Self {
+        window: Duration::ZERO,
+        pause: Duration::ZERO,
+    };
+}
+
+/// Read the GPUs for a boot decision: ask until `observe` answers (a sample, or
+/// no `nvidia-smi` at all) or the retry window is spent, and stop at the first
+/// answer, so a healthy start never waits. Blocking: callers run it off the
+/// async threads. Returns [`GpuObservation::Failed`] only when every attempt
+/// failed.
+pub fn observe_at_boot(observe: &GpuObserver, retry: BootRetry) -> GpuObservation {
+    let deadline = Instant::now() + retry.window;
+    loop {
+        let observation = observe();
+        if observation != GpuObservation::Failed || Instant::now() + retry.pause >= deadline {
+            return observation;
+        }
+        std::thread::sleep(retry.pause);
+    }
+}
 
 /// How often a cached reading is refreshed when it is asked for: the load
 /// report period (D9), the cadence the host already reports at.
@@ -247,12 +349,20 @@ pub fn parse_query_gpu(text: &str, sampled_at_ms: i64) -> Option<GpuSample> {
     })
 }
 
-/// The host shape a sample describes (design §1). Mixed integrated and
-/// discrete devices are refused rather than guessed.
-pub fn shape(sample: Option<&GpuSample>) -> Result<HostShape, GpuShapeError> {
-    let Some(sample) = sample.filter(|s| !s.devices.is_empty()) else {
-        return Ok(HostShape::NoGpu);
+/// The host shape a reading describes (design §1). Mixed integrated and
+/// discrete devices are refused rather than guessed, and so is a reading that
+/// never came: [`GpuObservation::Failed`] is not a host with no GPU. Only an
+/// answer ([`GpuObservation::Sample`]) or the absence of `nvidia-smi`
+/// ([`GpuObservation::NoNvidia`]) says what the machine is.
+pub fn shape(observation: &GpuObservation) -> Result<HostShape, GpuShapeError> {
+    let sample = match observation {
+        GpuObservation::Failed => return Err(GpuShapeError::Unobserved),
+        GpuObservation::NoNvidia => return Ok(HostShape::NoGpu),
+        GpuObservation::Sample(sample) => sample,
     };
+    if sample.devices.is_empty() {
+        return Ok(HostShape::NoGpu);
+    }
     let integrated = sample.devices.iter().filter(|d| d.memory.is_none()).count();
     match integrated {
         0 => Ok(HostShape::Discrete(sample.devices.clone())),
@@ -325,18 +435,67 @@ pub fn gpu_pinned() -> bool {
 }
 
 /// The live sample; `None` on any failure (no binary, timeout, bad output).
+/// A runtime reading: a failure leaves the device unobserved, which closes
+/// admission there. A boot decision uses [`observe_within`], which tells a
+/// missing `nvidia-smi` from a failed one.
 pub fn sample() -> Option<GpuSample> {
-    let now = || -> Option<i64> {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
-        i64::try_from(now.as_millis()).ok()
-    };
     #[cfg(debug_assertions)]
-    if let Some(pinned) = std::env::var_os(TEST_PINNED_GPU_ENV) {
-        return parse_query_gpu(pinned.to_str()?, now()?);
+    if let Some(pinned) = pinned_reading() {
+        return pinned;
     }
-    let program = nvidia_smi()?;
-    let text = run_bounded(&program, &[QUERY, "--format=csv,noheader,nounits"], BOUND)?;
-    parse_query_gpu(&text, now()?)
+    read_sample(&nvidia_smi()?, BOUND)
+}
+
+/// The live reading, classified: no executable is [`GpuObservation::NoNvidia`];
+/// an executable that failed, timed out, or printed no device is
+/// [`GpuObservation::Failed`]. Each run is bounded by `bound`.
+pub fn observe_within(bound: Duration) -> GpuObservation {
+    #[cfg(debug_assertions)]
+    if let Some(pinned) = pinned_reading() {
+        return pinned.map_or(GpuObservation::Failed, GpuObservation::Sample);
+    }
+    let Some(program) = nvidia_smi() else {
+        return GpuObservation::NoNvidia;
+    };
+    observe_program(&program, bound)
+}
+
+/// [`observe_within`] for an executable known to exist.
+pub fn observe_program(program: &Path, bound: Duration) -> GpuObservation {
+    match read_sample(program, bound) {
+        // Exit 0 with no device row says nothing about the hardware.
+        Some(sample) if !sample.devices.is_empty() => GpuObservation::Sample(sample),
+        _ => GpuObservation::Failed,
+    }
+}
+
+/// The boot reading production uses ([`BOOT_RUN_BOUND`] per attempt).
+pub fn observe_for_boot() -> GpuObservation {
+    observe_within(BOOT_RUN_BOUND)
+}
+
+fn now_ms() -> Option<i64> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    i64::try_from(now.as_millis()).ok()
+}
+
+/// The test-pinned reading ([`TEST_PINNED_GPU_ENV`]): `None` when the process
+/// pins nothing, else the parsed value (`Some(None)` for a malformed one).
+#[cfg(debug_assertions)]
+fn pinned_reading() -> Option<Option<GpuSample>> {
+    let pinned = std::env::var_os(TEST_PINNED_GPU_ENV)?;
+    Some(
+        pinned
+            .to_str()
+            .zip(now_ms())
+            .and_then(|(text, now)| parse_query_gpu(text, now)),
+    )
+}
+
+/// One bounded `nvidia-smi` run, parsed; `None` on any failure.
+fn read_sample(program: &Path, bound: Duration) -> Option<GpuSample> {
+    let text = run_bounded(program, &[QUERY, "--format=csv,noheader,nounits"], bound)?;
+    parse_query_gpu(&text, now_ms()?)
 }
 
 /// Run `program` with a cleared environment, stdin closed and stderr
@@ -411,7 +570,7 @@ mod tests {
         assert_eq!(memory.used_bytes, 1500 * MIB);
         assert_eq!(memory.free_bytes, 14876 * MIB);
         assert_eq!(
-            shape(Some(&sample)).unwrap(),
+            shape(&GpuObservation::Sample(sample.clone())).unwrap(),
             HostShape::Discrete(sample.devices.clone())
         );
     }
@@ -422,7 +581,10 @@ mod tests {
         let text = "0, GPU-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee, 0000000F:01:00.0, NVIDIA GB10, [N/A], [N/A], [N/A]\n";
         let sample = parse_query_gpu(text, 1).expect("valid row");
         assert!(sample.devices[0].memory.is_none());
-        assert_eq!(shape(Some(&sample)).unwrap(), HostShape::Unified);
+        assert_eq!(
+            shape(&GpuObservation::Sample(sample)).unwrap(),
+            HostShape::Unified
+        );
         let unsupported = text.replace("[N/A]", "[Not Supported]");
         assert!(parse_query_gpu(&unsupported, 1).unwrap().devices[0]
             .memory
@@ -430,11 +592,21 @@ mod tests {
     }
 
     #[test]
-    fn no_sample_or_no_device_is_no_gpu() {
-        assert_eq!(shape(None).unwrap(), HostShape::NoGpu);
+    fn no_nvidia_or_no_device_is_no_gpu() {
+        assert_eq!(shape(&GpuObservation::NoNvidia).unwrap(), HostShape::NoGpu);
         assert_eq!(
-            shape(Some(&parse_query_gpu("", 1).unwrap())).unwrap(),
+            shape(&GpuObservation::Sample(parse_query_gpu("", 1).unwrap())).unwrap(),
             HostShape::NoGpu
+        );
+    }
+
+    // A tool that is there but gave no reading is not a host with no GPU: it
+    // has no shape at all (issue 384).
+    #[test]
+    fn a_failed_reading_has_no_shape() {
+        assert_eq!(
+            shape(&GpuObservation::Failed),
+            Err(GpuShapeError::Unobserved)
         );
     }
 
@@ -444,7 +616,10 @@ mod tests {
         let text = "0, GPU-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee, 0000000F:01:00.0, NVIDIA GB10, [N/A], [N/A], [N/A]\n\
                     1, GPU-11111111-2222-3333-4444-555555555555, 00000000:01:00.0, RTX, 16376, 0, 16376\n";
         let sample = parse_query_gpu(text, 1).unwrap();
-        assert_eq!(shape(Some(&sample)), Err(GpuShapeError::MixedTopology));
+        assert_eq!(
+            shape(&GpuObservation::Sample(sample)),
+            Err(GpuShapeError::MixedTopology)
+        );
     }
 
     // T26: a collector that overruns its bound is killed and yields nothing.
@@ -514,13 +689,14 @@ mod tests {
             GpuShapeError::MixedTopology.code(),
             "unsupported_gpu_topology"
         );
+        assert_eq!(GpuShapeError::Unobserved.code(), "device_unobserved");
     }
 
     // Optional: on a host with a GPU the live sample must parse and shape.
     #[test]
     fn a_live_sample_when_present_has_a_shape() {
         if let Some(sample) = sample() {
-            assert!(shape(Some(&sample)).is_ok());
+            assert!(shape(&GpuObservation::Sample(sample)).is_ok());
         }
     }
 
@@ -654,5 +830,146 @@ mod tests {
         // A failed collector is unobserved, never the reading before it.
         let failing = CachedGpuSampler::new(Arc::new(|| None));
         assert!(failing.fresh().is_none());
+    }
+
+    /// A fake `nvidia-smi`: a script that runs `body`, executable once the
+    /// kernel agrees (a script another thread's fork still holds open for
+    /// writing is `ETXTBSY` until that child execs).
+    fn fake_smi(dir: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("nvidia-smi");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for _ in 0..200 {
+            match Command::new(&path).stdout(Stdio::null()).status() {
+                Err(error) if error.raw_os_error() == Some(26) => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                _ => break,
+            }
+        }
+        path
+    }
+
+    const ROW: &str =
+        "0, GPU-11111111-2222-3333-4444-555555555555, 00000000:01:00.0, RTX, 16376, 1500, 14876";
+
+    // Issue 384: an `nvidia-smi` that is there and answers is a sample; one
+    // that errors, prints nothing or prints rubbish is a failed reading, not a
+    // machine without a card.
+    #[test]
+    fn an_executable_that_does_not_answer_is_failed_not_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = fake_smi(dir.path(), &format!("echo '{ROW}'"));
+        let observation = observe_program(&good, BOUND);
+        assert!(matches!(&observation, GpuObservation::Sample(s) if s.devices.len() == 1));
+        for (what, body) in [
+            ("exits non-zero", "echo 'No devices were found'; exit 9"),
+            ("prints nothing", "exit 0"),
+            ("prints rubbish", "echo 'Failed to initialize NVML'"),
+            ("prints a half row", "echo '0, GPU-1, 00000000:01:00.0'"),
+        ] {
+            let failing = fake_smi(dir.path(), body);
+            assert_eq!(
+                observe_program(&failing, BOUND),
+                GpuObservation::Failed,
+                "{what}"
+            );
+        }
+        let hung = fake_smi(dir.path(), "exec sleep 5");
+        let started = Instant::now();
+        assert_eq!(
+            observe_program(&hung, Duration::from_millis(200)),
+            GpuObservation::Failed
+        );
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    // Issue 384: a machine with no `nvidia-smi` anywhere has no NVIDIA card to
+    // ask; that is an answer, and CPU-only hosts keep working on it.
+    #[test]
+    fn no_executable_is_the_absence_of_a_card() {
+        let empty = tempfile::tempdir().unwrap();
+        let path = std::env::join_paths([empty.path()]).unwrap();
+        assert_eq!(
+            locate_nvidia_smi(&["/nonexistent/nvidia-smi"], Some(&path)),
+            None
+        );
+        // A present executable is found, and is then asked (never "absent").
+        let dir = tempfile::tempdir().unwrap();
+        let present = fake_smi(dir.path(), "exit 1");
+        let path = std::env::join_paths([dir.path()]).unwrap();
+        assert_eq!(
+            locate_nvidia_smi(&["/nonexistent/nvidia-smi"], Some(&path)),
+            Some(present)
+        );
+    }
+
+    fn sequence(answers: Vec<GpuObservation>) -> (Arc<GpuObserver>, Arc<Mutex<usize>>) {
+        let calls = Arc::new(Mutex::new(0));
+        let counted = calls.clone();
+        let observer: Arc<GpuObserver> = Arc::new(move || {
+            let mut calls = counted.lock().unwrap();
+            let answer = answers[(*calls).min(answers.len() - 1)].clone();
+            *calls += 1;
+            answer
+        });
+        (observer, calls)
+    }
+
+    fn card() -> GpuObservation {
+        GpuObservation::Sample(parse_query_gpu(ROW, 1).unwrap())
+    }
+
+    const FAST: BootRetry = BootRetry {
+        window: Duration::from_secs(10),
+        pause: Duration::from_millis(5),
+    };
+
+    // Issue 384: a card that answers on the third try is a normal start, and
+    // the retry stops at the first answer.
+    #[test]
+    fn boot_retries_until_the_first_answer() {
+        let (observer, calls) =
+            sequence(vec![GpuObservation::Failed, GpuObservation::Failed, card()]);
+        assert_eq!(observe_at_boot(observer.as_ref(), FAST), card());
+        assert_eq!(*calls.lock().unwrap(), 3);
+        // A healthy machine is asked once.
+        let (observer, calls) = sequence(vec![card()]);
+        let started = Instant::now();
+        assert_eq!(observe_at_boot(observer.as_ref(), BootRetry::BOOT), card());
+        assert_eq!(*calls.lock().unwrap(), 1);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        // No tool is an answer too: nothing to wait for.
+        let (observer, calls) = sequence(vec![GpuObservation::NoNvidia]);
+        assert_eq!(
+            observe_at_boot(observer.as_ref(), BootRetry::BOOT),
+            GpuObservation::NoNvidia
+        );
+        assert_eq!(*calls.lock().unwrap(), 1);
+    }
+
+    // Issue 384: a tool that never answers is retried for the window and then
+    // reported failed; one attempt when no retry is allowed.
+    #[test]
+    fn boot_gives_up_when_the_window_is_spent() {
+        let (observer, calls) = sequence(vec![GpuObservation::Failed]);
+        let retry = BootRetry {
+            window: Duration::from_millis(100),
+            pause: Duration::from_millis(10),
+        };
+        let started = Instant::now();
+        assert_eq!(
+            observe_at_boot(observer.as_ref(), retry),
+            GpuObservation::Failed
+        );
+        assert!(*calls.lock().unwrap() > 2);
+        assert!(started.elapsed() < Duration::from_secs(3));
+        let (observer, calls) = sequence(vec![GpuObservation::Failed]);
+        assert_eq!(
+            observe_at_boot(observer.as_ref(), BootRetry::ONCE),
+            GpuObservation::Failed
+        );
+        assert_eq!(*calls.lock().unwrap(), 1);
     }
 }

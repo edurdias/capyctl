@@ -249,6 +249,35 @@ pub async fn try_boot_discrete_on(
     .await
 }
 
+/// As [`try_boot_discrete_on`], reading the boot's GPUs through `observe`
+/// (which tells a missing `nvidia-smi` from a failing one, and is asked again
+/// within `retry`) and every later reading through `gpu` (issue 384).
+pub async fn try_boot_observed(
+    state_dir: &std::path::Path,
+    observe: Arc<capyctl_agent::gpu_memory::GpuObserver>,
+    retry: capyctl_agent::gpu_memory::BootRetry,
+    gpu: impl Fn() -> Option<capyctl_agent::gpu_memory::GpuSample> + Send + Sync + 'static,
+    models_root: &std::path::Path,
+    ports: (u16, u16),
+) -> Result<capyctl_cli::roles::App, capyctl_cli::roles::StartError> {
+    capyctl_cli::roles::start_standalone_with_gpu_observer(
+        state_dir,
+        Arc::new(PortedProvider {
+            ports,
+            deep_park: true,
+            members: None,
+            models_root: Some(models_root.to_path_buf()),
+            kv_cache: None,
+            source_origin: None,
+        }),
+        test_memory(),
+        observe,
+        retry,
+        Arc::new(gpu),
+    )
+    .await
+}
+
 /// As [`try_boot_discrete`], with the KV cache the operator stated
 /// (`CAPYCTL_KV_CACHE_BYTES`) when `kv_cache` is `Some`.
 pub async fn try_boot_discrete_with_kv(

@@ -386,9 +386,14 @@ fn host_template(root: &Path) -> Result<String, StructuredError> {
         .map_err(|_| error("Host memory inventory unavailable"))?
         .memory
         .capacity_bytes;
-    let sample = capyctl_agent::gpu_memory::sample();
+    // Issue 384: a present `nvidia-smi` that does not answer is not a machine
+    // with no GPU, and no policy is written from a guess.
+    let observation = capyctl_agent::gpu_memory::observe_at_boot(
+        &capyctl_agent::gpu_memory::observe_for_boot,
+        capyctl_agent::gpu_memory::BootRetry::BOOT,
+    );
     let shape =
-        capyctl_agent::gpu_memory::shape(sample.as_ref()).map_err(|e| error(&e.to_string()))?;
+        capyctl_agent::gpu_memory::shape(&observation).map_err(|e| error(&e.to_string()))?;
     document["hardware_fingerprint"] = json!("capyctl-host");
     document["environment_fingerprint"] = json!("capyctl-host");
     document["resource_policy"] = crate::standalone_config::resource_policy(
@@ -1258,22 +1263,33 @@ async fn serve_host(
     // hosts too, including unified-memory hosts. A failed collector publishes
     // nothing; native entrypoint denials remain closed.
     let runtime_dir = config.runtime_dir.clone();
-    let (boot_gpu, device_inventory) = tokio::task::spawn_blocking(move || {
-        let sample = capyctl_agent::gpu_memory::sample();
-        let inventory = crate::device_inventory::collect(&runtime_dir, sample.as_ref());
-        (sample, inventory)
+    // ADR 0019 (discrete GPU design §2): a host that declares a device domain
+    // checks the declaration against the GPUs it observes (a bounded sample,
+    // off the async thread) before anything else, and refuses to start on a
+    // mismatch. Unified hosts still publish the placement inventory below.
+    // Issue 384: a declared device domain waits for a present but failing
+    // `nvidia-smi` to answer, and a reading that never comes is refused as
+    // `device_unobserved`, not read as a machine with no GPU.
+    let discrete = !capyctl_agent::device_domains::device_domains(&config.document).is_empty();
+    let (observation, device_inventory) = tokio::task::spawn_blocking(move || {
+        let retry = if discrete {
+            capyctl_agent::gpu_memory::BootRetry::BOOT
+        } else {
+            capyctl_agent::gpu_memory::BootRetry::ONCE
+        };
+        let observation = capyctl_agent::gpu_memory::observe_at_boot(
+            &capyctl_agent::gpu_memory::observe_for_boot,
+            retry,
+        );
+        let inventory = crate::device_inventory::collect(&runtime_dir, observation.sample());
+        (observation, inventory)
     })
     .await
     .map_err(|_| unavailable())?;
     crate::device_inventory::publish_host(&mut config.document, device_inventory.as_ref());
-    // ADR 0019 (discrete GPU design §2): a host that declares a device domain
-    // checks the declaration against the GPUs it observes (a bounded sample,
-    // off the async thread) before anything else, and refuses to start on a
-    // mismatch. Unified hosts still publish the placement inventory above.
-    let discrete = !capyctl_agent::device_domains::device_domains(&config.document).is_empty();
     if let Some(policy) = resource_policy.as_ref().filter(|_| discrete) {
-        let shape = capyctl_agent::gpu_memory::shape(boot_gpu.as_ref())
-            .map_err(|e| error(&e.to_string()))?;
+        let shape =
+            capyctl_agent::gpu_memory::shape(&observation).map_err(|e| error(&e.to_string()))?;
         capyctl_agent::device_domains::check_device_policy(policy, &shape)
             .map_err(|message| error(&message))?;
     }

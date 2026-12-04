@@ -36,7 +36,9 @@ use capyctl_store::Store;
 
 use crate::device_inventory::InventoryPublication;
 use crate::host_observation::{system_clock, HostMemoryObservation};
-use capyctl_agent::gpu_memory::{GpuSample, GpuSampler, HostShape};
+use capyctl_agent::gpu_memory::{
+    BootRetry, GpuObservation, GpuObserver, GpuSample, GpuSampler, HostShape,
+};
 
 use crate::grammar::Command as CliCommand;
 use crate::output::{ExitCode, StructuredError};
@@ -1707,10 +1709,18 @@ async fn start_standalone_production(
                 .with_flags(engines.clone()),
         ),
         crate::host_observation::proc_meminfo(),
-        // Design §1: the production boot samples the GPUs with the bounded
-        // `nvidia-smi` collector. A machine without one samples nothing and
-        // publishes the unified shape, exactly as before.
-        Arc::new(capyctl_agent::gpu_memory::sample),
+        // Design §1: the production boot reads the GPUs with the bounded
+        // `nvidia-smi` collector, retrying a present but failing one for
+        // [`capyctl_agent::gpu_memory::BOOT_RETRY_WINDOW`] (issue 384). A
+        // machine without one reads nothing and publishes the unified shape,
+        // exactly as before.
+        GpuSource {
+            boot: BootGpu {
+                observe: Arc::new(capyctl_agent::gpu_memory::observe_for_boot),
+                retry: BootRetry::BOOT,
+            },
+            runtime: Arc::new(capyctl_agent::gpu_memory::sample),
+        },
         crate::device_inventory::collect,
         flags,
         overrides,
@@ -1776,16 +1786,75 @@ pub async fn start_standalone_with_gpu(
         None,
         provider,
         memory,
-        gpu,
+        GpuSource::sampled(gpu),
         &ModelOverrides::default(),
         &no_overrides(),
     )
     .await
 }
 
-/// The sampler of a boot that observes no GPU.
-fn no_gpu() -> Arc<GpuSampler> {
-    Arc::new(|| None)
+/// As [`start_standalone_with_gpu`], reading the boot's GPUs through `observe`
+/// (which tells a missing `nvidia-smi` from a failing one, and is asked again
+/// within `retry`) and every later reading through `gpu`. A seam for tests of
+/// the boot decision (issue 384).
+pub async fn start_standalone_with_gpu_observer(
+    state_dir: &Path,
+    provider: Arc<dyn EngineProvider>,
+    memory: crate::host_observation::MemoryReader,
+    observe: Arc<GpuObserver>,
+    retry: BootRetry,
+    gpu: Arc<GpuSampler>,
+) -> Result<App, StartError> {
+    start_standalone_inner(
+        state_dir,
+        None,
+        provider,
+        memory,
+        GpuSource {
+            boot: BootGpu { observe, retry },
+            runtime: gpu,
+        },
+        &ModelOverrides::default(),
+        &no_overrides(),
+    )
+    .await
+}
+
+/// How a boot reads this machine's GPUs (issue 384).
+struct BootGpu {
+    /// One reading, which tells a missing `nvidia-smi` from a failing one.
+    observe: Arc<GpuObserver>,
+    /// How long a failing reading is asked again.
+    retry: BootRetry,
+}
+
+/// The GPU readings of one standalone start: the boot's, which decides the
+/// host's shape, and the sampler every later observation uses.
+struct GpuSource {
+    boot: BootGpu,
+    runtime: Arc<GpuSampler>,
+}
+
+impl GpuSource {
+    /// A source whose boot reading is one call of `gpu`: `None` is a machine
+    /// with no `nvidia-smi`, as a test that states its GPUs means it.
+    fn sampled(gpu: Arc<GpuSampler>) -> Self {
+        let boot = gpu.clone();
+        Self {
+            boot: BootGpu {
+                observe: Arc::new(move || {
+                    boot().map_or(GpuObservation::NoNvidia, GpuObservation::Sample)
+                }),
+                retry: BootRetry::ONCE,
+            },
+            runtime: gpu,
+        }
+    }
+}
+
+/// The source of a boot that observes no GPU.
+fn no_gpu() -> GpuSource {
+    GpuSource::sampled(Arc::new(|| None))
 }
 
 /// SPEC §3: how a boot collects the host's NVIDIA device inventory, from its
@@ -1838,7 +1907,7 @@ pub async fn start_standalone_configured_with_models(
         config,
         provider,
         memory,
-        gpu,
+        GpuSource::sampled(gpu),
         flags,
         &no_overrides(),
     )
@@ -1932,7 +2001,7 @@ async fn start_standalone_inner(
     config: Option<&Path>,
     provider: Arc<dyn EngineProvider>,
     memory: crate::host_observation::MemoryReader,
-    gpu: Arc<GpuSampler>,
+    gpu: GpuSource,
     flags: &ModelOverrides,
     overrides: &SettingOverrides,
 ) -> Result<App, StartError> {
@@ -1995,7 +2064,7 @@ async fn start_standalone_in(
     config: Option<&Path>,
     provider: Arc<dyn EngineProvider>,
     memory: crate::host_observation::MemoryReader,
-    gpu: Arc<GpuSampler>,
+    gpu: GpuSource,
     inventory: InventoryCollector,
     flags: &ModelOverrides,
     overrides: &SettingOverrides,
@@ -2221,11 +2290,24 @@ async fn start_standalone_in(
 
     // Design §1: the GPUs are sampled once, and the shape they describe decides
     // the domains this host publishes. Integrated and discrete devices mixed on
-    // one host are refused rather than guessed at. No sample (no `nvidia-smi`,
-    // or a failed run) is a host with no GPU, which publishes as before.
-    let gpu_sample = gpu();
+    // one host are refused rather than guessed at. A machine with no
+    // `nvidia-smi` is a host with no GPU, which publishes as before. An
+    // `nvidia-smi` that is there but does not answer, even after the boot's
+    // retries, says nothing about the hardware: the start is refused
+    // (`device_unobserved`) before any policy is generated or replaced
+    // (issue 384; uncertainty retains accounting).
+    let GpuSource {
+        boot: BootGpu { observe, retry },
+        runtime: gpu,
+    } = gpu;
+    let observation = tokio::task::spawn_blocking(move || {
+        capyctl_agent::gpu_memory::observe_at_boot(observe.as_ref(), retry)
+    })
+    .await
+    .map_err(|_| StartError::Deploy("the GPU reading did not finish".into()))?;
     let gpu_shape =
-        capyctl_agent::gpu_memory::shape(gpu_sample.as_ref()).map_err(StartError::GpuTopology)?;
+        capyctl_agent::gpu_memory::shape(&observation).map_err(StartError::GpuTopology)?;
+    let gpu_sample = observation.into_sample();
 
     // SPEC §3: the NVIDIA device inventory is a host fact published at boot
     // like the fingerprints. The collector is bounded and closed-error: a
