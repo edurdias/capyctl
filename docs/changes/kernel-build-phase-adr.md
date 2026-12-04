@@ -1,0 +1,7 @@
+# Status: Accepted kernel-build phase — 2026-12-04 (branch `docs/adr-build-phase`)
+
+The owner accepted [ADR 0049](../design/adr/0049-kernel-build-phase.md) on 2026-12-04, for 0.3.0, with one change. Accepted: the start clock pauses while kernels build; a start gives up after 10 minutes without progress or 8 hours in total, adjustable per host; one first-start build per machine, with other first starts and engine installations waiting and no new automatic parking or retry; older hosts keep legacy behavior and an explicit request for the new contract on an old host is refused. The record's prepare-and-measure action is removed: the owner chose neither that nor a prebuild command, so the first real start does the build; that question is listed as not decided, to revisit later. The record has an "Owner decisions, 2026-12-04" section. Nothing here is implemented; 0.2.x defaults and behavior are unchanged.
+
+I follow AGENTS.md §Documentation rules: one change file, with no runbook or release-note edits. The record cites governing SPEC requirements and acceptance-matrix IDs for a later implementation. This documentation-only change has no failing-before/passing-after runtime claim. ADRs and change files are not published by the site's page map. CPU and Fake-engine tests are not qualification; the record requires real-hardware checks per engine family and memory class before release.
+
+# Release note: none
