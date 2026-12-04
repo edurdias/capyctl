@@ -11,7 +11,10 @@ use capyctl_protocol::{
 use prost::Message;
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 use tokio::sync::mpsc;
@@ -816,6 +819,8 @@ impl Drop for PendingGuard {
 pub struct AgentSessions {
     authority: Arc<EnrollmentAuthority>,
     sessions: Arc<Mutex<BTreeMap<String, Session>>>,
+    /// SPEC §4.3 / T33: shutdown permanently closes session admission.
+    closed: Arc<AtomicBool>,
     pending: Arc<Mutex<BTreeMap<String, PendingCommand>>>,
     provisions: Arc<Mutex<BTreeMap<String, PendingProvision>>>,
     /// Bumped whenever any host session connects, reconciles or ends.
@@ -888,6 +893,7 @@ impl AgentSessions {
         Arc::new(Self {
             authority,
             sessions: Arc::new(Mutex::new(BTreeMap::new())),
+            closed: Arc::new(AtomicBool::new(false)),
             pending: Arc::new(Mutex::new(BTreeMap::new())),
             provisions: Arc::new(Mutex::new(BTreeMap::new())),
             changes: Arc::new(tokio::sync::watch::channel(0).0),
@@ -1042,14 +1048,32 @@ impl AgentSessions {
     /// running after `bound`. Each session is cancelled first and ends
     /// through its ordinary teardown (marked offline; SPEC §13: every claim
     /// is retained), after any hook it is running has finished. For the
-    /// server role's shutdown, once its listeners have stopped.
+    /// server role's shutdown, once its listeners have stopped. Installed
+    /// callbacks are released only after those tasks end, breaking their
+    /// ownership cycles through readiness and lifecycle command handles.
     pub async fn shutdown(&self, bound: Duration) {
+        self.closed.store(true, Ordering::Release);
         if let Ok(sessions) = self.sessions.lock() {
             for session in sessions.values() {
                 let _ = session.cancel.send(true);
             }
         }
         self.tasks.join_within(bound).await;
+        // SPEC §4.3 / T04 T33: callbacks can own services which themselves
+        // retain these sessions and the primary store. No session can call
+        // them now; let SQLite close naturally before custody is released.
+        if let Ok(mut installed) = self.drain_hook.lock() {
+            installed.take();
+        }
+        if let Ok(mut installed) = self.unresponsive_hook.lock() {
+            installed.take();
+        }
+        if let Ok(mut installed) = self.exit_hook.lock() {
+            installed.take();
+        }
+        if let Ok(mut installed) = self.retirements.lock() {
+            installed.take();
+        }
     }
     /// Owner decision 2026-09-23: what suspends dispatch to a host whose
     /// heartbeats went silent past the suspend bound. Without one the readiness
@@ -2274,6 +2298,9 @@ impl AgentControl for AgentSessions {
         &self,
         request: Request<Streaming<pb::AgentToServer>>,
     ) -> Result<Response<Self::SessionStream>, Status> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(Status::unavailable("server is shutting down"));
+        }
         let peer = request
             .peer_certs()
             .and_then(|p| p.first().map(|p| p.as_ref().to_vec()))
@@ -2370,6 +2397,9 @@ impl AgentControl for AgentSessions {
         let mut replaced = false;
         {
             let mut sessions = self.sessions.lock().map_err(|_| denied())?;
+            if self.closed.load(Ordering::Acquire) {
+                return Err(Status::unavailable("server is shutting down"));
+            }
             if let Some(old) = sessions.insert(
                 host.clone(),
                 Session {
@@ -2413,22 +2443,24 @@ impl AgentControl for AgentSessions {
                 let _ = old.cancel.send(true);
                 replaced = true;
             }
-        }
-        // SPEC §§10, 13.2: the replaced session's load samples go with it; the
-        // new session has proven nothing yet. (Its own teardown no longer
-        // names the host's current session, so it would not drop them.)
-        if replaced {
-            self.load.forget_host(&host);
+            // SPEC §§10, 13.2: the replaced session's load samples go with it; the
+            // new session has proven nothing yet. (Its own teardown no longer
+            // names the host's current session, so it would not drop them.)
+            if replaced {
+                self.load.forget_host(&host);
+            }
+            // T33: registration and task tracking share the session lock, so
+            // shutdown cannot take the task list between these two steps.
+            self.tasks.track(tokio::spawn(self.clone().serve(
+                host,
+                id,
+                peer,
+                incoming,
+                outgoing,
+                cancellation,
+            )));
         }
         self.changed();
-        self.tasks.track(tokio::spawn(self.clone().serve(
-            host,
-            id,
-            peer,
-            incoming,
-            outgoing,
-            cancellation,
-        )));
         Ok(Response::new(ReceiverStream::new(receiver)))
     }
 }

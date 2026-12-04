@@ -275,11 +275,13 @@ pub enum ResidencyOutcome {
 const RESIDENCY_STATES: [&str; 4] = ["parking", "parked", "restoring", "uncertain"];
 
 pub struct HostJournal {
+    /// SPEC §13.2 / T04 T33: fields drop in declaration order; close SQLite
+    /// before releasing the journal directory's custody lock.
+    db: Mutex<Connection>,
     directory: IdentityDirectory,
     path: PathBuf,
     database_device: u64,
     database_inode: u64,
-    db: Mutex<Connection>,
     /// Serializes session loss against release of the native launch gate.
     transition: Mutex<()>,
     connected_session: AtomicU64,

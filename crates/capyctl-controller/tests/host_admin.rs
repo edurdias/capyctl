@@ -975,6 +975,51 @@ fn host_service(dir: &Path, control: Arc<HostControl>, host_id: String) -> Arc<H
     })
 }
 
+// T04 T33: the installed administration service calls back through HostControl
+// to ProfileUpdates. Ending the role must release that cycle and its journal.
+#[test]
+fn ending_host_administration_releases_control_and_journal() {
+    let dir = directory();
+    let mut document = prepared_document();
+    document["state_dir"] = json!(dir.path().join("state"));
+    document["identity_dir"] = json!(dir.path().join("state/identity"));
+    let path = dir.path().join("etc/host.yaml");
+    std::fs::create_dir(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, document.to_string()).unwrap();
+    let config = capyctl_config::remote_roles::HostConfig::parse(&document.to_string()).unwrap();
+    let profiles = HostProfiles::new(ProfileSet::new(
+        config.clone(),
+        inventory_document("host", &document),
+    ));
+    let updates = ProfileUpdates::new(profiles);
+    let journal =
+        capyctl_agent::journal::HostJournal::open(dir.path(), "controller", "host").unwrap();
+    let weak_journal = Arc::downgrade(&journal);
+    let control = HostControl::new(
+        path.clone(),
+        capyctl_config::test_support::host_engines_path(&path),
+        config,
+        updates.clone(),
+        journal.clone(),
+    );
+    let weak_control = Arc::downgrade(&control);
+    let weak_updates = Arc::downgrade(&updates);
+    updates.serve_host_admin(host_service(dir.path(), control.clone(), "host".into()));
+    updates.stop_host_admin();
+    drop(control);
+    drop(updates);
+    drop(journal);
+    assert!(
+        weak_control.upgrade().is_none(),
+        "administration callback cycle"
+    );
+    assert!(weak_updates.upgrade().is_none(), "profile updates retained");
+    assert!(
+        weak_journal.upgrade().is_none(),
+        "journal connection retained"
+    );
+}
+
 /// The harness has no running deployments: retire through the real store,
 /// while the production service additionally drains any runtime holders.
 struct UnusedProfileRetirements(SharedCoordinatorState);
