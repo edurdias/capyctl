@@ -245,17 +245,23 @@ async fn stale_inputs_take_precedence_over_insufficient_headroom() {
             }
         })
     });
+    let patch = b"--- a/message.txt\n+++ b/message.txt\n@@ -1 +1 @@\n-before\n+after\n";
+    let patch_hash = hex::encode(Sha256::digest(patch));
+    let files = json!([{"path":"change.diff","digest":patch_hash}]);
     let bytes = serde_json::to_vec(&json!({
-        "schema_version":1,"kind":"engine_install","engine":"tensorfold",
+        "schema_version":1,"kind":"engine_install","engine":"vllm",
         "platform":{"os":std::env::consts::OS,"arch":std::env::consts::ARCH},
-        "archive":{"url":"https://example.invalid/fixture.tar","bytes":2048,"sha256":"a".repeat(64)},
-        "build":{"backend":"native_archive","limits":{"memory":"64MiB","swap":"0GiB","cpus":1,
+        "source":{"git":"https://example.invalid/fixture.git","commit":"a".repeat(40)},
+        "patches":[{"path":"change.diff","sha256":patch_hash,"strip":1}],
+        "build":{"backend":"cmake","cmake":{"build_type":"Release"},
+            "tools":[{"name":"cmake","version":"3.27.0"}],"limits":{"memory":"64MiB","swap":"0GiB","cpus":1,
             "timeout":"5s","disk":"16MiB","processes":32}}
     })).unwrap();
     let original = hex::encode(Sha256::digest(&bytes));
     transport(json!({"action":"upload","digest":original,"offset":0,"hex":hex::encode(&bytes),"complete":true}), Default::default()).await.unwrap();
+    transport(json!({"action":"upload","digest":patch_hash,"offset":0,"hex":hex::encode(patch),"complete":true}), Default::default()).await.unwrap();
     let plan = transport(
-        json!({"action":"preview","spec_digest":original,"files":[]}),
+        json!({"action":"preview","spec_digest":original,"files":files}),
         Default::default(),
     )
     .await
@@ -270,18 +276,19 @@ async fn stale_inputs_take_precedence_over_insufficient_headroom() {
     );
     for digest in [digest, digest.strip_prefix("sha256:").unwrap()] {
         for (spec, files) in [
-            (&changed, json!([])),
-            (&original, json!([{"path":"extra.patch","digest":original}])),
+            (&changed, files.clone()),
+            (&original, json!([{"path":"change.diff","digest":changed}])),
+            (&original, json!([])),
         ] {
             let error = execute(owner.clone(), "host-a".into(),
-                json!({"action":"start","digest":digest,"confirm_name":"tensorfold","spec_digest":spec,"files":files}),
+                json!({"action":"start","digest":digest,"confirm_name":"vllm","spec_digest":spec,"files":files}),
                 transport.clone(), &inspections).await.unwrap_err();
             assert_eq!(error.code, "confirmation_stale");
         }
     }
     assert_eq!(samples.load(std::sync::atomic::Ordering::SeqCst), 0);
     let error = execute(owner.clone(), "host-a".into(),
-        json!({"action":"start","digest":digest,"confirm_name":"tensorfold","spec_digest":original,"files":[]}),
+        json!({"action":"start","digest":digest,"confirm_name":"vllm","spec_digest":original,"files":files}),
         transport, &inspections).await.unwrap_err();
     assert_eq!(error.code, "insufficient_memory_headroom");
     assert!(error.message.contains("requested 67108864 bytes"));
@@ -339,6 +346,78 @@ async fn disk_shortage_is_a_capacity_refusal_but_invalid_samples_are_not() {
         .engine_install_charges("host-a")
         .unwrap()
         .is_empty());
+}
+
+// T58: the host's live headroom check can refuse after store admission. Neither
+// a reservation nor a status poll may consume the consent in that case.
+#[tokio::test]
+async fn host_headroom_refusal_preserves_exact_preview_for_retry() {
+    let (_temp, owner) = owner();
+    policy(&owner);
+    let (_tasks, inspections) = inspections();
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let abandoned = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let transport: Transport = Arc::new(move |request, _| {
+        let attempts = attempts.clone();
+        let abandoned = abandoned.clone();
+        Box::pin(async move {
+            use std::sync::atomic::Ordering::SeqCst;
+            match request["action"].as_str().unwrap() {
+                "resolve" => Ok(
+                    json!({"operation_id":"build-a","spec":{"engine":"vllm"},"limits":{"memory":300,"disk":1000}}),
+                ),
+                "capacity" => {
+                    Ok(json!({"memory_total":1000,"memory_available":1000,"disk_available":10000}))
+                }
+                "start" => match attempts.fetch_add(1, SeqCst) {
+                    0 => Err(Failure {
+                        code: "insufficient_memory_headroom".into(),
+                        message: "requested 300 bytes, available 10 bytes".into(),
+                    }),
+                    1 => Err(Failure {
+                        code: "insufficient_disk_headroom".into(),
+                        message: "requested 1000 bytes, available 100 bytes".into(),
+                    }),
+                    _ => {
+                        assert!(
+                            !abandoned.load(SeqCst),
+                            "watcher consumed a refused preview"
+                        );
+                        Ok(json!({"operation_id":"build-a","state":"running","charged":true}))
+                    }
+                },
+                "status" => {
+                    abandoned.store(true, SeqCst);
+                    Ok(
+                        json!({"operation_id":"build-a","state":"cancelled","charged":false,"disk_bytes":0}),
+                    )
+                }
+                _ => panic!("unexpected request"),
+            }
+        })
+    });
+    let request = json!({"action":"start","digest":"same","confirm_name":"vllm"});
+    let confirm = || {
+        execute(
+            owner.clone(),
+            "host-a".into(),
+            request.clone(),
+            transport.clone(),
+            &inspections,
+        )
+    };
+    for code in ["insufficient_memory_headroom", "insufficient_disk_headroom"] {
+        assert_eq!(confirm().await.unwrap_err().code, code);
+        let guard = owner.lock().unwrap();
+        assert!(guard
+            .store()
+            .engine_install_charges("host-a")
+            .unwrap()
+            .is_empty());
+        assert!(guard.store().resource_snapshot().unwrap().owners.is_empty());
+    }
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert_eq!(confirm().await.unwrap()["state"], "running");
 }
 
 // T58 / ADR 0044 §5: a canonical host reply clears a legacy bare-digest claim;
@@ -524,7 +603,12 @@ async fn duplicate_start_and_repreview_do_not_stack_charges() {
     let (_temp, owner) = owner();
     let (_inspection_tasks, inspections) = inspections();
     policy(&owner);
+    let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let dispatched = starts.clone();
     let transport: Transport = Arc::new(move |request, _| {
+        if request["action"] == "start" {
+            dispatched.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         Box::pin(async move {
             match request["action"].as_str().unwrap() {
                 "resolve" => Ok(
@@ -558,6 +642,7 @@ async fn duplicate_start_and_repreview_do_not_stack_charges() {
         )
     );
     assert!(a.is_ok() && b.is_ok());
+    assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(execute(
         owner.clone(),
         "host-a".into(),

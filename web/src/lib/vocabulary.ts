@@ -737,8 +737,8 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     action: 'Inspect the host’s engines list before deciding whether to run the separate registration command again.',
   },
   installation_busy: {
-    reason: 'The host is initializing a model, lacks build room or is changing another installation.',
-    action: 'Wait for model initialization to finish, then check the operation status and available memory and disk space before trying again.',
+    reason: 'The host is initializing a model, changing another installation or recovering an earlier operation.',
+    action: 'Check the current operation and wait for it to finish before trying again.',
   },
   installation_in_use: {
     reason: 'The installation is still used by a registered engine, a running process or a parked model.',
