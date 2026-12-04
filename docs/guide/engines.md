@@ -70,7 +70,9 @@ operation ID and inspect it after a disconnected response; do not submit a new
 preview as a retry.
 If the description or any accompanying patch or lock file changed, confirmation
 returns `confirmation_stale` (exit 2) before checking resources. Preview the
-changed files and review the new digest.
+changed files and review the new digest. This also applies after the original
+operation ends: use `engine install status OPERATION` to read its result without
+confirming the changed files.
 
 Do not inspect status before confirming a preview you intend to use. Status or
 cancellation of an operation that never started durably abandons that preview.
@@ -88,8 +90,8 @@ refuses installation explicitly; existing engine commands still work.
 
 The build reserves separate memory and disk capacity without evicting models.
 If the build will not fit, the refusal names the resource, the bytes requested
-and the bytes available to the installer (exit 4). Missing observations are
-not counted as free space.
+and the bytes available to the installer (exit 4). Free the named resource and
+confirm the same preview again. Missing observations are not counted as free space.
 Cancellation waits for verified worker exit before releasing the build's memory;
 uncertain ownership keeps the charge. Retained installation and diagnostic bytes
 keep their disk accounting until removal.

@@ -842,6 +842,22 @@ async fn cli_current_input_refs_and_typed_name_are_checked_before_admission() {
     .await
     .unwrap_err();
     assert_eq!(error.to_string(), "confirmation_stale");
+    let error = handle(
+        &fixture.target,
+        "host-a",
+        fixture.host.clone(),
+        Request::Resolve {
+            operation_id: None,
+            digest: Some(fixture.digest().into()),
+            spec_digest: Some("0".repeat(64)),
+            files: None,
+        },
+        None,
+        no_headroom,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.to_string(), "confirmation_stale");
     let saved = load_preview(
         &fixture.target,
         &dir,

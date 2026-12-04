@@ -28,7 +28,7 @@ pub enum EngineInstallStoreError {
     #[error(
         "insufficient installer memory: requested {requested} bytes, available {available} bytes"
     )]
-    InsufficientMemory { requested: i64, available: i128 },
+    InsufficientMemory { requested: i64, available: i64 },
     #[error(
         "insufficient installer disk: requested {requested} bytes, available {available} bytes"
     )]
@@ -155,13 +155,14 @@ impl crate::Store {
 
     /// ADR 0044 §4: atomic admission beside *all* real deployment commitments.
     /// No resident credit is guessed: this can conservatively refuse a busy host.
+    /// Returns true only to the caller that created the reservation.
     pub fn reserve_engine_install(
         &self,
         host_id: &str,
         operation_id: &str,
         memory: u64,
         disk: u64,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let owner = identity(host_id, operation_id)?;
         let memory = i64::try_from(memory)
             .ok()
@@ -177,7 +178,7 @@ impl crate::Store {
             if m != memory || d != disk || ended {
                 return Err(EngineInstallStoreError::Conflict);
             }
-            return Ok(());
+            return Ok(false);
         }
         // ADR 0044 §4 / T58: do not admit a second compiler workload beside
         // an accepted, active or unresolved Initialize/restore on this memory pool.
@@ -254,7 +255,7 @@ impl crate::Store {
         if i128::from(memory) > headroom {
             return Err(EngineInstallStoreError::InsufficientMemory {
                 requested: memory,
-                available: headroom,
+                available: i64::try_from(headroom).map_err(|_| EngineInstallStoreError::Invalid)?,
             });
         }
         let disk_sample: Option<(i64,i64)> = tx.query_row("SELECT available,sampled_at_ms FROM engine_install_disk_observations WHERE host_id=?1", [host_id], |r| Ok((r.get(0)?,r.get(1)?))).optional()?;
@@ -288,6 +289,28 @@ impl crate::Store {
         };
         tx.execute("INSERT INTO engine_install_charges(host_id,operation_id,memory,disk,retained_disk) VALUES(?1,?2,?3,?4,?4)", params![host_id,operation_id,memory,disk])?;
         tx.execute("INSERT INTO resource_owners(owner_id,footprint_json,install_host_id,install_operation_id) VALUES(?1,?2,?3,?4)", params![owner,encode(&footprint)?,host_id,operation_id])?;
+        advance(&tx)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Withdraw a fresh reservation only after the host refused the sole start
+    /// before creating a job. Unlike a verified end, this does not consume consent.
+    pub fn withdraw_refused_engine_install(&self, host_id: &str, operation_id: &str) -> Result<()> {
+        let owner = identity(host_id, operation_id)?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        // A concurrent explicit cancel/status can already have closed admission.
+        if self.engine_install_verified_end(host_id, operation_id)? {
+            return Ok(());
+        }
+        if tx.execute("DELETE FROM resource_owners WHERE owner_id=?1", [&owner])? != 1
+            || tx.execute(
+                "DELETE FROM engine_install_charges WHERE host_id=?1 AND operation_id=?2 AND verified_end=0 AND retained_disk=disk",
+                params![host_id, operation_id],
+            )? != 1
+        {
+            return Err(EngineInstallStoreError::Conflict);
+        }
         advance(&tx)?;
         tx.commit()?;
         Ok(())
