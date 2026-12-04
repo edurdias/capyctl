@@ -2240,9 +2240,19 @@ async fn a_refusal_at_publication_preserves_pending_removal_and_reports_migratio
     }
 
     async fn install_request(target: &Target, host: &str, request: Value) -> Value {
-        service::execute_with_usage(target, host, request, Usage::default())
-            .await
-            .unwrap()
+        service::execute_observed(
+            target,
+            host,
+            request,
+            Some(Usage::default()),
+            Some(capyctl_agent::engine_install::ResourceObservation {
+                memory_total: 64 << 30,
+                memory_available: 64 << 30,
+                disk_available: 64 << 30,
+            }),
+        )
+        .await
+        .unwrap()
     }
     let dir = safe_state_dir();
     let store = store_with_checkpoint(2 << 30);

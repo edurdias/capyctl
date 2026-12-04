@@ -64,6 +64,7 @@ impl RoleChannel for InProcessRole {
 /// The host role's operations, over its own files and control handler.
 pub struct HostAdminService {
     pub host_id: String,
+    pub install_observation: Option<crate::engine_install::ResourceObservation>,
     pub target: Target,
     /// Detection roots before a request's extra directories.
     pub roots: ScanRoots,
@@ -221,15 +222,16 @@ impl HostAdminService {
                     serde_json::from_str(&control.usage_json)
                         .map_err(|_| invalid("invalid installation usage evidence"))?
                 };
-                crate::engine_install::service::execute_with_usage(
+                crate::engine_install::service::execute_observed(
                     &self.target,
                     &self.host_id,
                     body,
-                    crate::engine_install::Usage {
+                    Some(crate::engine_install::Usage {
                         registered_profiles: usage.registered_profiles,
                         running_or_uncertain_processes: usage.running_processes,
                         retained_deployment_bindings: usage.retained_bindings,
-                    },
+                    }),
+                    self.install_observation,
                 )
                 .await
             }

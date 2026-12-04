@@ -4,6 +4,12 @@ use crate::engine_install::{InputProvider, LocalInputs};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::Notify;
 
+const OBSERVATION: ResourceObservation = ResourceObservation {
+    memory_total: 64 << 30,
+    memory_available: 64 << 30,
+    disk_available: 64 << 30,
+};
+
 struct Fixture {
     _home: tempfile::TempDir,
     target: Target,
@@ -28,6 +34,7 @@ impl Fixture {
         // Match the real worker's execution measurement without Python or package
         // imports. The artifact below is an inert three-byte POSIX tar payload.
         host = Worker::new(host, Arc::new(LocalInputs::default()), 0, 0)
+            .with_observation(OBSERVATION)
             .host_facts()
             .await
             .unwrap();
@@ -69,7 +76,7 @@ impl Fixture {
         }
     }
     fn worker(&self) -> Worker {
-        Worker::new(self.host.clone(), Arc::new(self.inputs()), 0, 0)
+        Worker::new(self.host.clone(), Arc::new(self.inputs()), 0, 0).with_observation(OBSERVATION)
     }
     async fn status(&self) -> Value {
         handle(
@@ -80,6 +87,7 @@ impl Fixture {
                 operation_id: self.operation().into(),
             },
             None,
+            Some(OBSERVATION),
         )
         .await
         .unwrap()
@@ -293,6 +301,7 @@ async fn inert_preview_retains_operation_inputs_and_resolves_by_host_bound_diges
             operation_id: None,
         },
         None,
+        Some(OBSERVATION),
     )
     .await
     .unwrap();
@@ -456,7 +465,7 @@ fn gated(fixture: &Fixture) -> (Worker, Arc<AtomicUsize>, Arc<Notify>) {
         release: release.clone(),
     };
     (
-        Worker::new(fixture.host.clone(), Arc::new(inputs), 0, 0),
+        Worker::new(fixture.host.clone(), Arc::new(inputs), 0, 0).with_observation(OBSERVATION),
         calls,
         release,
     )
@@ -600,6 +609,7 @@ async fn admission_returns_before_artifact_and_reconnect_never_duplicates_or_reg
             limit: None,
         },
         None,
+        Some(OBSERVATION),
     )
     .await
     .unwrap();
@@ -650,6 +660,7 @@ async fn durable_cancel_reaps_download_owner_and_never_exposes_handoff() {
             operation_id: fixture.operation().into(),
         },
         None,
+        Some(OBSERVATION),
     )
     .await
     .unwrap();
@@ -675,15 +686,17 @@ async fn durable_cancel_reaps_download_owner_and_never_exposes_handoff() {
 #[tokio::test] // T58
 async fn uninstall_never_accepts_usage_from_the_request_body() {
     let fixture = Fixture::new().await;
-    let missing = execute(
+    let missing = execute_observed(
         &fixture.target,
         "host-a",
         json!({"action":"uninstall_preview","operation_id":fixture.operation()}),
+        None,
+        Some(OBSERVATION),
     )
     .await
     .unwrap_err();
     assert_eq!(missing.code, "usage_unavailable");
-    let forged = execute(&fixture.target, "host-a", json!({"action":"uninstall_preview","operation_id":fixture.operation(),"usage":{"registered_profiles":[]}})).await.unwrap_err();
+    let forged = execute_observed(&fixture.target, "host-a", json!({"action":"uninstall_preview","operation_id":fixture.operation(),"usage":{"registered_profiles":[]}}), None, Some(OBSERVATION)).await.unwrap_err();
     assert_eq!(forged.code, "invalid_engine_install");
     let dir = state(&fixture.target).unwrap();
     start(
@@ -709,7 +722,8 @@ async fn uninstall_never_accepts_usage_from_the_request_body() {
         Request::UninstallPreview {
             operation_id: fixture.operation().into()
         },
-        Some(&usage)
+        Some(&usage),
+        Some(OBSERVATION)
     )
     .await
     .is_err());
@@ -723,6 +737,7 @@ async fn uninstall_never_accepts_usage_from_the_request_body() {
             operation_id: fixture.operation().into(),
         },
         Some(&free),
+        Some(OBSERVATION),
     )
     .await
     .unwrap();
@@ -737,6 +752,7 @@ async fn uninstall_never_accepts_usage_from_the_request_body() {
         fixture.host.clone(),
         request,
         Some(&free),
+        Some(OBSERVATION),
     )
     .await
     .unwrap();
@@ -777,7 +793,7 @@ fn capacity_and_explicit_host_facts_are_read_only() {
     .unwrap();
     assert_eq!(host.python.as_ref().unwrap().version, "3.12.12");
     assert!(!host.install_root.exists());
-    let sample = capacity(&host).unwrap();
+    let sample = capacity(&host, Some(OBSERVATION)).unwrap();
     assert!(sample["memory_total"].as_u64().unwrap() > 0);
     assert!(sample["memory_available"].as_u64().unwrap() > 0);
     assert!(sample["disk_available"].as_u64().unwrap() > 0);
@@ -814,6 +830,7 @@ async fn cli_current_input_refs_and_typed_name_are_checked_before_admission() {
             files: Some(Vec::new()),
         },
         None,
+        Some(OBSERVATION),
     )
     .await
     .unwrap_err();
@@ -841,6 +858,7 @@ async fn cli_current_input_refs_and_typed_name_are_checked_before_admission() {
             }]),
         },
         None,
+        Some(OBSERVATION),
     )
     .await
     .unwrap_err();
@@ -900,6 +918,7 @@ async fn large_results_are_immutable_verified_bounded_chunk_snapshots() {
                 offset,
             },
             None,
+            Some(OBSERVATION),
         )
         .await
         .unwrap();
@@ -1030,6 +1049,7 @@ async fn installation_list_pages_ids_before_loading_receipt_summaries() {
                 limit: Some(1),
             },
             None,
+            Some(OBSERVATION),
         )
         .await
         .unwrap();
@@ -1063,7 +1083,8 @@ async fn installation_list_pages_ids_before_loading_receipt_summaries() {
             after_operation_id: None,
             limit: Some(MAX_LIST_LIMIT + 1)
         },
-        None
+        None,
+        Some(OBSERVATION)
     )
     .await
     .is_err());
@@ -1089,6 +1110,7 @@ async fn missing_status_and_cancel_durably_close_admission_across_reopen() {
             fixture.host.clone(),
             request,
             None,
+            Some(OBSERVATION),
         )
         .await
         .unwrap();
@@ -1203,6 +1225,7 @@ async fn stale_uninstall_clears_intent_and_removed_reply_recovers_after_restart(
             confirm_name: fixture.operation().into(),
         },
         Some(&usage),
+        Some(OBSERVATION),
     )
     .await
     .unwrap_err();
@@ -1216,6 +1239,7 @@ async fn stale_uninstall_clears_intent_and_removed_reply_recovers_after_restart(
             operation_id: fixture.operation().into(),
         },
         Some(&usage),
+        Some(OBSERVATION),
     )
     .await
     .unwrap();
@@ -1234,6 +1258,7 @@ async fn stale_uninstall_clears_intent_and_removed_reply_recovers_after_restart(
             confirm_name: fixture.operation().into(),
         },
         Some(&usage),
+        Some(OBSERVATION),
     )
     .await
     .unwrap();
@@ -1310,6 +1335,7 @@ async fn abandoned_restart_child() {
             operation_id: operation.clone(),
         },
         None,
+        Some(OBSERVATION),
     )
     .await
     .unwrap();
@@ -1318,7 +1344,7 @@ async fn abandoned_restart_child() {
         &target,
         &state(&target).unwrap(),
         "host-a",
-        worker(host).unwrap(),
+        worker(host, Some(OBSERVATION)).unwrap(),
         Some(&operation),
         &digest,
         "tensorfold",
@@ -1409,6 +1435,7 @@ async fn staging_expiry_abandons_only_unstarted_payloads_and_does_not_cap_author
             operation_id: active.operation().into(),
         },
         None,
+        Some(OBSERVATION),
     )
     .await
     .unwrap();
@@ -1480,6 +1507,7 @@ async fn uninstall_reconciliation_revokes_queued_consent_but_allows_fresh_previe
         fixture.host.clone(),
         preview(),
         Some(&usage),
+        Some(OBSERVATION),
     )
     .await
     .unwrap();
@@ -1493,6 +1521,7 @@ async fn uninstall_reconciliation_revokes_queued_consent_but_allows_fresh_previe
             digest: digest.into(),
         },
         None,
+        Some(OBSERVATION),
     )
     .await
     .unwrap();
@@ -1507,6 +1536,7 @@ async fn uninstall_reconciliation_revokes_queued_consent_but_allows_fresh_previe
             confirm_name: fixture.operation().into(),
         },
         Some(&usage),
+        Some(OBSERVATION),
     )
     .await
     .unwrap_err();
@@ -1518,6 +1548,7 @@ async fn uninstall_reconciliation_revokes_queued_consent_but_allows_fresh_previe
         fixture.host.clone(),
         preview(),
         Some(&usage),
+        Some(OBSERVATION),
     )
     .await
     .unwrap();
@@ -1532,6 +1563,7 @@ async fn uninstall_reconciliation_revokes_queued_consent_but_allows_fresh_previe
             digest: digest.into(),
         },
         None,
+        Some(OBSERVATION),
     )
     .await
     .unwrap();
@@ -1545,6 +1577,7 @@ async fn uninstall_reconciliation_revokes_queued_consent_but_allows_fresh_previe
             confirm_name: fixture.operation().into(),
         },
         Some(&usage),
+        Some(OBSERVATION),
     )
     .await
     .unwrap();
@@ -1576,6 +1609,7 @@ async fn uncertain_removal_retains_intent_and_does_not_allow_a_second_delete() {
             operation_id: fixture.operation().into(),
         },
         Some(&usage),
+        Some(OBSERVATION),
     )
     .await
     .unwrap();
@@ -1593,6 +1627,7 @@ async fn uncertain_removal_retains_intent_and_does_not_allow_a_second_delete() {
             digest: digest.into(),
         },
         None,
+        Some(OBSERVATION),
     )
     .await
     .unwrap();
@@ -1607,6 +1642,7 @@ async fn uncertain_removal_retains_intent_and_does_not_allow_a_second_delete() {
             confirm_name: fixture.operation().into(),
         },
         Some(&usage),
+        Some(OBSERVATION),
     )
     .await
     .unwrap_err();
@@ -1695,6 +1731,7 @@ async fn reconciled_job_cannot_publish_completion_and_resolve_keeps_private_usag
             limit: None,
         },
         None,
+        Some(OBSERVATION),
     )
     .await
     .unwrap();
@@ -1708,6 +1745,7 @@ async fn reconciled_job_cannot_publish_completion_and_resolve_keeps_private_usag
             operation_id: Some(fixture.operation().into()),
         },
         None,
+        Some(OBSERVATION),
     )
     .await
     .unwrap();
@@ -1727,6 +1765,7 @@ async fn reconciled_job_cannot_publish_completion_and_resolve_keeps_private_usag
             operation_id: operation,
         },
         None,
+        Some(OBSERVATION),
     )
     .await
     .unwrap();
@@ -1739,6 +1778,7 @@ async fn reconciled_job_cannot_publish_completion_and_resolve_keeps_private_usag
             limit: None,
         },
         None,
+        Some(OBSERVATION),
     )
     .await
     .unwrap();
@@ -1756,6 +1796,7 @@ async fn invalid_uninstall_operation_is_refused_before_snapshot_access() {
             operation_id: "../outside".into(),
         },
         Some(&Usage::default()),
+        Some(OBSERVATION),
     )
     .await
     .unwrap_err();
@@ -1928,6 +1969,7 @@ async fn contended_admission_refuses_controls_and_leaves_reconciliation_pending(
                 fixture.host.clone(),
                 request,
                 None,
+                Some(OBSERVATION),
             ),
         )
         .await
@@ -1985,4 +2027,55 @@ async fn contended_install_root_refuses_start_and_uninstall_without_waiting() {
         .uninstall(fixture.operation(), fixture.digest(), &Usage::default())
         .unwrap_err();
     assert_eq!(admin_error(refused).code, "installation_busy");
+}
+
+#[tokio::test]
+async fn injected_low_memory_and_disk_refuse_before_admission_then_roomy_sample_succeeds() {
+    for (observation, code) in [
+        (
+            ResourceObservation {
+                memory_available: 0,
+                ..OBSERVATION
+            },
+            "insufficient_memory_headroom",
+        ),
+        (
+            ResourceObservation {
+                disk_available: 0,
+                ..OBSERVATION
+            },
+            "insufficient_disk_headroom",
+        ),
+    ] {
+        let fixture = Fixture::new().await;
+        let error = start(
+            &fixture.target,
+            &state(&fixture.target).unwrap(),
+            "host-a",
+            fixture.worker().with_observation(observation),
+            Some(fixture.operation()),
+            fixture.digest(),
+            "tensorfold",
+        )
+        .await
+        .unwrap_err();
+        match error {
+            Error::Refused(actual) => assert_eq!(actual, code),
+            other => panic!("expected a resource refusal, got {other:?}"),
+        }
+        assert!(!Path::new(fixture.plan["destination"].as_str().unwrap()).exists());
+    }
+    let fixture = Fixture::new().await;
+    start(
+        &fixture.target,
+        &state(&fixture.target).unwrap(),
+        "host-a",
+        fixture.worker(),
+        Some(fixture.operation()),
+        fixture.digest(),
+        "tensorfold",
+    )
+    .await
+    .unwrap();
+    assert_eq!(fixture.terminal().await["state"], "installed");
 }

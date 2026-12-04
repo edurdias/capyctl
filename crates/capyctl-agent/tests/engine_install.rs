@@ -1,6 +1,8 @@
 //! T57 / ADR 0044: offline worker evidence, not real-engine qualification.
 #![cfg(target_os = "linux")]
-use capyctl_agent::engine_install::{Cancellation, LocalInputs, State, Usage, Worker};
+use capyctl_agent::engine_install::{
+    Cancellation, LocalInputs, ResourceObservation, State, Usage, Worker,
+};
 use capyctl_config::engine_install::{
     self as spec, HostFacts, Limits, Platform, PythonAvailable, VerifiedSpec,
 };
@@ -8,6 +10,12 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::{path::Path, process::Command, sync::Arc, time::Duration};
+
+const OBSERVATION: ResourceObservation = ResourceObservation {
+    memory_total: 64 << 30,
+    memory_available: 64 << 30,
+    disk_available: 64 << 30,
+};
 
 fn command(program: &str, args: &[&str], cwd: &Path) -> String {
     let output = Command::new(program)
@@ -127,6 +135,7 @@ impl Fixture {
             0,
             0,
         )
+        .with_observation(OBSERVATION)
     }
     fn wheel(&mut self, hashed: bool) {
         let path = self.home.path().join("vllm-0.0.1-py3-none-any.whl");
@@ -333,7 +342,8 @@ async fn tiny_wheel_has_atomic_receipt_and_missing_hash_is_not_a_mismatch() {
     let mut changed = fixture.host.clone();
     changed.policy.cpus = 1;
     changed.python = None;
-    let reconnect = Worker::new(changed, Arc::new(LocalInputs::default()), 0, 0);
+    let reconnect =
+        Worker::new(changed, Arc::new(LocalInputs::default()), 0, 0).with_observation(OBSERVATION);
     assert_eq!(
         reconnect
             .install("wheel", &verified, &plan.digest, Cancellation::default())
@@ -599,7 +609,7 @@ async fn crash_worker_child() {
         (source.git.clone(), source.commit.clone()),
         std::env::var_os("CAPYCTL_CRASH_BUNDLE").unwrap().into(),
     );
-    let worker = Worker::new(host, Arc::new(inputs), 0, 0);
+    let worker = Worker::new(host, Arc::new(inputs), 0, 0).with_observation(OBSERVATION);
     let plan = measured_plan(&worker, &verified, "crash").await;
     let job = worker
         .install("crash", &verified, &plan.digest, Cancellation::default())
@@ -655,7 +665,8 @@ async fn changed_host_policy_requires_a_new_confirmation() {
     let plan = measured_plan(&original, &verified, "changed").await;
     let mut host = fixture.host.clone();
     host.policy.cpus = 1;
-    let changed = Worker::new(host, Arc::new(LocalInputs::default()), 0, 0);
+    let changed =
+        Worker::new(host, Arc::new(LocalInputs::default()), 0, 0).with_observation(OBSERVATION);
     assert!(changed
         .install("changed", &verified, &plan.digest, Cancellation::default())
         .await

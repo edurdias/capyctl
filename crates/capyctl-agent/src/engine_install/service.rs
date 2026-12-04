@@ -1,6 +1,9 @@
 //! SPEC §15.3 / ADR 0044 §§3–5: host-local durable installation admission.
 //! Installation never writes profiles, grants approvals, or deploys a model.
-use super::{safe_fs::Directory, Cancellation, Error, HttpInputs, Job, Lock, State, Usage, Worker};
+use super::{
+    safe_fs::Directory, Cancellation, Error, HttpInputs, Job, Lock, ResourceObservation, State,
+    Usage, Worker,
+};
 use crate::host_admin::{self, HostAdminError, Target};
 use capyctl_config::engine_install::{
     self as spec, HostFacts, InstallPlan, Limits, Mode, Platform, PythonAvailable,
@@ -303,7 +306,7 @@ pub async fn execute(
     host_id: &str,
     request: Value,
 ) -> Result<Value, HostAdminError> {
-    dispatch(target, host_id, request, None).await
+    dispatch(target, host_id, request, None, None).await
 }
 /// The role supplies its authoritative profile/process/deployment usage ledger.
 pub async fn execute_with_usage(
@@ -312,13 +315,26 @@ pub async fn execute_with_usage(
     request: Value,
     usage: Usage,
 ) -> Result<Value, HostAdminError> {
-    dispatch(target, host_id, request, Some(usage)).await
+    dispatch(target, host_id, request, Some(usage), None).await
+}
+
+/// Supply a trusted resource observation without changing installation consent.
+/// `None` keeps the live host/cgroup memory and filesystem readings.
+pub async fn execute_observed(
+    target: &Target,
+    host_id: &str,
+    request: Value,
+    usage: Option<Usage>,
+    observation: Option<ResourceObservation>,
+) -> Result<Value, HostAdminError> {
+    dispatch(target, host_id, request, usage, observation).await
 }
 async fn dispatch(
     target: &Target,
     host_id: &str,
     request: Value,
     usage: Option<Usage>,
+    observation: Option<ResourceObservation>,
 ) -> Result<Value, HostAdminError> {
     let request: Request = serde_json::from_value(request)
         .map_err(|e| host_admin::error("invalid_engine_install", e.to_string()))?;
@@ -334,7 +350,7 @@ async fn dispatch(
     }
     let env = |key: &str| std::env::var(key).ok();
     let host = host_facts(&env)?;
-    let value = handle(target, host_id, host, request, usage.as_ref())
+    let value = handle(target, host_id, host, request, usage.as_ref(), observation)
         .await
         .map_err(admin_error)?;
     result_envelope(target, value).map_err(admin_error)
@@ -400,7 +416,7 @@ fn staging_budget(dir: &Directory, added_bytes: u64, added_entries: usize) -> su
             }
             Err(e) => return Err(e.into()),
             Ok(metadata) if metadata.is_dir() => {
-                let executor = worker(preview.plan.host.clone())?;
+                let executor = worker(preview.plan.host.clone(), None)?;
                 let job = executor.inspect(&preview.operation_id)?;
                 if super::process::terminal(job.state) && !job.charged {
                     match snapshot.remove(Path::new("inputs")) {
@@ -947,31 +963,41 @@ fn preview(
     )?;
     plan_value(&preview)
 }
-fn capacity(host: &HostFacts) -> super::Result<Value> {
+fn capacity(host: &HostFacts, observation: Option<ResourceObservation>) -> super::Result<Value> {
     use std::os::unix::ffi::OsStrExt;
-    let memory = std::fs::read_to_string("/proc/meminfo")?;
-    let field = |name: &str| -> super::Result<u64> {
-        memory
-            .lines()
-            .find_map(|line| line.strip_prefix(name))
-            .and_then(|line| line.split_whitespace().next())
-            .and_then(|value| value.parse::<u64>().ok())
-            .and_then(|value| value.checked_mul(1024))
-            .ok_or_else(|| Error::refuse("memory_headroom_unknown"))
+    let sample = match observation {
+        Some(sample) => sample,
+        None => {
+            let memory = std::fs::read_to_string("/proc/meminfo")?;
+            let field = |name: &str| -> super::Result<u64> {
+                memory
+                    .lines()
+                    .find_map(|line| line.strip_prefix(name))
+                    .and_then(|line| line.split_whitespace().next())
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .and_then(|value| value.checked_mul(1024))
+                    .ok_or_else(|| Error::refuse("memory_headroom_unknown"))
+            };
+            let mut path = host.install_root.as_path();
+            while !path.exists() {
+                path = path
+                    .parent()
+                    .ok_or_else(|| Error::refuse("install_root_unavailable"))?;
+            }
+            let name = std::ffi::CString::new(path.as_os_str().as_bytes())
+                .map_err(|_| Error::refuse("install_root_unavailable"))?;
+            let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+            if unsafe { libc::statvfs(name.as_ptr(), stat.as_mut_ptr()) } != 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            let stat = unsafe { stat.assume_init() };
+            ResourceObservation {
+                memory_total: field("MemTotal:")?,
+                memory_available: field("MemAvailable:")?,
+                disk_available: stat.f_bavail.saturating_mul(stat.f_frsize),
+            }
+        }
     };
-    let mut path = host.install_root.as_path();
-    while !path.exists() {
-        path = path
-            .parent()
-            .ok_or_else(|| Error::refuse("install_root_unavailable"))?;
-    }
-    let name = std::ffi::CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| Error::refuse("install_root_unavailable"))?;
-    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    if unsafe { libc::statvfs(name.as_ptr(), stat.as_mut_ptr()) } != 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    let stat = unsafe { stat.assume_init() };
     let sampled_at_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| Error::refuse("capacity_clock_unavailable"))?
@@ -979,18 +1005,22 @@ fn capacity(host: &HostFacts) -> super::Result<Value> {
     let sampled_at_ms =
         i64::try_from(sampled_at_ms).map_err(|_| Error::refuse("capacity_clock_unavailable"))?;
     Ok(json!({
-        "memory_total":field("MemTotal:")?,
-        "memory_available":field("MemAvailable:")?,
-        "disk_available":stat.f_bavail.saturating_mul(stat.f_frsize),
-        "sampled_at_ms":sampled_at_ms,
+        "memory_total": sample.memory_total,
+        "memory_available": sample.memory_available,
+        "disk_available": sample.disk_available,
+        "sampled_at_ms": sampled_at_ms,
     }))
 }
 
-fn worker(host: HostFacts) -> super::Result<Worker> {
+fn worker(host: HostFacts, observation: Option<ResourceObservation>) -> super::Result<Worker> {
     let inputs = HttpInputs::with_mirror_origins(host.allowed_mirror_origins.clone())?;
     // S4's role reserves the authoritative build ledger before dispatch. The
     // worker retains its existing local headroom/journal accounting, not a new ledger.
-    Ok(Worker::new(host, Arc::new(inputs), 0, 0))
+    let worker = Worker::new(host, Arc::new(inputs), 0, 0);
+    Ok(match observation {
+        Some(sample) => worker.with_observation(sample),
+        None => worker,
+    })
 }
 async fn start(
     target: &Target,
@@ -1016,7 +1046,7 @@ async fn start(
     }
     // ADR 0044 §4: reconnect finds the original destination even if host facts
     // subsequently changed. It cannot create a second operation or implicit retry.
-    let existing = worker(preview.plan.host.clone())?;
+    let existing = worker(preview.plan.host.clone(), executor.observation)?;
     if std::fs::symlink_metadata(&preview.plan.destination).is_ok() {
         let job = existing.reconcile(&preview.operation_id)?;
         if job.plan_digest != preview.plan.digest || job.spec_digest != preview.plan.spec_digest {
@@ -1301,9 +1331,10 @@ async fn handle(
     host: HostFacts,
     request: Request,
     usage: Option<&Usage>,
+    observation: Option<ResourceObservation>,
 ) -> super::Result<Value> {
     if matches!(&request, Request::Capacity) {
-        return capacity(&host);
+        return capacity(&host, observation);
     }
     let cancel = matches!(&request, Request::Cancel { .. });
     let dir = state(target)?;
@@ -1371,7 +1402,7 @@ async fn handle(
                 target,
                 &dir,
                 host_id,
-                worker(host)?,
+                worker(host, observation)?,
                 operation_id.as_deref(),
                 &digest,
                 &confirm_name,
@@ -1386,7 +1417,7 @@ async fn handle(
             let snapshot = Directory::open(&snapshot_path(target, &operation_id))?;
             let _admission = Lock::acquire(&snapshot, Path::new(".start.lock"), true)?
                 .ok_or_else(|| Error::refuse("installation_in_use"))?;
-            let worker = worker(preview.plan.host.clone())?;
+            let worker = worker(preview.plan.host.clone(), observation)?;
             // SPEC §15.3 / ADR 0044 §4: only a host-verified end releases a
             // charge. Close admission durably before reporting never-started,
             // including recovery from a controller crash before sending start.
@@ -1436,7 +1467,7 @@ async fn handle(
             if let Some(after) = &after_operation_id {
                 super::token(after)?;
             }
-            let worker = worker(host)?;
+            let worker = worker(host, observation)?;
             // Retain only the requested page and one lookahead ID, not every
             // receipt (or its manifest) on a long-lived installation host.
             let mut operations = BTreeSet::new();
@@ -1485,7 +1516,7 @@ async fn handle(
                 json!({"installations":jobs,"host_id":host_id,"next_operation_id":next_operation_id}),
             )
         }
-        Request::Capacity => capacity(&host),
+        Request::Capacity => capacity(&host, observation),
         Request::ReconcileUninstall {
             operation_id,
             digest,
@@ -1505,7 +1536,7 @@ async fn handle(
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                     Err(error) => return Err(error.into()),
                 }
-                let executor = worker(host)?;
+                let executor = worker(host, observation)?;
                 let job = executor.inspect(&operation_id)?;
                 let local = host_admin::installed_usage(&target, &operation_id, &job.directory)
                     .map_err(|error| Error::refuse(format!("usage_unavailable: {error}")))?;
@@ -1572,7 +1603,7 @@ async fn handle(
                     }
                     return with_staging(tombstone.value(), &dir);
                 }
-                let worker = worker(host)?;
+                let worker = worker(host, observation)?;
                 let job = worker.inspect(&operation_id)?;
                 let local = host_admin::installed_usage(&target, &operation_id, &job.directory)
                     .map_err(|e| Error::refuse(format!("usage_unavailable: {e}")))?;

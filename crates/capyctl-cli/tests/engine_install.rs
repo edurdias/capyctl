@@ -811,7 +811,13 @@ async fn printed_preview_digest_can_confirm_through_the_real_management_path() {
     };
     let home = Path::new(&home);
     let state = home.join("state");
-    let mut app = support::boot(&state).await;
+    let mut app = support::boot(&state).await.with_installation_observation(
+        capyctl_agent::engine_install::ResourceObservation {
+            memory_total: 64 << 30,
+            memory_available: 64 << 30,
+            disk_available: 64 << 30,
+        },
+    );
     let (_inference, listener) = app
         .bind_listeners(
             "127.0.0.1:0".parse().unwrap(),

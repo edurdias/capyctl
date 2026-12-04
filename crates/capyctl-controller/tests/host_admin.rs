@@ -966,6 +966,11 @@ fn host_service(dir: &Path, control: Arc<HostControl>, host_id: String) -> Arc<H
     let document = dir.join("etc/host.yaml");
     Arc::new(HostAdminService {
         host_id,
+        install_observation: Some(capyctl_agent::engine_install::ResourceObservation {
+            memory_total: 64 << 30,
+            memory_available: 64 << 30,
+            disk_available: 64 << 30,
+        }),
         target: Target {
             engines: capyctl_config::test_support::host_engines_path(&document),
             role_document: document,

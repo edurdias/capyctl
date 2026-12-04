@@ -230,6 +230,20 @@ impl App {
         self.management.clone()
     }
 
+    /// Inject a resource sample before activating the standalone listeners.
+    pub fn with_installation_observation(
+        self,
+        observation: capyctl_agent::engine_install::ResourceObservation,
+    ) -> Self {
+        self.installer_recovery
+            .as_ref()
+            .expect("configure installation observations before binding listeners")
+            .observation
+            .set(observation)
+            .expect("installation observations are configured once");
+        self
+    }
+
     /// Bind both listeners before activating installer inspection or admission.
     pub async fn bind_listeners(
         &mut self,
@@ -2772,6 +2786,7 @@ async fn start_standalone_in(
                 owner: owner.clone(),
                 inspections: supervision.installer_inspections(),
                 recovery: Default::default(),
+                observation: Default::default(),
             }))
         }
         _ => None,

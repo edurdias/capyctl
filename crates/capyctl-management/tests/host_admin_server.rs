@@ -59,6 +59,14 @@ fn now() -> i64 {
     capyctl_protocol::now_unix_ms() / 1000
 }
 
+fn install_observation() -> capyctl_agent::engine_install::ResourceObservation {
+    capyctl_agent::engine_install::ResourceObservation {
+        memory_total: 64 << 30,
+        memory_available: 64 << 30,
+        disk_available: 64 << 30,
+    }
+}
+
 fn directory() -> tempfile::TempDir {
     let dir = tempfile::tempdir_in(std::env::var_os("HOME").unwrap()).unwrap();
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -483,6 +491,7 @@ fn host_service(
     let document = dir.join("etc/host.yaml");
     Arc::new(HostAdminService {
         host_id,
+        install_observation: Some(install_observation()),
         target: Target {
             engines: capyctl_config::test_support::host_engines_path(&document),
             role_document: document,
@@ -1315,11 +1324,12 @@ async fn held_installation_lock_does_not_exhaust_remote_administration_slots() {
         }
     }
     async fn install(target: &Target, host: &str, request: Value) -> Value {
-        capyctl_agent::engine_install::service::execute_with_usage(
+        capyctl_agent::engine_install::service::execute_observed(
             target,
             host,
             request,
-            capyctl_agent::engine_install::Usage::default(),
+            Some(capyctl_agent::engine_install::Usage::default()),
+            Some(install_observation()),
         )
         .await
         .unwrap()

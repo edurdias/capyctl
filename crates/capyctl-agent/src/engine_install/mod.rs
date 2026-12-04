@@ -164,6 +164,15 @@ impl Cancellation {
     }
 }
 
+/// A trusted caller's resource sample, separate from immutable install consent.
+/// Without an injected sample, admission reads current host/cgroup headroom.
+#[derive(Clone, Copy, Debug)]
+pub struct ResourceObservation {
+    pub memory_total: u64,
+    pub memory_available: u64,
+    pub disk_available: u64,
+}
+
 /// The caller supplies current host policy and separate deployment commitments.
 /// Neither a spec nor an installation grants registration or launch authority.
 #[derive(Clone)]
@@ -172,6 +181,7 @@ pub struct Worker {
     inputs: Arc<dyn InputProvider>,
     reserve: u64,
     deployment_commitments: u64,
+    observation: Option<ResourceObservation>,
 }
 impl Worker {
     pub fn new(
@@ -185,8 +195,14 @@ impl Worker {
             inputs,
             reserve,
             deployment_commitments,
+            observation: None,
         }
     }
+    pub fn with_observation(mut self, observation: ResourceObservation) -> Self {
+        self.observation = Some(observation);
+        self
+    }
+
     /// Remeasure facts without importing any engine or invoking metadata hooks.
     /// Pure S2 preview still executes nothing; this execution-side measurement
     /// is deliberately separate from it.
@@ -322,8 +338,18 @@ impl Worker {
                     .saturating_add(job.limits.disk.saturating_sub(dir.disk_bytes()?));
             }
         }
-        limits::headroom(self.reserve, charges, plan.limits.memory)?;
-        limits::disk_headroom(&host.install_root, disk_reservations, plan.limits.disk)?;
+        limits::headroom(
+            self.reserve,
+            charges,
+            plan.limits.memory,
+            self.observation.map(|sample| sample.memory_available),
+        )?;
+        limits::disk_headroom(
+            &host.install_root,
+            disk_reservations,
+            plan.limits.disk,
+            self.observation.map(|sample| sample.disk_available),
+        )?;
         root.create_dir(relative)?;
         let dir = safe_fs::Directory::open(&directory)?;
         dir.write(Path::new(".lock"), b"")?;

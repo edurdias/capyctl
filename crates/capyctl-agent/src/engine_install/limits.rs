@@ -83,7 +83,18 @@ pub fn delegated_parent() -> Option<PathBuf> {
     };
     Scope::create(&path, &probe, &limits).ok().map(|_| path)
 }
-pub fn headroom(reserve: u64, charges: u64, requested: u64) -> Result<()> {
+pub fn headroom(reserve: u64, charges: u64, requested: u64, observed: Option<u64>) -> Result<()> {
+    let available = match observed {
+        Some(available) => available,
+        None => memory_headroom()?,
+    };
+    if available.saturating_sub(reserve).saturating_sub(charges) < requested {
+        return Err(Error::refuse("insufficient_memory_headroom"));
+    }
+    Ok(())
+}
+
+fn memory_headroom() -> Result<u64> {
     let text = std::fs::read_to_string("/proc/meminfo")?;
     let mut available = text
         .lines()
@@ -97,10 +108,7 @@ pub fn headroom(reserve: u64, charges: u64, requested: u64) -> Result<()> {
     if let Some(parent) = current_parent() {
         available = hierarchy_headroom(Path::new("/sys/fs/cgroup"), &parent, available)?;
     }
-    if available.saturating_sub(reserve).saturating_sub(charges) < requested {
-        return Err(Error::refuse("insufficient_memory_headroom"));
-    }
-    Ok(())
+    Ok(available)
 }
 
 fn current_parent() -> Option<PathBuf> {
@@ -151,7 +159,23 @@ fn hierarchy_headroom(root: &Path, current: &Path, mut available: u64) -> Result
     Err(Error::refuse("memory_headroom_unknown"))
 }
 
-pub fn disk_headroom(root: &Path, reserved: u64, requested: u64) -> Result<()> {
+pub fn disk_headroom(
+    root: &Path,
+    reserved: u64,
+    requested: u64,
+    observed: Option<u64>,
+) -> Result<()> {
+    let available = match observed {
+        Some(available) => available,
+        None => disk_available(root)?,
+    };
+    if available.saturating_sub(reserved) < requested {
+        return Err(Error::refuse("insufficient_disk_headroom"));
+    }
+    Ok(())
+}
+
+fn disk_available(root: &Path) -> Result<u64> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(root.as_os_str().as_bytes())
         .map_err(|_| Error::refuse("install_root_unavailable"))?;
@@ -159,11 +183,7 @@ pub fn disk_headroom(root: &Path, reserved: u64, requested: u64) -> Result<()> {
     if unsafe { libc::statvfs(path.as_ptr(), &mut facts) } != 0 {
         return Err(std::io::Error::last_os_error().into());
     }
-    let available = facts.f_bavail.saturating_mul(facts.f_frsize);
-    if available.saturating_sub(reserved) < requested {
-        return Err(Error::refuse("insufficient_disk_headroom"));
-    }
-    Ok(())
+    Ok(facts.f_bavail.saturating_mul(facts.f_frsize))
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

@@ -1,6 +1,12 @@
 //! T57: leaf-worker ownership and confinement evidence, always temporary/offline.
 use super::*;
 
+const OBSERVATION: ResourceObservation = ResourceObservation {
+    memory_total: 64 << 30,
+    memory_available: 64 << 30,
+    disk_available: 64 << 30,
+};
+
 fn job(path: &Path) -> Job {
     Job {
         schema_version: 1,
@@ -55,6 +61,7 @@ fn worker(home: &Path) -> Worker {
         0,
         0,
     )
+    .with_observation(OBSERVATION)
 }
 
 #[test] // T57: completed operations cannot retain busy consent through fork copies.

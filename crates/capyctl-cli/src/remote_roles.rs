@@ -1565,6 +1565,7 @@ async fn serve_host(
     updates.serve_host_admin(Arc::new(
         capyctl_agent::host_admin_remote::HostAdminService {
             host_id: host.clone(),
+            install_observation: None,
             target: capyctl_agent::host_admin::Target {
                 role_document: document.clone(),
                 kind: capyctl_agent::host_admin::RoleKind::Host,
