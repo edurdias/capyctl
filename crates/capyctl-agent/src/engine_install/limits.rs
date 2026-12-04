@@ -9,7 +9,7 @@ use std::{
         fd::{AsRawFd, FromRawFd},
         unix::{
             ffi::OsStrExt,
-            fs::{MetadataExt, OpenOptionsExt},
+            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
         },
     },
     path::{Path, PathBuf},
@@ -21,7 +21,7 @@ pub struct Scope {
 impl Scope {
     pub fn create(parent: &Path, id: &str, limits: &Limits) -> Result<Self> {
         let path = parent.join(format!("capyctl-install-{id}"));
-        std::fs::create_dir(&path)?;
+        std::fs::DirBuilder::new().mode(0o700).create(&path)?;
         let scope = Self { path };
         // ADR 0044 §4: delegation is usable only if escaped descendants can
         // also be killed. Opening without create never fabricates kernel support.

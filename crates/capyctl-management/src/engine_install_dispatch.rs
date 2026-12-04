@@ -1,7 +1,7 @@
 //! SPEC §7.2 / ADR 0044 §4: builds are independent ledger owners, never evictions.
 use crate::host_admin::Failure;
 use capyctl_config::effective::DomainMemory;
-use capyctl_controller::ownership::SharedCoordinatorState;
+use capyctl_controller::ownership::{OwnedCoordinatorState, SharedCoordinatorState};
 use capyctl_domain::resources::MemoryObservation;
 use capyctl_store::engine_install::EngineInstallUsage;
 use serde_json::{json, Value};
@@ -10,7 +10,7 @@ use std::{
     future::Future,
     path::PathBuf,
     pin::Pin,
-    sync::{Arc, LazyLock, Mutex, Weak},
+    sync::{Arc, LazyLock, Mutex, MutexGuard, TryLockError, Weak},
     time::Duration,
 };
 
@@ -49,9 +49,9 @@ impl InspectionTasks {
         self.cancel.send_replace(true);
     }
 
-    /// Finish inspections within the role's supervision bound, then abort and
-    /// join them. Already-running blocking ledger work must still finish: dropping
-    /// its waiter would otherwise leave an owned-state clone after shutdown.
+    /// Stop inspections within the role's supervision bound, then abort and
+    /// join them. Lock waiters stop on cancellation; transactions that already
+    /// hold the coordinator lock finish before their owned-state clones drop.
     pub async fn join(self, bound: Duration) -> usize {
         self.cancel();
         let mut tasks = std::mem::take(
@@ -101,15 +101,46 @@ impl InspectionSpawner {
 
     pub async fn blocking<T: Send + 'static>(
         &self,
-        task: impl FnOnce() -> T + Send + 'static,
+        owner: SharedCoordinatorState,
+        task: impl FnOnce(&OwnedCoordinatorState) -> T + Send + 'static,
     ) -> Result<T, Failure> {
         let (send, receive) = tokio::sync::oneshot::channel();
+        let cancel = self.cancel.clone();
         self.register(move |tasks| {
             tasks.spawn_blocking(move || {
-                let _ = send.send(task());
+                let result = lock_coordinator(&owner, &cancel).map(|owner| task(&owner));
+                let _ = send.send(result);
             });
         });
-        receive.await.map_err(failure)
+        receive.await.map_err(failure)?
+    }
+}
+
+/// Waiting for ownership is not a transaction. Cancellation may abandon that
+/// wait, but never ledger work after this guard has been returned.
+fn lock_coordinator<'a>(
+    owner: &'a SharedCoordinatorState,
+    cancel: &tokio::sync::watch::Receiver<bool>,
+) -> Result<MutexGuard<'a, OwnedCoordinatorState>, Failure> {
+    loop {
+        if *cancel.borrow() {
+            return Err(failure("Installation inspection is stopping"));
+        }
+        match owner.try_lock() {
+            Ok(guard) => {
+                // Shutdown may have arrived while ownership was being acquired.
+                if *cancel.borrow() {
+                    return Err(failure("Installation inspection is stopping"));
+                }
+                return Ok(guard);
+            }
+            Err(TryLockError::Poisoned(_)) => {
+                return Err(failure("Cannot access installation ledger"));
+            }
+            Err(TryLockError::WouldBlock) => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
     }
 }
 
@@ -197,10 +228,7 @@ async fn admit(
 ) -> Result<(), Failure> {
     // ADR 0044 §4: age is measured on receipt, independently of host clocks.
     let sampled_at_ms = capyctl_protocol::now_unix_ms();
-    inspections.blocking(move || {
-        let owner = owner
-            .lock()
-            .map_err(|_| failure("Cannot read installation ledger"))?;
+    inspections.blocking(owner, move |owner| {
         let store = owner.store();
         let policy = store
             .resource_policy(&host)
@@ -258,10 +286,7 @@ async fn usage(
     inspections: &InspectionSpawner,
 ) -> Result<EngineInstallUsage, Failure> {
     inspections
-        .blocking(move || {
-            let owner = owner
-                .lock()
-                .map_err(|_| failure("Cannot read installation usage"))?;
+        .blocking(owner, move |owner| {
             let store = owner.store();
             if let Some(publication) = store.host_publication(&host).map_err(failure)? {
                 let document: Value =
@@ -297,10 +322,7 @@ pub async fn settle(
     let disk = job["disk_bytes"].as_u64().unwrap_or(0);
     let id = id.to_owned();
     inspections
-        .blocking(move || {
-            let owner = owner
-                .lock()
-                .map_err(|_| failure("Cannot update installation ledger"))?;
+        .blocking(owner, move |owner| {
             owner
                 .store()
                 .settle_engine_install(&host, &id, verified, disk)
@@ -330,10 +352,8 @@ async fn reconcile_removal(
     let read_host = host.clone();
     let read_id = id.clone();
     let digest = inspections
-        .blocking(move || {
-            read_owner
-                .lock()
-                .map_err(|_| failure("Cannot read installation fence"))?
+        .blocking(read_owner, move |owner| {
+            owner
                 .store()
                 .pending_engine_uninstall_digest(&read_host, &read_id)
                 .map_err(failure)
@@ -357,10 +377,8 @@ async fn reconcile_removal(
         && job["uninstall_pending"].as_bool() == Some(false)
     {
         inspections
-            .blocking(move || {
+            .blocking(owner, move |owner| {
                 owner
-                    .lock()
-                    .map_err(|_| failure("Cannot release installation fence"))?
                     .store()
                     .release_engine_uninstall(&host, &id, &digest)
                     .map_err(failure)
@@ -458,10 +476,8 @@ fn watch(
                 let host = host.clone();
                 let id = id.clone();
                 let ended = tasks
-                    .blocking(move || {
+                    .blocking(owner, move |owner| {
                         owner
-                            .lock()
-                            .ok()?
                             .store()
                             .engine_install_charges(&host)
                             .ok()
@@ -492,10 +508,7 @@ pub async fn resume(
     let read_owner = owner.clone();
     let read_host = host.clone();
     let (charges, removals) = inspections
-        .blocking(move || {
-            let owner = read_owner
-                .lock()
-                .map_err(|_| failure("Cannot read installation ledger"))?;
+        .blocking(read_owner, move |owner| {
             Ok::<_, Failure>((
                 owner
                     .store()
@@ -579,10 +592,8 @@ pub async fn execute(
         let ended_host = host.clone();
         let ended_id = id.clone();
         let ended = inspections
-            .blocking(move || {
-                ended_owner
-                    .lock()
-                    .map_err(|_| failure("Cannot read installation ledger"))?
+            .blocking(ended_owner, move |owner| {
+                owner
                     .store()
                     .engine_install_verified_end(&ended_host, &ended_id)
                     .map_err(failure)
@@ -600,10 +611,8 @@ pub async fn execute(
         let read_owner = owner.clone();
         let read_host = host.clone();
         let prior = inspections
-            .blocking(move || {
-                read_owner
-                    .lock()
-                    .map_err(|_| failure("Cannot read installation ledger"))?
+            .blocking(read_owner, move |owner| {
+                owner
                     .store()
                     .engine_install_charges(&read_host)
                     .map_err(failure)
@@ -681,10 +690,7 @@ pub async fn execute(
             let read_id = id.clone();
             let claim_digest = digest.clone();
             usage = inspections
-                .blocking(move || {
-                    let owner = read_owner
-                        .lock()
-                        .map_err(|_| failure("Cannot fence installation removal"))?;
+                .blocking(read_owner, move |owner| {
                     owner
                         .store()
                         .claim_engine_uninstall(&read_host, &read_id, &directory, &claim_digest)

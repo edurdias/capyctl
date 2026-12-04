@@ -88,6 +88,10 @@ Cancellation waits for verified worker exit before releasing the build's memory;
 uncertain ownership keeps the charge. Retained installation and diagnostic bytes
 keep their disk accounting until removal.
 
+Stopping inspection sends no build-cancel request and retains unsettled charges.
+Stopping the host or standalone process can interrupt its local build; restart
+reconciles the retained charge.
+
 Installation admission refuses while a deployment on that host is initializing.
 The reverse is not enforced: a model start is not held back by a running
 installer. On a small machine, do not start a model during installation or run

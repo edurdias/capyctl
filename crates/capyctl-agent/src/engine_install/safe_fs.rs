@@ -534,7 +534,8 @@ fn mkdir(parent: &File, name: &CStr) -> io::Result<()> {
     if unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(())
+    // The umask can only clear bits; the exact mode must not depend on it.
+    open_dir(parent, name)?.set_permissions(std::fs::Permissions::from_mode(0o700))
 }
 
 fn check_private(directory: &File) -> io::Result<()> {

@@ -915,6 +915,86 @@ async fn shutdown_joins_resume_stalled_on_host_reply() {
     OwnedCoordinatorState::open(temp.path()).unwrap();
 }
 
+// T58 / ADR 0044 §4: a lock waiter owns no transaction. Shutdown must join it
+// while the mutex remains held, preserving both the charge and removal fence.
+#[tokio::test]
+async fn shutdown_cancels_ledger_lock_wait_without_settling_charge() {
+    let (temp, owner) = owner();
+    let (inspection_tasks, inspections) = inspections();
+    policy(&owner);
+    admit(
+        owner.clone(),
+        "host-a".into(),
+        json!({"operation_id":"build-a","limits":{"memory":300,"disk":1000}}),
+        json!({"memory_total":1000,"memory_available":1000,"disk_available":10000}),
+        &inspections,
+    )
+    .await
+    .unwrap();
+    owner
+        .lock()
+        .unwrap()
+        .store()
+        .claim_engine_uninstall(
+            "host-a",
+            "build-a",
+            std::path::Path::new("/home/me/installs/build-a"),
+            "remove-digest",
+        )
+        .unwrap();
+    let locked_owner = owner.clone();
+    let (locked, lock_observed) = tokio::sync::oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let _guard = locked_owner.lock().unwrap();
+        locked.send(()).unwrap();
+        released.recv_timeout(Duration::from_secs(3)).unwrap();
+    });
+    lock_observed.await.unwrap();
+    let waiting_owner = owner.clone();
+    let waiting = inspections.clone();
+    inspections.spawn(async move {
+        let _ = settle(
+            waiting_owner,
+            "host-a".into(),
+            json!({"job":{
+                "operation_id":"build-a","state":"uninstalled",
+                "charged":false,"disk_bytes":0
+            }}),
+            &waiting,
+        )
+        .await;
+    });
+    // Let the blocking settlement start waiting for the held mutex.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let shutdown = tokio::time::timeout(
+        Duration::from_millis(250),
+        inspection_tasks.join(Duration::from_millis(25)),
+    )
+    .await;
+    // Release only after observing the deadline result, including on failure.
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    shutdown.expect("a mutex waiter must not outlive the shutdown bound");
+    assert_eq!(Arc::strong_count(&owner), 1);
+    drop(owner);
+    let reopened = OwnedCoordinatorState::open(temp.path()).unwrap();
+    let charges = reopened.store().engine_install_charges("host-a").unwrap();
+    assert_eq!(charges[0].memory, 300);
+    assert_eq!(charges[0].disk, 1000);
+    assert!(!reopened
+        .store()
+        .engine_install_verified_end("host-a", "build-a")
+        .unwrap());
+    assert_eq!(
+        reopened
+            .store()
+            .pending_engine_uninstalls("host-a")
+            .unwrap(),
+        ["build-a"]
+    );
+}
+
 // T58 / ADR 0015 invariant 6: aborting an inspector cannot detach its blocking
 // ledger job. Shutdown returns only after that job releases its owned-state clone.
 #[tokio::test]
@@ -927,15 +1007,10 @@ async fn shutdown_waits_for_in_flight_blocking_ledger_work() {
     let blocked_inspections = inspections.clone();
     inspections.spawn(async move {
         let _ = blocked_inspections
-            .blocking(move || {
+            .blocking(blocked_owner, move |owner| {
                 entered.send(()).unwrap();
                 released.recv_timeout(Duration::from_secs(3)).unwrap();
-                blocked_owner
-                    .lock()
-                    .unwrap()
-                    .store()
-                    .engine_install_charges("host-a")
-                    .unwrap()
+                owner.store().engine_install_charges("host-a").unwrap()
             })
             .await;
     });

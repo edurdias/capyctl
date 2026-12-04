@@ -6,7 +6,7 @@ use std::{
     collections::BTreeMap,
     fs::OpenOptions,
     io::{Read, Write},
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -90,12 +90,15 @@ impl HttpInputs {
     }
 }
 fn output(path: &Path) -> Result<std::fs::File> {
-    Ok(OpenOptions::new()
+    let file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)?)
+        .open(path)?;
+    // The umask can only clear bits; the exact mode must not depend on it.
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    Ok(file)
 }
 #[async_trait]
 impl InputProvider for HttpInputs {
@@ -197,7 +200,6 @@ impl InputProvider for LocalInputs {
 /// Read-only strict confinement prerequisites, not a claim that namespaces have
 /// already been exercised. Confirmed execution still probes actual confinement.
 pub fn sandbox_prerequisites_available() -> bool {
-    use std::os::unix::fs::PermissionsExt;
     std::fs::metadata("/usr/bin/bwrap")
         .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
         && std::fs::read_to_string("/proc/sys/user/max_user_namespaces")

@@ -58,10 +58,11 @@ compatibility. Before starting it, run `capyctl preflight --state-dir DIRECTORY
 66 for published 0.2.1, 67 with this feature. Back up stopped state first;
 after migration, rollback requires that backup, not just the old binary.
 
-Role shutdown cancels and joins installation resume/watch tasks and waits for
-their already-started ledger work before releasing controller ownership.
-It does not cancel an installation worker or clear an unsettled charge.
-The next role reconciles those durable operations.
+Role shutdown cancels and joins installation resume/watch tasks. Tasks waiting
+for the coordinator lock give up; ledger transactions that have begun finish
+before controller ownership is released. Stopping inspection sends no build-cancel
+request and does not clear an unsettled charge. Stopping the host or standalone
+process can interrupt its local build; restart reconciles the retained charge.
 
 Strict interpreter artifacts currently require an uncompressed tar archive
 without links. Usual compressed standalone-interpreter distributions cannot

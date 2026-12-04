@@ -61,6 +61,12 @@ The initial product does not install drivers, compile kernels, quantize checkpoi
 
 The kernel-compilation exclusion has one narrow exception: an owner may explicitly select and confirm user-local installation of an engine and building that engine's kernels, including cold-start JIT. This does not authorize driver, system-package or CUDA-toolkit installation, privilege elevation, implicit engine installation, automatic upgrades or checkpoint quantization. Installation, registration-and-approval, and deployment remain separate actions (ADR 0044).
 
+Stopping installation inspection sends no build-cancel request and retains
+unsettled charges. Stopping the host or standalone process can interrupt its
+local build; restart reconciles the retained charge. Role shutdown cancels
+coordinator-lock waiters, but joins ledger transactions that have begun before
+coordinator teardown and release of controller ownership.
+
 llama-swap and NVIDIA PAIR are reference projects, not dependencies or the implementation base. Do not position CapyCTL merely as the first router with unloading or sleep. Any later integration must establish one lifecycle owner rather than letting two controllers manage the same engine.
 
 Do not turn one initialized base-model engine into an arbitrary different architecture by swapping a model name. Separate runtime configurations are separate deployments. Adapter-specific LoRA support or compatible weight-update use cases are later features, not a substitute for this ownership model.

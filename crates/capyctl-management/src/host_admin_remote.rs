@@ -50,7 +50,7 @@ impl RemoteHostAdmin {
                 let owner = running.owner.clone();
                 let hosts = running
                     .inspections
-                    .blocking(move || owner.lock().ok()?.store().enrolled_hosts().ok())
+                    .blocking(owner, |owner| owner.store().enrolled_hosts().ok())
                     .await
                     .ok()
                     .flatten()

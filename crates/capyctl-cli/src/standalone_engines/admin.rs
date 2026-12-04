@@ -126,10 +126,7 @@ impl HostAdminSource for StandaloneAdmin {
                     let document = self.control.host.document();
                     let record_host = host_id.clone();
                     self.inspections
-                        .blocking(move || {
-                            let owner = owner
-                                .lock()
-                                .map_err(|_| invalid("Cannot read installation usage"))?;
+                        .blocking(owner, move |owner| {
                             owner
                                 .store()
                                 .record_engine_install_profiles(&record_host, &document)
