@@ -44,7 +44,7 @@ def free_port():
         return listener.getsockname()[1]
 
 
-def audit(binary, python, exercise_jobs=False):
+def audit(binary, python, exercise_jobs=False, audit_memory=None):
     binary = Path(binary).resolve()
     source_commit = binary.with_name("source-commit").read_text().strip()
     version = subprocess.check_output([python, "-c", "import platform; print(platform.python_version())"], text=True).strip()
@@ -73,8 +73,10 @@ def audit(binary, python, exercise_jobs=False):
         # No interpreter facts are invented: this checks the protocol using the
         # actual local interpreter, not qualification of the rental's Python.
         spec["python"]["version"] = version
+        if audit_memory is not None:
+            spec["build"]["limits"]["memory"] = audit_memory
         description, strict, changed = (root / name for name in ("description.json", "strict.json", "changed.json"))
-        effective_description = source_description if declared_python == version else json.dumps(spec).encode()
+        effective_description = source_description if declared_python == version and audit_memory is None else json.dumps(spec).encode()
         description.write_bytes(effective_description)
         spec["install"]["mode"] = "strict"
         strict.write_text(json.dumps(spec))
@@ -139,6 +141,7 @@ def audit(binary, python, exercise_jobs=False):
             binary_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
         report = {"ready": False, "reason": "audit did not reach confirmation checking",
                   "jobs_exercised": exercise_jobs, "source_commit": source_commit,
+                  "audit_memory_override": audit_memory,
                   "description_sha256": hashlib.sha256(source_description).hexdigest(),
                   "effective_description_sha256": hashlib.sha256(effective_description).hexdigest(),
                   "python": version, "binary_sha256": binary_sha256, "commands": rows}
@@ -240,9 +243,12 @@ def main():
     parser.add_argument("--python", default=shutil.which("python3.12") or sys.executable)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--exercise-jobs", action="store_true", help="confirm fresh plans, observe active jobs, cancel and inspect removal")
+    parser.add_argument("--audit-memory", help="override memory only for non-executing local protocol checks")
     args = parser.parse_args()
+    if args.audit_memory is not None and args.exercise_jobs:
+        parser.error("--audit-memory cannot admit installation jobs")
     try:
-        report = audit(args.binary, args.python, args.exercise_jobs)
+        report = audit(args.binary, args.python, args.exercise_jobs, args.audit_memory)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         report = {"ready": False, "reason": redact(str(error), [str(Path.home())], [socket.gethostname()]), "commands": []}
     args.out.write_text(json.dumps(report, indent=2) + "\n")

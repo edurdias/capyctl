@@ -226,7 +226,7 @@ if [ "$WITH_INSTALL" = 1 ]; then
   grep -qx "$FEATURE_COMMIT" "$(dirname "$FEATURE")/source-commit" || { echo 'Feature commit differs from prepared description'; exit 1; }
   # Run before any SSH action. This repeats the private local protocol audit;
   # PLAN.md also requires it before creating a billable machine.
-  python3 "$HERE/install_audit.py" --binary "$FEATURE" --out "$OUT/installer-local-audit.json" || {
+  python3 "$HERE/install_audit.py" --binary "$FEATURE" --audit-memory 512MiB --out "$OUT/installer-local-audit.json" || {
     echo 'Local installer protocol audit failed; no remote work will be launched' >&2; exit 1;
   }
 fi

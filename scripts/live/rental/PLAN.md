@@ -585,14 +585,14 @@ and the effective description hash rather than inventing interpreter facts.
 Canonical `sha256:<lowercase hex>` digests and bare lowercase hex are accepted;
 changed bytes and unknown valid digests must reach `confirmation_stale`.
 
-If a busy workstation's memory admission masks the changed-input refusal, use
-a private audit-only copy with a smaller memory request that fits **after the
-role's free reserve**. Check both digest spellings for `confirmation_stale`
-(exit 2), and retain that copy and its effective hash separately. Do not lower
-the real rental description's 12 GiB request or claim this proves its capacity.
-The driver still repeats the ordinary audit with the real description before
-SSH; let local test pressure clear before that gate. A laptop capacity refusal
-does not establish a problem with the selected rental machine.
+The driver uses `--audit-memory 512MiB` for its non-executing local protocol
+gate. That changes only the audit's private copy, alongside its recorded local
+Python version; both original and effective description hashes are retained.
+Both digest spellings must return `confirmation_stale` (exit 2). The option
+cannot be combined with `--exercise-jobs`. The real rental description remains
+at 12 GiB, and this local check does not prove remote capacity. Available laptop
+memory must still cover the small request plus the role's free reserve. A
+laptop capacity refusal does not establish a problem with the rental machine.
 
 The description keeps wheel-only installation. It explicitly stages the
 `cuda-tile==1.6.0rc5` CPython 3.12/x86_64 wheel from NVIDIA as a hashed install
@@ -625,7 +625,7 @@ hour-long deadline.
 ```bash
 FEATURE_COMMIT=$(cat scripts/live/rental/feature-source-commit)
 FEATURE_BINARY="$HOME/.cache/capyctl-agent-tmp/rental-prep/bin-${FEATURE_COMMIT:0:8}/capyctl"
-python3 scripts/live/rental/install_audit.py --binary "$FEATURE_BINARY" \
+python3 scripts/live/rental/install_audit.py --binary "$FEATURE_BINARY" --audit-memory 512MiB \
   --out "$HOME/.cache/capyctl-agent-tmp/rental-prep/installer-local-audit.json" || exit 1
 bash scripts/live/rental/run.sh --dry-run --only-d \
   --install-binary "$FEATURE_BINARY" --max-seconds 5400

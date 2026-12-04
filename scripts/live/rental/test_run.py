@@ -392,5 +392,15 @@ if args.endswith(' complete c'):
         self.assertNotIn('rsync ', self.calls())
         self.assertTrue((self.out / 'installer-local-audit.json').exists())
 
+    def test_audit_only_memory_cannot_admit_build_jobs(self):
+        report = self.root / 'not-created.json'
+        result = subprocess.run(['python3', str(HERE / 'install_audit.py'),
+                                 '--binary', '/home/me/not-used', '--out', str(report),
+                                 '--audit-memory', '512MiB', '--exercise-jobs'],
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('--audit-memory cannot admit installation jobs', result.stderr)
+        self.assertFalse(report.exists())
+
 if __name__ == '__main__':
     unittest.main()

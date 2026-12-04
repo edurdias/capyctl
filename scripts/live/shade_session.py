@@ -56,6 +56,25 @@ def delete_rental(instance, output):
     return False
 
 
+def signal_owned_group(child, started, signum):
+    """Signal only our unreaped child and the detached group it still leads."""
+    pid = child.pid
+    if type(pid) is not int or pid <= 1 or pid == os.getpid() or pid == os.getpgrp():
+        raise ValueError("refusing unsafe supervisor process group")
+    if child.poll() is not None:
+        return
+    fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    if (fields[19] != started or int(fields[1]) != os.getpid()
+            or Path(f"/proc/{pid}").stat().st_uid != os.geteuid()
+            or os.getpgid(pid) != pid or os.getsid(pid) != pid):
+        raise ValueError("supervisor child identity changed; refusing signal")
+    # Unreaped direct children cannot have their pid reused before our wait.
+    try:
+        os.killpg(pid, signum)
+    except ProcessLookupError:
+        pass
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--instance", required=True, type=lambda value: str(uuid.UUID(value)))
@@ -83,16 +102,17 @@ def main():
         record(args.out / "supervisor.json", state)
         with (args.out / "session.log").open("ab", buffering=0) as log:
             child = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            started = Path(f"/proc/{child.pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
             deadline = time.monotonic() + args.max_seconds
             while child.poll() is None and not stopping and time.monotonic() < deadline:
                 time.sleep(1)
             if child.poll() is None:
                 state["reason"] = "signal" if stopping else "deadline"
-                os.killpg(child.pid, signal.SIGTERM)
+                signal_owned_group(child, started, signal.SIGTERM)
                 try:
                     child.wait(timeout=120)  # let the runner make its final evidence copy
                 except subprocess.TimeoutExpired:
-                    os.killpg(child.pid, signal.SIGKILL)
+                    signal_owned_group(child, started, signal.SIGKILL)
                     child.wait()
                 code = 124
             else:
