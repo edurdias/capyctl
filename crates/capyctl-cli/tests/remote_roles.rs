@@ -1063,6 +1063,86 @@ fn a_host_whose_device_domain_no_gpu_backs_refuses_to_start() {
     assert!(!stderr.contains("join host"), "{stderr}");
 }
 
+// T03 T26 (issue 384): a host whose document declares a device domain, started
+// where `nvidia-smi` gives no usable reading, asks again for its bounded time
+// and then refuses `device_unobserved`, exit 4 (which the units restart), not
+// as a machine with no GPU (exit 2, never restarted). The document is the one
+// `init host` generated on a machine with a card, as written: it states no
+// `model_store`, which the resolved policy needs, and the declaration is found
+// all the same. The refusal comes under identity custody and before anything
+// else is written: all that is left is the identity directory and its lock.
+// The reading is a pinned malformed one (a failed run) and the retry window is
+// shortened by the debug-only test setting, so nothing here waits.
+#[test]
+fn a_host_that_declares_a_device_domain_and_cannot_read_its_gpus_refuses_untouched() {
+    let temp = root();
+    let state = temp.path().join("host-state");
+    let card =
+        "0, GPU-00000000-2222-3333-4444-555555555555, 00000000:01:00.0, RTX, 16376, 1536, 14840";
+    let output = temp.path().join("generated.json");
+    let initialized = output_within(
+        support::capyctl()
+            .args(["init", "host", "--output", output.to_str().unwrap()])
+            .env("CAPYCTL_STATE_DIR", temp.path().join("template-state"))
+            .env(capyctl_agent::gpu_memory::TEST_PINNED_GPU_ENV, card),
+        REFUSAL_BOUND,
+    );
+    assert!(
+        initialized.status.success(),
+        "{}",
+        String::from_utf8_lossy(&initialized.stderr)
+    );
+    let mut host: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&output).unwrap()).unwrap();
+    assert!(
+        host["resource_policy"]["domains"]["gpu0"]["memory"] == "device"
+            && host.get("model_store").is_none(),
+        "the generated document declares a card and no model_store: {host}"
+    );
+    host["state_dir"] = serde_json::json!(state);
+    host["identity_dir"] = serde_json::json!(state.join("identity"));
+    let config = temp.path().join("host.json");
+    fs::write(&config, host.to_string()).unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+    let refused = output_within(
+        support::capyctl()
+            .args(["start", "host", "--config", config.to_str().unwrap()])
+            .env("CAPYCTL_STATE_DIR", &state)
+            .env(
+                capyctl_agent::gpu_memory::TEST_PINNED_GPU_ENV,
+                "not a gpu row",
+            )
+            .env(
+                capyctl_agent::gpu_memory::TEST_BOOT_RETRY_WINDOW_MS_ENV,
+                "200",
+            )
+            .env_remove("CAPYCTL_VLLM_BIN")
+            .env_remove("CAPYCTL_SGLANG_BIN"),
+        REFUSAL_BOUND,
+    );
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(4), "{stderr}");
+    assert!(stderr.contains("device_unobserved"), "{stderr}");
+    assert!(stderr.contains("nvidia-smi"), "{stderr}");
+    fn listing(dir: &Path, root: &Path, out: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            out.push(path.strip_prefix(root).unwrap().display().to_string());
+            if path.is_dir() {
+                listing(&path, root, out);
+            }
+        }
+    }
+    let mut left = Vec::new();
+    listing(&state, &state, &mut left);
+    left.sort();
+    assert_eq!(
+        left,
+        ["identity", "identity/identity.lock"],
+        "a refused host start left more than the identity lock"
+    );
+}
+
 /// A host document `init host` wrote, repointed at `state` (a directory that
 /// need not exist), as JSON the tests can edit.
 fn generated_host_document(temp: &Path, state: &Path) -> serde_json::Value {

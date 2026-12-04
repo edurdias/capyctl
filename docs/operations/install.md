@@ -97,7 +97,7 @@ lists those codes, plus CLI exit codes an operator is likely to meet; the
 |---|---|---|---|
 | 2 | Invalid configuration, including a standalone state directory started under another hostname (`host_name_changed`) | all | Fix the role document (`capyctl validate config`); for `host_name_changed`, start under the hostname the message names (see "Running in a container"). |
 | 3 | Unauthorized | all | Fix the identity or credentials. |
-| 4 | Insufficient resources, including a GPU that cannot hold the deployment (`insufficient_device_memory`), no machine with enough identical GPUs (`insufficient_gpus`) or a GPU with no fresh reading (`device_unobserved`) | none: a CLI command's exit | Free memory, use a smaller or quantized checkpoint, spread the model with the `topology` the message names, or wait for the GPU to be observed. |
+| 4 | Insufficient resources, including a GPU that cannot hold the deployment (`insufficient_device_memory`), no machine with enough identical GPUs (`insufficient_gpus`) or a GPU with no fresh reading (`device_unobserved`); a standalone or host role also exits 4 at start when its state or document declares a card and `nvidia-smi` gave no reading that shows one | none: a role that exits 4 is restarted | Free memory, use a smaller or quantized checkpoint, spread the model with the `topology` the message names, or wait for the GPU to be observed; for a role that refused to start, see "A card that is not ready at boot". |
 | 5 | Unsupported, including state written by a newer CapyCTL (`store_from_newer_version`), and on GPUs `unsupported_gpu_topology`, `multi_gpu_unsupported`, `multi_gpu_mixed_devices`, `tensor_parallel_indivisible` and `host_backed_unavailable` | all | The newer binary or a restored backup (see "State and migrations"); for the GPU codes, see "Discrete NVIDIA GPUs". |
 | 14 | The controller revoked this host (`host_revoked`) | host | Recovery under the same identity (below). |
 | 15 | No allowed host is eligible for placement (`host_ineligible`) | none: a CLI command's exit (`start`), never a role's, so no unit lists it | Upgrade, undrain, reconnect or re-enroll the host the message names, then start again. |
@@ -532,6 +532,100 @@ moves the management listener with the variable rather than the document): `sudo
 `CAPYCTL_RUNTIME_DIR` (development) makes standalone run from that directory
 instead of the managed one.
 
+#### A card that is not ready at boot
+
+A role the service manager starts at boot can run before the NVIDIA driver
+answers. At start the role reads `nvidia-smi` once to learn the machine's
+memory shape (one `unified` domain, or a `system` domain plus one domain per
+card). A reading that never came says nothing about the machine, and what the
+role does about it depends on whether the state it uses already requires a
+card. The decision is made under the controller lock before the role writes
+anything else (its generated document, credentials, store migrations, managed
+runtime), so a refused start leaves the state directory as the lock needs it:
+the directories, their permissions and `controller.lock`. One case differs: if
+the previous run did not stop cleanly and left a write-ahead log, the role has
+to open the store to recover it, which writes. The decision is then made after
+that recovery and any pending schema migration, still before the generated
+policy is migrated or a deployment is re-sized, and a missing generated
+document may have been written again by then. A store written by a newer
+CapyCTL is refused as that (exit 5) before any GPU is considered.
+
+| `nvidia-smi` | State requires a card (a stored generated policy with `gpuN` domains) | Nothing requires a card (first start, or a stored `unified` policy) |
+|---|---|---|
+| Answers with its GPUs | The answer decides. A changed shape (a card added, or an integrated GPU where a card was) replaces the generated policy once and re-sizes the deployments, with a notice (see "State and migrations"). | The answer decides, as above. |
+| Not found (not in `/usr/bin`, `/bin` or the role's `PATH`) | Refused: `device_unobserved`, exit 4. | Starts at once on the `unified` domain, with no warning: a machine without NVIDIA hardware. |
+| Found but this user cannot run it | Refused: `device_unobserved`, exit 4, without waiting. | Starts on the `unified` domain with a warning that names the failed reading. |
+| Runs but fails, runs longer than 10 s, or prints nothing usable (this includes `No devices were found` with exit status 6 or 9) | Asked again every second for 30 s (at most about 40 s counting a try already running), then refused: `device_unobserved`, exit 4. | One try, then starts on the `unified` domain with a warning that names the failed reading. |
+
+A refusal names the failed telemetry and says what to do; this attempt did not
+replace the stored policy. The packaged units restart a role that exits 4
+(`Restart=on-failure`; 4 is not in `RestartPreventExitStatus=`) after 5 s, so a
+role refused because the card is not ready comes up by itself once it answers.
+To find the cause, run `nvidia-smi` as the service user (`sudo -u capyctl
+nvidia-smi`) and check that the driver module is loaded.
+
+The readings that justify the policy later in the same start (the check of the
+stored policy, its publication) are taken when they are needed, never reused
+from the boot reading: the generated policy accepts only a reading of the last
+2 s. If the card answered at boot but does not answer then, the role refuses the
+same way. When a migration was already needed and committed by that point, the
+message says so.
+
+A role that starts on the `unified` domain because the reading failed has not
+decided that the machine has no card, and stores nothing that says so. Restart
+it once `nvidia-smi` answers: a reading that shows a card then replaces the
+generated policy, stopping the engines held under the old one with verified
+cleanup first. One exception: if the device inventory was also unavailable at
+that first start, the role saved its state under the name `standalone`, and the
+later start, which finds the hostname, is refused `host_name_changed` (exit 2)
+before any migration; see "Running in a container" for what that refusal asks.
+
+Only an answer that shows the cards can change a stored policy that has `gpuN`
+domains. Losing sight of the tool (a `PATH` that no longer holds it, a missing
+execute permission) never does, and neither does `No devices were found`: a
+card that has not come up prints it too. So the role does not migrate by itself
+when the last card is removed on purpose, and nothing can state it in place: no
+command changes a generated policy, no setting states the shape, and a role that
+refused to start cannot be drained. To state the removal, stop the engines the
+role left running (drain the role while it still runs, before the card is
+removed), keep the old state directory as it is, and start the role on a new,
+empty state directory (`CAPYCTL_STATE_DIR`); credentials and deployments are not
+carried over, so apply the deployments again. A host is different: it states its
+domains in its own document, which CapyCTL never rewrites, and an enrolled host's
+server refuses a document whose domains differ from the ones it recorded
+(`resource policy shape changed`, naming both). Removing the device domain from
+the document is therefore not enough: either keep stating the recorded domains,
+or drain the host and enrol it as a new host with a new name: the old name keeps
+its recorded shape.
+
+A host role whose document declares a device domain behaves alike: under its
+identity lock, before it writes anything else, it asks again for the same 30 s
+and then refuses with `device_unobserved` (exit 4, restarted by the unit),
+including when `nvidia-smi` is not found or cannot be run. A reading that
+answers is checked against the declaration (`device_policy_mismatch`, exit 2).
+A host that declares no device domain takes one bounded reading of 3 s and is
+otherwise unchanged. `capyctl init host` asks the same way and refuses to write
+a policy for an `nvidia-smi` that is installed but does not answer: a document
+written from that guess would keep it.
+
+**Unit ordering.** The packaged system units order themselves after
+`network-online.target` only, and the user units declare no ordering (a user
+manager cannot order against system units). No unit name for the driver is
+common to every installation (a driver package may or may not ship a persistence
+daemon unit), and the role waits and retries by itself where it matters, so the
+units are not ordered after the driver and no ordering is required. If your
+driver does run a persistence daemon as a system unit, a drop-in can order the
+role after it to shorten the wait:
+
+```ini
+# systemctl edit capyctl-standalone
+[Unit]
+After=nvidia-persistenced.service
+```
+
+`After=` on a unit that is not installed does nothing, and it does not start
+the daemon. A user unit cannot order itself after a system unit.
+
 #### Explicit standalone document
 
 `capyctl start standalone --config <file>` uses `<file>` as the role document
@@ -673,7 +767,11 @@ exit 5).
 
 **What standalone detects.** At start, standalone reads `nvidia-smi`. A GPU
 that reports no memory of its own is integrated, and the machine keeps the
-single `unified` domain. Otherwise it publishes two kinds of memory domain:
+single `unified` domain. A machine with no `nvidia-smi` also keeps it. A reading
+that never came is not read as a machine with no GPU: where the stored policy
+already has `gpuN` domains the role waits and then refuses, and where nothing
+requires a card it starts on the `unified` domain with a warning (see "A card
+that is not ready at boot"). Otherwise it publishes two kinds of memory domain:
 
 | Domain | Memory | Managed limit | Free reserve | Parked limit |
 |---|---|---|---|---|
@@ -882,7 +980,9 @@ launch, when the card has less free memory than the allocation needs (another
 program may be holding it). Use a smaller or quantized checkpoint, a smaller KV
 cache, or free the card. **`device_unobserved`** (exit 4) means `nvidia-smi`
 gave no fresh reading for that GPU; nothing new starts on it until it does, and
-running models keep their accounting.
+running models keep their accounting. A role whose state declares a card and
+that cannot get a reading that shows it at start refuses to start with the same
+code, and changes no stored policy or deployment.
 
 An enrolled host with a discrete GPU needs this release on both the server
 and the host. The host declares the capability `device_memory_domains`; the

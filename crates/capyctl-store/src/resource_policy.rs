@@ -1212,6 +1212,8 @@ impl From<StoredReceipt> for ResourcePolicyUpdate {
     }
 }
 
+mod device_requirement;
+pub use device_requirement::{stored_device_requirement_at, StoredDeviceRequirement};
 mod migration;
 pub use migration::{GeneratedPolicyMigration, PreviousPolicyCharge, ResolvedElsewhere};
 #[cfg(test)]

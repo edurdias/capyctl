@@ -376,7 +376,10 @@ fn implicit(root: &Path, role: &str) -> PathBuf {
 /// (`~/models`, downloads in `<model_store>/sources`, allowed; each settable
 /// three ways at start), and the resource policy is derived from this
 /// machine's memory and GPU shape exactly as standalone derives its own.
-fn host_template(root: &Path) -> Result<String, StructuredError> {
+fn host_template(
+    root: &Path,
+    shape: &capyctl_agent::gpu_memory::HostShape,
+) -> Result<String, StructuredError> {
     let mut document: Value =
         serde_json::from_str(&HostConfig::template(root)).map_err(|_| unavailable())?;
     if let Some(fields) = document.as_object_mut() {
@@ -386,18 +389,84 @@ fn host_template(root: &Path) -> Result<String, StructuredError> {
         .map_err(|_| error("Host memory inventory unavailable"))?
         .memory
         .capacity_bytes;
-    let sample = capyctl_agent::gpu_memory::sample();
-    let shape =
-        capyctl_agent::gpu_memory::shape(sample.as_ref()).map_err(|e| error(&e.to_string()))?;
     document["hardware_fingerprint"] = json!("capyctl-host");
     document["environment_fingerprint"] = json!("capyctl-host");
     document["resource_policy"] = crate::standalone_config::resource_policy(
         capacity,
         None,
-        &shape,
+        shape,
         capyctl_config::engine_settings::DEFAULT_ENGINE_PORTS,
     );
     serde_json::to_string_pretty(&document).map_err(|_| unavailable())
+}
+
+/// The shape `init host` derives its policy from (issue 384). A present
+/// `nvidia-smi` that does not answer, or cannot be run, is not a machine with
+/// no GPU, and a document written from that guess would keep it: it is refused
+/// as `device_unobserved` after the boot's retries. The blocking reading runs
+/// on a blocking thread, not in async dispatch.
+async fn host_init_shape() -> Result<capyctl_agent::gpu_memory::HostShape, StructuredError> {
+    let observation = tokio::task::spawn_blocking(|| {
+        capyctl_agent::gpu_memory::observe_at_boot(
+            &capyctl_agent::gpu_memory::observe_for_boot,
+            capyctl_agent::gpu_memory::boot_retry(),
+        )
+    })
+    .await
+    .map_err(|_| unavailable())?;
+    capyctl_agent::gpu_memory::shape(&observation).map_err(|e| error(&e.to_string()))
+}
+
+/// Whether a host document declares a device memory domain, read from the
+/// document alone: the resolved policy needs defaults a freshly generated
+/// document does not state yet (its `model_store`), and a declaration must not
+/// go unseen because an unrelated field is missing.
+fn declares_device_domain(document: &Value) -> bool {
+    document["resource_policy"]["domains"]
+        .as_object()
+        .is_some_and(|domains| {
+            domains
+                .values()
+                .any(|domain| domain["memory"].as_str() == Some("device"))
+        })
+}
+
+/// The boot reading of a host whose document declares a device domain, and the
+/// refusal that follows when it shows no GPU, before the host writes anything
+/// else (issue 384): the reading is asked again for the boot's bounded time,
+/// and a tool that is missing, cannot be run or never answers is
+/// `device_unobserved` (exit 4, which the units restart), not a machine with no
+/// GPU. A reading that answers is checked against the resolved policy by
+/// [`serve_host`] (`device_policy_mismatch`), once the document has its
+/// defaults. A host that declares no device domain reads nothing here and
+/// keeps its single bounded reading at its publication.
+async fn host_boot_gpu(
+    document: &Value,
+) -> Result<Option<capyctl_agent::gpu_memory::GpuObservation>, StructuredError> {
+    if !declares_device_domain(document) {
+        return Ok(None);
+    }
+    let observation = tokio::task::spawn_blocking(|| {
+        capyctl_agent::gpu_memory::observe_at_boot(
+            &capyctl_agent::gpu_memory::observe_for_boot,
+            capyctl_agent::gpu_memory::boot_retry(),
+        )
+    })
+    .await
+    .map_err(|_| unavailable())?;
+    if let Some(why) = observation.why_unread() {
+        return Err(error(&format!(
+            "device_unobserved: {why}, and this host's document declares a device domain, so \
+             the host cannot start from a guess about its GPUs. Make `nvidia-smi` answer \
+             (check the NVIDIA driver and the role's PATH), then start again; a service unit \
+             restarts the host by itself. `No devices were found` (exit status 6 or 9) is this \
+             case too: a card that has not come up prints it. If the card was removed on \
+             purpose, the document's device domain has to change, and an enrolled host \
+             must be drained and enrolled as a new host with a new name, because the \
+             server refuses a changed shape under the old one; see the install guide"
+        )));
+    }
+    Ok(Some(observation))
 }
 
 fn initialize(
@@ -405,13 +474,14 @@ fn initialize(
     role: InitTarget,
     output: &Path,
     held: Option<&IdentityDirectory>,
+    shape: Option<&capyctl_agent::gpu_memory::HostShape>,
 ) -> Result<Value, StructuredError> {
     if fs::symlink_metadata(output).is_ok() {
         return Err(error("Output already exists; nothing was overwritten"));
     }
     let text = match role {
         InitTarget::Server => ServerConfig::template(root),
-        InitTarget::Host => host_template(root)?,
+        InitTarget::Host => host_template(root, shape.ok_or_else(unavailable)?)?,
     };
     match role {
         InitTarget::Server => {
@@ -1243,6 +1313,7 @@ async fn serve_host(
     engines: PathBuf,
     storage: IdentityDirectory,
     identity_created: bool,
+    boot_gpu: Option<capyctl_agent::gpu_memory::GpuObservation>,
 ) -> Result<Value, StructuredError> {
     let resource_policy = config
         .document
@@ -1258,22 +1329,26 @@ async fn serve_host(
     // hosts too, including unified-memory hosts. A failed collector publishes
     // nothing; native entrypoint denials remain closed.
     let runtime_dir = config.runtime_dir.clone();
-    let (boot_gpu, device_inventory) = tokio::task::spawn_blocking(move || {
-        let sample = capyctl_agent::gpu_memory::sample();
-        let inventory = crate::device_inventory::collect(&runtime_dir, sample.as_ref());
-        (sample, inventory)
+    // ADR 0019 (discrete GPU design §2): a host that declares a device domain
+    // read its GPUs before it wrote anything ([`host_boot_gpu`]); that reading
+    // is checked against the declaration here, once the document has its
+    // defaults, and refuses to start on a mismatch. A host that declares none
+    // takes one bounded reading now, only to corroborate the inventory, and a
+    // failed one publishes no corroborated device ids.
+    let discrete = boot_gpu.is_some();
+    let (observation, device_inventory) = tokio::task::spawn_blocking(move || {
+        let observation = boot_gpu.unwrap_or_else(|| {
+            capyctl_agent::gpu_memory::observe_within(capyctl_agent::gpu_memory::BOUND)
+        });
+        let inventory = crate::device_inventory::collect(&runtime_dir, observation.sample());
+        (observation, inventory)
     })
     .await
     .map_err(|_| unavailable())?;
     crate::device_inventory::publish_host(&mut config.document, device_inventory.as_ref());
-    // ADR 0019 (discrete GPU design §2): a host that declares a device domain
-    // checks the declaration against the GPUs it observes (a bounded sample,
-    // off the async thread) before anything else, and refuses to start on a
-    // mismatch. Unified hosts still publish the placement inventory above.
-    let discrete = !capyctl_agent::device_domains::device_domains(&config.document).is_empty();
     if let Some(policy) = resource_policy.as_ref().filter(|_| discrete) {
-        let shape = capyctl_agent::gpu_memory::shape(boot_gpu.as_ref())
-            .map_err(|e| error(&e.to_string()))?;
+        let shape =
+            capyctl_agent::gpu_memory::shape(&observation).map_err(|e| error(&e.to_string()))?;
         capyctl_agent::device_domains::check_device_policy(policy, &shape)
             .map_err(|message| error(&message))?;
     }
@@ -1670,7 +1745,11 @@ pub async fn execute(invocation: &Invocation, root: &Path) -> Result<Value, Stru
                         },
                     )
                 });
-            initialize(root, *role, &output, None)
+            let shape = match role {
+                InitTarget::Host => Some(host_init_shape().await?),
+                InitTarget::Server => None,
+            };
+            initialize(root, *role, &output, None, shape.as_ref())
         }
         Command::Start(role @ (Role::Server | Role::Host)) => {
             let label = if *role == Role::Server {
@@ -1711,7 +1790,8 @@ pub async fn execute(invocation: &Invocation, root: &Path) -> Result<Value, Stru
             // identity or configuration before controller ownership.
             let source = if missing_config {
                 if *role == Role::Host {
-                    initialize(root, InitTarget::Host, &path, None)?;
+                    let shape = host_init_shape().await?;
+                    initialize(root, InitTarget::Host, &path, None, Some(&shape))?;
                     return Err(error("Created an offline host template; run join host with an invitation before starting"));
                 }
                 ServerConfig::template(root)
@@ -1807,6 +1887,7 @@ pub async fn execute(invocation: &Invocation, root: &Path) -> Result<Value, Stru
                         InitTarget::Server,
                         &path,
                         (config.identity_dir == root.join("identity")).then_some(&storage),
+                        None,
                     )?;
                 }
                 // Owner decision 2026-09-26: client commands run later on
@@ -1836,6 +1917,11 @@ pub async fn execute(invocation: &Invocation, root: &Path) -> Result<Value, Stru
                             "; run join host before startup",
                         )
                     })?;
+                // Issue 384: a host that declares a device domain reads its
+                // GPUs, and refuses, under custody and before anything below
+                // writes (registration migration, the discovery record, the
+                // managed runtime).
+                let boot_gpu = host_boot_gpu(&validated.document).await?;
                 // ADR 0018 §2: the host document merged with its `engines.yaml`,
                 // resolved by the same rule as `capyctl engine`.
                 let engines = host_engines(named.as_deref(), &validated.state_dir)?;
@@ -1892,7 +1978,15 @@ pub async fn execute(invocation: &Invocation, root: &Path) -> Result<Value, Stru
                 // machine without --config (`capyctl engine`, `config show`)
                 // finds this host's document.
                 crate::local_role::record_document(root, "host", named.as_deref());
-                serve_host(host, path.clone(), engines, storage, identity_created).await
+                serve_host(
+                    host,
+                    path.clone(),
+                    engines,
+                    storage,
+                    identity_created,
+                    boot_gpu,
+                )
+                .await
             }
         }
         Command::Join { join_file, recover } => {
