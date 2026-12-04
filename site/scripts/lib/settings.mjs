@@ -54,9 +54,8 @@ export function resolveSettings(env, installerRepo) {
 /** `path` (starting with "/") under the site's base path. */
 export const withBase = (base, path) => `${base}${path}`;
 
-/** The one install command the site shows. A pre-release is never GitHub's
- * "latest", so it is named. */
-export function installCommand(installUrl, version) {
+/** A published page pins the stable tag; the installer's default is latest. */
+export function installCommand(installUrl, tag) {
   const base = `curl -fsSL ${installUrl} | sh`;
-  return version.includes('-') ? `${base} -s -- --version v${version}` : base;
+  return tag ? `${base} -s -- --version ${tag}` : base;
 }
