@@ -73,8 +73,15 @@ release may migrate it beyond what any 0.2.x binary can read.
   removed in the next minor release, not restored in a later 0.2 patch.
 - **Live verification remains limited.**
   Before publication the release build served a request from one real
-  engine on one GB10, and the GPU-at-start refusal and its recovery were
-  exercised there once; neither covers other recipes, machines or drivers.
+  engine on one GB10. The GPU-at-start behaviour was exercised once on one
+  rented x86_64 machine with a discrete card, with a build that differs
+  from the published one only in these notes: with the GPU tool made to
+  fail, a role whose stored policy has a card refused to start after about
+  29 seconds (exit 4) and left its state unchanged; it started normally when
+  the tool answered within the retry window or on the next start; a fresh
+  state started GPU-less with a warning and migrated once the tool answered.
+  A GB10 has unified memory, so that refusal does not arise there. None of
+  this covers other recipes, machines or drivers.
   CPU and Fake-engine tests are not qualification. The
   [0.2.1 limits](../operations/release-notes-0.2.1.md#remarks-for-people-upgrading)
   and [0.2.0 limits](../operations/release-notes-0.2.0.md#remarks-for-people-trying-this-release)
