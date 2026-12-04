@@ -88,8 +88,11 @@ pub fn headroom(reserve: u64, charges: u64, requested: u64, observed: Option<u64
         Some(available) => available,
         None => memory_headroom()?,
     };
-    if available.saturating_sub(reserve).saturating_sub(charges) < requested {
-        return Err(Error::refuse("insufficient_memory_headroom"));
+    let available = available.saturating_sub(reserve).saturating_sub(charges);
+    if available < requested {
+        return Err(Error::refuse(format!(
+            "insufficient_memory_headroom: requested {requested} bytes, available {available} bytes"
+        )));
     }
     Ok(())
 }
@@ -169,8 +172,11 @@ pub fn disk_headroom(
         Some(available) => available,
         None => disk_available(root)?,
     };
-    if available.saturating_sub(reserved) < requested {
-        return Err(Error::refuse("insufficient_disk_headroom"));
+    let available = available.saturating_sub(reserved);
+    if available < requested {
+        return Err(Error::refuse(format!(
+            "insufficient_disk_headroom: requested {requested} bytes, available {available} bytes"
+        )));
     }
     Ok(())
 }

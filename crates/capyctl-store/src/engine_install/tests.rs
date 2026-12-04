@@ -143,14 +143,17 @@ fn t58_build_admission_counts_existing_deployment_and_install_owners() {
     store.conn.execute("INSERT INTO resource_owners(owner_id,footprint_json,deployment_id) VALUES('deployment',?1,'deployment')", [encode(&footprint).unwrap()]).unwrap();
     assert!(matches!(
         store.reserve_engine_install("host-a", "too-big", 201, 100),
-        Err(EngineInstallStoreError::Insufficient)
+        Err(EngineInstallStoreError::InsufficientMemory {
+            requested: 201,
+            available: 200
+        })
     ));
     store
         .reserve_engine_install("host-a", "fits", 200, 100)
         .unwrap();
     assert!(matches!(
         store.reserve_engine_install("host-a", "extra", 1, 100),
-        Err(EngineInstallStoreError::Conflict)
+        Err(EngineInstallStoreError::Busy)
     ));
     assert!(store
         .resource_snapshot()
@@ -194,14 +197,17 @@ fn t58_fresh_observations_and_disk_commitments_are_required() {
         .unwrap();
     assert!(matches!(
         store.reserve_engine_install("host-a", "disk-full", 1, 101),
-        Err(EngineInstallStoreError::Conflict)
+        Err(EngineInstallStoreError::Busy)
     ));
     store
         .settle_engine_install("host-a", "disk", true, 900)
         .unwrap();
     assert!(matches!(
         store.reserve_engine_install("host-a", "disk-full", 1, 101),
-        Err(EngineInstallStoreError::Insufficient)
+        Err(EngineInstallStoreError::InsufficientDisk {
+            requested: 101,
+            available: 100
+        })
     ));
 }
 
