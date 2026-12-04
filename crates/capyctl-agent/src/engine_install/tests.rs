@@ -429,6 +429,59 @@ fn uncertain_and_charged_installations_refuse_uninstall() {
     }
 }
 
+#[test] // T57: a receipt above the former uninstall ceiling remains removable.
+fn large_recorded_installation_can_be_previewed_and_removed() {
+    use std::os::unix::fs::symlink;
+    let home = tempfile::tempdir().unwrap();
+    let worker = worker(home.path());
+    let root = root(&worker.host).unwrap();
+    root.create_dir(Path::new("test")).unwrap();
+    let path = worker.host.install_root.join("test");
+    let dir = safe_fs::Directory::open(&path).unwrap();
+    dir.write(Path::new(".lock"), b"").unwrap();
+    dir.create_dir(Path::new("venv")).unwrap();
+    let venv = path.join("venv");
+    let outside = home.path().join("keep");
+    std::fs::write(&outside, b"unrelated").unwrap();
+    symlink(&outside, venv.join("link")).unwrap();
+    for i in 0..100_001 {
+        std::fs::File::create(venv.join(i.to_string())).unwrap();
+    }
+    let mut installed = job(&path);
+    installed.state = State::Installed;
+    installed.charged = false;
+    persist(&dir, &installed).unwrap();
+    let receipt = Receipt {
+        schema_version: 1,
+        operation_id: installed.operation_id.clone(),
+        spec_digest: installed.spec_digest.clone(),
+        plan_digest: installed.plan_digest.clone(),
+        lock_digest: None,
+        mode: Mode::Standard,
+        limits: installed.limits.clone(),
+        warnings: vec![],
+        inputs: vec![],
+        installed_packages: vec![],
+        toolchain: BTreeMap::new(),
+        manifest: dir.entries_under(Path::new("venv"), false, true).unwrap(),
+        build_log_sha256: digest(b""),
+        build_log_truncated: false,
+        result: State::Installed,
+        settings: BTreeMap::new(),
+    };
+    dir.write(
+        Path::new("receipt.complete.json"),
+        &serde_json::to_vec(&receipt).unwrap(),
+    )
+    .unwrap();
+    drop(receipt);
+    let usage = Usage::default();
+    let plan = worker.uninstall_preview("test", &usage).unwrap();
+    worker.uninstall("test", &plan.digest, &usage).unwrap();
+    assert!(!path.exists());
+    assert_eq!(std::fs::read(outside).unwrap(), b"unrelated");
+}
+
 #[test] // T57
 fn exact_patch_context_rejects_existing_context_at_a_different_offset() {
     let home = tempfile::tempdir().unwrap();

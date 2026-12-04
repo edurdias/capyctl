@@ -34,6 +34,9 @@ pub enum Error {
     Refused(String),
     #[error("installation I/O: {0}")]
     Io(#[from] std::io::Error),
+    /// Unlike Refused, this may follow an unlink. Keep the host intent/fence.
+    #[error("uninstall_inventory_limit: {0}; removal may be partial")]
+    RemovalLimit(std::io::Error),
     #[error("installation document: {0}")]
     Spec(#[from] spec::InstallError),
     #[error("installation journal: {0}")]
@@ -1183,24 +1186,46 @@ impl Worker {
     }
 
     pub fn inspect(&self, operation: &str) -> Result<Job> {
+        self.inspect_with(operation, read_complete)
+            .map(|(job, _)| job)
+    }
+
+    fn inspect_with<T>(
+        &self,
+        operation: &str,
+        complete: impl FnOnce(&safe_fs::Directory, &Job) -> Result<T>,
+    ) -> Result<(Job, Option<T>)> {
         token(operation)?;
         let path = self.host.install_root.join(operation);
         let dir = match safe_fs::Directory::open(&path) {
             Ok(dir) => dir,
-            Err(error) => return self.uncertain_directory(operation, error.into()),
+            Err(error) => {
+                return self
+                    .uncertain_directory(operation, error.into())
+                    .map(|job| (job, None))
+            }
         };
         let mut job = match read_job(&dir) {
             Ok(job) => job,
-            Err(error) => return self.uncertain_directory(operation, error),
+            Err(error) => {
+                return self
+                    .uncertain_directory(operation, error)
+                    .map(|job| (job, None))
+            }
         };
         if let Err(error) = validate_job(&job_directory(&self.host, operation), operation, &job) {
-            return self.uncertain_directory(operation, error);
+            return self
+                .uncertain_directory(operation, error)
+                .map(|job| (job, None));
         }
-        if job.state == State::Installed && read_complete(&dir, &job).is_err() {
+        if job.state == State::Installed {
+            if let Ok(receipt) = complete(&dir, &job) {
+                return Ok((job, Some(receipt)));
+            }
             job.state = State::OutcomeUnknown;
             job.charged = true;
         }
-        Ok(job)
+        Ok((job, None))
     }
     fn uncertain_directory(&self, operation: &str, error: Error) -> Result<Job> {
         let directory = job_directory(&self.host, operation);
@@ -1428,41 +1453,74 @@ impl Worker {
         read_complete(&dir, &job)
     }
     pub fn uninstall_preview(&self, operation: &str, usage: &Usage) -> Result<UninstallPlan> {
-        let job = self.inspect(operation)?;
+        self.uninstall_plan(operation, usage, None)
+    }
+
+    fn uninstall_plan(
+        &self,
+        operation: &str,
+        usage: &Usage,
+        confirmed: Option<&str>,
+    ) -> Result<UninstallPlan> {
+        let (job, recorded) = self.inspect_with(operation, |dir, job| {
+            let bytes = dir.read(Path::new("receipt.complete.json"), MAX_RECEIPT)?;
+            let receipt = validate_complete(serde_json::from_slice(&bytes)?, job)?;
+            Ok((digest(&bytes), receipt.manifest))
+        })?;
         refuse_in_use(&job, usage)?;
         let dir = safe_fs::Directory::open(&job.directory)?;
         // SPEC §15.3 / ADR 0044 §5: consent describes paths, sizes and
         // symlink targets, not file contents. Never re-hash multi-GB engines.
-        let files = dir.metadata_entries()?;
-        let recorded = if job.state == State::Installed {
-            let receipt = read_complete(&dir, &job)?;
-            let actual: BTreeMap<_, _> = files.iter().map(|entry| (&entry.path, entry)).collect();
-            let mut seen = std::collections::BTreeSet::new();
-            for entry in &receipt.manifest {
+        let count = recorded.as_ref().map_or(0, |(_, manifest)| manifest.len());
+        let files = dir.metadata_entries(count).map_err(|e| {
+            if is_traversal_limit(&e) {
+                Error::refuse(format!("uninstall_inventory_limit: {e}"))
+            } else {
+                e.into()
+            }
+        })?;
+        let inventory_sha256 = manifest_digest(&files, &|| Ok(()))?;
+        let (receipt_sha256, manifest) = recorded.unzip();
+        let bound = digest(&serde_json::to_vec(&(
+            "capyctl.engine-uninstall.v2",
+            operation,
+            &job.plan_digest,
+            &receipt_sha256,
+            &inventory_sha256,
+        ))?);
+        if confirmed.is_some_and(|digest| digest != bound) {
+            return Err(Error::refuse("confirmation_stale"));
+        }
+        if let Some(mut manifest) = manifest {
+            manifest.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+            let mut actual = files.iter().peekable();
+            for entry in &manifest {
+                // Both inventories are ordered. Consuming a match rejects
+                // duplicate receipt paths without a second million-entry index.
+                while actual.peek().is_some_and(|a| a.path < entry.path) {
+                    actual.next();
+                }
                 let path = Path::new(&entry.path);
-                if !seen.insert(&entry.path)
-                    || !path
-                        .components()
-                        .all(|part| matches!(part, std::path::Component::Normal(_)))
+                if !path
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_)))
                     || !(path.starts_with("venv") || path.starts_with("prefix"))
-                    || !actual.get(&entry.path).is_some_and(|observed| {
-                        observed.bytes == entry.bytes && observed.symlink == entry.symlink
+                    || !actual.next().is_some_and(|observed| {
+                        !observed.path.ends_with('/')
+                            && observed.path == entry.path
+                            && observed.bytes == entry.bytes
+                            && observed.symlink == entry.symlink
                     })
                 {
                     return Err(Error::refuse("invalid_complete_receipt"));
                 }
             }
-            Some(receipt.manifest)
-        } else {
-            None
-        };
-        // Bind the recorded manifest as well as current size/path inventory.
-        // Same-size content drift is deliberately not rehashed for deletion.
-        let bytes = serde_json::to_vec(&(operation, &recorded, &files))?;
+        }
         Ok(UninstallPlan {
-            operation_id: operation.into(),
             files,
-            digest: digest(&[b"capyctl.engine-uninstall.v1\0".as_slice(), &bytes].concat()),
+            receipt_sha256,
+            inventory_sha256,
+            digest: bound,
         })
     }
     pub fn uninstall(&self, operation: &str, confirmed: &str, usage: &Usage) -> Result<()> {
@@ -1478,15 +1536,21 @@ impl Worker {
             .map_err(|e| Error::refuse(format!("uninstall_preflight_failed: {e}")))?
             .ok_or_else(|| Error::refuse("installation_in_use"))?;
         let plan = self
-            .uninstall_preview(operation, usage)
+            .uninstall_plan(operation, usage, Some(confirmed))
             .map_err(|error| match error {
                 Error::Refused(_) => error,
                 _ => Error::refuse(format!("uninstall_preflight_failed: {error}")),
             })?;
-        if plan.digest != confirmed {
-            return Err(Error::refuse("confirmation_stale"));
-        }
-        root.remove_bounded(Path::new(operation))?;
+        let count = plan.files.len();
+        drop(plan);
+        root.remove_bounded(Path::new(operation), count)
+            .map_err(|e| {
+                if is_traversal_limit(&e) {
+                    Error::RemovalLimit(e)
+                } else {
+                    e.into()
+                }
+            })?;
         Ok(())
     }
 }
@@ -1500,12 +1564,19 @@ pub struct Usage {
     pub running_or_uncertain_processes: Vec<String>,
     pub retained_deployment_bindings: Vec<String>,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct UninstallPlan {
-    pub operation_id: String,
-    pub files: Vec<ManifestEntry>,
+    files: Vec<ManifestEntry>,
+    receipt_sha256: Option<String>,
+    inventory_sha256: String,
     pub digest: String,
 }
+fn is_traversal_limit(error: &std::io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|e| e.is::<safe_fs::TraversalLimit>())
+}
+
 fn refuse_in_use(job: &Job, usage: &Usage) -> Result<()> {
     if !usage.registered_profiles.is_empty()
         || !usage.running_or_uncertain_processes.is_empty()

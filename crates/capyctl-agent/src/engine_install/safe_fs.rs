@@ -169,6 +169,45 @@ impl Directory {
         check: &dyn Fn() -> io::Result<()>,
     ) -> io::Result<u64> {
         check()?;
+        self.write_atomic(relative, |file| {
+            let mut buffer = [0_u8; 64 * 1024];
+            let mut bytes = 0_u64;
+            loop {
+                check()?;
+                let length = match reader.read(&mut buffer) {
+                    Ok(length) => length,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => return Err(error),
+                };
+                if length == 0 {
+                    break;
+                }
+                bytes = bytes
+                    .checked_add(length as u64)
+                    .ok_or_else(|| invalid("receipt stream exceeds write limit"))?;
+                if bytes > limit {
+                    return Err(invalid("receipt stream exceeds write limit"));
+                }
+                file.write_all(&buffer[..length])?;
+            }
+            check()?;
+            Ok(bytes)
+        })
+    }
+
+    pub(super) fn write_json(&self, relative: &Path, value: &impl Serialize) -> io::Result<()> {
+        self.write_atomic(relative, |file| {
+            let mut writer = io::BufWriter::new(file);
+            serde_json::to_writer(&mut writer, value)?;
+            writer.flush()
+        })
+    }
+
+    fn write_atomic<T>(
+        &self,
+        relative: &Path,
+        write: impl FnOnce(&mut File) -> io::Result<T>,
+    ) -> io::Result<T> {
         let (parent, name) = self.parent(relative)?;
         match stat_at(&parent, &name) {
             Ok(stat) if kind(&stat) == libc::S_IFREG => {}
@@ -203,27 +242,7 @@ impl Directory {
         })?;
         let result = (|| {
             file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-            let mut buffer = [0_u8; 64 * 1024];
-            let mut bytes = 0_u64;
-            loop {
-                check()?;
-                let length = match reader.read(&mut buffer) {
-                    Ok(length) => length,
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(error) => return Err(error),
-                };
-                if length == 0 {
-                    break;
-                }
-                bytes = bytes
-                    .checked_add(length as u64)
-                    .ok_or_else(|| invalid("receipt stream exceeds write limit"))?;
-                if bytes > limit {
-                    return Err(invalid("receipt stream exceeds write limit"));
-                }
-                file.write_all(&buffer[..length])?;
-            }
-            check()?;
+            let value = write(&mut file)?;
             file.sync_all()?;
             // SAFETY: both names are terminated and parent remains open.
             if unsafe {
@@ -238,7 +257,7 @@ impl Directory {
                 return Err(io::Error::last_os_error());
             }
             parent.sync_all()?;
-            Ok(bytes)
+            Ok(value)
         })();
         // On failure before rename, discard only our descriptor-relative name.
         if result.is_err() {
@@ -329,9 +348,24 @@ impl Directory {
         parent.sync_all()
     }
 
-    pub(super) fn remove_bounded(&self, relative: &Path) -> io::Result<()> {
+    pub(super) fn remove_file_if_present(&self, relative: &Path) -> io::Result<()> {
         let (parent, name) = self.parent(relative)?;
-        remove_at(&parent, &name, 1, &mut Budget::bounded())?;
+        match unlink(&parent, &name, false) {
+            Ok(()) => parent.sync_all(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(super) fn remove_bounded(&self, relative: &Path, inventoried: usize) -> io::Result<()> {
+        let (parent, name) = self.parent(relative)?;
+        // The inventory counts children of this root, not the root itself.
+        remove_at(
+            &parent,
+            &name,
+            0,
+            &mut Budget::uninstall(inventoried, inventoried),
+        )?;
         parent.sync_all()
     }
 
@@ -344,7 +378,7 @@ impl Directory {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let mut budget = Budget::bounded();
+        let mut budget = Budget::staging();
         visit(&directory, |name| {
             budget.entry(name.to_bytes().len(), 1)?;
             let stat = stat_at(&directory, name)?;
@@ -360,13 +394,13 @@ impl Directory {
     }
 
     /// Uninstall consent is a bounded size/path inventory, never a content hash.
-    pub(super) fn metadata_entries(&self) -> io::Result<Vec<Entry>> {
+    pub(super) fn metadata_entries(&self, recorded: usize) -> io::Result<Vec<Entry>> {
         let mut entries = Vec::new();
         manifest(
             &self.0,
             "",
             0,
-            &mut Budget::bounded(),
+            &mut Budget::uninstall(recorded, MAX_ENTRIES),
             &mut entries,
             false,
             false,
@@ -596,56 +630,112 @@ fn unchanged(before: &libc::stat, after: &libc::stat) -> bool {
         && before.st_ctime == after.st_ctime
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{resource}: observed {observed}, limit {limit}")]
+pub(super) struct TraversalLimit {
+    resource: &'static str,
+    observed: u64,
+    limit: u64,
+}
+
+enum TimedWalk {
+    Staging(Instant),
+    Uninstall {
+        start: Instant,
+        recorded: usize,
+        maximum: usize,
+    },
+}
+
 #[derive(Default)]
 struct Budget<'a> {
     entries: usize,
     metadata: usize,
     bytes: u64,
-    deadline: Option<Instant>,
+    timed: Option<TimedWalk>,
     control: Option<&'a dyn Fn() -> io::Result<()>>,
 }
 
 impl Budget<'_> {
-    fn bounded() -> Self {
+    fn staging() -> Self {
         Self {
-            deadline: Some(Instant::now() + Duration::from_secs(5)),
+            timed: Some(TimedWalk::Staging(Instant::now() + Duration::from_secs(5))),
             ..Self::default()
+        }
+    }
+
+    fn uninstall(recorded: usize, maximum: usize) -> Self {
+        Self {
+            timed: Some(TimedWalk::Uninstall {
+                start: Instant::now(),
+                recorded: recorded.min(MAX_ENTRIES),
+                maximum: maximum.min(MAX_ENTRIES),
+            }),
+            ..Self::default()
+        }
+    }
+
+    fn limit(resource: &'static str, observed: u64, limit: u64) -> io::Result<()> {
+        if observed > limit {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                TraversalLimit {
+                    resource,
+                    observed,
+                    limit,
+                },
+            ))
+        } else {
+            Ok(())
         }
     }
 
     fn entry(&mut self, name_bytes: usize, depth: usize) -> io::Result<()> {
         self.check()?;
-        if self
-            .deadline
-            .is_some_and(|deadline| Instant::now() >= deadline)
-            || self.deadline.is_some() && self.entries >= 100_000
-        {
-            return Err(invalid("uninstall traversal exceeds time or entry limit"));
-        }
         self.entries += 1;
+        let maximum = match self.timed {
+            Some(TimedWalk::Staging(deadline)) => {
+                if Instant::now() >= deadline || self.entries > 100_000 {
+                    return Err(invalid("staging traversal exceeds time or entry limit"));
+                }
+                MAX_ENTRIES
+            }
+            Some(TimedWalk::Uninstall {
+                start,
+                recorded,
+                maximum,
+            }) => {
+                // A receipt describes output files, not its directories or build
+                // scratch. Grant time for the larger of recorded and visited counts.
+                let count = recorded.max(self.entries).min(maximum);
+                let allowance = 5_000 + (count as u64).div_ceil(4);
+                Self::limit(
+                    "elapsed milliseconds",
+                    start.elapsed().as_millis() as u64,
+                    allowance,
+                )?;
+                maximum
+            }
+            None => MAX_ENTRIES,
+        };
+        Self::limit("entries", self.entries as u64, maximum as u64)?;
+        Self::limit("depth", depth as u64, MAX_DEPTH as u64)?;
         self.metadata(name_bytes)?;
-        if depth > MAX_DEPTH || self.entries > MAX_ENTRIES {
-            return Err(invalid(
-                "receipt traversal exceeds depth, entry or metadata limit",
-            ));
-        }
         Ok(())
     }
 
     fn metadata(&mut self, bytes: usize) -> io::Result<()> {
         self.metadata = self.metadata.saturating_add(bytes);
-        if self.metadata > MAX_METADATA_BYTES {
-            return Err(invalid("receipt traversal exceeds metadata limit"));
-        }
-        Ok(())
+        Self::limit(
+            "metadata bytes",
+            self.metadata as u64,
+            MAX_METADATA_BYTES as u64,
+        )
     }
 
     fn bytes(&mut self, bytes: u64) -> io::Result<()> {
         self.bytes = self.bytes.saturating_add(bytes);
-        if self.bytes > MAX_FILE_BYTES {
-            return Err(invalid("receipt traversal exceeds byte limit"));
-        }
-        Ok(())
+        Self::limit("apparent bytes", self.bytes, MAX_FILE_BYTES)
     }
 
     fn check(&self) -> io::Result<()> {
@@ -723,7 +813,9 @@ fn unlink(parent: &File, name: &CStr, directory: bool) -> io::Result<()> {
 }
 
 fn remove_at(parent: &File, name: &CStr, depth: usize, budget: &mut Budget<'_>) -> io::Result<()> {
-    budget.entry(name.to_bytes().len(), depth)?;
+    if depth != 0 {
+        budget.entry(name.to_bytes().len(), depth)?;
+    }
     let before = stat_at(parent, name)?;
     match kind(&before) {
         libc::S_IFDIR => {
@@ -825,6 +917,18 @@ fn manifest(
                     ignore_git,
                     hash_files,
                 )?;
+                if matches!(budget.timed, Some(TimedWalk::Uninstall { .. })) {
+                    // A trailing slash distinguishes even an empty directory
+                    // from a zero-byte regular file in deletion consent.
+                    let mut path = path;
+                    path.push('/');
+                    entries.push(Entry {
+                        path,
+                        bytes: 0,
+                        sha256: None,
+                        symlink: None,
+                    });
+                }
             }
             libc::S_IFREG => {
                 let bytes = size(&before)?;
@@ -843,9 +947,7 @@ fn manifest(
             }
             libc::S_IFLNK => {
                 let expected = size(&before)?;
-                if expected > MAX_LINK_BYTES as u64 {
-                    return Err(invalid("receipt symlink target exceeds limit"));
-                }
+                Budget::limit("symlink target bytes", expected, MAX_LINK_BYTES as u64)?;
                 let mut target = vec![0_u8; expected as usize + 1];
                 // SAFETY: parent/name are live and target is writable storage.
                 let length = unsafe {
@@ -1082,7 +1184,7 @@ mod tests {
         assert!(directory.open_file(Path::new("link")).is_err());
         assert!(directory.open_file_write(Path::new("link")).is_err());
         assert!(directory.open_file_write(Path::new("artifact")).is_ok());
-        let entries = directory.metadata_entries().unwrap();
+        let entries = directory.metadata_entries(0).unwrap();
         assert_eq!(
             entries
                 .iter()
@@ -1112,7 +1214,7 @@ mod tests {
         let fifo = CString::new(path.join("fifo").as_os_str().as_bytes()).unwrap();
         // SAFETY: fifo is terminated and belongs to this disposable fixture.
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-        assert!(directory.metadata_entries().is_err());
+        assert!(directory.metadata_entries(0).is_err());
         assert!(directory.read(Path::new("fifo"), 10).is_err());
         directory.remove(Path::new("fifo")).unwrap();
         let mut nested = path;
@@ -1120,7 +1222,10 @@ mod tests {
             nested.push("d");
             fs::create_dir(&nested).unwrap();
         }
-        assert!(directory.metadata_entries().is_err());
+        assert_eq!(
+            directory.metadata_entries(0).unwrap_err().to_string(),
+            "depth: observed 65, limit 64"
+        );
         assert!(directory.remove(Path::new("d")).is_err());
     }
 
@@ -1144,14 +1249,22 @@ mod tests {
         let directory = Directory::create(&temporary.path().join("receipt")).unwrap();
         let sparse = directory.create_new_file(Path::new("large")).unwrap();
         sparse.set_len(8 << 30).unwrap();
-        let entries = directory.metadata_entries().unwrap();
+        let entries = directory.metadata_entries(0).unwrap();
         assert_eq!(entries[0].bytes, 8 << 30);
         assert_eq!(entries[0].sha256, None);
-        let mut budget = Budget {
-            deadline: Some(Instant::now() - Duration::from_secs(1)),
-            ..Budget::default()
+        let mut budget = Budget::uninstall(100_000, MAX_ENTRIES);
+        let Some(TimedWalk::Uninstall { start, .. }) = &mut budget.timed else {
+            unreachable!()
         };
-        assert!(budget.entry(1, 1).is_err());
+        *start -= Duration::from_secs(6);
+        budget.entry(1, 1).unwrap();
+        let Some(TimedWalk::Uninstall { start, .. }) = &mut budget.timed else {
+            unreachable!()
+        };
+        *start -= Duration::from_secs(25);
+        let error = budget.entry(1, 1).unwrap_err().to_string();
+        assert!(error.contains("elapsed milliseconds: observed"));
+        assert!(error.contains("limit 30000"));
     }
 
     #[test] // T57: each file-hash chunk and traversal step cooperatively polls.

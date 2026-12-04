@@ -376,6 +376,11 @@ const GROUP_CODES: &[(&str, Named, Option<ExitCode>)] = &[
         Named::Bare,
         Some(ExitCode::INVALID_CONFIG),
     ),
+    (
+        "uninstall_inventory_limit",
+        Named::Bare,
+        Some(ExitCode::INVALID_CONFIG),
+    ),
     ("input_limit", Named::Bare, Some(ExitCode::INVALID_CONFIG)),
     (
         "invalid_operation_id",
@@ -1005,6 +1010,7 @@ mod installer_errors {
                 ExitCode::INSUFFICIENT_RESOURCES,
             ),
             ("installation_in_use", ExitCode::PROFILE_IN_USE),
+            ("uninstall_inventory_limit", ExitCode::INVALID_CONFIG),
             ("confirmation_stale", ExitCode::INVALID_CONFIG),
             ("confirmation_required", ExitCode::INVALID_CONFIG),
             ("operation_not_found", ExitCode::INVALID_CONFIG),
