@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -226,7 +226,7 @@ pub fn headroom_warning(
 
 /// ADR 0035 §8 / SPEC §7.2: diagnostic GPU holders outside this CapyCTL's
 /// process tree. These bytes never grant admission credit.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutsideProcess {
     pub pid: u32,
     pub name: Option<String>,
@@ -235,14 +235,19 @@ pub struct OutsideProcess {
     pub other_capyctl: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutsideProcessRemainder {
     pub count: u32,
     pub bytes: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutsideProcesses {
+    /// ADR 0046: complete, non-overlapping attribution for this physical
+    /// domain's ordinary sample, including the remainder. Diagnostic-only
+    /// or legacy observations are unqualified; empty is zero only when true.
+    #[serde(default)]
+    pub complete: bool,
     pub processes: Vec<OutsideProcess>,
     pub remainder: Option<OutsideProcessRemainder>,
 }
@@ -253,7 +258,8 @@ pub struct MemoryObservation {
     pub capacity_bytes: i64,
     pub available_bytes: i64,
     pub sampled_at_ms: i64,
-    /// Unavailable or no rows is `None`; never a source of resident credit.
+    /// Diagnostic holders; only a complete, domain-associated observation
+    /// qualifies as outside-use attribution. `None` never establishes zero.
     pub outside_processes: Option<OutsideProcesses>,
 }
 
@@ -713,6 +719,7 @@ fn outside_holder_wording_is_bounded_and_preserves_unknowns() {
             capyctl_state_dir: state.map(str::to_owned),
         };
     let outside = OutsideProcesses {
+        complete: false,
         processes: vec![
             holder(1, 1 << 30, Some("small"), false, None),
             holder(3, 3 << 30, Some("python"), true, Some("/srv/other")),
@@ -729,6 +736,7 @@ fn outside_holder_wording_is_bounded_and_preserves_unknowns() {
     assert_eq!(outside_processes_reason(None), None);
     assert_eq!(
         outside_processes_reason(Some(&OutsideProcesses {
+            complete: false,
             processes: vec![],
             remainder: None,
         })),
@@ -757,6 +765,7 @@ fn headroom_warning_appends_outside_holders_only_when_free_is_short() {
     };
     let original = headroom_warning(&limit, &observation, 0).unwrap();
     observation.outside_processes = Some(OutsideProcesses {
+        complete: false,
         processes: vec![],
         remainder: None,
     });
@@ -787,6 +796,7 @@ fn headroom_warning_appends_outside_holders_only_when_free_is_short() {
 #[test]
 fn outside_process_metadata_serializes_unknown_fields_as_null() {
     let outside = OutsideProcesses {
+        complete: false,
         processes: vec![OutsideProcess {
             pid: 7,
             name: None,
@@ -799,6 +809,7 @@ fn outside_process_metadata_serializes_unknown_fields_as_null() {
     assert_eq!(
         serde_json::to_value(outside).unwrap(),
         serde_json::json!({
+            "complete": false,
             "processes": [{
                 "pid": 7, "name": null, "bytes": 1,
                 "capyctl_state_dir": null, "other_capyctl": true
@@ -806,4 +817,12 @@ fn outside_process_metadata_serializes_unknown_fields_as_null() {
             "remainder": {"count": 2, "bytes": 3}
         })
     );
+}
+
+// T59 / ADR 0046: old diagnostic payloads never become qualified attribution.
+#[test]
+fn legacy_outside_processes_are_not_complete() {
+    let outside: OutsideProcesses =
+        serde_json::from_str(r#"{"processes":[],"remainder":null}"#).unwrap();
+    assert!(!outside.complete);
 }

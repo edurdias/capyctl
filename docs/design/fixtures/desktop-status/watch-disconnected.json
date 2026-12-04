@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "kind": "disconnected",
+  "cursor": "01M5E0M1C4VQT1DXDZNMJ75NRN:12",
+  "collected_at_ms": 1800000001000,
+  "code": "management_unavailable",
+  "reason": "CapyCTL could not be reached.",
+  "action": "Check that the selected role is running, then retry.",
+  "retry_after_ms": 1000
+}

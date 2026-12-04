@@ -6,6 +6,7 @@ pub mod attempts;
 // ADR 0014 §7 (WE3): recorded checkpoint digests.
 pub mod checkpoint_digests;
 pub mod deployments;
+pub mod desktop_grants;
 pub mod development_controls;
 pub mod dispatch;
 pub mod enrollment;
@@ -80,15 +81,16 @@ pub enum StoreError {
          store from a backup taken before the upgrade. The store was not modified"
     )]
     FromNewerVersion { found: i64, supported: i64 },
-    /// Pre-release extraction builds reused the released v59 migration number.
-    /// Never interpret their version stamps as the released migration sequence.
+    /// A known stamp does not match that migration's released schema.
     #[error(
-        "the state store at schema version {found} lacks the released v59 UI-auth schema; \
-         pre-release extraction/0.2.0 builds used incompatible migration numbering. \
+        "the state store at schema version {found} {reason}. \
          No migrations were applied. Back up the store and, only after verified cleanup \
          of all owned engines, recreate it with this capyctl; do not edit its version stamps"
     )]
-    IncompatiblePrereleaseSchema { found: i64 },
+    IncompatiblePrereleaseSchema {
+        found: i64,
+        reason: migrations::IncompatibleLineage,
+    },
     #[error(transparent)]
     Sql(#[from] rusqlite::Error),
     #[error(transparent)]

@@ -4,6 +4,10 @@ pub mod client;
 // Owner decision 2026-09-25: the minimal deployment file as the CLI reads it.
 mod client_journal;
 pub mod deployment_file;
+/// ADR 0046 P4: local grants and private desktop credential inputs.
+pub mod desktop_grants;
+/// ADR 0046 P2: cached desktop subscription, never a sampler.
+pub mod desktop_watch;
 pub mod detail;
 pub mod device_inventory;
 /// ADR 0042: local advisory catalogs and explicit deployment generation.

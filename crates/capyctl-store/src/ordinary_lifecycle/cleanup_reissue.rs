@@ -253,6 +253,7 @@ impl crate::Store {
                 encode(&receipt)?
             ],
         )?;
+        crate::desktop_grants::record_operation_actor(&tx, &p.principal, &receipt.operation_id)?;
         let (fresh, fresh_effective, fresh_state) = read(&tx, &receipt.step_id)?;
         current_cleanup(&tx, s, &fresh)?;
         retained(&tx, &fresh, &fresh_effective, &fresh_state)?;

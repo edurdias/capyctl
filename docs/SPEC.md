@@ -1012,6 +1012,16 @@ capyctl deploy model --file deployment.yaml --activate --wait
 capyctl status deployment dep_example
 capyctl status deployment dep_example --watch
 capyctl inspect deployment dep_example --effective-config
+capyctl desktop status
+capyctl desktop status --json
+capyctl desktop status --watch --json
+capyctl desktop status --watch --json --after CURSOR
+capyctl desktop authorize --scope read --name desktop-panel --token-file /private/desktop.token
+capyctl desktop grants
+capyctl desktop revoke desktop-panel
+capyctl desktop revoke --all
+capyctl desktop status --address 127.0.0.1:7443 --token-file /private/desktop.token --json
+capyctl desktop status --address 127.0.0.1:7443 --token-fd 3 --watch --json
 
 # Lifecycle actions go through the same control-plane rules.
 capyctl start deployment dep_example
@@ -1117,6 +1127,134 @@ CLI and browser engine installation MUST share read-only preview semantics and d
 Authenticated management resources are `POST /management/v1/hosts/{host}/engine-installs/inputs` (bounded digest-verified input chunks), `POST .../engine-installs/preview`, `POST .../engine-installs` (short admission acknowledgement), `GET .../engine-installs` (jobs and receipts), `GET /management/v1/operations/{id}?host=HOST`, and `POST /management/v1/operations/{id}/cancel?host=HOST`. Uninstall uses `POST .../engine-installs/{id}/uninstall/preview` and `POST .../engine-installs/{id}/uninstall`, with its own digest and installation-name confirmation. Long builds run as host-owned durable jobs, not synchronous host-administration replies. The versioned `engine_install_v1` capability is checked before sending any installer control request; a missing capability is named explicitly and ordinary older-host operations remain unchanged.
 
 After success, status prints the exact `capyctl engine add PATH --name NAME` handoff and explains the existing deployment approvals; it MUST NOT run the command. Adding a completed managed result attaches receipt provenance alongside, never instead of, its measured fingerprint. Manual registration remains unchanged. Profile removal never deletes installation bytes. Uninstall rechecks registered profiles, active or uncertain processes, and retained deployment bindings from authoritative usage before deleting only receipt-owned files. The build has its own host memory owner and disk charge, never evicts models, and refuses with the accounting reason when current policy, observations or capacity cannot admit it. Uncertainty retains its reservation until verified end evidence.
+
+> **Amended by [ADR 0046](design/adr/0046-desktop-status.md)** (owner decision 2026-12-02; not part of 0.2.0).
+
+`GET /management/v1/desktop/status` and `capyctl desktop status` add an
+authenticated, versioned, compact, cached-only read for desktop clients (T59).
+Text is the default; JSON follows ADR 0021. Schema/API version, controller role,
+version and stable installation ID, collection time and event cursor accompany
+per-host connectivity and advisory start eligibility, separate unified/GPU/host-RAM
+domains (capacity, in use, free, reserved, qualified outside-use bytes, sample
+source and age), and deployments/instances with stable identities, placements,
+closed engine/API labels, state, accepted operation time, last known
+refusal/failure and action hints.
+Missing/invalid observations MUST read unavailable, never zero. Unified memory
+MUST appear once and MUST NOT be summed with a second representation of RAM.
+Reservations are held charges, not observed consumption.
+Outside-use attribution MUST be unavailable when missing or incomplete, not zero;
+it MUST NOT reveal process identities, counts or paths. The installation ID is the
+existing persisted event incarnation, not a host name, and needs no migration.
+
+The read MUST NOT sample hardware, invoke an engine, read `/hosts`, refresh
+admission observations or increase sampling cadence. Standalone uses the
+controller's last ordinary observations; server uses the latest host reports.
+The existing standalone `/hosts` read still samples on request and is not an
+alternative polling path. Configuration, paths, environment, keys/credentials,
+log tails, outside process identities and request/response content MUST NOT
+enter this allowlisted projection. Refusals use closed codes and fixed public
+reason/action text; synchronous refusals are bounded process-lifetime records.
+
+Authenticated capabilities advertise projection version, cached-only semantics,
+watch support (true with P2) and credential-permitted lifecycle verbs.
+Clients MUST fail closed on missing/incompatible required capabilities and
+unknown states, and label a parked deployment's Start as Wake. State hints
+never replace action-time validation. Memory older than 30 seconds or unavailable
+MUST block only Start/Wake, not Park, Stop or Delete; offline or unknown placements
+MUST disable every control. The P2 CLI subscription emits a snapshot first,
+then full changed status, heartbeat, disconnected and resync records
+as NDJSON (`--watch --json`) or simple text lines. It uses one existing
+management SSE stream with cursor resume, expiry resnapshot, bounded reconnect
+backoff and event-triggered reads coalesced to at most one per second. A fixed
+30-second cached read notices observations/freshness without creating samples.
+SIGINT, SIGTERM and stdout closure MUST close the upstream stream; slow consumers
+MUST NOT create unbounded buffers. The existing stream limit MUST produce a typed
+refusal record. T60 covers subscription independently of T59.
+
+P4 implements local desktop grants (T61). Only the local admin bearer may issue,
+list or revoke them; browser sessions and grants MUST NOT manage grants.
+`desktop authorize --scope read|operate|manage [--name NAME] [--token-file PATH | --print-token]`
+returns a 256-bit OS-random `desktop_<64hex>` bearer once; storage retains only
+its hash, ULID, metadata and admin fingerprint. Listing exposes id/name/scope,
+created_at_ms and nullable last_used_at_ms, never hashes. Last use updates in
+memory and writes through at most once/minute. Admin rotation sweeps grants on
+role restart; role reinitialization uses a fresh store. No expiration or renewal
+is defined: creation and last-use timestamps MUST NOT act as a lease. Migration
+68 adds grants after engine installation at 67. A store stamped 67 by the
+incompatible desktop preview MUST be refused before migration.
+
+| Desktop endpoint | Credential / allowed operation |
+|---|---|
+| `GET /management/v1/desktop/grants` | Admin bearer only: list metadata. |
+| `POST /management/v1/desktop/grants` | Admin bearer only: issue. |
+| `POST /management/v1/desktop/grants/{name-or-id}/revoke` | Admin bearer only: revoke one. |
+| `POST /management/v1/desktop/grants/revoke-all` | Admin bearer only: revoke all. |
+| `GET /management/v1/desktop/status` | read, operate or manage grant; no query. |
+| `GET /management/v1/events?view=desktop[&after=cursor]` | read, operate or manage grant; generic invalidations only. |
+| `POST /management/v1/deployments/{id}/actions` | operate or manage: start, park, stop; manage alone also delete; no evict true. |
+| `POST /management/v1/deployments/{id}/instances/{index}/actions` | operate or manage: start, stop only; no instance park, delete or evict true. |
+
+Grant requests MUST originate from loopback with no forwarding header: any
+`x-forwarded-*` or `tailscale-*`, `Forwarded`, `X-Real-IP`, `Via`,
+`CF-Connecting-IP`, `True-Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP`,
+`Fastly-Client-IP`, `X-Original-Forwarded-For`, `Client-IP` or
+`X-Envoy-External-Address`, in one list the admin token's loopback rule shares.
+Invalid/unknown tokens and nonlocal or forwarded requests receive
+`401 unauthenticated`. All other path/method combinations, including unknown
+paths, MUST receive the same typed `403 desktop_scope_refused`, without
+exposing route existence. A grant token is looked up first and a match MUST
+NOT be charged to any failure budget. Failures take one of four slots and wait
+250 ms before 401; slot exhaustion is immediate `429 queue_full` with
+`Retry-After: 1`. A token digest with eight failures in 60 seconds MUST be
+throttled until its monotonic window ends, with the remaining Retry-After.
+The digest map MUST be bounded at 256 entries, reclaim expired entries first,
+and use only slots for unseen digests if full. Valid grants and admin
+authentication MUST remain unaffected by exhausted failure budgets.
+Grant capacity MUST be separate from admin/session capacity: two one-shot status
+reads, six event reads, four streams total and at most two per grant. Each grant
+may attempt eight stream opens and 64 action requests per rolling minute. Check
+the action limit before reading its body or looking up its target; check stream
+opens before acquiring shared capacity. Exhaustion returns retryable `429
+queue_full` with `Retry-After`. Body reads allow one per grant and four overall;
+all grants share one command slot, acquired after body read. Admin/session
+capacity remains available. At most 16 grants exist (`409 desktop_grant_limit`).
+A refusal is recorded as a deployment's last
+problem only for a deployment on record and never for a scope or request-level
+refusal. `desktop authorize` prints a token without `--token-file` only to a
+terminal, with a one-line warning on stderr, unless `--print-token` is given;
+if a token file cannot take the token, the new grant is revoked.
+Scopes MUST be immutable and ordered read < operate < manage. Read capabilities
+contain no actions; operate contains start/park/stop; manage, admin and sessions
+contain start/park/stop/delete, still subject to action-time checks. Manage MUST
+be exactly operate plus delete of an existing deployment, never a default.
+Issuance MUST warn that manage can delete deployments; changing scope means
+revoke and reissue. Any later power requires a separate amendment and review.
+Every deployment MUST include the existing snapshot delete hint independently
+of credential; instances MUST NOT gain delete. No other route or read exposure
+is opened. Every grant action's operation/audit record MUST identify its grant
+ID and name in administrator activity. Revocation MUST refuse the next request
+without undoing already accepted actions. The desktop SSE selector converts every
+durable event to `desktop_changed`, ordinary cursor id, data only
+`{"api_version":"1","cursor":"..."}`; revocation MUST cancel grant streams immediately.
+
+Explicit `desktop status` and lifecycle `start|park|stop|delete deployment`
+with `--address <loopback-IP:port>` and `--token-file` or inherited `--token-fd`
+MUST require no role/admin state or request journal access, including watch.
+Lifecycle resolution and cleanup polling MUST read only desktop status, not
+snapshot, hosts or configuration. Grant actions MAY omit `deadline_ms`; the
+server MUST derive the deployment's normal configured action window. Missing
+deadlines under admin/session authentication MUST remain invalid.
+Grant-mode `delete --stop` MUST submit Stop, then poll cached status for Stopped
+with no open operation for at most a fixed 30 seconds before Delete. Failure to
+confirm cleanup, including an offline host or lost connection, MUST report
+`cleanup: "pending"` and leave the deployment in place. This client bound MUST
+NOT change the server's authoritative cleanup gate or stop window.
+Credential storage MUST use an owned 0700 parent and 0600 single-link regular
+file, reject symlinks, and create exclusively/no-follow without replacement.
+Tokens MUST NOT enter argv or environment. Keep the file across disconnects;
+explicitly revoke and remove it when finished. File permissions do not isolate
+malicious same-user code or root; header-free loopback tunnels remain an owner
+transport risk, not a remote desktop authorization feature.
 
 ## 15. Configuration model and generated defaults
 
@@ -1661,6 +1799,9 @@ Every requirement below needs an automated test where feasible; real-engine and 
 | T56 | Declarative engine installation and read-only preview (S2; ADR 0044) | Closed v1 parsing rejects mutable refs, inexact versions, unknown fields, conflicting source forms, unsupported backends and unsafe patches/paths; standard mode permits missing index hashes but detects supplied-hash mismatches and labels hash coverage honestly; strict locks require complete artifact/tool/runtime/build hashes and reject incomplete or mismatched locks; preview identifies mode, origins, destination, patches, limits, known/unknown downloads and standard-mode resolution/network and unenforced-memory warnings. Parsing/preview execute no subprocess, package import, version check, metadata hook, installer or network fetch and leave input files unchanged. CPU evidence is not recipe qualification; S2 implements no installation, registration or deployment execution. |
 | T57 | Owner-confirmed user-local engine installer (S3; ADR 0044) | CPU-only temporary fixtures cover digest-bound execution, private destinations, immutable receipts with observed versions/origins/hash coverage and complete output manifests, bounded resource accounting or explicit unenforced-memory warnings, cancellation/restart reconciliation, and receipt-owned removal refusing registered or active/uncertain use. Closed explicit submodules require full commits and unique safe paths, including explicitly declared nested paths without repository-driven recursion; strict locks match those pins. Binary-only package policy, selected-index isolation, per-install pip reports, isolated Git and local-only source-wheel installation bind the plan digest. Installation does not register, approve, qualify or deploy an engine; CPU fixtures do not establish real-engine or cold-JIT qualification. |
 | T58 | Engine installation CLI, management and registration handoff (S4; ADR 0044) | Text-default and JSON commands expose preview, digest-confirmed durable start, inspection, cancellation, receipt listing and separately confirmed uninstall. Stale consent and missing `engine_install_v1` are refused by name; disconnect/reconnect inspects the same operation without rebuilding. Success prints but does not execute registration. Managed add retains receipt provenance and measured fingerprint; manual add has no receipt provenance. Real profile/process/retained-binding usage refuses uninstall. The build's separate real-ledger memory/disk owner appears, never evicts deployments, and releases only after verified end evidence. CPU fixtures are offline and do not qualify an engine recipe. |
+| T59 | Cached desktop status (ADR 0046 P1/P3/P5) | Authenticated endpoint and one-read CLI text/JSON; schema/API/capability versions; equivalent-state fixtures and recursive forbidden-key/path/key checks; repeated composed-route reads call neither counting sampler nor Fake engine; unified memory once, missing/invalid observations unavailable, independent healthy/offline hosts, unknown states fail closed, refusal preserves actual state and fixed reason/action. Safe summaries: qualified zero/nonzero/unavailable outside attribution and bounded remainders, never identities/counts or overlapping unified bytes; closed engine/API labels and undecodable revisions; exact durable accepted operation timestamp or null, never guessed; healthy/offline/revoked/draining/unreconciled/version host eligibility and precedence; installation identity stable across restart/admin rotation/retention, distinct for independent or reinitialized roles. All summaries retain unchanged forbidden-content and zero-probe checks, CLI text and fixture equivalence. Tests tagged T59 in management desktop tests, CLI desktop status, controller observation cache and web vocabulary. |
+| T60 | Desktop status subscription (ADR 0046 P2) | Watch fixture envelopes match serialization; initial authoritative snapshot even with --after; full changed status, 15-second heartbeat, one upstream stream and cursor resume across disconnect/300-second lifetime; expiry, invalid cursors and terminal resnapshot errors resync then snapshot; coalesced reads at most once/second and 30-second idle cached reads; bounded backoff/Retry-After; auth/version refusals stop; SIGINT/SIGTERM/stdout closure cancel upstream; bounded slow-consumer state and complete pending-line handling; stream-limit queue_full yields a typed disconnected record; zero sampler/engine calls. Tests tagged T60 in CLI desktop_watch and management desktop status. |
+| T61 | Local desktop grants and lifecycle (ADR 0046 P4 and 2026-12-02 amendment) | OS-random 256-bit hash-only named grants, metadata without hashes, 16-grant limit; admin-only issue/list/revoke, no session/grant escalation; immutable read/operate/manage scope and explicit manage warning; private single-link file/inherited-FD sources with explicit loopback address, exclusive/no-follow creation and unsafe/existing-target refusal; exact route/method/verb allowlists and generated-router default-deny walk for every scope, including unknown routes; no eviction or instance park/delete; all forwarding families and nonloopback peers refused; filtered payload-free SSE, immediate revoke/revoke-all stream cancellation and next-request refusal; restart fingerprint sweep, fresh reinitialized store, nullable first use and at-most-minute persistence. Hardened authentication: valid-first lookup never charged or locked out, four 250-ms failure slots, 8/60-second per-token throttle, bounded 256-digest map with expired reclamation, monotonic windows and Retry-After. Separate six-read/four-stream/two-per-grant/one-command budgets leave admin/session reads, streams and commands unaffected, including slow grant bodies. Only existing-deployment action refusals retained; delivery failure revokes, stdout warning/terminal rule; fixed public vocabulary. Delete allowed only manage/admin/session, correct capabilities for every credential, snapshot-equivalent deployment delete hints and manage fixtures. Lifecycle CLI uses only status for ID/revision and cleanup, no role/admin state/journal or snapshot/hosts/configuration; omitted grant deadline derives configured window, admin omission remains invalid; existing action receipts/revisions/idempotency, 30-second cached stop/delete wait and pending/offline result preserve server cleanup gate. Every action audit record identifies grant ID/name in admin activity. CPU and Fake-engine tests are not qualification; fresh amendment security review, deep suite and real desktop-VM issuance/actions/revocation remain owed. |
 | T67 | Role-controlled offline model loading (§13.3) | vLLM and SGLang render each role switch independently without supplying defaults. Custom and Python TensorFold keep both pins; native TensorFold keeps the Hub pin only. |
 | T68 | Removed engine | Open and list a store containing a saved TensorRT-LLM deployment. Refuse its start before reservation or launch, keep other deployments runnable, and list and remove its saved profile without inspecting its executable. |
 

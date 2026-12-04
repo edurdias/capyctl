@@ -182,6 +182,7 @@ impl LockedCoordinatorStore {
             store: self.store,
             session,
             worker_claimed: false,
+            observations: Default::default(),
             _lock: self.lock,
         })
     }
@@ -223,6 +224,7 @@ pub struct OwnedCoordinatorState {
     store: Store,
     session: CoordinatorSession,
     worker_claimed: bool,
+    observations: std::sync::Arc<crate::observation_cache::ObservationCache>,
     _lock: CoordinatorStateLock,
 }
 
@@ -267,6 +269,11 @@ impl OwnedCoordinatorState {
     }
     pub fn session(&self) -> &CoordinatorSession {
         &self.session
+    }
+
+    /// ADR 0046 P3: reading the cache never invokes its observation source.
+    pub fn observations(&self) -> std::sync::Arc<crate::observation_cache::ObservationCache> {
+        self.observations.clone()
     }
 
     /// One worker for this session, including after it conservatively halts.

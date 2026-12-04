@@ -40,6 +40,7 @@ fn error(code: &'static str, message: impl Into<String>) -> StructuredError {
     StructuredError {
         code,
         message: message.into(),
+        retry_after_ms: None,
     }
 }
 
@@ -48,6 +49,7 @@ impl From<HostAdminError> for StructuredError {
         StructuredError {
             code: refusal.code,
             message: refusal.message,
+            retry_after_ms: None,
         }
     }
 }

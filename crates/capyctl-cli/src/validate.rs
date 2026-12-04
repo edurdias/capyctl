@@ -328,6 +328,7 @@ fn resolve_on_host(
                 file.display(),
                 names.join(", ")
             ),
+            retry_after_ms: None,
         });
     }
     capyctl_config::llamacpp::check_split_memory_on_host(deployment, host_document)
@@ -868,6 +869,7 @@ fn named(file: &Path, kind: Option<ConfigKind>, error: &ConfigError) -> Structur
             error.path,
             error.detail
         ),
+        retry_after_ms: None,
     }
 }
 
@@ -875,5 +877,6 @@ fn invalid(message: String) -> StructuredError {
     StructuredError {
         code: "invalid_config",
         message,
+        retry_after_ms: None,
     }
 }

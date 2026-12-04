@@ -111,6 +111,22 @@ describe('refusal vocabulary', () => {
     expect(text.details).toBe('server text');
   });
 
+  // T61 / ADR 0046: management scope and CLI storage refusals share exact wording.
+  it.each([
+    ['desktop_scope_refused', 'This desktop authorization does not allow that action.', 'Ask the role owner for the required desktop scope, or open the full UI.'],
+    ['desktop_grant_limit', 'CapyCTL already has as many desktop authorizations as it allows.', 'Revoke a desktop authorization you no longer use, then try again.'],
+    ['desktop_grant_name_taken', 'A desktop permission with this name already exists.', 'Choose another name, or revoke the existing permission before creating it again.'],
+    ['deployment_already_running', 'The targeted instances are recorded as running.', 'No start is needed; inspect status, or stop before starting again.'],
+    ['desktop_action_limit', 'Too many actions from this desktop permission this week.', 'Wait for the desktop action limit to reset, or open the full UI.'],
+    ['desktop_storage_unsafe', 'The desktop credential cannot be stored or read safely here.', 'Choose a private directory and file owned by the desktop user.'],
+  ])('pins desktop refusal %s to its public reason and action', (code, reason, action) => {
+    const text = describeRefusal(parseError(403, {
+      api_version: '1',
+      error: { code, message: 'private diagnostic', retryable: false, operation_id: null, details: {} },
+    }));
+    expect({ reason: text.reason, action: text.action }).toEqual({ reason, action });
+  });
+
   it.each(ROUTER_CODES)('maps router code %s to a reason and an action', (code) => {
     const text = describeRefusal(parseError(503, { code, message: 'server text', retryable: true }));
     expect(text.reason).not.toBe('');
@@ -333,6 +349,18 @@ describe('refusal vocabulary', () => {
     for (const refusal of [...Object.values(MANAGEMENT_REFUSALS), ...Object.values(ROUTER_REFUSALS)]) {
       expect(refusal.reason).not.toMatch(INTERNAL_TERMS);
       expect(refusal.action).not.toMatch(INTERNAL_TERMS);
+    }
+  });
+
+  // T59 / ADR 0046: desktop status cannot reflect raw diagnostic text.
+  // Keep its fixed Rust reason/action pairs in step with this vocabulary.
+  it('keeps desktop refusal text identical to the web vocabulary', () => {
+    const rust = readFileSync(new URL('capyctl-management/src/desktop/vocabulary.rs', sourceRoot), 'utf8');
+    const pairs = [...rust.matchAll(/"((?:\\.|[^"\\])*)"\s*=>\s*\(\s*"((?:\\.|[^"\\])*)",\s*"((?:\\.|[^"\\])*)"/g)];
+    expect(pairs.length).toBeGreaterThan(50);
+    for (const [, code, reason, action] of pairs) {
+      expect({ reason: JSON.parse(`"${reason}"`), action: JSON.parse(`"${action}"`) })
+        .toEqual(MANAGEMENT_REFUSALS[code]);
     }
   });
 });

@@ -26,5 +26,6 @@ pub fn prepare_for_role(dir: &Path) -> Result<Materialized, StructuredError> {
     prepare(dir).map_err(|error| StructuredError {
         code: "invalid_config",
         message: format!("managed runtime directory: {error}"),
+        retry_after_ms: None,
     })
 }

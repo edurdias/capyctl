@@ -64,6 +64,8 @@ fn other_structured_codes_are_documented_with_their_exit_code() {
     for code in [
         "internal",
         "not_found",
+        "unauthenticated",
+        "deployment_already_running",
         "host_revoked",
         "host_ineligible",
         "store_from_newer_version",
@@ -83,6 +85,7 @@ fn other_structured_codes_are_documented_with_their_exit_code() {
         let exit = StructuredError {
             code,
             message: String::new(),
+            retry_after_ms: None,
         }
         .exit_code()
         .0;
@@ -177,6 +180,7 @@ fn group_codes_are_documented_with_their_exit_code() {
         let exit = StructuredError {
             code: "invalid_config",
             message: format!("{example}: detail"),
+            retry_after_ms: None,
         }
         .exit_code()
         .0;

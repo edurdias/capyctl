@@ -36,12 +36,14 @@ fn error(message: &str) -> StructuredError {
     StructuredError {
         code: "invalid_config",
         message: message.into(),
+        retry_after_ms: None,
     }
 }
 fn from_newer_version(message: String) -> StructuredError {
     StructuredError {
         code: crate::output::STORE_FROM_NEWER_VERSION,
         message,
+        retry_after_ms: None,
     }
 }
 
@@ -65,6 +67,7 @@ pub fn host_revoked(host: &str) -> StructuredError {
         message: format!(
             "Host {host} is revoked; its engines keep running. To recover the same identity, run `capyctl invite host {host} --recover --output FILE` on the server for a new recovery invitation, then `capyctl join host --join-file FILE --recover` on this host, and start the host again"
         ),
+        retry_after_ms: None,
     }
 }
 /// SPEC §13.1: identity storage refuses an unsafe or busy directory; the
@@ -112,6 +115,7 @@ fn listen_failed(
     StructuredError {
         code: "management_unavailable",
         message: format!("Cannot listen on {address} for the {listener} listener: {reason}"),
+        retry_after_ms: None,
     }
 }
 fn unavailable() -> StructuredError {
@@ -119,6 +123,7 @@ fn unavailable() -> StructuredError {
         code: "management_unavailable",
         message: "Remote role operation failed; inspect the saved configuration and identity"
             .into(),
+        retry_after_ms: None,
     }
 }
 fn now() -> i64 {
@@ -206,6 +211,7 @@ fn private_read(path: &Path) -> Result<Vec<u8>, StructuredError> {
         .map_err(|e| StructuredError {
             code: "management_unavailable",
             message: format!("Cannot open private file {}: {e}", path.display()),
+            retry_after_ms: None,
         })?;
     let m = file.metadata().map_err(|_| unavailable())?;
     let refusal = if !m.is_file() {

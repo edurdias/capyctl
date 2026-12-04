@@ -704,7 +704,9 @@ fn authorize(context: AuthContext<'_>) -> Authorization {
                 && column_name.is_empty())
                 || (context.database_name == Some("main")
                     && match table_name {
-                        "sqlite_master" => matches!(column_name, "name" | "type" | ""),
+                        // Migration 68 compares the grant table's DDL in SQLite;
+                        // the inspector returns only a match, never its text or rows.
+                        "sqlite_master" => matches!(column_name, "name" | "type" | "sql" | ""),
                         "schema_migrations" => matches!(column_name, "version" | ""),
                         _ => false,
                     })
@@ -1245,7 +1247,13 @@ mod tests {
                     migrations::schema_metadata(&connection).unwrap(),
                     migrations::SchemaMetadata {
                         stamp,
-                        released_v59: (59..=current).contains(&stamp) && lineage,
+                        incompatible_lineage: if stamp == 59 {
+                            Some(migrations::IncompatibleLineage::MissingBrowserAuth)
+                        } else if stamp == current {
+                            Some(migrations::IncompatibleLineage::DesktopGrantsSchema)
+                        } else {
+                            None
+                        },
                     },
                     "{declaration} stamp={stamp}"
                 );
@@ -1254,7 +1262,7 @@ mod tests {
                     "ATTACH ':memory:' AS extra",
                     "SELECT * FROM private_data",
                     "SELECT COUNT(*) FROM private_data",
-                    "SELECT sql FROM sqlite_master",
+                    "SELECT rootpage FROM sqlite_master",
                     "SELECT random()",
                     "SELECT load_extension('unavailable')",
                     "UPDATE schema_migrations SET version=66",
@@ -1316,7 +1324,13 @@ mod tests {
                         actual.metadata,
                         migrations::SchemaMetadata {
                             stamp,
-                            released_v59: (59..=current).contains(&stamp) && lineage,
+                            incompatible_lineage: if (59..=current).contains(&stamp) && !lineage {
+                                Some(migrations::IncompatibleLineage::MissingBrowserAuth)
+                            } else if stamp == current {
+                                Some(migrations::IncompatibleLineage::DesktopGrantsSchema)
+                            } else {
+                                None
+                            },
                         },
                         "{declaration} stamp={stamp} lineage={lineage}"
                     );

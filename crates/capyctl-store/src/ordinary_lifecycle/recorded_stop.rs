@@ -171,6 +171,7 @@ fn record(
             encode(&receipt)?
         ],
     )?;
+    crate::desktop_grants::record_operation_actor(tx, principal, &receipt.operation_id)?;
     // SPEC §17: the operator's Stop is recorded with what it found.
     journal_entry(tx, &receipt.operation_id, journal, &evidence)?;
     Ok(receipt)

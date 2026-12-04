@@ -36,11 +36,48 @@ fn structured_error_json_shape() {
     let e = StructuredError {
         code: "not_implemented",
         message: "stop deployment \"x\"\nsecond\tline".to_string(),
+        retry_after_ms: None,
     };
     let json = e.to_json();
     assert!(json.starts_with('{') && json.ends_with('}'));
     assert!(json.contains("\"code\":\"not_implemented\""));
     assert!(json.contains("\"message\":\"stop deployment \\\"x\\\"\\nsecond\\tline\""));
+}
+
+// ADR 0046: a desktop retry delay is an optional field; every other error keeps
+// its two-field shape, so existing consumers read it unchanged.
+#[test]
+fn retry_after_ms_is_optional_in_the_json_error() {
+    let mut e = StructuredError {
+        code: "queue_full",
+        message: "CapyCTL is busy with other requests. Wait a moment and try again.".into(),
+        retry_after_ms: None,
+    };
+    let plain: serde_json::Value = serde_json::from_str(&e.to_json()).unwrap();
+    assert_eq!(plain.as_object().unwrap().len(), 2);
+    e.retry_after_ms = Some(61_000);
+    let retry: serde_json::Value = serde_json::from_str(&e.to_json()).unwrap();
+    assert_eq!(retry["code"], "queue_full");
+    assert_eq!(retry["retry_after_ms"], 61_000);
+    assert_eq!(retry.as_object().unwrap().len(), 3);
+}
+
+// ADR 0046 / ADR 0021: not_found keeps the invalid-configuration exit (2); a
+// credential the role does not accept is the unauthorized exit (3).
+#[test]
+fn desktop_request_refusals_have_documented_exits() {
+    for (code, exit) in [
+        ("not_found", 2),
+        ("deployment_already_running", 2),
+        ("unauthenticated", 3),
+    ] {
+        let error = StructuredError {
+            code,
+            message: String::new(),
+            retry_after_ms: None,
+        };
+        assert_eq!(error.exit_code(), ExitCode(exit), "{code}");
+    }
 }
 
 #[test]
@@ -66,11 +103,13 @@ fn internal_failures_exit_13_not_invalid_config() {
     let internal = StructuredError {
         code: "internal",
         message: "store: sqlite".into(),
+        retry_after_ms: None,
     };
     assert_eq!(internal.exit_code(), ExitCode(13));
     let config = StructuredError {
         code: "invalid_config",
         message: "bad yaml".into(),
+        retry_after_ms: None,
     };
     assert_eq!(config.exit_code(), ExitCode(2));
     assert_ne!(internal.exit_code(), config.exit_code());
@@ -152,12 +191,14 @@ fn a_store_from_a_newer_version_is_a_non_restartable_refusal() {
 // T33: ambiguous prerelease schemas require recovery, not a restart loop.
 #[test]
 fn an_incompatible_prerelease_store_is_a_non_restartable_refusal() {
+    let incompatible = || capyctl_store::StoreError::IncompatiblePrereleaseSchema {
+        found: 59,
+        reason: capyctl_store::migrations::IncompatibleLineage::MissingBrowserAuth,
+    };
     for error in [
-        capyctl_cli::roles::StartError::Store(
-            capyctl_store::StoreError::IncompatiblePrereleaseSchema { found: 59 },
-        ),
+        capyctl_cli::roles::StartError::Store(incompatible()),
         capyctl_cli::roles::StartError::Ownership(capyctl_controller::OwnedStateError::Store(
-            capyctl_store::StoreError::IncompatiblePrereleaseSchema { found: 59 },
+            incompatible(),
         )),
     ] {
         let e = StructuredError::from(error);
@@ -244,6 +285,7 @@ fn a_start_with_no_eligible_host_exits_15() {
     let e = StructuredError {
         code: "host_ineligible",
         message: "host_ineligible: no allowed host is eligible for placement".into(),
+        retry_after_ms: None,
     };
     assert_eq!(e.exit_code(), ExitCode(15));
     for other in [
@@ -291,6 +333,7 @@ fn engine_codes_have_their_exit_codes() {
         let error = StructuredError {
             code,
             message: String::new(),
+            retry_after_ms: None,
         };
         assert_eq!(error.exit_code(), ExitCode(exit), "{code}");
         assert_ne!(error.exit_code(), ExitCode(9));
@@ -303,6 +346,7 @@ fn profile_not_published_exits_24() {
     let error = StructuredError {
         code: "profile_not_published",
         message: String::new(),
+        retry_after_ms: None,
     };
     assert_eq!(error.exit_code(), ExitCode(24));
     assert_eq!(ExitCode::PROFILE_NOT_PUBLISHED, ExitCode(24));
@@ -328,6 +372,7 @@ fn discrete_gpu_codes_exit_with_their_spec_class() {
         let direct = StructuredError {
             code,
             message: "refused".into(),
+            retry_after_ms: None,
         };
         assert_eq!(direct.exit_code(), ExitCode(exit), "{code}");
         // As a detail prefix under each generic class that carries it.
@@ -343,8 +388,9 @@ fn discrete_gpu_codes_exit_with_their_spec_class() {
                 code: carrier,
                 message: format!(
                     "invalid_config: Invalid deployment configuration: unsupported combination \
-                     at `resources`: {code}: the detail"
+                 at `resources`: {code}: the detail"
                 ),
+                retry_after_ms: None,
             };
             assert_eq!(wrapped.exit_code(), ExitCode(exit), "{carrier} {code}");
             assert_eq!(wrapped.closed_code(), code, "{carrier} {code}");
@@ -355,12 +401,14 @@ fn discrete_gpu_codes_exit_with_their_spec_class() {
     let prose = StructuredError {
         code: "invalid_config",
         message: "see device_unobserved docs; xdevice_unobserved: no".into(),
+        retry_after_ms: None,
     };
     assert_eq!(prose.exit_code(), ExitCode(2));
     // A specific code is never overridden by its message.
     let specific = StructuredError {
         code: "unauthorized",
         message: "device_unobserved: x".into(),
+        retry_after_ms: None,
     };
     assert_eq!(specific.exit_code(), ExitCode(3));
 }
@@ -388,9 +436,10 @@ fn multi_gpu_codes_exit_with_their_class() {
                 code: carrier,
                 message: format!(
                     "invalid_config: Invalid deployment configuration: unsupported combination \
-                     at `topology`: {code}: the detail; what would fit: `topology: \
-                     {{tensor_parallel: 2}}`"
+                 at `topology`: {code}: the detail; what would fit: `topology: \
+                 {{tensor_parallel: 2}}`"
                 ),
+                retry_after_ms: None,
             };
             assert_eq!(wrapped.exit_code(), ExitCode(exit), "{carrier} {code}");
             assert_eq!(wrapped.closed_code(), code, "{carrier} {code}");
@@ -400,8 +449,9 @@ fn multi_gpu_codes_exit_with_their_class() {
     let memory = StructuredError {
         code: "invalid_config",
         message: "insufficient_device_memory: 70 GiB per GPU; what would fit: \
-                  `topology: {tensor_parallel: 2}`"
+              `topology: {tensor_parallel: 2}`"
             .into(),
+        retry_after_ms: None,
     };
     assert_eq!(memory.exit_code(), ExitCode(4));
 }
@@ -445,6 +495,7 @@ fn multi_gpu_placement_refusals_exit_with_their_class() {
             let refused = StructuredError {
                 code: carrier,
                 message: format!("Invalid deployment configuration: {reason}"),
+                retry_after_ms: None,
             };
             assert_eq!(refused.closed_code(), code, "{carrier} {code}");
             assert_eq!(refused.exit_code(), ExitCode(exit), "{carrier} {code}");
@@ -458,6 +509,7 @@ fn toolchain_missing_exits_26() {
     let error = StructuredError {
         code: "toolchain_missing",
         message: String::new(),
+        retry_after_ms: None,
     };
     assert_eq!(error.exit_code(), ExitCode(26));
     assert_eq!(ExitCode::TOOLCHAIN_MISSING, ExitCode(26));
@@ -522,6 +574,7 @@ fn custom_engine_codes_map_to_exits() {
         let error = StructuredError {
             code,
             message: message.into(),
+            retry_after_ms: None,
         };
         assert_eq!(error.exit_code(), ExitCode(exit), "{code} {message}");
         assert_eq!(error.closed_code(), closed, "{code} {message}");
@@ -573,6 +626,7 @@ fn group_codes_map_to_exits() {
         let direct = StructuredError {
             code,
             message: "refused".into(),
+            retry_after_ms: None,
         };
         assert_eq!(direct.exit_code(), ExitCode(exit), "{code}");
         for carrier in [
@@ -592,6 +646,7 @@ fn group_codes_map_to_exits() {
                 let wrapped = StructuredError {
                     code: carrier,
                     message,
+                    retry_after_ms: None,
                 };
                 assert_eq!(wrapped.exit_code(), ExitCode(exit), "{carrier} {code}");
                 assert_eq!(wrapped.closed_code(), code, "{carrier} {code}");
@@ -602,6 +657,7 @@ fn group_codes_map_to_exits() {
     let bare = StructuredError {
         code: "invalid_config",
         message: "group_shape_unsupported: more than one local rank per host".into(),
+        retry_after_ms: None,
     };
     assert_eq!(bare.closed_code(), "group_shape_unsupported");
     // Prose that names a code, or a longer word holding one, is not the code.
@@ -614,6 +670,7 @@ fn group_codes_map_to_exits() {
         let error = StructuredError {
             code: "invalid_config",
             message: prose.into(),
+            retry_after_ms: None,
         };
         assert_eq!(error.exit_code(), ExitCode(2), "{prose}");
         assert_eq!(error.closed_code(), "invalid_config", "{prose}");
@@ -638,6 +695,7 @@ fn group_status_codes_have_no_exit() {
             let error = StructuredError {
                 code: carrier,
                 message: format!("Operation 01J failed: {code}: rank 1: the member exited"),
+                retry_after_ms: None,
             };
             assert_eq!(error.exit_code(), ExitCode(exit), "{carrier} {code}");
             assert_eq!(error.closed_code(), carrier, "{carrier} {code}");
@@ -685,6 +743,7 @@ fn lmcache_codes_map_to_exit_5() {
             let error = StructuredError {
                 code: carrier,
                 message,
+                retry_after_ms: None,
             };
             assert_eq!(error.exit_code(), ExitCode(5), "{carrier} {code}");
             assert_eq!(error.closed_code(), code, "{carrier} {code}");
@@ -700,6 +759,7 @@ fn lmcache_codes_map_to_exit_5() {
         let direct = StructuredError {
             code,
             message: "refused".into(),
+            retry_after_ms: None,
         };
         assert_eq!(direct.exit_code(), ExitCode(5), "{code}");
     }
@@ -707,6 +767,7 @@ fn lmcache_codes_map_to_exit_5() {
     let bare = StructuredError {
         code: "invalid_config",
         message: "see lmcache_unavailable in the guide".into(),
+        retry_after_ms: None,
     };
     assert_eq!(bare.exit_code(), ExitCode(2));
 }
@@ -742,6 +803,7 @@ fn tensorfold_native_codes_map_to_exit_5() {
             let error = StructuredError {
                 code: carrier,
                 message,
+                retry_after_ms: None,
             };
             assert_eq!(error.exit_code(), ExitCode(5), "{carrier} {code}");
             assert_eq!(error.closed_code(), code, "{carrier} {code}");
@@ -749,6 +811,7 @@ fn tensorfold_native_codes_map_to_exit_5() {
         let direct = StructuredError {
             code,
             message: "refused".into(),
+            retry_after_ms: None,
         };
         assert_eq!(direct.exit_code(), ExitCode(5), "{code}");
     }
@@ -758,6 +821,7 @@ fn tensorfold_native_codes_map_to_exit_5() {
             "Operation 01J failed: {}: the engine listens on 0.0.0.0:9000",
             capyctl_config::tensorfold_native::LISTENER_EXPOSED
         ),
+        retry_after_ms: None,
     };
     assert_eq!(listener.closed_code(), "operation_failed");
     assert_eq!(listener.exit_code(), ExitCode(13));

@@ -14,6 +14,479 @@ fn fixture() -> (Value, Value) {
     (value["deployment"].clone(), value["host"].clone())
 }
 
+// T61 / ADR 0046: real command transactions, not native-engine qualification.
+fn desktop_command_store() -> (Store, CoordinatorSession, String, i64) {
+    let (config, host) = fixture();
+    let effective = resolve_effective(&config, &host).unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let session = store.begin_coordinator_session().unwrap();
+    store
+        .import_resource_policy(
+            &session,
+            &effective.host,
+            &[MemoryObservation {
+                outside_processes: None,
+                domain: "unified".into(),
+                capacity_bytes: 64 << 30,
+                available_bytes: 60 << 30,
+                sampled_at_ms: 1,
+            }],
+            1,
+        )
+        .unwrap();
+    let receipt = store
+        .create_stopped_managed_configuration(
+            &session,
+            "principal",
+            "create",
+            &json!({"config":config}).to_string(),
+            &host,
+            10,
+        )
+        .unwrap();
+    (store, session, receipt.deployment_id, receipt.revision)
+}
+
+// T61 / ADR 0046: joined commands retain their own durable actor identity.
+#[test]
+fn desktop_operation_actor_survives_missing_outcome_and_attributes_joined_commands() {
+    let (store, session, deployment, revision) = desktop_command_store();
+    let grants = ["01BX5ZZKBKACTAV9WEVGEMMVRZ", "01BX5ZZKBKACTAV9WEVGEMMVS0"];
+    store
+        .conn
+        .execute_batch(
+            "CREATE TRIGGER fail_desktop_outcome BEFORE INSERT ON management_events
+             WHEN NEW.kind='desktop_action_accepted'
+             BEGIN SELECT RAISE(ABORT,'injected outcome failure'); END;",
+        )
+        .unwrap();
+    let mut operation: Option<String> = None;
+    for (index, grant) in grants.iter().enumerate() {
+        let principal = format!("desktop:{grant}");
+        store
+            .record_desktop_action(
+                grant,
+                "Panel",
+                &deployment,
+                None,
+                "start",
+                "start",
+                "requested",
+                None,
+            )
+            .unwrap();
+        let receipt = store
+            .accept_start_command(
+                &session,
+                &principal,
+                &deployment,
+                revision,
+                "start",
+                100,
+                100_100,
+            )
+            .unwrap();
+        assert_eq!(receipt.joined(), index != 0);
+        if let Some(operation) = &operation {
+            assert_eq!(receipt.operation_id(), operation.as_str());
+        } else {
+            operation = Some(receipt.operation_id().to_owned());
+        }
+        assert!(store
+            .record_desktop_action(
+                grant,
+                "Panel",
+                &deployment,
+                None,
+                "start",
+                "start",
+                "accepted",
+                Some(receipt.operation_id()),
+            )
+            .is_err());
+        let replay = store
+            .accept_start_command(
+                &session,
+                &principal,
+                &deployment,
+                revision,
+                "start",
+                101,
+                100_100,
+            )
+            .unwrap();
+        assert_eq!(replay.operation_id(), receipt.operation_id());
+    }
+    let events = store.events_after(None, 100).unwrap().events;
+    assert!(!events
+        .iter()
+        .any(|event| event.kind == "desktop_action_accepted"));
+    let actors: Vec<_> = events
+        .iter()
+        .filter(|event| event.kind == "operation_command_accepted")
+        .collect();
+    assert_eq!(actors.len(), 2, "replaying a receipt adds no actor event");
+    for (event, grant) in actors.into_iter().zip(grants) {
+        assert_eq!(event.operation_id, operation);
+        assert_eq!(event.deployment_id.as_deref(), Some(deployment.as_str()));
+        let payload: Value = serde_json::from_str(&event.payload_json).unwrap();
+        assert_eq!(
+            payload,
+            json!({
+                "version":"1",
+                "principal_id":format!("desktop:{grant}"),
+                "operation_id":operation,
+                "deployment_id":deployment,
+            })
+        );
+    }
+}
+
+// T61 / ADR 0046: a missing mandatory actor link accepts no effects.
+#[test]
+fn desktop_actor_append_failure_rolls_back_start_acceptance() {
+    let (store, session, deployment, revision) = desktop_command_store();
+    let principal = "desktop:01BX5ZZKBKACTAV9WEVGEMMVRZ";
+    store
+        .conn
+        .execute_batch(
+            "CREATE TRIGGER fail_actor BEFORE INSERT ON management_events
+             WHEN NEW.kind='operation_command_accepted'
+             BEGIN SELECT RAISE(ABORT,'injected actor failure'); END;",
+        )
+        .unwrap();
+    assert!(store
+        .accept_start_command(
+            &session,
+            principal,
+            &deployment,
+            revision,
+            "start",
+            100,
+            100_100,
+        )
+        .is_err());
+    for table in ["runtime_bindings", "lifecycle_runs", "lifecycle_steps"] {
+        let count: i64 = store
+            .conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 0, "{table} must roll back with the actor event");
+    }
+    let receipts: i64 = store
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM command_receipts WHERE principal_id=?1",
+            [principal],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(receipts, 0);
+    let desired: String = store
+        .conn
+        .query_row(
+            "SELECT desired_state FROM deployment_instances WHERE deployment_id=?1",
+            [&deployment],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(desired, "stopped");
+    store.conn.execute_batch("DROP TRIGGER fail_actor").unwrap();
+    let receipt = store
+        .accept_start_command(
+            &session,
+            principal,
+            &deployment,
+            revision,
+            "start",
+            101,
+            100_100,
+        )
+        .unwrap();
+    assert!(
+        !receipt.joined(),
+        "the failed transaction accepted no earlier start"
+    );
+}
+
+// T61 / ADR 0046: intent-only and completed operations remain attributable.
+#[test]
+fn desktop_recorded_stop_and_delete_commit_operation_actor_links() {
+    let (store, session, deployment, revision) = desktop_command_store();
+    let principal = "desktop:01BX5ZZKBKACTAV9WEVGEMMVRZ";
+    let stop = store
+        .accept_administrative_stop_command(
+            &session,
+            principal,
+            &deployment,
+            revision,
+            "stop",
+            100,
+            100_100,
+        )
+        .unwrap();
+    let deleted = store
+        .accept_delete_command(
+            &session,
+            principal,
+            &deployment,
+            revision,
+            "delete",
+            101,
+            100_100,
+        )
+        .unwrap();
+    let events = store.events_after(None, 100).unwrap().events;
+    for operation in [&stop.operation_id, &deleted.operation_id] {
+        let event = events
+            .iter()
+            .find(|event| {
+                event.kind == "operation_command_accepted"
+                    && event.operation_id.as_ref() == Some(operation)
+            })
+            .expect("even an intent-only Stop must commit its actor link");
+        let payload: Value = serde_json::from_str(&event.payload_json).unwrap();
+        assert_eq!(payload["principal_id"], principal);
+        assert_eq!(payload["operation_id"], operation.as_str());
+    }
+}
+
+// T61 / ADR 0046: CPU fixtures exercise actor atomicity, not engine qualification.
+fn assert_desktop_stop_actor(store: &Store, principal: &str, deployment: &str, operation: &str) {
+    let events = store.events_after(None, 1000).unwrap().events;
+    let actors: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            event.kind == "operation_command_accepted"
+                && event.operation_id.as_deref() == Some(operation)
+        })
+        .collect();
+    assert_eq!(actors.len(), 1);
+    assert_eq!(actors[0].deployment_id.as_deref(), Some(deployment));
+    let payload: Value = serde_json::from_str(&actors[0].payload_json).unwrap();
+    assert_eq!(
+        payload,
+        json!({
+            "version": "1",
+            "principal_id": principal,
+            "operation_id": operation,
+            "deployment_id": deployment,
+        })
+    );
+    let (actor, receipt): (String, String) = store
+        .conn
+        .query_row(
+            "SELECT principal_id,response_json FROM command_receipts WHERE operation_id=?1",
+            [operation],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(actor, principal);
+    let receipt: Value = serde_json::from_str(&receipt).unwrap();
+    assert_eq!(receipt["operation_id"], operation);
+}
+
+// T61 / ADR 0046: the never-armed successor, not a recorded intent, owns the actor.
+#[test]
+fn desktop_never_armed_stop_commits_receipt_and_operation_actor() {
+    let (store, session, deployment, revision) = desktop_command_store();
+    let principal = "desktop:01BX5ZZKBKACTAV9WEVGEMMVRZ";
+    let start = store
+        .accept_start_command(
+            &session,
+            "owner",
+            &deployment,
+            revision,
+            "start",
+            100,
+            100_100,
+        )
+        .unwrap();
+    let stop = store
+        .accept_administrative_stop_command(
+            &session,
+            principal,
+            &deployment,
+            revision,
+            "stop-unarmed",
+            101,
+            100_101,
+        )
+        .unwrap();
+    let kind: String = store
+        .conn
+        .query_row(
+            "SELECT kind FROM operations WHERE id=?1",
+            [&stop.operation_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(kind, "ordinary_unarmed_stop");
+    assert_ne!(stop.operation_id, start.operation_id());
+    let pending = store.next_unarmed_stop(&session).unwrap().unwrap();
+    assert_eq!(pending.operation_id, stop.operation_id);
+    assert_desktop_stop_actor(&store, principal, &deployment, &stop.operation_id);
+    let replay = store
+        .ordinary_stop_command_receipt(
+            &session,
+            principal,
+            &deployment,
+            revision,
+            "stop-unarmed",
+            100_101,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(replay, stop);
+}
+
+// T61 / ADR 0046: a reissue carries the original desktop actor into its own receipt.
+#[test]
+fn desktop_expired_drain_stop_reissue_commits_receipt_and_operation_actor() {
+    use crate::enrollment::{CertificateRecord, Redemption};
+
+    let store = Store::open_in_memory().unwrap();
+    let digest = "a".repeat(64);
+    store
+        .create_host_invitation(&digest, "lab", 1000, 1)
+        .unwrap();
+    let certificate = store
+        .redeem_host_invitation(
+            &Redemption {
+                invitation_digest: digest.clone(),
+                transaction_id: "enroll-test".into(),
+                host_name: "lab".into(),
+                key_digest: "b".repeat(64),
+                csr_digest: "c".repeat(64),
+            },
+            2,
+            |host_id| {
+                Ok(CertificateRecord {
+                    host_id: host_id.into(),
+                    fingerprint: "d".repeat(64),
+                    certificate_pem: "synthetic certificate".into(),
+                    expires_unix: 1000,
+                })
+            },
+        )
+        .unwrap();
+    let (config, mut host) = fixture();
+    host["name"] = json!(certificate.host_id);
+    let (store, session, fence, execution) = armed_ordinary_in(store, config, host);
+    let now = execution.issued_at_ms + 5;
+    let identities = vec![identity("api", 71)];
+    store
+        .record_owned_launch(
+            &session,
+            &execution.token.step_id,
+            &OwnedLaunchReceipt {
+                binding_id: execution.binding_id.clone(),
+                incarnation: execution.incarnation.clone(),
+                identities: identities.clone(),
+                observed_at_ms: now,
+                receipt: "owned launch observed".into(),
+            },
+            now,
+        )
+        .unwrap();
+    store
+        .complete_step(
+            &session,
+            &execution.token.step_id,
+            &CompletionEvidence {
+                token: execution.token.clone(),
+                identities,
+                observed_at_ms: now,
+                control_receipt: Some("model list names the route".into()),
+                milestones: vec![
+                    capyctl_domain::completion::Milestone::AllocationsRestored,
+                    capyctl_domain::completion::Milestone::WeightsUsable,
+                    capyctl_domain::completion::Milestone::CacheValid,
+                    capyctl_domain::completion::Milestone::ModelUsable,
+                ],
+            },
+            now,
+            store
+                .observation_ttl_for_step(&execution.token.step_id)
+                .unwrap(),
+        )
+        .unwrap();
+    store
+        .bind_remote_ingress(
+            &execution.binding_id,
+            &certificate.host_id,
+            "http://127.0.0.1:8080",
+        )
+        .unwrap();
+    let principal = "desktop:01BX5ZZKBKACTAV9WEVGEMMVRZ";
+    let old = store
+        .accept_administrative_stop_command(
+            &session,
+            principal,
+            &fence.deployment_id,
+            fence.revision,
+            "drain",
+            now + 1,
+            now + 1001,
+        )
+        .unwrap();
+    store
+        .record_host_drain(
+            &certificate.host_id,
+            std::slice::from_ref(&old.operation_id),
+            now + 1,
+        )
+        .unwrap();
+    let reissued = store
+        .reissue_expired_drain_stops(
+            &session,
+            &[certificate.host_id.clone()].into_iter().collect(),
+            now + 1001,
+        )
+        .unwrap();
+    assert_eq!(
+        reissued.len(),
+        1,
+        "the expired planned drain Stop must be replaced"
+    );
+    let fresh = &reissued[0];
+    assert_eq!(fresh.expired_operation_id, old.operation_id);
+    assert_ne!(fresh.reissued_operation_id, old.operation_id);
+    assert_eq!(fresh.deployment_id, fence.deployment_id);
+    assert_eq!(fresh.deadline_ms, now + 2001);
+    let old_state: (String, String) = store
+        .conn
+        .query_row(
+            "SELECT state,error_code FROM operations WHERE id=?1",
+            [&old.operation_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(old_state, ("failed".into(), "expired".into()));
+    let key = format!("drain-reissue:{}", old.operation_id);
+    let receipt = store
+        .ordinary_stop_command_receipt(
+            &session,
+            principal,
+            &fence.deployment_id,
+            fence.revision,
+            &key,
+            fresh.deadline_ms,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.operation_id, fresh.reissued_operation_id);
+    assert_eq!(receipt.binding_id, old.binding_id);
+    assert_desktop_stop_actor(
+        &store,
+        principal,
+        &fence.deployment_id,
+        &fresh.reissued_operation_id,
+    );
+}
+
 /// ADR 0011 decision 1: a parking deployment is identified by its recipe and host,
 /// exactly as a restart-only one is. It used to require a qualification catalog
 /// entry, which no real engine could produce and which nothing read when parking.
@@ -96,8 +569,20 @@ pub(super) fn armed_ordinary() -> (
     StepExecutionContext,
 ) {
     let (config, host) = fixture();
+    armed_ordinary_in(Store::open_in_memory().unwrap(), config, host)
+}
+
+fn armed_ordinary_in(
+    store: Store,
+    config: Value,
+    host: Value,
+) -> (
+    Store,
+    CoordinatorSession,
+    DeploymentFence,
+    StepExecutionContext,
+) {
     let effective = resolve_effective(&config, &host).unwrap();
-    let store = Store::open_in_memory().unwrap();
     let session = store.begin_coordinator_session().unwrap();
     let observations = vec![MemoryObservation {
         outside_processes: None,

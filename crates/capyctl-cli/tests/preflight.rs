@@ -96,6 +96,11 @@ fn database(path: &Path, stamp: i64, lineage: bool) {
         connection
             .execute_batch("CREATE TABLE ui_sessions(id); CREATE TABLE ui_signin_links(id);")
             .unwrap();
+        if (68..=capyctl_store::migrations::latest_version()).contains(&stamp) {
+            connection
+                .execute_batch(capyctl_store::migrations::MIGRATIONS[67])
+                .unwrap();
+        }
     }
     drop(connection);
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
@@ -386,28 +391,53 @@ fn current_older_newer_and_prerelease_lineage_are_non_writing() {
                 "lacks the released v59"
             }));
         }
-        if stamp == 66 && lineage {
-            assert_eq!(value["store"]["pending_migrations"], 1);
+        if matches!(stamp, 58 | 66) {
+            assert_eq!(value["store"]["pending_migrations"], current - stamp);
             assert!(value["checks"].as_array().unwrap().iter().any(|check| {
                 check["code"] == "store_upgrade_needed"
                     && check["detail"]
                         .as_str()
                         .unwrap()
-                        .contains("would migrate from 66 to 67 (1 migration)")
+                        .contains(&format!("would migrate from {stamp} to {current}"))
             }));
         }
-        if stamp == 58 {
-            assert_eq!(value["store"]["pending_migrations"], current - 58);
-            assert!(
-                value["checks"].as_array().unwrap().iter().any(|check| {
-                    check["code"] == "store_upgrade_needed"
-                        && check["detail"]
-                            .as_str()
-                            .unwrap()
-                            .contains(&format!("would migrate from 58 to {current}"))
-                }),
-                "{value}"
-            );
+    }
+}
+
+// T61: inspect the same grant schema as startup without reading or changing grants.
+#[test]
+fn incompatible_desktop_stores_report_the_startup_refusal_without_writing() {
+    for (stamp, edit) in [
+        (67, "CREATE TABLE desktop_grants(id)"),
+        (68, "DROP TABLE desktop_grants"),
+        (68, "ALTER TABLE desktop_grants ADD COLUMN preview TEXT"),
+    ] {
+        let parent = fixture!();
+        let root = parent.path().join("state");
+        let path = root.join("server/srv.sqlite3");
+        database(&path, stamp, true);
+        let connection = Connection::open(&path).unwrap();
+        connection.execute_batch(edit).unwrap();
+        let refusal = capyctl_store::migrations::apply(&connection).unwrap_err();
+        drop(connection);
+        let (value, status) = checked(parent.path(), &root, &[]);
+        if !inspection_visible(&value, status) {
+            continue;
+        }
+        assert_eq!(status, 5, "{value}");
+        assert_eq!(value["store"]["lineage"], "incompatible");
+        assert_eq!(value["store"]["compatibility"], "refused");
+        assert!(
+            value["refusals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["code"] == "store_from_newer_version"
+                    && r["detail"] == refusal.to_string()),
+            "{value}"
+        );
+        if stamp == 67 {
+            assert!(refusal.to_string().contains("no upgrade path"));
         }
     }
 }

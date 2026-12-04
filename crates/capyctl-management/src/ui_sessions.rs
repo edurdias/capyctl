@@ -51,6 +51,8 @@ pub enum Principal {
     Admin,
     /// A browser session. It has the admin token's authority (§4).
     Session(SessionPrincipal),
+    /// ADR 0046 P4: a revocable, loopback-only desktop grant.
+    Desktop(crate::desktop_grants::DesktopPrincipal),
 }
 
 #[derive(Clone)]
@@ -60,10 +62,17 @@ pub struct SessionPrincipal {
 }
 
 impl Principal {
+    pub fn desktop_scope(&self) -> Option<capyctl_store::desktop_grants::DesktopScope> {
+        match self {
+            Self::Desktop(grant) => Some(grant.scope()),
+            _ => None,
+        }
+    }
+
     /// The session's id, or `None` for the admin token.
     pub fn session_id(&self) -> Option<&str> {
         match self {
-            Principal::Admin => None,
+            Principal::Admin | Principal::Desktop(_) => None,
             Principal::Session(session) => Some(&session.id),
         }
     }
@@ -71,6 +80,9 @@ impl Principal {
     /// ADR 0040 §6: resolves once this principal's session is revoked, so a
     /// stream or wait it owns ends then. Never resolves for the admin token.
     pub async fn revoked(&self) {
+        if let Principal::Desktop(grant) = self {
+            return grant.revoked().await;
+        }
         let Principal::Session(session) = self else {
             return std::future::pending().await;
         };
@@ -97,7 +109,7 @@ enum Revocation {
     All,
 }
 
-enum SessionStore {
+pub(crate) enum SessionStore {
     Direct(Store),
     Owned(capyctl_controller::ownership::OwnedStoreConnection),
 }
@@ -123,6 +135,7 @@ pub struct SessionVerifier {
     table: RwLock<HashMap<Digest, UiSession>>,
     revocations: broadcast::Sender<Revocation>,
     exchanges: Arc<Semaphore>,
+    pub(crate) grants: Arc<crate::desktop_grants::Grants>,
 }
 
 /// A session the composition resolved from a cookie.
@@ -156,13 +169,16 @@ impl SessionVerifier {
         let fingerprint: Digest = sha256(&admin.digest);
         store.sweep_ui_credentials(&fingerprint)?;
         let table = store.ui_session_digests()?.into_iter().collect();
+        let store = Arc::new(Mutex::new(store));
+        let grants = crate::desktop_grants::Grants::open(store.clone(), fingerprint)?;
         Ok(Arc::new(Self {
             admin,
             fingerprint,
-            store: Arc::new(Mutex::new(store)),
+            store,
             table: RwLock::new(table),
             revocations: broadcast::channel(64).0,
             exchanges: Arc::new(Semaphore::new(4)),
+            grants,
         }))
     }
 
@@ -336,7 +352,8 @@ pub(crate) fn router(verifier: Arc<SessionVerifier>) -> Router {
         .route("/management/v1/ui/sessions/{id}/revoke", post(revoke))
         .route("/management/v1/ui/sessions/revoke-all", post(revoke_all))
         .route("/management/v1/ui/sign-out", post(sign_out))
-        .with_state(verifier)
+        .with_state(verifier.clone())
+        .merge(crate::desktop_grants::router(verifier.grants.clone()))
 }
 
 #[derive(Deserialize)]

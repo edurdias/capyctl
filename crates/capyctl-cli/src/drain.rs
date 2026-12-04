@@ -49,6 +49,7 @@ fn error(code: &'static str, message: impl Into<String>) -> StructuredError {
     StructuredError {
         code,
         message: message.into(),
+        retry_after_ms: None,
     }
 }
 

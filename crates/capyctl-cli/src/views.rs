@@ -41,6 +41,13 @@ pub fn render(command: &Command, value: &Value, context: &Context) -> String {
         Command::Init(target) => init(*target, value),
         Command::Invite { .. } => invite(value),
         Command::OpenUi { .. } => open_ui(value),
+        Command::DesktopStatus => desktop_status(value),
+        Command::DesktopWatch { .. } => crate::desktop_watch::text_record(value),
+        Command::DesktopRead { watch: true, .. } => crate::desktop_watch::text_record(value),
+        Command::DesktopRead { .. } => desktop_status(value),
+        Command::DesktopAuthorize { .. }
+        | Command::DesktopGrants
+        | Command::DesktopRevoke { .. } => crate::desktop_grants::text(command, value),
         Command::Join { .. } => Detail::new("Joined the server")
             .row("Host ID", s(&value["host_id"]))
             .render(),
@@ -105,6 +112,160 @@ pub fn render(command: &Command, value: &Value, context: &Context) -> String {
         Command::EngineFlags { .. } => engine_flags(value),
         Command::Preflight { .. } => crate::preflight::render(value),
     }
+}
+
+// ADR 0046 / T59: render only the projection, never fetch host names.
+fn desktop_status(value: &Value) -> String {
+    let mut text = format!(
+        "CapyCTL {} · {} · installation {} · collected {} ms\n",
+        s(&value["controller"]["role"]),
+        s(&value["controller"]["version"]),
+        s(&value["controller"]["installation_id"]),
+        value["collected_at_ms"]
+    );
+    if let Some(hosts) = value["hosts"].as_array() {
+        for host in hosts {
+            text.push_str(&format!(
+                "\n{}: {} · new starts: {}\n",
+                s(&host["name"]),
+                s(&host["connectivity"]),
+                if host["eligible_for_start"] == true {
+                    "eligible".to_owned()
+                } else {
+                    s(&host["start_refusal_code"])
+                }
+            ));
+            if let Some(domains) = host["domains"].as_array() {
+                for domain in domains {
+                    let bytes = |key: &str| {
+                        domain[key]
+                            .as_u64()
+                            .map(|n| format!("{:.1} GiB", n as f64 / (1u64 << 30) as f64))
+                            .unwrap_or_else(|| "unavailable".into())
+                    };
+                    text.push_str(&format!(
+                        "  {} ({}): {} in use / {} capacity · {} free · {} reserved",
+                        s(&domain["id"]),
+                        s(&domain["kind"]),
+                        bytes("in_use_bytes"),
+                        bytes("capacity_bytes"),
+                        bytes("free_bytes"),
+                        bytes("reserved_bytes")
+                    ));
+                    let outside = &domain["outside_use"];
+                    let outside = if outside["status"] == "available" {
+                        outside["bytes"]
+                            .as_u64()
+                            .map(|n| format!("{:.1} GiB", n as f64 / (1u64 << 30) as f64))
+                    } else {
+                        None
+                    };
+                    text.push_str(&format!(
+                        " · {} outside use",
+                        outside.unwrap_or_else(|| "unavailable".into())
+                    ));
+                    match domain["observation"]["age_ms"].as_i64() {
+                        Some(age) => text.push_str(&format!(
+                            " · {} ms old ({})\n",
+                            age,
+                            s(&domain["observation"]["source"])
+                        )),
+                        None => text.push_str(" · observation unavailable\n"),
+                    }
+                }
+            }
+        }
+    }
+    let deployments = value["deployments"].as_array();
+    if deployments.is_none_or(Vec::is_empty) {
+        text.push_str("\nNo deployments yet — Open UI to add one.\n");
+    } else if let Some(deployments) = deployments {
+        for deployment in deployments {
+            text.push_str(&format!(
+                "\n{}: {}\n",
+                s(&deployment["name"]),
+                s(&deployment["state"])
+            ));
+            text.push_str(&format!(
+                "  Engine: {} · API: {}\n",
+                s(&deployment["engine_kind"]),
+                s(&deployment["api"])
+            ));
+            if let Some(operation) = deployment["operation"].as_object() {
+                text.push_str(&format!(
+                    "  Operation: {} ({}) · accepted {}\n",
+                    s(&operation["kind"]),
+                    s(&operation["state"]),
+                    operation["started_at_ms"]
+                        .as_i64()
+                        .map(|time| format!("{time} ms"))
+                        .unwrap_or_else(|| "unavailable".into())
+                ));
+            }
+            if let Some(problem) = deployment["last_problem"].as_object() {
+                text.push_str(&format!(
+                    "  {}: {} {}\n",
+                    s(&problem["code"]),
+                    s(&problem["reason"]),
+                    s(&problem["action"])
+                ));
+            }
+            if let Some(actions) = deployment["actions"].as_array() {
+                let known_state = matches!(
+                    deployment["state"].as_str(),
+                    Some(
+                        "ready"
+                            | "parked"
+                            | "stopped"
+                            | "failed"
+                            | "starting"
+                            | "waking"
+                            | "queued"
+                            | "parking"
+                            | "stopping"
+                            | "uncertain"
+                            | "reconciling"
+                    )
+                );
+                let allowed: Vec<_> = actions
+                    .iter()
+                    .filter(|a| {
+                        known_state
+                            && a["allowed"] == true
+                            && a["action"]
+                                .as_str()
+                                .is_some_and(crate::desktop_watch::supported_action)
+                            && value["capabilities"]["actions"]
+                                .as_array()
+                                .is_some_and(|verbs| verbs.contains(&a["action"]))
+                    })
+                    .map(|a| {
+                        if a["action"] == "start" && deployment["state"] == "parked" {
+                            "wake".to_owned()
+                        } else {
+                            s(&a["action"])
+                        }
+                    })
+                    .collect();
+                text.push_str(&format!("  Actions: {}\n", allowed.join(", ")));
+            }
+            if let Some(instances) = deployment["instances"].as_array() {
+                for instance in instances {
+                    text.push_str(&format!(
+                        "  Instance {} · {} · {}\n",
+                        instance["index"],
+                        if instance["host"].is_string() {
+                            table::text(&instance["host"])
+                        } else {
+                            "unplaced".to_owned()
+                        },
+                        s(&instance["state"])
+                    ));
+                }
+            }
+        }
+    }
+    text
 }
 
 // SPEC §17 / T51: missing measurements and baselines are unknown, never

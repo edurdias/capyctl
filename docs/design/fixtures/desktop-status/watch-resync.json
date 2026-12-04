@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "kind": "resync",
+  "cursor": "01M5E0M1C4VQT1DXDZNMJ75NRN:12",
+  "collected_at_ms": 1800000001000,
+  "code": "cursor_expired",
+  "reason": "The live updates were away too long to catch up.",
+  "action": "Read the current desktop status and resume after its cursor."
+}

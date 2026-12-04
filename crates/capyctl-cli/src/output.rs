@@ -547,6 +547,10 @@ fn group_exit(code: &str) -> Option<ExitCode> {
 pub struct StructuredError {
     pub code: &'static str,
     pub message: String,
+    /// ADR 0046: a server-supplied retry delay (`Retry-After`), in
+    /// milliseconds. Only desktop `queue_full` and `desktop_action_limit`
+    /// refusals carry one; other errors omit the JSON field.
+    pub retry_after_ms: Option<u64>,
 }
 
 impl StructuredError {
@@ -556,6 +560,7 @@ impl StructuredError {
             message: format!(
                 "{action} is not yet implemented; role wiring lands with the standalone exit gate"
             ),
+            retry_after_ms: None,
         }
     }
 
@@ -581,8 +586,12 @@ impl StructuredError {
         match code {
             "preflight_unavailable" => ExitCode::PREFLIGHT_UNAVAILABLE,
             "internal" | "management_unavailable" | "operation_failed" => ExitCode::INTERNAL,
-            "invalid_config" | "command_rejected" | "not_found" => ExitCode::INVALID_CONFIG,
+            "invalid_config" | "command_rejected" | "not_found" | "deployment_already_running" => {
+                ExitCode::INVALID_CONFIG
+            }
             "unauthorized" => ExitCode::UNAUTHORIZED,
+            // ADR 0046: a desktop credential the role does not accept.
+            "unauthenticated" => ExitCode::UNAUTHORIZED,
             // Discrete GPU design §11: a device domain that cannot hold the
             // allocation uses the existing insufficient-resources exit.
             "insufficient_resources" | "insufficient_device_memory" => {
@@ -634,8 +643,12 @@ impl StructuredError {
     }
 
     pub fn to_json(&self) -> String {
+        let retry = self
+            .retry_after_ms
+            .map(|ms| format!(",\"retry_after_ms\":{ms}"))
+            .unwrap_or_default();
         format!(
-            "{{\"code\":{},\"message\":{}}}",
+            "{{\"code\":{},\"message\":{}{retry}}}",
             json_string(self.closed_code()),
             json_string(&self.message)
         )
@@ -904,6 +917,7 @@ mod format_tests {
             let error = super::StructuredError {
                 code: "invalid_config",
                 message: format!("{code}: extraction models are unavailable"),
+                retry_after_ms: None,
             };
             assert_eq!(error.closed_code(), code);
             assert_eq!(error.exit_code(), super::ExitCode::UNSUPPORTED);
@@ -976,6 +990,7 @@ mod installer_errors {
                 let error = StructuredError {
                     code: class,
                     message: format!("{code}: installer refused"),
+                    retry_after_ms: None,
                 };
                 assert_eq!(error.closed_code(), code);
                 assert_eq!(error.exit_code(), exit);

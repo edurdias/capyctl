@@ -1,0 +1,134 @@
+{
+  "schema_version": 1,
+  "api_version": "1",
+  "controller": {
+    "role": "standalone",
+    "version": "0.2.0",
+    "installation_id": "01M5E0M1C4VQT1DXDZNMJ75NRN"
+  },
+  "cursor": "01M5E0M1C4VQT1DXDZNMJ75NRN:12",
+  "collected_at_ms": 1800000000000,
+  "capabilities": {
+    "projection_version": 1,
+    "cached_only": true,
+    "watch": true,
+    "actions": [
+      "start",
+      "park",
+      "stop",
+      "delete"
+    ],
+    "desktop_grants": true,
+    "credential_kind": "admin",
+    "grant_scope": null
+  },
+  "hosts": [
+    {
+      "id": "desktop",
+      "name": "desktop",
+      "connectivity": "online",
+      "domains": [
+        {
+          "id": "system",
+          "kind": "unified",
+          "status": "available",
+          "capacity_bytes": 34359738368,
+          "in_use_bytes": 8589934592,
+          "free_bytes": 25769803776,
+          "reserved_bytes": 0,
+          "observation": {
+            "observed_at_ms": 1799999999000,
+            "age_ms": 1000,
+            "source": "controller_observation"
+          },
+          "outside_use": {
+            "status": "unavailable",
+            "bytes": null
+          }
+        }
+      ],
+      "eligible_for_start": true,
+      "start_refusal_code": null
+    }
+  ],
+  "deployments": [
+    {
+      "id": "01M5E0MPXN61STKHGZ6BTEFVM3",
+      "name": "local-model",
+      "revision": "1",
+      "hosts": [
+        "desktop"
+      ],
+      "state": "stopped",
+      "operation": null,
+      "last_problem": {
+        "kind": "refusal",
+        "code": "capacity_blocked",
+        "reason": "There is not enough free memory, GPU or port room on the host.",
+        "action": "Park or stop another model, or use Make room and start."
+      },
+      "actions": [
+        {
+          "action": "start",
+          "allowed": true,
+          "refusal": null
+        },
+        {
+          "action": "park",
+          "allowed": false,
+          "refusal": {
+            "kind": "refusal",
+            "code": "lifecycle_conflict",
+            "reason": "The model’s current state does not allow that action.",
+            "action": "Wait for the model to settle, then try again."
+          }
+        },
+        {
+          "action": "stop",
+          "allowed": true,
+          "refusal": null
+        },
+        {
+          "action": "delete",
+          "allowed": true,
+          "refusal": null
+        }
+      ],
+      "instances": [
+        {
+          "id": "01M5E0MPXN61STKHGZ6BTEFVM3:0",
+          "name": "local-model #0",
+          "index": 0,
+          "host": "desktop",
+          "state": "stopped",
+          "operation": null,
+          "last_problem": null,
+          "actions": [
+            {
+              "action": "start",
+              "allowed": true,
+              "refusal": null
+            },
+            {
+              "action": "park",
+              "allowed": false,
+              "refusal": {
+                "kind": "refusal",
+                "code": "unsupported_capability",
+                "reason": "This CapyCTL role or host cannot do that.",
+                "action": "Upgrade the host or the role, then try again."
+              }
+            },
+            {
+              "action": "stop",
+              "allowed": true,
+              "refusal": null
+            }
+          ]
+        }
+      ],
+      "engine_kind": "vllm",
+      "api": "chat"
+    }
+  ]
+}

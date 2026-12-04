@@ -1161,6 +1161,27 @@ fn store_shaped(kind: &str) -> (serde_json::Value, Option<String>, Option<String
     };
     let ids = (Some(DEP.to_owned()), Some(OP.to_owned()));
     let (payload, (deployment, operation)) = match kind {
+        // T61 / ADR 0046: the atomic actor link survives a missing outcome.
+        "operation_command_accepted" => (
+            serde_json::json!({"version":"1","principal_id":format!("desktop:{STEP}"),
+                "operation_id":OP,"deployment_id":DEP}),
+            ids,
+        ),
+        // T61 / ADR 0046: named-grant activity is admin-visible and records
+        // a request separately from acceptance or refusal.
+        "desktop_action_requested" | "desktop_action_accepted" | "desktop_action_refused" => {
+            let accepted = kind == "desktop_action_accepted";
+            (
+                serde_json::json!({
+                    "version":"1","grant_id":STEP,"grant_name":"desktop operator",
+                    "deployment_id":DEP,"instance_index":null,"action":"delete",
+                    "idempotency_key":"desktop-delete",
+                    "outcome":kind.strip_prefix("desktop_action_").unwrap(),
+                    "operation_id":if accepted { Some(OP) } else { None },
+                }),
+                (Some(DEP.to_owned()), accepted.then(|| OP.to_owned())),
+            )
+        }
         "coordinator_session_started" => (
             serde_json::json!({"version":"1","session_epoch":1}),
             (None, None),
@@ -1572,4 +1593,336 @@ async fn an_lmcache_off_with_an_unknown_reason_is_corruption() {
             .unwrap();
         assert_eq!(response.status(), status, "{reason}");
     }
+}
+
+fn frame_fields(frame: &str) -> (String, String, String) {
+    let field = |name: &str| {
+        let prefix = format!("{name}: ");
+        let mut lines = frame
+            .lines()
+            .filter_map(|l| l.strip_prefix(prefix.as_str()));
+        let value = lines.next().unwrap_or_else(|| panic!("{name} in {frame}"));
+        assert!(lines.next().is_none(), "one {name} in {frame}");
+        value.to_owned()
+    };
+    (field("event"), field("id"), field("data"))
+}
+
+// T61 (ADR 0046 P4): the desktop view turns every durable event, a kind from a
+// future store and a payload full of secrets included, into the same bare
+// notification whose only datum is the ordinary cursor. The payload is never
+// read, so a hostile or unprojectable one can neither leak nor fail the stream.
+#[tokio::test]
+async fn t61_desktop_view_emits_only_the_cursor_for_every_kind() {
+    const SECRET: &str = "sk-desktop-secret-/etc/capyctl/config.toml";
+    let mut kinds = store_event_kinds();
+    assert!(kinds.len() >= 30, "{kinds:?}");
+    kinds.push("event_kind_from_a_future_store".into());
+    kinds.push("../../etc/passwd\nevent: injected".into());
+    let count = kinds.len() * 4 + 1;
+    // One stream walks all kinds and payload variants. Rebuilding a migrated
+    // session store for every event obscures this small projection test.
+    let source = fake(move |after, limit| {
+        let start = after.map_or(0, |cursor| {
+            cursor.rsplit_once(':').unwrap().1.parse::<usize>().unwrap()
+        });
+        let events = (start..(start + limit).min(count)).map(|index| {
+            let mut event = event((index + 1) as i64);
+            if index == count - 1 {
+                event.kind = "oversized_unknown_kind".into();
+                event.payload_json = "x".repeat(4 * 1024 * 1024);
+                return event;
+            }
+            let kind = &kinds[index / 4];
+            event.kind = kind.clone();
+            let (payload, deployment, operation) = match index % 4 {
+                0 => {
+                    let (payload, deployment, operation) = store_shaped(kind);
+                    (payload.to_string(), deployment, operation)
+                }
+                1 => (
+                    serde_json::json!({"version":"1","token":SECRET,"path":SECRET,"log":SECRET}).to_string(),
+                    Some(SECRET.to_owned()), Some(SECRET.to_owned()),
+                ),
+                2 => (format!("not json {SECRET} {{{{"), None, None),
+                _ => ("x".repeat(4096), None, None),
+            };
+            event.payload_json = payload;
+            event.deployment_id = deployment;
+            event.operation_id = operation;
+            event
+        }).collect();
+        Ok(page(events, count as i64))
+    });
+    let mut bounds = options();
+    bounds.page_size = 64;
+    bounds.channel_capacity = 8;
+    bounds.lifetime = Duration::from_secs(5);
+    let response = fake_app(source, bounds)
+        .oneshot(
+            request("/management/v1/events?view=desktop")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let mut stream = response.into_body().into_data_stream();
+    for sequence in 1..=count {
+        let text = next(&mut stream).await;
+        let (name, id, data) = frame_fields(&text);
+        assert_eq!(name, "desktop_changed");
+        assert_eq!(id, format!("{INCARNATION}:{sequence}"));
+        assert_eq!(
+            data,
+            format!("{{\"api_version\":\"1\",\"cursor\":\"{INCARNATION}:{sequence}\"}}")
+        );
+        assert!(
+            !text.contains("secret") && !text.contains("passwd") && !text.contains("injected"),
+            "{text}"
+        );
+    }
+}
+
+// T61: the selector composes with the ordinary cursor rules in either query
+// order and through Last-Event-ID; pages advance one cursor at a time and the
+// quiet stream carries the same heartbeat as the raw one.
+#[tokio::test]
+async fn t61_desktop_view_resumes_pages_and_heartbeats_like_the_raw_stream() {
+    let seen = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+    let log = seen.clone();
+    let source = fake(move |after, limit| {
+        assert_eq!(limit, 1);
+        log.lock().unwrap().push(after.map(str::to_owned));
+        match after {
+            Some(s) if s.ends_with(":1") => Ok(page(vec![event(2)], 3)),
+            Some(s) if s.ends_with(":2") => Ok(page(vec![event(3)], 3)),
+            Some(s) if s.ends_with(":3") => Ok(page(vec![], 3)),
+            _ => panic!("unexpected cursor"),
+        }
+    });
+    let app = fake_app(source, options());
+    let first = format!("{INCARNATION}:1");
+    for builder in [
+        request(&format!("/management/v1/events?view=desktop&after={first}")),
+        request(&format!("/management/v1/events?after={first}&view=desktop")),
+        request("/management/v1/events?view=desktop").header("last-event-id", &first),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(builder.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["content-type"], "text/event-stream");
+        let mut body = response.into_body().into_data_stream();
+        for n in 2..=3 {
+            let (name, id, data) = frame_fields(&next(&mut body).await);
+            assert_eq!(name, "desktop_changed");
+            assert_eq!(id, format!("{INCARNATION}:{n}"));
+            assert_eq!(
+                data,
+                format!("{{\"api_version\":\"1\",\"cursor\":\"{INCARNATION}:{n}\"}}")
+            );
+        }
+        assert_eq!(next(&mut body).await, ": heartbeat\n\n");
+        drop(body);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0].as_deref(), Some(first.as_str()));
+    assert!(seen.iter().all(Option::is_some));
+}
+
+// T61: malformed selectors are refused before provider work with the existing
+// cursor semantics; an unknown view is an invalid request, not a raw stream.
+#[tokio::test]
+async fn t61_desktop_view_selector_validation_precedes_provider_work() {
+    let source = fake(|_, _| panic!("provider must not be called"));
+    let app = fake_app(source.clone(), options());
+    let good = format!("{INCARNATION}:1");
+    for (query, code) in [
+        ("view=desktop&after=bad".to_owned(), "invalid_cursor"),
+        (
+            format!("view=desktop&after={good}&after={good}"),
+            "invalid_cursor",
+        ),
+        ("view=desktop&view=desktop".to_owned(), "invalid_cursor"),
+        ("view=desktop&extra=1".to_owned(), "invalid_cursor"),
+        ("view=desktop&".to_owned(), "invalid_cursor"),
+        ("view".to_owned(), "invalid_cursor"),
+        ("view=desktop&after=%GG".to_owned(), "invalid_cursor"),
+        ("view=%FF".to_owned(), "invalid_cursor"),
+        ("view=".to_owned(), "invalid_request"),
+        ("view=raw".to_owned(), "invalid_request"),
+        ("view=Desktop".to_owned(), "invalid_request"),
+        ("view=desktop%20".to_owned(), "invalid_request"),
+        (format!("view=operate&after={good}"), "invalid_request"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                request(&format!("/management/v1/events?{query}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 400, "{query}");
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error"]["code"], code, "{query}: {body}");
+    }
+    for builder in [
+        request("/management/v1/events?view=desktop")
+            .header("last-event-id", &good)
+            .header("last-event-id", &good),
+        request(&format!("/management/v1/events?view=desktop&after={good}"))
+            .header("last-event-id", format!("{INCARNATION}:2")),
+        request("/management/v1/events?view=desktop").header("last-event-id", "bad"),
+    ] {
+        assert_eq!(
+            app.clone()
+                .oneshot(builder.body(Body::empty()).unwrap())
+                .await
+                .unwrap()
+                .status(),
+            400
+        );
+    }
+    // Unauthenticated callers learn nothing about the selector.
+    for uri in [
+        "/management/v1/events?view=desktop",
+        "/management/v1/events?view=bogus",
+    ] {
+        assert_eq!(
+            app.clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+    }
+    assert_eq!(source.calls.load(Ordering::SeqCst), 0);
+}
+
+// T61: the desktop view keeps the page limits and the cursor integrity checks
+// of the raw one; corruption of ordering or identity fails before headers, and
+// a provider failure is sanitized.
+#[tokio::test]
+async fn t61_desktop_view_keeps_cursor_integrity_and_limits() {
+    for case in 0..4 {
+        let source = fake(move |_, _| match case {
+            0 => Ok(page(vec![event(2), event(2)], 2)),
+            1 => Ok(page(vec![event(2), event(1)], 2)),
+            2 => Ok(page(vec![event(3)], 2)),
+            _ => {
+                let mut wrong = event(1);
+                wrong.cursor.incarnation = "01BX5ZZKBKACTAV9WEVGEMMVRZ".into();
+                Ok(page(vec![wrong], 1))
+            }
+        });
+        let mut wide = options();
+        wide.page_size = 2;
+        let response = fake_app(source, wide)
+            .oneshot(
+                request("/management/v1/events?view=desktop")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 500, "case {case}");
+    }
+    let source = fake(|_, _| Ok(page(vec![event(1), event(2)], 2)));
+    let response = fake_app(source, options())
+        .oneshot(
+            request("/management/v1/events?view=desktop")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 500, "more events than the page size");
+    for status in [410, 400] {
+        let source = fake(move |_, _| {
+            Err(if status == 410 {
+                EventReadError::ExpiredCursor
+            } else {
+                EventReadError::FutureCursor
+            })
+        });
+        let response = fake_app(source, options())
+            .oneshot(
+                request(&format!(
+                    "/management/v1/events?view=desktop&after={INCARNATION}:1"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+    }
+}
+
+// T61: bytes are counted on the emitted notification alone, so a page whose raw
+// projections would overflow `page_bytes` still streams, and a budget below one
+// notification is refused.
+#[tokio::test]
+async fn t61_desktop_view_counts_only_the_emitted_event_bytes() {
+    let big = "y".repeat(400);
+    let source = fake(move |_, _| {
+        let mut e = event(1);
+        e.payload_json = format!("{{\"version\":\"1\",\"secret\":\"{big}\"}}");
+        Ok(page(vec![e], 1))
+    });
+    let mut small = options();
+    small.page_bytes = 200;
+    let response = fake_app(source.clone(), small.clone())
+        .oneshot(
+            request("/management/v1/events?view=desktop")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let (name, _, data) = frame_fields(&next(&mut response.into_body().into_data_stream()).await);
+    assert_eq!(name, "desktop_changed");
+    assert!(!data.contains("yyyy"));
+    small.page_bytes = 1;
+    let response = fake_app(source, small)
+        .oneshot(
+            request("/management/v1/events?view=desktop")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 500);
+}
+
+// T61: the raw stream is unchanged by the selector's existence.
+#[tokio::test]
+async fn t61_raw_stream_is_unchanged_without_the_desktop_view() {
+    let source = fake(|_, _| Ok(page(vec![event(1)], 1)));
+    let response = fake_app(source, options())
+        .oneshot(
+            request("/management/v1/events")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let text = next(&mut response.into_body().into_data_stream()).await;
+    assert!(
+        text.contains("event: coordinator_session_started\n"),
+        "{text}"
+    );
+    assert!(text.contains("\"session_epoch\":\"1\""), "{text}");
+    assert!(!text.contains("desktop_changed"), "{text}");
 }

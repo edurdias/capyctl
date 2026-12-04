@@ -68,5 +68,6 @@ fn invalid(message: impl Into<String>) -> StructuredError {
     StructuredError {
         code: "invalid_config",
         message: message.into(),
+        retry_after_ms: None,
     }
 }

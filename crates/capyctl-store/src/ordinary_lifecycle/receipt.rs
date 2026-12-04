@@ -526,6 +526,7 @@ impl crate::Store {
             receipt: receipt.clone(),
         };
         tx.execute("INSERT INTO command_receipts(principal_id,command_scope,idempotency_key,request_hash,operation_id,response_json) VALUES(?1,?2,?3,?4,?5,?6)", params![principal,scope,key,request_hash,receipt.operation_id,encode(&stored)?])?;
+        crate::desktop_grants::record_operation_actor(&tx, principal, &receipt.operation_id)?;
         historical(&tx, &stored)?;
         tx.commit()?;
         Ok(receipt)

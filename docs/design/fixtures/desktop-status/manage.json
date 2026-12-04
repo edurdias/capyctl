@@ -1,0 +1,139 @@
+{
+  "schema_version": 1,
+  "api_version": "1",
+  "controller": {
+    "role": "standalone",
+    "version": "0.2.0",
+    "installation_id": "01M5E0M1C4VQT1DXDZNMJ75NRN"
+  },
+  "cursor": "01M5E0M1C4VQT1DXDZNMJ75NRN:12",
+  "collected_at_ms": 1800000000000,
+  "capabilities": {
+    "projection_version": 1,
+    "cached_only": true,
+    "watch": true,
+    "actions": [
+      "start",
+      "park",
+      "stop",
+      "delete"
+    ],
+    "desktop_grants": true,
+    "credential_kind": "desktop_grant",
+    "grant_scope": "manage"
+  },
+  "hosts": [
+    {
+      "id": "desktop",
+      "name": "desktop",
+      "connectivity": "online",
+      "domains": [
+        {
+          "id": "system",
+          "kind": "unified",
+          "status": "available",
+          "capacity_bytes": 34359738368,
+          "in_use_bytes": 8589934592,
+          "free_bytes": 25769803776,
+          "reserved_bytes": 6442450944,
+          "observation": {
+            "observed_at_ms": 1799999999000,
+            "age_ms": 1000,
+            "source": "controller_observation"
+          },
+          "outside_use": {
+            "status": "unavailable",
+            "bytes": null
+          }
+        }
+      ],
+      "eligible_for_start": true,
+      "start_refusal_code": null
+    }
+  ],
+  "deployments": [
+    {
+      "id": "01M5E0MPXN61STKHGZ6BTEFVM3",
+      "name": "local-model",
+      "revision": "1",
+      "hosts": [
+        "desktop"
+      ],
+      "state": "ready",
+      "operation": null,
+      "last_problem": null,
+      "actions": [
+        {
+          "action": "start",
+          "allowed": false,
+          "refusal": {
+            "kind": "refusal",
+            "code": "runtime_retained",
+            "reason": "The model’s engine is still being cleaned up.",
+            "action": "Wait until the model shows stopped, then try again."
+          }
+        },
+        {
+          "action": "park",
+          "allowed": true,
+          "refusal": null
+        },
+        {
+          "action": "stop",
+          "allowed": true,
+          "refusal": null
+        },
+        {
+          "action": "delete",
+          "allowed": false,
+          "refusal": {
+            "kind": "refusal",
+            "code": "delete_requires_cleanup",
+            "reason": "The model is still running or still being stopped.",
+            "action": "Stop the model, or use Stop and delete, and wait until it shows stopped."
+          }
+        }
+      ],
+      "instances": [
+        {
+          "id": "01M5E0MPXN61STKHGZ6BTEFVM3:0",
+          "name": "local-model #0",
+          "index": 0,
+          "host": "desktop",
+          "state": "ready",
+          "operation": null,
+          "last_problem": null,
+          "actions": [
+            {
+              "action": "start",
+              "allowed": false,
+              "refusal": {
+                "kind": "refusal",
+                "code": "runtime_retained",
+                "reason": "The model’s engine is still being cleaned up.",
+                "action": "Wait until the model shows stopped, then try again."
+              }
+            },
+            {
+              "action": "park",
+              "allowed": false,
+              "refusal": {
+                "kind": "refusal",
+                "code": "unsupported_capability",
+                "reason": "This CapyCTL role or host cannot do that.",
+                "action": "Upgrade the host or the role, then try again."
+              }
+            },
+            {
+              "action": "stop",
+              "allowed": true,
+              "refusal": null
+            }
+          ]
+        }
+      ],
+      "engine_kind": "vllm",
+      "api": "chat"
+    }
+  ]
+}

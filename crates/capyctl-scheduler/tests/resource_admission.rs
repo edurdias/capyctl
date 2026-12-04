@@ -655,6 +655,7 @@ fn outside_holders_enrich_only_observed_free_refusals() {
         available_bytes: 8 << 30,
         sampled_at_ms: 100,
         outside_processes: Some(OutsideProcesses {
+            complete: false,
             processes: vec![OutsideProcess {
                 pid: 42,
                 name: Some("python".into()),

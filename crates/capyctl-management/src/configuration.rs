@@ -26,6 +26,7 @@ use std::{
 
 mod json_shape;
 const MAX_BODY: usize = 1 << 20;
+const MAX_GRANT_BODY: usize = 4 * 1024;
 const BODY_TIMEOUT: Duration = Duration::from_secs(5);
 const ACCEPT_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -51,8 +52,16 @@ pub enum ConfigurationFailure {
     },
     BodyTooLarge,
     QueueFull,
+    DesktopActionLimit {
+        retry_after_secs: u64,
+    },
+    DesktopBurstLimit {
+        retry_after_secs: u64,
+    },
     DeadlineExceeded,
     Unsupported,
+    /// ADR 0046 P4: lifecycle verbs do not widen desktop grant authority.
+    DesktopScopeRefused,
     NotFound,
     RevisionConflict,
     IdempotencyConflict,
@@ -119,6 +128,29 @@ impl ConfigurationFailure {
         use ConfigurationFailure::*;
         if let HostAdmin(failure) = self {
             return failure.response();
+        }
+        if let DesktopActionLimit { retry_after_secs } | DesktopBurstLimit { retry_after_secs } =
+            &self
+        {
+            let (code, message) = if matches!(&self, DesktopActionLimit { .. }) {
+                (
+                    "desktop_action_limit",
+                    "Too many actions from this desktop permission this week.",
+                )
+            } else {
+                ("queue_full", "CapyCTL is busy with other requests.")
+            };
+            let mut response = (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(serde_json::json!({"api_version":"1","error":{
+                    "code":code,"message":message,
+                    "retryable":true,"operation_id":null,"details":{}}})),
+            )
+                .into_response();
+            response
+                .headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, (*retry_after_secs).into());
+            return response;
         }
         if let InvalidConfigReason { path, reason }
         | LlamacppSplitMemoryUnsupported { path, reason }
@@ -261,10 +293,16 @@ impl ConfigurationFailure {
                 "Command body exceeds limit",
                 false,
             ),
-            QueueFull => (
+            QueueFull | DesktopBurstLimit { .. } => (
                 StatusCode::TOO_MANY_REQUESTS,
                 "queue_full",
                 "Command capacity exhausted",
+                true,
+            ),
+            DesktopActionLimit { .. } => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "desktop_action_limit",
+                "Too many actions from this desktop permission this week.",
                 true,
             ),
             DeadlineExceeded => (
@@ -277,6 +315,12 @@ impl ConfigurationFailure {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "unsupported_capability",
                 "Requested capability is unavailable",
+                false,
+            ),
+            DesktopScopeRefused => (
+                StatusCode::FORBIDDEN,
+                "desktop_scope_refused",
+                "This desktop authorization does not allow that action.",
                 false,
             ),
             NotFound => (
@@ -1518,7 +1562,8 @@ fn profile_names(document: &Value) -> Vec<String> {
 }
 
 fn identifier(value: &str) -> bool {
-    !value.trim().is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
+    !value.trim().is_empty()
+        && capyctl_config::custom::validate_build_fingerprint(value, 256, false).is_ok()
 }
 fn single_header<'a>(request: &'a Request, name: &str) -> Option<&'a str> {
     let mut values = request.headers().get_all(name).iter();
@@ -1783,12 +1828,42 @@ pub(crate) async fn read_command(
     if request.headers().contains_key("content-encoding") {
         return Err(InvalidRequest);
     }
-    let permit = state
-        .commands_in_flight
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| QueueFull)?;
-    let body = tokio::time::timeout(BODY_TIMEOUT, to_bytes(request.into_body(), MAX_BODY))
+    // T61 / ADR 0046: four bounded grant body readers cannot hold the
+    // command slot; acquire that only after the bounded JSON shape check.
+    let desktop = request
+        .extensions()
+        .get::<crate::ui_sessions::Principal>()
+        .is_some_and(|principal| principal.desktop_scope().is_some());
+    let grant_body_permit = match request.extensions().get::<crate::ui_sessions::Principal>() {
+        Some(crate::ui_sessions::Principal::Desktop(grant)) => {
+            Some(grant.body_permit().ok_or(QueueFull)?)
+        }
+        _ => None,
+    };
+    let body_permit = if desktop {
+        Some(
+            state
+                .grant_budget
+                .bodies
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| QueueFull)?,
+        )
+    } else {
+        None
+    };
+    let admin_permit = if desktop {
+        None
+    } else {
+        Some(
+            state
+                .commands_for(false)
+                .try_acquire_owned()
+                .map_err(|_| QueueFull)?,
+        )
+    };
+    let body_limit = if desktop { MAX_GRANT_BODY } else { MAX_BODY };
+    let body = tokio::time::timeout(BODY_TIMEOUT, to_bytes(request.into_body(), body_limit))
         .await
         .map_err(|_| DeadlineExceeded)?
         .map_err(|error| {
@@ -1802,6 +1877,15 @@ pub(crate) async fn read_command(
             }
         })?;
     json_shape::validate(&body).map_err(|_| InvalidRequest)?;
+    let permit = match admin_permit {
+        Some(permit) => permit,
+        None => state
+            .commands_for(true)
+            .try_acquire_owned()
+            .map_err(|_| QueueFull)?,
+    };
+    drop(body_permit);
+    drop(grant_body_permit);
     Ok((key, body, permit))
 }
 
@@ -2065,5 +2149,25 @@ mod fixed_share_domain_tests {
         assert!(fixed_share_uses_host_memory(&config, &host).unwrap());
         host["resource_policy"]["domains"]["unified"]["memory"] = Value::from("device");
         assert!(!fixed_share_uses_host_memory(&config, &host).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod desktop_identifier_tests {
+    // T61 / ADR 0046: the command boundary shares diagnostic printable-text
+    // rules, including invisible and bidirectional format characters.
+    #[test]
+    fn idempotency_identifiers_reject_hidden_text() {
+        for key in [
+            "key\u{202e}hidden",
+            "key\u{200b}hidden",
+            "key\u{2066}hidden",
+            "key\u{feff}hidden",
+            "key\nhidden",
+        ] {
+            assert!(!super::identifier(key));
+        }
+        assert!(super::identifier("desktop-key-1"));
+        assert!(super::identifier("visible-模型"));
     }
 }

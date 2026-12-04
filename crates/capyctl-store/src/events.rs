@@ -81,6 +81,26 @@ pub(crate) struct MemoryShareTotalChange {
 #[derive(Serialize)]
 #[serde(tag = "version")]
 pub(crate) enum EventMetadata {
+    /// ADR 0046 / T61: the actor link commits with the command receipt,
+    /// including when it joins an existing operation.
+    #[serde(rename = "1")]
+    OperationCommandAccepted {
+        principal_id: String,
+        operation_id: EventOperationId,
+        deployment_id: EventOperationId,
+    },
+    /// ADR 0046 / T61: administrators see attribution; desktop streams strip it.
+    #[serde(rename = "1")]
+    DesktopActionRecorded {
+        grant_id: String,
+        grant_name: String,
+        deployment_id: String,
+        instance_index: Option<u32>,
+        action: String,
+        idempotency_key: String,
+        outcome: String,
+        operation_id: Option<String>,
+    },
     #[serde(rename = "1")]
     UnarmedStopRecorded {
         transition: UnarmedStopTransition,
@@ -415,6 +435,12 @@ impl Serialize for EventOperationId {
 impl EventMetadata {
     fn kind(&self) -> &'static str {
         match self {
+            Self::OperationCommandAccepted { .. } => "operation_command_accepted",
+            Self::DesktopActionRecorded { outcome, .. } => match outcome.as_str() {
+                "requested" => "desktop_action_requested",
+                "accepted" => "desktop_action_accepted",
+                _ => "desktop_action_refused",
+            },
             Self::UnarmedStopRecorded { transition, .. } => match transition {
                 UnarmedStopTransition::Accepted => "ordinary_unarmed_stop_accepted",
                 UnarmedStopTransition::Completed => "ordinary_unarmed_stop_completed",
@@ -479,6 +505,16 @@ impl EventMetadata {
 
     fn identifiers(&self) -> (Option<&str>, Option<&str>) {
         match self {
+            Self::OperationCommandAccepted {
+                operation_id,
+                deployment_id,
+                ..
+            } => (Some(deployment_id.as_str()), Some(operation_id.as_str())),
+            Self::DesktopActionRecorded {
+                deployment_id,
+                operation_id,
+                ..
+            } => (Some(deployment_id.as_str()), operation_id.as_deref()),
             Self::UnarmedStopRecorded {
                 operation_id,
                 deployment_id,

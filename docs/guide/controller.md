@@ -20,7 +20,8 @@ or `CAPYCTL_MANAGEMENT_ADDR` serves on that address instead, and records it in
 `<state directory>/run/management-address`
 ([Settings](../operations/configuration.md#listeners)).
 
-Every request carries the admin token, once, as a bearer token:
+General controller requests carry the admin bearer token; desktop-only clients
+can instead use the scoped grants described below:
 
 ```bash
 # CapyCTL on one machine:
@@ -47,6 +48,7 @@ says whether the same request can succeed later
 | Request | What it does |
 |---|---|
 | `GET /management/v1/snapshot` | Every deployment, its instances and recent operations. |
+| `GET /management/v1/desktop/status` | Compact cached-only desktop status, without a hardware sample or engine call. |
 | `GET /management/v1/events` | A stream of what changed, from a point in the snapshot. |
 | `POST /management/v1/deployments` | Create a deployment. |
 | `PUT /management/v1/deployments/{id}` | Replace a deployment's configuration. |
@@ -58,6 +60,105 @@ says whether the same request can succeed later
 
 In a change, `{id}` is the deployment ID, a 26-character ULID such as
 `01M5E0MPXN61STKHGZ6BTEFVM3`; its name is refused `400 invalid_request`.
+
+### Compact desktop status
+
+For a small desktop display, use `capyctl desktop status` (text) or
+`capyctl desktop status --json`, or the authenticated
+`GET /management/v1/desktop/status` route. This addition is not part of 0.2.0.
+Without a token source the CLI selects the same local server/standalone role and
+protected credential as other management commands. A host-only role is not a
+controller. For a desktop user without admin access, issue a scoped grant as
+described below; never copy the admin token into the desktop shell.
+
+The projection contains schema/API versions, controller role/version and a stable
+installation ID, cursor, collection time, capabilities, hosts and deployments
+with their instances. Hosts show advisory eligibility for new starts and a closed
+refusal code when ineligible. Deployments show closed engine/API labels; operations
+include their durable acceptance time (including time queued), not engine startup.
+Memory rows show each physical domain separately: unified memory once, or discrete
+GPU memory and host RAM separately. Reserved bytes are what CapyCTL holds for
+models, not measured memory use. Outside-use bytes are attributed memory belonging
+to processes CapyCTL does not own; incomplete or absent attribution says unavailable,
+not zero, and no process names, PIDs, paths or counts are exposed. Never add
+held memory to observed use or sum a fleet's unrelated domains.
+
+These reads use only last observations. They do not run a GPU tool, call an
+engine or raise sampling frequency. A quiet standalone role may have no sample
+yet; memory then says unavailable, not zero. Old observations keep their real
+age and source. The existing standalone `/hosts` read **does** sample on request;
+do not use it as a background fallback. Old server reports hold back Start/Wake
+only. A standalone refreshes memory at action admission, so old cached figures
+alone do not disable those actions. Missing/invalid memory remains unknown.
+Park, Stop and Delete never depend on memory age. I follow each model's action
+hint rather than repeating an age check in the client. Offline or unknown
+placements disable every control; failure to reach a host is not proof that its
+models stopped.
+
+Require API `1`, schema/projection version `1` and `cached_only: true` before
+using the projection. Missing/incompatible required capabilities mean
+**Upgrade needed**, not zero memory. `watch` is true with P2. Unknown states
+must disable lifecycle controls. Actions are advisory; an action's ordinary
+handler still validates state and room. Label Start on a parked deployment
+**Wake**; there is no wake API. A deployment action affects every instance,
+regardless of a desktop's host filter. Read grants advertise no actions, operate
+advertises start/park/stop, and manage, admin and browser sessions also advertise
+delete. Never automatically request eviction.
+
+The response excludes configuration, paths, environment, credentials, engine
+logs, outside process identities and request content. Last known refusals and
+failures have a closed code and fixed reason/action text; a refused start
+does not change the observed state. Synchronous refusals are kept only until a
+later accepted intent or role restart. Names and states still reveal workloads:
+keep client caches private and out of notifications on the lock screen.
+
+The installation ID is the opaque event-incarnation ULID persisted in the role's
+store, independent of display names and credentials. It survives restart, event
+retention and admin rotation; re-initializing the state creates a new identity.
+It is authenticated public metadata, not an authentication factor. No migration
+is needed for these summaries.
+
+The current built-in NVIDIA process report covers compute processes only, not
+all device holders, so it cannot certify outside-use completeness. It, unified
+memory, host RAM and legacy host reports show unavailable attribution. This
+does not prevent displaying their separately available capacity/free readings.
+
+The exact contract and sample JSON live in
+[the desktop design](../design/adr/0046-desktop-status.md) and the
+[desktop fixtures](../design/fixtures/desktop-status/README.md).
+
+For live updates, run `capyctl desktop status --watch --json`. It prints one
+complete JSON record per line: an initial `snapshot`, changed full `status`
+records, SSE `heartbeat`, typed `disconnected` records and `resync` before a fresh
+snapshot when cursor continuity expires. `--after CURSOR` requests continuity
+but never skips the initial authoritative read. Without `--json`, each record is
+one simple text line. Share one broker across desktop panels, not one per row.
+
+Events trigger at most one cached read per second. A fixed 30-second cached read
+also notices memory/freshness changes that do not create durable events; it never
+samples hardware. An idle standalone has no periodic observation schedule, so
+old readings stay old. Heartbeats prove only stream liveness, not fresh memory.
+The broker reconnects after the server's bounded stream lifetime and transient
+disconnects, respecting Retry-After. Expired cursors produce resync/snapshot;
+stream-limit `queue_full` is a typed disconnected record, not a crash.
+Authorization/version refusals stop for authorization or upgrade rather than
+retrying forever. SIGINT, SIGTERM and closing stdout cancel the subscription.
+On a clean signal, an already-started line finishes after the connection closes;
+a stalled stdout reader can delay that final drain without keeping a subscription
+open. Closing the pipe stops the drain. Readers should discard an incomplete
+final line after an external hard kill or their own mid-write pipe closure.
+Keep only private cursor state, never raw management events or workload history
+in lock-screen notifications.
+
+### Authorizing a desktop user
+
+I use a named desktop grant rather than share the admin credential. The
+[desktop integrations guide](desktop.md) covers the three scopes (`read`,
+`operate`, `manage`), administrator issuance/list/revocation, private token-file
+and inherited-descriptor examples, lifecycle commands without admin state,
+cleanup waits and what a stolen token can do. `manage` adds only deletion of an
+existing deployment to `operate`; it is never a default.
+
 
 ## The loop
 

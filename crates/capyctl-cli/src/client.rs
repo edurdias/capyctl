@@ -27,6 +27,7 @@ fn error(code: &'static str, message: impl Into<String>) -> StructuredError {
     StructuredError {
         code,
         message: message.into(),
+        retry_after_ms: None,
     }
 }
 
@@ -35,6 +36,7 @@ pub fn supports(command: &Command) -> bool {
         command,
         Command::Deploy { .. }
             | Command::Status { .. }
+            | Command::DesktopStatus
             | Command::List {
                 resource: ListResource::Deployments
             }
@@ -793,6 +795,7 @@ pub(crate) fn refusal(status: reqwest::StatusCode, value: &Value) -> StructuredE
     let server = value["error"]["code"].as_str().unwrap_or("");
     let code = match server {
         _ if status == reqwest::StatusCode::UNAUTHORIZED => "unauthorized",
+        "desktop_scope_refused" => "unauthorized",
         "capacity_blocked" | "startup_requires_empty_host" => "insufficient_resources",
         // Owner decision 2026-09-25: no allowed host is eligible for
         // placement; neither a capacity block nor the operator's input.
@@ -1034,7 +1037,7 @@ pub async fn execute_with_evict(
 
 /// The management endpoint, its admin credential and the request journal
 /// root: the server's (`--config`) or the standalone role's.
-fn management_context(
+pub(crate) fn management_context(
     state_dir: &Path,
     config: Option<&Path>,
 ) -> Result<(String, String, std::path::PathBuf), StructuredError> {
@@ -1188,6 +1191,17 @@ pub async fn execute_with_start_options(
         wait_start,
     };
     match command {
+        // ADR 0046 / T59: exactly one cached read; no /hosts or engine calls.
+        Command::DesktopStatus => {
+            let value = api.request(Method::GET, "/desktop/status", None).await?;
+            if !crate::desktop_watch::compatible(&value, false) {
+                return Err(error(
+                    "unsupported_capability",
+                    "Upgrade needed: this role does not provide compatible cached desktop status",
+                ));
+            }
+            Ok(value)
+        }
         Command::Deploy {
             file: Some(file),
             revision: Some(expected),

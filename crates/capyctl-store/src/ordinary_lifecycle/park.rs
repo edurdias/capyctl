@@ -661,6 +661,7 @@ fn store_receipt(
         "INSERT INTO command_receipts(principal_id,command_scope,idempotency_key,request_hash,operation_id,response_json) VALUES(?1,?2,?3,?4,?5,?6)",
         params![principal, scope, key, hash, operation, encode(response)?],
     )?;
+    crate::desktop_grants::record_operation_actor(tx, principal, operation)?;
     Ok(())
 }
 
@@ -703,7 +704,7 @@ pub(super) fn launch(
 /// SPEC §6.2, ADR 0010, ADR 0012: whether this revision parks at all. A
 /// restart-only deployment never parks (a park is refused, never a stop in
 /// disguise), and a host that opted out of deep parking refuses it too.
-pub(super) fn parks(e: &EffectiveDeployment) -> bool {
+pub(crate) fn parks(e: &EffectiveDeployment) -> bool {
     e.residency != Residency::RestartOnly && e.profile.security.deep_park.is_enabled()
 }
 

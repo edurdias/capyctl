@@ -36,6 +36,10 @@ mod deployment_source;
 // ADR 0040 §§2–4: the one composition point and principal resolution.
 pub mod compose;
 mod credentials;
+// ADR 0046 P1/P3/P5: reusable cached-only desktop projection.
+pub mod desktop;
+// ADR 0046 P4: least-authority loopback bearer credentials.
+pub mod desktop_grants;
 pub mod drain;
 // SPEC §13.3 / T21: one instance's bounded, redacted engine log tail.
 pub mod engine_log;
@@ -143,6 +147,31 @@ struct AppState {
     /// own task past its command slot (it may drain for the whole switch
     /// bound), so this bounds those tasks instead.
     evictions: Arc<Semaphore>,
+    /// ADR 0046 M2: reads, streams and command slots only grants draw on.
+    grant_budget: desktop_grants::GrantBudget,
+}
+impl AppState {
+    fn reads_for(&self, desktop: bool) -> Arc<Semaphore> {
+        if desktop {
+            self.grant_budget.reads.clone()
+        } else {
+            self.reads.clone()
+        }
+    }
+    fn streams_for(&self, desktop: bool) -> Arc<Semaphore> {
+        if desktop {
+            self.grant_budget.streams.clone()
+        } else {
+            self.streams.clone()
+        }
+    }
+    fn commands_for(&self, desktop: bool) -> Arc<Semaphore> {
+        if desktop {
+            self.grant_budget.commands.clone()
+        } else {
+            self.commands_in_flight.clone()
+        }
+    }
 }
 
 /// At most two queued/running blocking reads per router. Cancellation retains a
@@ -158,6 +187,7 @@ pub fn snapshot_router(source: Arc<dyn SnapshotSource>) -> Router {
         actions: None,
         commands_in_flight: Arc::new(Semaphore::new(0)),
         evictions: Arc::new(Semaphore::new(actions::MAX_EVICTING_STARTS)),
+        grant_budget: desktop_grants::GrantBudget::new(),
     });
     routes(state, false)
 }
@@ -185,6 +215,7 @@ pub fn read_only_router_with_event_options<T: SnapshotSource + events::EventSour
         actions: None,
         commands_in_flight: Arc::new(Semaphore::new(0)),
         evictions: Arc::new(Semaphore::new(actions::MAX_EVICTING_STARTS)),
+        grant_budget: desktop_grants::GrantBudget::new(),
     });
     Ok(routes(state, true))
 }
@@ -207,6 +238,7 @@ pub fn configuration_router<
         actions: None,
         commands_in_flight: Arc::new(Semaphore::new(2)),
         evictions: Arc::new(Semaphore::new(actions::MAX_EVICTING_STARTS)),
+        grant_budget: desktop_grants::GrantBudget::new(),
     });
     routes(state, true)
 }
@@ -223,12 +255,14 @@ pub fn lifecycle_router(source: Arc<actions::OwnedActionSource>) -> Router {
             streams: Arc::new(Semaphore::new(options.max_streams)),
             event_options: options,
             configuration: Some(source.clone()),
-            actions: Some(source),
+            actions: Some(source.clone()),
             commands_in_flight: Arc::new(Semaphore::new(2)),
             evictions: Arc::new(Semaphore::new(actions::MAX_EVICTING_STARTS)),
+            grant_budget: desktop_grants::GrantBudget::new(),
         }),
         true,
     )
+    .layer(middleware::from_fn_with_state(source, desktop::track))
 }
 
 fn routes(state: Arc<AppState>, include_events: bool) -> Router {
@@ -342,9 +376,12 @@ fn error(status: StatusCode, code: &'static str, retryable: bool) -> Response {
         // ADR 0040 §4: a browser request that failed the request checks.
         "origin_refused" => "Browser request refused: missing UI header, wrong origin or not JSON",
         // ADR 0040 §5: only the admin token issues a sign-in link.
-        "admin_required" => "Only the admin token on the box can issue a sign-in link",
+        "admin_required" => "This action needs the admin credential on the box",
         "sign_in_link_refused" => "This sign-in link was already used or has expired",
         "invalid_request" => "Invalid request",
+        "desktop_scope_refused" => "This desktop authorization does not allow that action.",
+        "desktop_grant_limit" => "Desktop authorization limit reached",
+        "desktop_grant_name_taken" => "A desktop permission with this name already exists.",
         "unsupported_media_type" => "JSON content type required",
         "identity_conflict" => "Host identity request conflicts with current state",
         "queue_full" => "Read capacity exhausted",

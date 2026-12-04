@@ -14,6 +14,7 @@ missing JSON/error line.
 | 2 | `invalid_config` (`unknown_field`) | In 0.3.0, `local_engine.tensorrt-llm` and `engine_config.tensorrt-llm` are no longer settings. | Remove those keys. `CAPYCTL_TENSORRT_LLM_BIN` no longer configures an engine. |
 | 2 or 4 | `llamacpp_split_memory_unsupported` | Without `engine_config.memory.request`, `engine_config.memory.kv_cache` or `resources`, a new built-in llama.cpp deployment with a placement setting is refused before checkpoint work (exit 2). With a declared budget on a discrete card, a whole-model GPU-bound failure is refused after the first checkpoint measurement. Where that failure is a capacity refusal (the card cannot hold the model), the stored diagnostic keeps the closed capacity code leading, with the split explanation and remedies in its message, and `start` still reports `insufficient_device_memory` (exit 4). Where the declared GPU budget is smaller than the model's weights, the deployment is `checkpoint_unusable` (exit 2), as before. Any numeric `n_gpu_layers` needs a budget; zero means CPU-only, not a split. Unified memory keeps shared-pool accounting. On a discrete card, CPU-part host memory counts only through `resources.ram`. | Declare a budget for the built-in path. If the whole-model bound fails, raise the GPU budget so it holds the whole model, or register the binary with `capyctl engine add --custom` and declare measured `resources.gpu` and `resources.ram` for a real split ([llama.cpp CPU-offload example](engines.md#example-llamacpp-cpu-offload)). |
 | 2 | `not_found` | The deployment, instance or host named does not exist. | Check the name with `capyctl list deployments` or `capyctl list hosts`. |
+| 2 | `deployment_already_running` | The targeted instances are already recorded as running; no new start was accepted. | Inspect status rather than starting them again. |
 | 2 | `device_policy_mismatch` | A host's file describes a card that does not match the GPU it found. | Fix the `gpuN` entries of `resource_policy` to match `nvidia-smi -L`. |
 | 2 | `missing_system_allocation` | A deployment that lists its own `resources` on a discrete card leaves out host RAM (`system`). | Add the `system` entry, or leave `resources` out and let CapyCTL size it. |
 | 2 | `host_name_changed` | A standalone role's state belongs to the host it was first started under, named after the machine's hostname, and the hostname has changed since; a container gets a new hostname each time it is created. The message names the stored name and the current one. Nothing is changed. | Start it under the stored hostname: for a container, `docker run --hostname <stored name>` ([Running in a container](../operations/install.md#running-in-a-container)); on a machine, set the hostname back. |
@@ -34,6 +35,7 @@ missing JSON/error line.
 | 2 | `custom_credential_ref_missing` | A custom engine profile written by hand states no `security.credential_ref`, or a blank one. | Add `credential_ref: "secret://engine-key"` under the profile's `security` ([Custom engines](../operations/configuration.md#custom-engines)). |
 | 2 | `declined` | Custom-engine registration asked for confirmation and the answer was not `y` or `yes`. Nothing was changed. | Review the requested change, then run it again and answer `y` if intended. |
 | 3 | `unauthorized` | The credentials were refused. | Check the admin token or the host's identity. |
+| 3 | `unauthenticated` | The presented credential is missing or no longer accepted. | Recreate a desktop permission when using a grant; sign in again when using a browser session. |
 | 4 | `insufficient_resources` | No host has the memory the deployment needs. The message names each host's limit, for example `host a needs 10.0 GiB of unified memory, 7.0 GiB free of its 15.0 GiB limit`. When the deployment needs more than a whole limit, so that it cannot start there even with nothing else running (a startup peak a first run measured can, for example host RAM on a discrete GPU), it says so and names the setting to raise, for example `host lab needs 26.3 GiB of system memory, above its whole 16.0 GiB limit (raise host.resource_policy.memory.system.managed_limit)`; when that is so on every host that refused it, the message does not suggest waiting or `--evict`. When the memory is there but the room for KV cache kept in host RAM (an LMCache pool) is not, it says `host_kv` with the numbers and the setting to raise, for example `host spark: insufficient_capacity: host_kv (needs 20.0 GiB, limit 12.2 GiB; raise host.resource_policy.memory.system.host_kv_limit or lower lmcache_pool)`. | Stop or park another deployment, start with `--evict`, or lower the deployment's memory. Above a whole limit, raise the setting it names ([Standalone memory limits](../operations/configuration.md#standalone-memory-limits); on a machine of several, its document's `resource_policy.domains.<domain>.managed_limit`) or lower the deployment's memory; on standalone a card's limit is derived from the card and cannot be raised. For `host_kv`, raise the setting it names ([Standalone host-KV limit](../operations/configuration.md#standalone-host-kv-limit); on a machine of several, its document's `resource_policy.domains.<domain>.host_kv_limit`) or lower `lmcache_pool`. |
 | 4 | `insufficient_device_memory` | The card cannot hold the model, or another program holds its memory now. On a machine with several GPUs the message names the `tensor_parallel` whose share would fit each card and how many GPUs that needs, or says that no number of the machine's GPUs fits and gives the share per GPU at that number. | Use a smaller or quantized checkpoint, a smaller KV cache, free the card, or spread the model with the `topology` the message names ([One model on several GPUs](deploy.md#one-model-on-several-gpus)). vLLM needs a card of about 10 GiB or more. |
 | 4 | `insufficient_gpus` | No allowed machine has as many identical GPUs as `tensor_parallel`; the message names the number needed, each machine's count, and the `tensor_parallel` that would fit. | Lower `tensor_parallel`, use `topology: auto`, or place the model on a machine with more GPUs. |
@@ -43,7 +45,7 @@ missing JSON/error line.
 | 4 | `service_port_in_use:<port>` | Another program holds the head's engine port, or a SGLang worker's local port. | Retry; if it persists, find the program holding the port. |
 | 4 | `host_tuning_missing:<item>` | With `require_rdma: true`, a machine lacks `memlock` (unlimited locked memory) or `infiniband` (read-write `/dev/infiniband/uverbs*`). | Fix the item as root on that machine, or set `require_rdma: false`. |
 | 5 | `unsupported` | The request is valid but this release cannot do it. | Read the message; it names the missing capability. |
-| 5 | `store_from_newer_version` | The store is newer than this binary, or a stamp at least 59 lacks the released browser-auth lineage. The explanations are distinct. | Run the newer binary or restore a pre-upgrade backup. For incompatible prerelease lineage, back up first and follow the message's cleanup/recreation instructions; never edit migration stamps. |
+| 5 | `store_from_newer_version` | The store is newer than this binary, or a stamp at least 59 lacks the released browser-auth lineage. A desktop preview that stamped its grants table 67 has no upgrade path, and a store at 68 must have the released grants table. | Run the newer binary or restore a pre-upgrade backup. For incompatible lineage, back up first and follow the message's cleanup/recreation instructions; never edit migration stamps. |
 | 5 | `multi_gpu_unsupported` | The deployment names two or more GPUs without a `topology`, or asks for several GPUs on a machine with one unified-memory GPU (such as a GB10) or on an engine that runs on one GPU only (TensorFold, a custom engine). | Add `topology: {tensor_parallel: N}` with N the number of GPUs you named ([One model on several GPUs](deploy.md#one-model-on-several-gpus)); otherwise use one GPU, or several machines with `placement.hosts`. |
 | 5 | `multi_gpu_mixed_devices` | The GPUs a deployment names differ in product or memory. | Name identical GPUs (`nvidia-smi -L` shows them). |
 | 5 | `tensor_parallel_indivisible` | On vLLM or SGLang, `tensor_parallel` does not divide the model's attention heads; the message names the head count and the numbers that divide it. | Use one of the numbers the message names, or `topology: auto`. |
@@ -97,6 +99,11 @@ missing JSON/error line.
 | 27 | `custom_manifest_invalid` | `capyctl engine add --custom` could not use the manifest: it is unreadable, larger than 64 KiB, has an unknown field, uses an unknown placeholder or leaves out `{host}`, `{port}` or `{model_dir}`, puts a placeholder in `health` or `idle` or `{api_key}` outside `args` and `env`, has a `health` or `idle.url` that is not a path, or an `environment` that is not an absolute directory. Also a hand-written custom engine profile whose `manifest_digest` does not match. Nothing was written. | Fix what the message names ([The manifest](engines.md#the-manifest)), then add the engine again. |
 | 28 | `preflight_unavailable` | The non-writing state preflight cannot determine startup acceptance in this environment or before store recovery. This new status does not reuse an existing exit-table number; 9 remains unused. | Leave registrations alone and follow the [supervisor action](../operations/install.md#exit-status-and-supervisor-action), rather than looping on unknown. |
 
+Exit 2 is also the CLI's usage/input-error convention. A missing entity keeps
+that exit; I use the closed JSON `code`, not the exit alone, to distinguish
+`not_found` from wrong usage.
+
+
 The systemd units restart CapyCTL when it fails, except on exits a restart cannot
 fix: 2, 3 and 5, and 14 for a host.
 
@@ -119,8 +126,10 @@ uses the diagnostic codes `invalid_value` and `unsupported_combination`,
 respectively; role starts use `invalid_config` for both.
 
 A fresh operator start whose targeted instances are recorded as running is
-refused with `deployment_already_running` (HTTP 409; CLI `command_rejected`,
-exit 2), in text and JSON. Inspect status, or stop it before starting again.
+refused with the closed `deployment_already_running` code (HTTP 409; CLI
+exit 2), in text and JSON. Administrative `command_rejected` diagnostics carry
+that code; grant JSON returns it directly. This request-side refusal does not
+become the deployment's `last_problem`. I inspect status instead of starting again.
 This records ownership evidence, not a new host-liveness check.
 `runtime_retained` still means that ownership or cleanup cannot yet be
 verified, not merely that a healthy engine is running.
@@ -378,6 +387,58 @@ For embedding models:
   increase the physical batch size (current batch size: 512)". CapyCTL returns
   its message with `retryable: false`; shorten the input rather than retry
   ([issue 350](https://github.com/edurdias/capyctl/issues/350)).
+
+## Desktop grants and lifecycle
+
+For [desktop integrations](desktop.md), I read the closed `code` and show its
+fixed public reason/action pair, never raw diagnostic messages or details.
+Unknown codes use: "The model could not complete the action." / "Open the full
+UI to review the failure before trying again."
+
+| Code | What it means | What I do |
+|---|---|---|
+| `desktop_scope_refused` (HTTP 403) | This desktop authorization does not allow that action. The same answer covers unknown routes, without revealing whether they exist. | Ask the role owner for the required scope, or open the full UI. Delete needs `manage`; `read` and `operate` cannot delete. |
+| `desktop_action_limit` (HTTP 429, retryable) | Too many actions from this desktop permission this week. | Wait for the desktop action limit to reset, or open the full UI. |
+| `desktop_grant_limit` (HTTP 409) | All 16 desktop authorizations are in use. | Revoke an authorization I no longer use, then issue again. |
+| `desktop_grant_name_taken` (HTTP 409) | A desktop permission with this name already exists. | Choose another name, or revoke the existing permission before creating it again. |
+| `desktop_storage_unsafe` (CLI) | The desktop credential cannot be stored or read safely here. | Use a desktop-user-owned 0700 parent and 0600 regular single-link token file, without symlinks; issuance needs a fresh file. |
+| `unauthenticated` (HTTP 401; CLI exit 3) | This desktop permission is missing, revoked or unreadable. | Create the desktop permission again and save it in a private file. A grant does not become valid by signing in to a browser. |
+| `queue_full` (HTTP 429) | A concurrency budget is full or failed authentication is throttled. A grant can also exceed eight status reads per rolling second, or 64 action requests, eight audit attempts, or eight event-stream opens per rolling minute. | Respect `Retry-After` and share one watcher. One grant's rate limit does not throttle other grants or admin callers. Failed-token polling does not lock out valid grants. |
+| `delete_requires_cleanup` (HTTP 409) | The model is still running or still being stopped. | Stop the model, or use Stop and delete, and wait until it shows stopped. |
+| `runtime_retained` | The model's engine is still being cleaned up. | Wait until the model shows stopped, then try again. |
+| `lifecycle_conflict` | The model's current state does not allow that action. | Wait for the model to settle, then try again. |
+| `reconciliation_required` | CapyCTL is still checking what is running. | Wait a moment and try again. |
+| `management_unavailable` | CapyCTL could not be reached. | Check that the selected role is running, then retry. |
+
+CLI `queue_full` and `desktop_action_limit` errors include optional
+`retry_after_ms` when a valid server `Retry-After` is available. It is a minimum
+delay in milliseconds, not a timestamp. An authentication-ending watch emits
+its closed record and exits 3 rather than reporting success.
+
+A grant has no expiry or automatic renewal; it stays valid until revoked or
+invalidated by admin rotation on restart or fresh role state. I keep the token
+file across a temporary disconnect.
+Restoring a pre-revocation backup with the same administrator credential can
+restore grants. I rotate it and restart the role after restoration, before
+exposing the management listener. Ordinary revocation still refuses the token.
+
+Each live grant has 2,000 audit attempts per rolling seven days, reserving up to
+4,000 requested/outcome rows. Weekly exhaustion is `desktop_action_limit`.
+Monotonic bounded budgets reset on role restart/reissue; grants cannot do either.
+Status has two concurrency permits, event polling six separate read permits,
+streams four overall/two per grant and commands one shared slot acquired after
+bounded body reading. Admin/session capacity is separate.
+Body readers allow one per grant and four overall, separate from the command slot.
+
+Grant-mode `delete deployment <id> --stop` waits at most 30 seconds on cached
+desktop status. `cleanup: "pending"` is a result, not proof of deletion or a
+new refusal code: the deployment stays in place when the client cannot confirm
+Stopped with no open operation, including an offline host or lost connection.
+A completed Stop-then-Delete uses two of the eight per-minute audit attempts;
+pending cleanup after Stop uses one. The limit is unchanged.
+I check status and repeat the command later. The server's cleanup check is
+unchanged. Grants MUST omit `deadline_ms`; explicit values are refused. The
+server privately derives the normal window. Admin/session require a deadline.
 
 ## Resource-control validation
 
@@ -674,7 +735,7 @@ describes the non-writing checks and their instant-of-check guarantee.
 |---|---|---|
 | 0 | `store_new`, `store_compatible`, `store_upgrade_needed` | The inspected startup checks passed. An older store reports the pending migration count; no migration ran. This is only a snapshot. |
 | 2 | `invalid_config` | I fix the named document/path rule. Server also retains startup's existing `invalid_config` mapping for other controller-state faults; standalone reports store faults as `internal`/13. Missing directories and planned repairs are never performed by preflight. |
-| 5 | `store_from_newer_version` | I use the distinct newer-store or incompatible-v59-lineage explanation above. |
+| 5 | `store_from_newer_version` | Follow the newer-store or incompatible-lineage explanation above. |
 | 6 | `controller_owned` | `/proc/locks` positively identifies a held flock. I stop or coordinate with its owner; I never unlink the lock. |
 | 6 | `ownership_changed`, `inspection_changed`, `inspection_not_quiescent` | Ownership, database, sidecar or directory custody changed, or ownership was held. I coordinate with the owner and retry a stable stopped snapshot. |
 | 28 | `ownership_visibility_restricted`, `ownership_unavailable` | Kernel visibility is incomplete, inaccessible or ambiguous, including a matching Btrfs inode across subvolumes. No record is not proof of no owner. Retrying unchanged conditions does not resolve this. |

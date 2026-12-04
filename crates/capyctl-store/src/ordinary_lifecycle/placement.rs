@@ -1525,6 +1525,7 @@ mod check_tests {
         let effective = capyctl_config::effective::resolve_effective(&config, &host).unwrap();
         let observations = [MemoryObservation {
             outside_processes: Some(capyctl_domain::resources::OutsideProcesses {
+                complete: false,
                 processes: vec![capyctl_domain::resources::OutsideProcess {
                     pid: 42,
                     name: Some("python".into()),

@@ -138,6 +138,11 @@ pub fn standalone(
         [
             routes.ui,
             routes.playground,
+            crate::desktop::standalone_router(
+                routes.owner.clone(),
+                routes.actions.clone(),
+                routes.host.host_id.clone(),
+            ),
             crate::lifecycle_router(routes.actions.clone()),
             crate::check::router(
                 routes.actions.configuration().clone(),
@@ -198,6 +203,11 @@ pub fn server(
         [
             routes.ui,
             routes.playground,
+            crate::desktop::server_router(
+                routes.owner.clone(),
+                routes.actions.clone(),
+                routes.sessions.clone(),
+            ),
             crate::lifecycle_router(routes.actions.clone()),
             crate::check::router(
                 routes.actions.configuration().clone(),
@@ -230,16 +240,41 @@ async fn resolve(State(access): State<Arc<Access>>, mut request: Request, next: 
     // ADR 0040 §§2, 13: only the explicit UI namespace is public. Unknown
     // non-management paths are 404 here, before an inner authenticated fallback.
     let path = request.uri().path();
-    if path == "/" || path == "/ui" || path.starts_with("/ui/") {
+    if !desktop_bearer(&request) && (path == "/" || path == "/ui" || path.starts_with("/ui/")) {
         return next.run(request).await;
     }
-    if path != "/management" && !path.starts_with("/management/") {
+    if !desktop_bearer(&request) && path != "/management" && !path.starts_with("/management/") {
         return error(axum::http::StatusCode::NOT_FOUND, "not_found", false);
     }
     let mut response = match principal(&access, &request) {
         Outcome::Admin => {
             request.extensions_mut().insert(Principal::Admin);
             next.run(request).await
+        }
+        Outcome::Desktop(grant) => {
+            if !desktop_route(&request, grant.scope()) {
+                error(
+                    axum::http::StatusCode::FORBIDDEN,
+                    "desktop_scope_refused",
+                    false,
+                )
+            } else if let Err(limit) = match *request.method() {
+                // Charge before reading the body or looking up a target. A
+                // malformed or missing-target action consumes no audit entry.
+                Method::POST => grant.attempt(crate::desktop_grants::Attempt::Action),
+                _ => Ok(()),
+            } {
+                limit.response()
+            } else {
+                let action = request.method() == Method::POST;
+                request.extensions_mut().insert(Principal::Desktop(grant));
+                let response = next.run(request).await;
+                if action {
+                    crate::desktop::grant_action_response(response).await
+                } else {
+                    response
+                }
+            }
         }
         Outcome::Session { principal, refresh } => {
             request.extensions_mut().insert(principal);
@@ -255,6 +290,25 @@ async fn resolve(State(access): State<Arc<Access>>, mut request: Request, next: 
         }
         Outcome::Exchange => next.run(request).await,
         Outcome::Refused(response) => response,
+        // ADR 0046 M1: only a failing token is throttled, after the lookup.
+        Outcome::BadGrant(presented) => match access.verifier.grants.reject(presented).await {
+            crate::desktop_grants::Rejection::Unauthenticated => error(
+                axum::http::StatusCode::UNAUTHORIZED,
+                "unauthenticated",
+                false,
+            ),
+            crate::desktop_grants::Rejection::Limited { retry_after_secs } => {
+                let mut response = error(
+                    axum::http::StatusCode::TOO_MANY_REQUESTS,
+                    "queue_full",
+                    true,
+                );
+                response
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, retry_after_secs.into());
+                response
+            }
+        },
     };
     response
         .headers_mut()
@@ -267,6 +321,7 @@ async fn resolve(State(access): State<Arc<Access>>, mut request: Request, next: 
 
 enum Outcome {
     Admin,
+    Desktop(crate::desktop_grants::DesktopPrincipal),
     Session {
         principal: Principal,
         /// The cookie token to re-issue, when due.
@@ -275,6 +330,9 @@ enum Outcome {
     /// ADR 0040 §5: the unauthenticated session exchange, checks passed.
     Exchange,
     Refused(Response),
+    /// ADR 0046 M1: a desktop-shaped bearer no grant holds; the digest of what
+    /// was presented, for the failure throttle.
+    BadGrant(capyctl_store::ui_sessions::Digest),
 }
 
 fn principal(access: &Access, request: &Request) -> Outcome {
@@ -295,13 +353,23 @@ fn principal(access: &Access, request: &Request) -> Outcome {
     // ADR 0040 §2: when an `Authorization` header is present it alone decides.
     if request.headers().contains_key(header::AUTHORIZATION) {
         // §3: the admin token only from the box, and never relayed.
-        return if from_the_box(request)
+        if from_the_box(request)
             && !forwarded(request.headers())
             && access.verifier.accepts_admin(request)
         {
-            Outcome::Admin
-        } else {
-            unauthenticated()
+            return Outcome::Admin;
+        }
+        let Some(token) =
+            bearer(request).filter(|token| token.starts_with(crate::desktop_grants::TOKEN_PREFIX))
+        else {
+            return unauthenticated();
+        };
+        if !from_loopback(request) || forwarded(request.headers()) {
+            return unauthenticated();
+        }
+        return match access.verifier.grants.resolve(token, ui_sessions::now_ms()) {
+            crate::desktop_grants::Resolution::Accepted(grant) => Outcome::Desktop(grant),
+            crate::desktop_grants::Resolution::Unknown(presented) => Outcome::BadGrant(presented),
         };
     }
     // §5: the exchange ignores any cookie, under the same request checks.
@@ -327,19 +395,72 @@ fn principal(access: &Access, request: &Request) -> Outcome {
     }
 }
 
-/// ADR 0040 §3: a loopback peer, or one whose address is the connection's
-/// own local address (the CLI on the box reaching a specific bind).
-fn from_the_box(request: &Request) -> bool {
-    let extensions = request.extensions();
-    let Some(connection) = extensions
+fn bearer(request: &Request) -> Option<&str> {
+    let mut values = request.headers().get_all(header::AUTHORIZATION).iter();
+    let value = values.next()?.to_str().ok()?;
+    if values.next().is_some() {
+        return None;
+    }
+    value.strip_prefix("Bearer ")
+}
+fn desktop_bearer(request: &Request) -> bool {
+    request
+        .headers()
+        .get_all(header::AUTHORIZATION)
+        .iter()
+        .any(|value| {
+            value
+                .to_str()
+                .is_ok_and(|value| value.starts_with("Bearer desktop_"))
+        })
+}
+
+// ADR 0046 P4: use the actual matched route, not path-prefix authority.
+// An unregistered route (including a public UI path) is refused identically.
+fn desktop_route(request: &Request, scope: capyctl_store::desktop_grants::DesktopScope) -> bool {
+    let route = request
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map(|path| path.as_str());
+    match (request.method(), route) {
+        (&Method::GET, Some("/management/v1/desktop/status" | "/management/v1/events")) => true,
+        (
+            &Method::POST,
+            Some(
+                "/management/v1/deployments/{id}/actions"
+                | "/management/v1/deployments/{id}/instances/{index}/actions",
+            ),
+        ) => matches!(
+            scope,
+            capyctl_store::desktop_grants::DesktopScope::Operate
+                | capyctl_store::desktop_grants::DesktopScope::Manage
+        ),
+        // Named-key management belongs here only when its routes exist and
+        // are explicitly authorized for Manage. No key route is allowed now.
+        _ => false,
+    }
+}
+
+fn from_loopback(request: &Request) -> bool {
+    connection(request).is_some_and(|peer| peer.peer.ip().to_canonical().is_loopback())
+}
+fn connection(request: &Request) -> Option<ManagementPeer> {
+    request
+        .extensions()
         .get::<ConnectInfo<ManagementPeer>>()
         .map(|info| info.0)
         .or_else(|| {
-            extensions
+            request
+                .extensions()
                 .get::<MockConnectInfo<ManagementPeer>>()
                 .map(|info| info.0)
         })
-    else {
+}
+
+/// ADR 0040 §3: a loopback peer, or one whose address is the connection's
+/// own local address (the CLI on the box reaching a specific bind).
+fn from_the_box(request: &Request) -> bool {
+    let Some(connection) = connection(request) else {
         return false;
     };
     let peer = connection.peer.ip().to_canonical();
@@ -349,6 +470,10 @@ fn from_the_box(request: &Request) -> bool {
             .is_some_and(|local| local.ip().to_canonical() == peer)
 }
 
+/// ADR 0040 §3, ADR 0046 L4: whether the request carries a header a proxy, a
+/// tunnel or a CDN adds to relay a remote client. The one list: the admin
+/// token and desktop grants are both refused when any of these is present,
+/// regardless of case or value.
 fn forwarded(headers: &HeaderMap) -> bool {
     headers.keys().any(|name| {
         let name = name.as_str();
@@ -356,7 +481,17 @@ fn forwarded(headers: &HeaderMap) -> bool {
             || name.starts_with("tailscale-")
             || matches!(
                 name,
-                "forwarded" | "x-real-ip" | "via" | "cf-connecting-ip" | "true-client-ip"
+                "forwarded"
+                    | "x-real-ip"
+                    | "via"
+                    | "cf-connecting-ip"
+                    | "true-client-ip"
+                    | "x-client-ip"
+                    | "x-cluster-client-ip"
+                    | "fastly-client-ip"
+                    | "x-original-forwarded-for"
+                    | "client-ip"
+                    | "x-envoy-external-address"
             )
     })
 }

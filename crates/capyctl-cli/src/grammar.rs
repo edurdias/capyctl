@@ -76,6 +76,18 @@ pub enum Resource {
     Deployment,
     Config,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum DesktopScope {
+    Read,
+    Operate,
+    Manage,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DesktopTokenSource {
+    File(PathBuf),
+    Fd(i32),
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -88,6 +100,29 @@ pub enum Command {
     /// ADR 0040 §5: issue a one-time browser sign-in link.
     OpenUi {
         address: Option<String>,
+    },
+    /// ADR 0046 P1/P3/P5: compact cached-only desktop projection.
+    DesktopStatus,
+    /// ADR 0046 P2: one cancellable subscription for desktop clients.
+    DesktopWatch {
+        after: Option<String>,
+    },
+    /// ADR 0046 P4: an explicitly addressed desktop credential, never role state.
+    DesktopRead {
+        address: SocketAddr,
+        source: DesktopTokenSource,
+        watch: bool,
+        after: Option<String>,
+    },
+    DesktopAuthorize {
+        name: Option<String>,
+        scope: DesktopScope,
+        token_file: Option<PathBuf>,
+        print_token: bool,
+    },
+    DesktopGrants,
+    DesktopRevoke {
+        name_or_id: Option<String>,
     },
     /// SPEC §4.1: a short-lived, single-use host invitation. ADR 0016: with
     /// `recover`, the invitation re-enrolls the revoked host `name` (its name
@@ -296,6 +331,13 @@ impl Command {
             Command::Init(target) => format!("init {target:?}").to_lowercase(),
             Command::Preflight { .. } => "preflight".into(),
             Command::OpenUi { .. } => "open ui".into(),
+            Command::DesktopStatus => "desktop status".into(),
+            Command::DesktopWatch { .. } => "desktop status --watch".into(),
+            Command::DesktopRead { watch: true, .. } => "desktop status --watch".into(),
+            Command::DesktopRead { .. } => "desktop status".into(),
+            Command::DesktopAuthorize { .. } => "desktop authorize".into(),
+            Command::DesktopGrants => "desktop grants".into(),
+            Command::DesktopRevoke { .. } => "desktop revoke".into(),
             Command::Invite { name, recover } => {
                 format!(
                     "invite host {name}{}",
@@ -459,6 +501,11 @@ enum CliCommand {
         #[command(subcommand)]
         target: OpenTarget,
     },
+    /// Read compact, cached desktop state without sampling hardware.
+    Desktop {
+        #[command(subcommand)]
+        target: DesktopTarget,
+    },
     /// Create a single-use invitation file that lets a GPU machine join the
     /// server. With `--recover`, let a revoked host rejoin as itself.
     Invite {
@@ -517,10 +564,13 @@ enum CliCommand {
     },
     /// Park a deployment: free its GPU memory and keep it ready to wake. The
     /// next request for it wakes it.
+    #[command(group(clap::ArgGroup::new("token_source").args(["token_file", "token_fd"]).multiple(false)))]
     Park {
         resource: DeploymentWord,
         /// A deployment, by name or id.
         deployment: String,
+        #[command(flatten)]
+        desktop: DesktopActionArgs,
     },
     /// Stop a deployment's engines, or one instance. The deployment is kept.
     Stop {
@@ -594,6 +644,66 @@ enum CliCommand {
     /// Print this build's version and, for a release build, the commit it was
     /// built from. `--version` prints the version line only.
     Version,
+}
+
+/// ADR 0046: grant secrets have only private file/descriptor sources.
+#[derive(Debug, Clone, PartialEq, Eq, Default, clap::Args)]
+struct DesktopActionArgs {
+    /// Use a desktop grant at this loopback address. Grant mode refuses custom
+    /// request identities, waiting, eviction and initialization overrides.
+    #[arg(long, value_name = "IP:PORT", value_parser = parse_desktop_address, requires = "token_source")]
+    address: Option<SocketAddr>,
+    #[arg(long, value_name = "PATH", requires = "address")]
+    token_file: Option<PathBuf>,
+    #[arg(long, value_name = "FD", value_parser = clap::value_parser!(i32).range(0..), requires = "address")]
+    token_fd: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+enum DesktopTarget {
+    /// Show cached hosts, memory domains and deployments.
+    #[command(group(clap::ArgGroup::new("token_source").args(["token_file", "token_fd"]).multiple(false)))]
+    Status {
+        /// Follow cached status changes until interrupted or stdout closes.
+        #[arg(long)]
+        watch: bool,
+        /// Resume event continuity after this cursor (still reads a snapshot first).
+        #[arg(long, requires = "watch")]
+        after: Option<String>,
+        /// Connect directly without reading role state or the admin credential.
+        #[arg(long, value_name = "IP:PORT", value_parser = parse_desktop_address, requires = "token_source")]
+        address: Option<SocketAddr>,
+        /// Read a private desktop-user-owned token file.
+        #[arg(long, value_name = "PATH", requires = "address")]
+        token_file: Option<PathBuf>,
+        /// Read the token from a private inherited descriptor, never argv or environment.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(i32).range(0..), requires = "address")]
+        token_fd: Option<i32>,
+    },
+    /// Issue a local desktop grant using the existing admin credential.
+    Authorize {
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, value_enum)]
+        scope: DesktopScope,
+        /// Exclusively create a private token file; print metadata only. Without it the token is
+        /// printed once, and only to a terminal unless --print-token says otherwise.
+        #[arg(long, value_name = "PATH")]
+        token_file: Option<PathBuf>,
+        /// Print the token to stdout even when stdout is not a terminal (a pipe or a file, which
+        /// may end up in logs or history). Not with --token-file.
+        #[arg(long, conflicts_with = "token_file")]
+        print_token: bool,
+    },
+    /// List desktop grant metadata, never tokens or digests.
+    Grants,
+    /// Revoke one desktop grant by name or ID, or every grant with --all.
+    Revoke {
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        name_or_id: Option<String>,
+        #[arg(long)]
+        all: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
@@ -794,6 +904,7 @@ enum RevokeArgs {
 enum DeleteArgs {
     /// Delete a deployment. Refused while any of its engines may still be
     /// running or starting, unless `--stop` is given.
+    #[command(group(clap::ArgGroup::new("token_source").args(["token_file", "token_fd"]).multiple(false)))]
     Deployment {
         /// A deployment, by name or id.
         deployment: String,
@@ -802,6 +913,8 @@ enum DeleteArgs {
         /// it again with the same `--request-id` to continue.
         #[arg(long)]
         stop: bool,
+        #[command(flatten)]
+        desktop: DesktopActionArgs,
     },
 }
 
@@ -1084,6 +1197,7 @@ enum StartTarget {
         overrides: SetArgs,
     },
     /// Start a deployment's engines.
+    #[command(group(clap::ArgGroup::new("token_source").args(["token_file", "token_fd"]).multiple(false)))]
     Deployment {
         /// A deployment, by name or id.
         deployment: String,
@@ -1102,6 +1216,8 @@ enum StartTarget {
         /// when no host can take it, with the reason.
         #[arg(long)]
         wait: bool,
+        #[command(flatten)]
+        desktop: DesktopActionArgs,
     },
     // Owner decision Q7 (kept out of the help text, which users read).
     /// Start one instance, `<deployment>/<index>`.
@@ -1126,6 +1242,7 @@ enum StartTarget {
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 enum StopTarget {
     /// Stop every engine of a deployment.
+    #[command(group(clap::ArgGroup::new("token_source").args(["token_file", "token_fd"]).multiple(false)))]
     Deployment {
         /// A deployment, by name or id.
         deployment: String,
@@ -1133,6 +1250,8 @@ enum StopTarget {
         /// use `capyctl status deployment <name>` to observe verified cleanup.
         #[arg(long, hide = true)]
         wait: bool,
+        #[command(flatten)]
+        desktop: DesktopActionArgs,
     },
     // Owner decision Q7 (kept out of the help text, which users read).
     /// Stop one instance, `<deployment>/<index>`.
@@ -1369,6 +1488,46 @@ impl From<CliCommand> for Command {
             CliCommand::Open {
                 target: OpenTarget::Ui { address },
             } => Command::OpenUi { address },
+            CliCommand::Desktop { target } => match target {
+                DesktopTarget::Status {
+                    watch,
+                    after,
+                    address,
+                    token_file,
+                    token_fd,
+                } => {
+                    if let Some(address) = address {
+                        let source = match (token_file, token_fd) {
+                            (Some(path), _) => DesktopTokenSource::File(path),
+                            (_, Some(fd)) => DesktopTokenSource::Fd(fd),
+                            _ => unreachable!("clap requires a token source with --address"),
+                        };
+                        Command::DesktopRead {
+                            address,
+                            source,
+                            watch,
+                            after,
+                        }
+                    } else if watch {
+                        Command::DesktopWatch { after }
+                    } else {
+                        Command::DesktopStatus
+                    }
+                }
+                DesktopTarget::Authorize {
+                    name,
+                    scope,
+                    token_file,
+                    print_token,
+                } => Command::DesktopAuthorize {
+                    name,
+                    scope,
+                    token_file,
+                    print_token,
+                },
+                DesktopTarget::Grants => Command::DesktopGrants,
+                DesktopTarget::Revoke { name_or_id, .. } => Command::DesktopRevoke { name_or_id },
+            },
             CliCommand::Invite {
                 host,
                 name,
@@ -1459,7 +1618,9 @@ impl From<CliCommand> for Command {
                 deployment,
             },
             CliCommand::Delete { resource } => match resource {
-                DeleteArgs::Deployment { deployment, stop } => Command::Delete { deployment, stop },
+                DeleteArgs::Deployment {
+                    deployment, stop, ..
+                } => Command::Delete { deployment, stop },
             },
             CliCommand::Validate { resource } => match resource {
                 ValidateArgs::Drafters { file } => Command::ValidateDrafters { file },
@@ -1614,6 +1775,8 @@ impl From<CliCommand> for Command {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invocation {
     pub command: Command,
+    /// ADR 0046: explicit grant transport bypasses role state and the journal.
+    pub desktop_action: Option<(SocketAddr, DesktopTokenSource)>,
     pub config: Option<PathBuf>,
     pub output: Option<String>,
     /// ADR 0021: `--format text|json` (`table` is a hidden synonym of `text`).
@@ -1728,10 +1891,12 @@ where
     // T08 / SPEC §6.4: an offline host can retain cleanup indefinitely.
     // Do not mistake a durable stop receipt for a bounded completion wait.
     if let CliCommand::Stop {
-        target: StopTarget::Deployment {
-            deployment,
-            wait: true,
-        },
+        target:
+            StopTarget::Deployment {
+                deployment,
+                wait: true,
+                ..
+            },
     } = &cli.command
     {
         return Err(CliError::Clap(clap::Error::raw(
@@ -1904,6 +2069,29 @@ where
             "deploy model --wait requires --activate: without it the deployment is accepted durably and the command returns its id at once; there is no activation to wait for (use status deployment <id> to observe it)\n",
         )));
     }
+    let desktop = match &cli.command {
+        CliCommand::Start {
+            target: StartTarget::Deployment { desktop, .. },
+        }
+        | CliCommand::Stop {
+            target: StopTarget::Deployment { desktop, .. },
+        }
+        | CliCommand::Park { desktop, .. }
+        | CliCommand::Delete {
+            resource: DeleteArgs::Deployment { desktop, .. },
+        } => Some(desktop),
+        _ => None,
+    };
+    let desktop_action = desktop.and_then(|args| {
+        args.address.map(|address| {
+            let source = match (&args.token_file, args.token_fd) {
+                (Some(path), _) => DesktopTokenSource::File(path.clone()),
+                (_, Some(fd)) => DesktopTokenSource::Fd(fd),
+                _ => unreachable!("clap requires a token source"),
+            };
+            (address, source)
+        })
+    });
     let command: Command = cli.command.into();
     if cli.request_id.is_some()
         && !matches!(
@@ -1925,6 +2113,7 @@ where
         return Err(CliError::Clap(clap::Error::raw(clap::error::ErrorKind::ArgumentConflict,"--request-id applies to deploy model, start, stop, park or preinitialize deployment, start or stop instance, delete deployment, drain and revoke host")));
     }
     Ok(Invocation {
+        desktop_action,
         debug_engine_logs,
         command,
         config: cli.config,
@@ -1969,6 +2158,16 @@ pub fn parse_env_flag(raw: &str) -> Result<(String, String), String> {
         Some((name, value)) if !name.is_empty() => Ok((name.to_owned(), value.to_owned())),
         _ => Err(format!("`{raw}` must be NAME=VALUE with a non-empty name")),
     }
+}
+
+fn parse_desktop_address(text: &str) -> Result<SocketAddr, String> {
+    let address: SocketAddr = text
+        .parse()
+        .map_err(|_| "must be a loopback IP address and port")?;
+    if !address.ip().is_loopback() || address.port() == 0 {
+        return Err("must be a loopback IP address and non-zero port".into());
+    }
+    Ok(address)
 }
 
 /// ADR 0040 §5 / KTD6: use the same origin rules as public_address.
