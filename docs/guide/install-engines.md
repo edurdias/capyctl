@@ -12,7 +12,7 @@ more than one, each in its own environment.
 | TensorFold | 0.6.6, 0.6.5, 0.6.3, 0.6.2, 0.6.1, 0.6.0 | `~/venvs/tensorfold` |
 | TensorFold native | 1.2.6 (compatibility target; not certified) | Complete release archive |
 | llama.cpp | v1.1.0 (newest audited), v1.0.0, v0.9.0, v0.7.0, v0.6.0 (every build lists as `CUSTOM yes` pending live qualification) | `~/llama.cpp` (a build, no environment) |
-| TensorRT-LLM | Unavailable in 0.2.0; returns in 0.2.x | retained instructions below |
+| TensorRT-LLM | Not supported by CapyCTL | retained instructions below |
 
 Another version still runs, but `capyctl engine detect` shows it as
 `CUSTOM yes` ([Custom builds](engines.md#custom-builds)). Pin the version as
@@ -335,7 +335,7 @@ source audit.
 
 ## TensorRT-LLM 1.2.1, 1.3 pre-release or 1.4.0rc1
 
-TensorRT-LLM is **unavailable in 0.2.0** and returns in 0.2.x.
+TensorRT-LLM is **not supported by CapyCTL**.
 CapyCTL requires single-process mode,
 which leaves `/metrics` iteration statistics empty in 1.2.1 and 1.4.0rc3,
 so the KV pool cannot be proven. Registration, local configuration,
@@ -343,8 +343,9 @@ deployment admission and launch refuse
 `engine_unavailable_in_release:tensorrt_llm`, including custom versions and
 deep-park requests. Detection does not offer it. Use another engine.
 
-The installation steps below describe the retained implementation for its
-future return; they do not enable TensorRT-LLM in 0.2.0.
+The installation steps below describe the retained implementation; they do
+not enable TensorRT-LLM in CapyCTL.
+TensorRT-LLM will be removed in the next minor release.
 
 TensorRT-LLM needs two things outside its environment, installed once by an
 administrator:

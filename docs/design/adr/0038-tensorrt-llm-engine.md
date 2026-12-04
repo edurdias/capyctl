@@ -5,9 +5,7 @@ question on 2026-10-27, and the answers are recorded below ("Owner decisions of
 2026-10-27"). Three answers differ from the recommendations: Open MPI and the CUDA 13.1
 toolkit are installed system-wide on host A (decision 4), the 1.3 and 1.4 pre-releases were
 originally intended for qualification in 0.2.0 (decision 7, §2a), and the engine kind is
-`tensorrt-llm` (decision 8). **Target release: 0.2.x, not 0.2.0**, by the
-accepted owner amendment of 2026-11-11, confirmed 2026-11-30. The implementation
-is retained, but the release holdout applies even to uncertified installations.
+`tensorrt-llm` (decision 8). **Current support:** see the 2026-12-03 amendment below.
 **Amends (with the implementation):** `SPEC.md` §1.1 (R01, supported engines), §9.4 (later
 backends), §20 (T49, live rows TR1–TR11 for 1.2.1, TR1a–TR11a for the 1.3 pre-release and
 TR1b–TR11b for the 1.4 pre-release); ADR 0018 §1 (a sixth installation kind: detection, the
@@ -23,6 +21,8 @@ shape this follows), ADR 0030 (decision models), ADR 0031 §6 and §7 (engines w
 idle signal; the loopback listener check), ADR 0032 (cancelled-request settlement), ADR
 0033 and ADR 0034 (LMCache), ADR 0035 (several GPUs on one host), ADR 0036 (embeddings),
 ADR 0037 (trace context).
+
+The following amendment's return target is **superseded 2026-12-03, see below**.
 
 ### Accepted amendment: owner decision of 2026-11-11 — release holdout
 
@@ -55,6 +55,17 @@ Source files are not rewritten. Protocol and stored engine kinds remain
 decodable for mixed-version operation and release-candidate databases.
 Low-level integration tests remain meaningful; the TR rows still gate the
 0.2.x return.
+
+### Amendment: owner decision of 2026-12-03: not supported in 0.2.x; removal in the next minor release
+
+TensorRT-LLM is not supported in CapyCTL 0.2.x and will be removed in the
+next minor release. This supersedes the 2026-11-11 amendment's return target,
+confirmed 2026-11-30, without changing its refusal contract.
+
+Registration, configuration, deployment admission and launch continue to refuse
+`engine_unavailable_in_release:tensorrt_llm` with the existing exit statuses.
+Use another engine; remove a saved profile with `capyctl engine remove <name>`.
+The implementation and instructions remain in 0.2.x, not as a promise of support.
 
 ## Context
 

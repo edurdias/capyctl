@@ -190,7 +190,7 @@ fn refuse_release_holdout(executable: &Path) -> Result<(), HostAdminError> {
     {
         return Err(error(
             "engine_unavailable_in_release:tensorrt_llm",
-            "TensorRT-LLM is unavailable in CapyCTL 0.2.0; it returns in 0.2.x; \
+            "TensorRT-LLM is not supported by CapyCTL; use another engine; \
              nothing was written",
         ));
     }
