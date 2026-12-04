@@ -35,6 +35,10 @@ pub const HOST_MESSAGE_BYTES: usize = 64 * 1024 + execution::MAX_ENGINE_LOG_TAIL
 /// The bound on one control-session message the server encodes to a host.
 pub const SERVER_MESSAGE_BYTES: usize = 64 * 1024;
 
+/// ADR 0044 §5: a confirmed uninstall can require two receipt-sized walks
+/// (up to 255s each), plus receipt validation and publication.
+pub const UNINSTALL_CONTROL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
 /// SPEC §4.1, ADR 0016: the exact message of the control-session refusal a
 /// controller sends, with `PermissionDenied`, when the certificate the host
 /// presented over mutual TLS is revoked. The host stops reconnecting only on
