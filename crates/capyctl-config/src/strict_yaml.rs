@@ -100,8 +100,18 @@ pub(crate) fn build_value(text: &str) -> Result<Value, ConfigError> {
     build_located(text).map_err(|(error, _)| error)
 }
 
+/// ADR 0044: untrusted install payloads have a depth bound before a Value
+/// (and its recursive destructor/deserializer) can become arbitrarily deep.
+pub(crate) fn build_bounded_value(text: &str, max_depth: usize) -> Result<Value, ConfigError> {
+    build_located_depth(text, max_depth).map_err(|(error, _)| error)
+}
+
 /// [`build_value`], with where the error was found.
 fn build_located(text: &str) -> Result<Value, (ConfigError, Position)> {
+    build_located_depth(text, usize::MAX)
+}
+
+fn build_located_depth(text: &str, max_depth: usize) -> Result<Value, (ConfigError, Position)> {
     enum Frame {
         Map(Map<String, Value>),
         Seq(Vec<Value>),
@@ -247,6 +257,15 @@ fn build_located(text: &str) -> Result<Value, (ConfigError, Position)> {
     for ev in Parser::new_from_str(text) {
         let (event, span) = ev.map_err(scan_err)?;
         let located = |error: ConfigError| (error, at(&span.start));
+        if matches!(event, Event::MappingStart(..) | Event::SequenceStart(..))
+            && b.stack.len() >= max_depth
+        {
+            return Err(located(ConfigError::new(
+                ConfigErrorCode::SchemaVersion,
+                "",
+                "document nesting exceeds depth limit",
+            )));
+        }
         match event {
             Event::Nothing | Event::StreamStart | Event::StreamEnd | Event::DocumentEnd => {}
             // Config files are single-document: reject any second document

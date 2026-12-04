@@ -1854,31 +1854,53 @@ async fn an_unread_gpu_never_replaces_a_stored_discrete_policy() {
 }
 
 /// Issue 384: a refused start writes nothing but what the lock needs. The tree
-/// of a prepared root holding a stored discrete policy, a store with one
-/// migration still pending and a generated configuration that has to be
-/// written again is identical, byte for byte and in modification time, after
-/// the refusal; the same start with a card then does the pending work.
+/// of a prepared root holding a stored discrete policy, pending released and
+/// installer migrations, retained installer staging and a generated configuration
+/// that has to be written again is identical, byte for byte and in modification
+/// time, after the refusal; the same start with a card then does the pending work.
 // T26 T04
 #[tokio::test]
 async fn a_refused_gpu_start_leaves_a_prepared_state_tree_untouched() {
+    use std::io::Write as _;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let dir = safe_state_dir();
     let store = store_with_checkpoint(2 << 30);
     stored_discrete(dir.path(), store.path()).await;
-    // (The test crate has no SQLite binding; Python's does the one edit.) The
-    // newest migration only creates a table: forget it, as an older binary
-    // left the store.
-    let pending = std::process::Command::new("python3")
-        .args([
-            "-c",
-            "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); \
-             c.execute('DROP TABLE raw_host_publications'); \
-             c.execute('DELETE FROM schema_migrations WHERE version=\
-                        (SELECT MAX(version) FROM schema_migrations)'); c.commit()",
-        ])
-        .arg(dir.path().join("server/srv.sqlite3"))
-        .status()
+    let database = dir.path().join("server/srv.sqlite3");
+    let connection = rusqlite::Connection::open(&database).unwrap();
+    // Restore the released v65 shape, including owner constraints, before
+    // removing the stamps for the released and installer migrations.
+    connection
+        .execute_batch(include_str!(
+            "../../capyctl-store/tests/fixtures/without-installer-v67.sql"
+        ))
         .unwrap();
-    assert!(pending.success());
+    connection
+        .execute_batch(
+            "DROP TABLE raw_host_publications;
+             DELETE FROM schema_migrations WHERE version>=66;",
+        )
+        .unwrap();
+    drop(connection);
+    let engines = dir.path().join("engines");
+    std::fs::remove_dir(&engines).unwrap();
+    let staging = dir
+        .path()
+        .join("engine-install-service/uploads/interrupted-upload");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&staging)
+        .unwrap();
+    let staged_input = staging.join("input.part");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&staged_input)
+        .unwrap()
+        .write_all(b"retained installer input\n")
+        .unwrap();
     let configuration = dir.path().join("config/standalone.yaml");
     std::fs::remove_file(&configuration).unwrap();
 
@@ -1893,21 +1915,32 @@ async fn a_refused_gpu_start_leaves_a_prepared_state_tree_untouched() {
         "a refused start changed the state tree"
     );
     assert!(!configuration.exists(), "no configuration was generated");
+    assert!(!engines.exists(), "no engine directory was created");
 
     let (started, _) = boot_observed(dir.path(), &[Reading::Card], store.path()).await;
     let app = started.expect("the start with a card does the pending work");
     assert!(configuration.exists(), "the configuration is generated now");
     let _ = app.shutdown().await;
-    let applied = std::process::Command::new("python3")
-        .args([
-            "-c",
-            "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); \
-             c.execute('SELECT 1 FROM raw_host_publications')",
-        ])
-        .arg(dir.path().join("server/srv.sqlite3"))
-        .status()
-        .unwrap();
-    assert!(applied.success(), "the pending migration ran on this start");
+    assert!(engines.exists(), "the engine directory is created now");
+    assert_eq!(
+        std::fs::read(staged_input).unwrap(),
+        b"retained installer input\n"
+    );
+    let connection = rusqlite::Connection::open(database).unwrap();
+    connection
+        .execute_batch(
+            "SELECT 1 FROM raw_host_publications;
+             SELECT 1 FROM engine_install_charges;",
+        )
+        .expect("the pending released and installer migrations ran on this start");
+    assert_eq!(
+        connection
+            .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap(),
+        capyctl_store::migrations::latest_version()
+    );
 }
 
 /// Issue 384: where nothing requires a card, a reading that never came does not
@@ -2164,26 +2197,181 @@ async fn a_reading_older_than_the_policy_accepts_is_unobserved_not_internal() {
 /// stored policy had committed, says so, from the migration's own outcome. The
 /// first reading (the check before the migration) is good, the next (the
 /// publication) is not: the policy was replaced by then, and the message and
-/// the store agree.
-// T26 T13
+/// the store agree. Pending installer removal and its exact deletion consent
+/// survive the refusal; only a successful start may reconcile them.
+// T26 T13 T58
 #[tokio::test]
-async fn a_refusal_at_publication_after_a_migration_says_what_was_written() {
+async fn a_refusal_at_publication_preserves_pending_removal_and_reports_migration() {
+    use capyctl_agent::engine_install::{service, Usage};
+    use capyctl_agent::host_admin::{RoleKind, Target};
+    use rusqlite::OptionalExtension as _;
+    use serde_json::{json, Value};
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    const CHILD: &str = "CAPYCTL_PUBLICATION_REMOVAL_CHILD";
+    const TEST: &str = "a_refusal_at_publication_preserves_pending_removal_and_reports_migration";
+    if std::env::var_os(CHILD).is_none() {
+        // The real service reads role-owned environment settings. Isolate them
+        // in a child instead of changing the parallel test runner's environment.
+        let home = safe_state_dir();
+        let tools = home.path().join("tools");
+        std::fs::create_dir(&tools).unwrap();
+        std::fs::set_permissions(&tools, std::fs::Permissions::from_mode(0o700)).unwrap();
+        capyctl_config::test_support::write_executable(
+            &tools.join("git"),
+            "#!/bin/sh\ncase \"$*\" in *--version*) printf 'git version 2.40.0\\n'; exit 0;; esac\nprintf 'fixture source preparation failed\\n'\nexit 23\n",
+            0o700,
+        )
+        .unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        support::isolate(&mut child);
+        let output = child
+            .args(["--exact", TEST, "--nocapture"])
+            .env(CHILD, "1")
+            .env("HOME", home.path())
+            .env("XDG_DATA_HOME", home.path().join("data"))
+            .env("CAPYCTL_INSTALL_TOOL_DIRECTORIES", tools)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        return;
+    }
+
+    async fn install_request(target: &Target, host: &str, request: Value) -> Value {
+        service::execute_observed(
+            target,
+            host,
+            request,
+            Some(Usage::default()),
+            Some(capyctl_agent::engine_install::ResourceObservation {
+                memory_total: 64 << 30,
+                memory_available: 64 << 30,
+                disk_available: 64 << 30,
+            }),
+        )
+        .await
+        .unwrap()
+    }
     let dir = safe_state_dir();
     let store = store_with_checkpoint(2 << 30);
     // A stored unified policy: a card now shows, so the start migrates.
     let (started, _) = boot_observed(dir.path(), &[Reading::Absent], store.path()).await;
     let app = started.expect("the unified boot");
     let name = app.host_document()["name"].as_str().unwrap().to_owned();
+    let target = Target {
+        role_document: dir.path().join("config/standalone.yaml"),
+        kind: RoleKind::Standalone,
+        engines: capyctl_cli::engine::role_engines(dir.path(), None, &|_| None).unwrap(),
+        state_dir: dir.path().to_owned(),
+        socket: dir.path().join(capyctl_agent::control_socket::SOCKET_NAME),
+    };
+    // Produce genuine host consent for a failed, admitted installation. The
+    // fixture Git fails before network access or a compiler is invoked.
+    let bytes = serde_json::to_vec(&json!({
+        "schema_version":1,"kind":"engine_install","engine":"tensorfold",
+        "platform":{"os":std::env::consts::OS,"arch":std::env::consts::ARCH},
+        "source":{"git":"https://fixture.invalid/repo.git","commit":"a".repeat(40)},
+        "build":{
+            "backend":"cmake","cmake":{"build_type":"Release"},
+            "tools":[{"name":"cmake","version":"3.25.1"}],
+            "limits":{
+                "memory":"64MiB","swap":"0GiB","cpus":1,
+                "timeout":"5s","disk":"16MiB","processes":32
+            }
+        }
+    }))
+    .unwrap();
+    let spec_digest = format!("{:x}", Sha256::digest(&bytes));
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(&mut encoded, "{byte:02x}").unwrap();
+    }
+    install_request(
+        &target,
+        &name,
+        json!({"action":"upload","digest":spec_digest,"offset":0,"hex":encoded,"complete":true}),
+    )
+    .await;
+    let preview = install_request(
+        &target,
+        &name,
+        json!({"action":"preview","spec_digest":spec_digest,"files":[]}),
+    )
+    .await;
+    let operation = preview["operation_id"].as_str().unwrap().to_owned();
+    let directory = std::path::PathBuf::from(preview["destination"].as_str().unwrap());
+    install_request(
+        &target,
+        &name,
+        json!({"action":"start","operation_id":operation,"digest":preview["digest"],"confirm_name":"tensorfold"}),
+    )
+    .await;
+    let terminal = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let status = install_request(
+                &target,
+                &name,
+                json!({"action":"status","operation_id":operation}),
+            )
+            .await;
+            if status["state"] == "failed" {
+                break status;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(terminal["charged"], false);
+    let removal = install_request(
+        &target,
+        &name,
+        json!({"action":"uninstall_preview","operation_id":operation}),
+    )
+    .await;
+    let removal_digest = removal["digest"].as_str().unwrap().to_owned();
+    let consent = dir
+        .path()
+        .join("engine-install-service/previews")
+        .join(&operation)
+        .join("uninstall-preview.json");
+    let before = Arc::new(std::fs::read(&consent).unwrap());
     let _ = app.shutdown().await;
+    let database = dir.path().join("server/srv.sqlite3");
+    let stored = capyctl_store::Store::open(&database).unwrap();
+    stored
+        .claim_engine_uninstall(&name, &operation, &directory, &removal_digest)
+        .unwrap();
+    assert_eq!(
+        stored
+            .pending_engine_uninstall_digest(&name, &operation)
+            .unwrap(),
+        Some(removal_digest.clone())
+    );
+    drop(stored);
 
     // The fake follows the durable transition, whoever asks and however often:
     // a card while the embedded policy is at revision 1, nothing once revision
     // 2 has committed.
-    let database = dir.path().join("server/srv.sqlite3");
+    let observation_database = database.clone();
+    let observed_consent = consent.clone();
+    let queued_consent = before.clone();
     let card_until_migrated = move || {
-        (embedded_policy_revision(&database) == Some(1))
-            .then(discrete_card)
-            .flatten()
+        if embedded_policy_revision(&observation_database) == Some(1) {
+            return discrete_card();
+        }
+        // Give any incorrectly started reconciliation time to finish while
+        // publication waits for this GPU reading. No resumed work is expected
+        // on the fixed path, so that path spends at most this bounded window.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::fs::read(&observed_consent).unwrap() == *queued_consent
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        None
     };
     let (started, _) = boot_observed_with(
         dir.path(),
@@ -2204,6 +2392,32 @@ async fn a_refusal_at_publication_after_a_migration_says_what_was_written() {
         message.contains("already replaced the generated policy"),
         "{message}"
     );
+    assert_eq!(
+        std::fs::read(&consent).unwrap().as_slice(),
+        before.as_slice(),
+        "a start refused at publication must not revoke queued deletion consent"
+    );
+    let read = rusqlite::Connection::open_with_flags(
+        &database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let pending: Option<String> = read
+        .query_row(
+            "SELECT digest FROM engine_install_uninstall_claims
+             WHERE host_id=?1 AND operation_id=?2 AND removed=0",
+            rusqlite::params![name, operation],
+            |row| row.get(0),
+        )
+        .optional()
+        .unwrap();
+    assert_eq!(pending.as_deref(), Some(removal_digest.as_str()));
+    drop(read);
+    let recovery_lock = nix::fcntl::Flock::lock(
+        std::fs::File::open(consent.parent().unwrap().join(".start.lock")).unwrap(),
+        nix::fcntl::FlockArg::LockExclusive,
+    )
+    .unwrap();
 
     // The store agrees: the migration had committed.
     let mut next = boot_observed(dir.path(), &[Reading::Card], store.path())
@@ -2218,7 +2432,7 @@ async fn a_refusal_at_publication_after_a_migration_says_what_was_written() {
             .await
             .0;
     }
-    let app = next.expect("the next start");
+    let mut app = next.expect("the next start");
     assert_eq!(domains_of(&app, &name), ["gpu0", "system"]);
     assert_eq!(policy_revision(&app, &name), 2);
     assert!(
@@ -2227,6 +2441,149 @@ async fn a_refusal_at_publication_after_a_migration_says_what_was_written() {
             .all(|n| !n.contains("was replaced")),
         "already current: no second migration"
     );
+    let occupied = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let occupied_address = occupied.local_addr().unwrap();
+    for (inference, management, listener) in [
+        (
+            occupied_address,
+            "127.0.0.1:0".parse().unwrap(),
+            "inference",
+        ),
+        (
+            "127.0.0.1:0".parse().unwrap(),
+            occupied_address,
+            "management",
+        ),
+    ] {
+        let error = app.bind_listeners(inference, management).await.unwrap_err();
+        assert!(error.to_string().contains(listener), "{error}");
+        assert!(error.to_string().contains("already in use"), "{error}");
+    }
+    drop(recovery_lock);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while std::fs::read(&consent).unwrap() == *before && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        std::fs::read(&consent).unwrap().as_slice(),
+        before.as_slice(),
+        "a listener bind refusal must not revoke queued deletion consent"
+    );
+    let recovery_lock = nix::fcntl::Flock::lock(
+        std::fs::File::open(consent.parent().unwrap().join(".start.lock")).unwrap(),
+        nix::fcntl::FlockArg::LockExclusive,
+    )
+    .unwrap();
+    let (_inference, management) = app
+        .bind_listeners(
+            "127.0.0.1:0".parse().unwrap(),
+            "127.0.0.1:0".parse().unwrap(),
+        )
+        .await
+        .unwrap();
+    let address = management.local_addr().unwrap();
+    let router = app.management_router();
+    let server =
+        tokio::spawn(async move { support::serve_management(management, router).await.unwrap() });
+    let credentials = std::fs::read_to_string(dir.path().join("identity/credentials")).unwrap();
+    let admin = credentials
+        .lines()
+        .find_map(|line| line.strip_prefix("admin_token: "))
+        .unwrap();
+    let client = reqwest::Client::new();
+    let base = format!("http://{address}/management/v1/hosts/standalone/engine-installs");
+    let retry = || {
+        client
+            .post(format!("{base}/{operation}/uninstall"))
+            .bearer_auth(admin)
+            .json(&json!({"digest":removal_digest,"confirm_name":operation}))
+            .send()
+    };
+    // The host's admission lock deterministically holds recovery. A retry
+    // cannot overtake it, while ordinary listing remains available.
+    let gated: Value = retry().await.unwrap().json().await.unwrap();
+    assert_eq!(gated["error"]["code"], "installation_busy", "{gated}");
+    let listed = client.get(&base).bearer_auth(admin).send().await.unwrap();
+    assert!(listed.status().is_success());
+    assert_eq!(
+        std::fs::read(&consent).unwrap().as_slice(),
+        before.as_slice()
+    );
+    assert!(directory.exists());
+    // A held lock only delays this operation. Once its initial attempt is
+    // handed to the watcher, an unrelated input upload must be admitted.
+    let upload_digest = format!("{:x}", Sha256::digest([0_u8]));
+    let uploaded = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let response = client
+                .post(format!("{base}/inputs"))
+                .bearer_auth(admin)
+                .json(&json!({
+                    "digest":upload_digest,"offset":0,"hex":"00","complete":true
+                }))
+                .send()
+                .await
+                .unwrap();
+            if response.status() != reqwest::StatusCode::CONFLICT {
+                break response;
+            }
+            let error: Value = response.json().await.unwrap();
+            assert_eq!(error["error"]["code"], "installation_busy", "{error}");
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("a held installation lock must not gate unrelated mutations");
+    assert!(uploaded.status().is_success(), "{}", uploaded.status());
+    let still_gated: Value = retry().await.unwrap().json().await.unwrap();
+    assert_eq!(
+        still_gated["error"]["code"], "installation_busy",
+        "{still_gated}"
+    );
+    assert_eq!(
+        std::fs::read(&consent).unwrap().as_slice(),
+        before.as_slice()
+    );
+    drop(recovery_lock);
+    let read = rusqlite::Connection::open_with_flags(
+        &database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while read
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM engine_install_uninstall_claims
+                 WHERE host_id=?1 AND operation_id=?2 AND removed=0)",
+                rusqlite::params![name, operation],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the successful start resumes the pending removal");
+    let revoked: Value = serde_json::from_slice(&std::fs::read(consent).unwrap()).unwrap();
+    assert_eq!(revoked["denied"], true);
+    let stale = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let result: Value = retry().await.unwrap().json().await.unwrap();
+            if result["error"]["code"] != "installation_busy" {
+                break result;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(stale["error"]["code"], "confirmation_stale", "{stale}");
+    assert!(
+        directory.exists(),
+        "the queued retry must not delete the installation"
+    );
+    server.abort();
     let _ = app.shutdown().await;
 }
 

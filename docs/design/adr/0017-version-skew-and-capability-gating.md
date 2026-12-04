@@ -144,6 +144,7 @@ reports. Every feature added since is named in `mllm_protocol::capabilities::CAT
 | `outside_gpu_processes` | host to server | Optional `DomainObservation.outside_processes` and `outside_processes_remainder`; read-only diagnostics, never required for placement (ADR 0035 §8, owner decision 2026-11-13) |
 | `installation_fingerprint` | host to server | the installation fields of `RuntimeProfileStatus` |
 | `host_admin` | server to host | HostAdminRequest and its HostAdminReply (added by [ADR 0040](0040-web-ui.md) §10, owner decisions 2026-10-27) |
+| `engine_install_v1` | server to host | Bounded digest-verified installer inputs, preview and short durable-operation control acknowledgements; never a synchronous build. Missing support refuses only installation controls, not ordinary older-host work ([ADR 0044](0044-engine-installation.md) §4). |
 
 The agent declares every capability it implements in `Connect.capabilities` (field 8,
 additive; at most 64 short lowercase names, else the session is refused). The two earlier

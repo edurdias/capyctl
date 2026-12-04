@@ -2,6 +2,120 @@ use capyctl_cli::grammar::{
     parse, parse_invocation, Command, InitTarget, LifecycleAction, ListResource, Resource, Role,
 };
 
+// T56/T58: explicit local preview remains compatible; default preview uses the role.
+#[test]
+fn engine_install_preview_grammar() {
+    let invocation = parse_invocation([
+        "capyctl",
+        "engine",
+        "install",
+        "--file",
+        "engine.yaml",
+        "--preview",
+        "--format",
+        "json",
+    ])
+    .unwrap();
+    assert_eq!(
+        invocation.command,
+        Command::EngineInstall {
+            file: "engine.yaml".into(),
+            preview: true,
+            host: None,
+            confirm: None,
+            yes: false,
+        }
+    );
+    assert_eq!(invocation.format.as_deref(), Some("json"));
+    assert_eq!(invocation.command.label(), "engine install");
+    assert!(matches!(
+        parse(["capyctl", "engine", "install", "--file", "engine.yaml"]),
+        Ok(Command::EngineInstall { preview: false, .. })
+    ));
+    assert!(parse(["capyctl", "engine", "install", "--preview"]).is_err());
+    assert!(parse([
+        "capyctl",
+        "engine",
+        "install",
+        "--file",
+        "engine.yaml",
+        "--preview",
+        "--confirm",
+        "digest"
+    ])
+    .is_err());
+}
+
+// T58 / ADR 0044 §3: confirmation requires a digest; status/cancel retain identity.
+#[test]
+fn engine_install_execution_grammar() {
+    let digest = format!("sha256:{}", "a".repeat(64));
+    assert!(matches!(
+        parse(["capyctl", "engine", "install", "--file", "engine.yaml", "--host", "worker", "--confirm", &digest, "--yes"]).unwrap(),
+        Command::EngineInstall { host: Some(host), confirm: Some(confirm), yes: true, preview: false, .. }
+            if host == "worker" && confirm == digest
+    ));
+    assert_eq!(
+        parse([
+            "capyctl",
+            "engine",
+            "install",
+            "status",
+            "operation",
+            "--host",
+            "worker"
+        ])
+        .unwrap(),
+        Command::EngineInstallStatus {
+            operation: "operation".into(),
+            host: Some("worker".into())
+        }
+    );
+    assert_eq!(
+        parse(["capyctl", "engine", "install", "cancel", "operation"]).unwrap(),
+        Command::EngineInstallCancel {
+            operation: "operation".into(),
+            host: None
+        }
+    );
+    assert_eq!(
+        parse(["capyctl", "engine", "installs", "--host", "worker"]).unwrap(),
+        Command::EngineInstalls {
+            host: Some("worker".into())
+        }
+    );
+    assert_eq!(
+        parse(["capyctl", "engine", "uninstall", "receipt"]).unwrap(),
+        Command::EngineUninstall {
+            installation: "receipt".into(),
+            host: None,
+            confirm: None,
+            yes: false
+        }
+    );
+    assert!(matches!(
+        parse(["capyctl", "engine", "uninstall", "receipt", "--confirm", &digest, "--yes"]).unwrap(),
+        Command::EngineUninstall { confirm: Some(confirm), yes: true, .. } if confirm == digest
+    ));
+    assert_eq!(
+        parse_invocation([
+            "capyctl",
+            "engine",
+            "install",
+            "status",
+            "operation",
+            "--host",
+            "worker",
+            "--format",
+            "json"
+        ])
+        .unwrap()
+        .format
+        .as_deref(),
+        Some("json")
+    );
+}
+
 #[test]
 fn action_first_grammar() {
     assert!(matches!(

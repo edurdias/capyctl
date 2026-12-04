@@ -1031,6 +1031,7 @@ async fn serve_server(
     let host_admin = capyctl_management::host_admin_remote::RemoteHostAdmin::new(
         owner.clone(),
         sessions.clone(),
+        supervision.installer_inspections(),
     );
     // ADR 0040 §2: every management route is authorized at one point.
     let management = capyctl_management::compose::server(
@@ -1041,7 +1042,7 @@ async fn serve_server(
             playground,
             actions,
             check_sources: host_admin.clone(),
-            host_admin,
+            host_admin: host_admin.clone(),
             presence,
             enrollment: authority.clone(),
             bootstrap_address: config.bootstrap_address.clone(),
@@ -1159,6 +1160,10 @@ async fn serve_server(
         }));
     }
     sessions.with_profile_retirements(profile_retirements);
+    // ADR 0044 §4: even restart inspection can revoke deletion consent, so
+    // activate it only after the last fallible startup step, like callbacks.
+    host_admin.resume_installations();
+    drop(host_admin);
     // SPEC §3: remote and embedded modes share the ordinary lifecycle/router.
     let management_stopped = stopped.clone();
     let mut listeners = tokio::spawn(async move {
@@ -1183,6 +1188,8 @@ async fn serve_server(
         _ = signals.recv() => None,
     };
     if let Some(result) = failed {
+        admission.close();
+        stop.send_replace(true);
         listeners.abort();
         queue_limits.join().await;
         supervision
@@ -1558,6 +1565,7 @@ async fn serve_host(
     updates.serve_host_admin(Arc::new(
         capyctl_agent::host_admin_remote::HostAdminService {
             host_id: host.clone(),
+            install_observation: None,
             target: capyctl_agent::host_admin::Target {
                 role_document: document.clone(),
                 kind: capyctl_agent::host_admin::RoleKind::Host,

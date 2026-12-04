@@ -21,6 +21,9 @@ pub struct StandaloneAdmin {
     pub control: Arc<StandaloneControl>,
     pub target: Target,
     pub owner: capyctl_controller::ownership::SharedCoordinatorState,
+    pub inspections: capyctl_management::engine_install_dispatch::InspectionSpawner,
+    pub recovery: capyctl_management::engine_install_dispatch::RecoveryGate,
+    pub observation: std::sync::OnceLock<capyctl_agent::engine_install::ResourceObservation>,
 }
 
 fn failure(error: HostAdminError) -> Failure {
@@ -114,6 +117,35 @@ impl HostAdminSource for StandaloneAdmin {
                     code: "host_not_found".into(),
                     message: "No such host".into(),
                 });
+            }
+            if let Operation::EngineInstall(body) = operation {
+                self.recovery.admit(&body, &self.inspections)?;
+                let host_id = self.control.host_id.clone();
+                if matches!(
+                    body["action"].as_str(),
+                    Some("uninstall_preview" | "uninstall")
+                ) {
+                    let owner = self.owner.clone();
+                    let document = self.control.host.document();
+                    let record_host = host_id.clone();
+                    self.inspections
+                        .blocking(owner, move |owner| {
+                            owner
+                                .store()
+                                .record_engine_install_profiles(&record_host, &document)
+                                .map_err(|e| invalid(e.to_string()))
+                        })
+                        .await
+                        .map_err(|_| invalid("Cannot read installation usage"))??;
+                }
+                return capyctl_management::engine_install_dispatch::execute(
+                    self.owner.clone(),
+                    host_id.clone(),
+                    body,
+                    self.install_transport(),
+                    &self.inspections,
+                )
+                .await;
             }
             // ADR 0040 §10: serialize the entire write-and-publication operation
             // with control-socket mutations, not just its final reload.
@@ -301,7 +333,60 @@ impl HostAdminSource for StandaloneAdmin {
                         &self.target.state_dir,
                     ))
                 }
+                Operation::EngineInstall(_) => {
+                    unreachable!("answered outside the profile mutation lock")
+                }
             }
         })
+    }
+}
+
+impl StandaloneAdmin {
+    pub fn install_transport(&self) -> capyctl_management::engine_install_dispatch::Transport {
+        let target = self.target.clone();
+        let host = self.control.host_id.clone();
+        let observation = self.observation.get().copied();
+        let raw: capyctl_management::engine_install_dispatch::Transport =
+            Arc::new(move |request, usage| {
+                let target = target.clone();
+                let host = host.clone();
+                Box::pin(async move {
+                    capyctl_agent::engine_install::service::execute_observed(
+                        &target,
+                        &host,
+                        request,
+                        Some(capyctl_agent::engine_install::Usage {
+                            registered_profiles: usage.registered_profiles,
+                            running_or_uncertain_processes: usage.running_processes,
+                            retained_deployment_bindings: usage.retained_bindings,
+                        }),
+                        observation,
+                    )
+                    .await
+                    .map_err(failure)
+                })
+            });
+        capyctl_management::engine_install_dispatch::verified_transport(raw)
+    }
+
+    pub fn resume_installations(self: &Arc<Self>) {
+        if !self.recovery.begin() {
+            return;
+        }
+        let running = self.clone();
+        self.inspections.spawn(async move {
+            running
+                .recovery
+                .recover(&running.inspections, || async {
+                    capyctl_management::engine_install_dispatch::resume(
+                        running.owner.clone(),
+                        running.control.host_id.clone(),
+                        running.install_transport(),
+                        &running.inspections,
+                    )
+                    .await
+                })
+                .await;
+        });
     }
 }

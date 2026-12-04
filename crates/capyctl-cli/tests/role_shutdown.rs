@@ -1288,8 +1288,26 @@ fn assert_committed_invitation(state: &Path, expected: i64) {
     );
 }
 
-/// T01 T04 T33: SIGTERM is the unit's ordinary stop, not a crash. Closing
-/// every owner makes preflight authoritative without opening SQLite writable.
+fn assert_committed_install_charge(state: &Path) {
+    let connection = rusqlite::Connection::open_with_flags(
+        format!("file:{}?immutable=1", state.join("srv.sqlite3").display()),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+    )
+    .unwrap();
+    let charge: (i64, i64, i64) = connection
+        .query_row(
+            "SELECT memory,disk,retained_disk FROM engine_install_charges
+             WHERE host_id='pending-host' AND operation_id='pending-build'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(charge, (300, 1000, 1), "unsettled charge remains durable");
+}
+
+/// T01 T04 T33 T58: SIGTERM is the unit's ordinary stop, not a crash. Closing
+/// every owner checkpoints even retained installer accounting, and makes
+/// preflight authoritative without opening SQLite writable.
 #[test]
 fn graceful_server_stop_closes_wal_and_preflight_accepts() {
     let Some((root, state, config)) =
@@ -1313,6 +1331,17 @@ fn graceful_server_stop_closes_wal_and_preflight_accepts() {
             &config,
             &root.path().join(format!("host-{expected}.join")),
         );
+        if expected == 1 {
+            let connection = rusqlite::Connection::open(state.join("srv.sqlite3")).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO engine_install_charges(
+                       host_id,operation_id,memory,disk,retained_disk
+                     ) VALUES ('pending-host','pending-build',300,1000,1)",
+                    [],
+                )
+                .unwrap();
+        }
         let wal_bytes = std::fs::metadata(state.join("srv.sqlite3-wal"))
             .unwrap()
             .len();
@@ -1327,6 +1356,7 @@ fn graceful_server_stop_closes_wal_and_preflight_accepts() {
         assert!(started.elapsed() < Duration::from_secs(5), "{report}");
         assert_closed_wal(&state);
         assert_committed_invitation(&state, expected);
+        assert_committed_install_charge(&state);
         let out = server_command(&state)
             .args([
                 "preflight",

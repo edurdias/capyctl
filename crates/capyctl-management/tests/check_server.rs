@@ -147,6 +147,7 @@ struct Harness {
     server: tokio::task::JoinHandle<()>,
     dirs: (tempfile::TempDir, tempfile::TempDir),
     worker: OwnedCoordinator,
+    inspections: capyctl_management::engine_install_dispatch::InspectionTasks,
 }
 
 impl Drop for Harness {
@@ -224,6 +225,7 @@ async fn enrolled() -> Harness {
         server,
         dirs: (state_dir, storage_dir),
         worker,
+        inspections: capyctl_management::engine_install_dispatch::InspectionTasks::new(),
     }
 }
 
@@ -297,6 +299,11 @@ async fn agent(h: &Harness, mirror: &Mirror, serve_admin: bool) -> Agent {
         let home = dir.path().join("home");
         updates.serve_host_admin(Arc::new(HostAdminService {
             host_id: h.host.clone(),
+            install_observation: Some(capyctl_agent::engine_install::ResourceObservation {
+                memory_total: 64 << 30,
+                memory_available: 64 << 30,
+                disk_available: 64 << 30,
+            }),
             target: Target {
                 engines: capyctl_config::test_support::host_engines_path(&path),
                 role_document: path,
@@ -411,7 +418,7 @@ fn app(h: &Harness) -> Router {
         Arc::new(SharedConfigurationSource::from_registry(h.state.clone(), "owner").unwrap());
     check::router(
         configuration,
-        RemoteHostAdmin::new(h.state.clone(), h.sessions.clone()),
+        RemoteHostAdmin::new(h.state.clone(), h.sessions.clone(), h.inspections.spawner()),
         Some(h.worker.commands()),
     )
     .layer(Extension(Principal::Admin))

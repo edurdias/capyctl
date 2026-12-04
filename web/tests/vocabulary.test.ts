@@ -21,6 +21,7 @@ const agentSourceDirectory = new URL('capyctl-agent/src/', sourceRoot);
 const managementSources = [
   ...rustSources(new URL('capyctl-management/src/', sourceRoot)),
   ...rustSources(new URL('host_admin/', agentSourceDirectory)),
+  ...rustSources(new URL('engine_install/', agentSourceDirectory)),
   ...readdirSync(agentSourceDirectory, { withFileTypes: true })
     .filter((entry) => entry.isFile() && /^host_admin.*\.rs$/.test(entry.name))
     .map((entry) => readFileSync(new URL(entry.name, agentSourceDirectory), 'utf8')),
@@ -63,6 +64,13 @@ const MANAGEMENT_CODES = [...new Set([
   'fixed_share_memory_total_changed',
   'engine_unavailable_in_release:tensorrt_llm',
   'llamacpp_split_memory_unsupported',
+  'host_capability_missing:engine_install_v1',
+  'server_capability_missing:engine_install_v1',
+  // T58 / ADR 0044: grouped/default installer conversions are not identity arms.
+  'installation_busy',
+  'python_unavailable',
+  'invalid_engine_install',
+  'installation_failed',
 ])].sort();
 
 // Every code the router envelope carries (crates/capyctl-router/src/chat.rs).
@@ -116,6 +124,28 @@ describe('refusal vocabulary', () => {
     expect(MANAGEMENT_CODES).toContain('llamacpp_split_memory_unsupported');
     for (const code of MANAGEMENT_CODES) expect(MANAGEMENT_REFUSALS).toHaveProperty(code);
     expect(Object.keys(ROUTER_REFUSALS).sort()).toEqual([...ROUTER_CODES].sort());
+  });
+
+  // T57–T58 / SPEC §15.3 / ADR 0044: status carries literal worker codes too.
+  it('covers worker job status and bounded registration codes', () => {
+    const workerCodes = new Set<string>([
+      'completion_record_unavailable',
+      'registration_verification_timeout',
+      'registration_verification_cancelled',
+    ]);
+    for (const name of ['mod', 'process', 'archive', 'inputs', 'limits', 'safe_fs']) {
+      const source = readFileSync(new URL(`engine_install/${name}.rs`, agentSourceDirectory), 'utf8');
+      for (const match of source.matchAll(/Error::refuse\(\s*(?:format!\(\s*)?"([a-z_]+)(?=[":])/g)) {
+        workerCodes.add(match[1]);
+      }
+    }
+    for (const code of workerCodes) {
+      expect(MANAGEMENT_REFUSALS, code).toHaveProperty(code);
+      expect(MANAGEMENT_REFUSALS[code].reason).toBeTruthy();
+      expect(MANAGEMENT_REFUSALS[code].action).toBeTruthy();
+    }
+    expect(MANAGEMENT_REFUSALS.patch_inspection_limit.action).toContain('8 MiB');
+    expect(MANAGEMENT_REFUSALS.invalid_install_receipt.action).toContain('Do not repair or recreate');
   });
 
   // T19 T47: a host transport bound is not an engine rejection; its actual

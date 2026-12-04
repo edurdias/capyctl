@@ -693,6 +693,8 @@ struct Session {
     /// SPEC §4.2: the accepted inventory carries an approved preparation with a
     /// resolvable profile. Eligibility also needs the session to reconcile.
     prepared: bool,
+    /// ADR 0044 §5: connected for removal reconciliation, not placement.
+    publication_fenced: bool,
     /// SPEC §4.3: the host announced a graceful shutdown on this session. Its
     /// engines' readiness no longer stands for dispatch.
     draining: bool,
@@ -982,6 +984,17 @@ impl AgentSessions {
         }
         // ADR 0017: capability and dispatch use this same session under one
         // lock, so reconnect cannot substitute a host that never declared it.
+        // ADR 0017 / ADR 0044 §4: never send a new operation to an older
+        // host, even when it supports the older administration envelope.
+        if matches!(&op, pb::host_admin_request::Op::EngineInstall(_))
+            && !session
+                .capabilities
+                .contains(capabilities::ENGINE_INSTALL_V1)
+        {
+            return Err(Refusal::CapabilityMissing(capabilities::missing(
+                capabilities::ENGINE_INSTALL_V1,
+            )));
+        }
         if !session.capabilities.contains(capabilities::HOST_ADMIN) {
             return Err(Refusal::CapabilityMissing(capabilities::missing(
                 capabilities::HOST_ADMIN,
@@ -2016,13 +2029,16 @@ impl AgentSessions {
                         match after {
                             After::Nothing => {}
                             After::Publish(inventory) => {
-                                // SPEC §§4.2, 13: a refused publication ends the session with a
-                                // named reason instead of a generic denial.
-                                let memory_warnings = self.authority.publish_inventory(&host, &inventory).map_err(|refusal| Status::failed_precondition(match refusal.reason {
-                                    // ADR 0019: a changed hand-written policy says what to do.
-                                    Some(reason) => format!("host inventory publication refused: {reason}"),
-                                    None => "host inventory publication refused".to_owned(),
-                                }))?;
+                                // ADR 0044 §5: a pending removal must not prevent
+                                // the control connection that can resolve it.
+                                let (memory_warnings, publication_fenced) = match self.authority.publish_inventory(&host, &inventory) {
+                                    Ok(warnings) => (warnings, false),
+                                    Err(refusal) if refusal.reason.as_deref() == Some("installation_fenced") => (Vec::new(), true),
+                                    Err(refusal) => return Err(Status::failed_precondition(match refusal.reason {
+                                        Some(reason) => format!("host inventory publication refused: {reason}"),
+                                        None => "host inventory publication refused".to_owned(),
+                                    })),
+                                };
                                 // ADR 0031 §8: a pinned installation registration found
                                 // changed is journaled once, here; refreshes journal only
                                 // what changes after. Evidence only, as for a refresh.
@@ -2039,8 +2055,8 @@ impl AgentSessions {
                                 s.view.tracing = HostTracingView::of(&inventory);
                                 s.view.profiles = inventory.profiles.iter().map(ProfileView::of).collect();
                                 s.view.memory_warnings = memory_warnings;
-                                // Only an inventory `publish` accepted reaches here.
-                                s.prepared = crate::host_publication::eligible(&inventory);
+                                s.publication_fenced = publication_fenced;
+                                s.prepared = !publication_fenced && crate::host_publication::eligible(&inventory);
                                 s.device_domains_missing = !s.capabilities.contains(capabilities::DEVICE_MEMORY_DOMAINS)
                                     && crate::host_publication::declares_device_domains(&inventory);
                                 s.inventory = Some(*inventory);
@@ -2050,6 +2066,11 @@ impl AgentSessions {
                                     // Evidence only: a journal that cannot record it never ends the session.
                                     let _ = self.authority.record_installation_drift(&host, &name, &registered, &observed);
                                 }
+                                // Retry only a publication withheld for removal;
+                                // ordinary inventory refresh grants no new authority.
+                                let fenced = self.sessions.lock().map_err(|_| denied())?
+                                    .get(&host).is_some_and(|s| s.view.session_id == id && s.publication_fenced);
+                                let republished = fenced && self.authority.publish_inventory(&host, &inventory).is_ok();
                                 let mut sessions = self.sessions.lock().map_err(|_| denied())?;
                                 let s = sessions.get_mut(&host).ok_or_else(denied)?;
                                 if s.view.session_id != id { return Err(denied()); }
@@ -2058,6 +2079,11 @@ impl AgentSessions {
                                 s.view.group = GroupInventoryView::of(&inventory);
                                 s.view.tracing = HostTracingView::of(&inventory);
                                 s.view.profiles = inventory.profiles.iter().map(ProfileView::of).collect();
+                                if republished {
+                                    s.publication_fenced = false;
+                                    s.prepared = crate::host_publication::eligible(&inventory);
+                                    s.view.eligible = s.prepared && s.placeable && !s.device_domains_missing;
+                                }
                                 s.inventory = Some(*inventory);
                             }
                             After::Republish(request_id, inventory, previous) => {
@@ -2429,6 +2455,7 @@ impl AgentControl for AgentSessions {
                     inventory: None,
                     history: vec![],
                     prepared: false,
+                    publication_fenced: false,
                     draining: false,
                     heartbeats: declared.contains(capabilities::HEARTBEATS),
                     model_sources: declared.contains(capabilities::MODEL_SOURCES),

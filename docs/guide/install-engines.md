@@ -1,9 +1,10 @@
 # Install an engine
 
-CapyCTL does not install engines. This page walks through installing one
-yourself, in its own Python virtual environment, on Linux with one NVIDIA GPU,
-then registering it with CapyCTL. Pick the engine you want; you can install
-more than one, each in its own environment.
+This page walks through installing an engine yourself in its own Python virtual
+environment on Linux with one NVIDIA GPU, then registering it with CapyCTL.
+For separately confirmed user-local preparation in 0.3.0, see
+[Prepare an engine](engines.md#prepare-an-engine). Manual installation remains
+available; you can install more than one engine, each in its own environment.
 
 | Engine | Versions this release knows | Environment used below |
 |---|---|---|

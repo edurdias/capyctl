@@ -432,6 +432,9 @@ pub struct RuntimeProfile {
     pub revision: u64,
     pub executable: String,
     pub build_fingerprint: String,
+    /// ADR 0044 §4: optional installer provenance, not a launch identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_receipt: Option<crate::registration::InstallReceipt>,
     /// ADR 0014 §1: host-fixed arguments of the installation.
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
@@ -1375,6 +1378,8 @@ struct RawProfile {
     revision: u64,
     executable: String,
     build_fingerprint: String,
+    #[serde(default)]
+    install_receipt: Option<crate::registration::InstallReceipt>,
     args: Vec<String>,
     env: BTreeMap<String, String>,
     #[serde(default)]
@@ -2527,6 +2532,7 @@ fn resolve_with(
             revision: profile.revision,
             executable: profile.executable,
             build_fingerprint: profile.build_fingerprint,
+            install_receipt: profile.install_receipt,
             args: profile.args,
             env: profile.env,
             cuda_home: profile.cuda_home,

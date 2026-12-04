@@ -7,6 +7,7 @@ pub(super) struct NormalizedProfile {
     pub(super) revision: u64,
     pub(super) executable: String,
     pub(super) build_fingerprint: String,
+    pub(super) install_receipt: Option<crate::registration::InstallReceipt>,
     pub(super) args: Vec<String>,
     pub(super) env: BTreeMap<String, String>,
     pub(super) cuda_home: Option<String>,
@@ -51,6 +52,17 @@ pub(super) fn normalize_profile(
     }
     if !Path::new(&raw_profile.executable).is_absolute() {
         return Err(invalid("runtime_profiles.executable", "must be absolute"));
+    }
+    // ADR 0044 §4: malformed provenance cannot be published as receipt identity.
+    if raw_profile
+        .install_receipt
+        .as_ref()
+        .is_some_and(|receipt| !receipt.valid())
+    {
+        return Err(invalid(
+            "runtime_profiles.install_receipt",
+            "invalid installation receipt identity",
+        ));
     }
     if raw_profile.build_fingerprint.is_empty()
         || matches!(raw_profile.engine, Engine::Vllm | Engine::Sglang)
@@ -299,6 +311,7 @@ pub(super) fn normalize_profile(
         revision: raw_profile.revision,
         executable: raw_profile.executable.clone(),
         build_fingerprint: raw_profile.build_fingerprint.clone(),
+        install_receipt: raw_profile.install_receipt.clone(),
         args: raw_profile.args.clone(),
         env: raw_profile.env.clone(),
         cuda_home: raw_profile.cuda_home.clone(),

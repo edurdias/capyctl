@@ -81,9 +81,10 @@ Not there yet:
   opt out (`--deep-park off`, see the
   [settings reference](docs/operations/configuration.md#engine-installation)).
 
-CapyCTL does not install engines or GPU drivers. Bring your own vLLM, SGLang or
-TensorFold environment, llama.cpp build or other server; models come from a
-directory or from Hugging Face.
+CapyCTL 0.3.0 adds separately confirmed user-local engine preparation.
+You can also bring your own vLLM, SGLang or TensorFold environment, llama.cpp build
+or other server. CapyCTL never installs GPU drivers, CUDA or system packages.
+Models come from a directory or from Hugging Face.
 
 ## Install
 

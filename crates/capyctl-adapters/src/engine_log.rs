@@ -66,6 +66,12 @@ pub const TAIL_DEFAULT_BYTES: usize = 64 * 1024;
 /// The most a single tail read returns, whatever the caller asks for.
 pub const TAIL_MAX_BYTES: usize = 256 * 1024;
 
+/// Legacy head/tail windows can cut credential-bearing lines on either side.
+pub const LOG_TRUNCATION_MARKER: &str = "\n[capyctl: log truncated; head and tail retained]\n";
+
+/// A whole line was omitted; neither neighboring line is a byte fragment.
+pub const LOG_OMITTED_LINE_MARKER: &str = "[capyctl: oversized line omitted]\n";
+
 /// The redaction applied to every engine log line.
 ///
 /// Deliberately neither `Debug` nor `Clone`: it holds the launch's secrets.
@@ -339,13 +345,48 @@ pub fn read_tail(path: &Path, max_bytes: usize) -> Result<EngineLogTail, TailErr
         return Err(TailError::Raw);
     }
     let limit = max_bytes.min(TAIL_MAX_BYTES);
-    let (bytes, mut truncated) = tail_bytes(path, limit)?;
-    let text = String::from_utf8_lossy(&bytes);
+    let (bytes, truncated) = tail_bytes(path, limit)?;
+    Ok(redact_tail(&bytes, truncated, limit))
+}
+
+/// The same bounded, redacted tail from an already validated file descriptor.
+/// Callers can enforce no-follow ownership rules before handing over the file.
+pub fn read_tail_file(
+    mut file: std::fs::File,
+    max_bytes: usize,
+) -> Result<EngineLogTail, TailError> {
+    let limit = max_bytes.min(TAIL_MAX_BYTES);
+    let (bytes, truncated) = read_end_file(&mut file, limit)
+        .map_err(|error| TailError::Unreadable(error.kind().to_string()))?;
+    Ok(redact_tail(&bytes, truncated, limit))
+}
+
+fn redact_tail(bytes: &[u8], mut truncated: bool, limit: usize) -> EngineLogTail {
+    let text = String::from_utf8_lossy(bytes);
     let redactor = LogRedactor::new();
-    let mut lines: std::collections::VecDeque<String> =
-        text.lines().map(|line| redactor.redact(line)).collect();
-    // A cut mid-line leaves a fragment a rule may not recognise; drop it.
-    if truncated {
+    let cut_start = truncated;
+    let marker = LOG_TRUNCATION_MARKER.trim_matches('\n');
+    let omitted_line = LOG_OMITTED_LINE_MARKER.trim_end_matches('\n');
+    let mut lines: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    let mut omit_next = false;
+    for line in text.lines() {
+        if line == marker {
+            // Neither adjacent fragment has enough context for redaction.
+            lines.pop_back();
+            lines.push_back(marker.to_owned());
+            omit_next = true;
+            truncated = true;
+        } else if omit_next {
+            omit_next = false;
+        } else {
+            if line == omitted_line {
+                truncated = true;
+            }
+            lines.push_back(redactor.redact(line));
+        }
+    }
+    // A read beginning mid-line also lacks redaction context.
+    if cut_start {
         lines.pop_front();
     }
     let mut size: usize = lines.iter().map(|line| line.len() + 1).sum();
@@ -361,7 +402,7 @@ pub fn read_tail(path: &Path, max_bytes: usize) -> Result<EngineLogTail, TailErr
         text.push_str(&line);
         text.push('\n');
     }
-    Ok(EngineLogTail { text, truncated })
+    EngineLogTail { text, truncated }
 }
 
 /// Up to `limit` bytes from the end of the log, the rotated file first when
@@ -397,6 +438,10 @@ pub fn tail_bytes(path: &Path, limit: usize) -> Result<(Vec<u8>, bool), TailErro
 
 fn read_end(path: &Path, limit: usize) -> std::io::Result<(Vec<u8>, bool)> {
     let mut file = std::fs::File::open(path)?;
+    read_end_file(&mut file, limit)
+}
+
+fn read_end_file(file: &mut std::fs::File, limit: usize) -> std::io::Result<(Vec<u8>, bool)> {
     let len = file.metadata()?.len();
     let limit = limit as u64;
     let truncated = len > limit;
@@ -404,8 +449,53 @@ fn read_end(path: &Path, limit: usize) -> std::io::Result<(Vec<u8>, bool)> {
         file.seek(SeekFrom::Start(len - limit))?;
     }
     let mut buffer = Vec::new();
-    file.take(limit).read_to_end(&mut buffer)?;
+    (&mut *file).take(limit).read_to_end(&mut buffer)?;
+    if truncated {
+        omit_boundary_marker_fragment(file, len - limit, &mut buffer)?;
+    }
     Ok((buffer, truncated))
+}
+
+fn omit_boundary_marker_fragment(
+    file: &mut std::fs::File,
+    start: u64,
+    buffer: &mut Vec<u8>,
+) -> std::io::Result<()> {
+    let Some(first_end) = buffer
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .map(|end| end + 1)
+    else {
+        return Ok(());
+    };
+    let first = &buffer[..first_end - 1];
+    let marker_line = LOG_TRUNCATION_MARKER.trim_matches('\n').as_bytes();
+    // A complete marker is handled by redact_tail. Other engine-log lines
+    // retain their existing behavior unless exact lookbehind proves a cut.
+    if first == marker_line || !marker_line.ends_with(first) {
+        return Ok(());
+    }
+    let marker = LOG_TRUNCATION_MARKER.as_bytes();
+    let length = start.min(marker.len() as u64) as usize;
+    let mut before = [0_u8; LOG_TRUNCATION_MARKER.len()];
+    file.seek(SeekFrom::Start(start - length as u64))?;
+    file.read_exact(&mut before[..length])?;
+    let crosses = (1..marker.len()).any(|split| {
+        before[..length].ends_with(&marker[..split]) && buffer.starts_with(&marker[split..])
+    });
+    if crosses {
+        let next_end = buffer[first_end..]
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(buffer.len(), |end| first_end + end + 1);
+        // Keep the partial first line for the ordinary cut-start discard.
+        // A following complete marker must remain to protect its own suffix.
+        let next_line = &buffer[first_end..next_end];
+        if next_line.strip_suffix(b"\n").unwrap_or(next_line) != marker_line {
+            buffer.drain(first_end..next_end);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

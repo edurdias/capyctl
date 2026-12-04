@@ -1031,6 +1031,17 @@ impl crate::Store {
             ],
         )?;
         for (rank, (host, grant)) in r.members.iter().enumerate() {
+            // ADR 0044 §5: each host's stopped revision obeys its uninstall fence.
+            if !crate::engine_install::binding_available(
+                &tx,
+                host,
+                &r.deployment_id,
+                first.revision,
+            )
+            .map_err(|_| GroupStoreError::Conflict)?
+            {
+                return Err(GroupStoreError::Conflict);
+            }
             tx.execute(
                 "INSERT INTO group_members(deployment_id,instance_index,generation,rank,host_id,owner_id,state)
                  VALUES(?1,?2,?3,?4,?5,?6,'reserved')",

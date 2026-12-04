@@ -44,6 +44,8 @@ pub mod enrollment;
 pub mod engines;
 pub mod events;
 // ADR 0040 §§10–11: role-injected host administration.
+mod engine_install;
+pub mod engine_install_dispatch;
 pub mod host_admin;
 pub mod host_admin_remote;
 pub mod hosts;

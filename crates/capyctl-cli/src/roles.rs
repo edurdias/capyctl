@@ -198,10 +198,12 @@ pub struct App {
     api_key: String,
     /// The embedded role's supervisors: readiness (SPEC §4.3, P3: re-proves
     /// the engines a restart adopted before any request is forwarded to
-    /// them), engine exits (SPEC §13.2, W13) and, for bindings that read a
-    /// checkpoint, checkpoint digests (ADR 0014 §7, WE3). Joined by
+    /// them), engine exits (SPEC §13.2, W13), checkpoint digests (ADR 0014
+    /// §7, WE3) and installer inspections (ADR 0044 §4). Joined by
     /// [`App::shutdown`]; aborted when the app is dropped.
     supervision: crate::shutdown::Supervision,
+    /// Retained without side effects until both public listeners are bound.
+    installer_recovery: Option<Arc<crate::standalone_engines::StandaloneAdmin>>,
     /// SPEC §10, ADR 0013 §8 (W10): the switcher, held so shutdown joins the
     /// `--evict` follow-ups it started.
     switcher: Arc<capyctl_controller::switching::Switcher>,
@@ -226,6 +228,38 @@ impl App {
     /// SPEC §16.5: mount only on the separate loopback management listener.
     pub fn management_router(&self) -> axum::Router {
         self.management.clone()
+    }
+
+    /// Inject a resource sample before activating the standalone listeners.
+    pub fn with_installation_observation(
+        self,
+        observation: capyctl_agent::engine_install::ResourceObservation,
+    ) -> Self {
+        self.installer_recovery
+            .as_ref()
+            .expect("configure installation observations before binding listeners")
+            .observation
+            .set(observation)
+            .expect("installation observations are configured once");
+        self
+    }
+
+    /// Bind both listeners before activating installer inspection or admission.
+    pub async fn bind_listeners(
+        &mut self,
+        inference: std::net::SocketAddr,
+        management: std::net::SocketAddr,
+    ) -> Result<(tokio::net::TcpListener, tokio::net::TcpListener), StartError> {
+        let listener = tokio::net::TcpListener::bind(inference)
+            .await
+            .map_err(|error| listen_failed("inference", inference, error))?;
+        let control = tokio::net::TcpListener::bind(management)
+            .await
+            .map_err(|error| listen_failed("management", management, error))?;
+        if let Some(admin) = self.installer_recovery.take() {
+            admin.resume_installations();
+        }
+        Ok((listener, control))
     }
 
     /// ADR 0040 §12: the listener closes the same gate the playground uses.
@@ -2737,24 +2771,26 @@ async fn start_standalone_in(
             declared_host.name.clone(),
         )
     });
-    let host_admin: Arc<dyn capyctl_management::host_admin::HostAdminSource> =
-        match (&engines, &engine_control) {
-            (Some(engines), Some(control)) => {
-                let role_document = path.clone();
-                Arc::new(crate::standalone_engines::StandaloneAdmin {
-                    control: control.clone(),
-                    target: capyctl_agent::host_admin::Target {
-                        role_document,
-                        kind: capyctl_agent::host_admin::RoleKind::Standalone,
-                        engines: engines.clone(),
-                        state_dir: state_dir.to_path_buf(),
-                        socket: state_dir.join(capyctl_agent::control_socket::SOCKET_NAME),
-                    },
-                    owner: owner.clone(),
-                })
-            }
-            _ => Arc::new(capyctl_management::host_admin::UnavailableHostAdmin),
-        };
+    let host_admin = match (&engines, &engine_control) {
+        (Some(engines), Some(control)) => {
+            let role_document = path.clone();
+            Some(Arc::new(crate::standalone_engines::StandaloneAdmin {
+                control: control.clone(),
+                target: capyctl_agent::host_admin::Target {
+                    role_document,
+                    kind: capyctl_agent::host_admin::RoleKind::Standalone,
+                    engines: engines.clone(),
+                    state_dir: state_dir.to_path_buf(),
+                    socket: state_dir.join(capyctl_agent::control_socket::SOCKET_NAME),
+                },
+                owner: owner.clone(),
+                inspections: supervision.installer_inspections(),
+                recovery: Default::default(),
+                observation: Default::default(),
+            }))
+        }
+        _ => None,
+    };
     let controller = Arc::new(
         CoordinatorLifecycle::new(coordinator.commands())
             .with_switcher(switcher.clone())
@@ -2800,7 +2836,10 @@ async fn start_standalone_in(
         capyctl_management::compose::StandaloneRoutes {
             ui: capyctl_webui::router(),
             playground,
-            host_admin,
+            host_admin: match &host_admin {
+                Some(admin) => admin.clone(),
+                None => Arc::new(capyctl_management::host_admin::UnavailableHostAdmin),
+            },
             actions: source,
             // ADR 0040 §9: pin with this host's resolved document settings.
             check_sources: Arc::new(capyctl_management::check::StandaloneSources(Arc::new(
@@ -2971,6 +3010,7 @@ async fn start_standalone_in(
         deps,
         api_key,
         supervision,
+        installer_recovery: host_admin,
         switcher,
         config_notices,
         inference_bind,

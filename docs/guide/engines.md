@@ -1,12 +1,164 @@
 # Add an engine
 
 CapyCTL runs the vLLM, SGLang, TensorFold or llama.cpp you already have.
-TensorRT-LLM is not supported by CapyCTL. CapyCTL does not
-install engines. To install one first, see
+TensorRT-LLM is not supported by CapyCTL. CapyCTL
+can prepare an explicitly confirmed engine in your user-owned installation
+root, as described below. For manual installation, see
 [Install an engine](install-engines.md). An executable outside those built-in
 launch or API contracts can run as a [custom engine](#custom-engines).
 You register each installation once per machine; CapyCTL calls it an engine
 profile, and a deployment names the profile in `engine`.
+
+TensorRT-LLM installation is refused before preview with
+`engine_unavailable_in_release:tensorrt_llm`, using the same release restriction
+as registration and launch. It is not an available installation choice.
+
+## Prepare an engine
+
+Engine preparation is available in **0.3.0**, not a 0.2.x patch. Installation,
+registration with approvals, and deployment are three separate confirmations.
+Start the standalone role, or select your server context and a host, then preview
+a closed `engine.yaml`:
+
+```bash
+capyctl engine install --file engine.yaml
+capyctl engine install --file engine.yaml --host HOST --format json
+```
+
+The plan shows the operation ID and digest, destination, origins, commands,
+patches, limits and unknown downloads or hashes. Preview runs no engine code,
+version check, metadata hook or installer. It does retain verified input data
+on the selected host. No system packages, drivers or CUDA toolkits are installed.
+Missing prerequisites need your attention outside CapyCTL.
+
+The executing role reads `CAPYCTL_INSTALL_PYTHON_VERSION`,
+`CAPYCTL_INSTALL_PYTHON_EXECUTABLE` and `CAPYCTL_INSTALL_TOOL_DIRECTORIES`
+for each installation request, not at role startup. Supply both the exact
+Python version and its absolute executable path, or neither; tool directories
+use the platform's path-list separator. Invalid values refuse the request
+there, rather than preventing the role from starting with `invalid_config`.
+
+Standard mode is the lighter default. The description's build code runs as your
+host user and can access your files and CapyCTL's own role credentials, and fetch
+from anywhere. A virtual environment is not a sandbox. Package indexes are
+address-screened first, but pip's later DNS, redirects and index links are not
+pinned to those checked addresses. Strict mode is optional and requires a complete
+lock, enforced limits and offline confinement.
+
+The installer always has a wall-clock deadline, at most one hour. Memory is capped
+only where the role has delegated resource controls. Without them compilation
+uses at most two jobs and can exhaust host memory. The enforcement tests are
+ignored for missing prerequisites, and that enforcement path has never run.
+Source fetches require Git 2.37 or newer; the confirmed job checks the actual Git
+before contacting the network. Preview does not run that check.
+Some LTS distributions ship older Git; check the actual `git --version`.
+Source commands use host tool directories checked to be root- or current-UID-owned
+and not group- or other-writable; downloaded tool payloads cannot replace that
+Git. These permissions are not integrity protection against same-user standard
+builds. Receipts distinguish source Git from a separately locked build Git.
+
+Copy the complete `sha256:…` digest from that preview verbatim, then answer the
+terminal confirmation. The bare 64-character lowercase hash is also accepted:
+
+```bash
+capyctl engine install --file engine.yaml --confirm DIGEST
+```
+
+For automation, add `--yes`; it still requires `--confirm DIGEST`. The command
+returns after durable admission, not after a potentially long build. Keep the
+operation ID and inspect it after a disconnected response; do not submit a new
+preview as a retry.
+
+Do not inspect status before confirming a preview you intend to use. Status or
+cancellation of an operation that never started durably abandons that preview.
+If that happens, request and confirm a new one.
+
+```bash
+capyctl engine install status OPERATION
+capyctl engine install cancel OPERATION
+capyctl engine installs
+```
+
+Add the same `--host HOST` for a remote job. Every command has text output by
+default and accepts `--format json`. A server or host without `engine_install_v1`
+refuses installation explicitly; existing engine commands still work.
+
+The build reserves separate memory and disk capacity without evicting models.
+Unavailable observations or insufficient room refuse admission with a reason.
+Cancellation waits for verified worker exit before releasing the build's memory;
+uncertain ownership keeps the charge. Retained installation and diagnostic bytes
+keep their disk accounting until removal.
+
+Stopping inspection sends no build-cancel request and retains unsettled charges.
+Stopping the host or standalone process can interrupt its local build; restart
+reconciles the retained charge.
+
+Installation admission refuses while a deployment on that host is initializing.
+The reverse is not enforced: a model start is not held back by a running
+installer. On a small machine, do not start a model during installation or run
+cold builds together on the same memory pool.
+
+After success, status prints the exact `capyctl engine add PATH --name NAME`
+command. CapyCTL does not run it. Registration still measures the installed
+fingerprint, checks the engine, and requires individually selected option,
+external-path, environment and remote-code approvals when a deployment needs
+them. The receipt is provenance, not qualification or permission. Manual
+`engine add` works as before without receipt provenance.
+
+<!-- SPEC §15.3 / ADR 0044: installation evidence does not establish authenticity. -->
+
+Same-user standard build code can forge both the outside completion record and
+the receipt/preview records. The evidence establishes continuity, not authenticity,
+and does not make upstream code trustworthy.
+
+Registration reads the complete output once while holding the engines-file lock,
+within the total 180-second add budget, with cancellation checks. Other registration
+and uninstall changes wait for that lock. A multi-GB environment incurs a full read
+proportional to its contents; no real-engine timing has been measured. A timeout
+or cancellation is not a reason to rebuild: inspect the engines list first.
+Missing or invalid completion evidence exposes `completion_record_unavailable`
+and withholds the registration command; do not reconstruct the records.
+
+`engine remove NAME` retires a profile but leaves the installation bytes.
+To remove a managed installation, preview its receipt-owned files and confirm
+the new uninstall digest:
+
+```bash
+capyctl engine uninstall INSTALL_ID
+capyctl engine uninstall INSTALL_ID --confirm DIGEST
+```
+
+Uninstall refuses registered profiles, active or uncertain processes and retained
+deployment bindings that use the result. It never removes a manually installed
+environment, model weights or shared caches. Install upgrades side by side,
+register a new name, and explicitly revise deployments; no approvals are copied.
+
+### Troubleshoot a failed installation
+
+Read the failed operation rather than confirming it again:
+
+```bash
+capyctl engine install status OPERATION
+capyctl engine install status OPERATION --format json
+```
+
+Status includes the last command's phase, program name and exit code or signal
+when recorded. It never includes that command's arguments or environment.
+The `log_path` names the job's `build.log` on the executing host; for a remote
+job, add the same `--host HOST` and do not look for that path on the client.
+Status also returns `log_tail`, at most 64 KiB, redacted with the engine-log
+export's credential rules. Text output preserves line breaks but shows terminal
+controls as visible escapes. Tails may be shortened further so diagnostic
+storage cannot delay the terminal outcome or release of its charge. Lines cut
+by retained-log truncation are omitted; linked log files are not served.
+`log_tail_truncated` means earlier output was omitted. Older jobs may lack
+command metadata; `log_status: missing` or `unreadable` means no tail could be
+read, not that the failed operation should be retried.
+
+Fix the reported tool, build input or limit, then review and confirm a new
+retained preview. Keep uncertain operations for reconciliation; do not delete
+their journals or clear their charges by hand.
+
 
 ## Find your installations
 
@@ -2205,13 +2357,20 @@ A model can be named by its Hugging Face cache directory
 
 ## System services
 
-When CapyCTL runs as a system service, run the engine commands with `sudo` and
-the service's configuration file. This is the one place to name it: `sudo`
-runs the command as root, which does not see the service's own records, and
-`--config` makes it change the file the service reads:
+For managed installations, registration must use the installation role's user.
+Do not switch to an administrator's identity with bare `sudo`. The user, home,
+data home, state directory and configuration must match the service's actual
+environment, especially a custom data home:
 
 ```bash
-sudo capyctl engine add /opt/vllm --config /etc/capyctl/host.yaml
+sudo -u ROLE_USER -H env HOME=/home/me XDG_DATA_HOME=/home/me/.local/share CAPYCTL_STATE_DIR=ROLE_STATE /home/me/.local/bin/capyctl --config ROLE_CONFIG engine add INSTALL_PATH --name ENGINE_NAME
 ```
+
+Replace the placeholders with the service's actual values and use the exact
+installation path from its handoff. Use the CapyCTL executable in the service's
+`ExecStart`; the example uses a user-local binary rather than relying on sudo's
+search path. The administrator's home and state do not identify the service's
+installation. The same identity/environment rule applies to its other engine
+commands.
 
 Next: [Deploy a model](deploy.md).

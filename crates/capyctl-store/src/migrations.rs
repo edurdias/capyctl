@@ -12,7 +12,8 @@ use crate::schema::{
     SCHEMA_V39, SCHEMA_V4, SCHEMA_V40, SCHEMA_V41, SCHEMA_V42, SCHEMA_V43, SCHEMA_V44, SCHEMA_V45,
     SCHEMA_V46, SCHEMA_V47, SCHEMA_V48, SCHEMA_V49, SCHEMA_V5, SCHEMA_V50, SCHEMA_V51, SCHEMA_V52,
     SCHEMA_V53, SCHEMA_V54, SCHEMA_V55, SCHEMA_V56, SCHEMA_V57, SCHEMA_V58, SCHEMA_V59, SCHEMA_V6,
-    SCHEMA_V60, SCHEMA_V61, SCHEMA_V62, SCHEMA_V63, SCHEMA_V64, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9,
+    SCHEMA_V60, SCHEMA_V61, SCHEMA_V62, SCHEMA_V63, SCHEMA_V64, SCHEMA_V67, SCHEMA_V7, SCHEMA_V8,
+    SCHEMA_V9,
 };
 
 /// One entry per version; `MIGRATIONS[0]` is version 1. Not formatted by
@@ -123,6 +124,8 @@ pub const MIGRATIONS: &[&str] = &[
        host_id TEXT PRIMARY KEY REFERENCES enrolled_hosts(host_id),
        config_json TEXT NOT NULL, fingerprint TEXT NOT NULL
      );",
+    // ADR 0044 §§4–5: installer owners, live observations and retained bytes.
+    SCHEMA_V67,
 ];
 
 /// The newest schema version this binary knows how to read and write.
@@ -376,6 +379,114 @@ mod tests {
             assert_eq!(stamps, (1..=latest_version()).collect::<Vec<_>>());
             apply(&conn).unwrap();
         }
+    }
+
+    // T33 T58 / ADR 0044 §4: released V66 advances to installation V67
+    // without changing the released schema or retained owners.
+    #[test]
+    fn v66_installer_upgrade_preserves_released_schema_and_owners() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+        apply_through(&conn, 64).unwrap();
+        apply_through(&conn, 65).unwrap();
+        apply_through(&conn, 66).unwrap();
+        let source_detail: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name='model_sources'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(source_detail.contains("detail TEXT NOT NULL DEFAULT ''"));
+        conn.execute_batch(
+            "INSERT INTO deployments(id,name,kind,desired_state,admission_enabled,suspended,current_generation,schema_version,revision)
+               VALUES('retained','retained','model','stopped',0,0,7,1,3);
+             INSERT INTO resource_owners(owner_id,footprint_json,deployment_id,instance_index,member_rank)
+               VALUES('retained','{}','retained',0,NULL),
+                     ('deployment:retained/instance:1','{}','retained',1,NULL),
+                     ('deployment:retained/instance:2/member:0','{}','retained',2,0);
+             UPDATE resource_ledger_meta SET epoch=19;",
+        )
+        .unwrap();
+        let schema = || {
+            conn.prepare(
+                "SELECT name,sql FROM sqlite_master
+                   WHERE tbl_name <> 'resource_owners'
+                     AND tbl_name NOT LIKE 'engine_install_%' ORDER BY name",
+            )
+            .unwrap()
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+        };
+        let owners = || {
+            conn.prepare(
+                "SELECT owner_id,footprint_json,deployment_id,instance_index,member_rank
+                   FROM resource_owners ORDER BY owner_id",
+            )
+            .unwrap()
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+        };
+        let released_schema = schema();
+        let retained_owners = owners();
+        apply(&conn).unwrap();
+        apply(&conn).unwrap();
+        assert_eq!(schema(), released_schema);
+        assert_eq!(owners(), retained_owners);
+        let (version, stamps, epoch): (i64, i64, i64) = conn
+            .query_row(
+                "SELECT MAX(version),COUNT(*),(SELECT epoch FROM resource_ledger_meta)
+                   FROM schema_migrations",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((version, stamps, epoch), (67, 67, 19));
+        let violations: bool = conn
+            .prepare("PRAGMA foreign_key_check")
+            .unwrap()
+            .query([])
+            .unwrap()
+            .next()
+            .unwrap()
+            .is_some();
+        assert!(!violations);
+    }
+
+    // T33 T58: pre-rebase development artifacts are not released upgrade inputs.
+    #[test]
+    fn installer_migration_refuses_unstamped_development_tables() {
+        let conn = Connection::open_in_memory().unwrap();
+        apply_through(&conn, 66).unwrap();
+        conn.execute_batch("CREATE TABLE engine_install_charges(unreleased TEXT);")
+            .unwrap();
+        assert!(apply(&conn).is_err());
+        let version: i64 = conn
+            .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(version, 66);
+        let raw: i64 = conn
+            .query_row("SELECT COUNT(*) FROM raw_host_publications", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(raw, 0);
     }
 
     // T33: ambiguous pre-release version stamps never select a released

@@ -656,6 +656,11 @@ fn store(
     match migrations::check_compatibility(metadata) {
         Ok(()) => {
             let pending = migrations::latest_version() - metadata.stamp.max(0);
+            let migration_word = if pending == 1 {
+                "migration"
+            } else {
+                "migrations"
+            };
             report.value["store"]["pending_migrations"] = json!(pending);
             report.value["store"]["compatibility"] = json!(if pending == 0 {
                 "compatible"
@@ -664,7 +669,7 @@ fn store(
             });
             report.check("store", "pass", if pending == 0 { "store_compatible" } else { "store_upgrade_needed" },
                 if pending == 0 { format!("schema {} is compatible", metadata.stamp) }
-                else { format!("upgrade needed but compatible: would migrate from {} to {} ({pending} migrations)", metadata.stamp, migrations::latest_version()) }, 0);
+                else { format!("upgrade needed but compatible: would migrate from {} to {} ({pending} {migration_word})", metadata.stamp, migrations::latest_version()) }, 0);
         }
         Err(error) => {
             report.value["store"]["compatibility"] = json!("refused");

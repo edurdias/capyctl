@@ -1,0 +1,49 @@
+# T56: hand translation of the published patched SGLang installer. The one
+# published patch is retained byte-for-byte and changes three source files.
+# The script checks only Python 3.12; this fixture selects an exact 3.12.12.
+# Not expressible: nice/ionice re-exec; arbitrary shell/environment helper;
+# rustup bootstrap and its checksum download; arbitrary Python that extracts
+# requirements from pyproject.toml; pip --only-binary policy; recursive submodule
+# discovery without an author-created strict lock; freeze/report shell redirects;
+# unversioned compiler/tool presence probes; arbitrary launch/cache exports.
+# Those are not executable hooks. Standard dependency resolution remains unknown.
+# The installer itself does not apply the adjacent published patch; this spec
+# makes that recipe input explicit. Its fixed venv name becomes a receipt path.
+schema_version: 1
+kind: engine_install
+engine: sglang
+platform: {os: linux, arch: aarch64}
+python: {version: "3.12.12"}
+source:
+  git: https://github.com/sgl-project/sglang.git
+  commit: "92e894ef904bfdb5c0cf2f2a541cbd4eec023573"
+  subdirectory: python
+package_indexes:
+  - {id: primary, url: https://pypi.org/simple}
+  - {id: tensor, url: https://download.pytorch.org/whl/cu130}
+install: {mode: standard}
+patches:
+  - path: patches/attention.diff
+    sha256: "46ec5d560bd8507c2a5f935092af98c1d803bb10d2c2cf872b6c68a1c0bf02d8"
+    strip: 1
+build:
+  backend: python_wheel
+  env:
+    MAX_JOBS: "2"
+    CARGO_BUILD_JOBS: "2"
+    CMAKE_BUILD_PARALLEL_LEVEL: "2"
+    NVCC_THREADS: "1"
+    OMP_NUM_THREADS: "2"
+    TORCH_CUDA_ARCH_LIST: "12.1"
+  limits: {memory: 12GiB, swap: 0GiB, cpus: 2, timeout: 60m, disk: 30GiB, processes: 256}
+  tools: [{name: rust, version: "1.92.0"}]
+  packages:
+    - {name: pip, version: "26.3", index: primary}
+    - {name: setuptools, version: "84.2.1", index: primary}
+    - {name: wheel, version: "0.48.0", index: primary}
+    - {name: setuptools-rust, version: "1.13.0", index: primary}
+    - {name: setuptools-scm, version: "10.3.4", index: primary}
+    - {name: build, version: "1.6.1", index: primary}
+    - {name: ninja, version: "1.13.2", index: primary}
+    - {name: cmake, version: "4.4.5", index: primary}
+prerequisites: {cuda_toolkit: "13.0"}

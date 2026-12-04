@@ -107,7 +107,7 @@ fn server_does_not_predict_standalone_permission_repairs() {
     let parent = fixture!();
     let root = parent.path().join("state");
     let path = root.join("srv.sqlite3");
-    database(&path, 66, true);
+    database(&path, capyctl_store::migrations::latest_version(), true);
     fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
     let config = parent.path().join("server.yaml");
@@ -427,7 +427,7 @@ fn config_environment_is_used_unless_explicit_config_wins() {
 // T01 T03 T33 T37: relative paths use startup's lexical resolver, not a
 // filesystem canonicalization that could follow symbolic links.
 #[test]
-fn relative_state_and_config_paths_resolve_without_access_changes() {
+fn relative_paths_on_current_stores_resolve_without_access_changes() {
     for role in ["standalone", "server"] {
         let parent = fixture!();
         let root = parent.path().join("state");
@@ -443,7 +443,8 @@ fn relative_state_and_config_paths_resolve_without_access_changes() {
         } else {
             root.join("srv.sqlite3")
         };
-        database(&database_path, 66, true);
+        let current = capyctl_store::migrations::latest_version();
+        database(&database_path, current, true);
         if role == "server" {
             mkdir(&root.join("identity"));
         }
@@ -477,7 +478,8 @@ fn relative_state_and_config_paths_resolve_without_access_changes() {
         if !inspection_visible(&value, status) {
             continue;
         }
-        assert_eq!(value["store"]["stamp"], 66);
+        assert_eq!(value["store"]["stamp"], current);
+        assert_eq!(value["store"]["compatibility"], "compatible");
         assert_eq!(value["store"]["read_basis"], "immutable_main");
         assert_eq!(
             value["store"]["path"],
@@ -948,7 +950,8 @@ fn server_store_faults_keep_actual_startups_existing_refusal_class() {
 // T03 T33 T37: compatibility refusals agree with the actual store-open path.
 #[test]
 fn incompatible_stores_match_actual_start_code_and_exit() {
-    for (stamp, lineage) in [(67, true), (66, false)] {
+    let current = capyctl_store::migrations::latest_version();
+    for (stamp, lineage) in [(current + 1, true), (current, false)] {
         let parent = fixture!();
         let root = parent.path().join("state");
         mkdir(&root.join("config"));

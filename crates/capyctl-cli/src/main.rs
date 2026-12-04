@@ -205,7 +205,7 @@ fn main() -> ExitCode {
             format,
         );
     }
-    // ADR 0018: engine registration, on this machine, through its role's socket.
+    // ADR 0018 / ADR 0044: local registration or read-only installation preview.
     if capyctl_cli::engine::is_engine_command(&invocation.command) {
         let runtime = match tokio::runtime::Runtime::new() {
             Ok(runtime) => runtime,
@@ -454,7 +454,7 @@ fn emit(
 fn notice_on_stderr(value: &serde_json::Value, format: OutputFormat) {
     if format == OutputFormat::Text {
         if let Some(notice) = value["notice"].as_str() {
-            eprintln!("{notice}");
+            eprintln!("{}", output::terminal_text(notice));
         }
     }
 }
@@ -574,8 +574,9 @@ async fn serve_standalone(
     // Owner decision 2026-09-25: `--models-root`, `--model-sources` and
     // `--model-sources-max` win over the environment and the document; the
     // generic overrides win over the document too.
-    let app = roles::start_standalone_with_overrides(state_dir, config, models, engines, overrides)
-        .await?;
+    let mut app =
+        roles::start_standalone_with_overrides(state_dir, config, models, engines, overrides)
+            .await?;
     let management_address = management_override.unwrap_or(app.management_bind());
     // Design §9: `--listen` > CAPYCTL_INFERENCE_ADDR > the document.
     let inference_address = roles::effective_inference_address(app.inference_bind(), listen)?;
@@ -588,13 +589,9 @@ async fn serve_standalone(
     }
     // Design §9: said out loud before the listener accepts connections.
     exposure::warn_if_exposed(inference_address, inference_auth);
-    let listener = tokio::net::TcpListener::bind(inference_address)
-        .await
-        .map_err(|e| roles::listen_failed("inference", inference_address, e))?;
-    // SPEC §16.5: management has its own loopback listener and credential.
-    let management = tokio::net::TcpListener::bind(management_address)
-        .await
-        .map_err(|e| roles::listen_failed("management", management_address, e))?;
+    let (listener, management) = app
+        .bind_listeners(inference_address, management_address)
+        .await?;
     roles::record_management_address(state_dir, management_address);
     let admission = app.admission();
     let (stop, stopped) = tokio::sync::watch::channel(false);
@@ -623,10 +620,21 @@ async fn serve_standalone(
     );
     let failed = tokio::select! {
         _ = signals.recv() => None,
-        result = &mut inference => Some(result),
-        result = &mut control => Some(result),
+        result = &mut inference => Some((true, result)),
+        result = &mut control => Some((false, result)),
     };
-    if let Some(result) = failed {
+    if let Some((inference_failed, result)) = failed {
+        admission.close();
+        stop.send_replace(true);
+        let sibling = if inference_failed {
+            &mut control
+        } else {
+            &mut inference
+        };
+        if shutdown::join_listeners(&mut *sibling).await.is_none() {
+            sibling.abort();
+            let _ = sibling.await;
+        }
         let _ = app.shutdown().await;
         return Err(match result {
             Ok(Err(error)) => roles::StartError::from(error),
@@ -636,13 +644,27 @@ async fn serve_standalone(
     let started = std::time::Instant::now();
     let drain = admission.drain_unless(bound, signals.forced()).await;
     stop.send_replace(true);
+    let mut inference_joined = false;
+    let mut control_joined = false;
     let _ = shutdown::join_listeners(async {
         let _ = (&mut inference).await;
+        inference_joined = true;
         let _ = (&mut control).await;
+        control_joined = true;
     })
     .await;
-    inference.abort();
-    control.abort();
+    if !inference_joined {
+        inference.abort();
+    }
+    if !control_joined {
+        control.abort();
+    }
+    if !inference_joined {
+        let _ = inference.await;
+    }
+    if !control_joined {
+        let _ = control.await;
+    }
     let worker = app.shutdown().await;
     print!(
         "{}",

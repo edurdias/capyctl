@@ -146,17 +146,25 @@ pub async fn migrate(
                 charges,
             } => {
                 for charge in &charges {
-                    if stopping.iter().any(|(id, _)| *id == charge.deployment_id) {
+                    let Some(deployment_id) = &charge.deployment_id else {
+                        return Err(failed(format!(
+                            "engine installation {} still holds memory under the previous resource policy; \
+                             inspect or cancel that operation and prove its worker has exited before \
+                             restarting with the changed memory layout; no memory was released",
+                            charge.owner_id
+                        )));
+                    };
+                    if stopping.iter().any(|(id, _)| id == deployment_id) {
                         continue;
                     }
                     let (name, revision) = commands
                         .read(|store| {
                             Ok((
                                 store
-                                    .get_deployment(&charge.deployment_id)?
+                                    .get_deployment(deployment_id)?
                                     .map(|d| d.name)
-                                    .unwrap_or_else(|| charge.deployment_id.clone()),
-                                store.current_revision(&charge.deployment_id)?,
+                                    .unwrap_or_else(|| deployment_id.clone()),
+                                store.current_revision(deployment_id)?,
                             ))
                         })
                         .map_err(|error| failed(error.to_string()))?;
@@ -165,19 +173,10 @@ pub async fn migrate(
                     };
                     // SPEC §6.3: an ordinary Stop, so the deployment stays
                     // eligible for on-demand activation on the new shape.
-                    let key = format!(
-                        "policy-migration-stop-{}-{revision}-{now}",
-                        charge.deployment_id
-                    );
+                    let key = format!("policy-migration-stop-{}-{revision}-{now}", deployment_id);
                     let stop_deadline = now
                         .saturating_add(i64::try_from(stop_bound.as_millis()).unwrap_or(i64::MAX));
-                    match commands.stop(
-                        PRINCIPAL,
-                        &charge.deployment_id,
-                        revision,
-                        &key,
-                        stop_deadline,
-                    ) {
+                    match commands.stop(PRINCIPAL, deployment_id, revision, &key, stop_deadline) {
                         Ok(_) => {}
                         // SPEC §4.3: the restarted coordinator adopts the
                         // launches its previous session left before a Stop
@@ -189,7 +188,7 @@ pub async fn migrate(
                         }
                     }
                     refusals.remove(&name);
-                    stopping.push((charge.deployment_id.clone(), name));
+                    stopping.push((deployment_id.clone(), name));
                 }
                 if Instant::now() >= deadline {
                     let names: Vec<String> = charges
@@ -197,8 +196,8 @@ pub async fn migrate(
                         .map(|charge| {
                             let name = stopping
                                 .iter()
-                                .find(|(id, _)| *id == charge.deployment_id)
-                                .map_or(charge.deployment_id.clone(), |(_, name)| name.clone());
+                                .find(|(id, _)| Some(id) == charge.deployment_id.as_ref())
+                                .map_or_else(|| charge.owner_id.clone(), |(_, name)| name.clone());
                             match refusals.get(&name) {
                                 Some(refusal) => {
                                     format!("{name} (its Stop was refused: {refusal})")

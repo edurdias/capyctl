@@ -1226,3 +1226,32 @@ fn migration_copies_from_read_only_directory_and_later_state_wins() {
     );
     std::fs::set_permissions(old, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
+
+// T58 / ADR 0044 §4: provenance is optional and cannot replace the build identity.
+#[test]
+fn t58_receipt_provenance_is_optional_closed_and_validated() {
+    let mut profile = profile_document(&spec(Engine::Vllm));
+    assert!(profile.get("install_receipt").is_none());
+    let fingerprint = profile["build_fingerprint"].clone();
+    profile["install_receipt"] = serde_json::json!(InstallReceipt {
+        operation_id: "install-a".into(),
+        directory: "/home/me/installs/install-a".into(),
+        spec_digest: "a".repeat(64),
+        plan_digest: "b".repeat(64),
+        receipt_sha256: "c".repeat(64),
+    });
+    check_profile("installed", &profile).unwrap();
+    assert_eq!(profile["build_fingerprint"], fingerprint);
+    let body = serde_json::json!({"kind":"engines","schema_version":1,"runtime_profiles":{"installed":profile}});
+    let parsed = EnginesFile::parse(Path::new("engines.yaml"), &body.to_string()).unwrap();
+    assert_eq!(
+        parsed.profiles["installed"]["install_receipt"]["operation_id"],
+        "install-a"
+    );
+    let mut invalid = profile.clone();
+    invalid["install_receipt"]["plan_digest"] = "not-a-digest".into();
+    assert!(check_profile("invalid", &invalid).is_err());
+    let mut unknown = body;
+    unknown["runtime_profiles"]["installed"]["install_receipt"]["approved"] = true.into();
+    assert!(EnginesFile::parse(Path::new("engines.yaml"), &unknown.to_string()).is_err());
+}

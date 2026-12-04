@@ -21,6 +21,8 @@ const READ_DEADLINE: Duration = Duration::from_secs(30);
 pub struct RemoteHostAdmin {
     owner: SharedCoordinatorState,
     sessions: Arc<AgentSessions>,
+    inspections: crate::engine_install_dispatch::InspectionSpawner,
+    recovery: crate::engine_install_dispatch::RecoveryGate,
 }
 
 enum Prepared {
@@ -32,11 +34,55 @@ enum Prepared {
 }
 
 impl RemoteHostAdmin {
-    pub fn new(owner: SharedCoordinatorState, sessions: Arc<AgentSessions>) -> Arc<Self> {
-        Arc::new(Self { owner, sessions })
+    pub fn new(
+        owner: SharedCoordinatorState,
+        sessions: Arc<AgentSessions>,
+        inspections: crate::engine_install_dispatch::InspectionSpawner,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            owner,
+            sessions,
+            inspections,
+            recovery: Default::default(),
+        })
+    }
+
+    /// ADR 0044 §4: restart inspection begins only after role startup succeeds.
+    pub fn resume_installations(self: &Arc<Self>) {
+        if !self.recovery.begin() {
+            return;
+        }
+        let running = self.clone();
+        self.inspections.spawn(async move {
+            running
+                .recovery
+                .recover(&running.inspections, || async {
+                    let owner = running.owner.clone();
+                    let hosts = running
+                        .inspections
+                        .blocking(owner, |owner| {
+                            owner.store().enrolled_hosts().map_err(|_| internal())
+                        })
+                        .await??;
+                    for host in hosts.into_iter().filter(|host| !host.revoked) {
+                        crate::engine_install_dispatch::resume(
+                            running.owner.clone(),
+                            host.host_id.clone(),
+                            install_transport(running.sessions.clone(), host.host_id),
+                            &running.inspections,
+                        )
+                        .await?;
+                    }
+                    Ok(())
+                })
+                .await;
+        });
     }
 
     async fn run(&self, selector: String, operation: Operation) -> Result<Value, Failure> {
+        if let Operation::EngineInstall(body) = &operation {
+            self.recovery.admit(body, &self.inspections)?;
+        }
         let owner = self.owner.clone();
         let config = matches!(operation, Operation::Config);
         let model_store = matches!(operation, Operation::ModelStore | Operation::Prune(_));
@@ -92,6 +138,16 @@ impl RemoteHostAdmin {
             Prepared::Config(config) => return Ok(config),
             Prepared::Remote { host, referenced } => (host, referenced),
         };
+        if let Operation::EngineInstall(body) = operation {
+            return crate::engine_install_dispatch::execute(
+                self.owner.clone(),
+                host.clone(),
+                body,
+                install_transport(self.sessions.clone(), host),
+                &self.inspections,
+            )
+            .await;
+        }
         let op = to_wire(operation, referenced)?;
         online(&self.sessions, &host)?;
         let deadline = deadline(&op);
@@ -332,7 +388,42 @@ fn to_wire(operation: Operation, referenced: Vec<String>) -> Result<Op, Failure>
             apply: body["apply"].as_bool().unwrap_or(false),
         }),
         Operation::Config => unreachable!("configuration is read from the approved document"),
+        Operation::EngineInstall(body) => Op::EngineInstall(pb::EngineInstallControl {
+            request_json: body.to_string(),
+            usage_json: String::new(),
+        }),
     })
+}
+
+fn install_transport(
+    sessions: Arc<AgentSessions>,
+    host: String,
+) -> crate::engine_install_dispatch::Transport {
+    let raw: crate::engine_install_dispatch::Transport = Arc::new(move |body, usage| {
+        let sessions = sessions.clone();
+        let host = host.clone();
+        Box::pin(async move {
+            online(&sessions, &host)?;
+            let reply = request(
+                &sessions,&host,
+                Op::EngineInstall(pb::EngineInstallControl {
+                    request_json: body.to_string(),
+                    usage_json: serde_json::to_string(&usage).map_err(|_| internal())?,
+                }),
+                READ_DEADLINE,
+            ).await.map_err(|reason| Failure {
+                code:reason.code().to_owned(),
+                message: if reason.code().starts_with("host_capability_missing") {
+                    "This host does not support engine installation; upgrade the host agent".into()
+                } else {
+                    "Inspect the same installation operation after reconnect; do not start another build".into()
+                },
+            })?;
+            answered(&reply)?;
+            serde_json::from_str(&reply.result_json).map_err(|_| internal())
+        })
+    });
+    crate::engine_install_dispatch::verified_transport(raw)
 }
 
 #[cfg(test)]

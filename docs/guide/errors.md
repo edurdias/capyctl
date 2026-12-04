@@ -730,3 +730,50 @@ credentials, `host_name_changed`, engine/hardware readiness, profile
 acceptance or admission. Startup must recheck; this command never reserves
 ownership.
 
+## Engine installation
+
+Installation errors retain the server code in the message. Inspect the same
+operation after an uncertain reply; a new preview is not a build retry.
+Installation, registration and deployment each require separate confirmation.
+
+| Code | What it means and what to do |
+|---|---|
+| `host_capability_missing:engine_install_v1`, `server_capability_missing:engine_install_v1` | Upgrade the named role and restart it before requesting an installation preview. Existing engine commands remain available. |
+| `invalid_engine_install` | Correct the input field or prerequisite named in the details, then preview again. |
+| `git_version_unsupported` | A source build needs trusted Git 2.37 or newer for connection-address pinning. The confirmed job checks Git before any network contact; provide a suitable Git outside CapyCTL, then request a new preview. Operation details name the found and required versions. |
+| `installation_failed` | The installation failed, and free-form host errors remain private. Read `engine install status OPERATION` for bounded redacted diagnostics, fix the cause, then review a new preview rather than replaying the failed operation. |
+| `strict_sandbox_unavailable`, `cgroup_kill_unavailable`, `strict_lock_missing`, `locked_archive_missing`, `locked_interpreter_missing`, `locked_tool_not_executable`, `unsafe_locked_path` | Strict installation prerequisites or verified locked inputs are unavailable. Provide the required confinement, delegated controls and complete verified lock before reviewing a new preview; strict mode never downgrades automatically. |
+| `patch_inspection_limit` | Patch inspection exceeds its bounded read budget. Use a patch and target within the 8 MiB per-patch and 64 MiB per-job inspection budgets, then review a new preview. |
+| `cancelled`, `timeout`, `oom`, `disk_limit`, `receipt_limit` | The installation stopped at cancellation or an execution limit. Inspect the same operation and private host diagnostics before deciding whether to review a new preview with suitable limits. |
+| `insufficient_disk_headroom`, `insufficient_memory_headroom`, `memory_headroom_unknown`, `disk_accounting_unknown` | The host cannot establish sufficient installation capacity. Check available memory, disk space and host observations; CapyCTL does not evict models for installation. |
+| `process_identity_unavailable`, `process_ownership_unknown`, `cgroup_ownership_unknown`, `uninstall_preflight_failed` | CapyCTL cannot prove process ownership or safe cleanup. Inspect the same operation on its host; do not delete its files or assume its capacity has been released. |
+| `install_root_busy`, `operation_busy` | Another operation holds the installation lock. Inspect the active operation and wait for it to finish before trying again. |
+| `interpreter_measurement_timeout`, `interpreter_unavailable`, `interpreter_version_mismatch`, `invalid_python_version`, `missing_prerequisite`, `prerequisite_version_mismatch`, `cuda_toolkit_prerequisite_mismatch`, `invalid_tool` | An exact interpreter or host tool prerequisite could not be verified. Check the private host diagnostics and provide the declared prerequisite outside CapyCTL before reviewing a new preview. |
+| `download_client_failed`, `download_dns_failed`, `download_failed`, `download_origin_refused`, `download_redirect_refused`, `invalid_mirror_origin`, `invalid_remote_origin`, `remote_origin_unresolved`, `offline_artifact_unavailable`, `offline_copy_failed`, `offline_source_unavailable`, `unsafe_download_destination`, `unsafe_or_oversized_mirror_input` | A declared input could not be fetched safely. Inspect the private host diagnostics and declared origin or local input; correct the cause before reviewing a new preview. |
+| `archive_checksum_mismatch`, `archive_depth_limit`, `archive_entry_limit`, `artifact_size_mismatch`, `artifact_wheel_identity_mismatch`, `binary_patch`, `duplicate_archive_path`, `invalid_patch`, `patch_context_mismatch`, `source_path_encoding`, `source_symlink_cycle`, `source_symlink_escape`, `source_tree_hash_mismatch`, `truncated_archive`, `unsafe_archive`, `unverified_patch` | An input failed content, identity, path or inspection checks. Check the declared source, archive or patch against the private host diagnostics; do not bypass the check, and review a new preview after correcting it. |
+| `declared_build_package_missing`, `declared_build_package_version_mismatch`, `distribution_metadata_missing`, `duplicate_installed_distribution`, `empty_output_manifest`, `installed_engine_missing`, `installed_version_mismatch`, `invalid_installer_report`, `invalid_installer_report_name`, `unexpected_built_wheel` | The build or final installed-output inspection failed. Inspect the private host diagnostics and package metadata; correct the build inputs before reviewing a new preview. |
+| `command_failed` | A child command exited unsuccessfully. `engine install status OPERATION` shows its phase, program name, exit code or signal, the host's `log_path`, and a bounded redacted `log_tail`. Correct the reported cause before reviewing a new preview. |
+| `blocking_worker_failed`, `empty_argv`, `installation_incomplete`, `invalid_complete_receipt`, `invalid_job_record`, `invalid_receipt_ownership`, `plan_path_outside_receipt`, `stored_plan_mismatch` | The installation record or worker could not be used safely. Inspect the same operation and private host diagnostics; do not reconstruct completion evidence or replay the operation. |
+| `completion_record_unavailable` | The installation has no valid completion evidence for registration. Inspect the same operation on its host. Do not recreate its records; if evidence is unavailable, review a separate installation preview. |
+| `registration_verification_timeout` | Registration verification exceeded the total add deadline. Inspect the host’s engines list before trying registration again; do not rebuild the installation merely because verification timed out. |
+| `registration_verification_cancelled` | Registration verification was cancelled. Inspect the host’s engines list before deciding whether to run the separate registration command again. |
+| `operation_conflict` | The ID belongs to different inputs. Inspect that operation before making a separate request. |
+| `operation_not_found`, `invalid_operation_id` | Check the selected host and use the exact operation ID from its preview. |
+| `install_root_unavailable` | Supply a protected writable installation directory under the executing user's home. Do not use sudo or another identity. |
+| `python_unavailable` | Make the exact declared interpreter available outside CapyCTL, then preview again. |
+| `installation_busy` | Check the existing operation, free memory and disk space, and wait for any model initialization on that host to finish. CapyCTL never evicts models to install an engine. |
+| `input_staging_full`, `input_staging_busy` | Inspect existing operations and wait for active transfers or unused-input expiry before uploading again. |
+| `input_limit`, `invalid_list_limit` | Use the size, file count or page-size bounds named in the details. |
+| `upload_digest_mismatch`, `upload_offset_mismatch` | Check the unchanged input file and upload it from the beginning before previewing again. |
+| `result_limit` | Inspect the operation and its completion record on the host; its result cannot be transferred within the limit. |
+| `result_digest_mismatch`, `invalid_result_offset` | Read the same operation again from the beginning. Do not start another build. |
+| `engine_install_accounting` | The host's answer could not be recorded safely. Inspect the same operation before making another request. |
+| `confirmation_required` | Supply the complete digest from the preview and the requested name. `--yes` never replaces the digest. Missing, truncated or malformed digests do not authorize installation or removal. |
+| `confirmation_stale` | That digest no longer identifies the retained plan, or its inputs or host facts changed. Review a fresh preview and confirm its new digest. |
+| `installation_in_use` | Stop deployments using the installation and remove its engine registration before uninstalling. Retained deployment bindings must no longer use it. |
+| `usage_unavailable` | CapyCTL cannot prove that removal is safe. Restore the host connection and inspect its usage before trying again. |
+| `invalid_install_receipt` | The managed output does not match retained role evidence, or registration is using the wrong identity or role records. Run as the installation role’s user with its actual home/data environment, configuration and state directory. Do not repair or recreate receipt/completion records. Lost or invalid evidence requires a separately previewed installation, not a reconstructed receipt. |
+| `outcome_unknown`, `agent_unreachable` | The change may have happened. Restore the connection and inspect the same operation rather than starting another build. |
+
+See [Prepare an engine](engines.md#prepare-an-engine) for the confirmation,
+resource-limit and download warnings.

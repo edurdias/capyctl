@@ -211,6 +211,8 @@ pub const FIXED_SHARE_MEMORY_TOTAL_CHANGED: &str = "fixed_share_memory_total_cha
 /// other host is refused `host_capability_missing:host_admin` and sent
 /// nothing (an older host would end its session on the unknown message).
 pub const HOST_ADMIN: &str = "host_admin";
+/// ADR 0044 §4: durable user-local engine install operations and receipts.
+pub const ENGINE_INSTALL_V1: &str = "engine_install_v1";
 /// ADR 0035 §8 / SPEC §7.2 (owner decision 2026-11-13): bounded GPU
 /// holders outside this CapyCTL in `DomainObservation`. Status only; never
 /// required for placement or a server-to-host command.
@@ -301,6 +303,7 @@ pub const CATALOGUE: &[(&str, Direction)] = &[
     (INSTALLATION_UNSUPPORTED, Direction::HostToServer),
     (FIXED_SHARE_MEMORY_TOTAL_CHANGED, Direction::HostToServer),
     (HOST_ADMIN, Direction::ServerToHost),
+    (ENGINE_INSTALL_V1, Direction::ServerToHost),
     (OUTSIDE_GPU_PROCESSES, Direction::HostToServer),
     (INFERENCE_BODY_LIMITS, Direction::ServerToHost),
 ];
@@ -731,5 +734,21 @@ mod initializing_stop_tests {
         command.identity.as_mut().unwrap().expected_state = "retained".into();
         assert!(required(&command).is_empty());
         assert_eq!(refusal(false, &BTreeSet::new(), &command), None);
+    }
+}
+
+#[cfg(test)]
+mod engine_install_tests {
+    use super::*;
+
+    // T58 / ADR 0017: optional installation must not change old-host placement.
+    #[test]
+    fn engine_install_is_explicit_optional_and_advertised_by_the_host() {
+        assert!(agent_capabilities().iter().any(|c| c == ENGINE_INSTALL_V1));
+        assert!(!server_capabilities().iter().any(|c| c == ENGINE_INSTALL_V1));
+        assert!(!PLACEMENT_REQUIRED.contains(&ENGINE_INSTALL_V1));
+        assert!(!declared(&pb::Connect::default())
+            .unwrap()
+            .contains(ENGINE_INSTALL_V1));
     }
 }

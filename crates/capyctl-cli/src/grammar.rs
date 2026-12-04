@@ -206,6 +206,31 @@ pub enum Command {
     EngineDetect {
         paths: Vec<PathBuf>,
     },
+    // ADR 0044 §3: preview and digest-bound confirmation are separate actions.
+    EngineInstall {
+        file: PathBuf,
+        preview: bool,
+        host: Option<String>,
+        confirm: Option<String>,
+        yes: bool,
+    },
+    EngineInstallStatus {
+        operation: String,
+        host: Option<String>,
+    },
+    EngineInstallCancel {
+        operation: String,
+        host: Option<String>,
+    },
+    EngineInstalls {
+        host: Option<String>,
+    },
+    EngineUninstall {
+        installation: String,
+        host: Option<String>,
+        confirm: Option<String>,
+        yes: bool,
+    },
     /// ADR 0018 §1: register an installation as a runtime profile.
     EngineAdd {
         path: Option<PathBuf>,
@@ -344,6 +369,17 @@ impl Command {
                 format!("prune sources{}", if *apply { " --apply" } else { "" })
             }
             Command::EngineDetect { .. } => "engine detect".into(),
+            Command::EngineInstall { .. } => "engine install".into(),
+            Command::EngineInstallStatus { operation, .. } => {
+                format!("engine install status {operation}")
+            }
+            Command::EngineInstallCancel { operation, .. } => {
+                format!("engine install cancel {operation}")
+            }
+            Command::EngineInstalls { .. } => "engine installs".into(),
+            Command::EngineUninstall { installation, .. } => {
+                format!("engine uninstall {installation}")
+            }
             Command::EngineAdd { .. } | Command::EngineAddCustom { .. } => "engine add".into(),
             Command::EngineList => "engine list".into(),
             Command::EngineRemove { name, .. } => format!("engine remove {name}"),
@@ -549,8 +585,8 @@ enum CliCommand {
         #[command(subcommand)]
         resource: PruneArgs,
     },
-    /// Register, list or remove the vLLM, SGLang, TensorFold and llama.cpp installations on this
-    /// machine. Each one becomes a runtime profile deployments can name.
+    /// Inspect installation plans or register, list and remove existing engines
+    /// on this machine. Registration creates runtime profiles deployments can name.
     Engine {
         #[command(subcommand)]
         action: EngineArgs,
@@ -568,6 +604,41 @@ enum EngineArgs {
         /// Also scan this directory (repeatable).
         #[arg(long = "path")]
         paths: Vec<PathBuf>,
+    },
+    /// Preview an installation, or confirm a previously reviewed plan.
+    #[command(subcommand_negates_reqs = true, args_conflicts_with_subcommands = true)]
+    Install {
+        #[command(subcommand)]
+        action: Option<InstallAction>,
+        /// The engine installation specification.
+        #[arg(long, value_name = "FILE", required = true)]
+        file: Option<PathBuf>,
+        /// Inert local preview; with --host, preview on the selected role.
+        #[arg(long, conflicts_with = "confirm")]
+        preview: bool,
+        #[arg(long)]
+        host: Option<String>,
+        /// Digest from the previously reviewed host plan.
+        #[arg(long, value_name = "DIGEST")]
+        confirm: Option<String>,
+        /// Confirm without a terminal; always requires --confirm.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// List managed installation receipts and jobs.
+    Installs {
+        #[arg(long)]
+        host: Option<String>,
+    },
+    /// Preview receipt-owned removal, then confirm its digest separately.
+    Uninstall {
+        installation: String,
+        #[arg(long)]
+        host: Option<String>,
+        #[arg(long, value_name = "DIGEST")]
+        confirm: Option<String>,
+        #[arg(long)]
+        yes: bool,
     },
     /// Register an installation as a runtime profile and publish it.
     Add {
@@ -659,6 +730,22 @@ enum EngineArgs {
         /// The engine version the table is read for; recorded in the output.
         #[arg(long, value_name = "V")]
         version: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+enum InstallAction {
+    /// Inspect the same durable operation without starting another build.
+    Status {
+        operation: String,
+        #[arg(long)]
+        host: Option<String>,
+    },
+    /// Request cancellation of an owned installation worker.
+    Cancel {
+        operation: String,
+        #[arg(long)]
+        host: Option<String>,
     },
 }
 
@@ -1434,6 +1521,40 @@ impl From<CliCommand> for Command {
             },
             CliCommand::Engine { action } => match action {
                 EngineArgs::Detect { paths } => Command::EngineDetect { paths },
+                EngineArgs::Install {
+                    action: Some(InstallAction::Status { operation, host }),
+                    ..
+                } => Command::EngineInstallStatus { operation, host },
+                EngineArgs::Install {
+                    action: Some(InstallAction::Cancel { operation, host }),
+                    ..
+                } => Command::EngineInstallCancel { operation, host },
+                EngineArgs::Install {
+                    file,
+                    preview,
+                    host,
+                    confirm,
+                    yes,
+                    ..
+                } => Command::EngineInstall {
+                    file: file.expect("clap requires --file"),
+                    preview,
+                    host,
+                    confirm,
+                    yes,
+                },
+                EngineArgs::Installs { host } => Command::EngineInstalls { host },
+                EngineArgs::Uninstall {
+                    installation,
+                    host,
+                    confirm,
+                    yes,
+                } => Command::EngineUninstall {
+                    installation,
+                    host,
+                    confirm,
+                    yes,
+                },
                 // ADR 0031 §1: clap makes `--custom` exclude the positional
                 // path and the known-engine flags, and require `--name` and
                 // `--manifest`.

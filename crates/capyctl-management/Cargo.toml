@@ -34,6 +34,7 @@ capyctl-testkit.workspace = true
 capyctl-scheduler.workspace = true
 capyctl-trace.workspace = true
 tempfile.workspace = true
+nix = { version = "0.29", features = ["fs"] }
 rusqlite.workspace = true
 # SPEC §§10, 17: the load route served with the router's composed report.
 capyctl-router = { path = "../capyctl-router" }

@@ -53,6 +53,30 @@ pub fn render(command: &Command, value: &Value, context: &Context) -> String {
         }
         Command::EngineAdd { .. } | Command::EngineAddCustom { .. } => engine_add(value),
         Command::EngineRemove { .. } => engine_remove(value),
+        // SPEC §15.3, ADR 0044: enumerate every plan field, including null
+        // (unknown) values and nested downloads, invocations and warnings.
+        Command::EngineInstall { confirm, .. } => {
+            let mut detail = Detail::new(if confirm.is_some() {
+                "Engine installation operation"
+            } else {
+                "Engine installation preview (read-only)"
+            });
+            if let Some(fields) = value.as_object() {
+                for (key, value) in fields {
+                    detail = detail.row(
+                        crate::output::terminal_text(key.as_str()).as_ref(),
+                        crate::output::terminal_text(value.to_string()).into_owned(),
+                    );
+                }
+            }
+            detail.render()
+        }
+        // ADR 0044 §§4–5: retain the complete receipt, diagnostics and explicit
+        // registration handoff. Installed never implies registered or approved.
+        Command::EngineInstallStatus { .. }
+        | Command::EngineInstallCancel { .. }
+        | Command::EngineInstalls { .. }
+        | Command::EngineUninstall { .. } => installer_record(&command.label(), value),
         Command::Drain { host, .. } => drain(host.as_deref(), value),
         Command::Revoke { host } => revoke(host, value),
         Command::PruneSources { .. } => prune(value),
@@ -708,6 +732,36 @@ fn prune(value: &Value) -> String {
     }
     out
 }
+fn installer_record(title: &str, value: &Value) -> String {
+    let mut detail = Detail::new(crate::output::terminal_text(title).into_owned());
+    // ADR 0044 §§3–5: unknown/null coverage, receipts and the registration
+    // handoff must remain visible in text just as in the complete JSON result.
+    if let Some(fields) = value.as_object() {
+        for (key, value) in fields {
+            if key == "log_tail" {
+                continue;
+            }
+            detail = detail.row(
+                crate::output::terminal_text(key.as_str()).as_ref(),
+                crate::output::terminal_text(value.to_string()).into_owned(),
+            );
+        }
+    } else {
+        detail = detail.row(
+            "result",
+            crate::output::terminal_text(value.to_string()).into_owned(),
+        );
+    }
+    let mut output = detail.render();
+    if let Some(tail) = value["log_tail"].as_str() {
+        output.push_str("\nBuild log tail (redacted):\n");
+        output.push_str(crate::output::terminal_text(tail).as_ref());
+        if !output.ends_with('\n') {
+            output.push('\n');
+        }
+    }
+    output
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1227,5 +1281,36 @@ mod tests {
             run(Command::PruneSources { host_config: "h.yaml".into(), apply: false, referenced_file: None }, json!({"model_store": "/m", "applied": false, "removed": [{"key": "sources/hf/a", "bytes": 1073741824}], "removed_bytes": 1073741824, "kept": [], "skipped": []}), None),
             "Would remove 1 unused model copy (1.0 GiB); run again with --apply to remove it\n\n  Model store   /m\n\n  sources/hf/a   1.0 GiB\n"
         );
+    }
+
+    #[test]
+    fn installer_views_escape_upstream_controls_but_keep_line_breaks() {
+        let value = json!({
+            "command":{"program":"git\u{9b}31m"},
+            "message":"message\u{9b}31m",
+            "log_tail":"first\n\u{1b}]0;title\u{7}\rrewritten\tcell\u{9b}31m\nlast\n",
+        });
+        for command in [
+            Command::EngineInstallStatus {
+                operation: "operation\u{9b}".into(),
+                host: None,
+            },
+            Command::EngineInstall {
+                file: "engine.yaml".into(),
+                preview: true,
+                host: None,
+                confirm: None,
+                yes: false,
+            },
+        ] {
+            let text = run(command, value.clone(), None);
+            assert!(text
+                .chars()
+                .all(|character| character == '\n' || !character.is_control()));
+            assert!(text.contains("message\\u{9b}31m"), "{text}");
+            assert!(text.contains("git\\u{9b}31m"), "{text}");
+        }
+        let text = installer_record("operation", &value);
+        assert!(text.contains("first\n\\u{1b}]0;title\\u{7}\\rrewritten\\tcell\\u{9b}31m\nlast\n"));
     }
 }

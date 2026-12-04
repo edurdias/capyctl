@@ -2292,3 +2292,25 @@ T55 covers observed and unobserved deadline controls, known start/wake
 wrappers, typed operation errors, LMCache fallback discrimination, terminal
 operations and fresh activation after verified cleanup. CPU and Fake-engine
 tests are not qualification; native-engine live qualification remains separate.
+## Amendment A28: persisted installation build/JIT settings
+
+**Accepted:** owner decisions 2026-11-30, [ADR 0044](0044-engine-installation.md) §6.
+This is a following-release contract, not implemented installation or launch
+behavior in S2. A25–A27 remain unchanged.
+
+**Not implemented in S2–S4.** These settings currently bound the installer's own
+commands only; registration does not copy them into the engine's launch
+environment. Reconcile A28 with A27 before implementing persistence: a saved
+installation `MAX_JOBS` must not silently override the reserve-aware first-start
+limit. Ordinary starts retain A27's job selection and timeout behavior.
+
+Persist bounded build/JIT parallelism and cache locations as installation
+settings, visible at registration and in the effective launch. These settings
+do not grant bundle ownership of resource, listener, key or device flags, bypass
+adapter-reserved settings, or raise host ceilings (SPEC §§15.1–15.3).
+
+Build capacity is a separate host owner; cold-start JIT remains charged to
+ordinary startup reservations. Use cgroup limits when available and repeat the
+explicit no-enforced-memory-ceiling warning when only parallelism is bounded.
+Strict recipes requiring cold JIT require strict launch confinement too.
+Standard recipes are not refused solely because that confinement is unavailable.

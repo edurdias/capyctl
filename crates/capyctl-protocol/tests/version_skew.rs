@@ -424,6 +424,8 @@ fn every_post_baseline_field_names_its_capability() {
             HOST_ADMIN,
             // T19 T47 / ADR 0036 §10: live host body budgets are gated.
             INFERENCE_BODY_LIMITS,
+            // T58 / ADR 0044: installation uses gated host administration.
+            ENGINE_INSTALL_V1,
         ]
         .contains(name)
         {

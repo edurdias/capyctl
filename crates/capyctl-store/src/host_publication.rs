@@ -164,6 +164,12 @@ impl Store {
         if !enrolled {
             return Err(StoreError::Conflict);
         }
+        // ADR 0044 §5: a concurrent register cannot race an uninstall claim.
+        if !crate::engine_install::document_available(&tx, &publication.host_id, &config.document)
+            .map_err(|_| StoreError::Conflict)?
+        {
+            return Err(StoreError::Conflict);
+        }
         tx.execute("INSERT INTO approved_host_publications VALUES(?1,?2,?3,?4,?5) ON CONFLICT(host_id) DO UPDATE SET config_json=excluded.config_json,boot_id=excluded.boot_id,fingerprint=excluded.fingerprint,received_at_ms=excluded.received_at_ms",params![publication.host_id,config.document.to_string(),publication.boot_id,fingerprint,publication.received_at_ms])?;
         tx.execute(
             "INSERT INTO raw_host_publications(host_id,config_json,fingerprint) VALUES(?1,?2,?3)
@@ -277,6 +283,12 @@ impl Store {
             if !confirmed {
                 return Err(RepublishRefusal::NotRetired(dropped));
             }
+        }
+        // ADR 0044 §5: removal fencing precedes every publication effect.
+        if !crate::engine_install::document_available(&tx, &publication.host_id, &config.document)
+            .map_err(|_| RepublishRefusal::Store)?
+        {
+            return Err(RepublishRefusal::Invalid);
         }
         // ADR 0018 §4 (review decision I1): as at startup, an accepted
         // publication clears the confirmed retirement of every profile it

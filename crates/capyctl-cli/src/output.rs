@@ -294,6 +294,89 @@ const GROUP_CODES: &[(&str, Named, Option<ExitCode>)] = &[
         Named::Bare,
         Some(ExitCode::UNSUPPORTED),
     ),
+    // ADR 0044 §§3–5 / T58: installer capability, admission and confirmation
+    // refusals keep their named reason through management's generic classes.
+    (
+        "host_capability_missing:engine_install_v1",
+        Named::Bare,
+        Some(ExitCode::UNSUPPORTED),
+    ),
+    (
+        "server_capability_missing:engine_install_v1",
+        Named::Bare,
+        Some(ExitCode::UNSUPPORTED),
+    ),
+    (
+        "engine_install_accounting",
+        Named::Bare,
+        Some(ExitCode::INTERNAL),
+    ),
+    (
+        "usage_unavailable",
+        Named::Bare,
+        Some(ExitCode::UNRECONCILED),
+    ),
+    (
+        "installation_busy",
+        Named::Bare,
+        Some(ExitCode::INSUFFICIENT_RESOURCES),
+    ),
+    (
+        "installation_in_use",
+        Named::Bare,
+        Some(ExitCode::PROFILE_IN_USE),
+    ),
+    (
+        "confirmation_stale",
+        Named::Bare,
+        Some(ExitCode::INVALID_CONFIG),
+    ),
+    (
+        "confirmation_required",
+        Named::Bare,
+        Some(ExitCode::INVALID_CONFIG),
+    ),
+    (
+        "operation_conflict",
+        Named::Bare,
+        Some(ExitCode::INVALID_CONFIG),
+    ),
+    (
+        "operation_not_found",
+        Named::Bare,
+        Some(ExitCode::INVALID_CONFIG),
+    ),
+    (
+        "install_root_unavailable",
+        Named::Bare,
+        Some(ExitCode::INVALID_CONFIG),
+    ),
+    (
+        "python_unavailable",
+        Named::Bare,
+        Some(ExitCode::INVALID_CONFIG),
+    ),
+    (
+        "upload_digest_mismatch",
+        Named::Bare,
+        Some(ExitCode::INVALID_CONFIG),
+    ),
+    (
+        "upload_offset_mismatch",
+        Named::Bare,
+        Some(ExitCode::INVALID_CONFIG),
+    ),
+    ("input_limit", Named::Bare, Some(ExitCode::INVALID_CONFIG)),
+    (
+        "invalid_operation_id",
+        Named::Bare,
+        Some(ExitCode::INVALID_CONFIG),
+    ),
+    (
+        "invalid_engine_install",
+        Named::Bare,
+        Some(ExitCode::INVALID_CONFIG),
+    ),
     // ADR 0033 §§9, 10, 13, 14: `lmcache: required` where LMCache cannot run
     // (`lmcache_unavailable:<reason>`, any `LmcacheOffReason` code), beside
     // zero retention, or on a host too old for it; `retention: zero` on a
@@ -613,9 +696,31 @@ pub fn print_json_result(value: &serde_json::Value) {
     );
 }
 
+/// Keep line breaks, but render terminal controls as visible escapes.
+pub fn terminal_text<'a>(text: impl Into<std::borrow::Cow<'a, str>>) -> std::borrow::Cow<'a, str> {
+    let text = text.into();
+    let needs_escape = |character: char| {
+        character != '\n'
+            && (character.is_control()
+                || matches!(character, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+    };
+    if !text.chars().any(needs_escape) {
+        return text;
+    }
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        if needs_escape(character) {
+            escaped.extend(character.escape_default());
+        } else {
+            escaped.push(character);
+        }
+    }
+    escaped.into()
+}
+
 pub fn print_error(err: &StructuredError, format: OutputFormat) {
     match format {
-        OutputFormat::Text => eprintln!("{err}"),
+        OutputFormat::Text => eprintln!("{}", terminal_text(err.to_string())),
         OutputFormat::Json => eprintln!("{}", err.to_json()),
     }
 }
@@ -833,5 +938,48 @@ mod format_tests {
         assert_eq!(OutputFormat::resolve(None, None, true, false), Json);
         assert_eq!(OutputFormat::resolve(Some("text"), None, true, false), Text);
         assert_eq!(OutputFormat::resolve(Some("json"), None, true, true), Json);
+    }
+}
+
+#[cfg(test)]
+mod installer_errors {
+    use super::*;
+
+    // T58 / ADR 0044 §§3–5: machine/text errors preserve the installer reason
+    // whether it arrived directly or under a management refusal class.
+    #[test]
+    fn installer_refusals_keep_named_codes_and_existing_exit_classes() {
+        for (code, exit) in [
+            (
+                "host_capability_missing:engine_install_v1",
+                ExitCode::UNSUPPORTED,
+            ),
+            (
+                "server_capability_missing:engine_install_v1",
+                ExitCode::UNSUPPORTED,
+            ),
+            ("engine_install_accounting", ExitCode::INTERNAL),
+            ("usage_unavailable", ExitCode::UNRECONCILED),
+            ("installation_busy", ExitCode::INSUFFICIENT_RESOURCES),
+            ("installation_in_use", ExitCode::PROFILE_IN_USE),
+            ("confirmation_stale", ExitCode::INVALID_CONFIG),
+            ("confirmation_required", ExitCode::INVALID_CONFIG),
+            ("operation_not_found", ExitCode::INVALID_CONFIG),
+            ("invalid_engine_install", ExitCode::INVALID_CONFIG),
+        ] {
+            for class in [code, "command_rejected"] {
+                let error = StructuredError {
+                    code: class,
+                    message: format!("{code}: installer refused"),
+                };
+                assert_eq!(error.closed_code(), code);
+                assert_eq!(error.exit_code(), exit);
+                assert_eq!(
+                    serde_json::from_str::<serde_json::Value>(&error.to_json()).unwrap()["code"],
+                    code
+                );
+                assert!(error.to_string().contains(code));
+            }
+        }
     }
 }

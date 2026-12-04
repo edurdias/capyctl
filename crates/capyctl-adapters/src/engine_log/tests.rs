@@ -255,3 +255,75 @@ fn a_log_with_neither_file_nor_buffer_is_missing() {
         Err(TailError::Missing)
     );
 }
+
+// Legacy retained windows cut both sides of their internal marker. Fragments
+// there may no longer look like credentials to the ordinary shape rules.
+#[test]
+fn retained_window_never_exports_lines_touching_its_marker() {
+    let directory = tempfile::tempdir().unwrap();
+    let log = directory.path().join("legacy.log");
+    write(
+        &log,
+        &format!(
+            "safe head\ncredential-prefix-fragment{LOG_TRUNCATION_MARKER}credential-suffix-fragment\nsafe tail\n"
+        ),
+    );
+    for tail in [
+        read_tail(&log, TAIL_DEFAULT_BYTES).unwrap(),
+        read_tail_file(std::fs::File::open(&log).unwrap(), TAIL_DEFAULT_BYTES).unwrap(),
+    ] {
+        assert!(tail.truncated);
+        assert!(tail.text.contains("safe head\n"));
+        assert!(tail.text.ends_with("safe tail\n"));
+        assert!(!tail.text.contains("credential-prefix-fragment"));
+        assert!(!tail.text.contains("credential-suffix-fragment"));
+    }
+}
+
+#[test]
+fn retained_window_marker_crossing_any_read_boundary_hides_its_suffix_fragment() {
+    let directory = tempfile::tempdir().unwrap();
+    let log = directory.path().join("legacy.log");
+    let suffix = "credential-suffix-fragment\nsafe tail\n";
+    write(
+        &log,
+        &format!("safe head\ncredential-prefix-fragment{LOG_TRUNCATION_MARKER}{suffix}"),
+    );
+    for cut in 0..=LOG_TRUNCATION_MARKER.len() {
+        let limit = LOG_TRUNCATION_MARKER.len() - cut + suffix.len();
+        for tail in [
+            read_tail(&log, limit).unwrap(),
+            read_tail_file(std::fs::File::open(&log).unwrap(), limit).unwrap(),
+        ] {
+            assert!(tail.truncated);
+            assert!(tail.text.ends_with("safe tail\n"), "cut {cut}: {tail:?}");
+            assert!(
+                !tail.text.contains("credential-prefix-fragment"),
+                "cut {cut}"
+            );
+            assert!(
+                !tail.text.contains("credential-suffix-fragment"),
+                "cut {cut}"
+            );
+            assert!(tail.text.len() <= limit);
+        }
+    }
+}
+
+#[test]
+fn marker_lookbehind_preserves_complete_ordinary_engine_log_lines() {
+    let directory = tempfile::tempdir().unwrap();
+    let log = directory.path().join("engine.log");
+    write(
+        &log,
+        "not-a-marker-retained]\nfirst complete\nlast complete\n",
+    );
+    let limit = "]\nfirst complete\nlast complete\n".len();
+    for tail in [
+        read_tail(&log, limit).unwrap(),
+        read_tail_file(std::fs::File::open(&log).unwrap(), limit).unwrap(),
+    ] {
+        assert!(tail.truncated);
+        assert_eq!(tail.text, "first complete\nlast complete\n");
+    }
+}

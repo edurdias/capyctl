@@ -57,6 +57,16 @@ CapyCTL owns routing, admission, deployment intent, reservations, lifecycle coor
 
 The initial product does not install drivers, compile kernels, quantize checkpoints, download checkpoints implicitly ([ADR 0008](design/adr/0008-engine-installations-and-runtime-types.md) permits materializing an explicitly declared model source), implement tensor transport, build a new KV storage format, or provide cloud placement, billing, training, a desktop marketplace, or high-availability consensus. Other tools may call CapyCTL, but none is required to operate it. Ray and container runtimes are not mandatory CapyCTL dependencies; an explicitly selected engine recipe or launcher may have its own requirements.
 
+> **Amended by [ADR 0044](design/adr/0044-engine-installation.md)** (owner decisions 2026-11-30; 0.3.0).
+
+The kernel-compilation exclusion has one narrow exception: an owner may explicitly select and confirm user-local installation of an engine and building that engine's kernels, including cold-start JIT. This does not authorize driver, system-package or CUDA-toolkit installation, privilege elevation, implicit engine installation, automatic upgrades or checkpoint quantization. Installation, registration-and-approval, and deployment remain separate actions (ADR 0044).
+
+Stopping installation inspection sends no build-cancel request and retains
+unsettled charges. Stopping the host or standalone process can interrupt its
+local build; restart reconciles the retained charge. Role shutdown cancels
+coordinator-lock waiters, but joins ledger transactions that have begun before
+coordinator teardown and release of controller ownership.
+
 llama-swap and NVIDIA PAIR are reference projects, not dependencies or the implementation base. Do not position CapyCTL merely as the first router with unloading or sleep. Any later integration must establish one lifecycle owner rather than letting two controllers manage the same engine.
 
 Do not turn one initialized base-model engine into an arbitrary different architecture by swapping a model name. Separate runtime configurations are separate deployments. Adapter-specific LoRA support or compatible weight-update use cases are later features, not a substitute for this ownership model.
@@ -189,6 +199,10 @@ Host administrators register trusted runtime profiles, permitted devices and dir
 > **Amended by [ADR 0018](design/adr/0018-engine-registration.md)** (owner decision 2026-09-25).
 
 Host administrators register runtime profiles with `capyctl engine detect`, `add`, `list` and `remove`, the same on a host and in standalone. Registered profiles live in `engines.yaml` beside the role's configuration file and are merged with it at load; CapyCTL never rewrites the role document. Detection reads package metadata only and executes nothing; an installation is executed (bounded version check, installation fingerprint, deep-park probe) only after the operator names or picks it. A registered profile is published on the live control session without restarting the role (capability `live_profile_update`); the server validates it like a startup publication and keeps the previous approved snapshot when it refuses one. A published profile is removed only after the server confirms, in two phases, that no deployment on that host uses it, stopping them through the ordinary stop path when asked and never confirming without stop evidence. A deploy naming a profile no allowed host publishes is refused at once (`profile_not_published`). CapyCTL still installs no engine. *Amended 2026-10-01 (owner decision):* a host or standalone role starts with no engine profile. It publishes an empty profile list, keeps its deployments, places none until a profile exists, and its start banner and `capyctl status deployment <name>` name `capyctl engine add`. `engine remove` may remove the last registered profile through the same retirement.
+
+> **Amended by [ADR 0044](design/adr/0044-engine-installation.md) §§1–5** (owner decisions 2026-11-30).
+
+Engine installation, registration-and-approval, and deployment are three separately confirmed operations. An installed engine is not registered, approved, qualified or ready. Future install jobs write durable receipts beneath an owner-protected user-local root; explicit `engine add` retains its existing measurement, probe, approval and publication path and attaches receipt provenance without replacing the measured fingerprint. Manual registration and drift policy remain unchanged. `engine remove` retires profiles only; future `engine uninstall INSTALL_ID` deletes only receipt-owned bytes and refuses registered, active, uncertain or retained deployment uses. Neither operation deletes manual installations, model checkpoints or shared caches.
 
 The agent initiates its management connection; the server sends commands over that session. gRPC supports bidirectional streaming and TLS client authentication as protocol building blocks [S8, S9]. Retry with backoff; reconnect after reboot without creating another host record. First-time setup is server-first, but steady-state boot order is not constrained.
 
@@ -1047,6 +1061,15 @@ capyctl engine list
 capyctl engine remove NAME [--drain] [--yes]
 capyctl engine flags vllm|sglang|tensorfold|llamacpp [--version V]
 capyctl list engines --config server.yaml
+
+# Prepare an engine as a separately confirmed durable job (ADR 0044).
+capyctl engine install --file engine.yaml [--host HOST]
+capyctl engine install --file engine.yaml [--host HOST] --confirm DIGEST [--yes]
+capyctl engine install status OPERATION [--host HOST]
+capyctl engine install cancel OPERATION [--host HOST]
+capyctl engine installs [--host HOST]
+capyctl engine uninstall INSTALL_ID [--host HOST]
+capyctl engine uninstall INSTALL_ID [--host HOST] --confirm DIGEST [--yes]
 ```
 
 `start host` starts the local agent, not a remote machine or power-on action. A client-only installation selects a server context and credential reference. Do not mix action-first commands with the previous `capyctl server run` grammar in user documentation.
@@ -1106,6 +1129,14 @@ Ordinary built-in registration needs no custom-program consent.
 
 A web UI built into the server and standalone roles is served under `/ui/` on the management listener and acts only through the management API. Browser sessions, created from one-time sign-in links (`capyctl open ui`), are a second management credential with the admin token's authority; the admin bearer token is accepted only from loopback or the connection's own local address. The management API gains sign-in links and sessions, supported-action hints in the snapshot, `POST /management/v1/deployments/check`, host-scoped engine, model-copy and host-configuration routes (capability `host_admin`), custom-engine preview and confirmation, and a playground route (ADR 0040 §2–§12).
 
+> **Amended by [ADR 0044](design/adr/0044-engine-installation.md) §§3–5** (owner decisions 2026-11-30; 0.3.0).
+
+CLI and browser engine installation MUST share read-only preview semantics and domain-separated, operation/host/policy/content-bound plan digests. Execution requires that digest plus terminal confirmation (noninteractive `--yes` still requires the digest), or the installation name typed in the authenticated browser session. Changed inputs or host policy require fresh confirmation. Upload and preview verify data but run no installer, version check or metadata hook. Confirmation starts the retained operation, not a new preview or an automatic retry. A lost reply or reconnect inspects that same operation ID. Installation consent grants neither registration approvals nor deployment authority.
+
+Authenticated management resources are `POST /management/v1/hosts/{host}/engine-installs/inputs` (bounded digest-verified input chunks), `POST .../engine-installs/preview`, `POST .../engine-installs` (short admission acknowledgement), `GET .../engine-installs` (jobs and receipts), `GET /management/v1/operations/{id}?host=HOST`, and `POST /management/v1/operations/{id}/cancel?host=HOST`. Uninstall uses `POST .../engine-installs/{id}/uninstall/preview` and `POST .../engine-installs/{id}/uninstall`, with its own digest and installation-name confirmation. Long builds run as host-owned durable jobs, not synchronous host-administration replies. The versioned `engine_install_v1` capability is checked before sending any installer control request; a missing capability is named explicitly and ordinary older-host operations remain unchanged.
+
+After success, status prints the exact `capyctl engine add PATH --name NAME` handoff and explains the existing deployment approvals; it MUST NOT run the command. Adding a completed managed result attaches receipt provenance alongside, never instead of, its measured fingerprint. Manual registration remains unchanged. Profile removal never deletes installation bytes. Uninstall rechecks registered profiles, active or uncertain processes, and retained deployment bindings from authoritative usage before deleting only receipt-owned files. The build has its own host memory owner and disk charge, never evicts models, and refuses with the accounting reason when current policy, observations or capacity cannot admit it. Uncertainty retains its reservation until verified end evidence.
+
 ## 15. Configuration model and generated defaults
 
 ### 15.1 Separation of authority
@@ -1118,6 +1149,8 @@ A web UI built into the server and standalone roles is served under `/ui/` on th
 | Deployment YAML | Model identity, runtime profile, placement/topology, per-host budgets, cache choice, route, lifecycle overrides. | Agent secrets, executable installation, controller credentials. |
 | Cache-service record | Unique physical allocation, backend identity, client quotas, lifetime and storage policy. | Duplicate per-client charging of the full service. |
 | CLI context | Selected management endpoint and credential reference. | A running service role. |
+| Engine-install spec (`engine.yaml`) | Closed declarative engine inputs, standard or optional strict mode, patches and requested build limits (ADR 0044). | Commands/hooks, deployment authority, host approvals or raised host ceilings. |
+| Installation job and receipt | Host-owned durable operation, input provenance, output manifest, observed hashes/toolchain, effective limits and warnings (ADR 0044). | Runtime-profile registration, qualification, readiness or changes to administrator YAML. |
 
 Operator configuration is not mutable runtime state. Server/agent processes write identities, journals, reservations and operational evidence separately; no continuous rewriting of administrator YAML. Creating a missing configuration during initialization/enrollment is an explicit documented exception.
 
@@ -1182,6 +1215,10 @@ An extraction manifest requires `field_types`, a non-empty list of distinct name
 
 The engines files (`engines.yaml`, `custom-engines.yaml`) live in the role's state directory, which the service user writes, and the role itself writes them when engines are added or removed through its management API (ADR 0040 §10–§11), under the same lock and atomic write. A file at the previous location is copied into the state directory once and left unchanged.
 
+> **Amended by [ADR 0044](design/adr/0044-engine-installation.md) §§2–4** (owner decisions 2026-11-30).
+
+Engine specs and optional strict locks are separate from deployment and role YAML. Host policy caps installation limits and owns the user-local destination. Persisted registration/effective-launch build/JIT settings in ADR 0014 amendment A28 are not implemented in S2–S4; reconcile them with A27's reserve-aware startup limits before implementation, and never let installation defaults silently override those limits. Installer settings currently bound only the installer's own commands. Build reservations are separate host owners; cold JIT remains charged to ordinary startup reservations. No deployment or bundle grants executable-installation authority or registration approvals.
+
 ### 15.2 No-config behavior
 
 | Situation | Behavior |
@@ -1206,11 +1243,15 @@ Defaults: the inference listener binds all interfaces (`0.0.0.0:8443`) and requi
 
 Material default changes affect new deployments only unless an explicit update is requested. Persist effective values, source/provenance, schema version, and profile revisions with each deployment. Hard constraints compose by intersection; exceeding a host ceiling is an error or queue condition, not silent shrinking.
 
+Explicit engine-install input does not change no-config startup: startup, discovery and preview MUST NOT install, import or execute engines, run version checks or build metadata hooks, or invoke repository scripts. Fetch and preview read and verify data only (ADR 0044 §2).
+
 ### 15.3 Validation
 
 Reject unknown CapyCTL fields, duplicate YAML mapping keys, invalid units, unsatisfied required fields, unsupported role/adapter combinations, conflicting reserved arguments, invalid cache references, and contradictory standalone/remote connections. Secrets use references or protected files. No arbitrary YAML object construction or shell evaluation.
 
 Validate syntax/schema before side effects. Resolve paths and fingerprints locally, then perform distributed preflight. Editing a profile cannot mutate an active process in place; changes require controlled revision/reconciliation. A decrease in host limits below current reservations blocks new admission and reports the condition rather than killing workloads immediately.
+
+Engine-install v1 parsing is closed and bounded: reject mutable source references, inexact declared versions, unknown fields/backends, conflicting source forms, unsafe paths and unsupported patches before effects. Standard mode requires exact declared versions/full source commits and hashed patches, checks supplied index hashes and labels absent hashes as unknown or observed rather than independently pinned. Optional strict mode additionally requires a complete hashed runtime/build lock and, for future execution, offline filesystem/network confinement and enforceable limits; unavailable strict prerequisites refuse strict mode without silently downgrading it. Preview discloses origins, declared downloads, known and unknown sizes/hashes, destination, rendered tool invocations, patches, limits and mode. It discloses standard-mode install-time resolution/network access and, when applicable, bounded parallelism without an enforced memory ceiling; neither a venv nor cgroups imply a filesystem/network sandbox (ADR 0044 §§2–3).
 
 ## 16. Illustrative configuration examples
 
@@ -1636,6 +1677,9 @@ Every requirement below needs an automated test where feasible; real-engine and 
 | T53 | Inkling2 loop models | Real pinned config distinguishes 24 physical layers from 48 visits, eight global and forty local caches, a 1024-token window, BF16 convolution state and a bundled three-layer draft; retained allocation-log values agree with the formulas; SGLang fitting/rendering share the looped assessment, unknown shapes/precision refuse and fixed-share pools stay visibly engine-sized; explicit `inkling` reasoning and `inkling2` tools need no template detection; readiness/wake use checkpoint identity and `reasoning_effort: "none"`; parking defaults to `restart_only` or refuses, including deferred inspection; noneditable PR metadata registers uncertified and editable installs remain refused. Managed protected startup, actual pool/context admission, exact-OK readiness and repeated restart-only lifecycle on GB10 remain live gates. CPU and Fake-engine tests are not qualification (ADR 0014 A26). |
 | T54 | Discrete first-start host RAM | The 18.8 GB eager-loading checkpoint is not charged only 4 GiB against a 16 GiB system limit; loader-specific streaming and conservative rules, declared/measured precedence, solo first start and later 28,262,187,008-byte refusal, independent card limits, every TP worker, no duplicated CPU backup, fixed-share host accounting, exact legacy snapshots and unchanged fingerprints for unchanged charges; validation exposes the estimate. |
 | T55 | Kernel-build timeout diagnostic | Watched vLLM/SGLang/Python TensorFold startup expiry with an owned compiler reports `kernel_build_timeout` through known start/wake wrappers: Initialize records the operation code, wake preserves its existing uncertainty state and exposes the build hint; arbitrary engine/log/argument substrings do not classify; no-compiler expiry remains generic; LMCache `auto` suppresses only observed-build fallback and ordinary failure retains its once-only fallback; a failed Initialize remains terminal, cleanup stays charged until proven, and a fresh Start or policy-eligible inference activation can retry after cleanup; default windows, explicit controls and stored snapshots are unchanged (ADR 0014 A27). |
+| T56 | Declarative engine installation and read-only preview (S2; ADR 0044) | Closed v1 parsing rejects mutable refs, inexact versions, unknown fields, conflicting source forms, unsupported backends and unsafe patches/paths; standard mode permits missing index hashes but detects supplied-hash mismatches and labels hash coverage honestly; strict locks require complete artifact/tool/runtime/build hashes and reject incomplete or mismatched locks; preview identifies mode, origins, destination, patches, limits, known/unknown downloads and standard-mode resolution/network and unenforced-memory warnings. Parsing/preview execute no subprocess, package import, version check, metadata hook, installer or network fetch and leave input files unchanged. CPU evidence is not recipe qualification; S2 implements no installation, registration or deployment execution. |
+| T57 | Owner-confirmed user-local engine installer (S3; ADR 0044) | CPU-only temporary fixtures cover digest-bound execution, private destinations, immutable receipts with observed versions/origins/hash coverage and complete output manifests, bounded resource accounting or explicit unenforced-memory warnings, cancellation/restart reconciliation, and receipt-owned removal refusing registered or active/uncertain use. Closed explicit submodules require full commits and unique safe paths, including explicitly declared nested paths without repository-driven recursion; strict locks match those pins. Binary-only package policy, selected-index isolation, per-install pip reports, isolated Git and local-only source-wheel installation bind the plan digest. Installation does not register, approve, qualify or deploy an engine; CPU fixtures do not establish real-engine or cold-JIT qualification. |
+| T58 | Engine installation CLI, management and registration handoff (S4; ADR 0044) | Text-default and JSON commands expose preview, digest-confirmed durable start, inspection, cancellation, receipt listing and separately confirmed uninstall. Stale consent and missing `engine_install_v1` are refused by name; disconnect/reconnect inspects the same operation without rebuilding. Success prints but does not execute registration. Managed add retains receipt provenance and measured fingerprint; manual add has no receipt provenance. Real profile/process/retained-binding usage refuses uninstall. The build's separate real-ledger memory/disk owner appears, never evicts deployments, and releases only after verified end evidence. CPU fixtures are offline and do not qualify an engine recipe. |
 
 T44 also pins custom-manifest versions as printable ASCII, including `+` and
 spaces, within 128 bytes, refused locally with the offending character and rule.

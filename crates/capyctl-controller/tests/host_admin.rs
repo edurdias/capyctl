@@ -309,6 +309,31 @@ async fn a_host_without_the_capability_is_refused_and_sent_nothing() {
     h.server.abort();
 }
 
+// T58 / ADR 0017: older hosts retain administration but never receive installs.
+#[tokio::test]
+async fn engine_install_requires_its_named_capability() {
+    let h = enrolled().await;
+    let without = capabilities::agent_capabilities()
+        .into_iter()
+        .filter(|c| c != capabilities::ENGINE_INSTALL_V1)
+        .collect();
+    let (_send, mut stream) = h.reconciled(BINARY_VERSION, without).await;
+    let refused = request(
+        &h.sessions,
+        &h.host,
+        Op::EngineInstall(pb::EngineInstallControl {
+            request_json: r#"{"action":"list"}"#.into(),
+            usage_json: String::new(),
+        }),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code(), "host_capability_missing:engine_install_v1");
+    assert_eq!(next(&mut stream, Duration::from_millis(100)).await, None);
+    h.server.abort();
+}
+
 // T34 / ADR 0040 §10 / KTD11: version refusal takes precedence over a
 // missing capability, including hosts predating capability declarations.
 #[tokio::test]
@@ -941,6 +966,11 @@ fn host_service(dir: &Path, control: Arc<HostControl>, host_id: String) -> Arc<H
     let document = dir.join("etc/host.yaml");
     Arc::new(HostAdminService {
         host_id,
+        install_observation: Some(capyctl_agent::engine_install::ResourceObservation {
+            memory_total: 64 << 30,
+            memory_available: 64 << 30,
+            disk_available: 64 << 30,
+        }),
         target: Target {
             engines: capyctl_config::test_support::host_engines_path(&document),
             role_document: document,
