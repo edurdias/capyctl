@@ -62,7 +62,10 @@ fn standalone(state: &Path) -> Command {
 }
 
 fn start(state: &Path) -> Guarded {
-    let mut command = standalone(state);
+    start_command(standalone(state))
+}
+
+fn start_command(mut command: Command) -> Guarded {
     command.stdout(Stdio::piped()).stderr(Stdio::inherit());
     let mut child = Guarded::spawn(&mut command);
     let output = child.child().stdout.take().unwrap();
@@ -110,6 +113,38 @@ fn refuse_owned(command: &mut Command, exit: i32, code: &str) -> String {
 fn private_file(path: &Path, bytes: &[u8]) {
     fs::write(path, bytes).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+// SPEC §§13.2, 15.2 / T02 T03 T04: a real first CLI start succeeds when
+// every state-root parent is absent and the child's umask permits group write.
+#[test]
+fn first_cli_start_creates_private_missing_parents_under_umask_002() {
+    use std::os::unix::process::CommandExt;
+    let root = support::safe_state_dir();
+    let state = root.path().join("absent/parents/state");
+    let mut command = standalone(&state);
+    command.env("HOME", root.path());
+    unsafe {
+        command.pre_exec(|| {
+            libc::umask(0o002);
+            Ok(())
+        });
+    }
+    let mut child = start_command(command);
+    for directory in [
+        root.path().join("absent"),
+        root.path().join("absent/parents"),
+        state.clone(),
+        state.join("server"),
+        state.join("identity"),
+    ] {
+        assert_eq!(fs::metadata(directory).unwrap().mode() & 0o777, 0o700);
+    }
+    assert_eq!(
+        fs::metadata(root.path().join("models")).unwrap().mode() & 0o777,
+        0o755
+    );
+    stop(&mut child);
 }
 
 // T04 T33 T37: this is deliberately same-binary contention, not evidence for

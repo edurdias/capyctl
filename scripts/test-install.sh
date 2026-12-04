@@ -37,6 +37,8 @@ arch=$(uname -m)
 case $arch in amd64) arch=x86_64 ;; arm64) arch=aarch64 ;; esac
 
 # --- the release fixture -----------------------------------------------------
+# Build the fixture with release modes, independently of the runner's umask.
+umask 022
 release=$work/release
 mkdir -p "$release"
 if [ $# -ge 1 ]; then
@@ -134,6 +136,18 @@ for shell in "${shells[@]}"; do
       problems+=("the state root ~/.local/state/capyctl is not a 0700 directory")
     if [ "${#problems[@]}" -eq 0 ]; then pass "$label user install over file://"; else
       for p in "${problems[@]}"; do fail "$label user install: $p"; done; echo "$out" >&2; fi
+
+    # SPEC §15.2 / T03: archive extraction must use the installer's fixed
+    # public modes, not a restrictive or permissive caller umask.
+    for mask in 077 000; do
+      if (umask "$mask"; run "$shell" CAPYCTL_INSTALL_BASE_URL="file://$release" -- --version "$version" >/dev/null 2>&1) &&
+        [ "$(stat -c %a "$home/.local/share/capyctl/packaging")" = 755 ] &&
+        [ "$(stat -c %a "$home/.local/share/capyctl/packaging/systemd/user/capyctl-host.service")" = 644 ]; then
+        pass "$label extraction modes under umask $mask"
+      else
+        fail "$label extraction modes under umask $mask"
+      fi
+    done
 
     # Reinstall is idempotent; a second role's unit is added to the record.
     if run "$shell" CAPYCTL_INSTALL_BASE_URL="file://$release" -- --version "$version" --systemd standalone >/dev/null 2>&1 &&

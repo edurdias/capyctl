@@ -541,6 +541,8 @@ fn a_checkpoint_outside_the_model_store_is_measured_inside_its_own_root() {
     // repository's blobs, and a large one on to the hub's shared blobs.
     let cache = tempfile::tempdir().unwrap();
     let hub = cache.path().join("hub");
+    std::fs::create_dir(&hub).unwrap();
+    std::fs::set_permissions(&hub, std::fs::Permissions::from_mode(0o700)).unwrap();
     let repository = hub.join("models--org--toy");
     let blobs = repository.join("blobs");
     let snapshot = repository.join("snapshots/abc");
@@ -576,6 +578,7 @@ fn a_checkpoint_outside_the_model_store_is_measured_inside_its_own_root() {
     );
     // A plain directory outside the store.
     let outside = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(outside.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let elsewhere = outside.path().join("toy");
     std::fs::create_dir_all(&elsewhere).unwrap();
     for (name, bytes) in &flat {

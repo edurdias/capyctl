@@ -215,6 +215,9 @@ got=$(sha256 "$tmp/$tarball")
 [ "$got" = "$want" ] || die "checksum mismatch for $tarball (expected $want, got $got); refusing to install"
 say "verified $tarball sha256:$got"
 
+# SPEC §15.2 / T03: extraction and installation use the same public modes,
+# even when the invoking shell has a restrictive or permissive umask.
+umask 022
 tar -xzf "$tmp/$tarball" -C "$tmp" --no-same-owner
 pkg=$tmp/$name
 { [ -f "$pkg/bin/capyctl" ] && [ -f "$pkg/SHA256SUMS" ]; } || die "$tarball does not hold $name/bin/capyctl"
@@ -225,7 +228,6 @@ done <"$pkg/SHA256SUMS"
 reported=$("$pkg/bin/capyctl" --version) || die "the downloaded binary does not run on this machine"
 [ "$reported" = "capyctl $version" ] || die "the downloaded binary reports '$reported', not capyctl $version"
 
-umask 022
 mkdir -p "$bin_dir" "$share_dir"
 # Replace the binary atomically: a running role keeps its open executable.
 cp "$pkg/bin/capyctl" "$bin_dir/.capyctl.new.$$"

@@ -3,7 +3,7 @@
 //! enters the database. A per-launch key is sealed with XChaCha20-Poly1305 under
 //! that identity key, with binding id, incarnation and role as associated data so
 //! a row copied between bindings or roles does not authenticate.
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use chacha20poly1305::aead::{Aead, Payload};
@@ -64,7 +64,11 @@ impl SecretsKey {
         OsRng.fill_bytes(&mut key);
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
+                // SPEC §13.3: create every missing identity ancestor privately.
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(parent)?;
                 std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
             }
         }
