@@ -22,6 +22,7 @@ pub struct StandaloneAdmin {
     pub target: Target,
     pub owner: capyctl_controller::ownership::SharedCoordinatorState,
     pub inspections: capyctl_management::engine_install_dispatch::InspectionSpawner,
+    pub recovery: capyctl_management::engine_install_dispatch::RecoveryGate,
 }
 
 fn failure(error: HostAdminError) -> Failure {
@@ -117,6 +118,7 @@ impl HostAdminSource for StandaloneAdmin {
                 });
             }
             if let Operation::EngineInstall(body) = operation {
+                self.recovery.admit(&body, &self.inspections)?;
                 let host_id = self.control.host_id.clone();
                 if matches!(
                     body["action"].as_str(),
@@ -364,19 +366,23 @@ impl StandaloneAdmin {
         capyctl_management::engine_install_dispatch::verified_transport(raw)
     }
 
-    pub fn resume_installations(&self) {
-        let owner = self.owner.clone();
-        let host = self.control.host_id.clone();
-        let transport = self.install_transport();
-        let inspections = self.inspections.clone();
+    pub fn resume_installations(self: &Arc<Self>) {
+        if !self.recovery.begin() {
+            return;
+        }
+        let running = self.clone();
         self.inspections.spawn(async move {
-            let _ = capyctl_management::engine_install_dispatch::resume(
-                owner,
-                host,
-                transport,
-                &inspections,
+            if capyctl_management::engine_install_dispatch::resume(
+                running.owner.clone(),
+                running.control.host_id.clone(),
+                running.install_transport(),
+                &running.inspections,
             )
-            .await;
+            .await
+            .is_ok()
+            {
+                running.recovery.complete();
+            }
         });
     }
 }

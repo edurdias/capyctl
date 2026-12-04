@@ -202,6 +202,8 @@ pub struct App {
     /// §7, WE3) and installer inspections (ADR 0044 §4). Joined by
     /// [`App::shutdown`]; aborted when the app is dropped.
     supervision: crate::shutdown::Supervision,
+    /// Retained without side effects until both public listeners are bound.
+    installer_recovery: Option<Arc<crate::standalone_engines::StandaloneAdmin>>,
     /// SPEC §10, ADR 0013 §8 (W10): the switcher, held so shutdown joins the
     /// `--evict` follow-ups it started.
     switcher: Arc<capyctl_controller::switching::Switcher>,
@@ -226,6 +228,24 @@ impl App {
     /// SPEC §16.5: mount only on the separate loopback management listener.
     pub fn management_router(&self) -> axum::Router {
         self.management.clone()
+    }
+
+    /// Bind both listeners before activating installer inspection or admission.
+    pub async fn bind_listeners(
+        &mut self,
+        inference: std::net::SocketAddr,
+        management: std::net::SocketAddr,
+    ) -> Result<(tokio::net::TcpListener, tokio::net::TcpListener), StartError> {
+        let listener = tokio::net::TcpListener::bind(inference)
+            .await
+            .map_err(|error| listen_failed("inference", inference, error))?;
+        let control = tokio::net::TcpListener::bind(management)
+            .await
+            .map_err(|error| listen_failed("management", management, error))?;
+        if let Some(admin) = self.installer_recovery.take() {
+            admin.resume_installations();
+        }
+        Ok((listener, control))
     }
 
     /// ADR 0040 §12: the listener closes the same gate the playground uses.
@@ -2751,6 +2771,7 @@ async fn start_standalone_in(
                 },
                 owner: owner.clone(),
                 inspections: supervision.installer_inspections(),
+                recovery: Default::default(),
             }))
         }
         _ => None,
@@ -2961,12 +2982,6 @@ async fn start_standalone_in(
             }
         }
     }
-    // SPEC §13.2 / T04 and ADR 0044 §4: only a successfully prepared role
-    // may reconcile installer state or revoke queued removal consent. In
-    // particular, the final GPU reading and policy publication must succeed.
-    if let Some(admin) = host_admin {
-        admin.resume_installations();
-    }
     Ok(App {
         controller,
         _coordinator: coordinator,
@@ -2980,6 +2995,7 @@ async fn start_standalone_in(
         deps,
         api_key,
         supervision,
+        installer_recovery: host_admin,
         switcher,
         config_notices,
         inference_bind,

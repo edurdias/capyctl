@@ -17,6 +17,81 @@ use std::{
 pub type Reply = Pin<Box<dyn Future<Output = Result<Value, Failure>> + Send>>;
 pub type Transport = Arc<dyn Fn(Value, EngineInstallUsage) -> Reply + Send + Sync>;
 
+const RECOVERY_WAITING: u8 = 0;
+const RECOVERY_RUNNING: u8 = 1;
+const RECOVERY_READY: u8 = 2;
+
+/// A role admits installer mutations only after its initial recovery pass.
+#[derive(Default)]
+pub struct RecoveryGate(std::sync::atomic::AtomicU8);
+
+impl RecoveryGate {
+    pub fn begin(&self) -> bool {
+        self.0
+            .compare_exchange(
+                RECOVERY_WAITING,
+                RECOVERY_RUNNING,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
+    pub fn complete(&self) {
+        self.0
+            .store(RECOVERY_READY, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn admit(&self, request: &Value, inspections: &InspectionSpawner) -> Result<(), Failure> {
+        let phase = self.0.load(std::sync::atomic::Ordering::Acquire);
+        if !*inspections.cancel.borrow()
+            && inspections.tasks.strong_count() != 0
+            && (phase == RECOVERY_READY
+                || (phase == RECOVERY_RUNNING
+                    && read_only(request["action"].as_str().unwrap_or(""))))
+        {
+            Ok(())
+        } else {
+            Err(recovering())
+        }
+    }
+}
+
+fn read_only(action: &str) -> bool {
+    matches!(
+        action,
+        "status" | "list" | "capacity" | "resolve" | "read_result"
+    )
+}
+
+fn recovering() -> Failure {
+    Failure {
+        code: "installation_busy".into(),
+        message: "Installation changes are temporarily unavailable; inspect status and retry"
+            .into(),
+    }
+}
+
+async fn removal_reconciled(
+    owner: SharedCoordinatorState,
+    host: String,
+    id: String,
+    inspections: &InspectionSpawner,
+) -> Result<(), Failure> {
+    let pending = inspections
+        .blocking(owner, move |owner| {
+            owner
+                .store()
+                .pending_engine_uninstall_digest(&host, &id)
+                .map_err(failure)
+        })
+        .await??;
+    if pending.is_some() {
+        Err(recovering())
+    } else {
+        Ok(())
+    }
+}
 /// SPEC §4.3 / ADR 0044 §4: role-owned inspection tasks, not installation
 /// workers. Shutdown retains durable charges and only stops their inspectors.
 pub struct InspectionTasks {
@@ -571,6 +646,15 @@ pub async fn execute(
     inspections: &InspectionSpawner,
 ) -> Result<Value, Failure> {
     let action = text(&request, "action")?.to_owned();
+    if action == "cancel" {
+        removal_reconciled(
+            owner.clone(),
+            host.clone(),
+            text(&request, "operation_id")?.to_owned(),
+            inspections,
+        )
+        .await?;
+    }
     if action == "start" {
         let digest = text(&request, "digest")?;
         let plan = transport(
@@ -596,6 +680,7 @@ pub async fn execute(
                 message: "Type the engine name from the installation preview".into(),
             });
         }
+        removal_reconciled(owner.clone(), host.clone(), id.clone(), inspections).await?;
         let ended_owner = owner.clone();
         let ended_host = host.clone();
         let ended_id = id.clone();
@@ -657,6 +742,7 @@ pub async fn execute(
     }
     if matches!(action.as_str(), "uninstall_preview" | "uninstall") {
         let id = text(&request, "operation_id")?.to_owned();
+        removal_reconciled(owner.clone(), host.clone(), id.clone(), inspections).await?;
         let status = transport(
             json!({"action":"status","operation_id":id}),
             EngineInstallUsage::default(),
@@ -751,7 +837,6 @@ pub async fn execute(
                 settle(owner.clone(), host.clone(), job.clone(), inspections).await?;
             }
         }
-        resume(owner, host, transport, inspections).await?;
     } else if matches!(action.as_str(), "status" | "cancel") {
         settle(owner, host, value.clone(), inspections).await?;
     }

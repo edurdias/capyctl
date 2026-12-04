@@ -1096,3 +1096,140 @@ async fn read_and_add_http_requests_carry_bounded_correlated_deadlines() {
         assert_eq!(result["error"]["retryable"], false);
     }
 }
+
+// T58: a queued retry cannot overtake restart reconciliation on a real session.
+#[tokio::test]
+async fn installer_recovery_gates_retry_but_not_reads_until_consent_is_reconciled() {
+    let h = Harness::enrolled().await;
+    let (send, mut stream) = h.scripted(capabilities::agent_capabilities()).await;
+    let directory = h._state_dir.path().join("installs/remove-a");
+    let digest = format!("sha256:{}", "a".repeat(64));
+    h.state
+        .lock()
+        .unwrap()
+        .store()
+        .claim_engine_uninstall(&h.host, "remove-a", &directory, &digest)
+        .unwrap();
+    let source = RemoteHostAdmin::new(h.state.clone(), h.sessions.clone(), h.inspections.spawner());
+    let router = host_admin::router(source.clone()).layer(Extension(Principal::Admin));
+    source.resume_installations();
+    let Some(server_to_agent::Msg::HostAdminRequest(recovery)) =
+        next(&mut stream, Duration::from_secs(3)).await
+    else {
+        panic!("expected initial removal reconciliation");
+    };
+    let Some(pb::host_admin_request::Op::EngineInstall(body)) = &recovery.op else {
+        panic!("expected installer control");
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&body.request_json).unwrap()["action"],
+        "reconcile_uninstall"
+    );
+    let uri = host_uri(&h.host, "/engine-installs/remove-a/uninstall");
+    let body = json!({"digest":digest,"confirm_name":"remove-a"});
+    let (status, gated) = http(&router, "POST", &uri, Some(body.clone())).await;
+    assert_eq!(status, 409, "{gated}");
+    assert_eq!(gated["error"]["code"], "installation_busy", "{gated}");
+    assert_eq!(next(&mut stream, Duration::from_millis(50)).await, None);
+
+    async fn reply(
+        send: &tokio::sync::mpsc::Sender<pb::AgentToServer>,
+        request: &pb::HostAdminRequest,
+        value: Value,
+        error: &str,
+    ) {
+        send.send(pb::AgentToServer {
+            msg: Some(agent_to_server::Msg::HostAdminReply(pb::HostAdminReply {
+                request_id: request.request_id.clone(),
+                result_json: value.to_string(),
+                error_code: error.into(),
+                error_message: error.into(),
+                ..Default::default()
+            })),
+        })
+        .await
+        .unwrap();
+    }
+    let read_router = router.clone();
+    let list_uri = host_uri(&h.host, "/engine-installs");
+    let read = tokio::spawn(async move { http(&read_router, "GET", &list_uri, None).await });
+    let Some(server_to_agent::Msg::HostAdminRequest(list)) =
+        next(&mut stream, Duration::from_secs(3)).await
+    else {
+        panic!("reads must remain available while recovery is held");
+    };
+    let Some(pb::host_admin_request::Op::EngineInstall(control)) = &list.op else {
+        panic!("expected installer listing");
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&control.request_json).unwrap()["action"],
+        "list"
+    );
+    reply(&send, &list, json!({"installations":[]}), "").await;
+    assert_eq!(read.await.unwrap().0, 200);
+    assert_eq!(
+        h.state
+            .lock()
+            .unwrap()
+            .store()
+            .pending_engine_uninstalls(&h.host)
+            .unwrap(),
+        ["remove-a"]
+    );
+    let retained = json!({
+        "operation_id":"remove-a","digest":digest,"state":"retained",
+        "charged":false,"uninstall_pending":false
+    });
+    reply(&send, &recovery, retained.clone(), "").await;
+    eventually(|| {
+        h.state
+            .lock()
+            .unwrap()
+            .store()
+            .pending_engine_uninstalls(&h.host)
+            .unwrap()
+            .is_empty()
+    })
+    .await;
+    let retry = tokio::spawn(async move {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let result = http(&router, "POST", &uri, Some(body.clone())).await;
+                if result.1["error"]["code"] != "installation_busy" {
+                    break result;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap()
+    });
+    for action in ["status", "resolve", "uninstall", "reconcile_uninstall"] {
+        let Some(server_to_agent::Msg::HostAdminRequest(request)) =
+            next(&mut stream, Duration::from_secs(3)).await
+        else {
+            panic!("expected {action} after recovery");
+        };
+        let Some(pb::host_admin_request::Op::EngineInstall(control)) = &request.op else {
+            panic!("expected installer control");
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&control.request_json).unwrap()["action"],
+            action
+        );
+        let (value, error) = match action {
+            "status" => (
+                json!({"operation_id":"remove-a","state":"failed","charged":false,"disk_bytes":0}),
+                "",
+            ),
+            "resolve" => (json!({"operation_id":"remove-a","directory":directory}), ""),
+            "uninstall" => (json!({}), "confirmation_stale"),
+            "reconcile_uninstall" => (retained.clone(), ""),
+            _ => unreachable!(),
+        };
+        reply(&send, &request, value, error).await;
+    }
+    let (status, result) = retry.await.unwrap();
+    assert_eq!(status, 409, "{result}");
+    assert_eq!(result["error"]["code"], "confirmation_stale", "{result}");
+}

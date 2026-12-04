@@ -1049,3 +1049,83 @@ async fn shutdown_waits_for_in_flight_blocking_ledger_work() {
     drop(owner);
     OwnedCoordinatorState::open(temp.path()).unwrap();
 }
+
+// T58: an offline recovery pass must not turn its retained fence into retry consent.
+#[tokio::test]
+async fn unresolved_recovery_keeps_removal_retries_fenced_without_blocking_reads() {
+    let (_temp, owner) = owner();
+    let (_tasks, inspections) = inspections();
+    policy(&owner);
+    let digest = format!("sha256:{}", "a".repeat(64));
+    owner
+        .lock()
+        .unwrap()
+        .store()
+        .claim_engine_uninstall(
+            "host-a",
+            "remove-a",
+            std::path::Path::new("/home/me/installs/remove-a"),
+            &digest,
+        )
+        .unwrap();
+    let deletions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let removed = deletions.clone();
+    let transport: Transport = Arc::new(move |request, _| {
+        let removed = removed.clone();
+        Box::pin(async move {
+            match request["action"].as_str().unwrap() {
+                "reconcile_uninstall" => Err(failure("host disconnected")),
+                "status" => Ok(
+                    json!({"operation_id":"remove-a","state":"failed","charged":false,"disk_bytes":0}),
+                ),
+                "resolve" => {
+                    Ok(json!({"operation_id":"remove-a","directory":"/home/me/installs/remove-a"}))
+                }
+                "list" => Ok(json!({"installations":[]})),
+                "uninstall" => {
+                    removed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(json!({"operation_id":"remove-a","state":"uninstalled","charged":false}))
+                }
+                _ => panic!("unexpected installer request"),
+            }
+        })
+    });
+    resume(
+        owner.clone(),
+        "host-a".into(),
+        transport.clone(),
+        &inspections,
+    )
+    .await
+    .unwrap();
+    let result = execute(
+        owner.clone(),
+        "host-a".into(),
+        json!({"action":"uninstall","operation_id":"remove-a","digest":digest,"confirm_name":"remove-a"}),
+        transport.clone(),
+        &inspections,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(result.code, "installation_busy");
+    assert_eq!(deletions.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let listed = execute(
+        owner.clone(),
+        "host-a".into(),
+        json!({"action":"list"}),
+        transport,
+        &inspections,
+    )
+    .await
+    .unwrap();
+    assert_eq!(listed["installations"], json!([]));
+    assert_eq!(
+        owner
+            .lock()
+            .unwrap()
+            .store()
+            .pending_engine_uninstalls("host-a")
+            .unwrap(),
+        ["remove-a"]
+    );
+}

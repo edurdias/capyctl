@@ -2401,8 +2401,13 @@ async fn a_refusal_at_publication_preserves_pending_removal_and_reports_migratio
         )
         .optional()
         .unwrap();
-    assert_eq!(pending, Some(removal_digest));
+    assert_eq!(pending.as_deref(), Some(removal_digest.as_str()));
     drop(read);
+    let recovery_lock = nix::fcntl::Flock::lock(
+        std::fs::File::open(consent.parent().unwrap().join(".start.lock")).unwrap(),
+        nix::fcntl::FlockArg::LockExclusive,
+    )
+    .unwrap();
 
     // The store agrees: the migration had committed.
     let mut next = boot_observed(dir.path(), &[Reading::Card], store.path())
@@ -2417,7 +2422,7 @@ async fn a_refusal_at_publication_preserves_pending_removal_and_reports_migratio
             .await
             .0;
     }
-    let app = next.expect("the next start");
+    let mut app = next.expect("the next start");
     assert_eq!(domains_of(&app, &name), ["gpu0", "system"]);
     assert_eq!(policy_revision(&app, &name), 2);
     assert!(
@@ -2426,6 +2431,76 @@ async fn a_refusal_at_publication_preserves_pending_removal_and_reports_migratio
             .all(|n| !n.contains("was replaced")),
         "already current: no second migration"
     );
+    let occupied = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let occupied_address = occupied.local_addr().unwrap();
+    for (inference, management, listener) in [
+        (
+            occupied_address,
+            "127.0.0.1:0".parse().unwrap(),
+            "inference",
+        ),
+        (
+            "127.0.0.1:0".parse().unwrap(),
+            occupied_address,
+            "management",
+        ),
+    ] {
+        let error = app.bind_listeners(inference, management).await.unwrap_err();
+        assert!(error.to_string().contains(listener), "{error}");
+        assert!(error.to_string().contains("already in use"), "{error}");
+    }
+    drop(recovery_lock);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while std::fs::read(&consent).unwrap() == *before && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        std::fs::read(&consent).unwrap().as_slice(),
+        before.as_slice(),
+        "a listener bind refusal must not revoke queued deletion consent"
+    );
+    let recovery_lock = nix::fcntl::Flock::lock(
+        std::fs::File::open(consent.parent().unwrap().join(".start.lock")).unwrap(),
+        nix::fcntl::FlockArg::LockExclusive,
+    )
+    .unwrap();
+    let (_inference, management) = app
+        .bind_listeners(
+            "127.0.0.1:0".parse().unwrap(),
+            "127.0.0.1:0".parse().unwrap(),
+        )
+        .await
+        .unwrap();
+    let address = management.local_addr().unwrap();
+    let router = app.management_router();
+    let server =
+        tokio::spawn(async move { support::serve_management(management, router).await.unwrap() });
+    let credentials = std::fs::read_to_string(dir.path().join("identity/credentials")).unwrap();
+    let admin = credentials
+        .lines()
+        .find_map(|line| line.strip_prefix("admin_token: "))
+        .unwrap();
+    let client = reqwest::Client::new();
+    let base = format!("http://{address}/management/v1/hosts/standalone/engine-installs");
+    let retry = || {
+        client
+            .post(format!("{base}/{operation}/uninstall"))
+            .bearer_auth(admin)
+            .json(&json!({"digest":removal_digest,"confirm_name":operation}))
+            .send()
+    };
+    // The host's admission lock deterministically holds recovery. A retry
+    // cannot overtake it, while ordinary listing remains available.
+    let gated: Value = retry().await.unwrap().json().await.unwrap();
+    assert_eq!(gated["error"]["code"], "installation_busy", "{gated}");
+    let listed = client.get(&base).bearer_auth(admin).send().await.unwrap();
+    assert!(listed.status().is_success());
+    assert_eq!(
+        std::fs::read(&consent).unwrap().as_slice(),
+        before.as_slice()
+    );
+    assert!(directory.exists());
+    drop(recovery_lock);
     let read = rusqlite::Connection::open_with_flags(
         &database,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -2448,6 +2523,23 @@ async fn a_refusal_at_publication_preserves_pending_removal_and_reports_migratio
     .expect("the successful start resumes the pending removal");
     let revoked: Value = serde_json::from_slice(&std::fs::read(consent).unwrap()).unwrap();
     assert_eq!(revoked["denied"], true);
+    let stale = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let result: Value = retry().await.unwrap().json().await.unwrap();
+            if result["error"]["code"] != "installation_busy" {
+                break result;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(stale["error"]["code"], "confirmation_stale", "{stale}");
+    assert!(
+        directory.exists(),
+        "the queued retry must not delete the installation"
+    );
+    server.abort();
     let _ = app.shutdown().await;
 }
 

@@ -22,6 +22,7 @@ pub struct RemoteHostAdmin {
     owner: SharedCoordinatorState,
     sessions: Arc<AgentSessions>,
     inspections: crate::engine_install_dispatch::InspectionSpawner,
+    recovery: crate::engine_install_dispatch::RecoveryGate,
 }
 
 enum Prepared {
@@ -42,34 +43,46 @@ impl RemoteHostAdmin {
             owner,
             sessions,
             inspections,
+            recovery: Default::default(),
         })
     }
 
     /// ADR 0044 §4: restart inspection begins only after role startup succeeds.
     pub fn resume_installations(self: &Arc<Self>) {
+        if !self.recovery.begin() {
+            return;
+        }
         let running = self.clone();
         self.inspections.spawn(async move {
             let owner = running.owner.clone();
-            let hosts = running
+            let Ok(Some(hosts)) = running
                 .inspections
                 .blocking(owner, |owner| owner.store().enrolled_hosts().ok())
                 .await
-                .ok()
-                .flatten()
-                .unwrap_or_default();
+            else {
+                return;
+            };
             for host in hosts.into_iter().filter(|host| !host.revoked) {
-                let _ = crate::engine_install_dispatch::resume(
+                if crate::engine_install_dispatch::resume(
                     running.owner.clone(),
                     host.host_id.clone(),
                     install_transport(running.sessions.clone(), host.host_id),
                     &running.inspections,
                 )
-                .await;
+                .await
+                .is_err()
+                {
+                    return;
+                }
             }
+            running.recovery.complete();
         });
     }
 
     async fn run(&self, selector: String, operation: Operation) -> Result<Value, Failure> {
+        if let Operation::EngineInstall(body) = &operation {
+            self.recovery.admit(body, &self.inspections)?;
+        }
         let owner = self.owner.clone();
         let config = matches!(operation, Operation::Config);
         let model_store = matches!(operation, Operation::ModelStore | Operation::Prune(_));

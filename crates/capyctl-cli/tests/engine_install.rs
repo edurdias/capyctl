@@ -811,8 +811,14 @@ async fn printed_preview_digest_can_confirm_through_the_real_management_path() {
     };
     let home = Path::new(&home);
     let state = home.join("state");
-    let app = support::boot(&state).await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut app = support::boot(&state).await;
+    let (_inference, listener) = app
+        .bind_listeners(
+            "127.0.0.1:0".parse().unwrap(),
+            "127.0.0.1:0".parse().unwrap(),
+        )
+        .await
+        .unwrap();
     let address = listener.local_addr().unwrap();
     let router = app.management_router();
     let server =

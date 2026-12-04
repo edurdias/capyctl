@@ -574,8 +574,9 @@ async fn serve_standalone(
     // Owner decision 2026-09-25: `--models-root`, `--model-sources` and
     // `--model-sources-max` win over the environment and the document; the
     // generic overrides win over the document too.
-    let app = roles::start_standalone_with_overrides(state_dir, config, models, engines, overrides)
-        .await?;
+    let mut app =
+        roles::start_standalone_with_overrides(state_dir, config, models, engines, overrides)
+            .await?;
     let management_address = management_override.unwrap_or(app.management_bind());
     // Design §9: `--listen` > CAPYCTL_INFERENCE_ADDR > the document.
     let inference_address = roles::effective_inference_address(app.inference_bind(), listen)?;
@@ -588,13 +589,9 @@ async fn serve_standalone(
     }
     // Design §9: said out loud before the listener accepts connections.
     exposure::warn_if_exposed(inference_address, inference_auth);
-    let listener = tokio::net::TcpListener::bind(inference_address)
-        .await
-        .map_err(|e| roles::listen_failed("inference", inference_address, e))?;
-    // SPEC §16.5: management has its own loopback listener and credential.
-    let management = tokio::net::TcpListener::bind(management_address)
-        .await
-        .map_err(|e| roles::listen_failed("management", management_address, e))?;
+    let (listener, management) = app
+        .bind_listeners(inference_address, management_address)
+        .await?;
     roles::record_management_address(state_dir, management_address);
     let admission = app.admission();
     let (stop, stopped) = tokio::sync::watch::channel(false);
