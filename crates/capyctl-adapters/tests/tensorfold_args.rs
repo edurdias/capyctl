@@ -76,6 +76,8 @@ fn the_command_is_serve_with_the_reserved_settings_rendered() {
         "/var/lib/capyctl/engines/tensorfold/0.6.0/torch_extensions"
     );
     assert_eq!(cmd.env["HF_HUB_OFFLINE"], "1");
+    // T67: the Python adapter always pins both, independently of the role.
+    assert_eq!(cmd.env["TRANSFORMERS_OFFLINE"], "1");
     assert!(!cmd.argv.iter().any(|a| a.contains("key")));
 }
 

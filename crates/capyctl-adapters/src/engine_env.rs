@@ -46,6 +46,19 @@ use capyctl_config::effective::{DomainMemory, DomainPolicy};
 /// the toolchain check, which looks tools up on the same PATH.
 pub use capyctl_config::toolchain::SYSTEM_PATH;
 
+/// SPEC §13.3 / T67: only the two Hub offline switches follow the launch
+/// role's environment. Absence leaves the library default intact.
+pub(crate) fn forward_offline_switches(
+    env: &mut BTreeMap<String, String>,
+    inherited: &dyn Fn(&str) -> Option<String>,
+) {
+    for name in ["HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"] {
+        if let Some(value) = inherited(name) {
+            env.insert(name.into(), value);
+        }
+    }
+}
+
 /// Memory one JIT compile job is budgeted. Each fused-MoE `nvcc`/`cicc` job
 /// held 7 to 9 GB on GB10 (found live 2026-09-25), and the budget was 8 GiB.
 /// Found live 2026-10-09 (SGLang 0.5.21, a model whose Ready charge is about

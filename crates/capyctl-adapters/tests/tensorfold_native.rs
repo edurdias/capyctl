@@ -322,6 +322,8 @@ fn the_closed_environment_holds_exactly_section_5s_names() {
     assert_eq!(env["TENSORFOLD_CUDA_MEMORY_LIMIT_GB"], "30.5");
     assert_eq!(env["TENSORFOLD_NO_UPDATE_CHECK"], "1");
     assert_eq!(env["HF_HUB_OFFLINE"], "1");
+    // T67: native TensorFold does not load Transformers.
+    assert!(!env.contains_key("TRANSFORMERS_OFFLINE"));
     assert_eq!(env["PATH"], capyctl_adapters::engine_env::SYSTEM_PATH);
     assert_eq!(
         env["CUDA_VISIBLE_DEVICES"], "1",

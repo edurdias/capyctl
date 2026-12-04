@@ -269,6 +269,14 @@ After=tailscaled.service
   separate cookies by port, so another web server on the same name and a
   different port receives it.
 
+## Outbound model-hub access
+
+Listener settings control inbound traffic, not whether an engine can contact
+the model hub. To run vLLM or SGLang with a complete local snapshot, set
+`HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` on the launching role.
+Neither setting blocks arbitrary network traffic or changes how CapyCTL
+downloads a declared remote source. See the [per-engine offline rules](configuration.md#offline-model-loading).
+
 ## What is never exposed
 
 - **Management with the admin token.** The management API (deploy, start,
