@@ -65,7 +65,11 @@ Capabilities carried into 0.2.1 (CPU and Fake-engine tests are not qualification
   tracing, LMCache sleep support and fixed memory shares. Native qualification
   of the new capabilities remains pending; CPU and Fake-engine tests are not
   qualification.
-- Linux on x86-64 and ARM64, NVIDIA GPUs.
+- Linux on x86-64 and ARM64, NVIDIA GPUs. The release binaries link glibc
+  dynamically and are built for glibc 2.39 or newer (Ubuntu 24.04 and Debian 13
+  have it; Ubuntu 22.04 and Debian 12 do not, and musl systems such as Alpine
+  cannot run them). The installer checks; see
+  [Requirements](docs/guide/install.md#requirements).
 
 Not there yet:
 

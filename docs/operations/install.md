@@ -152,7 +152,9 @@ capyctl-<version>-linux-<arch>/
   packaging/systemd/user/   user units
   LICENSE                   Apache-2.0 license
   BUILDINFO                 version, commit, dirty flag, toolchain, source date,
-                            embedded runtime manifest digest
+                            embedded runtime manifest digest, and the glibc
+                            versions the binary needs (glibc_required,
+                            glibc_warns_below)
   SHA256SUMS                digest of every file in the directory
 ```
 
@@ -164,6 +166,49 @@ them to its own state directory; see "The managed runtime directory".
 Engines, engine Python environments, model weights and GPU drivers are not in
 the release and are never installed by it. To install an engine yourself, see
 [Install an engine](../guide/install-engines.md).
+
+### The C library the binary needs
+
+The binary links glibc dynamically and is built on Ubuntu 24.04, so it is built
+for **glibc 2.39 or newer**. Ubuntu 24.04 (glibc 2.39) and Debian 13 (2.41)
+have that; Ubuntu 22.04 (2.35), Debian 12 (2.36) and musl systems such as
+Alpine do not. There is no static or older-glibc build.
+
+The number is not written down anywhere in the scripts. `packaging/release.sh`
+reads it from the binary it built (the `GLIBC_<n>` entries of its version
+references, `readelf -V`) and records two values in `BUILDINFO`:
+
+- `glibc_required`: the highest version the dynamic loader insists on. Below
+  it the binary does not start.
+- `glibc_warns_below`: the highest version of any kind. Below it the binary
+  still starts if `glibc_required` is met, but the loader prints
+  ``weak version `GLIBC_<n>' not found`` on every start. This happens when a
+  function from a newer glibc is referenced weakly.
+
+The values depend on the architecture and on the build. In the published 0.2.1
+archives the x86-64 binary has `glibc_required` 2.34 and `glibc_warns_below`
+2.39 (Rust's standard library refers to the glibc 2.39 `pidfd_spawnp` weakly),
+and the ARM64 binary needs 2.39 outright. The reference stops a release for a
+person to decide when it finds a `GLIBC_` version that is not a number, such as
+`GLIBC_PRIVATE`. `scripts/verify-packaging.sh` reads the same references with
+`objdump -p` and fails when `BUILDINFO` records anything else.
+
+`install.sh` reads both values from `BUILDINFO` after it has verified and
+unpacked the download and before it places any file, and compares them with
+the machine's glibc (`getconf GNU_LIBC_VERSION`, then `ldd --version`):
+
+| The machine | The installer |
+|---|---|
+| glibc older than `glibc_required`, or musl | Refuses with one sentence naming both versions, for example `this machine has glibc 2.31, and capyctl <version> needs glibc 2.39 or newer; refusing to install`. Nothing is installed. |
+| glibc from `glibc_required` up to below `glibc_warns_below` | Installs and warns that the loader will print the weak-version message on each start. This is not a supported setup. |
+| glibc at or above `glibc_warns_below` | Installs. |
+| Neither `getconf` nor `ldd` answers | Warns that it cannot tell, and installs. |
+
+An archive whose `BUILDINFO` has no such field (0.2.1 and earlier) is not
+checked against a guessed number, because no single number is right for both
+architectures; the installer runs the downloaded binary once before placing
+anything, and when that fails it says so and names the C library it found. A
+`glibc_required` that is not a version stops the install.
 
 ### Building a release
 
@@ -231,8 +276,9 @@ or a pre-release is installed only by naming it. The installer:
    repository (`CAPYCTL_INSTALL_BASE_URL` names a mirror directory, `https://` or
    `file://`, instead);
 3. refuses to install unless the tarball's SHA-256 matches `SHA256SUMS`, every
-   file in it matches the archive's own `SHA256SUMS`, and the binary reports
-   the requested version;
+   file in it matches the archive's own `SHA256SUMS`, the machine's glibc is
+   not older than the archive's `BUILDINFO` says the binary needs (see "The C
+   library the binary needs"), and the binary reports the requested version;
 4. replaces `<prefix>/bin/capyctl` atomically (a running role keeps its open
    executable) and keeps the units, `LICENSE` and `BUILDINFO` under
    `<prefix>/share/capyctl/`;
