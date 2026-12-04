@@ -4,8 +4,8 @@ Rust controller for managing inference-engine deployments on hardware that canno
 keep all model weights resident. The primary audience is home users and prosumers
 running models on GPU machines they own.
 
-Current phase: 0.2.1 on `main` adds patch fixes for role settings, startup
-ownership and llama.cpp split refusal, plus read-only preflight for supervisors.
+Current phase: 0.2.2 on `release/0.2` adds patch fixes for GPU startup,
+state closure, private creation modes and installer compatibility checks.
 The core 0.2 features remain: web UI, embeddings, typed extraction, tracing,
 LMCache sleep support and fixed memory shares. Live qualification is still
 pending; CPU and Fake-engine tests are not qualification. TensorRT-LLM is not

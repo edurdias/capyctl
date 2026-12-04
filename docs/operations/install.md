@@ -1676,7 +1676,7 @@ tar -C /var/lib/capyctl -czf /var/backups/capyctl-host-$(date +%Y%m%d%H%M).tar.g
   --warning=no-file-ignored host
 
 # Replace the binary (and refresh the installed unit).
-sh install.sh --system --version 0.2.1 --systemd host
+sh install.sh --system --version 0.2.2 --systemd host
 capyctl validate config --file /etc/capyctl/host.yaml
 
 systemctl start capyctl-host                      # re-attaches running engines
