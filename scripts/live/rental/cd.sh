@@ -602,7 +602,8 @@ stage_d() (
         record D optional skip 'No supplied workstation-built feature binary'
         return 0
     fi
-    local pinned=b29a0f402d09b851c0d0f6d7a2f23ceacfefbf46
+    local pinned_file="${BASH_SOURCE[0]%/*}/feature-source-commit" pinned
+    pinned=$(<"$pinned_file")
     if [[ ! -f $SESSION_ROOT/bin/install-feature/source-commit ]] || [[ $(<"$SESSION_ROOT/bin/install-feature/source-commit") != "$pinned" ]]; then
         record D provenance blocked 'Feature binary needs the workstation-verified pinned source-commit manifest'
         return 1
@@ -642,9 +643,8 @@ stage_d() (
     # lock or no-op strict build is substituted for full strict qualification.
     jq '.install.mode = "strict"' "$spec" >"$ROOT/strict-no-lock.json"
     cd_d_negative d-strict-no-lock 'strict mode requires a complete hashed lock' 2 cli engine install --file "$ROOT/strict-no-lock.json" --format json
-    # grammar.rs:605-607 at b29a0f4: Clap refuses --yes without --confirm
-    # before the structured confirmation_required runtime branch is reached.
-    cd_d_negative d-no-digest '--confirm <DIGEST>' 2 cli engine install --file "$spec" --yes --format json
+    # The CLI reports the missing digest as a structured runtime refusal.
+    cd_d_negative d-no-digest confirmation_required 2 cli engine install --file "$spec" --yes --format json
     cd_capture d-preview cli engine install --file "$spec" --format json
     local digest operation destination name path
     digest=$(cd_json "$EVIDENCE/d-preview.out" digest)
@@ -656,14 +656,13 @@ stage_d() (
     # Use a real retained digest with changed bytes, not an invented digest
     # whose absence would test I/O lookup rather than stale confirmation.
     jq '.build.env.OMP_NUM_THREADS = "1"' "$spec" >"$ROOT/changed-description.json"
-    # The pinned CLI rejects the prefixed digest returned by its own preview.
-    # Keep that parser observation separate from the bare-digest stale refusal;
-    # the latter alone cannot prove changed-byte checking.
-    cd_d_negative d-returned-digest-format confirmation_required 2 cli engine install --file "$ROOT/changed-description.json" --confirm "$digest" --yes --format json
+    # The preview's canonical prefixed digest and the accepted bare spelling
+    # must both reach changed-input checking rather than fail format parsing.
+    cd_d_negative d-stale-returned-digest confirmation_stale 2 cli engine install --file "$ROOT/changed-description.json" --confirm "$digest" --yes --format json
     local bare_digest=${digest#sha256:}
     cd_d_negative d-stale-digest confirmation_stale 2 cli engine install --file "$ROOT/changed-description.json" --confirm "$bare_digest" --yes --format json
     cd_d_negative d-malformed-digest confirmation_required 2 cli engine install --file "$spec" --confirm wrong --yes --format json
-    cd_d_negative d-unknown-digest outcome_unknown 2 cli engine install --file "$spec" --confirm 0000000000000000000000000000000000000000000000000000000000000000 --yes --format json
+    cd_d_negative d-unknown-digest confirmation_stale 2 cli engine install --file "$spec" --confirm 0000000000000000000000000000000000000000000000000000000000000000 --yes --format json
     cd_d_negative d-status-unknown operation_not_found 2 cli engine install status 01ARZ3NDEKTSV4RRFFQ69G5FAV --format json
     cd_d_negative d-cancel-unknown operation_not_found 2 cli engine install cancel 01ARZ3NDEKTSV4RRFFQ69G5FAV --format json
     cd_d_negative d-uninstall-unknown operation_not_found 2 cli engine uninstall 01ARZ3NDEKTSV4RRFFQ69G5FAV --format json

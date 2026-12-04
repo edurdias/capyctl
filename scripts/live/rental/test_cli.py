@@ -1,10 +1,10 @@
 """Offline rental argv checks; never download, launch roles, import engines or install.
 
 Override binaries with RENTAL_CLI_BIN_0_1_12, RENTAL_CLI_BIN_0_2_0,
-RENTAL_CLI_BIN_0_2_1 and RENTAL_CLI_BIN_B29A0F4. Otherwise use locally cached
+RENTAL_CLI_BIN_0_2_1 and RENTAL_CLI_BIN_FEATURE. Otherwise use locally cached
 release assets in ~/.cache/capyctl-agent-tmp/rental-session/results/assets
 (or RENTAL_CLI_ASSETS), and the feature binary in
-~/.cache/capyctl-agent-tmp/rental-prep/bin/capyctl. The feature binary needs its
+~/.cache/capyctl-agent-tmp/rental-prep/bin-<source-prefix>/capyctl. The feature binary needs its
 sibling source-commit manifest. Missing binaries/assets skip that version.
 Archives are checksum-verified before extracting only their executable into a
 private temporary directory; no installer script is executed. All subprocesses
@@ -31,6 +31,7 @@ import unittest
 HERE = Path(__file__).resolve().parent
 CATALOG = json.loads((HERE / 'command_catalog.json').read_text())
 CACHE = Path.home() / '.cache' / 'capyctl-agent-tmp'
+FEATURE_COMMIT = (HERE / 'feature-source-commit').read_text().strip()
 CANARY = '--rental-cli-negative-canary'
 TIMEOUT = 5
 REPORT = {}
@@ -394,10 +395,10 @@ class RealParsers(unittest.TestCase):
             if explicit:
                 binary = Path(explicit).expanduser().resolve()
                 self.assertTrue(binary.is_file(), metadata['env'] + ' is not a binary file')
-            elif version == 'b29a0f4':
-                binary = CACHE / 'rental-prep/bin/capyctl'
+            elif version == 'feature':
+                binary = CACHE / f'rental-prep/bin-{FEATURE_COMMIT[:8]}/capyctl'
                 if not binary.is_file():
-                    self.skipTest('no locally supplied b29a0f4 binary')
+                    self.skipTest('no locally supplied feature binary')
             else:
                 assets = Path(os.environ.get('RENTAL_CLI_ASSETS',
                               str(CACHE / 'rental-session/results/assets'))) / version
@@ -407,11 +408,11 @@ class RealParsers(unittest.TestCase):
                 binary = root / 'capyctl'
                 buildinfo = extract_binary(assets, version, binary)
             source_commit = None
-            if version == 'b29a0f4':
+            if version == 'feature':
                 manifest = binary.with_name('source-commit')
                 self.assertTrue(manifest.is_file(), 'feature binary needs sibling source-commit')
                 source_commit = manifest.read_text().strip()
-                self.assertEqual(source_commit, metadata['source_commit'])
+                self.assertEqual(source_commit, FEATURE_COMMIT)
             env = isolated_environment(root)
             fixtures(root)
             placeholder = CATALOG['path_placeholder']
@@ -440,7 +441,7 @@ class RealParsers(unittest.TestCase):
                 code, output = invoke({'id': 'fingerprint', 'argv': ['version']})
                 report['version'] = output.strip()
                 self.assertEqual(code, 0, output)
-                expected = '0.2.0' if version == 'b29a0f4' else version
+                expected = metadata['version'] if version == 'feature' else version
                 self.assertIn('capyctl ' + expected, output)
                 for row in CATALOG['commands']:
                     if version not in row['versions']:
@@ -453,14 +454,14 @@ class RealParsers(unittest.TestCase):
                             report['commands'].append({'id': row['id'], 'argv': row['argv'],
                                                        'exit': code, 'mode': 'version-only'})
                             continue
-                        if row.get('probe') == 'parser-refusal':
-                            # --help suppresses required-argument checks. Invoke
-                            # these exact vectors: Clap rejects them before any I/O.
+                        if row.get('probe') == 'command-refusal':
+                            # --help can bypass validation. Exercise the exact
+                            # inert refusal vector, including structured output.
                             code, output = invoke(row)
                             self.assertEqual(code, row['expected_exit'], output)
                             self.assertIn(row['error'], output)
                             report['commands'].append({'id': row['id'], 'argv': row['argv'],
-                                                       'exit': code, 'mode': 'actual-parser-refusal'})
+                                                       'exit': code, 'mode': 'actual-command-refusal'})
                             continue
                         # Canary BEFORE --help: help must not hide unknown argv.
                         bad_code, bad_output = invoke(row, [CANARY, '--help'])
@@ -482,7 +483,7 @@ class RealParsers(unittest.TestCase):
                                                    'exit': code, 'mode': 'expected-parser-rejection'})
                         self.assertEqual(code, 2, output)
                         self.assertIn(row['error'], output)
-                if version == 'b29a0f4':
+                if version == 'feature':
                     # The pinned --preview/no-host/no-confirm branch only loads
                     # the description and compiles a plan. HostFacts are lexical
                     # fixtures, not qualification of an actual Python runtime.
@@ -520,8 +521,8 @@ class RealParsers(unittest.TestCase):
     def test_release_0_2_1(self):
         self.check_version('0.2.1')
 
-    def test_feature_b29a0f4(self):
-        self.check_version('b29a0f4')
+    def test_feature(self):
+        self.check_version('feature')
 
 
 if __name__ == '__main__':

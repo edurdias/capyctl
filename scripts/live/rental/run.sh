@@ -194,7 +194,8 @@ fi
 unset GH_TOKEN
 if [ "$WITH_INSTALL" = 1 ]; then
   [ -x "$FEATURE" ] && [ -f "$(dirname "$FEATURE")/source-commit" ] || { echo 'Feature binary and sibling source-commit required; see PLAN.md'; exit 1; }
-  grep -qx b29a0f402d09b851c0d0f6d7a2f23ceacfefbf46 "$(dirname "$FEATURE")/source-commit" || { echo 'Feature commit differs from prepared description'; exit 1; }
+  FEATURE_COMMIT=$(<"$HERE/feature-source-commit")
+  grep -qx "$FEATURE_COMMIT" "$(dirname "$FEATURE")/source-commit" || { echo 'Feature commit differs from prepared description'; exit 1; }
   # Run before any SSH action. This repeats the private local protocol audit;
   # PLAN.md also requires it before creating a billable machine.
   python3 "$HERE/install_audit.py" --binary "$FEATURE" --out "$OUT/installer-local-audit.json" || {
@@ -247,7 +248,7 @@ if [ "$EXISTING" = 0 ]; then image_preflight; fi
 if [ "$EXISTING" = 0 ]; then ROOT_OWNED=1; fi
 timeout --kill-after=2 30 "${SSH[@]}" "umask 077; mkdir -m 700 -p \"\$HOME/$REMOTE/live\" \"\$HOME/$REMOTE/assets\""
 # A stable settings file is part of resume identity; never silently switch versions/options.
-HARNESS=(remote.sh session.py probe.py reboot.py ab.sh cd.sh install-description.json)
+HARNESS=(remote.sh session.py probe.py reboot.py ab.sh cd.sh install-description.json feature-source-commit)
 HARNESS_SHA=$(cd "$HERE" && sha256sum run.sh install_audit.py "${HARNESS[@]}" | sha256sum | cut -d' ' -f1)
 ASSETS_SHA=$(cd "$OUT/assets" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
 INSTANCE_SHA=$(printf %s "$INSTANCE" | sha256sum | cut -d' ' -f1)

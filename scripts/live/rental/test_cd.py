@@ -253,7 +253,7 @@ cd_c_arm ''' + engine + " " + offline, root)
             root = Path(directory)
             feature = root / "bin" / "install-feature"
             feature.mkdir(parents=True)
-            (feature / "source-commit").write_text("b29a0f402d09b851c0d0f6d7a2f23ceacfefbf46\n")
+            (feature / "source-commit").write_text(SCRIPT.with_name("feature-source-commit").read_text())
             result = self.shell('''
 export INSTALL_BIN=/bin/true SG_ENV="$SESSION_ROOT/managed-env"
 record() { printf '%s\\t%s\\t%s\\t%s\\n' "$@"; }

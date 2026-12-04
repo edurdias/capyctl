@@ -10,9 +10,9 @@
     "0.2.1": {
       "env": "RENTAL_CLI_BIN_0_2_1"
     },
-    "b29a0f4": {
-      "env": "RENTAL_CLI_BIN_B29A0F4",
-      "source_commit": "b29a0f402d09b851c0d0f6d7a2f23ceacfefbf46"
+    "feature": {
+      "env": "RENTAL_CLI_BIN_FEATURE",
+      "version": "0.2.1"
     }
   },
   "path_placeholder": "/home/me/rental",
@@ -38,7 +38,7 @@
         "0.1.12",
         "0.2.0",
         "0.2.1",
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "version"
@@ -53,7 +53,7 @@
         "0.1.12",
         "0.2.0",
         "0.2.1",
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "--version"
@@ -69,7 +69,7 @@
         "0.1.12",
         "0.2.0",
         "0.2.1",
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "start",
@@ -91,7 +91,7 @@
         "0.1.12",
         "0.2.0",
         "0.2.1",
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "list",
@@ -110,7 +110,7 @@
         "0.1.12",
         "0.2.0",
         "0.2.1",
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "list",
@@ -128,7 +128,7 @@
         "0.1.12",
         "0.2.0",
         "0.2.1",
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "status",
@@ -146,7 +146,7 @@
         "0.1.12",
         "0.2.0",
         "0.2.1",
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "status",
@@ -166,7 +166,7 @@
         "0.1.12",
         "0.2.0",
         "0.2.1",
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "status",
@@ -185,7 +185,7 @@
         "0.1.12",
         "0.2.0",
         "0.2.1",
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "inspect",
@@ -203,7 +203,7 @@
         "0.1.12",
         "0.2.0",
         "0.2.1",
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "inspect",
@@ -223,7 +223,7 @@
         "0.1.12",
         "0.2.0",
         "0.2.1",
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "inspect",
@@ -242,7 +242,7 @@
         "0.1.12",
         "0.2.0",
         "0.2.1",
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "inspect",
@@ -261,7 +261,7 @@
         "0.1.12",
         "0.2.0",
         "0.2.1",
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "inspect",
@@ -279,7 +279,7 @@
         "0.1.12",
         "0.2.0",
         "0.2.1",
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "inspect",
@@ -299,7 +299,7 @@
         "0.1.12",
         "0.2.0",
         "0.2.1",
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "inspect",
@@ -318,7 +318,7 @@
         "0.1.12",
         "0.2.0",
         "0.2.1",
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "engine",
@@ -338,7 +338,7 @@
         "0.1.12",
         "0.2.0",
         "0.2.1",
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "engine",
@@ -360,7 +360,7 @@
         "0.1.12",
         "0.2.0",
         "0.2.1",
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "engine",
@@ -381,7 +381,7 @@
         "0.1.12",
         "0.2.0",
         "0.2.1",
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "deploy",
@@ -400,7 +400,7 @@
         "0.1.12",
         "0.2.0",
         "0.2.1",
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "deploy",
@@ -421,7 +421,7 @@
         "0.1.12",
         "0.2.0",
         "0.2.1",
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "start",
@@ -440,7 +440,7 @@
         "0.1.12",
         "0.2.0",
         "0.2.1",
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "stop",
@@ -458,7 +458,7 @@
         "0.1.12",
         "0.2.0",
         "0.2.1",
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "park",
@@ -476,7 +476,7 @@
         "0.1.12",
         "0.2.0",
         "0.2.1",
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "drain",
@@ -490,7 +490,8 @@
     {
       "id": "preflight_format",
       "versions": [
-        "0.2.1"
+        "0.2.1",
+        "feature"
       ],
       "argv": [
         "preflight",
@@ -506,7 +507,8 @@
     {
       "id": "preflight_json",
       "versions": [
-        "0.2.1"
+        "0.2.1",
+        "feature"
       ],
       "argv": [
         "preflight",
@@ -524,7 +526,7 @@
         "0.1.12",
         "0.2.0",
         "0.2.1",
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "engine",
@@ -543,7 +545,7 @@
         "0.1.12",
         "0.2.0",
         "0.2.1",
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "engine",
@@ -561,7 +563,7 @@
         "0.1.12",
         "0.2.0",
         "0.2.1",
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "delete",
@@ -580,7 +582,7 @@
         "0.1.12",
         "0.2.0",
         "0.2.1",
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "engine",
@@ -595,7 +597,7 @@
     {
       "id": "engine_installs",
       "versions": [
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "engine",
@@ -609,7 +611,7 @@
     {
       "id": "engine_installs_format",
       "versions": [
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "engine",
@@ -625,7 +627,7 @@
     {
       "id": "engine_installs_json",
       "versions": [
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "engine",
@@ -640,7 +642,7 @@
     {
       "id": "install_preview_format",
       "versions": [
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "engine",
@@ -658,7 +660,7 @@
     {
       "id": "install_preview_json",
       "versions": [
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "engine",
@@ -675,7 +677,7 @@
     {
       "id": "install_local_preview_format",
       "versions": [
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "engine",
@@ -694,7 +696,7 @@
     {
       "id": "install_local_preview_json",
       "versions": [
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "engine",
@@ -711,11 +713,11 @@
     },
     {
       "id": "install_no_digest_format",
-      "probe": "parser-refusal",
+      "probe": "command-refusal",
       "expected_exit": 2,
-      "error": "--confirm <DIGEST>",
+      "error": "confirmation_required",
       "versions": [
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "engine",
@@ -733,11 +735,11 @@
     },
     {
       "id": "install_no_digest_json",
-      "probe": "parser-refusal",
+      "probe": "command-refusal",
       "expected_exit": 2,
-      "error": "--confirm <DIGEST>",
+      "error": "confirmation_required",
       "versions": [
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "engine",
@@ -755,7 +757,7 @@
     {
       "id": "install_confirm_format",
       "versions": [
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "engine",
@@ -776,7 +778,7 @@
     {
       "id": "install_confirm_json",
       "versions": [
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "engine",
@@ -796,7 +798,7 @@
     {
       "id": "install_status",
       "versions": [
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "engine",
@@ -813,7 +815,7 @@
     {
       "id": "install_status_format",
       "versions": [
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "engine",
@@ -832,7 +834,7 @@
     {
       "id": "install_status_json",
       "versions": [
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "engine",
@@ -850,7 +852,7 @@
     {
       "id": "install_cancel_format",
       "versions": [
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "engine",
@@ -869,7 +871,7 @@
     {
       "id": "install_cancel_json",
       "versions": [
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "engine",
@@ -887,7 +889,7 @@
     {
       "id": "uninstall_preview_format",
       "versions": [
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "engine",
@@ -904,7 +906,7 @@
     {
       "id": "uninstall_preview_json",
       "versions": [
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "engine",
@@ -920,7 +922,7 @@
     {
       "id": "uninstall_confirm_format",
       "versions": [
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "engine",
@@ -940,7 +942,7 @@
     {
       "id": "uninstall_confirm_json",
       "versions": [
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "engine",
@@ -959,7 +961,7 @@
     {
       "id": "install_strict_no_lock",
       "versions": [
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "engine",
@@ -977,7 +979,7 @@
     {
       "id": "install_stale_confirm",
       "versions": [
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "engine",
@@ -1023,7 +1025,7 @@
         "0.1.12",
         "0.2.0",
         "0.2.1",
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "drain",
@@ -1040,8 +1042,7 @@
       "id": "preflight_is_not_in_old_releases",
       "versions": [
         "0.1.12",
-        "0.2.0",
-        "b29a0f4"
+        "0.2.0"
       ],
       "argv": [
         "preflight",
@@ -1076,7 +1077,7 @@
     {
       "id": "watch_is_status_polling_not_a_flag",
       "versions": [
-        "b29a0f4"
+        "feature"
       ],
       "argv": [
         "engine",

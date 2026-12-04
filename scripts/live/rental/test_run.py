@@ -355,7 +355,7 @@ if args.endswith(' complete c'):
         binary = feature / 'capyctl'
         binary.write_text('#!/bin/sh\nexit 2\n')
         binary.chmod(0o700)
-        (feature / 'source-commit').write_text('b29a0f402d09b851c0d0f6d7a2f23ceacfefbf46\n')
+        (feature / 'source-commit').write_text((HERE / 'feature-source-commit').read_text())
         result = self.run_driver('--only-d', '--install-binary', str(binary))
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('Local installer protocol audit failed', result.stdout + result.stderr)

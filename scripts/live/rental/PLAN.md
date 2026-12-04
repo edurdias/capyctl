@@ -160,28 +160,40 @@ the result records the public source and exact revision. This small model keeps
 ### Optional feature binary, built on the workstation before renting
 
 I do not ship unreleased engine installation as a 0.2.x feature. D uses PR #357's
-`feat/engine-install-spec` commit
-`b29a0f402d09b851c0d0f6d7a2f23ceacfefbf46` and a separate state/config/home.
+`feat/engine-install-spec` commit recorded once in `feature-source-commit`,
+with separate state/config/home. The runner and parser audit read that same pin.
 On this x86_64 workstation, with the repository's pinned Rust and protoc already
 available, I prepare it without changing the active checkout:
 
 ```bash
-FEATURE_ROOT="$PWD/target/rental-feature"
-mkdir -p "$FEATURE_ROOT/bin"
-git worktree add --detach "$FEATURE_ROOT/source" b29a0f402d09b851c0d0f6d7a2f23ceacfefbf46
-(cd "$FEATURE_ROOT/source" && CARGO_TARGET_DIR="$FEATURE_ROOT/build" \
-  RUSTFLAGS="--remap-path-prefix=$HOME=/home/me" \
-  cargo build --release --locked -p capyctl-cli --target x86_64-unknown-linux-gnu)
-cp "$FEATURE_ROOT/build/x86_64-unknown-linux-gnu/release/capyctl" "$FEATURE_ROOT/bin/capyctl"
-printf '%s\n' b29a0f402d09b851c0d0f6d7a2f23ceacfefbf46 >"$FEATURE_ROOT/bin/source-commit"
-sha256sum "$FEATURE_ROOT/bin/capyctl"
+set -euo pipefail
+umask 022
+FEATURE_COMMIT=$(cat scripts/live/rental/feature-source-commit)
+FEATURE_ROOT=$(mktemp -d "$HOME/.cache/capyctl-agent-tmp/rental-build-${FEATURE_COMMIT:0:8}-XXXXXX")
+FEATURE_BIN="$HOME/.cache/capyctl-agent-tmp/rental-prep/bin-${FEATURE_COMMIT:0:8}"
+mkdir -p "$FEATURE_BIN"
+git worktree add --detach "$FEATURE_ROOT/source" "$FEATURE_COMMIT"
+(cd "$FEATURE_ROOT/source/web" && \
+  npm_config_cache="$FEATURE_ROOT/npm-cache" npm ci --no-audit --no-fund && npm run build)
+(cd "$FEATURE_ROOT/source" && \
+  export RUSTFLAGS="--remap-path-prefix=$HOME=/home/me" CAPYCTL_BUILD_COMMIT="$FEATURE_COMMIT" && \
+  /usr/bin/flock /tmp/capyctl-ci-lane4.lock env CARGO_TARGET_DIR="$FEATURE_ROOT/build" \
+    taskset -c 16-23 cargo build --release --locked -p capyctl-cli)
+cp "$FEATURE_ROOT/build/release/capyctl" "$FEATURE_BIN/capyctl"
+printf '%s\n' "$FEATURE_COMMIT" >"$FEATURE_BIN/source-commit"
+(cd "$FEATURE_BIN" && sha256sum capyctl >capyctl.sha256)
+{ rustc -Vv; protoc --version; } >"$FEATURE_BIN/compiler.txt"
+rm -rf -- "$FEATURE_ROOT/build"
 ```
 
 I check its ELF interpreter/glibc requirements against the chosen Ubuntu image
 before billing, retain the compiler version and binary SHA-256, and supply
-`--install-binary "$FEATURE_ROOT/bin/capyctl"`. I never build Rust on the rental.
-The pinned description is `install-description.json`; a new feature commit
-requires a fresh description/interface review, not silently changing the pin.
+`--install-binary "$FEATURE_BIN/capyctl"`. I never build Rust on the rental.
+The pinned description is `install-description.json`. Its schema, build-env
+names, exact interpreter, package/index and standard-mode limits must be checked
+against that commit's configuration types and guide. A real local preview and
+admission audit verify the interface before billing; a receipt is not GPU
+qualification.
 
 ## Start, resume and cleanup
 
@@ -258,7 +270,7 @@ systemd-run --user --unit="capyctl-rental-$RUN_ID" --collect \
   --release-version 0.2.1 --local-assets "$ASSETS" \
   --reboot-mode guest --instance "$INSTANCE_UUID" --max-seconds "$RUNNER_SECONDS"
 # Optional arguments, selected on the first invocation:
-# --adopt --install-binary "$HOME/.cache/capyctl-agent-tmp/rental-prep/bin/capyctl"
+# --adopt --install-binary "$HOME/.cache/capyctl-agent-tmp/rental-prep/bin-${FEATURE_COMMIT:0:8}/capyctl"
 ```
 
 For a cheap image-only validation, I keep the same creation auto-delete guard
@@ -362,11 +374,11 @@ the cumulative allowance to $20. This preparation does not authorize a rental.
 ASSETS=/var/tmp/capyctl-webui/release-0.2.1
 RUN_ID=$(date -u +%Y%m%dT%H%M%S)
 OUT_NEW="$HOME/.cache/capyctl-agent-tmp/rental-session/results-cd-$RUN_ID"
-FEATURE_BINARY="$HOME/.cache/capyctl-agent-tmp/rental-prep/bin/capyctl"
+FEATURE_COMMIT=$(cat scripts/live/rental/feature-source-commit)
+FEATURE_BINARY="$HOME/.cache/capyctl-agent-tmp/rental-prep/bin-${FEATURE_COMMIT:0:8}/capyctl"
 scripts/live/rental/run.sh --dry-run --only-cd --release-version 0.2.1 \
   --local-assets "$ASSETS" --install-binary "$FEATURE_BINARY"
-# Must pass before the creation block. The currently pinned b29a0f4 build fails;
-# do not create another rental until its confirmation protocol is corrected.
+# Must pass before the creation block; never bypass a failed audit.
 python3 scripts/live/rental/install_audit.py --binary "$FEATURE_BINARY" \
   --out "$HOME/.cache/capyctl-agent-tmp/rental-prep/installer-local-audit.json" || exit 1
 DEADLINE_EPOCH=$(($(date +%s) + 10200))
@@ -432,23 +444,32 @@ under test is still built by D. Optional sandbox checks that require an already
 installed SGLang environment are recorded as blocked rather than preparing one.
 Results identify a separate session and do not import A, B or C evidence.
 
-Before renting, run the real local-role audit below. It exercises previews,
-digest/refusal cases, cancelled previews and unknown operations without
-starting an engine or a build. It writes actual stdout, stderr and exit status.
-The role has private state and loopback ports; its recorded child identity is
-checked before shutdown, and the temporary root is removed. This is a
-compatibility check, not GPU qualification. The driver repeats it before SSH.
+Before renting, run the real local-role audit below. The ordinary audit checks
+previews, both confirmation-digest spellings, refusal cases and cancelled
+previews without starting a build. `--exercise-jobs` additionally confirms two
+fresh plans, observes admitted jobs, requests uninstall while active, cancels
+and verifies the uncharged terminal state, then previews and confirms removal
+of the cancelled job's files. No engine is started. Every command's stdout,
+stderr and exit status are retained.
 
-**Do not rent with the currently pinned feature build.** Its preview returns
-`sha256:<64 hex characters>`, but its CLI accepts only 64 bare characters.
-The service then rejects that bare spelling as stale even for unchanged input.
-Neither spelling can confirm the installation. The local audit reports this
-and exits nonzero. Correct the product build and explicitly update its source
-pin before proceeding; do not bypass confirmation with an HTTP request.
+The role has private state and loopback ports. It owns a new process session;
+cleanup checks the role's child identity and each remaining session member's
+start time before sending an individual signal. Temporary state is removed.
+This checks the actual installer control flow, not GPU qualification or a full
+engine installation. The driver repeats the ordinary audit before SSH.
+
+Use the exact Python 3.12.12 interpreter for an unchanged-description audit.
+If the selected local interpreter differs, the audit reports its real version
+and the effective description hash rather than inventing interpreter facts.
+Canonical `sha256:<lowercase hex>` digests and bare lowercase hex are accepted;
+changed bytes and unknown valid digests must reach `confirmation_stale`.
 
 ```bash
-FEATURE_BINARY="$HOME/.cache/capyctl-agent-tmp/rental-prep/bin/capyctl"
+FEATURE_COMMIT=$(cat scripts/live/rental/feature-source-commit)
+FEATURE_BINARY="$HOME/.cache/capyctl-agent-tmp/rental-prep/bin-${FEATURE_COMMIT:0:8}/capyctl"
+PYTHON_3_12_12=$(uv python find 3.12.12)
 python3 scripts/live/rental/install_audit.py --binary "$FEATURE_BINARY" \
+  --python "$PYTHON_3_12_12" --exercise-jobs \
   --out "$HOME/.cache/capyctl-agent-tmp/rental-prep/installer-local-audit.json" || exit 1
 bash scripts/live/rental/run.sh --dry-run --only-d \
   --install-binary "$FEATURE_BINARY" --max-seconds 5400
@@ -478,7 +499,7 @@ systemd-run --user --unit="capyctl-rental-d-$RUN_ID" --collect \
 ```
 
 No `--persistent-reboot`, `--adopt` or local release archives are needed.
-After the product blocker is fixed, allow roughly 20–40 minutes ($1.10–$2.20 at
+Allow roughly 20–40 minutes ($1.10–$2.20 at
 $3.30/hour); installation resolution, downloads and compilation remain live
 observations. The runner has a 90-minute cap and the independent deletion
 deadline includes provisioning.
@@ -564,7 +585,7 @@ Before renting I also run the bundled parser audit on this workstation:
 
 ```bash
 RENTAL_CLI_ASSETS="$HOME/.cache/capyctl-agent-tmp/rental-session/results/assets" \
-RENTAL_CLI_BIN_B29A0F4="$HOME/.cache/capyctl-agent-tmp/rental-prep/bin/capyctl" \
+RENTAL_CLI_BIN_FEATURE="$HOME/.cache/capyctl-agent-tmp/rental-prep/bin-${FEATURE_COMMIT:0:8}/capyctl" \
 RENTAL_CLI_RESULTS="$OUT/cli-parser-results.json" \
   python3 -m unittest discover -s scripts/live/rental -p test_cli.py -v
 ```
