@@ -10,6 +10,7 @@ import signal
 import socket
 import subprocess
 import sys
+import stat
 import time
 import uuid
 
@@ -163,6 +164,27 @@ def state_matches(value, expected):
     return True
 
 
+def idle_seconds(root):
+    """Keep progress from readable files even while installer caches disappear."""
+    newest = None
+    root = Path(root)
+    for directory, dirs, names in os.walk(root):
+        if Path(directory) == root:
+            dirs[:] = [name for name in dirs if name != "export"]
+        for name in names:
+            if name.startswith("export-cache.json"):
+                continue
+            try:
+                st = (Path(directory) / name).stat(follow_symlinks=False)
+            except FileNotFoundError:
+                # uv atomically renames/removes cache entries during installs.
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            newest = st.st_mtime if newest is None else max(newest, st.st_mtime)
+    return 0 if newest is None else max(0, int(time.time() - newest))
+
+
 def redact(text, homes=(), hosts=()):
     for home in sorted(set(homes), key=len, reverse=True):
         if home:
@@ -191,8 +213,8 @@ def export(root):
     for name in ("session.json", "created.json", "settings.env"):
         if (root / name).is_file():
             sources[name] = root / name
-    # Never descend into engine environments or installer caches for three known manifest names.
-    for name in ("namespace.json", "cleanup.json", "mutations.txt"):
+    # Only known namespace evidence and terminal markers, never engine environments.
+    for name in ("namespace.json", "cleanup.json", "mutations.txt", "arm.exit"):
         for pattern in (f"c/*/{name}", f"d/{name}"):
             for path in root.glob(pattern):
                 sources[str(Path("cleanup-manifests") / path.relative_to(root))] = path
@@ -322,7 +344,7 @@ def terminate_worker(path, seconds=15):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=("init", "next", "complete", "arm", "resume", "verify", "snapshot", "export", "record", "capture-status", "pid-record", "pid-alive", "stop-worker", "assets-check", "manifest-check", "manifest-namespace", "redact"))
+    parser.add_argument("command", choices=("init", "next", "complete", "arm", "resume", "verify", "snapshot", "export", "record", "capture-status", "pid-record", "pid-alive", "stop-worker", "assets-check", "manifest-check", "manifest-namespace", "redact", "state-check", "idle"))
     parser.add_argument("root")
     parser.add_argument("args", nargs="*")
     a = parser.parse_args()
@@ -332,6 +354,19 @@ def main():
                          [os.environ.get("RENTAL_REDACT_TARGET", ""), os.environ.get("RENTAL_REDACT_TARGET", "").split("@")[-1]]), flush=True)
         return
     root = Path(a.root)
+    if a.command == "idle":
+        print(idle_seconds(root))
+        return
+    if a.command == "state-check":
+        try:
+            value = json.loads(root.read_text())
+            if not isinstance(value, dict):
+                raise ValueError("deployment status is not an object")
+            matches = state_matches(value, a.args[0])
+        except (ValueError, OSError, TypeError, AttributeError) as error:
+            print(f"Invalid deployment status: {error}", file=sys.stderr)
+            sys.exit(2)
+        sys.exit(0 if matches else 1)
     file = root / "session.json"
     if a.command == "assets-check":
         print(verify_assets(root, a.args[0]))

@@ -453,6 +453,15 @@ class RealParsers(unittest.TestCase):
                             report['commands'].append({'id': row['id'], 'argv': row['argv'],
                                                        'exit': code, 'mode': 'version-only'})
                             continue
+                        if row.get('probe') == 'parser-refusal':
+                            # --help suppresses required-argument checks. Invoke
+                            # these exact vectors: Clap rejects them before any I/O.
+                            code, output = invoke(row)
+                            self.assertEqual(code, row['expected_exit'], output)
+                            self.assertIn(row['error'], output)
+                            report['commands'].append({'id': row['id'], 'argv': row['argv'],
+                                                       'exit': code, 'mode': 'actual-parser-refusal'})
+                            continue
                         # Canary BEFORE --help: help must not hide unknown argv.
                         bad_code, bad_output = invoke(row, [CANARY, '--help'])
                         self.assertEqual(bad_code, 2, 'Cannot safely validate with help: ' + bad_output)

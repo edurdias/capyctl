@@ -16,7 +16,7 @@ STAGES = '''
 stage_t_ok() { echo fine; }
 stage_t_fail() { echo broken; return 7; }
 stage_t_selfterm() { kill -TERM "$BASHPID"; sleep 5; }
-stage_t_hang() { sleep 300 & echo $! >"$ROOT/childpid"; : >"$ROOT/started"; wait; }
+stage_t_hang() { sleep 300 & child=$!; echo "$child" >"$ROOT/childpid"; python3 "$HERE/session.py" pid-record "$ROOT/child.json" "$child"; : >"$ROOT/started"; wait; }
 '''
 
 
@@ -33,17 +33,17 @@ def alive(pid):
         return False
 
 
-def ours(pid, mention):
-    """True for a live process of this user, above pid 1, whose command line names `mention`.
-
-    killpg(1, sig) is kill(-1, sig): every process this user owns. Nothing is
-    signalled unless its id is an integer above 1 and it is verifiably a
-    process this test started.
-    """
+def ours(identity, mention):
+    """Only the process this test recorded, never a reused pid or group 1."""
+    pid = identity['pid']
     if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 1 or pid == os.getpid():
         return False
     try:
         if Path(f'/proc/{pid}').stat().st_uid != os.geteuid():
+            return False
+        if Path('/proc/sys/kernel/random/boot_id').read_text().strip() != identity['boot']:
+            return False
+        if Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19] != identity['ticks']:
             return False
         command = Path(f'/proc/{pid}/cmdline').read_bytes().replace(b'\0', b' ').decode(errors='replace')
     except OSError:
@@ -51,13 +51,14 @@ def ours(pid, mention):
     return mention in command
 
 
-def kill_group(pid, mention):
-    # Only a group this test's own worker leads, never our own group.
-    if ours(pid, mention) and os.getpgid(pid) == pid != os.getpgrp():
-        try:
+def kill_group(identity, mention):
+    pid = identity['pid']
+    try:
+        # Only a group our recorded worker leads, never our own or group 1.
+        if ours(identity, mention) and os.getpgid(pid) == pid != os.getpgrp():
             os.killpg(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+    except ProcessLookupError:
+        pass
 
 
 def until(condition, seconds=15):
@@ -89,16 +90,13 @@ class WorkerProtocol(unittest.TestCase):
     def reap(self):
         worker = self.root / 'worker.json'
         if worker.exists():
-            kill_group(json.loads(worker.read_text())['pid'], str(self.root))
-        child = self.root / 'childpid'
+            kill_group(json.loads(worker.read_text()), str(self.root))
+        child = self.root / 'child.json'
         if child.exists():
-            try:
-                pid = int(child.read_text())
-            except ValueError:
-                return
-            if ours(pid, 'sleep'):
+            identity = json.loads(child.read_text())
+            if ours(identity, 'sleep'):
                 try:
-                    os.kill(pid, signal.SIGKILL)
+                    os.kill(identity['pid'], signal.SIGKILL)
                 except ProcessLookupError:
                     pass
 
@@ -172,8 +170,9 @@ class WorkerProtocol(unittest.TestCase):
         self.assertTrue(until((self.root / 'started').exists))
         running = self.remote('status', 't-hang')
         self.assertEqual((running.returncode, running.stdout.strip()), (0, 'running'))
-        pid = json.loads((self.root / 'worker.json').read_text())['pid']
-        kill_group(pid, str(self.root))
+        identity = json.loads((self.root / 'worker.json').read_text())
+        pid = identity['pid']
+        kill_group(identity, str(self.root))
         self.assertTrue(until(lambda: not alive(pid)))
         for _ in range(2):
             status = self.remote('status', 't-hang')
@@ -236,6 +235,29 @@ class WorkerProtocol(unittest.TestCase):
         (self.root / 'results/progress.out').write_text('x')
         busy = int(self.remote('idle').stdout)
         self.assertLess(busy, 60)
+
+    def test_library_ready_checks_real_state_and_distinguishes_checker_errors(self):
+        env = self.env | {'ROOT': str(self.root), 'SESSION_ROOT': str(self.root),
+                          'EVIDENCE': str(self.root / 'results'), 'BIN': '/bin/false',
+                          'HF_HUB_OFFLINE': '1'}
+        script = '''
+source "$1" library
+[[ $BIN == /bin/false && $HF_HUB_OFFLINE == 1 ]] || exit 98
+cli() { if [[ $* == *--format* ]]; then cat "$ROOT/status.json"; else echo ready-text; fi; }
+sleep() { echo unexpected-sleep >&2; return 99; }
+ready deployment checked ready 1
+'''
+        for value, code in (('{"observed_state":"ready","ready_instances":1}', 0),
+                            ('{"observed_state":"failed","ready_instances":0}', 1),
+                            ('not-json', 2)):
+            with self.subTest(value=value):
+                (self.root / 'status.json').write_text(value)
+                result = subprocess.run(['bash', '-c', script, 'test', str(self.root / 'live/remote.sh')],
+                                        env=env, text=True, capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                self.assertNotIn('unexpected-sleep', result.stderr)
+                if code == 2:
+                    self.assertIn('Status checker failed', result.stderr)
 
     def test_stall_keeps_process_tree_and_records_an_invalid_row(self):
         self.pend('t-hang')

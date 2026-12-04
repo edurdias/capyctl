@@ -2,7 +2,11 @@
 # Internal remote entry point. run.sh owns SSH, deadlines, collection and reboots.
 set -euo pipefail
 umask 077
-HERE=$(cd "$(dirname "$0")" && pwd)
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# Namespace runners source the original definitions without reinitializing
+# their already verified environment. Never serialize shell functions: older
+# Bash versions relocate conditional heredocs when printing `declare -f`.
+if [[ ${1:-} != library ]]; then
 ROOT=$(cd "$HERE/.." && pwd)
 SESSION_ROOT=$ROOT
 ORIGINAL_HOME=${ORIGINAL_HOME:-$HOME}
@@ -32,6 +36,7 @@ export PATH=$SESSION_ROOT/cuda/bin:$SESSION_ROOT/cuda-env/bin:$PATH
 export LD_LIBRARY_PATH=$SESSION_ROOT/cuda/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 export SESSION_PYTHON=$SESSION_ROOT/cuda-env/bin/python3
 mkdir -p "$ROOT/home" "$ROOT/home/run" "$ROOT/tmp" "$ROOT/cache" "$ROOT/results" "$ROOT/config"
+fi
 session() { python3 "$SESSION_ROOT/live/session.py" "$1" "$SESSION_ROOT" "${@:2}"; }
 cli() { "$BIN" --config "$ROOT/config/standalone.yaml" --state-dir "$ROOT/state" "$@"; }
 record() { session record "$@"; }
@@ -82,18 +87,18 @@ role_down() {
   return 1
 }
 ready() {
-  local name=$1 label=$2 expected=${3:-ready} n
-  for ((n=0; n<120; n++)); do
+  local name=$1 label=$2 expected=${3:-ready} attempts=${4:-120} n rc
+  for ((n=0; n<attempts; n++)); do
     if cli status deployment "$name" --format json >"$EVIDENCE/$label-status.json" 2>"$EVIDENCE/$label-status-error.txt"; then
-      if python3 - "$EVIDENCE/$label-status.json" "$expected" <<'PY'
-import json, os, sys
-sys.path.insert(0, os.environ["SESSION_ROOT"] + "/live")
-import session
-raise SystemExit(0 if session.state_matches(json.load(open(sys.argv[1])), sys.argv[2].lower()) else 1)
-PY
-      then cli status deployment "$name" >"$EVIDENCE/$label-status.txt"; return; fi
+      rc=0
+      python3 "$SESSION_ROOT/live/session.py" state-check "$EVIDENCE/$label-status.json" "$expected" || rc=$?
+      case $rc in
+        0) cli status deployment "$name" >"$EVIDENCE/$label-status.txt"; return ;;
+        1) ;; # Valid state, not the requested state yet.
+        *) echo "Status checker failed (exit $rc), not an engine-state observation" >&2; return "$rc" ;;
+      esac
     fi
-    sleep 5
+    if ((n + 1 < attempts)); then sleep 5; fi
   done
   return 1
 }
@@ -507,18 +512,9 @@ worker_status() {
   cat "$ROOT/stage-$stage.exit"
 }
 worker_idle() {
-  # Seconds since any regular file under the private root last changed. Evidence,
-  # engine and installer logs, downloads and package caches all count as progress.
-  # The driver's own collection (export tree and its cache) does not.
-  local newest
-  # Nothing found (no file yet, or an awk that cannot print a large number) is
-  # unknown, not a stall: report 0 rather than the age of the epoch.
-  newest=$(find "$ROOT" \( -path "$ROOT/export" -o -name 'export-cache.json*' \) -prune -o -type f -printf '%T@\n' 2>/dev/null |
-    cut -d. -f1 | sort -n | tail -1) || newest=
-  if [[ ! $newest =~ ^[0-9]+$ ]] || ((newest <= 0)); then echo 0; return; fi
-  local age=$(($(date +%s) - newest))
-  ((age >= 0)) || age=0
-  echo "$age"
+  # A find|sort pipeline under pipefail discards all timestamps if one cache
+  # entry vanishes during setup. Keep partial progress through these races.
+  python3 "$SESSION_ROOT/live/session.py" idle "$ROOT"
 }
 worker_stall() {
   # The driver found no progress: keep the hung process tree as evidence before
@@ -536,6 +532,7 @@ worker_stall() {
 # shellcheck source=/dev/null
 . "$HERE/cd.sh"
 case ${1:-} in
+  library) ;;
   init) session init "$RELEASE_VERSION" "$WITH_INSTALL" "$MAX_SECONDS" "$WITH_ADOPT" "${SESSION_MODE:-full}"; session verify ;;
   next) session next ;;
   export) session export ;;

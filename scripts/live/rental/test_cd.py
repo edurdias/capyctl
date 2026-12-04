@@ -358,7 +358,7 @@ printf '%s\\n' "$rc"
 ''', root)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.strip(), "9")
-            self.assertIn("exceeded its 1s limit", (root / "results/rows").read_text())
+            self.assertIn("did not finish within 1s", (root / "results/rows").read_text())
 
     def test_arm_that_finishes_is_not_stopped_and_keeps_its_status(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -376,6 +376,90 @@ printf '%s\\n' "$rc"
             self.assertEqual(result.stdout.strip(), "7")
             self.assertFalse((root / "cleaned").exists())
             self.assertFalse((root / "results/rows").exists())
+
+    def test_finished_arm_cleans_trace_tail_without_waiting_for_its_cap(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "results").mkdir()
+            result = self.shell('''
+record() { printf '%s\\n' "$4" >>"$EVIDENCE/rows"; }
+cd_capture() { shift; "$@"; }
+cd_c_namespace_exec() {
+    mkdir -p "$ROOT/c/sglang-off"
+    echo 0 >"$ROOT/c/sglang-off/arm.exit"
+    while [[ ! -f $ROOT/cleaned ]]; do sleep .1; done
+    return 143
+}
+cleanup_c() { : >"$ROOT/cleaned"; }
+cd_c_run_arm c-sglang-off sglang off runner
+''', root)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((root / "cleaned").exists())
+            self.assertIn("after five seconds", (root / "results/rows").read_text())
+
+    def test_generated_runner_observes_ready_chats_and_stops_once(self):
+        for start_exit in (0, 7):
+            with self.subTest(start_exit=start_exit), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                live = root / "live"
+                live.mkdir()
+                (root / "results").mkdir()
+                for name in ("remote.sh", "session.py", "ab.sh", "cd.sh"):
+                    shutil.copy(SCRIPT.with_name(name), live / name)
+                # Keep all runner helpers real. Only engine/namespace operations
+                # are stubbed; the generated entry point and status checker run.
+                with (live / "remote.sh").open("a") as stream:
+                    stream.write('\n. "$SESSION_ROOT/stubs.sh"\n')
+                (root / "stubs.sh").write_text('''
+STATE=ready
+cd_capture() {
+    local label=$1; shift
+    case $label in
+        *-identity|*-boundary|*-denial|*-gpu|*-process-map) return 0 ;;
+        *) "$@" ;;
+    esac
+}
+write_deployment() { :; }
+evidence() { :; }
+role_up() { :; }
+role_down() { echo down >>"$SESSION_ROOT/events"; }
+chat() { echo chat >>"$SESSION_ROOT/events"; }
+record() { printf '%s\\t%s\\t%s\\t%s\\n' "$@" >>"$EVIDENCE/rows"; }
+sleep() { echo unexpected-sleep >&2; return 99; }
+cli() {
+    case "$1 $2" in
+        "status deployment") printf '{"observed_state":"%s","ready_instances":1}\\n' "$STATE" ;;
+        "start deployment") return "$START_EXIT" ;;
+        "stop deployment") STATE=stopped; echo stop >>"$SESSION_ROOT/events" ;;
+    esac
+}
+''')
+                result = self.shell('''
+export MODEL_PATH="$SESSION_ROOT/model" SG_ENV="$SESSION_ROOT/envs/sglang" RELEASE_BIN=/bin/true
+cd_c_write_runner "$SESSION_ROOT/runner"
+bash "$SESSION_ROOT/runner" arm sglang off
+'''.replace("export MODEL_PATH=", f"export START_EXIT={start_exit} MODEL_PATH="), root)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertNotIn("unexpected-sleep", result.stderr)
+                events = (root / "events").read_text().splitlines()
+                self.assertEqual(events, (["chat"] if start_exit == 0 else []) + ["stop", "down"])
+                rows = (root / "results/rows").read_text()
+                self.assertIn("Ready/chat succeeded" if start_exit == 0 else "Start failed under network denial", rows)
+                self.assertEqual((root / "c/sglang-off/arm.exit").read_text(), "0\n")
+
+    def test_negative_command_checks_both_actual_exit_and_literal_parser_message(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "results").mkdir()
+            result = self.shell('''
+record() { printf '%s\\n' "$3"; }
+cd_capture() { local label=$1; shift; "$@" >"$EVIDENCE/$label.out"; }
+refuse() { echo 'required: --confirm <DIGEST>'; return 2; }
+cd_d_negative no-digest '--confirm <DIGEST>' 2 refuse
+cd_d_negative wrong-exit '--confirm <DIGEST>' 20 refuse
+''', root)
+            self.assertEqual(result.stdout.splitlines(), ["pass", "fail"])
+            self.assertEqual(result.returncode, 1)
 
     def test_cleanup_refuses_a_manifest_naming_the_hosts_own_namespace(self):
         with tempfile.TemporaryDirectory() as directory:

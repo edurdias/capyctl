@@ -711,6 +711,9 @@
     },
     {
       "id": "install_no_digest_format",
+      "probe": "parser-refusal",
+      "expected_exit": 2,
+      "error": "--confirm <DIGEST>",
       "versions": [
         "b29a0f4"
       ],
@@ -730,6 +733,9 @@
     },
     {
       "id": "install_no_digest_json",
+      "probe": "parser-refusal",
+      "expected_exit": 2,
+      "error": "--confirm <DIGEST>",
       "versions": [
         "b29a0f4"
       ],

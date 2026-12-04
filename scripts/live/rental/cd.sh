@@ -227,16 +227,22 @@ PY
 }
 
 cd_c_run_arm() {
-    # One arm is at most C_ARM_SECONDS. A traced arm whose descendants never
-    # exit leaves strace waiting forever, so the stage supervises it from outside:
-    # on the limit, cleanup_c ends the arm's verified namespace members (the
-    # tracer included), which is the same path that runs after every arm.
-    local arm=$1 engine=$2 offline=$3 runner=$4 limit=${C_ARM_SECONDS:-900} pid started=$SECONDS rc=0 grace
+    # A terminal arm marker separates the observation from strace's wait for
+    # descendants. Stop verified trace leftovers within five seconds of that
+    # marker, not at the outer arm cap.
+    local arm=$1 engine=$2 offline=$3 runner=$4 limit=${C_ARM_SECONDS:-900} pid started=$SECONDS rc=0 grace finished=-1
+    local terminal=$SESSION_ROOT/c/$engine-$offline/arm.exit
+    rm -f "$terminal" "$terminal.partial"
     cd_capture "$arm-run" cd_c_namespace_exec bash "$runner" trace "$engine" "$offline" "$runner" &
     pid=$!
     while kill -0 "$pid" 2>/dev/null; do
-        if (( SECONDS - started >= limit )); then
-            record C "$engine-$offline" observed "Arm exceeded its ${limit}s limit and was stopped through the verified namespace cleanup; no inferred pass"
+        if [[ -f $terminal ]] && (( finished < 0 )); then finished=$SECONDS; fi
+        if (( finished >= 0 && SECONDS - finished >= 5 || SECONDS - started >= limit )); then
+            if (( finished >= 0 )); then
+                record C "$engine-$offline-trace-tail" observed 'Arm observation and role shutdown finished; ending traced namespace leftovers after five seconds'
+            else
+                record C "$engine-$offline" invalid "Arm did not finish within ${limit}s; stopped through verified namespace cleanup; no inferred pass"
+            fi
             cleanup_c || :
             for ((grace = 0; grace < 30; grace++)); do
                 kill -0 "$pid" 2>/dev/null || break
@@ -248,17 +254,49 @@ cd_c_run_arm() {
         sleep 1
     done
     wait "$pid" || rc=$?
+    if [[ -f $terminal ]]; then
+        rc=$(<"$terminal")
+        [[ $rc =~ ^[0-9]+$ ]] && (( rc <= 255 )) || return 1
+    fi
     return "$rc"
+}
+
+cd_c_arm_finish() {
+    local rc=$1 name=$2 arm=$3 deployed=$4
+    trap - EXIT
+    # Once only, and bounded: a broken checker must not burn another ten
+    # minutes in the EXIT trap. Parent cleanup_c ends verified leftovers.
+    if (( deployed )); then
+        if ! { cd_capture "$arm-stop" cli stop deployment "$name" &&
+            ready "$name" "$arm-stopped" stopped 6; }; then
+            record C "$arm-stop" invalid 'Observation finished, but normal stop did not settle within 30 seconds; parent namespace cleanup follows'
+            rc=1
+        fi
+    fi
+    role_down || rc=1
+    printf '%s\n' "$rc" >"$ROOT/arm.exit.partial"
+    mv "$ROOT/arm.exit.partial" "$ROOT/arm.exit"
+    exit "$rc"
+}
+
+cd_c_write_runner() {
+    # Source original text. `declare -f` on the rental's Bash changed a
+    # conditional heredoc into Python containing shell statements.
+    # shellcheck disable=SC2016
+    printf '%s\n' '#!/usr/bin/env bash' \
+        '. "$SESSION_ROOT/live/remote.sh" library' \
+        'case $1 in probe) cd_c_verify ;; trace) shift; cd_c_trace "$@" ;; arm) shift; cd_c_arm "$@" ;; *) exit 2 ;; esac' >"$1"
+    chmod 700 "$1"
 }
 
 cd_c_arm() (
     set -Eeuo pipefail
-    local engine=$1 offline=$2 arm="c-$1-$2" name="offline-$1-$2" profile="offline-$1-$2"
+    local engine=$1 offline=$2 arm="c-$1-$2" name="offline-$1-$2" profile="offline-$1-$2" deployed=0
     cd_scope "$SESSION_ROOT/c/$engine-$offline"
     # Per-arm subshell intentionally selects its binary; the parent is unchanged.
     # shellcheck disable=SC2030
     export BIN=$RELEASE_BIN
-    trap 'rc=$?; trap - EXIT; if cd_capture "$arm-final-exists" cli status deployment "$name" --format json; then cd_capture "$arm-stop-final" cli stop deployment "$name" || :; ready "$name" "$arm-final-stopped" stopped || :; fi; role_down || :; exit "$rc"' EXIT
+    trap 'cd_c_arm_finish "$?" "$name" "$arm" "$deployed"' EXIT
     # Loopback was brought up before dropping namespace capabilities/root.
     # Prove the exact arm's boundary before launching any role or engine.
     cd_capture "$arm-identity" cd_c_verify
@@ -310,6 +348,7 @@ PY
     cd_capture "$arm-add" cli engine add "$env_path" --name "$profile"
     write_deployment "$ROOT/deployment.json" "$name" "$profile" "$MODEL_PATH"
     cd_capture "$arm-deploy" cli deploy model --file "$ROOT/deployment.json"
+    deployed=1
     cd_capture "$arm-before-start" cli status deployment "$name" --format json
     # A newly deployed fixture is stopped. The model is a complete, already
     # fetched local snapshot; no online warm start contaminates this arm.
@@ -340,17 +379,24 @@ data['members'] = list({(item['pid'], item['start']): item for item in data['mem
 manifest.with_suffix('.new').write_text(json.dumps(data))
 manifest.with_suffix('.new').replace(manifest)
 PY
-    if (( started == 0 )) && ready "$name" "$arm-ready"; then
-        if chat "$name" "$arm-chat"; then
-            record C "$engine-$offline" observed 'Ready/chat succeeded with network denied; inspect connect traces for attempts; not a universal offline qualification'
-        else
-            record C "$engine-$offline" observed 'Ready under denial; authenticated canary failed'
-        fi
+    local ready_rc=0
+    # start --wait already observed a terminal initialize outcome. One fresh
+    # status check suffices; do not turn a checker error into a ten-minute wait.
+    if (( started == 0 )); then
+        ready "$name" "$arm-ready" ready 1 || ready_rc=$?
+        case $ready_rc in
+            0)
+                if chat "$name" "$arm-chat"; then
+                    record C "$engine-$offline" observed 'Ready/chat succeeded with network denied; inspect connect traces for attempts; not a universal offline qualification'
+                else
+                    record C "$engine-$offline" observed 'Ready under denial; authenticated canary failed'
+                fi ;;
+            1) record C "$engine-$offline" observed 'Start exited 0 but the fresh status was not Ready; inspect the captured state' ;;
+            *) record C "$engine-$offline" invalid "Runner status checker failed (exit=$ready_rc); this is not an engine startup failure" ;;
+        esac
     else
-        record C "$engine-$offline" observed "Plain start/ready failed; start exit=$started; inspect logs and connect traces"
+        record C "$engine-$offline" observed "Start failed under network denial; start exit=$started; inspect logs and connect traces"
     fi
-    cd_capture "$arm-stop" cli stop deployment "$name"
-    ready "$name" "$arm-stopped" stopped
 )
 
 stage_c() (
@@ -359,14 +405,7 @@ stage_c() (
     trap 'cleanup_c' EXIT
     local engine offline arm rc runner vllm_ready=1
     runner="$SESSION_ROOT/c/netns-runner.sh"
-    {
-        printf '#!/usr/bin/env bash\nset -Eeuo pipefail\numask 077\n'
-        declare -f
-        # The generated runner, not this writer, expands its argv.
-        # shellcheck disable=SC2016
-        printf '%s\n' 'case $1 in probe) cd_c_verify ;; trace) shift; cd_c_trace "$@" ;; arm) shift; cd_c_arm "$@" ;; *) exit 2 ;; esac'
-    } >"$runner"
-    chmod 700 "$runner"
+    cd_c_write_runner "$runner"
     local namespace_ready=1
     if ! command -v strace >/dev/null || ! command -v unshare >/dev/null || ! command -v ip >/dev/null || ! command -v setsid >/dev/null; then
         namespace_ready=0
@@ -436,13 +475,13 @@ cd_d_poll() {
 }
 
 cd_d_negative() {
-    local label=$1 code=$2 rc=0
-    shift 2
+    local label=$1 code=$2 expected_exit=$3 rc=0
+    shift 3
     cd_capture "$label" "$@" || rc=$?
-    if (( rc != 0 )) && grep -Fq "$code" "$EVIDENCE/$label.out"; then
+    if (( rc == expected_exit )) && grep -Fq -- "$code" "$EVIDENCE/$label.out"; then
         record D "$label" pass "Real command refused with $code; exit=$rc"
     else
-        record D "$label" fail "Expected $code refusal; actual exit=$rc"
+        record D "$label" fail "Expected $code refusal with exit=$expected_exit; actual exit=$rc"
         return 1
     fi
 }
@@ -592,8 +631,10 @@ stage_d() (
     # A real closed strict description with no lock must refuse; no pretend
     # lock or no-op strict build is substituted for full strict qualification.
     jq '.install.mode = "strict"' "$spec" >"$ROOT/strict-no-lock.json"
-    cd_d_negative d-strict-no-lock strict cli engine install --file "$ROOT/strict-no-lock.json" --format json
-    cd_d_negative d-no-digest confirmation_required cli engine install --file "$spec" --yes --format json
+    cd_d_negative d-strict-no-lock 'strict mode requires a complete hashed lock' 2 cli engine install --file "$ROOT/strict-no-lock.json" --format json
+    # grammar.rs:605-607 at b29a0f4: Clap refuses --yes without --confirm
+    # before the structured confirmation_required runtime branch is reached.
+    cd_d_negative d-no-digest '--confirm <DIGEST>' 2 cli engine install --file "$spec" --yes --format json
     cd_capture d-preview cli engine install --file "$spec" --format json
     local digest operation destination name path
     digest=$(cd_json "$EVIDENCE/d-preview.out" digest)
@@ -605,7 +646,7 @@ stage_d() (
     # Use a real retained digest with changed bytes, not an invented digest
     # whose absence would test I/O lookup rather than stale confirmation.
     jq '.build.env.OMP_NUM_THREADS = "1"' "$spec" >"$ROOT/changed-description.json"
-    cd_d_negative d-stale-digest confirmation_stale cli engine install --file "$ROOT/changed-description.json" --confirm "$digest" --yes --format json
+    cd_d_negative d-stale-digest confirmation_stale 2 cli engine install --file "$ROOT/changed-description.json" --confirm "$digest" --yes --format json
     # The pinned service rejects changed bytes before dispatching start. Close
     # that negative-test preview explicitly, then obtain separate fresh consent
     # for the real build; never reuse potentially abandoned preview authority.
@@ -657,7 +698,7 @@ PY
     evidence d-install-canary install-canary
     chat install-canary d-chat
     record D installation pass 'Pinned standard installation completed; explicitly registered, deployed, Ready and authenticated canary answered'
-    cd_d_negative d-uninstall-in-use installation_in_use cli engine uninstall "$operation" --format json
+    cd_d_negative d-uninstall-in-use installation_in_use 20 cli engine uninstall "$operation" --format json
     cd_capture d-stop cli stop deployment install-canary
     ready install-canary d-stopped stopped
     cd_capture d-delete cli delete deployment install-canary --stop

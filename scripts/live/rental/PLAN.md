@@ -348,11 +348,11 @@ nor marks A/B completed. Its state, ledger rows and results say so plainly
 (`session_scope`), and I retain the earlier results unchanged. The driver
 rejects reuse of a full-session output directory.
 
-The recorded aggregate spend is **$4.24**, leaving at most **$15.76** of the
-owner's **$20 total rental cap**. Before any continuation I reconcile all
-receipts again. The new machine is created with the provider's spend trigger
-**$15.00** (never more than the remaining allowance, with headroom) and an
-absolute deletion deadline **at most three hours from creation**, which includes
+The recorded aggregate spend is approximately **$7.80**, leaving at most
+**$12.20** of the owner's **$20 total rental cap**. Before any continuation I
+reconcile all receipts again. The new machine's spend trigger is **$12.00 or
+less**, never more than the reconciled remaining allowance, with headroom, and its
+absolute deletion deadline is **at most three hours from creation**, including
 provisioning. At $3.30/hour three hours cost $9.90, below both. I never reset
 the cumulative allowance to $20. This preparation does not authorize a rental.
 
@@ -360,15 +360,15 @@ the cumulative allowance to $20. This preparation does not authorize a rental.
 # Owner executes this block only when ready to rent. SSH_KEY_ID and SSH_KEY come
 # from the key lookup above. The deadline below is 2 h 50 min from creation.
 ASSETS=/var/tmp/capyctl-webui/release-0.2.1
-OUT_NEW="$HOME/.cache/capyctl-agent-tmp/rental-session/results-cd"   # fresh directory
-FEATURE_BINARY="$HOME/.cache/capyctl-agent-tmp/rental-prep/bin/capyctl"
 RUN_ID=$(date -u +%Y%m%dT%H%M%S)
+OUT_NEW="$HOME/.cache/capyctl-agent-tmp/rental-session/results-cd-$RUN_ID"
+FEATURE_BINARY="$HOME/.cache/capyctl-agent-tmp/rental-prep/bin/capyctl"
 scripts/live/rental/run.sh --dry-run --only-cd --release-version 0.2.1 \
   --local-assets "$ASSETS" --install-binary "$FEATURE_BINARY"
 DEADLINE_EPOCH=$(($(date +%s) + 10200))
 DELETE_AT=$(date -u -d "@$DEADLINE_EPOCH" +%Y-%m-%dT%H:%M:%SZ)
 AUTO_DELETE=$(jq -cn --arg t "$DELETE_AT" \
-  '{date_threshold:$t,spend_threshold:"15.00"}')
+  '{date_threshold:$t,spend_threshold:"12.00"}')
 INSTANCE_UUID=$(shade instances create \
   --cloud scaleway --region paris-france-1 --shade-instance-type H100 \
   --shade-cloud true --rental-type on_demand \
@@ -409,10 +409,11 @@ session instead of waiting for the outer timeout:
   (600 s in setup) records the stage's process tree, collects evidence and stops;
   cleanup then quiesces the worker, whose handler records the interrupt.
   `RENTAL_STALL_SECONDS` (1-600) overrides the 300 s.
-- Each C arm is capped at 900 s. On the cap the stage ends that arm's verified
-  namespace members (the tracer included) through the same cleanup that runs
-  after every arm, records it, and goes on to the next arm. Outer worker caps:
-  C 4800 s, D 4500 s, others 2700 s.
+- Each C arm records its exit after one observation and bounded role shutdown.
+  A completed arm gets at most five seconds for the tracer to finish before
+  verified namespace cleanup ends traced leftovers; it does not wait for the
+  900 s backstop. A status-checker error is `invalid`, never an engine failure.
+  Outer worker caps: C 4800 s, D 4500 s, others 2700 s.
 
 The continuation state and every ledger row identify a separate session and
 machine; no A/B result is imported or called a resume.
@@ -544,10 +545,14 @@ not these switches (`sglang/initialize.rs:229-274`). The SGLang switched arm
 retains this finding in its results row: switches requested on the host but not
 forwarded to the engine by 0.2.1, so it cannot establish a genuine
 with/without-switch comparison.
-All four arms still run. strace follows role and engine descendants for
-`connect` attempts; traces and engine tails separate loopback from outbound
-attempts. The namespace guardian is reparented before strace starts, so it
-cannot keep strace waiting after the traced arm exits.
+All four arms still run. A successful `start --wait` gets one fresh status
+check and the authenticated canary, followed by a single stop and bounded
+shutdown. The namespace runner sources the original script definitions,
+preserving Python heredocs rather than printing shell functions into a new
+script. strace follows role and engine descendants for `connect` attempts;
+traces and engine tails separate loopback from outbound attempts. Raw send
+arguments do not expose request buffers, but also do not decode unconnected
+UDP destinations. The namespace guardian is reparented before strace starts.
 I verify namespace isolation and GPU access; failure is blocked evidence, never
 a successful offline startup. C does not touch host SSH networking.
 I prefer an unprivileged user/network namespace. If Ubuntu's AppArmor policy

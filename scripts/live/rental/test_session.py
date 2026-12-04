@@ -1,9 +1,11 @@
 """CPU-only runner checks, never native-engine qualification."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("rental_session", HERE / "session.py")
@@ -154,6 +156,32 @@ class SessionTests(unittest.TestCase):
             module.stages(True, True, "continuation-cd")
         with self.assertRaisesRegex(ValueError, "unknown session mode"):
             module.stages(False, mode="unrecognized")
+
+    def test_idle_keeps_real_progress_when_a_cache_file_disappears(self):
+        progress = self.root / "progress"
+        progress.write_text("download")
+        os.utime(progress, (1000, 1000))
+        original = Path.stat
+        def stat(path, *args, **kwargs):
+            if path.name == "vanished":
+                raise FileNotFoundError(path)
+            return original(path, *args, **kwargs)
+        with patch.object(module.os, "walk", return_value=[(str(self.root), [], ["vanished", "progress"])]), \
+             patch.object(Path, "stat", stat), patch.object(module.time, "time", return_value=1100):
+            self.assertEqual(module.idle_seconds(self.root), 100)
+
+    def test_idle_ignores_collection_and_symlink_targets_outside_the_root(self):
+        progress = self.root / "progress"
+        progress.write_text("download")
+        os.utime(progress, (1000, 1000))
+        (self.root / "export").mkdir()
+        (self.root / "export/copied").write_text("new")
+        (self.root / "export-cache.json.partial").write_text("{}")
+        (self.root / "link").symlink_to("/proc/self/stat")
+        with patch.object(module.time, "time", return_value=1100):
+            self.assertEqual(module.idle_seconds(self.root), 100)
+        progress.unlink()
+        self.assertEqual(module.idle_seconds(self.root), 0)
 
 
 if __name__ == "__main__":
