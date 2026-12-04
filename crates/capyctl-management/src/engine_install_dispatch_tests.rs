@@ -205,6 +205,142 @@ async fn wrong_confirmation_does_not_inspect_or_burn_preview() {
         .is_empty());
 }
 
+// T57/T58 / ADR 0044 §§3–4: compare the submitted bytes to the real host
+// preview before sampling capacity, charging an owner or abandoning the preview.
+#[tokio::test]
+async fn stale_inputs_take_precedence_over_insufficient_headroom() {
+    use capyctl_agent::host_admin::{RoleKind, Target};
+    use sha2::{Digest, Sha256};
+
+    let (temp, owner) = owner();
+    policy(&owner);
+    let (_tasks, inspections) = inspections();
+    let target = Arc::new(Target {
+        role_document: temp.path().join("role"),
+        kind: RoleKind::Host,
+        engines: temp.path().join("engines"),
+        state_dir: temp.path().join("state"),
+        socket: temp.path().join("socket"),
+    });
+    let samples = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = samples.clone();
+    let transport: Transport = Arc::new(move |request, _| {
+        let target = target.clone();
+        let count = count.clone();
+        Box::pin(async move {
+            match request["action"].as_str().unwrap() {
+                "capacity" => {
+                    count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(json!({"memory_total":1000,"memory_available":210,"disk_available":100}))
+                }
+                "upload" | "preview" | "resolve" => {
+                    capyctl_agent::engine_install::service::execute(&target, "host-a", request)
+                        .await
+                        .map_err(|e| Failure {
+                            code: e.code.into(),
+                            message: e.message,
+                        })
+                }
+                action => panic!("unexpected {action} on refused admission"),
+            }
+        })
+    });
+    let bytes = serde_json::to_vec(&json!({
+        "schema_version":1,"kind":"engine_install","engine":"tensorfold",
+        "platform":{"os":std::env::consts::OS,"arch":std::env::consts::ARCH},
+        "archive":{"url":"https://example.invalid/fixture.tar","bytes":2048,"sha256":"a".repeat(64)},
+        "build":{"backend":"native_archive","limits":{"memory":"64MiB","swap":"0GiB","cpus":1,
+            "timeout":"5s","disk":"16MiB","processes":32}}
+    })).unwrap();
+    let original = hex::encode(Sha256::digest(&bytes));
+    transport(json!({"action":"upload","digest":original,"offset":0,"hex":hex::encode(&bytes),"complete":true}), Default::default()).await.unwrap();
+    let plan = transport(
+        json!({"action":"preview","spec_digest":original,"files":[]}),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    let digest = plan["digest"].as_str().unwrap();
+    // A newline changes the file identity but not the parsed description.
+    let changed = hex::encode(
+        Sha256::new()
+            .chain_update(bytes)
+            .chain_update(b"\n")
+            .finalize(),
+    );
+    for digest in [digest, digest.strip_prefix("sha256:").unwrap()] {
+        for (spec, files) in [
+            (&changed, json!([])),
+            (&original, json!([{"path":"extra.patch","digest":original}])),
+        ] {
+            let error = execute(owner.clone(), "host-a".into(),
+                json!({"action":"start","digest":digest,"confirm_name":"tensorfold","spec_digest":spec,"files":files}),
+                transport.clone(), &inspections).await.unwrap_err();
+            assert_eq!(error.code, "confirmation_stale");
+        }
+    }
+    assert_eq!(samples.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let error = execute(owner.clone(), "host-a".into(),
+        json!({"action":"start","digest":digest,"confirm_name":"tensorfold","spec_digest":original,"files":[]}),
+        transport, &inspections).await.unwrap_err();
+    assert_eq!(error.code, "insufficient_memory_headroom");
+    assert!(error.message.contains("requested 67108864 bytes"));
+    assert!(error.message.contains("available 10 bytes"));
+    assert!(owner
+        .lock()
+        .unwrap()
+        .store()
+        .engine_install_charges("host-a")
+        .unwrap()
+        .is_empty());
+}
+
+// T58: distinguish a full filesystem from an unusable accounting sample.
+#[tokio::test]
+async fn disk_shortage_is_a_capacity_refusal_but_invalid_samples_are_not() {
+    let (_temp, owner) = owner();
+    policy(&owner);
+    let (_tasks, inspections) = inspections();
+    for available in [1000, 1001] {
+        let transport: Transport = Arc::new(move |request, _| {
+            Box::pin(async move {
+                match request["action"].as_str().unwrap() {
+                    "resolve" => Ok(
+                        json!({"operation_id":"build-a","spec":{"engine":"vllm"},"limits":{"memory":300,"disk":1000}}),
+                    ),
+                    "capacity" => Ok(
+                        json!({"memory_total":1000,"memory_available":available,"disk_available":900}),
+                    ),
+                    action => panic!("unexpected {action} on refused admission"),
+                }
+            })
+        });
+        let error = execute(
+            owner.clone(),
+            "host-a".into(),
+            json!({"action":"start","digest":"digest","confirm_name":"vllm"}),
+            transport,
+            &inspections,
+        )
+        .await
+        .unwrap_err();
+        if available == 1000 {
+            assert_eq!(error.code, "insufficient_disk_headroom");
+            assert!(error.message.contains("requested 1000 bytes"));
+            assert!(error.message.contains("available 900 bytes"));
+        } else {
+            assert_eq!(error.code, "engine_install_accounting");
+        }
+    }
+    assert!(owner
+        .lock()
+        .unwrap()
+        .store()
+        .engine_install_charges("host-a")
+        .unwrap()
+        .is_empty());
+}
+
 // T58 / ADR 0044 §5: a canonical host reply clears a legacy bare-digest claim;
 // lost status retains the publication fence.
 #[tokio::test]

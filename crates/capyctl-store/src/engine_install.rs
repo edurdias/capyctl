@@ -25,8 +25,16 @@ pub enum EngineInstallStoreError {
     Conflict,
     #[error("fresh host resource observations required")]
     ObservationUnavailable,
-    #[error("insufficient installer headroom")]
-    Insufficient,
+    #[error(
+        "insufficient installer memory: requested {requested} bytes, available {available} bytes"
+    )]
+    InsufficientMemory { requested: i64, available: i128 },
+    #[error(
+        "insufficient installer disk: requested {requested} bytes, available {available} bytes"
+    )]
+    InsufficientDisk { requested: i64, available: i64 },
+    #[error("another installation is running or awaiting reconciliation on this host")]
+    Busy,
     #[error("a deployment is initializing on this host")]
     Initializing,
 }
@@ -197,7 +205,7 @@ impl crate::Store {
             [host_id], |r| r.get(0),
         )?;
         if busy {
-            return Err(EngineInstallStoreError::Conflict);
+            return Err(EngineInstallStoreError::Busy);
         }
         let policy = read_selected_policy(&tx, host_id)?
             .ok_or(EngineInstallStoreError::ObservationUnavailable)?;
@@ -236,13 +244,18 @@ impl crate::Store {
                 }
             }
         }
-        let required = committed + i128::from(memory);
-        if required > i128::from(limits.managed_limit)
-            || required + i128::from(limits.free_reserve) > i128::from(available)
-            || i128::from(limits.managed_limit) + i128::from(limits.free_reserve)
-                > i128::from(capacity)
-        {
-            return Err(EngineInstallStoreError::Insufficient);
+        let managed = i128::from(limits.managed_limit);
+        let reserve = i128::from(limits.free_reserve);
+        let headroom = if managed + reserve > i128::from(capacity) {
+            0 // The selected policy cannot fit on the observed host.
+        } else {
+            (managed.min(i128::from(available) - reserve) - committed).max(0)
+        };
+        if i128::from(memory) > headroom {
+            return Err(EngineInstallStoreError::InsufficientMemory {
+                requested: memory,
+                available: headroom,
+            });
         }
         let disk_sample: Option<(i64,i64)> = tx.query_row("SELECT available,sampled_at_ms FROM engine_install_disk_observations WHERE host_id=?1", [host_id], |r| Ok((r.get(0)?,r.get(1)?))).optional()?;
         let Some((available_disk, sampled_disk)) = disk_sample else {
@@ -257,8 +270,12 @@ impl crate::Store {
             [host_id],
             |r| r.get(0),
         )?;
-        if i128::from(held) + i128::from(disk) > i128::from(available_disk) {
-            return Err(EngineInstallStoreError::Insufficient);
+        let headroom = (available_disk - held).max(0);
+        if disk > headroom {
+            return Err(EngineInstallStoreError::InsufficientDisk {
+                requested: disk,
+                available: headroom,
+            });
         }
         let footprint = PhaseFootprint {
             phase: ResourcePhase::Cold,

@@ -322,6 +322,16 @@ const GROUP_CODES: &[(&str, Named, Option<ExitCode>)] = &[
         Some(ExitCode::INSUFFICIENT_RESOURCES),
     ),
     (
+        "insufficient_memory_headroom",
+        Named::Bare,
+        Some(ExitCode::INSUFFICIENT_RESOURCES),
+    ),
+    (
+        "insufficient_disk_headroom",
+        Named::Bare,
+        Some(ExitCode::INSUFFICIENT_RESOURCES),
+    ),
+    (
         "installation_in_use",
         Named::Bare,
         Some(ExitCode::PROFILE_IN_USE),
@@ -961,6 +971,14 @@ mod installer_errors {
             ("engine_install_accounting", ExitCode::INTERNAL),
             ("usage_unavailable", ExitCode::UNRECONCILED),
             ("installation_busy", ExitCode::INSUFFICIENT_RESOURCES),
+            (
+                "insufficient_memory_headroom",
+                ExitCode::INSUFFICIENT_RESOURCES,
+            ),
+            (
+                "insufficient_disk_headroom",
+                ExitCode::INSUFFICIENT_RESOURCES,
+            ),
             ("installation_in_use", ExitCode::PROFILE_IN_USE),
             ("confirmation_stale", ExitCode::INVALID_CONFIG),
             ("confirmation_required", ExitCode::INVALID_CONFIG),

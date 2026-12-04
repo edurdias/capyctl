@@ -68,6 +68,9 @@ For automation, add `--yes`; it still requires `--confirm DIGEST`. The command
 returns after durable admission, not after a potentially long build. Keep the
 operation ID and inspect it after a disconnected response; do not submit a new
 preview as a retry.
+If the description or any accompanying patch or lock file changed, confirmation
+returns `confirmation_stale` (exit 2) before checking resources. Preview the
+changed files and review the new digest.
 
 Do not inspect status before confirming a preview you intend to use. Status or
 cancellation of an operation that never started durably abandons that preview.
@@ -84,7 +87,9 @@ default and accepts `--format json`. A server or host without `engine_install_v1
 refuses installation explicitly; existing engine commands still work.
 
 The build reserves separate memory and disk capacity without evicting models.
-Unavailable observations or insufficient room refuse admission with a reason.
+If the build will not fit, the refusal names the resource, the bytes requested
+and the bytes available to the installer (exit 4). Missing observations are
+not counted as free space.
 Cancellation waits for verified worker exit before releasing the build's memory;
 uncertain ownership keeps the charge. Retained installation and diagnostic bytes
 keep their disk accounting until removal.

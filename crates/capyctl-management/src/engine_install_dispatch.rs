@@ -3,7 +3,7 @@ use crate::host_admin::Failure;
 use capyctl_config::effective::DomainMemory;
 use capyctl_controller::ownership::{OwnedCoordinatorState, SharedCoordinatorState};
 use capyctl_domain::resources::MemoryObservation;
-use capyctl_store::engine_install::EngineInstallUsage;
+use capyctl_store::engine_install::{EngineInstallStoreError, EngineInstallUsage};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeSet,
@@ -392,9 +392,21 @@ async fn admit(
                 bytes(&plan["limits"], "disk")?,
             )
             .map_err(|error| match error {
-                capyctl_store::engine_install::EngineInstallStoreError::Initializing => Failure {
+                EngineInstallStoreError::Initializing => Failure {
                     code: "installation_busy".into(),
                     message: "A deployment is initializing on this host; wait for it to finish before installing an engine".into(),
+                },
+                EngineInstallStoreError::Busy => Failure {
+                    code: "installation_busy".into(),
+                    message: error.to_string(),
+                },
+                EngineInstallStoreError::InsufficientMemory { .. } => Failure {
+                    code: "insufficient_memory_headroom".into(),
+                    message: error.to_string(),
+                },
+                EngineInstallStoreError::InsufficientDisk { .. } => Failure {
+                    code: "insufficient_disk_headroom".into(),
+                    message: error.to_string(),
                 },
                 error => failure(error),
             })
@@ -716,11 +728,15 @@ pub async fn execute(
     }
     if action == "start" {
         let digest = text(&request, "digest")?;
-        let plan = transport(
-            json!({"action":"resolve","digest":digest}),
-            EngineInstallUsage::default(),
-        )
-        .await?;
+        // ADR 0044 §3: ask the host to verify any supplied input identities
+        // against its immutable snapshot before status, capacity or admission.
+        let mut resolve = json!({"action":"resolve","digest":digest});
+        for key in ["spec_digest", "files"] {
+            if let Some(value) = request.get(key) {
+                resolve[key] = value.clone();
+            }
+        }
+        let plan = transport(resolve, EngineInstallUsage::default()).await?;
         let id = text(&plan, "operation_id")?.to_owned();
         if request
             .get("operation_id")
