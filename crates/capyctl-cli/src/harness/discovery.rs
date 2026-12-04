@@ -12,7 +12,8 @@ use std::{
 pub struct Role {
     pub api: RoleClient,
     pub endpoint: String,
-    pub ledger: String,
+    pub store_id: String,
+    pub keys: Vec<Value>,
     pub keyed: bool,
     pub snapshot: Value,
 }
@@ -22,7 +23,11 @@ impl Role {
         let api = RoleClient::at(target.endpoint, target.token)?;
         // The authenticated named-key route both proves administrator access
         // and returns the existing ADR 0017 unsupported error on an old role.
-        api.request(Method::GET, inference_keys::ROOT, None).await?;
+        let mut list = api.request(Method::GET, inference_keys::ROOT, None).await?;
+        let keys = list["keys"]
+            .as_array_mut()
+            .map(std::mem::take)
+            .ok_or_else(|| error("internal", "The role did not return its named keys."))?;
         let listener = api
             .request(Method::GET, "/inference-listener", None)
             .await?;
@@ -46,15 +51,20 @@ impl Role {
         }
         let keyed = listener["authenticated"].as_bool().ok_or_else(invalid)?;
         let snapshot = api.request(Method::GET, "/snapshot", None).await?;
-        let ledger = snapshot["ledger_epoch"]
+        // Migration 7 creates event_meta.incarnation once; normal restarts,
+        // reservations and event appends retain it. Recreating or restoring
+        // the store starts another incarnation, which must not inherit keys.
+        let store_id = snapshot["cursor"]
             .as_str()
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| error("internal", "The role did not identify its ledger."))?
-            .into();
+            .and_then(|cursor| cursor.split_once(':'))
+            .filter(|(id, seq)| ulid::Ulid::from_string(id).is_ok() && seq.parse::<u64>().is_ok())
+            .map(|(id, _)| id.to_owned())
+            .ok_or_else(|| error("internal", "The role did not identify its store."))?;
         Ok(Self {
             api,
             endpoint: format!("http://{addr}/v1"),
-            ledger,
+            store_id,
+            keys,
             keyed,
             snapshot,
         })

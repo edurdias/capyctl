@@ -1,6 +1,9 @@
 //! SPEC §§14–15 / ADR 0052. The closed adapter set knows harness files only;
 //! consent, discovery, registration, credentials and undo use one path.
 mod discovery;
+mod ownership;
+mod transaction;
+use ownership::Owner;
 mod document;
 mod registration;
 mod storage;
@@ -249,9 +252,82 @@ pub async fn execute(
         .unwrap_or_else(|| home.join(".config"))
         .join("capyctl/harnesses")
         .join(adapter.name());
+    let mut report = json!({"api_version":"1","harness":adapter.name(),"operation":operation(opts),"warnings":[],"configured":false,"dry_run":opts.dry_run});
+    let journal = transaction::manifest(&state)?;
+    if journal.bytes.is_some() {
+        report["transaction"] = "interrupted".into();
+        if opts.status || opts.dry_run {
+            return Ok(report);
+        }
+        consent(opts, &report, format)?;
+        let _lock = storage::lock(&state)?;
+        journal.check()?;
+        transaction::recover(&state)?;
+        report["transaction"] = "recovered; rerun the requested command".into();
+        return Ok(report);
+    }
     let registration = Image::read(&state.join("registration.json"), true)?;
     let pending_file = Image::read(&state.join("pending.json"), true)?;
-    let mut report = json!({"api_version":"1","harness":adapter.name(),"operation":operation(opts),"warnings":[],"configured":false,"dry_run":opts.dry_run});
+    let owner_file = Owner::file(&state)?;
+    let owner = Owner::read(&owner_file)?;
+    let old = record(&registration).filter(|r| {
+        owner.as_ref().is_none_or(|o| {
+            r.registration == o.registration && r.key_id == o.key_id && r.store_id == o.store_id
+        })
+    });
+    let corrupt = registration.bytes.is_some() && old.is_none();
+    let orphan = owner.as_ref().filter(|_| old.is_none());
+    if let Some(o) = orphan {
+        report["key_name"] = json!(o.name(adapter));
+        report["key_id"] = json!(o.key_id);
+        report["revocation"] = "pending".into();
+        if corrupt {
+            report["conflict"] = true.into();
+            report["registration_state"] = "corrupt".into();
+        }
+        if opts.status {
+            return Ok(report);
+        }
+        if corrupt && !opts.force && !opts.revocation_confirmed {
+            return Err(conflict(&registration.path, "registration record"));
+        }
+        if opts.remove {
+            if opts.dry_run {
+                return Ok(report);
+            }
+            consent(opts, &report, format)?;
+            let _lock = storage::lock(&state)?;
+            registration.check()?;
+            owner_file.check()?;
+            pending_file.check()?;
+            if !opts.revocation_confirmed {
+                let role = if o.store_id.is_some() {
+                    diagnostics.http(format);
+                    Role::resolve(role_state, config).await.ok()
+                } else {
+                    None
+                };
+                if let Err(e) = o.revoke(role.as_ref(), adapter).await {
+                    diagnostics.pending_id.clone_from(&o.key_id);
+                    return Err(e);
+                }
+            }
+            o.discard(&state)?;
+            pending_file.replace(None, 0o600)?;
+            report["revocation"] = if opts.revocation_confirmed {
+                "owner_confirmed"
+            } else {
+                "revoked"
+            }
+            .into();
+            return Ok(report);
+        }
+        if !corrupt {
+            diagnostics.pending_id.clone_from(&o.key_id);
+            return Err(error("harness_revocation_pending",format!("Interrupted key delivery for {}. Run --remove to recover before configuring another key.", o.name(adapter))));
+        }
+        report["old_key_id"] = json!(o.key_id);
+    }
     if let Some(bytes) = &pending_file.bytes {
         let id: String =
             serde_json::from_slice(bytes).map_err(|_| unsafe_file(&pending_file.path))?;
@@ -281,8 +357,12 @@ pub async fn execute(
             "There is no pending revocation to confirm.",
         ));
     }
-    let old = record(&registration);
-    let corrupt = registration.bytes.is_some() && old.is_none();
+    if corrupt && opts.status {
+        report["conflict"] = true.into();
+        report["registration_file"] = json!(registration.path);
+        report["registration_state"] = "corrupt".into();
+        return Ok(report);
+    }
     if corrupt && (!opts.force || opts.remove || opts.refresh) {
         return Err(conflict(&registration.path, "registration record"));
     }
@@ -303,7 +383,12 @@ pub async fn execute(
         .clone()
         .map(|d| crate::engine::absolute(&d))
         .or_else(|| old.as_ref().map(|r| r.dir.clone()))
-        .or_else(|| env_path("PI_CODING_AGENT_DIR"))
+        .or_else(|| {
+            env_path("PI_CODING_AGENT_DIR").map(|p| match p.strip_prefix("~") {
+                Ok(tail) => home.join(tail),
+                Err(_) => p,
+            })
+        })
         .unwrap_or_else(|| {
             let root = match adapter {
                 Adapter::Pi => home.join(".pi"),
@@ -321,6 +406,17 @@ pub async fn execute(
         ));
     }
     let (mut models_path, mut settings_path) = adapter.files(&dir)?;
+    if adapter == Adapter::Omp
+        && opts.make_default.is_some()
+        && !storage::present(&settings_path)?
+        && (storage::present(&dir.join("settings.json"))?
+            || storage::present(&dir.join("agent.db"))?)
+    {
+        return Err(error(
+            "unsupported",
+            "Start omp once to migrate its legacy settings, or omit --make-default.",
+        ));
+    }
     if let Some(r) = &old {
         let registered = dir.join(&r.model_file);
         // Never force an edit of a different file when omp's file precedence
@@ -403,7 +499,7 @@ pub async fn execute(
             "Expected a stable named inference key ID.",
         ));
     }
-    let remote = opts.endpoint.is_some() || old.as_ref().is_some_and(|r| r.ledger.is_none());
+    let remote = opts.endpoint.is_some() || old.as_ref().is_some_and(|r| r.store_id.is_none());
     let role = if remote {
         None
     } else {
@@ -417,9 +513,9 @@ pub async fn execute(
     } else {
         old.as_ref().unwrap().endpoint.clone()
     };
-    let ledger = role.as_ref().map(|r| r.ledger.clone());
+    let store_id = role.as_ref().map(|r| r.store_id.clone());
     if old.as_ref().is_some_and(|r| {
-        r.ledger != ledger
+        r.store_id != store_id
             || remote && r.endpoint != endpoint
             || opts
                 .key_id
@@ -433,7 +529,13 @@ pub async fn execute(
     }
     let fresh = old.is_none();
     let mut r = old.unwrap_or_else(|| {
-        Record::fresh(dir, &models_path, &settings_path, endpoint.clone(), ledger)
+        Record::fresh(
+            dir,
+            &models_path,
+            &settings_path,
+            endpoint.clone(),
+            store_id,
+        )
     });
     r.endpoint = endpoint.clone();
     let create_key = fresh && role.as_ref().is_some_and(|r| r.keyed);
@@ -572,7 +674,27 @@ pub async fn execute(
     if let Some(doc) = &settings {
         doc.file.check()?;
     }
+    owner_file.check()?;
+    if let Some(o) = orphan {
+        if let Err(e) = o.revoke(role.as_ref(), adapter).await {
+            diagnostics.pending_id.clone_from(&o.key_id);
+            return Err(e);
+        }
+        o.discard(&state)?;
+    }
+    let mut issuing = Owner {
+        registration: r.registration.clone(),
+        store_id: r.store_id.clone(),
+        key_id: opts.key_id.clone(),
+    };
+    if fresh && (create_key || remote) {
+        issuing.write(&Owner::file(&state)?)?;
+    }
+    let delivery_error = || {
+        error("inference_key_delivery",format!("Could not deliver the key to {}. Check free space and the private directory's ownership and permissions.",key_path.display()))
+    };
     let mut created = None;
+    let mut persisted_key = false;
     let apply = async {
         let mut dest = None;
         if create_key {
@@ -594,22 +716,25 @@ pub async fn execute(
                     )
                 })?;
             created = Some(id.to_owned());
+            issuing.key_id.clone_from(&created);
+            issuing.write(&Owner::file(&state)?)?;
             r.key_id = created.clone();
             let key = secret(reply["secret"].as_str().unwrap_or_default().as_bytes())?;
-            let mut d = Destination::create(&key_path)?;
-            d.write(key)?;
+            let mut d = Destination::create(&key_path).map_err(|_| delivery_error())?;
+            d.write(key).map_err(|_| delivery_error())?;
             dest = Some(d);
             discovered = Some(
                 discovery::models(&endpoint, Some(key), role.as_ref().map(|r| &r.snapshot)).await?,
             );
         } else if fresh && remote {
-            let mut d = Destination::create(&key_path)?;
+            let mut d = Destination::create(&key_path).map_err(|_| delivery_error())?;
             d.write(supplied.ok_or_else(|| {
                 error(
                     "invalid_config",
                     "A remote endpoint needs a private named key.",
                 )
-            })?)?;
+            })?)
+            .map_err(|_| delivery_error())?;
             dest = Some(d);
             r.key_id = opts.key_id.clone();
         }
@@ -649,18 +774,27 @@ pub async fn execute(
             )?;
         }
         changes.push(registration, Some(encode(&r)?), 0o600);
-        changes.apply()?;
         if let Some(d) = dest {
+            persisted_key = true;
             d.persist();
         }
+        changes.apply(&state)?;
         Ok(())
     }
     .await;
     if let Err(e) = apply {
-        if let Some(id) = created {
-            if !revoke_confirmed(&role.as_ref().unwrap().api, &id).await {
+        // If a post-commit sync or cleanup failed, the journal decides
+        // whether to finish or undo. Do not revoke a committed registration.
+        if transaction::manifest(&state)?.bytes.is_some() {
+            return Err(e);
+        }
+        if let Some(id) = &created {
+            if !revoke_confirmed(&role.as_ref().unwrap().api, id).await {
+                if persisted_key {
+                    issuing.discard_key(&state)?;
+                }
                 diagnostics.pending_id = Some(id.clone());
-                if pending_file.replace(Some(&encode(&id)?), 0o600).is_err() {
+                if pending_file.replace(Some(&encode(id)?), 0o600).is_err() {
                     return Err(error(
                         "harness_revocation_pending",
                         format!(
@@ -668,8 +802,21 @@ pub async fn execute(
                         ),
                     ));
                 }
-                return Err(pending(&id));
+                return Err(pending(id));
             }
+        }
+        let definitely_refused = matches!(
+            e.code,
+            "inference_key_name_invalid"
+                | "inference_key_name_in_use"
+                | "inference_key_limit"
+                | "unauthorized"
+        );
+        if fresh && (created.is_some() || remote || definitely_refused) {
+            if persisted_key {
+                issuing.discard_key(&state)?;
+            }
+            Owner::file(&state)?.replace(None, 0o600)?;
         }
         return Err(e);
     }
@@ -753,7 +900,7 @@ async fn remove(
     report["key_id"] = json!(key);
     report["revocation"] = json!(if key.is_none() {
         "none"
-    } else if r.ledger.is_some() {
+    } else if r.store_id.is_some() {
         "revoke"
     } else {
         "pending"
@@ -765,20 +912,12 @@ async fn remove(
     let _lock = storage::lock(state)?;
     registration.check()?;
     pending_file.check()?;
-    let mut revoked = false;
+    // Commit the local inverse and a non-secret revocation obligation first.
+    // Never revoke and then discover an unsafe key or stale backup.
+    let mut key_file = None;
     if let Some(id) = key {
-        if r.ledger.is_some() {
-            diagnostics.http(format);
-            if let Ok(role) = Role::resolve(role_state, config).await {
-                if Some(&role.ledger) == r.ledger.as_ref() {
-                    revoked = revoke_confirmed(&role.api, id).await;
-                }
-            }
-        }
-        changes.push(Image::read(&r.key_path(state), true)?, None, 0o600);
-        if !revoked {
-            changes.push(pending_file, Some(encode(&id)?), 0o600);
-        }
+        key_file = Some(Image::read_for_unlink(&r.key_path(state))?);
+        changes.push(pending_file, Some(encode(&id)?), 0o600);
     }
     if exact {
         for n in &r.backups {
@@ -788,13 +927,29 @@ async fn remove(
         report["backups"] = json!(r.backups.iter().map(|n| state.join(n)).collect::<Vec<_>>());
     }
     changes.push(registration, None, 0o600);
-    changes.apply()?;
+    changes.apply(state)?;
+    if let Some(key_file) = key_file {
+        key_file.replace(None, 0o600)?;
+    }
     report["configured"] = false.into();
     if let Some(id) = key {
-        if !revoked {
+        let role = if r.store_id.is_some() {
+            diagnostics.http(format);
+            Role::resolve(role_state, config).await.ok()
+        } else {
+            None
+        };
+        let o = Owner {
+            registration: r.registration,
+            store_id: r.store_id,
+            key_id: Some(id.into()),
+        };
+        if o.revoke(role.as_ref(), adapter).await.is_err() {
             diagnostics.pending_id = Some(id.into());
             return Err(pending(id));
         }
+        o.discard(state)?;
+        Image::read(&state.join("pending.json"), true)?.replace(None, 0o600)?;
         report["revocation"] = json!("revoked");
     }
     Ok(report)
@@ -821,6 +976,9 @@ pub fn render(v: &Value) -> String {
         "discovery",
         "default_model",
         "registration_file",
+        "registration_state",
+        "transaction",
+        "old_key_id",
         "key_file",
     ] {
         if let Some(s) = v[k].as_str() {

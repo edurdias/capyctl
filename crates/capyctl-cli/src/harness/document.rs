@@ -75,6 +75,13 @@ impl Document {
 fn parse(text: &str, yaml: bool) -> Option<Value> {
     // Reject duplicate keys before a map could discard either value, with a
     // depth bound also for the parser and destructor of untrusted YAML.
+    if yaml
+        && text
+            .lines()
+            .all(|line| line.trim().is_empty() || line.trim_start().starts_with('#'))
+    {
+        return Some(json!({}));
+    }
     let strict = capyctl_config::strict_yaml::build_bounded_value(text, 64).ok()?;
     if yaml {
         Some(strict)
@@ -128,6 +135,14 @@ fn json_edit(text: &str, path: &[&str], value: Option<&Value>) -> Option<String>
 // Plain block keys cover the documented omp files. Keep the surrounding
 // bytes (including comments). If the edited block has comments or relies
 // on a YAML tag/anchor, decline rather than silently discard them.
+fn block_field(key: &str, value: &Value, indent: usize) -> String {
+    let yaml = capyctl_config::yaml_emit::to_block_yaml(&json!({(key):value}));
+    let mut out = String::new();
+    for line in yaml.lines() {
+        out.push_str(&format!("{:indent$}{line}\n", ""));
+    }
+    out
+}
 fn yaml_edit(text: &str, path: &[&str], value: Option<&Value>, indent: usize) -> Option<String> {
     let mut offset = 0;
     let mut found = None;
@@ -147,6 +162,18 @@ fn yaml_edit(text: &str, path: &[&str], value: Option<&Value>, indent: usize) ->
         offset += line.len();
     }
     let mut out = text.to_owned();
+    // Blank lines and comments preceding a sibling belong to the surrounding
+    // document, not to the entry we own. Do not consume them on replacement.
+    if let Some((_, first_end)) = found {
+        while end > first_end {
+            let prefix = text[..end].strip_suffix('\n').unwrap_or(&text[..end]);
+            let line = prefix.rsplit_once('\n').map_or(prefix, |(_, s)| s);
+            if !line.trim().is_empty() && !line.trim_start().starts_with('#') {
+                break;
+            }
+            end = prefix.len() - line.len();
+        }
+    }
     if let Some((start, child)) = found {
         if path.len() > 1 && text[start..child].trim().ends_with(':') {
             let block = &text[child..end];
@@ -158,15 +185,22 @@ fn yaml_edit(text: &str, path: &[&str], value: Option<&Value>, indent: usize) ->
                 return None;
             }
             let updated = yaml_edit(block, &path[1..], value, depth)?;
-            if updated.trim().is_empty() {
-                out.replace_range(start..end, &format!("{:indent$}{}: {{}}\n", "", path[0]));
+            if updated
+                .lines()
+                .all(|line| line.trim().is_empty() || line.trim_start().starts_with('#'))
+            {
+                out.replace_range(
+                    start..end,
+                    &format!("{:indent$}{}: {{}}\n{updated}", "", path[0]),
+                );
             } else {
                 out.replace_range(child..end, &updated);
             }
         } else {
-            if text[start..end]
-                .lines()
-                .any(|l| l.contains('#') || l.contains(" &") || l.contains(" !"))
+            if value.is_some()
+                && text[start..end]
+                    .lines()
+                    .any(|l| l.contains('#') || l.contains(" &") || l.contains(" !"))
             {
                 return None;
             }
@@ -175,7 +209,11 @@ fn yaml_edit(text: &str, path: &[&str], value: Option<&Value>, indent: usize) ->
                 let (_, tail) = text[start..end].split_once(':')?;
                 Some(json_edit(tail.trim(), &path[1..], value)?)
             } else {
-                value.map(Value::to_string)
+                out.replace_range(
+                    start..end,
+                    &value.map_or_else(String::new, |v| block_field(path[0], v, indent)),
+                );
+                return Some(out);
             };
             let line = replacement
                 .map_or_else(String::new, |v| format!("{:indent$}{}: {v}\n", "", path[0]));
@@ -185,12 +223,7 @@ fn yaml_edit(text: &str, path: &[&str], value: Option<&Value>, indent: usize) ->
         if !out.is_empty() && !out.ends_with('\n') {
             out.push('\n');
         }
-        out.push_str(&format!(
-            "{:indent$}{}: {}\n",
-            "",
-            path[0],
-            nested(&path[1..], v)
-        ));
+        out.push_str(&block_field(path[0], &nested(&path[1..], v), indent));
     }
     Some(out)
 }

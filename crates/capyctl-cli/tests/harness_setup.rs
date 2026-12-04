@@ -19,14 +19,33 @@ use std::{
 };
 const ID: &str = "ik_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const KEY: &str = "inference_fixture_only";
+const STORE: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAA";
+// ADR 0052 requires the real executable to reject UID 0. Do not silently
+// turn temporary-home tests into root-authorized credential operations.
+macro_rules! user_fixture {
+    ($change:expr,$old:expr) => {{
+        if nix::unistd::geteuid().is_root() {
+            eprintln!("skipped: harness configuration requires an unprivileged user");
+            return;
+        }
+        Fixture::new($change, $old).await
+    }};
+}
 #[derive(Clone)]
 struct Wire {
+    other_store: Arc<AtomicBool>,
     bind: String,
     keys: Arc<Mutex<Vec<String>>>,
     change: Option<PathBuf>,
     extra: Arc<AtomicBool>,
     auth_off: Arc<AtomicBool>,
     revoke_blocked: Arc<AtomicBool>,
+    epoch: Arc<std::sync::atomic::AtomicU64>,
+    discovery: Arc<Mutex<Option<Value>>>,
+    home: PathBuf,
+    reported_bind: Arc<Mutex<Option<String>>>,
+    lose_reply: Arc<AtomicBool>,
+    revoked: Arc<std::sync::atomic::AtomicU64>,
 }
 async fn create(
     State(w): State<Wire>,
@@ -34,10 +53,27 @@ async fn create(
     Json(body): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
     assert!(headers[header::AUTHORIZATION] == "Bearer fixture-admin");
+    let name = body["name"].as_str().unwrap();
+    let harness = name.split_once('-').unwrap().0;
+    let intent: Value = serde_json::from_slice(
+        &fs::read(
+            w.home
+                .join(".config/capyctl/harnesses")
+                .join(harness)
+                .join("owner.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(intent["store_id"], STORE);
+    assert!(intent["key_id"].is_null());
     w.keys
         .lock()
         .unwrap()
         .push(body["name"].as_str().unwrap().into());
+    if w.lose_reply.load(Ordering::Relaxed) {
+        return (StatusCode::CREATED, Json(json!({})));
+    }
     (
         StatusCode::CREATED,
         Json(json!({"key":{"id":ID,"name":body["name"]},"secret":KEY})),
@@ -51,6 +87,7 @@ async fn revoke(State(w): State<Wire>) -> (StatusCode, Json<Value>) {
         );
     }
     w.keys.lock().unwrap().clear();
+    w.revoked.fetch_add(1, Ordering::Relaxed);
     (
         StatusCode::OK,
         Json(json!({"key":{"id":ID}, "revoked":true})),
@@ -58,12 +95,13 @@ async fn revoke(State(w): State<Wire>) -> (StatusCode, Json<Value>) {
 }
 async fn listener(State(w): State<Wire>) -> Json<Value> {
     Json(
-        json!({"inference_listener":{"bind":w.bind,"authenticated":!w.auth_off.load(Ordering::Relaxed)}}),
+        json!({"inference_listener":{"bind":w.reported_bind.lock().unwrap().as_ref().unwrap_or(&w.bind),"authenticated":!w.auth_off.load(Ordering::Relaxed)}}),
     )
 }
-async fn snapshot() -> Json<Value> {
+async fn snapshot(State(w): State<Wire>) -> Json<Value> {
     Json(json!({
-        "ledger_epoch":"fixture-ledger",
+        "ledger_epoch":w.epoch.load(Ordering::Relaxed).to_string(),
+        "cursor":format!("{}:{}",if w.other_store.load(Ordering::Relaxed){"01ARZ3NDEKTSV4RRFFQ69G5FAB"}else{STORE},w.epoch.load(Ordering::Relaxed)),
         "deployments":[{"id":"d","context":{"tokens":8192},"observed_state":"parked","activation":"explicit"}],
         "routes":[{"route":"parked","deployment_id":"d"}]
     }))
@@ -82,6 +120,9 @@ async fn models(State(w): State<Wire>, headers: HeaderMap) -> (StatusCode, Json<
     if let Some(path) = w.change {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, "concurrent editor").unwrap();
+    }
+    if let Some(data) = w.discovery.lock().unwrap().as_ref() {
+        return (StatusCode::OK, Json(data.clone()));
     }
     let mut data = vec![
         json!({"id":"parked","capyctl":{"api":"chat"}}),
@@ -117,6 +158,13 @@ impl Fixture {
             extra: Default::default(),
             auth_off: Default::default(),
             revoke_blocked: Default::default(),
+            epoch: Default::default(),
+            other_store: Default::default(),
+            home: home.path().into(),
+            reported_bind: Default::default(),
+            lose_reply: Default::default(),
+            revoked: Default::default(),
+            discovery: Default::default(),
             change: change.then(|| home.path().join(".pi/agent/models.json")),
         };
         let router = if old {
@@ -125,7 +173,7 @@ impl Fixture {
             Router::new()
                 .route(
                     "/management/v1/inference/keys",
-                    get(|| async { Json(json!({"keys":[]})) }).post(create),
+                    get(|State(w):State<Wire>|async move { Json(json!({"keys":w.keys.lock().unwrap().iter().map(|n|json!({"id":ID,"name":n})).collect::<Vec<_>>()})) }).post(create),
                 )
                 .route(
                     &format!("/management/v1/inference/keys/{ID}/revoke"),
@@ -139,10 +187,11 @@ impl Fixture {
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         Self { home, wire }
     }
-    fn run(&self, args: &[&str]) -> Output {
+    fn command(&self, args: &[&str]) -> Command {
         let home = self.home.path();
         let role = home.join("role");
-        let o = Command::new(env!("CARGO_BIN_EXE_capyctl"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_capyctl"));
+        command
             .env_clear()
             .env("HOME", home)
             .env("CAPYCTL_MANAGEMENT_ADDR", &self.wire.bind)
@@ -150,9 +199,11 @@ impl Fixture {
             .arg(&role)
             .arg("--config")
             .arg(role.join("role.yaml"))
-            .args(args)
-            .output()
-            .unwrap();
+            .args(args);
+        command
+    }
+    fn run(&self, args: &[&str]) -> Output {
+        let o = self.command(args).output().unwrap();
         assert!(!o
             .stdout
             .windows(KEY.len())
@@ -184,7 +235,7 @@ impl Fixture {
 // routes, explicit defaults, byte-for-byte inverse, text and JSON redaction.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn configure_both_harnesses_and_remove() {
-    let f = Fixture::new(false, false).await;
+    let f = user_fixture!(false, false);
     for (h, file, settings) in [
         ("pi", "models.json", "settings.json"),
         ("omp", "models.yml", "config.yml"),
@@ -229,6 +280,9 @@ async fn configure_both_harnesses_and_remove() {
         );
         assert_eq!(fs::metadata(&key).unwrap().mode() & 0o777, 0o600);
         assert!(fs::read_to_string(&key).unwrap().trim() == KEY);
+        f.wire.epoch.fetch_add(1, Ordering::Relaxed);
+        f.ok(&[h, "--refresh", "--yes", "--json"]);
+        f.wire.epoch.fetch_add(1, Ordering::Relaxed);
         let text = f.run(&[h, "--refresh", "--dry-run"]);
         assert!(text.status.success());
         assert_eq!(
@@ -247,7 +301,7 @@ async fn configure_both_harnesses_and_remove() {
 // exclusive copies; unrelated settings, model fields, comments and order survive.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn conflicts_force_backups_and_user_edits() {
-    let f = Fixture::new(false, false).await;
+    let f = user_fixture!(false, false);
     for (h, file, original) in [
         (
             "pi",
@@ -291,7 +345,7 @@ async fn conflicts_force_backups_and_user_edits() {
 // file even with --force, and never fall back to a pre-named-keys credential.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_delivery_revokes_and_old_role_refuses() {
-    let f = Fixture::new(true, false).await;
+    let f = user_fixture!(true, false);
     f.fail(&["pi", "--yes", "--json"], 2, "harness_config_conflict");
     assert!(f.wire.keys.lock().unwrap().is_empty());
     let path = f.home.path().join(".pi/agent/models.json");
@@ -308,7 +362,7 @@ async fn failed_delivery_revokes_and_old_role_refuses() {
 // edit as ours, then revert it from the first backup at removal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refresh_keeps_unmanaged_fields_through_removal() {
-    let f = Fixture::new(false, false).await;
+    let f = user_fixture!(false, false);
     let path = f.home.path().join(".pi/agent/models.json");
     f.ok(&["pi", "--yes", "--json"]);
     let mut edited: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -335,7 +389,7 @@ async fn refresh_keeps_unmanaged_fields_through_removal() {
 // pending until the owner explicitly confirms revocation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn remote_key_removal_is_pending_without_administrator_access() {
-    let f = Fixture::new(false, false).await;
+    let f = user_fixture!(false, false);
     let source = f.home.path().join("delivered");
     fs::set_permissions(f.home.path(), fs::Permissions::from_mode(0o700)).unwrap();
     fs::write(&source, KEY).unwrap();
@@ -374,7 +428,7 @@ async fn remote_key_removal_is_pending_without_administrator_access() {
 // discard the local secret, and never create another key over the incident.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rollback_refusal_survives_restart() {
-    let f = Fixture::new(true, false).await;
+    let f = user_fixture!(true, false);
     f.wire.revoke_blocked.store(true, Ordering::Relaxed);
     let response = f.run(&["pi", "--yes", "--json"]);
     assert_eq!(response.status.code(), Some(3));
@@ -394,7 +448,7 @@ async fn rollback_refusal_survives_restart() {
 // the administrator credential, even when local management is available.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_auth_creates_no_key() {
-    let f = Fixture::new(false, false).await;
+    let f = user_fixture!(false, false);
     f.wire.auth_off.store(true, Ordering::Relaxed);
     let receipt = f.ok(&["omp", "--yes", "--json"]);
     assert_eq!(receipt["key_action"], "none");
@@ -405,3 +459,6 @@ async fn no_auth_creates_no_key() {
         "none"
     );
 }
+
+#[path = "harness_setup/cases.rs"]
+mod cases;
