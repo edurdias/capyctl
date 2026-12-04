@@ -157,3 +157,7 @@ Implementation acceptance must tag parity tests T14/T16/T30: identical pure inpu
 2. Approve independent all-deployments results with no joint-set planner?
 3. Approve unknown results rather than fresh host/source work, and separately qualified eviction projections?
 4. Approve explicit conservative `resources` contracts and local first-start measurement instead of authoritative foreign-measurement import?
+
+## Owner decisions, 2026-12-04
+
+I retain the accepted one-deployment admission answer: several independent “yes” answers do not promise joint residency. I show estimates and use declared resources rather than importing another machine's measurements.

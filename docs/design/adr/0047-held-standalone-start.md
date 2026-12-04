@@ -1,6 +1,6 @@
 # ADR 0047 — Held starts and explicit resume across roles
 
-**Status:** Proposed (revised to the owner's direction, 2026-12-03; next minor release).
+**Status:** Accepted (owner decision, 2026-12-04; 0.3.0).
 **Amends if accepted:** SPEC §§6.3–6.5, 11, 13.1–13.3; ADR 0011 (recovery waits while held), ADR 0017 (`held_start_v1`).
 **Related:** [Issue 362](https://github.com/edurdias/capyctl/issues/362), [ADR 0017](0017-version-skew-and-capability-gating.md), [ADR 0040](0040-web-ui.md), [ADR 0048](0048-start-admission-query.md); ADR 0044 on `feat/engine-install-spec` (installation jobs), ADR 0046 on `feat/desktop-status` (desktop grants).
 
@@ -147,6 +147,6 @@ Implementation acceptance must tag T08/T24/T30 (retained starts, Stop, deadlines
 - **Standalone-only, server-only, or only a scheduler gate:** misses remote members, startup probes, source jobs or retained dispatch. Both the controller's send boundary and each executor must enforce their own hold.
 - **Re-hold without restarting:** useful, but not cheap across separate hosts and in-flight effects. The first version provides start-held and explicit Resume, not a misleading instantaneous distributed stop.
 
-## Owner review
+## Owner decisions, 2026-12-04
 
-The owner requested the simple `--hold`/`resume` vocabulary, all-or-nothing resume with optional snapshot checking, browser-session authority, and server-plus-hosts scope on 2026-12-03. I choose both local and server-driven host Resume, no re-hold command in the first version, and explicit pending receipts rather than a claim of cross-host atomic execution. No further product decision is needed to read this proposal; the revised record still awaits owner acceptance.
+The owner accepted this record as written. I keep surviving engines loaded during a hold, but refuse new requests until `capyctl resume`; already accepted requests may finish. I retain the agreed `--hold`/`resume` vocabulary, optional exact-snapshot check, all-or-nothing approval, browser-session authority and server-plus-hosts scope.
