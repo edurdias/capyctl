@@ -56,7 +56,7 @@ jobs:
           esac
           if [ -z "$range" ] || [ "$PUSH_BEFORE" = "0000000000000000000000000000000000000000" ]; then
             site=true
-          elif [[ -n "$(git diff --name-only "$range" | grep -E "$inputs")" ]]; then
+          elif git diff --name-only "$range" | grep -E "$inputs" > /dev/null; then
             site=true
           else
             site=false
