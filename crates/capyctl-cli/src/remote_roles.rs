@@ -1042,7 +1042,7 @@ async fn serve_server(
             playground,
             actions,
             check_sources: host_admin.clone(),
-            host_admin,
+            host_admin: host_admin.clone(),
             presence,
             enrollment: authority.clone(),
             bootstrap_address: config.bootstrap_address.clone(),
@@ -1160,6 +1160,10 @@ async fn serve_server(
         }));
     }
     sessions.with_profile_retirements(profile_retirements);
+    // ADR 0044 §4: even restart inspection can revoke deletion consent, so
+    // activate it only after the last fallible startup step, like callbacks.
+    host_admin.resume_installations();
+    drop(host_admin);
     // SPEC §3: remote and embedded modes share the ordinary lifecycle/router.
     let management_stopped = stopped.clone();
     let mut listeners = tokio::spawn(async move {

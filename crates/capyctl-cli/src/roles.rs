@@ -2737,29 +2737,24 @@ async fn start_standalone_in(
             declared_host.name.clone(),
         )
     });
-    let host_admin: Arc<dyn capyctl_management::host_admin::HostAdminSource> =
-        match (&engines, &engine_control) {
-            (Some(engines), Some(control)) => {
-                let role_document = path.clone();
-                let admin = Arc::new(crate::standalone_engines::StandaloneAdmin {
-                    control: control.clone(),
-                    target: capyctl_agent::host_admin::Target {
-                        role_document,
-                        kind: capyctl_agent::host_admin::RoleKind::Standalone,
-                        engines: engines.clone(),
-                        state_dir: state_dir.to_path_buf(),
-                        socket: state_dir.join(capyctl_agent::control_socket::SOCKET_NAME),
-                    },
-                    owner: owner.clone(),
-                    inspections: supervision.installer_inspections(),
-                });
-                // SPEC §13.2 / T04 and ADR 0044 §4: resume only after
-                // standalone_owned_state has retained controller ownership.
-                admin.resume_installations();
-                admin
-            }
-            _ => Arc::new(capyctl_management::host_admin::UnavailableHostAdmin),
-        };
+    let host_admin = match (&engines, &engine_control) {
+        (Some(engines), Some(control)) => {
+            let role_document = path.clone();
+            Some(Arc::new(crate::standalone_engines::StandaloneAdmin {
+                control: control.clone(),
+                target: capyctl_agent::host_admin::Target {
+                    role_document,
+                    kind: capyctl_agent::host_admin::RoleKind::Standalone,
+                    engines: engines.clone(),
+                    state_dir: state_dir.to_path_buf(),
+                    socket: state_dir.join(capyctl_agent::control_socket::SOCKET_NAME),
+                },
+                owner: owner.clone(),
+                inspections: supervision.installer_inspections(),
+            }))
+        }
+        _ => None,
+    };
     let controller = Arc::new(
         CoordinatorLifecycle::new(coordinator.commands())
             .with_switcher(switcher.clone())
@@ -2805,7 +2800,10 @@ async fn start_standalone_in(
         capyctl_management::compose::StandaloneRoutes {
             ui: capyctl_webui::router(),
             playground,
-            host_admin,
+            host_admin: match &host_admin {
+                Some(admin) => admin.clone(),
+                None => Arc::new(capyctl_management::host_admin::UnavailableHostAdmin),
+            },
             actions: source,
             // ADR 0040 §9: pin with this host's resolved document settings.
             check_sources: Arc::new(capyctl_management::check::StandaloneSources(Arc::new(
@@ -2962,6 +2960,12 @@ async fn start_standalone_in(
                 )),
             }
         }
+    }
+    // SPEC §13.2 / T04 and ADR 0044 §4: only a successfully prepared role
+    // may reconcile installer state or revoke queued removal consent. In
+    // particular, the final GPU reading and policy publication must succeed.
+    if let Some(admin) = host_admin {
+        admin.resume_installations();
     }
     Ok(App {
         controller,

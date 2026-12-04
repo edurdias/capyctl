@@ -38,35 +38,35 @@ impl RemoteHostAdmin {
         sessions: Arc<AgentSessions>,
         inspections: crate::engine_install_dispatch::InspectionSpawner,
     ) -> Arc<Self> {
-        let source = Arc::new(Self {
+        Arc::new(Self {
             owner,
             sessions,
             inspections,
+        })
+    }
+
+    /// ADR 0044 §4: restart inspection begins only after role startup succeeds.
+    pub fn resume_installations(self: &Arc<Self>) {
+        let running = self.clone();
+        self.inspections.spawn(async move {
+            let owner = running.owner.clone();
+            let hosts = running
+                .inspections
+                .blocking(owner, |owner| owner.store().enrolled_hosts().ok())
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            for host in hosts.into_iter().filter(|host| !host.revoked) {
+                let _ = crate::engine_install_dispatch::resume(
+                    running.owner.clone(),
+                    host.host_id.clone(),
+                    install_transport(running.sessions.clone(), host.host_id),
+                    &running.inspections,
+                )
+                .await;
+            }
         });
-        // ADR 0044 §4: restart resumes inspection, never an execution request.
-        let running = source.clone();
-        if tokio::runtime::Handle::try_current().is_ok() {
-            source.inspections.spawn(async move {
-                let owner = running.owner.clone();
-                let hosts = running
-                    .inspections
-                    .blocking(owner, |owner| owner.store().enrolled_hosts().ok())
-                    .await
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default();
-                for host in hosts.into_iter().filter(|host| !host.revoked) {
-                    let _ = crate::engine_install_dispatch::resume(
-                        running.owner.clone(),
-                        host.host_id.clone(),
-                        install_transport(running.sessions.clone(), host.host_id),
-                        &running.inspections,
-                    )
-                    .await;
-                }
-            });
-        }
-        source
     }
 
     async fn run(&self, selector: String, operation: Operation) -> Result<Value, Failure> {
