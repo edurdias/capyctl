@@ -1129,3 +1129,70 @@ async fn unresolved_recovery_keeps_removal_retries_fenced_without_blocking_reads
         ["remove-a"]
     );
 }
+
+#[tokio::test]
+async fn initial_recovery_retries_a_failed_scan_and_opens_admission_without_restart() {
+    let (_temp, owner) = owner();
+    let (_tasks, inspections) = inspections();
+    let gate = Arc::new(RecoveryGate::default());
+    assert!(gate.begin());
+    let failed = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let running = gate.clone();
+    let scan_failed = failed.clone();
+    let scan_release = release.clone();
+    let scanned = attempts.clone();
+    let tracked = inspections.clone();
+    inspections.spawn(async move {
+        running
+            .recover(&tracked, || async {
+                if scanned.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    scan_failed.notify_one();
+                    return Err(failure("transient saved-state read failure"));
+                }
+                scan_release.notified().await;
+                let transport: Transport =
+                    Arc::new(|_, _| panic!("an empty ledger has no host work"));
+                resume(owner.clone(), "host-a".into(), transport, &tracked).await
+            })
+            .await;
+    });
+    failed.notified().await;
+    let mutation = json!({"action":"preview"});
+    let refusal = gate.admit(&mutation, &inspections).unwrap_err();
+    assert_eq!(refusal.code, "installation_busy");
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while gate.admit(&mutation, &inspections).is_err() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the next healthy scan must reopen admission without a role restart");
+    assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn shutdown_interrupts_initial_recovery_backoff_and_releases_ownership() {
+    let (temp, owner) = owner();
+    let (tasks, inspections) = inspections();
+    let gate = Arc::new(RecoveryGate::default());
+    assert!(gate.begin());
+    let failed = Arc::new(tokio::sync::Notify::new());
+    let announced = failed.clone();
+    let tracked = inspections.clone();
+    let held_owner = owner.clone();
+    inspections.spawn(async move {
+        let _held_owner = held_owner;
+        gate.recover(&tracked, || async {
+            announced.notify_one();
+            Err(failure("saved-state read failure"))
+        })
+        .await;
+    });
+    failed.notified().await;
+    assert_eq!(tasks.join(Duration::from_millis(50)).await, 0);
+    drop(owner);
+    OwnedCoordinatorState::open(temp.path()).unwrap();
+}

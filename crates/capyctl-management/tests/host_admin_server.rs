@@ -1181,16 +1181,28 @@ async fn installer_recovery_gates_retry_but_not_reads_until_consent_is_reconcile
         "charged":false,"uninstall_pending":false
     });
     reply(&send, &recovery, retained.clone(), "").await;
-    eventually(|| {
-        h.state
-            .lock()
-            .unwrap()
-            .store()
-            .pending_engine_uninstalls(&h.host)
-            .unwrap()
-            .is_empty()
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !h.state.lock().unwrap().store().pending_engine_uninstalls(&h.host).unwrap().is_empty() {
+            tokio::select! {
+                message = next(&mut stream, Duration::from_secs(3)) => {
+                    let Some(server_to_agent::Msg::HostAdminRequest(request)) = message else {
+                        panic!("expected a watcher reconciliation after the initial timeout");
+                    };
+                    let Some(pb::host_admin_request::Op::EngineInstall(control)) = &request.op else {
+                        panic!("expected installer control");
+                    };
+                    assert_eq!(
+                        serde_json::from_str::<Value>(&control.request_json).unwrap()["action"],
+                        "reconcile_uninstall"
+                    );
+                    reply(&send, &request, retained.clone(), "").await;
+                }
+                _ = tokio::time::sleep(Duration::from_millis(5)) => {}
+            }
+        }
     })
-    .await;
+    .await
+    .unwrap();
     let retry = tokio::spawn(async move {
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {

@@ -2500,6 +2500,40 @@ async fn a_refusal_at_publication_preserves_pending_removal_and_reports_migratio
         before.as_slice()
     );
     assert!(directory.exists());
+    // A held lock only delays this operation. Once its initial attempt is
+    // handed to the watcher, an unrelated input upload must be admitted.
+    let upload_digest = format!("{:x}", Sha256::digest([0_u8]));
+    let uploaded = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let response = client
+                .post(format!("{base}/inputs"))
+                .bearer_auth(admin)
+                .json(&json!({
+                    "digest":upload_digest,"offset":0,"hex":"00","complete":true
+                }))
+                .send()
+                .await
+                .unwrap();
+            if response.status() != reqwest::StatusCode::CONFLICT {
+                break response;
+            }
+            let error: Value = response.json().await.unwrap();
+            assert_eq!(error["error"]["code"], "installation_busy", "{error}");
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("a held installation lock must not gate unrelated mutations");
+    assert!(uploaded.status().is_success(), "{}", uploaded.status());
+    let still_gated: Value = retry().await.unwrap().json().await.unwrap();
+    assert_eq!(
+        still_gated["error"]["code"], "installation_busy",
+        "{still_gated}"
+    );
+    assert_eq!(
+        std::fs::read(&consent).unwrap().as_slice(),
+        before.as_slice()
+    );
     drop(recovery_lock);
     let read = rusqlite::Connection::open_with_flags(
         &database,

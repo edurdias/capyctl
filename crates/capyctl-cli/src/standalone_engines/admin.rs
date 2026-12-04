@@ -372,17 +372,18 @@ impl StandaloneAdmin {
         }
         let running = self.clone();
         self.inspections.spawn(async move {
-            if capyctl_management::engine_install_dispatch::resume(
-                running.owner.clone(),
-                running.control.host_id.clone(),
-                running.install_transport(),
-                &running.inspections,
-            )
-            .await
-            .is_ok()
-            {
-                running.recovery.complete();
-            }
+            running
+                .recovery
+                .recover(&running.inspections, || async {
+                    capyctl_management::engine_install_dispatch::resume(
+                        running.owner.clone(),
+                        running.control.host_id.clone(),
+                        running.install_transport(),
+                        &running.inspections,
+                    )
+                    .await
+                })
+                .await;
         });
     }
 }

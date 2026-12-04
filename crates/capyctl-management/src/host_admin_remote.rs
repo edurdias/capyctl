@@ -54,28 +54,28 @@ impl RemoteHostAdmin {
         }
         let running = self.clone();
         self.inspections.spawn(async move {
-            let owner = running.owner.clone();
-            let Ok(Some(hosts)) = running
-                .inspections
-                .blocking(owner, |owner| owner.store().enrolled_hosts().ok())
-                .await
-            else {
-                return;
-            };
-            for host in hosts.into_iter().filter(|host| !host.revoked) {
-                if crate::engine_install_dispatch::resume(
-                    running.owner.clone(),
-                    host.host_id.clone(),
-                    install_transport(running.sessions.clone(), host.host_id),
-                    &running.inspections,
-                )
-                .await
-                .is_err()
-                {
-                    return;
-                }
-            }
-            running.recovery.complete();
+            running
+                .recovery
+                .recover(&running.inspections, || async {
+                    let owner = running.owner.clone();
+                    let hosts = running
+                        .inspections
+                        .blocking(owner, |owner| {
+                            owner.store().enrolled_hosts().map_err(|_| internal())
+                        })
+                        .await??;
+                    for host in hosts.into_iter().filter(|host| !host.revoked) {
+                        crate::engine_install_dispatch::resume(
+                            running.owner.clone(),
+                            host.host_id.clone(),
+                            install_transport(running.sessions.clone(), host.host_id),
+                            &running.inspections,
+                        )
+                        .await?;
+                    }
+                    Ok(())
+                })
+                .await;
         });
     }
 

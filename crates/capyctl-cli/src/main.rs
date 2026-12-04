@@ -620,10 +620,21 @@ async fn serve_standalone(
     );
     let failed = tokio::select! {
         _ = signals.recv() => None,
-        result = &mut inference => Some(result),
-        result = &mut control => Some(result),
+        result = &mut inference => Some((true, result)),
+        result = &mut control => Some((false, result)),
     };
-    if let Some(result) = failed {
+    if let Some((inference_failed, result)) = failed {
+        admission.close();
+        stop.send_replace(true);
+        let sibling = if inference_failed {
+            &mut control
+        } else {
+            &mut inference
+        };
+        if shutdown::join_listeners(&mut *sibling).await.is_none() {
+            sibling.abort();
+            let _ = sibling.await;
+        }
         let _ = app.shutdown().await;
         return Err(match result {
             Ok(Err(error)) => roles::StartError::from(error),
@@ -633,13 +644,27 @@ async fn serve_standalone(
     let started = std::time::Instant::now();
     let drain = admission.drain_unless(bound, signals.forced()).await;
     stop.send_replace(true);
+    let mut inference_joined = false;
+    let mut control_joined = false;
     let _ = shutdown::join_listeners(async {
         let _ = (&mut inference).await;
+        inference_joined = true;
         let _ = (&mut control).await;
+        control_joined = true;
     })
     .await;
-    inference.abort();
-    control.abort();
+    if !inference_joined {
+        inference.abort();
+    }
+    if !control_joined {
+        control.abort();
+    }
+    if !inference_joined {
+        let _ = inference.await;
+    }
+    if !control_joined {
+        let _ = control.await;
+    }
     let worker = app.shutdown().await;
     print!(
         "{}",

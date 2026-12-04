@@ -20,6 +20,7 @@ pub type Transport = Arc<dyn Fn(Value, EngineInstallUsage) -> Reply + Send + Syn
 const RECOVERY_WAITING: u8 = 0;
 const RECOVERY_RUNNING: u8 = 1;
 const RECOVERY_READY: u8 = 2;
+const INITIAL_RECONCILE_BOUND: Duration = Duration::from_millis(250);
 
 /// A role admits installer mutations only after its initial recovery pass.
 #[derive(Default)]
@@ -42,17 +43,66 @@ impl RecoveryGate {
             .store(RECOVERY_READY, std::sync::atomic::Ordering::Release);
     }
 
+    /// Keep the initial scan supervised and gated across transient read errors.
+    pub async fn recover<F, Fut>(&self, inspections: &InspectionSpawner, mut scan: F)
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<(), Failure>>,
+    {
+        let mut cancel = inspections.cancel.clone();
+        let mut delay = Duration::from_millis(250);
+        loop {
+            if *cancel.borrow() {
+                return;
+            }
+            match scan().await {
+                Ok(()) => {
+                    if !*cancel.borrow() {
+                        self.complete();
+                    }
+                    return;
+                }
+                Err(error) => {
+                    if *cancel.borrow() {
+                        return;
+                    }
+                    capyctl_domain::role_log::notice(
+                        capyctl_domain::role_log::Level::Warning,
+                        &format!(
+                            "Installation recovery could not read saved state ({}); retrying in {} ms",
+                            error.code,
+                            delay.as_millis()
+                        ),
+                    );
+                }
+            }
+            tokio::select! {
+                _ = cancel.changed() => return,
+                _ = tokio::time::sleep(delay) => {}
+            }
+            delay = (delay * 2).min(Duration::from_secs(5));
+        }
+    }
+
     pub fn admit(&self, request: &Value, inspections: &InspectionSpawner) -> Result<(), Failure> {
         let phase = self.0.load(std::sync::atomic::Ordering::Acquire);
-        if !*inspections.cancel.borrow()
-            && inspections.tasks.strong_count() != 0
+        let active = !*inspections.cancel.borrow() && inspections.tasks.strong_count() != 0;
+        if active
             && (phase == RECOVERY_READY
                 || (phase == RECOVERY_RUNNING
                     && read_only(request["action"].as_str().unwrap_or(""))))
         {
             Ok(())
         } else {
-            Err(recovering())
+            Err(Failure {
+                code: "installation_busy".into(),
+                message: if active && phase == RECOVERY_RUNNING {
+                    "Installation recovery is running; saved-state failures are retried automatically. Inspect status and try again shortly."
+                } else {
+                    "Installation changes are unavailable while this role starts or stops."
+                }
+                .into(),
+            })
         }
     }
 }
@@ -67,8 +117,7 @@ fn read_only(action: &str) -> bool {
 fn recovering() -> Failure {
     Failure {
         code: "installation_busy".into(),
-        message: "Installation changes are temporarily unavailable; inspect status and retry"
-            .into(),
+        message: "This installation's pending removal is still being reconciled; inspect its status before retrying".into(),
     }
 }
 
@@ -615,16 +664,21 @@ pub async fn resume(
         );
     }
     for id in removals {
-        if !reconcile_removal(
-            owner.clone(),
-            host.clone(),
-            id.clone(),
-            transport.clone(),
-            inspections,
-        )
-        .await
-        .unwrap_or(false)
-        {
+        let reconciled = matches!(
+            tokio::time::timeout(
+                INITIAL_RECONCILE_BOUND,
+                reconcile_removal(
+                    owner.clone(),
+                    host.clone(),
+                    id.clone(),
+                    transport.clone(),
+                    inspections,
+                ),
+            )
+            .await,
+            Ok(Ok(true))
+        );
+        if !reconciled {
             watch(
                 owner.clone(),
                 host.clone(),
