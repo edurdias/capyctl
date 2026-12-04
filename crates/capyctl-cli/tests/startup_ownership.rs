@@ -15,6 +15,26 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use support::process::{free_ports, output_within, Guarded};
 
+// T02 T37 fixture hygiene: a reaped role's numeric group is no longer the
+// guard's to signal, even if another child still belongs to that group.
+#[test]
+fn dropping_a_reaped_role_does_not_signal_its_old_group() {
+    use std::os::unix::process::CommandExt;
+    let mut leader = Guarded::spawn(Command::new("cat").stdin(Stdio::piped()));
+    let group = i32::try_from(leader.id()).unwrap();
+    assert!(group > 1);
+    let mut peer = Command::new("cat")
+        .stdin(Stdio::piped())
+        .process_group(group)
+        .spawn()
+        .unwrap();
+    drop(leader.child().stdin.take());
+    assert!(leader.child().wait().unwrap().success());
+    drop(leader);
+    drop(peer.stdin.take());
+    assert!(peer.wait().unwrap().success());
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct Entry {
     size: u64,
