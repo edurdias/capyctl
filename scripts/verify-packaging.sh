@@ -15,7 +15,9 @@
 #    runtime is compiled into the binary; no bytecode, no symlinks);
 #    SHA256SUMS and the .sha256 must verify; the binary must be stripped,
 #    report BUILDINFO's version (`--version`) and commit (`capyctl version`)
-#    and carry BUILDINFO's runtime manifest.
+#    and carry BUILDINFO's runtime manifest and the glibc versions it needs
+#    (glibc_required, glibc_warns_below; install.sh refuses on them), which must
+#    equal what `objdump -p` reads from the binary's version references.
 # 5. No builder-identifying paths in bin/capyctl (the builder's $HOME,
 #    $CARGO_HOME or the checkout path), no lab host identifiers (when known;
 #    see scripts/live/matrix/hosts.local.env), and no match of any pattern
@@ -314,6 +316,25 @@ if [ -n "$manifest" ] && grep -qaF "$manifest" "$pkg/bin/capyctl"; then
   pass "bin/capyctl embeds runtime manifest $manifest"
 else
   fail "bin/capyctl does not embed BUILDINFO's runtime manifest '$manifest'"
+fi
+# packaging/install.sh refuses a machine whose glibc is older than
+# glibc_required, so BUILDINFO's values must be what the binary needs. release.sh
+# reads them with `readelf -V`; this reads the same loader records with
+# `objdump -p`, which prints each reference's WEAK flag (0x02) too.
+glibc_required=$(sed -n 's/^glibc_required: //p' "$pkg/BUILDINFO")
+glibc_warns_below=$(sed -n 's/^glibc_warns_below: //p' "$pkg/BUILDINFO")
+if command -v objdump >/dev/null; then
+  glibc_refs=$(LC_ALL=C objdump -p "$pkg/bin/capyctl" |
+    awk '$1 ~ /^0x[0-9a-f]+$/ && $4 ~ /^GLIBC_/ { print substr($4, 7), ($2 == "0x02" ? "weak" : "hard") }')
+  need_hard=$(printf '%s\n' "$glibc_refs" | awk '$2 == "hard" { print $1 }' | sort -V | tail -n 1)
+  need_any=$(printf '%s\n' "$glibc_refs" | awk '{ print $1 }' | sort -V | tail -n 1)
+  if [ -n "$need_hard" ] && [ "$glibc_required" = "$need_hard" ] && [ "$glibc_warns_below" = "$need_any" ]; then
+    pass "BUILDINFO records the glibc the binary needs (required $glibc_required, warns below $glibc_warns_below)"
+  else
+    fail "BUILDINFO glibc_required '$glibc_required' / glibc_warns_below '$glibc_warns_below' differ from the binary's ${need_hard:-none} / ${need_any:-none}"
+  fi
+else
+  skip "objdump not found; BUILDINFO's glibc versions not checked"
 fi
 if command -v readelf >/dev/null; then
   if readelf -S "$pkg/bin/capyctl" | grep '\.symtab' >/dev/null; then

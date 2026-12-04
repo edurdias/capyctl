@@ -17,8 +17,19 @@
 #     for api.github.com, gh unavailable);
 #   - refusals: a tarball whose checksum differs from SHA256SUMS, a tarball
 #     SHA256SUMS does not list, a file inside the archive that does not match
-#     the archive's own SHA256SUMS, an unknown --systemd role; none of them
+#     the archive's own SHA256SUMS, an unknown --systemd role, an archive without
+#     BUILDINFO or whose manifest omits it; each exits 1 and none of them
 #     leaves a binary behind;
+#   - the C library check (fake getconf and ldd on PATH, archives whose
+#     BUILDINFO records glibc_required 2.34 and glibc_warns_below 2.39): an
+#     older glibc, and a non-glibc one (musl), are refused before anything is
+#     placed, with a message naming the found and the required version; glibc
+#     between the two installs with a warning; a sufficient glibc (compared
+#     numerically: 2.100 is newer than 2.39) installs silently; a distribution-
+#     branded GNU ldd banner (Gentoo) is read, another ldd is not taken for
+#     glibc; an unanswering getconf and ldd warn and install; an archive without the fields (0.2.1
+#     and earlier) is not checked, and one whose binary does not run names the
+#     C library in its refusal;
 #   - no --version while only pre-releases exist: the refusal names GitHub's
 #     latest-release rule and --version, with and without a token;
 #   - --uninstall removes what was installed and keeps state.
@@ -57,7 +68,7 @@ else
   mkdir -p "$pkg/packaging"
   cp -R "$root/packaging/systemd" "$pkg/packaging/"
   cp "$root/LICENSE" "$pkg/LICENSE"
-  printf 'name: capyctl\nversion: %s\n' "$version" >"$pkg/BUILDINFO"
+  printf 'name: capyctl\nversion: %s\nglibc_required: 2.34\nglibc_warns_below: 2.39\n' "$version" >"$pkg/BUILDINFO"
   (cd "$pkg" && find . -type f -printf '%P\n' | LC_ALL=C sort | xargs -d '\n' sha256sum) >"$work/sums"
   mv "$work/sums" "$pkg/SHA256SUMS"
   tar -C "$work/build" -czf "$release/$name.tar.gz" "$name"
@@ -74,7 +85,74 @@ echo "$*" >>"$SYSTEMCTL_LOG"
 EOF
 # gh is unavailable in every case: the fixture is served another way.
 printf '#!/bin/sh\nexit 1\n' >"$fakebin/gh"
-chmod 0755 "$fakebin/systemctl" "$fakebin/gh"
+# The C library the machine "has": FAKE_GETCONF is getconf's GNU_LIBC_VERSION
+# answer (empty: getconf fails, as on musl), FAKE_LDD the first line `ldd
+# --version` prints (empty: ldd fails silently; a line naming musl goes to
+# stderr with a non-zero status, as musl's ldd does).
+cat >"$fakebin/getconf" <<'EOF'
+#!/bin/sh
+if [ "$1" = GNU_LIBC_VERSION ] && [ -n "${FAKE_GETCONF:-}" ]; then
+  echo "$FAKE_GETCONF"
+else
+  echo "getconf: $1: unknown variable" >&2
+  exit 1
+fi
+EOF
+cat >"$fakebin/ldd" <<'EOF'
+#!/bin/sh
+[ -n "${FAKE_LDD:-}" ] || exit 1
+case $FAKE_LDD in
+  *musl*) echo "$FAKE_LDD" >&2; exit 1 ;;
+  *) echo "$FAKE_LDD" ;;
+esac
+EOF
+chmod 0755 "$fakebin/systemctl" "$fakebin/gh" "$fakebin/getconf" "$fakebin/ldd"
+
+# A copy of the release whose BUILDINFO has its glibc_ lines replaced by the
+# given ones, and optionally another bin/capyctl, with the archive's own
+# SHA256SUMS and the release SHA256SUMS rewritten to match:
+# `variant NAME BINARY_SCRIPT [BUILDINFO_LINE ...]` (an empty script keeps the
+# binary). Served from $work/variant-NAME.
+variant() {
+  local dir=$work/variant-$1 binary=$2 line pkgdir
+  shift 2
+  mkdir -p "$dir/x"
+  tar -xzf "$release/$name.tar.gz" -C "$dir/x"
+  pkgdir=$dir/x/$name
+  chmod -R u+w "$pkgdir"
+  { grep -v '^glibc_' "$pkgdir/BUILDINFO" || true; } >"$pkgdir/BUILDINFO.new"
+  for line in "$@"; do printf '%s\n' "$line" >>"$pkgdir/BUILDINFO.new"; done
+  mv "$pkgdir/BUILDINFO.new" "$pkgdir/BUILDINFO"
+  if [ -n "$binary" ]; then
+    printf '%s' "$binary" >"$pkgdir/bin/capyctl"
+    chmod 0755 "$pkgdir/bin/capyctl"
+  fi
+  # VARIANT_DROP=file removes BUILDINFO from the archive and its manifest;
+  # VARIANT_DROP=entry keeps the file but leaves it out of the manifest;
+  # VARIANT_DROP=backup lists only a different file named "BUILDINFO backup".
+  [ "${VARIANT_DROP:-}" != file ] || rm -f "$pkgdir/BUILDINFO"
+  [ "${VARIANT_DROP:-}" != backup ] || cp "$pkgdir/BUILDINFO" "$pkgdir/BUILDINFO backup"
+  rm -f "$pkgdir/SHA256SUMS"
+  (cd "$pkgdir" && find . -type f -printf '%P\n' | LC_ALL=C sort | xargs -d '\n' sha256sum) >"$dir/sums"
+  case ${VARIANT_DROP:-} in
+    entry | backup) grep -v ' BUILDINFO$' "$dir/sums" >"$dir/sums.new"; mv "$dir/sums.new" "$dir/sums" ;;
+  esac
+  mv "$dir/sums" "$pkgdir/SHA256SUMS"
+  tar -C "$dir/x" -czf "$dir/$name.tar.gz" "$name"
+  (cd "$dir" && sha256sum "$name.tar.gz" >SHA256SUMS)
+}
+variant glibc '' 'glibc_required: 2.34' 'glibc_warns_below: 2.39'
+variant glibc-same '' 'glibc_required: 2.39' 'glibc_warns_below: 2.39'
+variant glibc-bad '' 'glibc_required: banana'
+variant nofield ''
+variant nofield-broken $'#!/bin/sh\nexit 1\n'
+VARIANT_DROP='file'
+variant nobuildinfo ''
+VARIANT_DROP='entry'
+variant unlisted-buildinfo ''
+VARIANT_DROP='backup'
+variant backup-buildinfo ''
+VARIANT_DROP=''
 
 shells=()
 for candidate in sh dash; do
@@ -99,8 +177,9 @@ run() {
   while [ $# -gt 0 ] && [ "$1" != -- ]; do vars+=("$1"); shift; done
   [ $# -gt 0 ] && shift
   # shellcheck disable=SC2086  # "bash --posix" is a command and a flag
+  # A machine whose glibc is new enough, unless the case says otherwise.
   env -i HOME="$home" PATH="$fakebin:/usr/bin:/bin" TMPDIR="$work" \
-    SYSTEMCTL="$fakebin/systemctl" SYSTEMCTL_LOG="$log" "${vars[@]}" \
+    SYSTEMCTL="$fakebin/systemctl" SYSTEMCTL_LOG="$log" FAKE_GETCONF="glibc 99.0" "${vars[@]}" \
     $shell "$installer" "$@"
 }
 
@@ -266,8 +345,12 @@ EOF
     local what=$1 dir=$2 message=$3 out
     shift 3
     fresh_home
-    if out=$(run "$shell" CAPYCTL_INSTALL_BASE_URL="file://$dir" -- "$@" 2>&1); then
+    local status=0
+    out=$(run "$shell" CAPYCTL_INSTALL_BASE_URL="file://$dir" -- "$@" 2>&1) || status=$?
+    if [ "$status" -eq 0 ]; then
       fail "$label $what: installed anyway"
+    elif [ "$status" -ne 1 ]; then
+      fail "$label $what: exit status $status, not 1"
     elif [ -e "$home/.local/bin/capyctl" ]; then
       fail "$label $what: left a binary behind"
     elif ! grep -qF -- "$message" <<<"$out"; then
@@ -300,8 +383,93 @@ EOF
   fi
   refuse "a file that fails the archive's SHA256SUMS" "$inner" "does not match its SHA256SUMS" --version "$version"
 
+  refuse "an archive without BUILDINFO" "$work/variant-nobuildinfo" "does not list BUILDINFO" --version "$version"
+  refuse "an archive whose manifest omits BUILDINFO" "$work/variant-unlisted-buildinfo" "does not list BUILDINFO" --version "$version"
+  refuse "an archive whose manifest lists only BUILDINFO backup" "$work/variant-backup-buildinfo" "does not list BUILDINFO" --version "$version"
   refuse "an unknown role" "$release" "--systemd takes" --version "$version" --systemd router
   refuse "a missing release" "$release" "cannot download" --version 9.9.9
+
+  # --- the C library check ------------------------------------------------------
+  # `libc_case WHAT RELEASE_DIR GETCONF LDD installed|refused NEEDLE...`: install
+  # (with a user unit) from RELEASE_DIR on a machine whose getconf and ldd
+  # answer GETCONF and LDD; every NEEDLE must appear in the output, a NEEDLE
+  # starting with ! must not, and a refusal leaves nothing behind.
+  libc_case() {
+    local what=$1 dir=$2 getconf=$3 ldd=$4 expect=$5 out status=0 needle
+    local -a problems=()
+    shift 5
+    fresh_home
+    out=$(run "$shell" CAPYCTL_INSTALL_BASE_URL="file://$dir" FAKE_GETCONF="$getconf" FAKE_LDD="$ldd" -- \
+      --version "$version" --systemd host 2>&1) || status=$?
+    case $expect in
+      installed)
+        { [ "$status" -eq 0 ] && [ -x "$home/.local/bin/capyctl" ]; } || problems+=("did not install (status $status)") ;;
+      refused)
+        [ "$status" -eq 1 ] || problems+=("exit status $status, not 1")
+        { [ ! -e "$home/.local/bin" ] && [ ! -e "$home/.local/share/capyctl" ] && [ ! -e "$home/.config/systemd" ]; } ||
+          problems+=("placed files before refusing") ;;
+    esac
+    for needle in "$@"; do
+      case $needle in
+        '!'*) if grep -qF -- "${needle#!}" <<<"$out"; then problems+=("output has '${needle#!}'"); fi ;;
+        *) grep -qF -- "$needle" <<<"$out" || problems+=("output lacks '$needle'") ;;
+      esac
+    done
+    if [ "${#problems[@]}" -eq 0 ]; then pass "$label $what"; else
+      for needle in "${problems[@]}"; do fail "$label $what: $needle"; done; echo "$out" >&2; fi
+  }
+  g=$work/variant-glibc
+  ubuntu_ldd='ldd (Ubuntu GLIBC 2.31-0ubuntu9.17) 2.31'
+  libc_case "refuses glibc older than glibc_required (getconf), naming both" "$g" "glibc 2.31" "" refused \
+    "this machine has glibc 2.31, and capyctl $version needs glibc 2.34 or newer"
+  libc_case "refuses glibc older than glibc_required (ldd fallback), naming both" "$g" "" "$ubuntu_ldd" refused \
+    "this machine has glibc 2.31, and capyctl $version needs glibc 2.34 or newer"
+  libc_case "refuses musl, saying the binaries need glibc" "$g" "" "musl libc (x86_64)" refused \
+    "musl libc" "need glibc 2.34 or newer"
+  libc_case "installs on glibc between required and warns-below, with a warning" "$g" "glibc 2.35" "" installed \
+    "warning: this machine has glibc 2.35" "built for glibc 2.39" "weak version"
+  libc_case "installs on exactly glibc_required, with the warning" "$g" "glibc 2.34" "" installed \
+    "warning: this machine has glibc 2.34"
+  libc_case "installs on glibc 2.39 without a warning" "$g" "glibc 2.39" "" installed "!warning" "!refusing"
+  libc_case "compares glibc versions numerically (2.100 is newer than 2.39)" "$g" "glibc 2.100" "" installed "!warning"
+  libc_case "installs on an ldd answer when getconf fails" "$g" "" "ldd (GNU libc) 2.41" installed "!warning"
+  libc_case "reads a distribution-branded GNU ldd banner (Gentoo), refusing an older glibc" "$g" "" \
+    "ldd (Gentoo 2.31-r5 p12) 2.31" refused "this machine has glibc 2.31, and capyctl $version needs glibc 2.34 or newer"
+  libc_case "reads a distribution-branded GNU ldd banner (Gentoo), installing a newer glibc" "$g" "" \
+    "ldd (Gentoo 2.39-r1 p3) 2.39" installed "!warning" "!refusing"
+  libc_case "reads Gentoo's parenthesised patchset, refusing an older glibc" "$work/variant-glibc-same" "" \
+    "ldd (Gentoo 2.38-r13 (patchset 13)) 2.38" refused "this machine has glibc 2.38, and capyctl $version needs glibc 2.39 or newer"
+  libc_case "reads Gentoo's parenthesised patchset, installing a newer glibc" "$g" "" \
+    "ldd (Gentoo 2.39-r13 (patchset 13)) 2.39" installed "!warning" "!refusing"
+  libc_case "does not take another ldd for glibc" "$g" "" "ldd version 2.31 (some other libc)" installed \
+    "warning: cannot tell which C library"
+  libc_case "does not take another libc's GNU-shaped ldd banner for glibc" "$g" "" "ldd (other libc) 2.31" installed \
+    "warning: cannot tell which C library"
+  libc_case "warns and installs when neither getconf nor ldd answers" "$g" "" "" installed \
+    "warning: cannot tell which C library" "needs glibc 2.34 or newer"
+  libc_case "refuses glibc 2.38 when the archive needs 2.39 outright" "$work/variant-glibc-same" \
+    "glibc 2.38" "" refused "this machine has glibc 2.38, and capyctl $version needs glibc 2.39 or newer"
+  libc_case "refuses a BUILDINFO whose glibc_required is not a version" "$work/variant-glibc-bad" "glibc 99.0" "" refused \
+    "not a version"
+  libc_case "does not check an archive without glibc_required (0.2.1 and earlier)" "$work/variant-nofield" \
+    "glibc 2.31" "" installed "!warning" "!refusing"
+  libc_case "an archive without glibc_required whose binary does not run names the C library" \
+    "$work/variant-nofield-broken" "glibc 2.31" "" refused "does not run on this machine (C library: glibc 2.31)"
+  libc_case "an archive without glibc_required on musl names the C library" \
+    "$work/variant-nofield-broken" "" "musl libc (x86_64)" refused "does not run on this machine (C library: musl)"
+
+  # The same refusal for --system (as root it would write under /usr/local and
+  # /etc/systemd/system): nothing under the prefix or the unit directory.
+  fresh_home
+  out=$(run "$shell" CAPYCTL_INSTALL_BASE_URL="file://$g" PREFIX="$home/usr" UNIT_DIR="$home/etc" FAKE_GETCONF="glibc 2.31" -- \
+    --system --version "$version" --systemd server 2>&1) && status=0 || status=$?
+  if [ "$status" -eq 1 ] && [ ! -e "$home/usr" ] && [ ! -e "$home/etc" ] && [ ! -s "$log" ] &&
+    grep -qF "this machine has glibc 2.31, and capyctl $version needs glibc 2.34 or newer" <<<"$out"; then
+    pass "$label --system refuses an older glibc before placing anything"
+  else
+    fail "$label --system refuses an older glibc before placing anything"
+    echo "$out" >&2
+  fi
 done
 
 echo
