@@ -1,6 +1,7 @@
 # ADR 0051 — Required, opt-in filesystem confinement for engines
 
-**Status:** Accepted (owner decision, 2026-12-04; 0.3.0, files level only).
+**Status:** Accepted (owner decision, 2026-12-04; files level only).
+Owner decision 2026-12-04: scheduled for 0.4.0.
 **Amends:** SPEC §§9.1, 13, 14, 17 and 18; ADR 0014's effective launch configuration; ADR 0017's capability catalogue.
 **Related:** ADR 0027 (owned helpers), ADR 0028 (groups), ADR 0031 (custom engines), ADRs 0033–0034 (LMCache); installation ADR 0044 and build-phase ADR 0049 on their branches.
 **Issues:** [366](https://github.com/edurdias/capyctl/issues/366).
@@ -9,7 +10,7 @@
 
 An engine runs as the role's user. Today CapyCTL clears the child environment, records process identities and owns process groups, but a hostile engine, imported model code or native dependency can still read the role user's files, including the role's credentials and other deployments' models. Packaged service restrictions surround the role and all engines together; a read-only home still permits reading it.
 
-For 0.3.0 I add **one protection: filesystem confinement of each engine with Landlock**. It is **opt-in and off by default**, and it is **required** when requested: a start that cannot be confined is refused with a named reason. There is never a silent fallback to an unconfined start. I assume hostile engine code; I do not assume a hostile administrator, a compromised kernel or a compromised GPU driver can be contained here. It does not separate requests inside one engine or prevent malicious answers.
+I add **one protection: filesystem confinement of each engine with Landlock**. It is **opt-in and off by default**, and it is **required** when requested: a start that cannot be confined is refused with a named reason. There is never a silent fallback to an unconfined start. I assume hostile engine code; I do not assume a hostile administrator, a compromised kernel or a compromised GPU driver can be contained here. It does not separate requests inside one engine or prevent malicious answers.
 
 The engine necessarily sees the requests it serves and its own serving credentials. It must not gain the role's credentials, the role's state, or another deployment's model files.
 
@@ -61,7 +62,7 @@ The owner chose speed over this protection (2026-12-04). With `files` on, the en
 - A request for `files` that the machine cannot honour refuses the start with a code from the table below and the text **"The engine was not started."** A failure after exec uses "The confined start failed" and records cleanup. No refusal retries with `off`.
 - Every launch checks the kernel, Landlock and manifest again; a cached capability never authorizes a weaker start after a reboot or policy change.
 - Status text and JSON show the requested value and its source, the launch-effective value, the Landlock ABI and handled rights, the policy digest and `restart_required`. A launch recovered without a receipt is `not_recorded`, never inferred protected. The web UI shows the same fields and the words `Files confined; network allowed; kernel cache shared`, never a generic "isolated" badge. No keys, full environment or private paths appear in status.
-- The change is a configuration, protocol and durable-record change, so it ships in the next minor release under ADR 0017: the capability **`engine_isolation_v1`** is negotiated, and placement of a deployment that requires `files` on an older host refuses `host_capability_missing:engine_isolation_v1` before any download or launch.
+- The change is a configuration, protocol and durable-record change, so it ships in a minor release under ADR 0017: the capability **`engine_isolation_v1`** is negotiated, and placement of a deployment that requires `files` on an older host refuses `host_capability_missing:engine_isolation_v1` before any download or launch.
 - Installation builds (ADR 0044) are not confined by this setting.
 
 | Code | Reason | Action |
@@ -92,6 +93,6 @@ Network isolation, an administrator-installed system-manager backend, a private 
 
 ## Owner decisions, 2026-12-04
 
-1. 0.3.0 ships the files level only: Landlock filesystem confinement, opt-in, off by default, with required semantics (a named refusal, never a silent fallback).
+1. Only the files level is in scope: Landlock filesystem confinement, opt-in, off by default, with required semantics (a named refusal, never a silent fallback).
 2. The kernel cache stays shared, even with isolation on: speed over that protection.
 3. Network isolation moves to a later release; the administrator step, the system-manager backend, the private Unix control transport, the host floor setting and the performance claim gate fall away with it.

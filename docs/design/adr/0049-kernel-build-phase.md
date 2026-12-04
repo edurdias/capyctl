@@ -1,6 +1,7 @@
 # ADR 0049 — Kernel compilation as a phase of Start
 
-**Status:** Accepted (owner decision, 2026-12-04; 0.3.0; no preparation command).
+**Status:** Accepted (owner decision, 2026-12-04; no preparation command).
+Owner decision 2026-12-04: scheduled for 0.4.0.
 **Amends if accepted:** SPEC §§6, 7.2–7.3, 8.1.1, 10, 13.2–13.3, 14, 15 and 17; ADR 0014 A12/A27 (build observations and startup bounds), ADR 0017 (negotiated launch contract), ADR 0033 §8 (LMCache failure classification).
 **Related:** ADR 0011 (terminal attempts and owned cleanup), ADR 0015 (instances), ADR 0023 (Python TensorFold caches), ADR 0028 (groups). Pending branch contracts: ADR 0044 (engine installation), ADR 0046 (desktop status), ADR 0047 (held startup) and ADR 0048 (admission query), linked under Sources.
 
