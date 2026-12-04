@@ -143,6 +143,26 @@ struct UninstallConsent {
 struct RemovalIntent {
     digest: String,
     owner: Option<super::RemovalOwner>,
+    parent_marker: Option<[u8; 16]>,
+}
+
+const PARENT_MARKER: &str = ".uninstall-root-id";
+
+/// Called under the install-root lock before the first unlink. A persistent
+/// marker distinguishes a renumbered mount from an empty mount point.
+fn removal_parent_marker(parent: &Directory) -> super::Result<[u8; 16]> {
+    let path = Path::new(PARENT_MARKER);
+    match parent.read(path, 16) {
+        Ok(bytes) => bytes
+            .try_into()
+            .map_err(|_| Error::refuse("uninstall_root_changed")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let id = ulid::Ulid::new().to_bytes();
+            parent.write(path, &id)?;
+            Ok(id)
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 fn removal_intent(snapshot: &Directory) -> super::Result<Option<RemovalIntent>> {
@@ -159,6 +179,7 @@ fn removal_intent(snapshot: &Directory) -> super::Result<Option<RemovalIntent>> 
         RemovalIntent {
             digest: String::from_utf8(bytes).map_err(|_| Error::refuse("outcome_unknown"))?,
             owner: None,
+            parent_marker: None,
         }
     };
     sha(&intent.digest).map_err(|_| Error::refuse("outcome_unknown"))?;
@@ -177,7 +198,19 @@ impl Tombstone {
         )?;
         let intent = removal_intent(snapshot)?.ok_or_else(|| Error::refuse("outcome_unknown"))?;
         if let Some(owner) = intent.owner {
-            if parent.identity()? != owner.parent {
+            let current = parent.identity()?;
+            // Device renumbering never authorizes deletion. For absence only,
+            // the retained marker can identify the same parent across mounts.
+            let same_parent = match intent.parent_marker {
+                Some(id) => {
+                    owner.parent.same_inode_and_birth(current)
+                        && parent
+                            .read(Path::new(PARENT_MARKER), id.len() as u64)
+                            .is_ok_and(|bytes| bytes == id)
+                }
+                None => owner.parent.matches(current),
+            };
+            if !same_parent {
                 return Err(Error::refuse("uninstall_root_changed"));
             }
         }
@@ -1741,7 +1774,7 @@ async fn handle(
                     &consent.worker_digest,
                     &usage,
                     prior_owner,
-                    |owner| {
+                    |owner, parent| {
                         let _staging = staging_lock(&dir)?;
                         staging_budget(&dir, 16 * 1024, 3)?;
                         snapshot.write_json(Path::new("uninstall-preview.json"), &consent)?;
@@ -1753,6 +1786,7 @@ async fn handle(
                                         .as_ref()
                                         .map_or_else(|| digest.clone(), |i| i.digest.clone()),
                                     owner: Some(owner.clone()),
+                                    parent_marker: Some(removal_parent_marker(parent)?),
                                 },
                             )?;
                         }

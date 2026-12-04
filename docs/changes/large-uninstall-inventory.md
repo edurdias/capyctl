@@ -4,7 +4,7 @@ A completed SGLang installation had 101,627 manifest entries. Its uninstall prev
 
 The T57 regression exercises preview and removal with 100,001 empty files and a link to an unrelated file. Before this fix, the preview failed with the old traversal error. CPU and Fake-engine tests are not qualification; the large native installation still needs a live uninstall check.
 
-I also kept the verified directory identity outside the installation. After an interruption, a new confirmation can remove the remaining files without releasing the charge or relying on a partly deleted job record.
+I also kept the verified directory identity outside the installation. The host checks the device, inode and, when available, the directory's birth time. After an interruption, a new confirmation can remove the remaining files without releasing the charge or relying on a partly deleted job record.
 
 # Release note: Fixes
 

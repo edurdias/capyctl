@@ -1658,6 +1658,75 @@ async fn uninstall_reconciliation_revokes_queued_consent_but_allows_fresh_previe
     assert_eq!(done["state"], "uninstalled");
 }
 
+#[tokio::test] // T58: a new device number cannot authorize deletion or hide a missing mount.
+async fn uninstall_after_device_renumbering_reconciles_only_verified_absence() {
+    let fixture = Fixture::new().await;
+    let operation = fixture.operation();
+    let parent = crate::engine_install::root(&fixture.host).unwrap();
+    let installation = fixture.host.install_root.join(operation);
+    let root = Directory::create(&installation).unwrap();
+    let mut parent_id = parent.identity().unwrap();
+    let mut root_id = root.identity().unwrap();
+    parent_id.device ^= 1;
+    root_id.device ^= 1;
+    let marker = removal_parent_marker(&parent).unwrap();
+    let snapshot = Directory::open(&snapshot_path(&fixture.target, operation)).unwrap();
+    let intent = RemovalIntent {
+        digest: fixture.digest().into(),
+        owner: Some(crate::engine_install::RemovalOwner {
+            root: root_id,
+            parent: parent_id,
+            plan_digest: fixture.digest().into(),
+            receipt_sha256: None,
+            recorded: 0,
+        }),
+        parent_marker: Some(marker),
+    };
+    snapshot
+        .write_json(Path::new("uninstall-intent"), &intent)
+        .unwrap();
+    let refusal = handle(
+        &fixture.target,
+        "host-a",
+        fixture.host.clone(),
+        Request::UninstallPreview {
+            operation_id: operation.into(),
+        },
+        Some(&Usage::default()),
+        Some(OBSERVATION),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refusal.to_string(), "uninstall_root_changed");
+    assert_eq!(fixture.status().await["charged"], true);
+
+    // The administrator removes only the original installation. Absence on an
+    // empty or replacement mount is not evidence for releasing the charge.
+    std::fs::remove_dir(installation).unwrap();
+    let state = state(&fixture.target).unwrap();
+    let reconcile = || {
+        reconcile_uninstall(
+            &fixture.target,
+            &state,
+            "host-a",
+            operation,
+            fixture.digest(),
+        )
+    };
+    parent
+        .remove_file_if_present(Path::new(PARENT_MARKER))
+        .unwrap();
+    assert_eq!(
+        reconcile().unwrap_err().to_string(),
+        "uninstall_root_changed"
+    );
+    assert!(tombstone(&state, "host-a", operation).unwrap().is_none());
+    parent.write(Path::new(PARENT_MARKER), &marker).unwrap();
+    let result = reconcile().unwrap();
+    assert_eq!(result["state"], "uninstalled");
+    assert_eq!(result["charged"], false);
+}
+
 #[tokio::test] // T58
 async fn interrupted_uninstall_requires_fresh_consent_and_finishes_without_the_job_journal() {
     let fixture = Fixture::new().await;
@@ -1733,6 +1802,12 @@ async fn interrupted_uninstall_requires_fresh_consent_and_finishes_without_the_j
                 &RemovalIntent {
                     digest: digest.into(),
                     owner: Some(owner),
+                    parent_marker: Some(
+                        removal_parent_marker(
+                            &Directory::open(&fixture.host.install_root).unwrap(),
+                        )
+                        .unwrap(),
+                    ),
                 },
             )
             .unwrap();
@@ -1789,6 +1864,35 @@ async fn interrupted_uninstall_requires_fresh_consent_and_finishes_without_the_j
             Some(OBSERVATION),
         )
     };
+    // A freed inode can be reused. Model a prior birth time with the very
+    // same device and inode; reusing an old consent must not touch this tree.
+    let intent_path = Path::new("uninstall-intent");
+    let original = snapshot.read(intent_path, 4096).unwrap();
+    let mut recycled: Value = serde_json::from_slice(&original).unwrap();
+    assert!(recycled["owner"]["root"].get("birth_time").is_some());
+    if let Ok(created) = std::fs::metadata(&installation).unwrap().created() {
+        let t = created.duration_since(std::time::UNIX_EPOCH).unwrap();
+        assert_eq!(
+            recycled["owner"]["root"]["birth_time"],
+            json!({"seconds": t.as_secs(), "nanoseconds": t.subsec_nanos()})
+        );
+    }
+    recycled["owner"]["root"]["birth_time"] = json!({"seconds": -1, "nanoseconds": 123});
+    snapshot.write_json(intent_path, &recycled).unwrap();
+    assert_eq!(
+        preview().await.unwrap_err().to_string(),
+        "uninstall_root_changed"
+    );
+    assert!(installation.is_dir());
+    // If the filesystem did not supply a birth time at the checkpoint,
+    // a fresh preview can still use the recorded device and inode.
+    recycled["owner"]["root"]["birth_time"] = Value::Null;
+    snapshot.write_json(intent_path, &recycled).unwrap();
+    assert_eq!(
+        preview().await.unwrap()["receipt_sha256"],
+        plan["receipt_sha256"]
+    );
+    snapshot.write(intent_path, &original).unwrap();
     // The interrupted operation must not adopt a replacement directory.
     let saved = fixture._home.path().join("original");
     std::fs::rename(&installation, &saved).unwrap();
