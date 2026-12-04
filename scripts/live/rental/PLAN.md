@@ -7,6 +7,103 @@ the read-only offer/key-name listings and CLI dry runs; I have not created,
 restarted or deleted an instance. I follow ADR 0035 §14's session-local
 environments, fingerprints and complete-removal precedent.
 
+## Release 0.2.2 E-only continuation — no launch during preparation
+
+This is a **new session on a different machine**, not an extension of the
+machine that produced A/B/C. Use a fresh output directory. E runs the local
+0.2.2 release assets from `/var/tmp/capyctl-webui/release-0.2.2`, installed with
+their published-style installer and verified SHA256SUMS. `e-release.json`
+independently pins release commit `3c4c4930fb171c749ebedc5d711d2718a6184e28`.
+It does not change D's separate `feature-source-commit`; E needs no feature
+binary, model, engine environment, private toolkit or UV download.
+
+For this continuation, these limits supersede the full-session examples below:
+set the provider's independent **spend trigger to at most $10.00**, lowered
+further if the confirmed remaining campaign budget is smaller, and its absolute
+deletion deadline to **no more than 90 minutes from creation**. At approximately
+$8.89 already spent, $10 leaves the $20 campaign cap intact. Scheduling latency
+is not an exact financial ceiling. The wrapper must also use that same deadline,
+collect evidence and delete its own instance regardless of the runner's exit.
+Only the owner/orchestrator provisions or deletes; this preparation launches
+nothing. E's driver limit is 1800 seconds; combined E/D is capped at 4800,
+leaving ten minutes within the 90-minute deadline for collection/deletion.
+
+Exact E launch arguments, after owner-controlled provisioning and an idle-image
+preflight (SSH alias/key are provided out of band):
+
+```bash
+umask 022
+E_OUT=\"$HOME/.cache/capyctl-agent-tmp/rental-session/e-0.2.2\"
+scripts/live/rental/run.sh \\
+  --ssh \"$SSH_ALIAS\" --ssh-key \"$SSH_KEY\" --out \"$E_OUT\" \\
+  --owner-confirmed --only-e --release-version 0.2.2 \\
+  --local-assets /var/tmp/capyctl-webui/release-0.2.2 --max-seconds 1800
+```
+
+Append `--dry-run` for offline acceptance; it does not connect. Do not add
+`--persistent-reboot`, `--adopt` or `--install-binary` to E-only. When the final D
+feature pin, binary and local installer audit are ready, a **separate fresh**
+combined session may instead use these exact arguments:
+
+```bash
+scripts/live/rental/run.sh \\
+  --ssh \"$SSH_ALIAS\" --ssh-key \"$SSH_KEY\" --out \"$DE_OUT\" \\
+  --owner-confirmed --only-de --release-version 0.2.2 \\
+  --local-assets /var/tmp/capyctl-webui/release-0.2.2 --max-seconds 4800 \\
+  --install-binary \"$FEATURE_BIN\"
+```
+
+`--only-de` runs setup, release E, then independently pinned feature D; it never
+replays A/B/C. D alone remains available through `--only-d`. Do not use combined
+mode until D's source pin and supplied binary provenance agree.
+
+E uses implicit standalone defaults, overriding only private HOME/XDG/state
+and loopback listener addresses. It deliberately creates **no deployments**:
+the empty accepted-revision/fingerprint set is recorded, not a deployment
+reapplication or resizing claim. Every E row records expected versus observed
+and continues on a mismatch:
+
+* E1: real GPU tool, Ready, generated device domains and revision; clean stop,
+  then immutable read-only SQLite policy/deployment inspection.
+* E2: the existing stopped state with `nvidia-smi` failing exit 9, “No devices
+  were found.” Require `device_unobserved`, exit 4 after roughly 30–40 seconds,
+  tool/recovery advice, identical full state-tree hashes/paths/modes/sizes/times,
+  and unchanged stored policy/deployment revisions/fingerprints. The comparison
+  includes controller.lock and SQLite files; no CLI client runs during E2.
+* E3: the tool fails until a session-local timestamp ten seconds after role
+  launch, then delegates to the real executable. Require Ready after retries,
+  the original revision/domains and no memory-shape notice.
+* E4: real tool again, same revision/domains, no migration.
+* E5: a second, initially empty state starts with the failing tool, records the
+  exact unified-fallback warning, reaches Ready and exits 0 on clean stop.
+  Restart with the real tool and record the actual migration, or
+  `host_name_changed` exit 2 with the retained saved name/policy. These are
+  distinct outcomes, not an inferred successful migration.
+* E6: verify all recorded role births have exited, all created mount namespaces
+  have no remaining members (including root-owned wrappers), and host mount/tool
+  fingerprints are unchanged; only then remove both private state directories.
+  Unsafe cleanup retains state and makes final purge refuse deletion.
+
+Injection uses `sudo unshare --mount --propagation private`, binds the real tool
+onto a private placeholder before masking the executable the release actually
+resolves, then drops to the original UID/GID/groups before role execution.
+The retry stub delegates through that preserved bind; it cannot recurse into
+itself. No host mount, driver, package, service, device node, hostname or policy
+is changed. Roles lead their own sessions; cleanup signals only positive,
+owned, birth/UID/argv-verified role pids through pidfds, never a recorded group.
+Startup waits are at most 80 seconds, shutdown 20 seconds plus wrapper reaping,
+namespace proof 25 seconds, and the E worker 900 seconds. Tool calls and all
+role logs remain evidence; the full state database/credentials are never exported.
+
+Offline acceptance validates every E command vector against the actual 0.2.2
+x86_64 binary, fake-harness state-mutation/retry/recovery cases, shell syntax,
+ShellCheck 0.11.0, Python compilation, rental unit tests and both dry plans.
+It does **not** qualify GPU fault injection, private mount creation, sudo/group
+drop, real retry timing, fallback/migration or namespace disappearance. Those
+require the later authorized machine run; no privileged namespace is attempted
+on this workstation.
+
+
 ## Machine and cost boundary
 
 **I use a real guest reboot, never power-off, stop/start, resize or replacement.**
@@ -744,7 +841,7 @@ D's standard-mode main row do not depend on it.
 ## Offline verification
 
 ```bash
-bash -n scripts/live/rental/*.sh
+for script in scripts/live/rental/*.sh; do bash -n "$script" || exit; done
 shellcheck --version                       # must be 0.11.0, repository pin
 shellcheck scripts/live/rental/*.sh
 python3 -m py_compile scripts/live/rental/*.py

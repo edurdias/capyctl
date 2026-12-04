@@ -131,12 +131,15 @@ if args.endswith(' complete c'):
         with subprocess.Popen(command, env=dict(self.env, SIGNAL_NEXT='1'),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                               start_new_session=True) as process:
+            started = Path(f'/proc/{process.pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
             deadline = time.monotonic() + 8
             while ' next' not in self.calls() and process.poll() is None and time.monotonic() < deadline:
                 time.sleep(0.01)
-            # The group this test just created for its own child (a new session leader).
+            # Only our unchanged child and the new process group that it leads.
             if process.pid > 1 and process.poll() is None:
-                os.killpg(process.pid, signal.SIGTERM)
+                fields = Path(f'/proc/{process.pid}/stat').read_text().rsplit(')', 1)[1].split()
+                if fields[19] == started and int(fields[1]) == os.getpid() and os.getpgid(process.pid) == process.pid:
+                    os.killpg(process.pid, signal.SIGTERM)
             stdout, stderr = process.communicate(timeout=5)
             result = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
         self.assertEqual(result.returncode, 143, result.stdout + result.stderr)
@@ -347,6 +350,32 @@ if args.endswith(' complete c'):
                                  '--max-seconds', '5401', '--dry-run')
         self.assertEqual(result.returncode, 2)
         self.assertIn('bounded to 5400 seconds', result.stderr)
+        self.assertEqual(self.calls(), '')
+
+    def test_e_only_is_independent_of_the_feature_and_rejects_a_long_deadline(self):
+        local = self.root / 'release022'
+        self.release(local, '0.2.2')
+        result = self.run_driver('--only-e', '--local-assets', str(local), '--dry-run')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('release 0.2.2 installer -> E1', result.stdout)
+        self.assertIn('optional D=0', result.stdout)
+        self.assertIn('downloads no UV', result.stdout)
+        result = self.run_driver('--only-e', '--local-assets', str(local), '--max-seconds', '4801', '--dry-run')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('90-minute deadline', result.stderr)
+        self.assertEqual(self.calls(), '')
+
+    def test_combined_mode_requires_a_feature_but_runs_release_e_first(self):
+        local = self.root / 'release022'
+        self.release(local, '0.2.2')
+        result = self.run_driver('--only-de', '--local-assets', str(local), '--dry-run')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('--only-de requires --install-binary', result.stderr)
+        result = self.run_driver('--only-de', '--local-assets', str(local),
+                                 '--install-binary', '/home/me/feature/capyctl', '--dry-run')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('optional D=1', result.stdout)
+        self.assertIn('independent feature pin', result.stdout)
         self.assertEqual(self.calls(), '')
 
     def test_unusable_installer_is_rejected_before_any_ssh_action(self):

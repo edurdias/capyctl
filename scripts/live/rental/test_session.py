@@ -29,6 +29,20 @@ class SessionTests(unittest.TestCase):
         module.complete_stage(self.state, "setup")
         self.assertEqual(module.next_action(self.state), "a-old-before")
 
+    def test_e_continuations_never_replay_prior_machine_stages_or_reboot(self):
+        for optional, mode, expected in ((False, "continuation-e", ["setup", "e"]),
+                                         (True, "continuation-de", ["setup", "e", "d"])):
+            with self.subTest(mode=mode):
+                state = module.new_state(self.identity, "0.2.2", optional, 1800, mode=mode)
+                self.assertIn("Separate session and machine", state["session_scope"])
+                for stage in expected:
+                    self.assertEqual(module.next_action(state), stage)
+                    module.complete_stage(state, stage)
+                self.assertEqual(module.next_action(state), "done")
+        for optional, mode in ((True, "continuation-e"), (False, "continuation-de")):
+            with self.assertRaises(ValueError):
+                module.stages(optional, mode=mode)
+
     def test_resume_reboot_requires_preconditions_and_changed_boot(self):
         with self.assertRaisesRegex(ValueError, "precondition"):
             module.arm_reboot(self.state, self.identity)

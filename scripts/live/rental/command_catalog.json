@@ -10,6 +10,9 @@
     "0.2.1": {
       "env": "RENTAL_CLI_BIN_0_2_1"
     },
+    "0.2.2": {
+      "env": "RENTAL_CLI_BIN_0_2_2"
+    },
     "feature": {
       "env": "RENTAL_CLI_BIN_FEATURE",
       "version": "0.2.1"
@@ -17,6 +20,10 @@
   },
   "path_placeholder": "/home/me/rental",
   "global_argv": {
+    "state_only": [
+      "--state-dir",
+      "/home/me/rental/state"
+    ],
     "config_state": [
       "--config",
       "/home/me/rental/config/standalone.yaml",
@@ -32,6 +39,62 @@
   },
   "watch": "cd_d_poll watches by repeating engine install status; the pinned CLI has no --watch flag.",
   "commands": [
+    {
+      "id": "e_start_standalone",
+      "versions": ["0.2.2"],
+      "global_order": "state_only",
+      "argv": ["start", "standalone", "--listen", "127.0.0.1:18653", "--management-listen", "127.0.0.1:18654"],
+      "command": ["start", "standalone"]
+    },
+    {
+      "id": "e_hosts",
+      "versions": ["0.2.2"],
+      "global_order": "state_only",
+      "argv": ["list", "hosts", "--format", "json"],
+      "command": ["list", "hosts"]
+    },
+    {
+      "id": "e_deployments",
+      "versions": ["0.2.2"],
+      "global_order": "state_only",
+      "argv": ["list", "deployments", "--format", "json"],
+      "command": ["list", "deployments"]
+    },
+    {
+      "id": "e_inspect_host",
+      "versions": ["0.2.2"],
+      "global_order": "state_only",
+      "argv": ["inspect", "host", "standalone", "--format", "json"],
+      "command": ["inspect", "host"]
+    },
+    {
+      "id": "e_hosts_json",
+      "versions": ["0.2.2"],
+      "global_order": "state_only",
+      "argv": ["list", "hosts", "--json"],
+      "command": ["list", "hosts"]
+    },
+    {
+      "id": "e_deployments_json",
+      "versions": ["0.2.2"],
+      "global_order": "state_only",
+      "argv": ["list", "deployments", "--json"],
+      "command": ["list", "deployments"]
+    },
+    {
+      "id": "e_inspect_host_json",
+      "versions": ["0.2.2"],
+      "global_order": "state_only",
+      "argv": ["inspect", "host", "standalone", "--json"],
+      "command": ["inspect", "host"]
+    },
+    {
+      "id": "e_version",
+      "versions": ["0.2.2"],
+      "global_order": "state_only",
+      "argv": ["version"],
+      "command": ["version"]
+    },
     {
       "id": "version",
       "versions": [

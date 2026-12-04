@@ -218,7 +218,7 @@ setup_versions() {
   # D uses the supplied feature binary, not any published runtime release.
   case ${SESSION_MODE:-full} in
     continuation-d) ;;
-    continuation-cd) printf '%s\n' "$RELEASE_VERSION" ;;
+    continuation-cd|continuation-e|continuation-de) printf '%s\n' "$RELEASE_VERSION" ;;
     *) printf '%s\n' 0.1.12 0.2.0 "$RELEASE_VERSION" ;;
   esac
 }
@@ -238,13 +238,18 @@ stage_setup() {
     "$ROOT/installs/$version/bin/capyctl" version >"$EVIDENCE/capyctl-$version-version.txt"
     sha256sum "$ROOT/installs/$version/bin/capyctl" >"$EVIDENCE/capyctl-$version.sha256"
   done
+  if [ "${SESSION_MODE:-full}" = continuation-e ]; then
+    nvidia-smi --query-gpu=name,uuid,pci.bus_id,driver_version,memory.total,compute_cap --format=csv >"$EVIDENCE/gpu.txt"
+    record SETUP complete pass 'Published-style installer with local checksum-verified E release; no toolkit, model or engine environment'
+    return
+  fi
   mkdir -p "$ROOT/tools"
   (cd "$ROOT/assets"; sha256sum -c uv-x86_64-unknown-linux-gnu.tar.gz.sha256)
   tar -xzf "$ROOT/assets/uv-x86_64-unknown-linux-gnu.tar.gz" -C "$ROOT/tools" --strip-components=1 uv-x86_64-unknown-linux-gnu/uv
   "$ROOT/tools/uv" --version >"$EVIDENCE/uv-version.txt"
   sha256sum "$ROOT/tools/uv" >"$EVIDENCE/uv.sha256"
   setup_toolkit
-  if [ "${SESSION_MODE:-full}" = continuation-d ]; then
+  if [[ ${SESSION_MODE:-full} = continuation-d || ${SESSION_MODE:-full} = continuation-de ]]; then
     "$ROOT/tools/uv" venv --python 3.12.12 --managed-python --seed "$D_ENV"
     "$ROOT/tools/uv" pip install --python "$D_ENV/bin/python3" 'huggingface-hub==1.33.0'
     fingerprint "$D_ENV" installer-tools
@@ -265,7 +270,7 @@ snapshot_download(sys.argv[1], revision=sys.argv[2], local_dir=sys.argv[3], toke
 PY
   python3 "$SESSION_ROOT/live/session.py" snapshot "$MODEL_PATH" >"$EVIDENCE/model-files.json"
   nvidia-smi --query-gpu=name,uuid,pci.bus_id,driver_version,memory.total,compute_cap --format=csv >"$EVIDENCE/gpu.txt"
-  if [ "${SESSION_MODE:-full}" = continuation-d ]; then
+  if [[ ${SESSION_MODE:-full} = continuation-d || ${SESSION_MODE:-full} = continuation-de ]]; then
     record SETUP complete pass 'Installer interpreter/tools, private toolkit and pinned model prepared; no C engine environments'
   else
     record SETUP complete pass 'Published checksum-verified binaries, pinned model and fresh SGLang environment'
@@ -421,6 +426,32 @@ def terminate(root, grace):
     print(json.dumps(report, sort_keys=True))
 
 
+def child_start(pid, parent):
+    pid, parent = int(pid), int(parent)
+    row = stat_row(pid) if pid > 1 and parent > 1 else None
+    if row and row['ppid'] == parent and os.stat('/proc/%d' % pid).st_uid == os.geteuid():
+        print(row['start'])
+
+
+def stop_child(pid, parent, start):
+    pid, parent = int(pid), int(parent)
+    if pid <= 1 or parent <= 1 or parent != os.getppid() or not start:
+        return
+    try:
+        descriptor = os.pidfd_open(pid)
+    except ProcessLookupError:
+        return
+    try:
+        row = stat_row(pid)
+        if (row and row['ppid'] == parent and row['start'] == start
+                and os.stat('/proc/%d' % pid).st_uid == os.geteuid()):
+            signal.pidfd_send_signal(descriptor, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    finally:
+        os.close(descriptor)
+
+
 def publish(stage, rc, reason, signame, note):
     root, evidence = Path(os.environ['ROOT']), Path(os.environ['EVIDENCE'])
     limit = int(os.environ['WORKER_TIMEOUT'])
@@ -456,7 +487,7 @@ def publish(stage, rc, reason, signame, note):
 
 
 command, args = sys.argv[1], sys.argv[2:]
-{'snapshot': snapshot, 'terminate': terminate, 'publish': publish}[command](*args)
+{'snapshot': snapshot, 'terminate': terminate, 'publish': publish, 'child-start': child_start, 'stop-child': stop_child}[command](*args)
 PY
 }
 worker_publish() { worker_py publish "$@"; }
@@ -489,7 +520,7 @@ worker_on_exit() {
   worker_publish "$WORKER_STAGE" "$rc" worker_exited '' ''
 }
 worker_execute() {
-  local rc=0 stage_pid watcher
+  local rc=0 stage_pid watcher watcher_start
   WORKER_STAGE=$1 WORKER_DONE=0 WORKER_PID=$$
   trap 'worker_on_signal HUP' HUP
   trap 'worker_on_signal INT' INT
@@ -498,8 +529,9 @@ worker_execute() {
   set +e
   ( set -e; "stage_${WORKER_STAGE//-/_}" ) & stage_pid=$!
   worker_watch "$WORKER_STAGE" & watcher=$!
+  watcher_start=$(worker_py child-start "$watcher" "$WORKER_PID")
   wait "$stage_pid"; rc=$?
-  kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null
+  worker_py stop-child "$watcher" "$WORKER_PID" "$watcher_start"; wait "$watcher" 2>/dev/null
   WORKER_DONE=1
   if (( rc > 128 && rc < 193 )); then
     worker_publish "$WORKER_STAGE" "$rc" stage_signal "$(kill -l $((rc - 128)))" '' || exit "$WORKER_LOST_STATUS"
@@ -515,6 +547,7 @@ worker_limit() {
   case $1 in
     c) printf '%s\n' "${WORKER_TIMEOUT_C:-4800}" ;;
     d) printf '%s\n' "${WORKER_TIMEOUT_D:-4500}" ;;
+    e) printf '%s\n' "${WORKER_TIMEOUT_E:-900}" ;;
     *) printf '%s\n' "$WORKER_TIMEOUT" ;;
   esac
 }
@@ -557,6 +590,8 @@ worker_stall() {
 . "$HERE/ab.sh"
 # shellcheck source=/dev/null
 . "$HERE/cd.sh"
+# shellcheck source=/dev/null
+. "$HERE/e.sh"
 case ${1:-} in
   library) ;;
   init) session init "$RELEASE_VERSION" "$WITH_INSTALL" "$MAX_SECONDS" "$WITH_ADOPT" "${SESSION_MODE:-full}"; session verify ;;
@@ -568,7 +603,7 @@ case ${1:-} in
     rm -f "$ROOT/stage-$2.pending" "$ROOT/stage-$2.exit" ;;
   launch)
     stage=$2
-    [[ $stage =~ ^(setup|a-old-before|a-old-after|a-upgrade|a-new-after|a-adopt-before|a-adopt-after|b|c|d)$ ]] || exit 2
+    [[ $stage =~ ^(setup|a-old-before|a-old-after|a-upgrade|a-new-after|a-adopt-before|a-adopt-after|b|c|d|e)$ ]] || exit 2
     [ "$(session next)" = "$stage" ] || exit 1
     if [ -f "$ROOT/stage-$stage.exit" ]; then cat "$ROOT/stage-$stage.exit"; exit; fi
     if python3 "$HERE/session.py" pid-alive "$ROOT/worker.json"; then echo running; exit; fi
@@ -595,6 +630,7 @@ case ${1:-} in
       (ROOT=$SESSION_ROOT/d; BIN=$INSTALL_BIN; cli drain standalone; role_down)
     fi
     cleanup_c
+    cleanup_e
     if [ -n "$(nvidia-smi --query-compute-apps=pid --format=csv,noheader)" ]; then echo 'GPU processes remain: cleanup refused' >&2; exit 1; fi
     session manifest-check
     session export

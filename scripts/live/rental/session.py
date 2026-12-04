@@ -52,6 +52,10 @@ def identity(root):
 
 
 def stages(optional, adopt=False, mode="full"):
+    if mode in ("continuation-e", "continuation-de"):
+        if adopt or optional != (mode == "continuation-de"):
+            raise ValueError("E-only excludes the installer; E/D requires it; neither includes reboot adoption")
+        return ["setup", "e"] + (["d"] if optional else [])
     if mode == "continuation-d":
         if adopt or not optional:
             raise ValueError("D-only continuation requires the installer and cannot include reboot adoption")

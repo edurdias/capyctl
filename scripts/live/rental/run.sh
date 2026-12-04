@@ -6,9 +6,9 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 TARGET='' OUT='' SSH_PORT=22 RELEASE_VERSION=0.2.1 MAX_SECONDS=13800
 LOCAL_ASSETS='' SSH_KEY='' REBOOT_MODE=guest INSTANCE=''
 WITH_INSTALL=0 WITH_ADOPT=0 FEATURE='' CONFIRMED=0 REBOOT_OK=0 DRY=0 PURGE=0 RESUME_STAGE=0 PROBE_ONLY=0
-SESSION_MODE=full MAX_SECONDS_SET=0
+SESSION_MODE=full MAX_SECONDS_SET=0 RELEASE_VERSION_SET=0
 usage() {
-  echo 'run.sh --ssh SSH_ALIAS --out DIR --owner-confirmed [--probe-only | --only-cd | --only-d | --persistent-reboot] [--release-version 0.2.1] [--local-assets DIR] [--ssh-key FILE] [--reboot-mode guest|shade] [--instance UUID] [--max-seconds N] [--adopt] [--install-binary FILE] [--purge-only] [--resume-stage] [--dry-run]' >&2
+  echo 'run.sh --ssh SSH_ALIAS --out DIR --owner-confirmed [--probe-only | --only-cd | --only-d | --only-e | --only-de | --persistent-reboot] [--release-version 0.2.1] [--local-assets DIR] [--ssh-key FILE] [--reboot-mode guest|shade] [--instance UUID] [--max-seconds N] [--adopt] [--install-binary FILE] [--purge-only] [--resume-stage] [--dry-run]' >&2
   exit 2
 }
 while [ $# -gt 0 ]; do
@@ -16,7 +16,7 @@ while [ $# -gt 0 ]; do
     --ssh) TARGET=${2:?}; shift 2 ;;
     --out) OUT=${2:?}; shift 2 ;;
     --ssh-port) SSH_PORT=${2:?}; shift 2 ;;
-    --release-version) RELEASE_VERSION=${2#v}; shift 2 ;;
+    --release-version) RELEASE_VERSION=${2#v}; RELEASE_VERSION_SET=1; shift 2 ;;
     --local-assets) LOCAL_ASSETS=${2:?}; shift 2 ;;
     --ssh-key) SSH_KEY=${2:?}; shift 2 ;;
     --reboot-mode) REBOOT_MODE=${2:?}; shift 2 ;;
@@ -29,12 +29,25 @@ while [ $# -gt 0 ]; do
     --purge-only) PURGE=1; shift ;;
     --resume-stage) RESUME_STAGE=1; shift ;;
     --probe-only) PROBE_ONLY=1; shift ;;
-    --only-cd) SESSION_MODE=continuation-cd; shift ;;
-    --only-d) SESSION_MODE=continuation-d; shift ;;
+    --only-cd) [ "$SESSION_MODE" = full ] || usage; SESSION_MODE=continuation-cd; shift ;;
+    --only-d) [ "$SESSION_MODE" = full ] || usage; SESSION_MODE=continuation-d; shift ;;
+    --only-e) [ "$SESSION_MODE" = full ] || usage; SESSION_MODE=continuation-e; shift ;;
+    --only-de) [ "$SESSION_MODE" = full ] || usage; SESSION_MODE=continuation-de; shift ;;
     --dry-run) DRY=1; shift ;;
     *) usage ;;
   esac
 done
+if [[ $SESSION_MODE = continuation-e || $SESSION_MODE = continuation-de ]]; then
+  E_RELEASE=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$HERE/e-release.json")
+  if [ "$RELEASE_VERSION_SET" = 0 ]; then RELEASE_VERSION=$E_RELEASE; fi
+  [ "$RELEASE_VERSION" = "$E_RELEASE" ] && [ -n "$LOCAL_ASSETS" ] || {
+    echo 'E requires its pinned release and --local-assets; no feature build is used for E' >&2; exit 2;
+  }
+  [ "$SESSION_MODE" != continuation-e ] || [ "$WITH_INSTALL" = 0 ] || usage
+  [ "$SESSION_MODE" != continuation-de ] || [ "$WITH_INSTALL" = 1 ] || {
+    echo '--only-de requires --install-binary; use --only-e while D is not ready' >&2; exit 2;
+  }
+fi
 [[ $RELEASE_VERSION =~ ^0\.2\.[0-9]+$ ]] || usage
 [[ $MAX_SECONDS =~ ^[1-9][0-9]*$ && $SSH_PORT =~ ^[1-9][0-9]*$ ]] || usage
 [ "$MAX_SECONDS" -le 13800 ] || { echo 'Maximum driver duration is 13800 seconds' >&2; exit 2; }
@@ -45,7 +58,12 @@ STALL_SECONDS=${RENTAL_STALL_SECONDS:-300}
 if [ "$SESSION_MODE" != full ]; then
   [ "$WITH_ADOPT" = 0 ] || usage
   if [ "$MAX_SECONDS_SET" = 0 ]; then
-    if [ "$SESSION_MODE" = continuation-d ]; then MAX_SECONDS=5400; else MAX_SECONDS=8400; fi
+    case $SESSION_MODE in
+      continuation-d) MAX_SECONDS=5400 ;;
+      continuation-e) MAX_SECONDS=1800 ;;
+      continuation-de) MAX_SECONDS=4800 ;;
+      *) MAX_SECONDS=8400 ;;
+    esac
   fi
   [ "$MAX_SECONDS" -le 8400 ] || { echo 'C/D continuation is bounded to 8400 seconds, plus supervised cleanup' >&2; exit 2; }
 fi
@@ -53,8 +71,11 @@ if [ "$SESSION_MODE" = continuation-d ]; then
   [ "$WITH_INSTALL" = 1 ] || { echo '--only-d requires --install-binary' >&2; exit 2; }
   [ "$MAX_SECONDS" -le 5400 ] || { echo 'D-only continuation is bounded to 5400 seconds, plus supervised cleanup' >&2; exit 2; }
 fi
+if [[ $SESSION_MODE = continuation-e || $SESSION_MODE = continuation-de ]]; then
+  [ "$MAX_SECONDS" -le 4800 ] || { echo 'E and E/D are bounded to 4800 seconds, reserving cleanup within a 90-minute deadline' >&2; exit 2; }
+fi
 VERSIONS=(0.1.12 0.2.0 "$RELEASE_VERSION")
-if [ "$SESSION_MODE" = continuation-cd ]; then VERSIONS=("$RELEASE_VERSION"); fi
+if [[ $SESSION_MODE = continuation-cd || $SESSION_MODE = continuation-e || $SESSION_MODE = continuation-de ]]; then VERSIONS=("$RELEASE_VERSION"); fi
 if [ "$SESSION_MODE" = continuation-d ]; then VERSIONS=(); fi
 [[ $REBOOT_MODE = guest || $REBOOT_MODE = shade ]] || usage
 if [ "$REBOOT_MODE" = shade ]; then
@@ -81,6 +102,11 @@ fi
 if [ "$DRY" = 1 ]; then
   if [ "$PROBE_ONLY" = 1 ]; then
     echo 'No connection: run the complete read-only image preflight; install, upload and launch nothing.'
+    exit
+  fi
+  if [[ $SESSION_MODE = continuation-e || $SESSION_MODE = continuation-de ]]; then
+    echo "Separate session and machine: checksum-verified local release $RELEASE_VERSION installer -> E1–E6 default standalone boot-policy observations -> optional D=$WITH_INSTALL -> collect -> cleanup."
+    echo 'E-only downloads no UV, toolkit, model or engine environment; no A/B/C replay or reboot; D has an independent feature pin.'
     exit
   fi
   if [ "$SESSION_MODE" = continuation-d ]; then
@@ -186,11 +212,13 @@ for version in "${VERSIONS[@]}"; do
   fi
   verify_release "$dir" "$version"
 done
-UV_ARCHIVE='uv-x86_64-unknown-linux-gnu.tar.gz'
-if [ ! -f "$OUT/assets/$UV_ARCHIVE" ] || [ ! -f "$OUT/assets/$UV_ARCHIVE.sha256" ]; then
-  gh release download 0.12.0 --repo astral-sh/uv --dir "$OUT/assets" --clobber --pattern "$UV_ARCHIVE" --pattern "$UV_ARCHIVE.sha256"
+if [ "$SESSION_MODE" != continuation-e ]; then
+  UV_ARCHIVE='uv-x86_64-unknown-linux-gnu.tar.gz'
+  if [ ! -f "$OUT/assets/$UV_ARCHIVE" ] || [ ! -f "$OUT/assets/$UV_ARCHIVE.sha256" ]; then
+    gh release download 0.12.0 --repo astral-sh/uv --dir "$OUT/assets" --clobber --pattern "$UV_ARCHIVE" --pattern "$UV_ARCHIVE.sha256"
+  fi
+  (cd "$OUT/assets"; sha256sum --status -c "$UV_ARCHIVE.sha256")
 fi
-(cd "$OUT/assets"; sha256sum --status -c "$UV_ARCHIVE.sha256")
 unset GH_TOKEN
 if [ "$WITH_INSTALL" = 1 ]; then
   [ -x "$FEATURE" ] && [ -f "$(dirname "$FEATURE")/source-commit" ] || { echo 'Feature binary and sibling source-commit required; see PLAN.md'; exit 1; }
@@ -248,7 +276,7 @@ if [ "$EXISTING" = 0 ]; then image_preflight; fi
 if [ "$EXISTING" = 0 ]; then ROOT_OWNED=1; fi
 timeout --kill-after=2 30 "${SSH[@]}" "umask 077; mkdir -m 700 -p \"\$HOME/$REMOTE/live\" \"\$HOME/$REMOTE/assets\""
 # A stable settings file is part of resume identity; never silently switch versions/options.
-HARNESS=(remote.sh session.py probe.py reboot.py ab.sh cd.sh install-description.json feature-source-commit)
+HARNESS=(remote.sh session.py probe.py reboot.py ab.sh cd.sh e.sh e.py e-release.json install-description.json feature-source-commit)
 HARNESS_SHA=$(cd "$HERE" && sha256sum run.sh install_audit.py "${HARNESS[@]}" | sha256sum | cut -d' ' -f1)
 ASSETS_SHA=$(cd "$OUT/assets" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
 INSTANCE_SHA=$(printf %s "$INSTANCE" | sha256sum | cut -d' ' -f1)
@@ -271,6 +299,8 @@ if [ "$SESSION_MODE" = continuation-cd ]; then
   echo 'Separate C/D continuation session; no prior A/B result is rerun or claimed.'
 elif [ "$SESSION_MODE" = continuation-d ]; then
   echo 'Separate D-only continuation session; no prior A/B/C result is imported or claimed.'
+elif [[ $SESSION_MODE = continuation-e || $SESSION_MODE = continuation-de ]]; then
+  echo 'Separate E continuation session; no prior A/B/C/D evidence is imported or claimed; optional D uses its own pinned binary.'
 fi
 start=$SECONDS
 while [ $((SECONDS - start)) -lt "$MAX_SECONDS" ]; do

@@ -404,7 +404,7 @@ cd_c_run_arm c-sglang-off sglang off runner
                 live = root / "live"
                 live.mkdir()
                 (root / "results").mkdir()
-                for name in ("remote.sh", "session.py", "ab.sh", "cd.sh"):
+                for name in ("remote.sh", "session.py", "ab.sh", "cd.sh", "e.sh"):
                     shutil.copy(SCRIPT.with_name(name), live / name)
                 # Keep all runner helpers real. Only engine/namespace operations
                 # are stubbed; the generated entry point and status checker run.

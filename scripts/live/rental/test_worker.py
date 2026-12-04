@@ -77,7 +77,7 @@ class WorkerProtocol(unittest.TestCase):
         self.root = Path(self.tmp.name) / 'rental'
         live = self.root / 'live'
         live.mkdir(parents=True)
-        for name in ('remote.sh', 'session.py'):
+        for name in ('remote.sh', 'session.py', 'e.sh'):
             shutil.copy(HERE / name, live / name)
         (live / 'ab.sh').write_text(STAGES)
         (live / 'cd.sh').write_text(':\n')

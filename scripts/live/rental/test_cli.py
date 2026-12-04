@@ -1,7 +1,7 @@
 """Offline rental argv checks; never download, launch roles, import engines or install.
 
 Override binaries with RENTAL_CLI_BIN_0_1_12, RENTAL_CLI_BIN_0_2_0,
-RENTAL_CLI_BIN_0_2_1 and RENTAL_CLI_BIN_FEATURE. Otherwise use locally cached
+RENTAL_CLI_BIN_0_2_1, RENTAL_CLI_BIN_0_2_2 and RENTAL_CLI_BIN_FEATURE. Otherwise use locally cached
 release assets in ~/.cache/capyctl-agent-tmp/rental-session/results/assets
 (or RENTAL_CLI_ASSETS), and the feature binary in
 ~/.cache/capyctl-agent-tmp/rental-prep/bin-<source-prefix>/capyctl. The feature binary needs its
@@ -259,6 +259,16 @@ class CatalogCoverage(unittest.TestCase):
         for source in sorted(HERE.glob('*.sh')):
             with self.subTest(source=source.name):
                 self.assertEqual(uncovered(source.read_text()), [])
+
+    def test_e_python_role_and_client_vectors_are_catalogued(self):
+        spec = importlib.util.spec_from_file_location('rental_e_commands', HERE / 'e.py')
+        campaign = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(campaign)
+        vectors = [campaign.ROLE_OPTIONS, *campaign.COMMANDS.values(),
+                   ['inspect', 'host', 'standalone', '--format', 'json']]
+        for args in vectors:
+            self.assertTrue(any(normalized(args) == normalized(row['argv'])
+                                for row in CATALOG['commands'] if '0.2.2' in row['versions']), args)
 
     def test_engine_add_vectors_never_set_reserved_environment(self):
         owned = reserved_policy()
@@ -520,6 +530,9 @@ class RealParsers(unittest.TestCase):
 
     def test_release_0_2_1(self):
         self.check_version('0.2.1')
+
+    def test_release_0_2_2(self):
+        self.check_version('0.2.2')
 
     def test_feature(self):
         self.check_version('feature')
