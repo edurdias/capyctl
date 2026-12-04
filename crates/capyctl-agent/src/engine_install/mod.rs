@@ -19,7 +19,7 @@ use std::{
     collections::BTreeMap,
     fs::File,
     io::Read,
-    os::{fd::AsRawFd, unix::fs::MetadataExt},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -1522,26 +1522,21 @@ fn root(host: &HostFacts) -> Result<safe_fs::Directory> {
     }
     Ok(dir)
 }
-// flock releases only after the last lease closes, including blocking phases.
-struct Lock(Arc<File>);
+// Leases retain the explicit-unlock guard, not just its descriptor: an unrelated
+// fork must not keep a finished operation's flock until the child executes.
+struct Lock(Arc<nix::fcntl::Flock<File>>);
 impl Lock {
     fn acquire(dir: &safe_fs::Directory, name: &Path, nonblocking: bool) -> Result<Option<Self>> {
         let file = dir.open_file(name)?;
-        let result = unsafe {
-            libc::flock(
-                file.as_raw_fd(),
-                libc::LOCK_EX | if nonblocking { libc::LOCK_NB } else { 0 },
-            )
-        };
-        if result == 0 {
-            Ok(Some(Self(Arc::new(file))))
+        let operation = if nonblocking {
+            nix::fcntl::FlockArg::LockExclusiveNonblock
         } else {
-            let error = std::io::Error::last_os_error();
-            if error.kind() == std::io::ErrorKind::WouldBlock {
-                Ok(None)
-            } else {
-                Err(error.into())
-            }
+            nix::fcntl::FlockArg::LockExclusive
+        };
+        match nix::fcntl::Flock::lock(file, operation) {
+            Ok(lock) => Ok(Some(Self(Arc::new(lock)))),
+            Err((_, error)) if error == nix::errno::Errno::EWOULDBLOCK => Ok(None),
+            Err((_, error)) => Err(std::io::Error::from_raw_os_error(error as i32).into()),
         }
     }
 }

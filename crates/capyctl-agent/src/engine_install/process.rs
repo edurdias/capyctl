@@ -92,7 +92,7 @@ pub struct Runner<'a> {
     pub job: &'a mut Job,
     pub dir: &'a super::safe_fs::Directory,
     pub cancel: Arc<AtomicBool>,
-    pub lease: Option<Arc<std::fs::File>>,
+    pub lease: Option<Arc<nix::fcntl::Flock<std::fs::File>>>,
     pub deadline: Instant,
     pub scope: Option<PathBuf>,
     pub log: Vec<u8>,

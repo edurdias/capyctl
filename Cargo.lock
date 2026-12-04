@@ -343,6 +343,7 @@ dependencies = [
  "futures",
  "hex",
  "libc",
+ "nix",
  "prost 0.13.5",
  "rcgen",
  "reqwest",

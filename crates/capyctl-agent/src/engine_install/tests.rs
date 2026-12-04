@@ -56,6 +56,30 @@ fn worker(home: &Path) -> Worker {
         0,
     )
 }
+
+#[test] // T57: completed operations cannot retain busy consent through fork copies.
+fn operation_lock_outlives_blocking_leases_but_not_inherited_descriptors() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = safe_fs::Directory::create(&home.path().join("operation")).unwrap();
+    let name = Path::new(".lock");
+    dir.write(name, b"").unwrap();
+    let lock = Lock::acquire(&dir, name, true).unwrap().unwrap();
+    let lease = lock.0.clone();
+    // dup and fork retain the same kernel open-file description.
+    let inherited = lease.try_clone().unwrap();
+    drop(lock);
+    assert!(Lock::acquire(&dir, name, true).unwrap().is_none());
+    drop(lease);
+    let next = Lock::acquire(&dir, name, true)
+        .unwrap()
+        .expect("the finished owner releases admission despite an inherited descriptor");
+    drop(inherited);
+    assert!(
+        Lock::acquire(&dir, name, true).unwrap().is_none(),
+        "closing an old inherited descriptor must not release the next owner's lock"
+    );
+    drop(next);
+}
 #[test] // T57
 fn uncertain_spawn_retains_its_charge_and_incomplete_output_is_never_installed() {
     let home = tempfile::tempdir().unwrap();

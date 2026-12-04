@@ -33,14 +33,14 @@ pub(super) struct Control {
     pub dir: Directory,
     cancel: Arc<AtomicBool>,
     deadline: Instant,
-    _lease: Option<Arc<File>>,
+    _lease: Option<Arc<nix::fcntl::Flock<File>>>,
 }
 impl Control {
     pub fn new(
         dir: &Directory,
         cancel: Arc<AtomicBool>,
         deadline: Instant,
-        lease: Option<Arc<File>>,
+        lease: Option<Arc<nix::fcntl::Flock<File>>>,
     ) -> io::Result<Self> {
         Ok(Self {
             dir: dir.try_clone()?,
