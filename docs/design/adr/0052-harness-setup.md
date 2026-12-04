@@ -93,7 +93,7 @@ I use the existing exit-status table; the harness-specific codes below must be a
 
 ## Implementation acceptance
 
-I propose **T62–T66** (the numbers after ADR 0046's T61, provisional until integration rechecks them): grammar, consent and root refusal; discovery and refresh (chat routes, parked models, bounds, no activation); key creation, delivery, reuse, rollback and pending revocation, with no secret in output, arguments or logs; files and inverse (every conflict class with and without `--force`, the backup, permissive umask, links, interrupted writes); and no work on login or installation. **CPU and Fake-engine tests are not qualification.** Each harness is claimed only after a real request through a real engine, recorded with exact versions, and its inverse is checked; a tool-capable claim needs a real tool-call round trip, and parked-model behavior needs a real wake and request.
+**T73–T75** cover grammar, consent and root refusal; discovery and refresh (chat routes, parked models, bounds, no activation); key creation, delivery, reuse, rollback and pending revocation, with no secret in output, arguments or logs; files and inverse (conflicts with and without `--force`, backups, permissive umask, links, interrupted writes); and no work on login or installation. **CPU and Fake-engine tests are not qualification.** Each harness is claimed only after a real request through a real engine, recorded with exact versions, and its inverse is checked; a tool-capable claim needs a real tool-call round trip, and parked-model behavior needs a real wake and request.
 
 ## Owner decisions, 2026-12-04
 

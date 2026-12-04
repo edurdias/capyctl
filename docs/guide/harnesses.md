@@ -27,6 +27,8 @@ Select `capyctl/<route>` in the agent. To set it as the startup default, add `--
 
 `PI_CODING_AGENT_DIR` or `--harness-dir DIR` selects the agent directory. For a named omp profile, pass its agent directory. If omp still has a legacy `models.json`, let omp migrate it first. For Pi, remove any saved `capyctl` credential in Pi before set-up: it would override the new provider's key.
 
+Before using `omp --make-default`, start omp once if its directory still has `settings.json` or `agent.db` but no `config.yml` or `config.yaml`. Otherwise omp would stop reading your old settings. You can configure the provider without migrating by omitting `--make-default`.
+
 The provider refers to a separate 0600 key file under `$XDG_CONFIG_HOME/capyctl/harnesses/<harness>` (default `~/.config/capyctl/harnesses/<harness>`). Keep that directory private. A single registration belongs to each agent per user. Subsequent set-up and refresh reuse its key.
 
 If `providers.capyctl` already belongs to you or a managed field has changed, the command names the conflict and writes nothing. To replace it, first review `--force --dry-run`, then use `--force`. CapyCTL saves the whole original file to a new private backup before replacing the entry. It refuses symlinks, hard-linked files, duplicate keys, and syntax it cannot safely edit even with `--force`. See [exit codes and errors](errors.md).
@@ -41,6 +43,8 @@ capyctl omp --remove
 
 `--status` reads local files only. `--refresh` shows added and removed chat routes and changes to their limits; it does not change your default. `--remove` undoes the provider configuration and asks the original local role to revoke the registration's key by ID. If you have made other edits, removal keeps those changes and retains the backup. An edited default stays as you set it.
 
+After an interruption, run `--status`. If it reports an interrupted file change, repeat the command to recover the files, then run the original command. If it reports an interrupted key delivery, run `--remove`. If the role created the key but never returned its ID, verify the candidate in the original role's key list before revoking it: names alone are not proof of ownership.
+
 ## Use a separately owned role
 
 Ask its owner to create a named inference key for this agent and deliver the key and its stable `ik_…` ID privately. Pass `--endpoint` (an HTTP or HTTPS URL ending in `/v1`), `--key-id`, and either `--key-file` or `--key-stdin`. The source file must be 0600 in an owner-only 0700 directory. Never put the secret in a command argument. HTTP, even on loopback, is not encrypted; HTTPS verifies the certificate.
@@ -50,3 +54,5 @@ Removal deletes the local key copy. If CapyCTL cannot revoke the key, the comman
 ## What a live check must prove
 
 Neither adapter has a recorded live qualification here. For each one, record the exact harness and engine versions and model, select a discovered `capyctl/<route>` and send a short prompt from the harness itself. Verify the answer came through CapyCTL from that real model. Then remove the provider, check that other settings survived and the old key is refused on a new request. A model list or a written configuration file is not sufficient. Claims about tool use or parked-model wake need a real tool-call round trip or a real parked wake and answer, respectively.
+
+The repository includes `scripts/live/harness/check.py`. Run its `--help` for the inputs. It uses a temporary agent directory, the installed harness binary, a running keyed role, and that role's JSON request log. Run it separately for `pi` and `omp` and retain each successful receipt before merge. It installs nothing and does not start a model.

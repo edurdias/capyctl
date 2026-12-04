@@ -1,6 +1,7 @@
 //! ADR 0052 §5: pin directories, never follow links, and compare the selected
 //! file again immediately before publishing a private, synced replacement.
 use super::{error, Result};
+use capyctl_adapters::owner_only::{check, system_private_group};
 use nix::unistd::geteuid;
 use std::{
     fs::{self, File, OpenOptions, Permissions},
@@ -69,14 +70,14 @@ fn directory(path: &Path, create: bool, private: bool) -> Result<Option<File>> {
             Err(_) => return Err(fail()),
         };
         let m = current.metadata().map_err(|_| fail())?;
-        if (m.uid() != uid && m.uid() != 0)
-            || (m.mode() & 0o022 != 0 && !(m.uid() == 0 && m.mode() & libc::S_ISVTX != 0))
+        if check(&m, &[0, uid], &system_private_group).is_err()
+            && !(m.uid() == 0 && m.mode() & libc::S_ISVTX != 0)
         {
             return Err(fail());
         }
     }
     let m = current.metadata().map_err(|_| fail())?;
-    if m.uid() != uid || m.mode() & 0o022 != 0 || private && m.mode() & 0o7777 != 0o700 {
+    if m.uid() != uid || private && m.mode() & 0o7777 != 0o700 {
         return Err(fail());
     }
     Ok(Some(current))
@@ -124,6 +125,12 @@ pub struct Image {
 }
 impl Image {
     pub fn read(path: &Path, private: bool) -> Result<Self> {
+        Self::load(path, private, false)
+    }
+    pub fn read_for_unlink(path: &Path) -> Result<Self> {
+        Self::load(path, true, true)
+    }
+    fn load(path: &Path, private: bool, unlink: bool) -> Result<Self> {
         let fail = || unsafe_file(path);
         let mut image = Self {
             path: path.into(),
@@ -137,7 +144,9 @@ impl Image {
         let name = pinned(&dir).join(path.file_name().ok_or_else(fail)?);
         let file = match OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .custom_flags(
+                libc::O_NOFOLLOW | libc::O_NONBLOCK | if unlink { libc::O_PATH } else { 0 },
+            )
             .open(&name)
         {
             Ok(f) => f,
@@ -148,11 +157,18 @@ impl Image {
         if !m.is_file()
             || m.uid() != geteuid().as_raw()
             || m.nlink() != 1
-            || m.mode() & 0o022 != 0
-            || private && m.mode() & 0o7777 != 0o600
-            || m.len() > LIMIT as u64
+            || !unlink
+                && (check(&m, &[geteuid().as_raw()], &system_private_group).is_err()
+                    || private && m.mode() & 0o7777 != 0o600
+                    || m.len() > LIMIT as u64)
         {
             return Err(fail());
+        }
+        if unlink {
+            image.stamp = Some(Stamp::from(&m));
+            image.bytes = Some(Vec::new());
+            image.check_at(&name)?;
+            return Ok(image);
         }
         let mut bytes = Vec::with_capacity(m.len() as usize);
         file.take(LIMIT as u64 + 1)
@@ -208,9 +224,8 @@ impl Image {
                 return Err(unsafe_file(&self.path));
             }
             let mut tmp = tempfile::NamedTempFile::new_in(&dir_path).map_err(|_| fail())?;
-            tmp.as_file()
-                .set_permissions(Permissions::from_mode(mode))
-                .and_then(|_| tmp.write_all(bytes))
+            tmp.write_all(bytes)
+                .and_then(|_| tmp.as_file().set_permissions(Permissions::from_mode(mode)))
                 .and_then(|_| tmp.as_file().sync_all())
                 .map_err(|_| fail())?;
             self.check_at(&name)?;
