@@ -437,6 +437,10 @@ EOF
     "ldd (Gentoo 2.31-r5 p12) 2.31" refused "this machine has glibc 2.31, and capyctl $version needs glibc 2.34 or newer"
   libc_case "reads a distribution-branded GNU ldd banner (Gentoo), installing a newer glibc" "$g" "" \
     "ldd (Gentoo 2.39-r1 p3) 2.39" installed "!warning" "!refusing"
+  libc_case "reads Gentoo's parenthesised patchset, refusing an older glibc" "$work/variant-glibc-same" "" \
+    "ldd (Gentoo 2.38-r13 (patchset 13)) 2.38" refused "this machine has glibc 2.38, and capyctl $version needs glibc 2.39 or newer"
+  libc_case "reads Gentoo's parenthesised patchset, installing a newer glibc" "$g" "" \
+    "ldd (Gentoo 2.39-r13 (patchset 13)) 2.39" installed "!warning" "!refusing"
   libc_case "does not take another ldd for glibc" "$g" "" "ldd version 2.31 (some other libc)" installed \
     "warning: cannot tell which C library"
   libc_case "does not take another libc's GNU-shaped ldd banner for glibc" "$g" "" "ldd (other libc) 2.31" installed \

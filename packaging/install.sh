@@ -164,9 +164,9 @@ detect_libc() {
     *)
       # GNU's ldd script prints "ldd (<package banner>) <version>": Ubuntu's
       # banner is "Ubuntu GLIBC 2.39-0ubuntu8.3", a source build's is "GNU libc",
-      # Gentoo's "Gentoo 2.38-r13 p14". Require a GNU identifier or the known
-      # Gentoo banner, not just another libc using the same ldd output shape.
-      if printf '%s\n' "$out" | grep -Eq '^ldd \(([^)]*(GNU libc|GNU C Library|GLIBC)[^)]*|Gentoo [0-9][^)]*)\) [0-9]+(\.[0-9]+)+$'; then
+      # Gentoo's "Gentoo 2.38-r13 (patchset 13)" includes nested parentheses.
+      # Require a GNU identifier or Gentoo's banner, not just the output shape.
+      if printf '%s\n' "$out" | grep -Eq '^ldd \(([^)]*(GNU libc|GNU C Library|GLIBC)[^)]*|Gentoo [0-9].*)\) [0-9]+(\.[0-9]+)+$'; then
         libc_kind=glibc
         libc_version=${out##* }
       fi ;;
