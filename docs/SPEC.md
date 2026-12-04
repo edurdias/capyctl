@@ -1016,6 +1016,8 @@ Canonical grammar: `capyctl <action> <resource> [identifier] [options]`.
 
 `capyctl inference keys create NAME [--key-file PATH]`, `list` and `revoke NAME_OR_ID` manage keys on the running role. The web UI and a desktop permission with `manage` use the same no-store management routes (ADR 0050 §§2–5). `read` and `operate` cannot list keys. A new secret is returned only at creation. The last key cannot be revoked.
 
+The short forms `capyctl pi` and `capyctl omp` are explicit exceptions to action-first grammar ([ADR 0052](design/adr/0052-harness-setup.md)). They configure the calling user's provider, not a role or a model. Set-up MUST use a separate named inference key for each registration when authentication is on. Neither a management token nor a shared inference key may be substituted. Status is local; refresh and removal are explicit. Conflicting edits require consent and a private backup before replacement.
+
 ```bash
 # Role startup is local and foregrounded.
 capyctl start server --config server.yaml
@@ -1837,6 +1839,9 @@ Every requirement below needs an automated test where feasible; real-engine and 
 | T64 | Per-request revocation (T17, T19; ADR 0050 §4) | A new request using a revoked key is refused while an accepted stream finishes. No-auth mode remains keyless. |
 | T67 | Offline model loading (§13.3) | vLLM, SGLang, custom engines and Python TensorFold always pin `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1`; native TensorFold keeps the Hub pin only; llama.cpp passes `--offline`. A vLLM or SGLang launch from a local directory without a config or tokenizer file (a draft model: without a config file) is refused `source_incomplete:config`, `source_incomplete:tokenizer` or `source_incomplete:draft_config` before it is accepted or journaled, by a host agent (single launch and group member) and by the embedded host; the agent stores no key and registers no ingress entry, a group launch is answered at once, and status shows the code with its hint. A server without the `source_incomplete` capability is sent the baseline refusal. |
 | T68 | Removed engine | Open and list a store containing a saved TensorRT-LLM deployment. Refuse its start before reservation or launch, keep other deployments runnable, and list and remove its saved profile without inspecting its executable. |
+| T73 | Harness set-up and inverse (ADR 0052 §§1–4) | In a temporary home, configure each adapter, filter chat routes including parked routes, deliver a distinct private key, inspect status offline, refresh with consent, and undo configuration. A fixture is not a real harness request. |
+| T74 | Preserve harness configuration (ADR 0052 §5) | Refuse foreign and edited entries by default. Forced replacement saves exclusive private backups and leaves other providers and defaults alone. |
+| T75 | Key and file failure (ADR 0052 §§4–6) | Refuse unsafe files. A write or discovery failure after creation revokes that ID or records pending revocation. A role without named keys returns `unsupported` (exit 5). |
 
 T44 also pins custom-manifest versions as printable ASCII, including `+` and
 spaces, within 128 bytes, refused locally with the offending character and rule.

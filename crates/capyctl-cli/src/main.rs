@@ -92,6 +92,30 @@ fn main() -> ExitCode {
         names: &HostNames::default(),
         deployment_name: deployment_name(&invocation.command),
     };
+    if let Command::Harness(adapter, options) = &invocation.command {
+        let Ok(runtime) = tokio::runtime::Runtime::new() else {
+            return ExitCode::from(output::ExitCode::INTERNAL.0 as u8);
+        };
+        let mut diagnostics = capyctl_cli::harness::Diagnostics::default();
+        return match runtime.block_on(capyctl_cli::harness::execute(
+            *adapter,
+            options,
+            &state_root,
+            invocation.config.as_deref(),
+            format,
+            &mut diagnostics,
+        )) {
+            Ok(mut value) => {
+                diagnostics.annotate(&mut value);
+                emit(&invocation.command, &value, format, &context);
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                diagnostics.print_error(&err, format);
+                ExitCode::from(err.exit_code().0 as u8)
+            }
+        };
+    }
     // This build's version and commit: no state, runtime or network.
     if invocation.command == Command::Version {
         emit(
