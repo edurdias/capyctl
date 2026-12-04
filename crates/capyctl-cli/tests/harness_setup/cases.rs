@@ -1,6 +1,6 @@
 //! T73–T75: realistic edit, interruption, consent and delivery boundaries.
 use super::*;
-use std::{io::Write, process::Stdio};
+use std::{io::Write, path::Path, process::Stdio};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn omp_migration_comments_and_modes() {
@@ -62,12 +62,23 @@ async fn private_primary_group_and_tilde_agent_directory() {
     let p = dir.join("models.json");
     fs::write(&p, "{\"providers\":{\"other\":{}}}").unwrap();
     let m = fs::metadata(&dir).unwrap();
-    if capyctl_adapters::owner_only::system_private_group(m.gid(), m.uid()) != Some(true) {
-        eprintln!("skipped: this fixture requires a user-private primary group");
-        return;
-    }
+    let private =
+        capyctl_adapters::owner_only::system_private_group(m.gid(), m.uid()) == Some(true);
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o775)).unwrap();
     fs::set_permissions(&p, fs::Permissions::from_mode(0o664)).unwrap();
+    if !private {
+        let denied = f
+            .command(&["pi", "--yes", "--json"])
+            .env("PI_CODING_AGENT_DIR", "~/custom")
+            .output()
+            .unwrap();
+        assert_eq!(denied.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&denied.stderr).contains("harness_storage_unsafe"));
+        // Still exercise umask 002 and ~/ on machines without private groups.
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let mode = if private { 0o664 } else { 0o644 };
     let mut c = f.command(&["pi", "--yes", "--json"]);
     c.env("PI_CODING_AGENT_DIR", "~/custom");
     // SAFETY: umask is async-signal-safe and only adjusts the child, not other tests.
@@ -85,7 +96,7 @@ async fn private_primary_group_and_tilde_agent_directory() {
     );
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(v["file"], p.to_str().unwrap());
-    assert_eq!(fs::metadata(&p).unwrap().mode() & 0o777, 0o664);
+    assert_eq!(fs::metadata(&p).unwrap().mode() & 0o777, mode);
     assert_eq!(
         fs::metadata(v["key_file"].as_str().unwrap())
             .unwrap()
@@ -94,7 +105,7 @@ async fn private_primary_group_and_tilde_agent_directory() {
         0o600
     );
     f.ok(&["pi", "--remove", "--yes", "--json"]);
-    assert_eq!(fs::metadata(&p).unwrap().mode() & 0o777, 0o664);
+    assert_eq!(fs::metadata(&p).unwrap().mode() & 0o777, mode);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -170,6 +181,38 @@ async fn damaged_record_and_wrong_mode_key_recover_by_id() {
     .unwrap();
     f.ok(&["pi", "--remove", "--yes", "--json"]);
     assert!(f.wire.keys.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn corrupt_remove_names_the_remaining_provider_and_key_reference() {
+    let f = user_fixture!(false, false);
+    let v = f.ok(&["pi", "--yes", "--json"]);
+    fs::write(v["registration_file"].as_str().unwrap(), "{").unwrap();
+    let result = f.ok(&["pi", "--remove", "--force", "--yes", "--json"]);
+    assert_eq!(result["revocation"], "revoked");
+    for field in [
+        "providers.capyctl",
+        v["file"].as_str().unwrap(),
+        v["key_file"].as_str().unwrap(),
+    ] {
+        assert!(result["manual_cleanup"].as_str().unwrap().contains(field));
+    }
+    assert!(!Path::new(v["key_file"].as_str().unwrap()).exists());
+    assert!(f.wire.keys.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rejected_create_leaves_no_intent_blocking_retry() {
+    let f = user_fixture!(false, false);
+    f.wire.refuse_create.store(true, Ordering::Relaxed);
+    f.fail(&["pi", "--yes", "--json"], 2, "command_rejected");
+    assert!(!f
+        .home
+        .path()
+        .join(".config/capyctl/harnesses/pi/owner.json")
+        .exists());
+    f.wire.refuse_create.store(false, Ordering::Relaxed);
+    assert_eq!(f.ok(&["pi", "--yes", "--json"])["configured"], true);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -308,7 +351,18 @@ async fn interrupted_configuration_is_recovered_without_issuing_another_key() {
             f.ok(&["pi", "--status", "--json"])["transaction"],
             "interrupted"
         );
-        f.ok(&["pi", "--yes", "--json"]);
+        if committed {
+            f.fail(
+                &["pi", "--refresh", "--yes", "--json"],
+                2,
+                "harness_config_conflict",
+            );
+        } else {
+            assert_eq!(
+                f.ok(&["pi", "--refresh", "--yes", "--json"])["transaction"],
+                "recovered"
+            );
+        }
         assert!(
             fs::read(&path).unwrap()
                 == if committed {

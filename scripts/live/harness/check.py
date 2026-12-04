@@ -2,8 +2,8 @@
 """Qualify one installed harness on an already-running, keyed local role.
 
 Point --request-log at the role's JSON-lines output (router_selection events).
-Supply the model route and installed engine version from the running role
-(the deployment ID is checked against the role's own snapshot). Installs nothing.
+Supply a visible model route. The check reads the pinned engine profile and
+measured installation from the standalone role and its engine list. Installs nothing.
 """
 import argparse
 import json
@@ -29,18 +29,61 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def run(argv, env, cwd):
+def run(argv, env, cwd, timeout=30):
     # A harness may include provider diagnostics in stderr. Never reproduce its
     # raw output, credentials, environment, or prompt history in the receipt.
-    proc = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
-    require(proc.returncode == 0, f'{Path(argv[0]).name} exited {proc.returncode}')
-    return proc.stdout.decode()
+    with subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
+        try:
+            output, _ = child.communicate(timeout=timeout)
+        except BaseException as error:
+            # Only this unreaped Popen child, never its process group.
+            if isinstance(child.pid, int) and child.pid > 1 and child.poll() is None:
+                child.kill()
+                child.wait(timeout=5)
+            if isinstance(error, subprocess.TimeoutExpired):
+                raise RuntimeError(f'{Path(argv[0]).name} timed out after {timeout}s') from None
+            raise
+        require(child.returncode == 0, f'{Path(argv[0]).name} exited {child.returncode}')
+        return output.decode()
+
+
+def fixture_provider(endpoint):
+    return json.dumps({'providers': {'other': {
+        'baseUrl': endpoint, 'apiKey': 'unused-test-credential', 'api': 'openai-completions',
+        'models': [{'id': 'unrelated-fixture-model', 'name': 'Unrelated fixture model'}],
+    }}}).encode() + b'\n'
+
+
+def engine_evidence(deployment, status, effective, inventory):
+    require(status.get('id') == deployment == effective.get('deployment_id')
+            and status.get('revision') and str(effective.get('revision')) == status['revision'],
+            'Could not match the deployment and its frozen revision.')
+    profile = effective.get('effective', {}).get('profile', {})
+    kind = profile.get('engine')
+    require(kind in ('vllm', 'sglang', 'tensorfold', 'llamacpp'), 'A known real engine is required.')
+    installation = status.get('installation') or {}
+    executable = profile.get('executable')
+    digest = installation.get('digest')
+    require(executable and executable == installation.get('executable')
+            and installation.get('state') == 'measured' and digest,
+            'The deployment needs a matching measured installation on this standalone role.')
+    rows = [row for row in inventory.get('engines', []) if row.get('engine') == kind
+            and row.get('executable') == executable and row.get('published') == 'published'
+            and (row.get('fingerprint') or {}).get('digest') == digest]
+    versions = {row.get('version') for row in rows}
+    require(inventory.get('agent') == 'reachable' and len(versions) == 1,
+            'The running role must publish one matching engine version.')
+    version = versions.pop()
+    require(isinstance(version, str) and version.strip() and version != 'unknown'
+            and all('fake' not in str(value).lower() for value in
+                    (version, executable, installation.get('profile'), profile.get('build_fingerprint'))),
+            'A stand-in or unknown engine version cannot qualify a harness.')
+    return {'engine': kind, 'engine_version': version, 'installation_digest': digest}
 
 
 def check(args):
     require(os.geteuid() != 0, 'Run as the unprivileged harness user.')
-    require('fake' not in args.engine_version.lower(), 'A real engine and version are required.')
     capy = str(args.capyctl.resolve(strict=True))
     binary = str(args.binary.resolve(strict=True))
     endpoint = args.endpoint.rstrip('/')
@@ -58,7 +101,7 @@ def check(args):
     cmd = [*role, args.harness, '--harness-dir', str(work/'agent')]
     models = work/'agent'/('models.json' if args.harness == 'pi' else 'models.yml')
     settings = models.with_name('settings.json' if args.harness == 'pi' else 'config.yml')
-    original = b'{"providers":{"other":{"api":"openai-completions","models":[]}}}\n'
+    original = fixture_provider(endpoint)
     defaults = b'{"theme":"dark"}\n'
     models.parent.mkdir(mode=0o700)
     models.write_bytes(original)
@@ -70,6 +113,8 @@ def check(args):
     try:
         version = run([binary, '--version'], env, work).strip()
         require(version and len(version.splitlines()) == 1, 'Cannot identify the installed harness version.')
+        listing = ['--offline', '--list-models', 'unrelated-fixture-model'] if args.harness == 'pi' else ['models', 'other', '--json']
+        require('unrelated-fixture-model' in run([binary, *listing], env, work), 'The harness did not load the unrelated provider.')
         plan = json.loads(run([*cmd, '--dry-run', '--json'], env, work))
         require(plan['endpoint'] == endpoint and plan['key_action'] == 'create', 'Selected role does not match this keyed inference endpoint.')
         may_have_key = True
@@ -78,6 +123,11 @@ def check(args):
         deployment = model.get('deployment_id')
         require(deployment, 'The role must resolve this visible chat route to exactly one deployment.')
         require(model.get('state') == 'ready', 'Select a Ready deployment; this check does not qualify model wake or cold start.')
+        def role_view(*command):
+            return json.loads(run([*role, *command, '--json'], env, work))
+        engine = engine_evidence(deployment, role_view('status', 'deployment', deployment),
+                                 role_view('inspect', 'deployment', deployment, '--effective-config'),
+                                 role_view('engine', 'list'))
         secret = Path(receipt['key_file']).read_text().strip()
         probe = urllib.request.Request(endpoint+'/models', headers={'Authorization':'Bearer '+secret})
         with opener.open(probe, timeout=15) as response:
@@ -89,7 +139,7 @@ def check(args):
         config['providers']['capyctl']['headers'] = {'X-Request-Id':nonce}
         models.write_text(json.dumps(config))
         selector = ['--provider', 'capyctl', '--model', args.model] if args.harness == 'pi' else ['--model', 'capyctl/'+args.model]
-        answer = run([binary, '-p', *selector, 'Reply with exactly this token and nothing else: '+nonce], env, work)
+        answer = run([binary, '-p', *selector, 'Reply with exactly this token and nothing else: '+nonce], env, work, timeout=180)
         require(answer.strip() == nonce, 'The harness did not return the challenge answer.')
         matched = None
         deadline = time.monotonic()+10
@@ -129,7 +179,7 @@ def check(args):
             raise RuntimeError('The removed key still works.')
     except urllib.error.HTTPError as err:
         require(err.code == 401, 'The original role did not reject the old key with 401.')
-    print(json.dumps({'harness':args.harness,'harness_version':version,'engine_version':args.engine_version,
+    print(json.dumps({'harness':args.harness,'harness_version':version, **engine,
                       'model':args.model,'deployment_id':deployment,'capyctl_request_id':matched,
                       'revoked_key_refused':True,'unrelated_settings_restored':True}))
 
@@ -140,7 +190,7 @@ if __name__ == '__main__':
     for name in ('binary','capyctl','state-dir','request-log'):
         p.add_argument('--'+name, required=True, type=Path)
     p.add_argument('--config', type=Path)
-    for name in ('endpoint','model','engine-version'):
+    for name in ('endpoint','model'):
         p.add_argument('--'+name, required=True)
     try:
         check(p.parse_args())

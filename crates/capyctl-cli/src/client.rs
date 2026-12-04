@@ -1086,6 +1086,18 @@ impl RoleClient {
         path: &str,
         body: Option<Value>,
     ) -> Result<Value, StructuredError> {
+        self.request_tracked(method, path, body, &mut false).await
+    }
+
+    /// A connection failure is known not to have delivered this request.
+    /// Losing an established connection or a successful reply is ambiguous.
+    pub(crate) async fn request_tracked(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        possibly_applied: &mut bool,
+    ) -> Result<Value, StructuredError> {
         // Neither an installer operation nor a one-time key response can be
         // replayed through the CLI journal.
         let mut request = self
@@ -1095,7 +1107,8 @@ impl RoleClient {
         if let Some(body) = body {
             request = request.json(&body);
         }
-        let mut response = request.send().await.map_err(|_| {
+        let mut response = request.send().await.map_err(|e| {
+            *possibly_applied = !e.is_connect() && !e.is_builder();
             error(
                 "management_unavailable",
                 if path.starts_with("/inference/keys") {
@@ -1106,6 +1119,8 @@ impl RoleClient {
             )
         })?;
         let status = response.status();
+        *possibly_applied =
+            !status.is_client_error() || status == reqwest::StatusCode::REQUEST_TIMEOUT;
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| {
             error(
