@@ -95,6 +95,10 @@ confirm the same preview again. Missing observations are not counted as free spa
 Cancellation waits for verified worker exit before releasing the build's memory;
 uncertain ownership keeps the charge. Retained installation and diagnostic bytes
 keep their disk accounting until removal.
+After a host-process crash, a zombie build leader does not hold memory once
+its group has no live members. Without a delegated cgroup, a kernel that cannot
+signal the whole group through a verified process handle may leave descendants
+running. The operation stays charged until the host verifies their exit.
 
 Stopping inspection sends no build-cancel request and retains unsettled charges.
 Stopping the host or standalone process can interrupt its local build; restart

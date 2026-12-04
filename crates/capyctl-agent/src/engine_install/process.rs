@@ -4,7 +4,7 @@ use capyctl_adapters::engine_log::{LOG_OMITTED_LINE_MARKER, LOG_TRUNCATION_MARKE
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    os::fd::AsRawFd,
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -18,6 +18,42 @@ use tokio::{
     process::Command,
 };
 
+struct ProcStat {
+    group: u32,
+    start_ticks: u64,
+    exited: bool,
+}
+
+fn read_stat(path: &Path) -> std::io::Result<ProcStat> {
+    let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid process stat");
+    // The command name can contain parentheses, whitespace or non-UTF-8 bytes.
+    let stat = std::fs::read(path)?;
+    let end = stat.iter().rposition(|b| *b == b')').ok_or_else(invalid)?;
+    let mut fields = std::str::from_utf8(&stat[end + 1..])
+        .map_err(|_| invalid())?
+        .split_ascii_whitespace();
+    let state = fields.next().ok_or_else(invalid)?; // field 3
+    let group = fields
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(invalid)?; // field 5
+    let start_ticks = fields
+        .nth(16)
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(invalid)?; // field 22
+    Ok(ProcStat {
+        group,
+        start_ticks,
+        exited: matches!(state, "Z" | "X"),
+    })
+}
+
+enum Leader {
+    Live { group: u32 },
+    Exited,
+    Unverified,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Identity {
     pub pid: u32,
@@ -26,43 +62,83 @@ pub struct Identity {
 }
 impl Identity {
     pub fn read(pid: u32) -> Result<Self> {
-        let text = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
-        let fields: Vec<_> = text
-            .rsplit_once(") ")
-            .ok_or_else(|| Error::refuse("process_identity_unavailable"))?
-            .1
-            .split_whitespace()
-            .collect();
+        let stat = read_stat(Path::new(&format!("/proc/{pid}/stat")))?;
         Ok(Self {
             pid,
-            start_ticks: fields
-                .get(19)
-                .and_then(|s| s.parse().ok())
-                .ok_or_else(|| Error::refuse("process_identity_unavailable"))?,
+            start_ticks: stat.start_ticks,
             boot: std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?
                 .trim()
                 .into(),
         })
     }
-    pub fn matches(&self) -> bool {
-        Self::read(self.pid).is_ok_and(|i| i.start_ticks == self.start_ticks && i.boot == self.boot)
+    fn leader(&self) -> Result<Leader> {
+        if self.pid == 0
+            || self.pid > i32::MAX as u32
+            || std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?.trim() != self.boot
+        {
+            return Ok(Leader::Unverified);
+        }
+        match read_stat(Path::new(&format!("/proc/{}/stat", self.pid))) {
+            Ok(stat) if stat.start_ticks != self.start_ticks => Ok(Leader::Unverified),
+            Ok(stat) if stat.exited => Ok(Leader::Exited),
+            Ok(stat) => Ok(Leader::Live { group: stat.group }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Leader::Exited),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn exited(&self) -> bool {
+        matches!(self.leader(), Ok(Leader::Exited))
     }
 }
 
 /// ADR 0044 §4: recovery must not signal a reused PID or an unrelated group.
-/// If the leader is gone, ownership is unproven; retain the charge instead.
-pub fn kill_owned_group(identity: &Identity) -> Result<()> {
-    if identity.pid <= 1
-        || identity.pid > i32::MAX as u32
-        || !identity.matches()
-        || unsafe { libc::getpgid(identity.pid as i32) } != identity.pid as i32
-    {
+/// A pidfd binds the signal to the checked leader even if it exits between
+/// inspection and delivery. A missing leader is not proof its group is empty.
+pub fn kill_owned_group(identity: &Identity) -> Result<bool> {
+    if identity.pid <= 1 || identity.pid > i32::MAX as u32 {
         return Err(Error::refuse("process_ownership_unknown"));
     }
-    if unsafe { libc::kill(-(identity.pid as i32), libc::SIGKILL) } != 0 {
-        return Err(std::io::Error::last_os_error().into());
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, identity.pid, 0u32) };
+    if fd < 0 {
+        let e = std::io::Error::last_os_error();
+        return if e.raw_os_error() == Some(libc::ESRCH) {
+            Ok(false)
+        } else {
+            Err(e.into())
+        };
     }
-    Ok(())
+    let fd = unsafe { OwnedFd::from_raw_fd(fd as i32) };
+    if !matches!(identity.leader()?, Leader::Live { group } if group == identity.pid) {
+        return Ok(false);
+    }
+    // Linux 6.9 added pidfd group delivery. On older kernels stop only the
+    // identified leader; surviving group members still prevent release.
+    const PIDFD_SIGNAL_PROCESS_GROUP: u32 = 1 << 2;
+    let signal = |flags: u32| unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            fd.as_raw_fd(),
+            libc::SIGKILL,
+            std::ptr::null::<libc::siginfo_t>(),
+            flags,
+        )
+    };
+    if signal(PIDFD_SIGNAL_PROCESS_GROUP) == 0 {
+        return Ok(true);
+    }
+    let mut e = std::io::Error::last_os_error();
+    if e.raw_os_error() == Some(libc::EINVAL) {
+        if signal(0) == 0 {
+            return Ok(true);
+        }
+        e = std::io::Error::last_os_error();
+    }
+    if e.raw_os_error() == Some(libc::ESRCH) {
+        Ok(false)
+    } else {
+        Err(e.into())
+    }
 }
 
 pub fn group_present(pid: u32) -> Result<bool> {
@@ -71,18 +147,13 @@ pub fn group_present(pid: u32) -> Result<bool> {
         if entry.file_name().to_string_lossy().parse::<u32>().is_err() {
             continue;
         }
-        let stat = match std::fs::read_to_string(entry.path().join("stat")) {
+        let stat = match read_stat(&entry.path().join("stat")) {
             Ok(stat) => stat,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error.into()),
         };
-        if let Some((_, tail)) = stat.rsplit_once(") ") {
-            let fields: Vec<_> = tail.split_whitespace().collect();
-            if fields.get(2).and_then(|n| n.parse::<u32>().ok()) == Some(pid)
-                && fields.first() != Some(&"Z")
-            {
-                return Ok(true);
-            }
+        if stat.group == pid && !stat.exited {
+            return Ok(true);
         }
     }
     Ok(false)
@@ -566,6 +637,36 @@ mod tests {
         }
     }
 
+    #[test] // T57: an unreaped group leader is not a running build.
+    fn exited_group_is_absent_before_and_after_reaping() {
+        use std::os::unix::process::CommandExt;
+        let mut child = std::process::Command::new("/usr/bin/true")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        assert!(pid > 1);
+        let identity = Identity::read(pid).unwrap();
+        let mut info = std::mem::MaybeUninit::uninit();
+        // WNOWAIT keeps our own child as a zombie until the explicit wait.
+        assert_eq!(
+            unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    pid,
+                    info.as_mut_ptr(),
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            },
+            0
+        );
+        let zombie_present = super::super::tracked_process_present(&identity);
+        child.wait().unwrap();
+        assert!(!kill_owned_group(&identity).unwrap());
+        assert!(!zombie_present);
+        assert!(!super::super::tracked_process_present(&identity));
+    }
+
     #[tokio::test] // T57: setsid escapes standard-mode groups; never claim containment.
     async fn setsid_escape_remains_outside_the_original_group() {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -597,8 +698,8 @@ mod tests {
         let mut guard = OwnedGroup(Some(escaped.pid));
         let mut stale = escaped.clone();
         stale.start_ticks = stale.start_ticks.wrapping_add(1);
-        assert!(kill_owned_group(&stale).is_err());
-        assert!(escaped.matches());
+        assert!(!kill_owned_group(&stale).unwrap());
+        assert!(matches!(escaped.leader().unwrap(), Leader::Live { .. }));
         leader
             .stdin
             .take()
@@ -611,9 +712,9 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!group_present(identity.pid).unwrap());
-        assert!(escaped.matches());
-        assert!(kill_owned_group(&identity).is_err());
-        kill_owned_group(&escaped).unwrap();
+        assert!(matches!(escaped.leader().unwrap(), Leader::Live { .. }));
+        assert!(!kill_owned_group(&identity).unwrap());
+        assert!(kill_owned_group(&escaped).unwrap());
         let stopped = tokio::time::timeout(Duration::from_secs(2), async {
             while group_present(escaped.pid).unwrap() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
