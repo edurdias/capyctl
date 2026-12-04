@@ -128,11 +128,15 @@ variant() {
     chmod 0755 "$pkgdir/bin/capyctl"
   fi
   # VARIANT_DROP=file removes BUILDINFO from the archive and its manifest;
-  # VARIANT_DROP=entry keeps the file but leaves it out of the manifest.
+  # VARIANT_DROP=entry keeps the file but leaves it out of the manifest;
+  # VARIANT_DROP=backup lists only a different file named "BUILDINFO backup".
   [ "${VARIANT_DROP:-}" != file ] || rm -f "$pkgdir/BUILDINFO"
+  [ "${VARIANT_DROP:-}" != backup ] || cp "$pkgdir/BUILDINFO" "$pkgdir/BUILDINFO backup"
   rm -f "$pkgdir/SHA256SUMS"
   (cd "$pkgdir" && find . -type f -printf '%P\n' | LC_ALL=C sort | xargs -d '\n' sha256sum) >"$dir/sums"
-  [ "${VARIANT_DROP:-}" != entry ] || { grep -v ' BUILDINFO$' "$dir/sums" >"$dir/sums.new" && mv "$dir/sums.new" "$dir/sums"; }
+  case ${VARIANT_DROP:-} in
+    entry | backup) grep -v ' BUILDINFO$' "$dir/sums" >"$dir/sums.new"; mv "$dir/sums.new" "$dir/sums" ;;
+  esac
   mv "$dir/sums" "$pkgdir/SHA256SUMS"
   tar -C "$dir/x" -czf "$dir/$name.tar.gz" "$name"
   (cd "$dir" && sha256sum "$name.tar.gz" >SHA256SUMS)
@@ -146,6 +150,8 @@ VARIANT_DROP='file'
 variant nobuildinfo ''
 VARIANT_DROP='entry'
 variant unlisted-buildinfo ''
+VARIANT_DROP='backup'
+variant backup-buildinfo ''
 VARIANT_DROP=''
 
 shells=()
@@ -379,6 +385,7 @@ EOF
 
   refuse "an archive without BUILDINFO" "$work/variant-nobuildinfo" "does not list BUILDINFO" --version "$version"
   refuse "an archive whose manifest omits BUILDINFO" "$work/variant-unlisted-buildinfo" "does not list BUILDINFO" --version "$version"
+  refuse "an archive whose manifest lists only BUILDINFO backup" "$work/variant-backup-buildinfo" "does not list BUILDINFO" --version "$version"
   refuse "an unknown role" "$release" "--systemd takes" --version "$version" --systemd router
   refuse "a missing release" "$release" "cannot download" --version 9.9.9
 
@@ -431,6 +438,8 @@ EOF
   libc_case "reads a distribution-branded GNU ldd banner (Gentoo), installing a newer glibc" "$g" "" \
     "ldd (Gentoo 2.39-r1 p3) 2.39" installed "!warning" "!refusing"
   libc_case "does not take another ldd for glibc" "$g" "" "ldd version 2.31 (some other libc)" installed \
+    "warning: cannot tell which C library"
+  libc_case "does not take another libc's GNU-shaped ldd banner for glibc" "$g" "" "ldd (other libc) 2.31" installed \
     "warning: cannot tell which C library"
   libc_case "warns and installs when neither getconf nor ldd answers" "$g" "" "" installed \
     "warning: cannot tell which C library" "needs glibc 2.34 or newer"

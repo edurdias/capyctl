@@ -164,8 +164,9 @@ detect_libc() {
     *)
       # GNU's ldd script prints "ldd (<package banner>) <version>": Ubuntu's
       # banner is "Ubuntu GLIBC 2.39-0ubuntu8.3", a source build's is "GNU libc",
-      # Gentoo's "Gentoo 2.38-r13 p14". The version ends the line.
-      if printf '%s\n' "$out" | grep -Eq '^ldd \(.+\) [0-9]+(\.[0-9]+)+$'; then
+      # Gentoo's "Gentoo 2.38-r13 p14". Require a GNU identifier or the known
+      # Gentoo banner, not just another libc using the same ldd output shape.
+      if printf '%s\n' "$out" | grep -Eq '^ldd \(([^)]*(GNU libc|GNU C Library|GLIBC)[^)]*|Gentoo [0-9][^)]*)\) [0-9]+(\.[0-9]+)+$'; then
         libc_kind=glibc
         libc_version=${out##* }
       fi ;;
@@ -271,9 +272,13 @@ tar -xzf "$tmp/$tarball" -C "$tmp" --no-same-owner
 pkg=$tmp/$name
 { [ -f "$pkg/bin/capyctl" ] && [ -f "$pkg/SHA256SUMS" ]; } || die "$tarball does not hold $name/bin/capyctl"
 # The archive's own manifest: every file it ships.
+buildinfo_verified=false
 while read -r sum path; do
   [ "$(sha256 "$pkg/$path")" = "$sum" ] || die "$path in $tarball does not match its SHA256SUMS; refusing to install"
+  [ "$path" != BUILDINFO ] || buildinfo_verified=true
 done <"$pkg/SHA256SUMS"
+[ "$buildinfo_verified" = true ] ||
+  die "$tarball does not list BUILDINFO in its SHA256SUMS; refusing to install"
 # The release binary links glibc dynamically. BUILDINFO, which the manifest
 # above has just vouched for, records the glibc versions this binary needs
 # (packaging/release.sh reads them from the built binary): below
@@ -286,8 +291,6 @@ libc_desc=$libc_kind
 if [ "$libc_kind" = glibc ]; then libc_desc="glibc $libc_version"; fi
 # A missing or unreadable BUILDINFO is an error, never an archive without the
 # fields: it must be listed in the manifest checked above and be readable.
-awk '$2 == "BUILDINFO" || $2 == "*BUILDINFO" { found = 1 } END { exit !found }' "$pkg/SHA256SUMS" ||
-  die "$tarball does not list BUILDINFO in its SHA256SUMS; refusing to install"
 buildinfo=$(cat "$pkg/BUILDINFO") || die "cannot read BUILDINFO in $tarball; refusing to install"
 glibc_required=$(printf '%s\n' "$buildinfo" | sed -n 's/^glibc_required: *//p' | head -n 1)
 glibc_warns_below=$(printf '%s\n' "$buildinfo" | sed -n 's/^glibc_warns_below: *//p' | head -n 1)

@@ -14,4 +14,4 @@ I also made the installer refuse an archive whose `BUILDINFO` is missing, unread
 
 # Release note: Fixes
 
-- **The installer checks the C library.** The installer now checks the release binary's glibc requirements before placing any files, refusing incompatible systems and warning when only a weak version requirement is unmet.
+- The installer now checks the release binary's glibc requirements before placing any files, refusing incompatible systems and warning when only a weak version requirement is unmet.
