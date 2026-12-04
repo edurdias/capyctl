@@ -10,6 +10,16 @@
 # self-contained binary. Engines, engine Python environments, model weights
 # and GPU drivers are never installed.
 #
+# The release binaries link glibc dynamically. Before installing, the script
+# reads the glibc versions the archive's BUILDINFO records (glibc_required,
+# glibc_warns_below; written by packaging/release.sh from the built binary)
+# and refuses when this machine's C library is older than glibc_required or is
+# not glibc. It warns and goes on when the version is between the two (the
+# binary starts, but the loader prints a "weak version" warning each time) or
+# cannot be determined (neither getconf nor ldd answers), and skips the check
+# for archives whose BUILDINFO has no such field (0.2.1 and earlier): their
+# binary is still run once before anything is placed.
+#
 # Options:
 #   --version V     release to install, e.g. 0.2.1 (a leading "v" is
 #                   accepted). Default: the latest release; a release
@@ -50,7 +60,7 @@ die() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
 usage() {
   # Piped into sh, $0 is the shell, not this file.
   if [ -r "$0" ] && head -n 2 "$0" | grep -q 'Install capyctl'; then
-    sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,47p' "$0" | sed 's/^# \{0,1\}//'
   else
     say "usage: install.sh [--version V] [--system] [--systemd ROLE] [--repo OWNER/NAME] | --uninstall [--system]"
   fi
@@ -133,6 +143,46 @@ elif command -v shasum >/dev/null 2>&1; then
 else
   die "neither sha256sum nor shasum is available; cannot verify the download"
 fi
+
+# This machine's C library, from getconf and then ldd, which every glibc
+# system has and musl's ldd identifies itself. Sets libc_kind (glibc, musl or
+# unknown) and, for glibc, libc_version (for example 2.39).
+is_version() { printf '%s\n' "$1" | grep -Eq '^[0-9]+(\.[0-9]+)+$'; }
+detect_libc() {
+  libc_kind=unknown
+  libc_version=
+  out=$(getconf GNU_LIBC_VERSION 2>/dev/null) || out=
+  case $out in
+    "glibc "*)
+      if is_version "${out#glibc }"; then libc_kind=glibc; libc_version=${out#glibc }; return 0; fi ;;
+  esac
+  command -v ldd >/dev/null 2>&1 || return 0
+  # musl's ldd prints its banner on stderr and exits non-zero.
+  out=$(ldd --version 2>&1 | head -n 1) || out=
+  case $out in
+    *musl*) libc_kind=musl ;;
+    *)
+      # GNU's ldd script prints "ldd (<package banner>) <version>": Ubuntu's
+      # banner is "Ubuntu GLIBC 2.39-0ubuntu8.3", a source build's is "GNU libc",
+      # Gentoo's "Gentoo 2.38-r13 (patchset 13)" includes nested parentheses.
+      # Require a GNU identifier or Gentoo's banner, not just the output shape.
+      if printf '%s\n' "$out" | grep -Eq '^ldd \(([^)]*(GNU libc|GNU C Library|GLIBC)[^)]*|Gentoo [0-9].*)\) [0-9]+(\.[0-9]+)+$'; then
+        libc_kind=glibc
+        libc_version=${out##* }
+      fi ;;
+  esac
+}
+
+# Whether version $1 is older than $2, comparing numeric fields from the left.
+version_lt() {
+  awk -v a="$1" -v b="$2" 'BEGIN {
+    na = split(a, x, /[.]/); nb = split(b, y, /[.]/); n = na > nb ? na : nb
+    for (i = 1; i <= n; i++) {
+      if (x[i] + 0 < y[i] + 0) exit 0
+      if (x[i] + 0 > y[i] + 0) exit 1
+    }
+    exit 1 }'
+}
 
 have_gh() { command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; }
 
@@ -222,10 +272,45 @@ tar -xzf "$tmp/$tarball" -C "$tmp" --no-same-owner
 pkg=$tmp/$name
 { [ -f "$pkg/bin/capyctl" ] && [ -f "$pkg/SHA256SUMS" ]; } || die "$tarball does not hold $name/bin/capyctl"
 # The archive's own manifest: every file it ships.
+buildinfo_verified=false
 while read -r sum path; do
   [ "$(sha256 "$pkg/$path")" = "$sum" ] || die "$path in $tarball does not match its SHA256SUMS; refusing to install"
+  [ "$path" != BUILDINFO ] || buildinfo_verified=true
 done <"$pkg/SHA256SUMS"
-reported=$("$pkg/bin/capyctl" --version) || die "the downloaded binary does not run on this machine"
+[ "$buildinfo_verified" = true ] ||
+  die "$tarball does not list BUILDINFO in its SHA256SUMS; refusing to install"
+# The release binary links glibc dynamically. BUILDINFO, which the manifest
+# above has just vouched for, records the glibc versions this binary needs
+# (packaging/release.sh reads them from the built binary): below
+# glibc_required the loader refuses to start it, and below glibc_warns_below it
+# starts it but prints a "weak version" warning on every start. An archive
+# without the field (0.2.1 and earlier) is not guessed at; running it just
+# below is what then refuses a machine it cannot start on.
+detect_libc
+libc_desc=$libc_kind
+if [ "$libc_kind" = glibc ]; then libc_desc="glibc $libc_version"; fi
+# A missing or unreadable BUILDINFO is an error, never an archive without the
+# fields: it must be listed in the manifest checked above and be readable.
+buildinfo=$(cat "$pkg/BUILDINFO") || die "cannot read BUILDINFO in $tarball; refusing to install"
+glibc_required=$(printf '%s\n' "$buildinfo" | sed -n 's/^glibc_required: *//p' | head -n 1)
+glibc_warns_below=$(printf '%s\n' "$buildinfo" | sed -n 's/^glibc_warns_below: *//p' | head -n 1)
+if [ -n "$glibc_required" ]; then
+  is_version "$glibc_required" || die "$tarball records glibc_required '$glibc_required', not a version; refusing to install"
+  : "${glibc_warns_below:=$glibc_required}"
+  is_version "$glibc_warns_below" || die "$tarball records glibc_warns_below '$glibc_warns_below', not a version; refusing to install"
+  case $libc_kind in
+    musl) die "this machine uses musl libc, and CapyCTL's release binaries need glibc $glibc_required or newer; refusing to install" ;;
+    glibc)
+      if version_lt "$libc_version" "$glibc_required"; then
+        die "this machine has glibc $libc_version, and capyctl $version needs glibc $glibc_required or newer; refusing to install"
+      elif version_lt "$libc_version" "$glibc_warns_below"; then
+        say "warning: this machine has glibc $libc_version and capyctl $version was built for glibc $glibc_warns_below or newer; it starts, but the loader prints \"weak version \`GLIBC_$glibc_warns_below' not found\" each time"
+      fi ;;
+    *) say "warning: cannot tell which C library this machine has (neither getconf nor ldd said); going on, but capyctl $version needs glibc $glibc_required or newer and will not start without it" ;;
+  esac
+fi
+reported=$("$pkg/bin/capyctl" --version) ||
+  die "the downloaded binary does not run on this machine (C library: $libc_desc); see https://edurdias.github.io/capyctl/docs/install/ for the systems it supports"
 [ "$reported" = "capyctl $version" ] || die "the downloaded binary reports '$reported', not capyctl $version"
 
 mkdir -p "$bin_dir" "$share_dir"

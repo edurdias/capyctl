@@ -21,7 +21,9 @@
 #   packaging/systemd/       system and user service units (SPEC §4.3)
 #   LICENSE                  Apache-2.0 license
 #   BUILDINFO                version, commit, target, toolchain, build time,
-#                            embedded runtime manifest digest
+#                            embedded runtime manifest digest, and the glibc
+#                            the binary needs (glibc_required, glibc_warns_below;
+#                            read from the built binary, see glibc_requirements)
 #   SHA256SUMS               digest of every file above
 #
 # Only files tracked by git are shipped, so no __pycache__, bytecode or local
@@ -51,6 +53,40 @@ write_sums() {
   (cd "$1" && find . -maxdepth 1 -type f \( -name 'capyctl-*.tar.gz' -o -name install.sh \) -printf '%P\n' |
     LC_ALL=C sort | xargs -r -d '\n' sha256sum) >"$1/SHA256SUMS.tmp"
   mv "$1/SHA256SUMS.tmp" "$1/SHA256SUMS"
+}
+
+# The glibc versions bin/capyctl needs, as `<required> <warns_below>`, read from
+# the binary's version references (.gnu.version_r), the records the dynamic
+# loader checks. glibc_required is the highest GLIBC_<n> reference without the
+# WEAK flag: below it the loader refuses to start the binary. glibc_warns_below
+# is the highest reference of any kind: below it the loader still starts the
+# binary but prints "weak version `GLIBC_<n>' not found" on every start. Both
+# are per architecture and per build (Rust's standard library references
+# pidfd_spawnp, a GLIBC_2.39 symbol, weakly, but the aarch64 build's linker
+# leaves the WEAK flag off its version reference), so they are read from the
+# built binary, never written down. packaging/install.sh reads them from
+# BUILDINFO. A reference like GLIBC_ABI_DT_RELR or GLIBC_PRIVATE is not a
+# number this can compare: it stops the release for a person to decide.
+glibc_requirements() {
+  local entries required warns
+  entries=$(LC_ALL=C readelf -V "$1" | awk '
+    $2 == "Name:" && $3 ~ /^GLIBC_/ { print substr($3, 7), ($5 == "WEAK" ? "weak" : "hard") }')
+  if [ -z "$entries" ]; then
+    echo "$1 has no GLIBC_ version reference; packaging/install.sh checks glibc" >&2
+    return 1
+  fi
+  if printf '%s\n' "$entries" | awk '$1 !~ /^[0-9]+(\.[0-9]+)*$/ { bad = 1 } END { exit !bad }'; then
+    echo "$1 references a GLIBC_ version that is not a number; extend glibc_requirements:" >&2
+    printf '%s\n' "$entries" >&2
+    return 1
+  fi
+  required=$(printf '%s\n' "$entries" | awk '$2 == "hard" { print $1 }' | sort -V | tail -n 1)
+  warns=$(printf '%s\n' "$entries" | awk '{ print $1 }' | sort -V | tail -n 1)
+  if [ -z "$required" ]; then
+    echo "$1 has only weak GLIBC_ version references" >&2
+    return 1
+  fi
+  printf '%s %s\n' "$required" "$warns"
 }
 
 if [ "${1:-}" = --sums ]; then
@@ -176,6 +212,8 @@ runtime_manifest=$(git ls-files -- 'runtime/*.py' ':(exclude)runtime/tests' | gr
   LC_ALL=C sort | while IFS= read -r path; do
     printf '%s  %s\n' "$(sha256sum "$path" | cut -c1-64)" "${path#runtime/}"
   done | sha256sum | cut -c1-64)
+glibc=$(glibc_requirements "$pkg/bin/capyctl")
+read -r glibc_required glibc_warns_below <<<"$glibc"
 build_time=$(date -u -d "@$SOURCE_DATE_EPOCH" +%Y-%m-%dT%H:%M:%SZ)
 cat >"$pkg/BUILDINFO" <<EOF
 name: capyctl
@@ -188,6 +226,8 @@ toolchain: $toolchain
 source_date: $build_time
 runtime_manifest: $runtime_manifest
 web_bundle: $web_bundle
+glibc_required: $glibc_required
+glibc_warns_below: $glibc_warns_below
 EOF
 chmod 0644 "$pkg/BUILDINFO"
 
