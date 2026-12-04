@@ -263,8 +263,7 @@ pub async fn execute(
         let _lock = storage::lock(&state)?;
         journal.check()?;
         transaction::recover(&state)?;
-        report["transaction"] = "recovered; rerun the requested command".into();
-        return Ok(report);
+        report["transaction"] = "recovered".into();
     }
     let registration = Image::read(&state.join("registration.json"), true)?;
     let pending_file = Image::read(&state.join("pending.json"), true)?;
@@ -284,6 +283,17 @@ pub async fn execute(
         if corrupt {
             report["conflict"] = true.into();
             report["registration_state"] = "corrupt".into();
+            report["registration_file"] = json!(registration.path);
+            if opts.remove {
+                let location = o
+                    .provider_file
+                    .as_ref()
+                    .map(|file| file.display().to_string())
+                    .unwrap_or_else(|| format!("the {} provider configuration", adapter.name()));
+                let key = state.join(format!("key-{}", o.registration));
+                report["manual_cleanup"]=json!(format!("The provider file and corrupt registration record are not changed. In {location}, remove providers.capyctl if its apiKey refers to {}. Reset any default that selects that provider. The previous default cannot be recovered from this record.", key.display()));
+                report["configured"] = Value::Null;
+            }
         }
         if opts.status {
             return Ok(report);
@@ -414,7 +424,7 @@ pub async fn execute(
     {
         return Err(error(
             "unsupported",
-            "Start omp once to migrate its legacy settings, or omit --make-default.",
+            "Start omp once to migrate legacy settings, or omit --make-default. If migration leaves no settings, create an empty config.yml before trying again.",
         ));
     }
     if let Some(r) = &old {
@@ -686,6 +696,7 @@ pub async fn execute(
         registration: r.registration.clone(),
         store_id: r.store_id.clone(),
         key_id: opts.key_id.clone(),
+        provider_file: Some(models_path.clone()),
     };
     if fresh && (create_key || remote) {
         issuing.write(&Owner::file(&state)?)?;
@@ -695,15 +706,17 @@ pub async fn execute(
     };
     let mut created = None;
     let mut persisted_key = false;
+    let mut possibly_issued = false;
     let apply = async {
         let mut dest = None;
         if create_key {
             let api = &role.as_ref().unwrap().api;
             let reply = api
-                .request(
+                .request_tracked(
                     reqwest::Method::POST,
                     inference_keys::ROOT,
                     Some(json!({"name":name})),
+                    &mut possibly_issued,
                 )
                 .await?;
             let id = reply["key"]["id"]
@@ -805,14 +818,7 @@ pub async fn execute(
                 return Err(pending(id));
             }
         }
-        let definitely_refused = matches!(
-            e.code,
-            "inference_key_name_invalid"
-                | "inference_key_name_in_use"
-                | "inference_key_limit"
-                | "unauthorized"
-        );
-        if fresh && (created.is_some() || remote || definitely_refused) {
+        if fresh && (created.is_some() || remote || create_key && !possibly_issued) {
             if persisted_key {
                 issuing.discard_key(&state)?;
             }
@@ -943,6 +949,7 @@ async fn remove(
             registration: r.registration,
             store_id: r.store_id,
             key_id: Some(id.into()),
+            provider_file: None,
         };
         if o.revoke(role.as_ref(), adapter).await.is_err() {
             diagnostics.pending_id = Some(id.into());
@@ -980,6 +987,7 @@ pub fn render(v: &Value) -> String {
         "transaction",
         "old_key_id",
         "key_file",
+        "manual_cleanup",
     ] {
         if let Some(s) = v[k].as_str() {
             out.push_str(&format!("{k}: {s}\n"));

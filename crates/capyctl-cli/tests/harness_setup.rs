@@ -45,6 +45,7 @@ struct Wire {
     home: PathBuf,
     reported_bind: Arc<Mutex<Option<String>>>,
     lose_reply: Arc<AtomicBool>,
+    refuse_create: Arc<AtomicBool>,
     revoked: Arc<std::sync::atomic::AtomicU64>,
 }
 async fn create(
@@ -67,6 +68,12 @@ async fn create(
     .unwrap();
     assert_eq!(intent["store_id"], STORE);
     assert!(intent["key_id"].is_null());
+    if w.refuse_create.load(Ordering::Relaxed) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({"error":{"code":"rate_limited"}})),
+        );
+    }
     w.keys
         .lock()
         .unwrap()
@@ -163,6 +170,7 @@ impl Fixture {
             home: home.path().into(),
             reported_bind: Default::default(),
             lose_reply: Default::default(),
+            refuse_create: Default::default(),
             revoked: Default::default(),
             discovery: Default::default(),
             change: change.then(|| home.path().join(".pi/agent/models.json")),

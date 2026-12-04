@@ -6,12 +6,15 @@ use super::{
     Adapter, Result, Role,
 };
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 #[derive(Serialize, Deserialize)]
 pub struct Owner {
     pub registration: String,
     pub store_id: Option<String>,
     pub key_id: Option<String>,
+    /// For manual cleanup if registration.json can no longer be decoded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_file: Option<PathBuf>,
 }
 impl Owner {
     pub fn file(state: &Path) -> Result<Image> {
