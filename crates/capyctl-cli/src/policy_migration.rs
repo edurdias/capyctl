@@ -94,6 +94,7 @@ pub async fn migrate(
         crate::boot_gpu::ensure_devices_observed(
             host,
             &observations,
+            now,
             "when the role checked its stored policy",
             "This attempt did not replace the stored policy.",
         )?;

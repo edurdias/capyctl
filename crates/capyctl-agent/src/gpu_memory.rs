@@ -757,6 +757,11 @@ fn run_bounded(
     let mut output = Vec::new();
     let mut chunk = [0u8; 4096];
     let mut drain = |stdout: &mut std::process::ChildStdout| loop {
+        // The deadline holds inside the read loop too, interrupted reads
+        // included.
+        if Instant::now() >= deadline {
+            return Drain::Error;
+        }
         match stdout.read(&mut chunk) {
             Ok(0) => return Drain::Eof,
             Ok(count) => {
@@ -786,6 +791,11 @@ fn run_bounded(
             }
         }
         if eof && status.is_some() {
+            // Complete, and only in time: a run that finished after its bound
+            // is not accepted.
+            if Instant::now() >= deadline {
+                return abandon(&mut child);
+            }
             break;
         }
         if Instant::now() >= deadline {

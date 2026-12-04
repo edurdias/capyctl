@@ -198,15 +198,16 @@ fn refusal(observation: &GpuObservation, window: Duration) -> StartError {
 /// policy's publication) that lacks a device domain the policy declares, or
 /// whose reading is older than the policy accepts: the same refusal, naming the
 /// domains, instead of an invalid-observation error from the store. A reading
-/// is judged by the age it has when it is consumed and is never renewed. `after`
+/// is judged by the age it has at `now`, the one consumption time the caller also
+/// hands the store (the clock is read once), and is never renewed. `after`
 /// says truthfully what this start had already written when it got here.
 pub fn ensure_devices_observed(
     host: &HostPolicy,
     observations: &[MemoryObservation],
+    now: i64,
     when: &str,
     after: &str,
 ) -> Result<(), StartError> {
-    let now = capyctl_protocol::now_unix_ms();
     let fresh = |observation: &MemoryObservation| {
         (0..=host.observation_ttl_ms).contains(&(now - observation.sampled_at_ms))
     };

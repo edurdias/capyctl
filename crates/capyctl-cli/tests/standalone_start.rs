@@ -2091,6 +2091,32 @@ async fn a_card_that_answers_at_boot_but_not_when_the_policy_is_checked_is_refus
     let _ = app.shutdown().await;
 }
 
+/// The revision of the embedded host's stored policy, read from the database
+/// the running role holds (a read-only connection; WAL readers are not blocked).
+/// `None` if it cannot be read after a few tries.
+fn embedded_policy_revision(database: &std::path::Path) -> Option<i64> {
+    for _ in 0..20 {
+        let read = std::process::Command::new("python3")
+            .args([
+                "-c",
+                "import sqlite3,sys; \
+                 c=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True,timeout=30); \
+                 r=c.execute('SELECT p.revision FROM host_resource_policies p \
+                              JOIN host_resource_namespaces n ON n.policy_key=p.host_id \
+                              WHERE n.kind=\\'embedded\\'').fetchone(); \
+                 print(r[0] if r else '')",
+            ])
+            .arg(database)
+            .output()
+            .ok()?;
+        if read.status.success() {
+            return String::from_utf8_lossy(&read.stdout).trim().parse().ok();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    None
+}
+
 /// Issue 384: a reading is judged by the age it has when the policy consumes
 /// it, and is never renewed. A card that answers, but with a reading older than
 /// the policy accepts (2 s in the generated policy), is `device_unobserved`
@@ -2142,7 +2168,6 @@ async fn a_reading_older_than_the_policy_accepts_is_unobserved_not_internal() {
 // T26 T13
 #[tokio::test]
 async fn a_refusal_at_publication_after_a_migration_says_what_was_written() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
     let dir = safe_state_dir();
     let store = store_with_checkpoint(2 << 30);
     // A stored unified policy: a card now shows, so the start migrates.
@@ -2151,15 +2176,22 @@ async fn a_refusal_at_publication_after_a_migration_says_what_was_written() {
     let name = app.host_document()["name"].as_str().unwrap().to_owned();
     let _ = app.shutdown().await;
 
-    let readings = Arc::new(AtomicUsize::new(0));
-    let counted = readings.clone();
-    let one_good_reading = move || {
-        (counted.fetch_add(1, Ordering::SeqCst) == 0)
+    // The fake follows the durable transition, whoever asks and however often:
+    // a card while the embedded policy is at revision 1, nothing once revision
+    // 2 has committed.
+    let database = dir.path().join("server/srv.sqlite3");
+    let card_until_migrated = move || {
+        (embedded_policy_revision(&database) == Some(1))
             .then(discrete_card)
             .flatten()
     };
-    let (started, _) =
-        boot_observed_with(dir.path(), &[Reading::Card], store.path(), one_good_reading).await;
+    let (started, _) = boot_observed_with(
+        dir.path(),
+        &[Reading::Card],
+        store.path(),
+        card_until_migrated,
+    )
+    .await;
     let error = started.err().expect("the publication reading fails");
     let StartError::GpuUnobserved(message) = &error else {
         panic!("{error:?}");
@@ -2172,7 +2204,6 @@ async fn a_refusal_at_publication_after_a_migration_says_what_was_written() {
         message.contains("already replaced the generated policy"),
         "{message}"
     );
-    assert!(readings.load(Ordering::SeqCst) >= 2);
 
     // The store agrees: the migration had committed.
     let mut next = boot_observed(dir.path(), &[Reading::Card], store.path())
@@ -2196,6 +2227,28 @@ async fn a_refusal_at_publication_after_a_migration_says_what_was_written() {
             .all(|n| !n.contains("was replaced")),
         "already current: no second migration"
     );
+    let _ = app.shutdown().await;
+}
+
+/// Issue 384: a GPU answer that takes 2 to 3 seconds does not age the host
+/// memory observation. The start reads the GPU first and host memory last, so
+/// both are inside the policy's 2 s freshness limit when they are consumed; read
+/// in the other order, the memory reading would be older than the limit and the
+/// store would reject the set (`internal`, exit 13).
+// T26 T13
+#[tokio::test]
+async fn a_slow_gpu_answer_does_not_age_the_host_memory_observation() {
+    let dir = safe_state_dir();
+    let store = store_with_checkpoint(2 << 30);
+    let (name, _, _) = stored_discrete(dir.path(), store.path()).await;
+    let slow_but_fresh = || {
+        std::thread::sleep(std::time::Duration::from_millis(2300));
+        discrete_card()
+    };
+    let (started, _) =
+        boot_observed_with(dir.path(), &[Reading::Card], store.path(), slow_but_fresh).await;
+    let app = started.expect("a slow but fresh GPU answer, with fresh host memory, starts");
+    assert_eq!(policy_revision(&app, &name), 1);
     let _ = app.shutdown().await;
 }
 

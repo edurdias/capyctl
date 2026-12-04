@@ -235,6 +235,43 @@ impl HostMemoryObservation {
         })
     }
 
+    /// The observations that justify a policy at start (issue 384): the same
+    /// domains read from the same sources, but taken for one decision and
+    /// consumed at once. The GPU is read first, because a valid answer can take
+    /// 2 to 3 s and the policy accepts nothing older than its freshness limit
+    /// (2 s in the generated policy), and host memory, which is cheap, last, so
+    /// it is stamped as late as possible. No process residency is queried: a
+    /// policy needs no credit for processes, and the query is a further bounded
+    /// wait. Live admission does not use this path; it keeps
+    /// [`Self::observe_sourced`] and its order exactly.
+    pub fn observe_for_policy(&self) -> ObservationFuture {
+        let domains = self.domains.clone();
+        let reader = self.reader.clone();
+        let gpu = self.gpu.clone().filter(|_| {
+            domains
+                .iter()
+                .any(|d| matches!(d, ObservedDomain::Device { .. }))
+        });
+        Box::pin(async move {
+            let sample = match gpu {
+                Some(sampler) => tokio::task::spawn_blocking(move || sampler())
+                    .await
+                    .ok()
+                    .flatten(),
+                None => None,
+            };
+            let host = reader().map_err(|error| {
+                CoordinatorError::Service(format!("host memory observation failed: {error}"))
+            })?;
+            Ok(observe_domains(
+                &domains,
+                &host,
+                sample.as_ref(),
+                &BTreeMap::new(),
+            ))
+        })
+    }
+
     fn observe_sampled(&self) -> SampledObservationFuture {
         let domains = self.domains.clone();
         let reader = self.reader.clone();
@@ -245,21 +282,6 @@ impl HostMemoryObservation {
         });
         let residency = self.residency.clone();
         Box::pin(async move {
-            // ADR 0035 §8 / SPEC §7.2: collect residents and outside holders
-            // together, once per observation, never with a second compute-apps
-            // query. This is the slow part (a bounded process of up to 3 s), so
-            // it goes first: the readings below are stamped when they are taken,
-            // and the policy accepts none older than its freshness limit (2 s
-            // in the generated policy), which a reading taken before this wait
-            // would exceed.
-            let (residents, outside) = match residency {
-                Some(sampler) => {
-                    tokio::task::spawn_blocking(move || sampler.sample_fresh_with_outside())
-                        .await
-                        .unwrap_or_default()
-                }
-                None => (Vec::new(), BTreeMap::new()),
-            };
             // Synchronous and short: `/proc` and cgroup reads, not a syscall
             // that blocks.
             let host = reader().map_err(|error| {
@@ -275,12 +297,33 @@ impl HostMemoryObservation {
                     .flatten(),
                 None => None,
             };
+            // ADR 0035 §8 / SPEC §7.2: collect residents and outside holders
+            // together, once per observation, never with a second compute-apps query.
+            let (residents, outside) = match residency {
+                Some(sampler) => {
+                    tokio::task::spawn_blocking(move || sampler.sample_fresh_with_outside())
+                        .await
+                        .unwrap_or_default()
+                }
+                None => (Vec::new(), BTreeMap::new()),
+            };
             Ok((
                 observe_domains(&domains, &host, sample.as_ref(), &outside),
                 host.source,
                 residents,
             ))
         })
+    }
+}
+
+/// A start's observation source for its policy readings
+/// ([`HostMemoryObservation::observe_for_policy`]): the migration reads through
+/// it, so it never queries process residency.
+pub struct PolicyObservation(pub HostMemoryObservation);
+
+impl ServiceObservation for PolicyObservation {
+    fn observe(&self, _host_id: String) -> ObservationFuture {
+        self.0.observe_for_policy()
     }
 }
 

@@ -593,6 +593,18 @@ impl CoordinatorLifecycle {
         observations: &[capyctl_domain::resources::MemoryObservation],
     ) -> Result<(), LifecycleFault> {
         let now = self.commands.now_ms()?;
+        self.publish_resource_policy_at(host, observations, now)
+    }
+
+    /// [`Self::publish_resource_policy`] at a time the caller already took, so
+    /// the freshness it judged the observations by and the freshness the store
+    /// judges them by are the same instant.
+    pub fn publish_resource_policy_at(
+        &self,
+        host: &capyctl_config::effective::HostPolicy,
+        observations: &[capyctl_domain::resources::MemoryObservation],
+        now: i64,
+    ) -> Result<(), LifecycleFault> {
         self.commands
             .import_resource_policy(host, observations, now)
     }

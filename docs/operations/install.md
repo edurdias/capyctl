@@ -595,7 +595,8 @@ domains in its own document, which CapyCTL never rewrites, and an enrolled host'
 server refuses a document whose domains differ from the ones it recorded
 (`resource policy shape changed`, naming both). Removing the device domain from
 the document is therefore not enough: either keep stating the recorded domains,
-or drain the host and enrol it again so the server records the new shape.
+or drain the host and enrol it as a new host with a new name: the old name keeps
+its recorded shape.
 
 A host role whose document declares a device domain behaves alike: under its
 identity lock, before it writes anything else, it asks again for the same 30 s

@@ -2586,12 +2586,15 @@ async fn start_standalone_in(
     let migration = crate::policy_migration::migrate(
         &coordinator.commands(),
         configuration.as_ref(),
-        &HostMemoryObservation::with_domains(crate::host_observation::observed_domains(
-            &declared_host.domains,
-        ))
-        .with_memory_reader(memory.clone())
-        .with_gpu_sampler(gpu.clone())
-        .with_process_residency(residency.clone()),
+        // Issue 384: the migration's observations come from the start's own
+        // policy path: the GPU first, host memory last, no residency query.
+        &crate::host_observation::PolicyObservation(
+            HostMemoryObservation::with_domains(crate::host_observation::observed_domains(
+                &declared_host.domains,
+            ))
+            .with_memory_reader(memory.clone())
+            .with_gpu_sampler(gpu.clone()),
+        ),
         &declared_host,
         switch_drain_timeout + Duration::from_secs(60),
     )
@@ -2827,25 +2830,34 @@ async fn start_standalone_in(
     {
         // The same source the coordinator will observe through, so the policy and
         // the evidence for it cannot disagree about what a domain is called.
-        let observations = HostMemoryObservation::with_domains(
-            crate::host_observation::observed_domains(&declared_host.domains),
+        // Issue 384: the policy path (GPU first, host memory last, no residency
+        // query), so no reading is aged by an unrelated wait, and one clock
+        // reading serves the guard and the store alike.
+        let observations = crate::host_observation::PolicyObservation(
+            HostMemoryObservation::with_domains(crate::host_observation::observed_domains(
+                &declared_host.domains,
+            ))
+            .with_memory_reader(memory.clone())
+            .with_gpu_sampler(gpu.clone()),
         )
-        .with_memory_reader(memory.clone())
-        .with_gpu_sampler(gpu.clone())
-        .with_process_residency(residency.clone())
         .observe(declared_host.name.clone())
         .await
         .map_err(|error| StartError::Deploy(error.to_string()))?;
-        // Issue 384: a card that answered at start but not for this reading is
-        // the same refusal, naming the telemetry, not an invalid observation.
+        let now = coordinator
+            .commands()
+            .now_ms()
+            .map_err(|error| StartError::Deploy(error.to_string()))?;
+        // A card that answered at start but not for this reading is the same
+        // refusal, naming the telemetry, not an invalid observation.
         crate::boot_gpu::ensure_devices_observed(
             &declared_host,
             &observations,
+            now,
             "when the role published its policy",
             &migration.written(),
         )?;
         controller
-            .publish_resource_policy(&declared_host, &observations)
+            .publish_resource_policy_at(&declared_host, &observations, now)
             .map_err(|error| StartError::Deploy(error.to_string()))?;
         // SPEC §7.2 (found live 2026-10-09): limits accepted because they fit
         // the total may still exceed the memory available now; a deployment

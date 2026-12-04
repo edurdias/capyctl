@@ -462,8 +462,8 @@ async fn host_boot_gpu(
              restarts the host by itself. `No devices were found` (exit status 6 or 9) is this \
              case too: a card that has not come up prints it. If the card was removed on \
              purpose, the document's device domain has to change, and an enrolled host \
-             must also be drained and enrolled again, because the server refuses a \
-             changed shape; see the install guide"
+             must be drained and enrolled as a new host with a new name, because the \
+             server refuses a changed shape under the old one; see the install guide"
         )));
     }
     Ok(Some(observation))
