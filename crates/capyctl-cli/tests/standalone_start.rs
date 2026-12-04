@@ -1651,9 +1651,6 @@ enum Reading {
     Absent,
     /// A discrete 16 GB card.
     Card,
-    /// A discrete card whose reading is ten seconds old: valid for the shape,
-    /// too old to justify a policy.
-    StaleCard,
     /// An integrated GPU sharing host memory.
     Unified,
 }
@@ -1671,11 +1668,6 @@ fn readings(script: &'static [Reading]) -> (Arc<GpuObserver>, Arc<std::sync::ato
             Reading::NotRunnable => GpuObservation::NotRunnable,
             Reading::Absent => GpuObservation::NoNvidia,
             Reading::Card => GpuObservation::Sample(discrete_card().unwrap()),
-            Reading::StaleCard => {
-                let mut sample = discrete_card().unwrap();
-                sample.sampled_at_ms -= 10_000;
-                GpuObservation::Sample(sample)
-            }
             Reading::Unified => GpuObservation::Sample(GpuSample {
                 devices: vec![GpuDevice {
                     index: 0,
@@ -1707,15 +1699,28 @@ async fn boot_observed(
     Result<capyctl_cli::roles::App, StartError>,
     Arc<std::sync::atomic::AtomicUsize>,
 ) {
+    boot_observed_with(dir, script, models, discrete_card).await
+}
+
+/// As [`boot_observed`], with `live` as the sampler of every reading after the
+/// boot's: the observations that justify the policy, which are never taken
+/// from the boot sample.
+async fn boot_observed_with(
+    dir: &std::path::Path,
+    script: &'static [Reading],
+    models: &std::path::Path,
+    live: impl Fn() -> Option<capyctl_agent::gpu_memory::GpuSample> + Send + Sync + 'static,
+) -> (
+    Result<capyctl_cli::roles::App, StartError>,
+    Arc<std::sync::atomic::AtomicUsize>,
+) {
     let (observe, calls) = readings(script);
     let started = support::try_boot_observed(
         dir,
         observe,
         BootRetry::BOOT,
         clock(),
-        // Nothing after the boot reading may depend on a second `nvidia-smi`
-        // run: the boot sample is reused while it is fresh.
-        || None,
+        live,
         models,
         // The engine port range is part of the generated policy: one range for
         // every start of a test binary, as one machine has.
@@ -2039,25 +2044,31 @@ async fn a_shape_change_confirmed_by_a_valid_reading_still_migrates() {
     let _ = app.shutdown().await;
 }
 
-/// Issue 384: the boot reading and the readings that justify the policy are
-/// one decision. A card that answered at start but gives no fresh reading when
-/// the role checks or publishes its policy is the same `device_unobserved`
+/// Issue 384: the readings that justify the policy are taken when they are
+/// needed, never from the boot sample (the generated policy accepts only a
+/// reading of the last two seconds). A card that answered at start but gives no
+/// reading when the role checks its policy is the same `device_unobserved`
 /// refusal, naming the domains, not an invalid-observation error from the
-/// store, and it replaces nothing.
+/// store, and it comes before any policy write.
 // T26 T13
 #[tokio::test]
-async fn a_card_that_answers_at_boot_but_not_at_publication_is_refused_the_same_way() {
+async fn a_card_that_answers_at_boot_but_not_when_the_policy_is_checked_is_refused() {
     let dir = safe_state_dir();
     let store = store_with_checkpoint(2 << 30);
     let (name, _, _) = stored_discrete(dir.path(), store.path()).await;
-    // The boot sample is ten seconds old, so it is not reused as a fresh
-    // observation, and the live reading (`|| None`) fails.
-    let (started, _) = boot_observed(dir.path(), &[Reading::StaleCard], store.path()).await;
-    let error = started.err().expect("no fresh observation of the card");
+    let (started, _) =
+        boot_observed_with(dir.path(), &[Reading::Card], store.path(), || None).await;
+    let error = started
+        .err()
+        .expect("no reading of the card when it counts");
     let StartError::GpuUnobserved(message) = &error else {
         panic!("{error:?}");
     };
     assert!(message.contains("gpu0"), "{message}");
+    assert!(
+        message.contains("did not replace the stored policy"),
+        "{message}"
+    );
     assert_eq!(StructuredError::from(error).code, "device_unobserved");
 
     // A start refused this late has spawned tasks that release the controller
@@ -2074,10 +2085,74 @@ async fn a_card_that_answers_at_boot_but_not_at_publication_is_refused_the_same_
             .await
             .0;
     }
-    let app = next.expect("the next start with a fresh card");
+    let app = next.expect("the next start with a card that answers when asked");
     assert_eq!(policy_revision(&app, &name), 1);
     assert!(app.config_notices().iter().all(|n| !n.contains("replaced")));
     let _ = app.shutdown().await;
+}
+
+/// Issue 384: only the embedded host's stored policy is a requirement. A device
+/// policy stored for another host does not block a role whose own policy is
+/// unified.
+// T26
+#[tokio::test]
+async fn another_hosts_stored_device_policy_is_not_this_roles_requirement() {
+    let dir = safe_state_dir();
+    let store = store_with_checkpoint(2 << 30);
+    let (started, _) = boot_observed(dir.path(), &[Reading::Absent], store.path()).await;
+    started.expect("the unified boot").shutdown().await.ok();
+    // (The test crate has no SQLite binding; Python's does the one edit.) A
+    // policy row of another host, with a device domain, beside the embedded one.
+    let added = std::process::Command::new("python3")
+        .args([
+            "-c",
+            "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); \
+             row=c.execute('SELECT revision,policy_json,host_id FROM host_resource_policies').fetchone(); \
+             c.execute('INSERT INTO host_resource_policies(host_id,revision,policy_json) \
+                        VALUES(?,?,?)', ('other-host', row[0], \
+                        row[1].replace(row[2],'other-host').replace('\"memory\":\"unified\"','\"memory\":\"device\"'))); \
+             c.execute('INSERT INTO host_resource_namespaces(host_id,policy_key,kind) \
+                        VALUES(?,?,?)', ('other-host', 'other-host', 'remote')); \
+             c.commit()",
+        ])
+        .arg(dir.path().join("server/srv.sqlite3"))
+        .status()
+        .unwrap();
+    assert!(added.success());
+    let (started, _) = boot_observed(dir.path(), &[Reading::Failed], store.path()).await;
+    let app = started.expect("another host's policy requires nothing of this role");
+    assert!(app
+        .config_notices()
+        .iter()
+        .any(|n| n.contains("could not be read")));
+    let _ = app.shutdown().await;
+}
+
+/// Issue 384, SPEC §13.2: the store's own compatibility decision comes first. A
+/// store written by a newer capyctl is refused `store_from_newer_version`
+/// (exit 5, never restarted), not as a missing GPU (exit 4, restarted), even
+/// with a recognisable device policy in it and a GPU that does not answer.
+// T33 T26
+#[tokio::test]
+async fn a_newer_store_is_refused_as_such_before_a_gpu_is_considered() {
+    let dir = safe_state_dir();
+    let store = store_with_checkpoint(2 << 30);
+    stored_discrete(dir.path(), store.path()).await;
+    let stamped = std::process::Command::new("python3")
+        .args([
+            "-c",
+            "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); \
+             c.execute('INSERT INTO schema_migrations(version) VALUES(100000)'); c.commit()",
+        ])
+        .arg(dir.path().join("server/srv.sqlite3"))
+        .status()
+        .unwrap();
+    assert!(stamped.success());
+    let (started, _) = boot_observed(dir.path(), &[Reading::Failed], store.path()).await;
+    let error = started.err().expect("a newer store is refused");
+    let refused = StructuredError::from(error);
+    assert_eq!(refused.code, "store_from_newer_version");
+    assert_eq!(refused.exit_code(), ExitCode::UNSUPPORTED);
 }
 
 /// Issue 384: the same decision end to end through a real `nvidia-smi`

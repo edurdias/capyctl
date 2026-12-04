@@ -242,6 +242,28 @@ impl BootClock for ManualClock {
     }
 }
 
+/// The boot retry a role uses: [`BootRetry::BOOT`]. A debug build (the test
+/// profile) lets a test shorten the window with
+/// [`TEST_BOOT_RETRY_WINDOW_MS_ENV`], so a process test of a refused start does
+/// not wait the production 30 s; a release build compiles the read out.
+pub fn boot_retry() -> BootRetry {
+    #[cfg(debug_assertions)]
+    if let Some(window) = std::env::var(TEST_BOOT_RETRY_WINDOW_MS_ENV)
+        .ok()
+        .and_then(|text| text.parse::<u64>().ok())
+    {
+        return BootRetry {
+            window: Duration::from_millis(window),
+            pause: Duration::from_millis(window.min(1000) / 10),
+        };
+    }
+    BootRetry::BOOT
+}
+
+/// Test-only, never a user setting (debug builds only): the boot retry window
+/// in milliseconds ([`boot_retry`]).
+pub const TEST_BOOT_RETRY_WINDOW_MS_ENV: &str = "CAPYCTL_TEST_BOOT_RETRY_WINDOW_MS";
+
 /// Read the GPUs for a boot decision: ask until `observe` gives a reading that
 /// waiting cannot improve or the retry window is spent. Only
 /// [`GpuObservation::Failed`] is asked again: an answer, a missing tool and a
@@ -670,16 +692,20 @@ enum RunFailure {
 }
 
 /// Run `program` with a cleared environment, stdin closed and stderr
-/// discarded, bounded end to end by `bound` (plus the reaping of a killed
-/// child): the output is read while the process runs, so a program that fills
-/// its pipe or leaves it open after exiting cannot outlast the bound. Output
-/// beyond [`MAX_OUTPUT`] is kept one byte over the limit so the parser
-/// refuses it. A non-zero exit gives no output, whatever it printed.
+/// discarded, bounded end to end by `bound`. No thread is spawned: the output
+/// is read without blocking while the process is polled, so a program that
+/// fills its pipe is not left waiting on a reader, and a descendant that keeps
+/// the pipe open after the program exited cannot hold the caller (what the
+/// program wrote before it exited is its output). A run that overruns `bound`
+/// is killed through its own `Child` handle, and its reaping is waited for only
+/// briefly. Output beyond [`MAX_OUTPUT`] is kept one byte over the limit so the
+/// parser refuses it. A non-zero exit gives no output, whatever it printed.
 fn run_bounded(
     program: impl AsRef<OsStr>,
     args: &[&str],
     bound: Duration,
 ) -> Result<String, RunFailure> {
+    use std::os::fd::AsRawFd;
     let mut child = Command::new(program)
         .args(args)
         .env_clear()
@@ -693,31 +719,44 @@ fn run_bounded(
             _ => RunFailure::Failed,
         })?;
     let deadline = Instant::now() + bound;
-    let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(RunFailure::Failed);
-    };
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let reader = std::thread::Builder::new()
-        .name("capyctl-nvidia-smi-read".into())
-        .spawn(move || {
-            let mut text = String::new();
-            let read = stdout
-                .take(MAX_OUTPUT as u64 + 1)
-                .read_to_string(&mut text)
-                .is_ok();
-            let _ = sender.send(read.then_some(text));
-        });
+    // Kill the child this call spawned, and give its reaping a moment.
     let abandon = |child: &mut std::process::Child| {
         let _ = child.kill();
-        let _ = child.wait();
+        let reaping = Instant::now() + Duration::from_secs(1);
+        while child.try_wait().ok().flatten().is_none() && Instant::now() < reaping {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         Err(RunFailure::Failed)
     };
-    if reader.is_err() {
+    let Some(mut stdout) = child.stdout.take() else {
+        return abandon(&mut child);
+    };
+    // SAFETY: `fcntl` on a descriptor this call owns, with flags it just read.
+    let nonblocking = unsafe {
+        let fd = stdout.as_raw_fd();
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        flags >= 0 && libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) == 0
+    };
+    if !nonblocking {
         return abandon(&mut child);
     }
+    let mut output = Vec::new();
+    let mut chunk = [0u8; 4096];
+    // Everything the pipe holds now; bytes past the limit are read and dropped
+    // so the program is never blocked writing them.
+    let mut drain = |stdout: &mut std::process::ChildStdout| loop {
+        match stdout.read(&mut chunk) {
+            Ok(0) => return,
+            Ok(count) => {
+                let room = (MAX_OUTPUT + 1).saturating_sub(output.len());
+                output.extend_from_slice(&chunk[..count.min(room)]);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return,
+        }
+    };
     let status = loop {
+        drain(&mut stdout);
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => {
@@ -726,17 +765,11 @@ fn run_bounded(
             _ => return abandon(&mut child),
         }
     };
-    // The child is gone; its output is at most what the pipe already holds,
-    // unless another process kept the pipe open, which the deadline bounds.
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    let text = match receiver.recv_timeout(remaining.max(Duration::from_millis(50))) {
-        Ok(Some(text)) => text,
-        _ => return Err(RunFailure::Failed),
-    };
+    drain(&mut stdout);
     if !status.success() {
         return Err(RunFailure::Failed);
     }
-    Ok(text)
+    String::from_utf8(output).map_err(|_| RunFailure::Failed)
 }
 
 #[cfg(test)]
@@ -1103,9 +1136,12 @@ mod tests {
         }
     }
 
-    // Issue 384: a run is bounded end to end. A program that never exits is
-    // killed at its bound, and so is one that exits but leaves its output open
-    // in a process that keeps running.
+    // Issue 384: a run is bounded end to end and spawns no thread. A program
+    // that never exits is killed at its bound; one that writes more than a pipe
+    // holds, or more than the limit, is read as it writes and never left
+    // blocked; and a descendant that keeps the pipe open after the program has
+    // exited does not hold the caller, since what the program wrote is its
+    // output.
     #[test]
     fn a_run_is_bounded_end_to_end() {
         let dir = tempfile::tempdir().unwrap();
@@ -1116,11 +1152,27 @@ mod tests {
             GpuObservation::Failed
         );
         assert!(started.elapsed() < Duration::from_secs(20));
+
+        let flood = fake_smi(
+            dir.path(),
+            "i=0; while [ $i -lt 3000 ]; do \
+             echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; i=$((i+1)); done",
+        );
+        let started = Instant::now();
+        assert_eq!(
+            observe_program(&flood, Duration::from_secs(30)),
+            GpuObservation::Failed,
+            "more than the output limit is refused, not waited for"
+        );
+        assert!(started.elapsed() < Duration::from_secs(20));
+
         let leaked = fake_smi(dir.path(), &format!("echo '{ROW}'; sleep 3 &\nexit 0"));
         let started = Instant::now();
-        let observation = observe_program(&leaked, Duration::from_millis(300));
-        assert_eq!(observation, GpuObservation::Failed);
-        assert!(started.elapsed() < Duration::from_secs(20));
+        assert!(matches!(
+            observe_program(&leaked, Duration::from_secs(30)),
+            GpuObservation::Sample(_)
+        ));
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     // Issue 384: the lookup tells a tool that is not there from one that is

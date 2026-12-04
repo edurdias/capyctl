@@ -1724,7 +1724,7 @@ async fn start_standalone_production(
         GpuSource {
             boot: BootGpu {
                 observe: Arc::new(capyctl_agent::gpu_memory::observe_for_boot),
-                retry: BootRetry::BOOT,
+                retry: capyctl_agent::gpu_memory::boot_retry(),
                 clock: Arc::new(capyctl_agent::gpu_memory::SystemClock::new()),
             },
             runtime: Arc::new(capyctl_agent::gpu_memory::sample),
@@ -2207,7 +2207,8 @@ async fn start_standalone_in(
     // as the lock bootstrap left it (the state directories and their
     // permissions, `controller.lock`), with no generated document, credentials,
     // store migration or runtime refresh.
-    let requirement = capyctl_store::resource_policy::stored_device_requirement_at(&db_path);
+    let requirement = capyctl_store::resource_policy::stored_device_requirement_at(&db_path)
+        .map_err(StartError::Store)?;
     let GpuSource { boot, runtime: gpu } = gpu;
     let window = boot.retry.window;
     let observation = {
@@ -2250,7 +2251,6 @@ async fn start_standalone_in(
             }
         }
     };
-    let gpu = crate::boot_gpu::primed(gpu_sample.clone(), gpu);
     let api_key = read_api_key(state_dir)?;
 
     // SPEC §8 (amended 2026-10-01): what this host publishes about its engines
@@ -2842,6 +2842,13 @@ async fn start_standalone_in(
             &declared_host,
             &observations,
             "when the role published its policy",
+            if migration_notices.is_empty() {
+                "This attempt did not replace the stored policy."
+            } else {
+                "This start had already replaced the generated policy and re-sized its \
+                 deployments (its migration notice is printed only by a start that \
+                 finishes); `capyctl status` shows the result."
+            },
         )?;
         controller
             .publish_resource_policy(&declared_host, &observations)

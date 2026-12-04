@@ -154,45 +154,56 @@ fn warning(observation: &GpuObservation) -> Option<String> {
     }
 }
 
+/// How a role whose state declares a card is told to state that the card is
+/// gone. No command changes a generated policy and no setting states the shape,
+/// so the only way is state the role has not used. A role that refused to start
+/// cannot be drained, so the engines it left running are stopped first by
+/// other means or kept accounted in the old directory.
+const REMOVED_ON_PURPOSE: &str = "If the card was removed on purpose, nothing here can say so: \
+     no command changes a generated policy and a refused role cannot be drained. Keep the old \
+     state directory as it is (the engines it left running stay accounted there; stop them \
+     first, by draining the role while it still runs), start the role on a new, empty state \
+     directory (CAPYCTL_STATE_DIR), and apply the deployments again; credentials and \
+     deployments are not carried over";
+
 /// The refusal of a start whose state requires a card and whose reading did
-/// not show one. It names the failed telemetry and what to do, and says only
-/// what holds: the stored policy and deployments were not touched by this
-/// attempt.
+/// not show one. It names the failed telemetry and the ways out, and says only
+/// what holds: this attempt did not replace the stored policy.
 fn refusal(observation: &GpuObservation, window: Duration) -> StartError {
     let advice = match observation {
         GpuObservation::Failed => format!(
             "It was asked again for {} s. Make `nvidia-smi` answer (check the NVIDIA driver), \
-             then start again; a service unit restarts the role by itself",
+             then start again; a service unit restarts the role by itself. `No devices were \
+             found` (exit status 6 or 9) is this case too: a card that has not come up prints \
+             it. {REMOVED_ON_PURPOSE}",
             window.as_secs()
         ),
         GpuObservation::NotRunnable => "Let this user run it (check its execute permission, \
              its directory and that its file system allows execution), then start again"
             .to_owned(),
-        GpuObservation::NoNvidia | GpuObservation::Sample(_) => {
+        GpuObservation::NoNvidia | GpuObservation::Sample(_) => format!(
             "If the NVIDIA tools are installed elsewhere, put their directory on the role's \
-             PATH and start again. If the card was removed on purpose, no command changes a \
-             generated policy: drain the role (`capyctl drain standalone`) and start it with \
-             a new, empty state directory (CAPYCTL_STATE_DIR), then apply the deployments \
-             again"
-                .to_owned()
-        }
+             PATH and start again. {REMOVED_ON_PURPOSE}"
+        ),
     };
     StartError::GpuUnobserved(format!(
         "device_unobserved: {}, and this state's resource policy declares GPU memory \
          domains, so only a reading that shows the cards can change it. The start was \
-         refused; the stored policy and deployments were not changed. {advice}",
+         refused and this attempt did not replace the stored policy. {advice}",
         why(observation)
     ))
 }
 
-/// A reading used later on the start path (a migration's observations, the
+/// A reading taken later on the start path (a migration's observations, the
 /// policy's publication) that lacks a device domain the policy declares: the
 /// same refusal, naming the domains, instead of an invalid-observation error
-/// from the store.
+/// from the store. `after` says truthfully what this start had already
+/// written when it got here.
 pub fn ensure_devices_observed(
     host: &HostPolicy,
     observations: &[MemoryObservation],
     when: &str,
+    after: &str,
 ) -> Result<(), StartError> {
     let missing: Vec<&str> = host
         .domains
@@ -206,26 +217,8 @@ pub fn ensure_devices_observed(
     }
     Err(StartError::GpuUnobserved(format!(
         "device_unobserved: nvidia-smi answered at start but gave no fresh reading for {} {when}, \
-         so the policy cannot be justified by an observation of the card. This attempt changed \
-         no stored policy; start again once `nvidia-smi` answers promptly",
+         so the policy cannot be justified by an observation of the card. {after} Start again \
+         once `nvidia-smi` answers promptly",
         missing.join(", ")
     )))
-}
-
-/// The boot sample as the sampler for the readings that follow it on the start
-/// path, while it is fresh: the shape decision and the observations that
-/// justify the policy then come from the same reading. Once it is older than
-/// the cached readings' maximum age (or when there was none) a live reading is
-/// taken instead, so a stale sample is never presented as fresh.
-pub fn primed(boot: Option<GpuSample>, live: Arc<GpuSampler>) -> Arc<GpuSampler> {
-    let max_age_ms = i64::try_from(capyctl_agent::gpu_memory::MAX_AGE.as_millis()).unwrap_or(0);
-    Arc::new(move || {
-        if let Some(sample) = &boot {
-            let age = capyctl_protocol::now_unix_ms() - sample.sampled_at_ms;
-            if (0..=max_age_ms).contains(&age) {
-                return Some(sample.clone());
-            }
-        }
-        live()
-    })
 }

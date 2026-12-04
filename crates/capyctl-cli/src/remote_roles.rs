@@ -409,7 +409,7 @@ async fn host_init_shape() -> Result<capyctl_agent::gpu_memory::HostShape, Struc
     let observation = tokio::task::spawn_blocking(|| {
         capyctl_agent::gpu_memory::observe_at_boot(
             &capyctl_agent::gpu_memory::observe_for_boot,
-            capyctl_agent::gpu_memory::BootRetry::BOOT,
+            capyctl_agent::gpu_memory::boot_retry(),
         )
     })
     .await
@@ -417,24 +417,39 @@ async fn host_init_shape() -> Result<capyctl_agent::gpu_memory::HostShape, Struc
     capyctl_agent::gpu_memory::shape(&observation).map_err(|e| error(&e.to_string()))
 }
 
+/// Whether a host document declares a device memory domain, read from the
+/// document alone: the resolved policy needs defaults a freshly generated
+/// document does not state yet (its `model_store`), and a declaration must not
+/// go unseen because an unrelated field is missing.
+fn declares_device_domain(document: &Value) -> bool {
+    document["resource_policy"]["domains"]
+        .as_object()
+        .is_some_and(|domains| {
+            domains
+                .values()
+                .any(|domain| domain["memory"].as_str() == Some("device"))
+        })
+}
+
 /// The boot reading of a host whose document declares a device domain, and the
-/// refusals that follow from it, before the host writes anything else (issue
-/// 384): the reading is asked again for the boot's bounded time, and a tool
-/// that is missing, cannot be run or never answers is `device_unobserved`
-/// (exit 4, which the units restart), not a machine with no GPU. A reading
-/// that answers is checked against the declaration
-/// (`device_policy_mismatch`). A host that declares no device domain reads
-/// nothing here and keeps its single bounded reading at its publication.
+/// refusal that follows when it shows no GPU, before the host writes anything
+/// else (issue 384): the reading is asked again for the boot's bounded time,
+/// and a tool that is missing, cannot be run or never answers is
+/// `device_unobserved` (exit 4, which the units restart), not a machine with no
+/// GPU. A reading that answers is checked against the resolved policy by
+/// [`serve_host`] (`device_policy_mismatch`), once the document has its
+/// defaults. A host that declares no device domain reads nothing here and
+/// keeps its single bounded reading at its publication.
 async fn host_boot_gpu(
     document: &Value,
 ) -> Result<Option<capyctl_agent::gpu_memory::GpuObservation>, StructuredError> {
-    if capyctl_agent::device_domains::device_domains(document).is_empty() {
+    if !declares_device_domain(document) {
         return Ok(None);
     }
     let observation = tokio::task::spawn_blocking(|| {
         capyctl_agent::gpu_memory::observe_at_boot(
             &capyctl_agent::gpu_memory::observe_for_boot,
-            capyctl_agent::gpu_memory::BootRetry::BOOT,
+            capyctl_agent::gpu_memory::boot_retry(),
         )
     })
     .await
@@ -444,18 +459,10 @@ async fn host_boot_gpu(
             "device_unobserved: {why}, and this host's document declares a device domain, so \
              the host cannot start from a guess about its GPUs. Make `nvidia-smi` answer \
              (check the NVIDIA driver and the role's PATH), then start again; a service unit \
-             restarts the host by itself"
+             restarts the host by itself. `No devices were found` (exit status 6 or 9) is this \
+             case too: a card that has not come up prints it. If the card was removed on \
+             purpose, remove the device domain from the document"
         )));
-    }
-    // Only an answer is left. A reading that lists no device (a test's pinned
-    // one) is no GPU for the declaration to match.
-    let shape =
-        capyctl_agent::gpu_memory::shape(&observation).map_err(|e| error(&e.to_string()))?;
-    // Whole-policy validation follows (the document is merged first); a
-    // document that does not normalize yet is reported there.
-    if let Ok(policy) = host_resource_policy(document) {
-        capyctl_agent::device_domains::check_device_policy(&policy, &shape)
-            .map_err(|message| error(&message))?;
     }
     Ok(Some(observation))
 }
@@ -1306,7 +1313,7 @@ async fn serve_host(
     identity_created: bool,
     boot_gpu: Option<capyctl_agent::gpu_memory::GpuObservation>,
 ) -> Result<Value, StructuredError> {
-    config
+    let resource_policy = config
         .document
         .get("resource_policy")
         .map(|_| host_resource_policy(&config.document))
@@ -1321,20 +1328,28 @@ async fn serve_host(
     // nothing; native entrypoint denials remain closed.
     let runtime_dir = config.runtime_dir.clone();
     // ADR 0019 (discrete GPU design §2): a host that declares a device domain
-    // checked the declaration against the GPUs it observes before it wrote
-    // anything ([`host_boot_gpu`]); that reading is reused here. A host that
-    // declares none takes one bounded reading now, only to corroborate the
-    // inventory, and a failed one publishes no corroborated device ids.
+    // read its GPUs before it wrote anything ([`host_boot_gpu`]); that reading
+    // is checked against the declaration here, once the document has its
+    // defaults, and refuses to start on a mismatch. A host that declares none
+    // takes one bounded reading now, only to corroborate the inventory, and a
+    // failed one publishes no corroborated device ids.
     let discrete = boot_gpu.is_some();
-    let device_inventory = tokio::task::spawn_blocking(move || {
+    let (observation, device_inventory) = tokio::task::spawn_blocking(move || {
         let observation = boot_gpu.unwrap_or_else(|| {
             capyctl_agent::gpu_memory::observe_within(capyctl_agent::gpu_memory::BOUND)
         });
-        crate::device_inventory::collect(&runtime_dir, observation.sample())
+        let inventory = crate::device_inventory::collect(&runtime_dir, observation.sample());
+        (observation, inventory)
     })
     .await
     .map_err(|_| unavailable())?;
     crate::device_inventory::publish_host(&mut config.document, device_inventory.as_ref());
+    if let Some(policy) = resource_policy.as_ref().filter(|_| discrete) {
+        let shape =
+            capyctl_agent::gpu_memory::shape(&observation).map_err(|e| error(&e.to_string()))?;
+        capyctl_agent::device_domains::check_device_policy(policy, &shape)
+            .map_err(|message| error(&message))?;
+    }
     let identity = PendingEnrollment::load(&storage).map_err(|_| {
         if identity_created {
             // Custody needed an empty lock directory; preserve the refusal

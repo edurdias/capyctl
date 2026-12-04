@@ -542,7 +542,13 @@ role does about it depends on whether the state it uses already requires a
 card. The decision is made under the controller lock before the role writes
 anything else (its generated document, credentials, store migrations, managed
 runtime), so a refused start leaves the state directory as the lock needs it:
-the directories, their permissions and `controller.lock`.
+the directories, their permissions and `controller.lock`. One case differs: if
+the previous run did not stop cleanly and left a write-ahead log, the role has
+to open the store to recover it, which writes. The decision is then made after
+that recovery and any pending schema migration, still before the generated
+policy is migrated or a deployment is re-sized, and a missing generated
+document may have been written again by then. A store written by a newer
+CapyCTL is refused as that (exit 5) before any GPU is considered.
 
 | `nvidia-smi` | State requires a card (a stored generated policy with `gpuN` domains) | Nothing requires a card (first start, or a stored `unified` policy) |
 |---|---|---|
@@ -551,27 +557,41 @@ the directories, their permissions and `controller.lock`.
 | Found but this user cannot run it | Refused: `device_unobserved`, exit 4, without waiting. | Starts on the `unified` domain with a warning that names the failed reading. |
 | Runs but fails, runs longer than 10 s, or prints nothing usable (this includes `No devices were found` with exit status 6 or 9) | Asked again every second for 30 s (at most about 40 s counting a try already running), then refused: `device_unobserved`, exit 4. | One try, then starts on the `unified` domain with a warning that names the failed reading. |
 
-A refusal names the failed telemetry, says what to do, and changes no stored
-policy or deployment. The packaged units restart a role that exits 4
+A refusal names the failed telemetry and says what to do; this attempt did not
+replace the stored policy. The packaged units restart a role that exits 4
 (`Restart=on-failure`; 4 is not in `RestartPreventExitStatus=`) after 5 s, so a
 role refused because the card is not ready comes up by itself once it answers.
 To find the cause, run `nvidia-smi` as the service user (`sudo -u capyctl
 nvidia-smi`) and check that the driver module is loaded.
 
+The readings that justify the policy later in the same start (the check of the
+stored policy, its publication) are taken when they are needed, never reused
+from the boot reading: the generated policy accepts only a reading of the last
+2 s. If the card answered at boot but does not answer then, the role refuses the
+same way. When a migration was already needed and committed by that point, the
+message says so.
+
 A role that starts on the `unified` domain because the reading failed has not
-decided that the machine has no card. It prints a warning and keeps no stored
-state that says so: restart it once `nvidia-smi` answers, and a reading that
-shows a card replaces the generated policy then (engines held under the old one
-are stopped with verified cleanup first).
+decided that the machine has no card, and stores nothing that says so. Restart
+it once `nvidia-smi` answers: a reading that shows a card then replaces the
+generated policy, stopping the engines held under the old one with verified
+cleanup first. One exception: if the device inventory was also unavailable at
+that first start, the role saved its state under the name `standalone`, and the
+later start, which finds the hostname, is refused `host_name_changed` (exit 2)
+before any migration; see "Running in a container" for what that refusal asks.
 
 Only an answer that shows the cards can change a stored policy that has `gpuN`
 domains. Losing sight of the tool (a `PATH` that no longer holds it, a missing
 execute permission) never does, and neither does `No devices were found`: a
 card that has not come up prints it too. So the role does not migrate by itself
-when the last card is removed on purpose. No command changes a generated
-policy; to state that the machine no longer has a card, drain the role
-(`capyctl drain standalone`) and start it with a new, empty state directory
-(`CAPYCTL_STATE_DIR`), then apply the deployments again.
+when the last card is removed on purpose, and nothing can state it in place: no
+command changes a generated policy, no setting states the shape, and a role that
+refused to start cannot be drained. To state the removal, stop the engines the
+role left running (drain the role while it still runs, before the card is
+removed), keep the old state directory as it is, and start the role on a new,
+empty state directory (`CAPYCTL_STATE_DIR`); credentials and deployments are not
+carried over, so apply the deployments again. For a host, remove the device
+domain from its document.
 
 A host role whose document declares a device domain behaves alike: under its
 identity lock, before it writes anything else, it asks again for the same 30 s

@@ -68,6 +68,7 @@ pub async fn migrate(
             host,
             &observations,
             "when the role checked its stored policy",
+            "This attempt did not replace the stored policy.",
         )?;
         let outcome = {
             let owner = commands
