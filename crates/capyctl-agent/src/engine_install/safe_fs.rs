@@ -31,14 +31,24 @@ pub(crate) struct Directory(File);
 pub(super) struct DirectoryId {
     pub(super) device: libc::dev_t,
     inode: libc::ino_t,
+    /// Null means no birth time was available; older hosts omitted the field.
+    birth_time: Option<BirthTime>,
 }
 
-impl From<&libc::stat> for DirectoryId {
-    fn from(st: &libc::stat) -> Self {
-        Self {
-            device: st.st_dev,
-            inode: st.st_ino,
-        }
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+struct BirthTime {
+    seconds: i64,
+    nanoseconds: u32,
+}
+
+impl DirectoryId {
+    pub(super) fn matches(self, current: Self) -> bool {
+        self.device == current.device && self.same_inode_and_birth(current)
+    }
+
+    pub(super) fn same_inode_and_birth(self, current: Self) -> bool {
+        self.inode == current.inode
+            && (self.birth_time.is_none() || self.birth_time == current.birth_time)
     }
 }
 
@@ -93,7 +103,37 @@ pub struct Entry {
 
 impl Directory {
     pub(super) fn identity(&self) -> io::Result<DirectoryId> {
-        Ok(DirectoryId::from(&stat_file(&self.0)?))
+        let st = stat_file(&self.0)?;
+        // SAFETY: statx accepts zero-initialized output. The descriptor and
+        // the terminated empty path stay live across the call.
+        let mut extended: libc::statx = unsafe { std::mem::zeroed() };
+        let result = unsafe {
+            libc::statx(
+                self.0.as_raw_fd(),
+                c"".as_ptr(),
+                libc::AT_EMPTY_PATH,
+                libc::STATX_BTIME,
+                &mut extended,
+            )
+        };
+        let birth_time = if result == 0 {
+            let t = extended.stx_btime;
+            (extended.stx_mask & libc::STATX_BTIME != 0).then_some(BirthTime {
+                seconds: t.tv_sec,
+                nanoseconds: t.tv_nsec,
+            })
+        } else {
+            let e = io::Error::last_os_error();
+            match e.raw_os_error() {
+                Some(libc::ENOSYS | libc::EOPNOTSUPP) => None,
+                _ => return Err(e),
+            }
+        };
+        Ok(DirectoryId {
+            device: st.st_dev,
+            inode: st.st_ino,
+            birth_time,
+        })
     }
 
     pub(super) fn absent(&self, relative: &Path) -> io::Result<bool> {
@@ -395,14 +435,14 @@ impl Directory {
         installed: &Directory,
     ) -> io::Result<()> {
         let (parent, name) = self.parent(relative)?;
-        let id = installed.identity()?;
+        let id = stat_file(&installed.0)?;
         let mut budget = Budget {
-            device: Some(id.device),
+            device: Some(id.st_dev),
             ..Budget::default()
         };
         // Keep the verified root descriptor through unlink, even when the job's
         // own lock and receipt are among the first entries to be removed.
-        remove_directory(&parent, &name, &installed.0, id, 0, &mut budget)?;
+        remove_directory(&parent, &name, &installed.0, &id, 0, &mut budget)?;
         parent.sync_all()
     }
 
@@ -438,7 +478,7 @@ impl Directory {
             "",
             0,
             &mut Budget {
-                device: Some(self.identity()?.device),
+                device: Some(stat_file(&self.0)?.st_dev),
                 ..Budget::inventory(recorded)
             },
             &mut entries,
@@ -661,9 +701,13 @@ fn size(stat: &libc::stat) -> io::Result<u64> {
         .map_err(|_| invalid("receipt entry has negative size"))
 }
 
+// While the original descriptor is held open its inode cannot be recycled.
+fn same_inode(before: &libc::stat, after: &libc::stat) -> bool {
+    before.st_dev == after.st_dev && before.st_ino == after.st_ino
+}
+
 fn unchanged(before: &libc::stat, after: &libc::stat) -> bool {
-    before.st_dev == after.st_dev
-        && before.st_ino == after.st_ino
+    same_inode(before, after)
         && before.st_mode == after.st_mode
         && before.st_size == after.st_size
         && before.st_mtime == after.st_mtime
@@ -859,17 +903,10 @@ fn remove_at(parent: &File, name: &CStr, depth: usize, budget: &mut Budget<'_>) 
         libc::S_IFDIR => {
             let directory = open_dir(parent, name)?;
             let opened = stat_file(&directory)?;
-            if before.st_dev != opened.st_dev || before.st_ino != opened.st_ino {
+            if !same_inode(&before, &opened) {
                 return Err(invalid("receipt directory changed while opening"));
             }
-            remove_directory(
-                parent,
-                name,
-                &directory,
-                DirectoryId::from(&opened),
-                depth,
-                budget,
-            )
+            remove_directory(parent, name, &directory, &opened, depth, budget)
         }
         // unlinkat removes only this inode; opening a FIFO/device would be
         // unsafe, but deleting its receipt-relative directory entry is not.
@@ -881,18 +918,18 @@ fn remove_directory(
     parent: &File,
     name: &CStr,
     directory: &File,
-    id: DirectoryId,
+    id: &libc::stat,
     depth: usize,
     budget: &mut Budget<'_>,
 ) -> io::Result<()> {
     loop {
-        if DirectoryId::from(&stat_at(parent, name)?) != id {
+        if !same_inode(id, &stat_at(parent, name)?) {
             return Err(invalid("receipt directory changed while removing"));
         }
         visit(directory, |child| {
             remove_at(directory, child, depth + 1, budget)
         })?;
-        if DirectoryId::from(&stat_at(parent, name)?) != id {
+        if !same_inode(id, &stat_at(parent, name)?) {
             return Err(invalid("receipt directory changed while removing"));
         }
         match unlink(parent, name, true) {
