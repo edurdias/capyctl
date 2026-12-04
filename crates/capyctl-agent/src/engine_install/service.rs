@@ -50,6 +50,10 @@ enum Request {
         digest: Option<String>,
         #[serde(default)]
         operation_id: Option<String>,
+        #[serde(default)]
+        spec_digest: Option<String>,
+        #[serde(default)]
+        files: Option<Vec<FileRef>>,
     },
     ReadResult {
         digest: String,
@@ -290,9 +294,9 @@ fn admin_error(error: Error) -> HostAdminError {
         "upload_offset_mismatch" => "upload_offset_mismatch",
         "upload_limit" | "input_limit" => "input_limit",
         "invalid_operation_id" => "invalid_operation_id",
-        "insufficient_memory_headroom" | "insufficient_disk_headroom" | "install_root_busy" => {
-            "installation_busy"
-        }
+        "insufficient_memory_headroom" => "insufficient_memory_headroom",
+        "insufficient_disk_headroom" => "insufficient_disk_headroom",
+        "install_root_busy" => "installation_busy",
         _ if matches!(&error, Error::Io(_) | Error::Json(_)) => "outcome_unknown",
         _ => "invalid_engine_install",
     };
@@ -706,6 +710,31 @@ fn load_preview(
     }
     Ok(preview)
 }
+
+// ADR 0044 §3: both pre-admission resolution and start check the uploaded
+// bytes, not the normalized spec in the worker plan.
+fn check_submitted_inputs(
+    preview: &Preview,
+    spec_digest: Option<&str>,
+    files: Option<Vec<FileRef>>,
+) -> super::Result<()> {
+    let (digest, mut files) = match (spec_digest, files) {
+        (None, None) => return Ok(()), // Digest-only consent uses the retained snapshot.
+        (Some(digest), Some(files)) => (digest, files),
+        _ => return Err(Error::refuse("confirmation_stale")),
+    };
+    if sha(digest).ok() == Some(preview.spec_digest.as_str()) && files.len() == preview.files.len()
+    {
+        files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        if files.iter().zip(&preview.files).all(|(file, retained)| {
+            file.path == retained.path && sha(&file.digest).ok() == Some(retained.digest.as_str())
+        }) {
+            return Ok(());
+        }
+    }
+    Err(Error::refuse("confirmation_stale"))
+}
+
 fn verified_snapshot(target: &Target, preview: &Preview) -> super::Result<spec::VerifiedSpec> {
     let path = snapshot_path(target, &preview.operation_id).join("inputs");
     let dir = Directory::open(&path)?;
@@ -1350,6 +1379,8 @@ async fn handle(
         Request::Resolve {
             digest,
             operation_id,
+            spec_digest,
+            files,
         } => {
             let preview = load_preview(
                 target,
@@ -1358,6 +1389,7 @@ async fn handle(
                 operation_id.as_deref(),
                 digest.as_deref(),
             )?;
+            check_submitted_inputs(&preview, spec_digest.as_deref(), files)?;
             let mut value = plan_value(&preview)?;
             // Trusted control transport only; HTTP never exposes resolve.
             value["directory"] = json!(preview.plan.destination);
@@ -1379,23 +1411,7 @@ async fn handle(
                     operation_id.as_deref(),
                     Some(&digest),
                 )?;
-                let (Some(spec_digest), Some(mut files)) = (spec_digest, files) else {
-                    return Err(Error::refuse("confirmation_stale"));
-                };
-                if files.len() > MAX_FILES
-                    || sha(&spec_digest).ok() != Some(preview.spec_digest.as_str())
-                {
-                    return Err(Error::refuse("confirmation_stale"));
-                }
-                for file in &mut files {
-                    file.digest = sha(&file.digest)
-                        .map_err(|_| Error::refuse("confirmation_stale"))?
-                        .to_owned();
-                }
-                files.sort_by(|a, b| a.path.cmp(&b.path));
-                if files != preview.files {
-                    return Err(Error::refuse("confirmation_stale"));
-                }
+                check_submitted_inputs(&preview, spec_digest.as_deref(), files)?;
             }
             start(
                 target,
