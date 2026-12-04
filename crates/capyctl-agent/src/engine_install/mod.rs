@@ -1248,10 +1248,11 @@ impl Worker {
         let mut job = read_job(&dir)?;
         validate_job(&job_directory(&self.host, operation), operation, &job)?;
         let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+        let owner_exited = job.owner.boot == boot.trim() && job.owner.exited();
         let mut scope_exit_verified = false;
         // ADR 0044 §4: a crash can leave an empty scope even after the
         // terminal journal. Ownership checks precede every removal attempt.
-        if job.owner.boot == boot.trim() && !job.owner.matches() {
+        if owner_exited {
             if let Some(scope) = job
                 .scope
                 .as_ref()
@@ -1283,7 +1284,7 @@ impl Worker {
         }
         // SPEC §4.2 / ADR 0044 §4: a same-boot, descriptor-verified owned
         // scope also proves ownership of descendants after their leader exits.
-        if job.owner.boot == boot.trim() && !job.owner.matches() {
+        if owner_exited {
             if let Some(identity) = &job.scope {
                 if let Ok(scope) = identity.owned(operation) {
                     if matches!(scope.populated(), Ok(true)) {
@@ -1301,24 +1302,15 @@ impl Worker {
                     }
                 }
             } else if let Some(identity) = &job.process {
-                if identity.matches() {
-                    match process::kill_owned_group(identity) {
-                        Ok(()) => {
-                            let deadline = Instant::now() + Duration::from_secs(2);
-                            while process::group_present(identity.pid)? && Instant::now() < deadline
-                            {
-                                std::thread::sleep(Duration::from_millis(25));
-                            }
-                        }
-                        // ADR 0044 §4, issue #417: the leader can exit between
-                        // the check above and the signal, and its group can be
-                        // gone by the time the signal is sent (ESRCH).
-                        // Ownership is then unproven or nothing was signalled;
-                        // whether the group is gone is decided below, which
-                        // keeps the charge while any of it remains.
-                        Err(Error::Refused(code)) if code == "process_ownership_unknown" => {}
-                        Err(Error::Io(error)) if error.raw_os_error() == Some(libc::ESRCH) => {}
-                        Err(error) => return Err(error),
+                // ADR 0044 §4, issue #417: no matching live leader means no
+                // signal. Always inspect the remaining group below, including
+                // after a raced ESRCH.
+                if process::kill_owned_group(identity).unwrap_or(false) {
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    while matches!(process::group_present(identity.pid), Ok(true))
+                        && Instant::now() < deadline
+                    {
+                        std::thread::sleep(Duration::from_millis(25));
                     }
                 }
             }
@@ -1383,7 +1375,7 @@ impl Worker {
                 {
                     let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
                     if job.owner.boot == boot.trim()
-                        && !job.owner.matches()
+                        && job.owner.exited()
                         && scope.populated().is_ok()
                     {
                         if scope.populated()? {
@@ -1529,7 +1521,7 @@ fn refuse_in_use(job: &Job, usage: &Usage) -> Result<()> {
 }
 
 fn tracked_process_present(identity: &process::Identity) -> bool {
-    identity.matches() || process::group_present(identity.pid).unwrap_or(true)
+    !identity.exited() || process::group_present(identity.pid).unwrap_or(true)
 }
 fn token(id: &str) -> Result<()> {
     if id.is_empty()
