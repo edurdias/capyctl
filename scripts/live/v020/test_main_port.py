@@ -1,5 +1,4 @@
 """Current-main harness contracts; no engine or host operations."""
-import json
 import os
 from pathlib import Path
 import tempfile
@@ -11,17 +10,6 @@ import setup_selection
 
 
 class MainPortTests(unittest.TestCase):
-    def test_holdout_is_catalogued_but_not_release_gate(self):
-        catalog = [dict(id=name, priority=1, budget=1, criteria='criterion')
-                   for name in ('EM1', 'TR1', 'P3-TENSORRT_LLM_121')]
-        records = [dict(id='EM1', verdict='pass', reason='observed')]
-        report = v020.aggregate(catalog, records, {row['id'] for row in catalog})
-        self.assertTrue(report['qualified'])
-        self.assertTrue(report['selected_pass'])
-        self.assertEqual(report['release_scope'], ['EM1'])
-        self.assertEqual(report['held_out'], ['TR1', 'P3-TENSORRT_LLM_121'])
-        self.assertEqual([row['verdict'] for row in report['rows']], ['pass', 'skip', 'skip'])
-        self.assertEqual([row['release_scope'] for row in report['rows']], [True, False, False])
 
     def test_blocked_cell_remains_blocked_even_after_pass(self):
         catalog = [dict(id='EM8', priority=1, budget=1, criteria='criterion')]

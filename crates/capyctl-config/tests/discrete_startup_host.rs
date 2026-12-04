@@ -97,7 +97,6 @@ fn each_engines_host_rule_is_explicit() {
     for (engine, build, expected) in [
         ("sglang", "0.5.22", 22 * GIB),
         ("llamacpp", "0.7.0+abcdef0", 4 * GIB),
-        ("tensorrt-llm", "1.2.1", 22 * GIB),
     ] {
         let (mut d, mut h) = fixture();
         d["residency"] = json!("restart_only");

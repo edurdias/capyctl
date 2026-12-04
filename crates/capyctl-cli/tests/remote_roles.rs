@@ -673,7 +673,7 @@ fn enrolled_server(
     (server, server_root, server_config, host_root, host_config)
 }
 
-// T03 T49, SPEC R01 / ADR 0038: start and reload name held-out profiles,
+// T03 T68, SPEC R01 / ADR 0038: start and reload name held-out profiles,
 // whether inline or registered, and keep publishing the available vLLM.
 #[test]
 fn remote_host_skips_held_out_profiles_without_losing_vllm() {
@@ -682,7 +682,7 @@ fn remote_host_skips_held_out_profiles_without_losing_vllm() {
         let temp = root();
         let (mut server, server_root, server_config, host_root, host_config) =
             enrolled_server(temp.path(), "holdout-host");
-        // T03/T49: use the complete typed shape engine add writes. An
+        // T03/T68: use the complete typed shape engine add writes. An
         // incomplete hand-built profile fails once default policy is prepared.
         let profile = capyctl_config::registration::profile_document(
             &capyctl_config::registration::ProfileSpec {

@@ -40,7 +40,7 @@ pub struct EmbeddedHost {
     /// The runnable host document; management uses `publication` instead so
     /// saved held-out profile names can still receive a precise refusal.
     document: Arc<RwLock<Value>>,
-    /// SPEC R01/T49, ADR 0038: held-out source profiles stay visible to
+    /// SPEC R01/T68, ADR 0038: held-out source profiles stay visible to
     /// management diagnostics, separately from the runnable document.
     publication: Arc<RwLock<Value>>,
     installations: Arc<EmbeddedInstallations>,
@@ -229,12 +229,14 @@ fn custom_of(named: &NamedInstallation) -> Option<capyctl_config::custom::Custom
         .and_then(capyctl_agent::installation::custom_profile)
 }
 
-/// SPEC R01/T49, ADR 0038: retain only recognized held-out source objects,
+/// SPEC R01/T68, ADR 0038: retain only recognized held-out source objects,
 /// not unknown engine kinds or runnable installations.
 pub(crate) fn held_out_profiles(file: &EnginesFile) -> Map<String, Value> {
     file.profiles
         .iter()
-        .filter(|(_, profile)| profile["engine"].as_str() == Some("tensorrt-llm"))
+        .filter(|(_, profile)| {
+            profile["engine"].as_str() == Some(capyctl_config::registration::RETIRED_ENGINE)
+        })
         .map(|(name, profile)| (name.clone(), profile.clone()))
         .collect()
 }
@@ -262,7 +264,7 @@ fn resolve(
     provider: &dyn EngineProvider,
     file: &EnginesFile,
 ) -> Result<Vec<NamedInstallation>, Value> {
-    // SPEC R01/T49, ADR 0038: reload skips and names unavailable profiles,
+    // SPEC R01/T68, ADR 0038: reload skips and names unavailable profiles,
     // exactly as startup does, without changing the registration file.
     let (registered, skipped) = file.runnable();
     for profile in skipped {
@@ -471,7 +473,7 @@ impl StandaloneControl {
         if ENVIRONMENT_PROFILES.contains(&profile) {
             return refused(
                 "invalid_config",
-                format!("{profile} comes from the role's own installation (--vllm-bin / --sglang-bin / --tensorfold-bin / --llamacpp-bin / --tensorrt-llm-bin, CAPYCTL_VLLM_BIN / CAPYCTL_SGLANG_BIN / CAPYCTL_TENSORFOLD_BIN / CAPYCTL_LLAMACPP_BIN / CAPYCTL_TENSORRT_LLM_BIN or host.local_engine); unset it and restart the role"),
+                format!("{profile} comes from the role's own installation (--vllm-bin / --sglang-bin / --tensorfold-bin / --llamacpp-bin, CAPYCTL_VLLM_BIN / CAPYCTL_SGLANG_BIN / CAPYCTL_TENSORFOLD_BIN / CAPYCTL_LLAMACPP_BIN or host.local_engine); unset it and restart the role"),
             );
         }
         // What remains must still publish: refused before anything is retired.

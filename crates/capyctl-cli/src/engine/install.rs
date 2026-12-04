@@ -356,13 +356,7 @@ async fn upload(
 }
 
 fn install_error(refusal: engine_install::InstallError) -> StructuredError {
-    let message = refusal.to_string();
-    let code = if message.starts_with("engine_unavailable_in_release:tensorrt_llm:") {
-        "engine_unavailable_in_release:tensorrt_llm"
-    } else {
-        "invalid_engine_install"
-    };
-    error(code, message)
+    error("invalid_engine_install", refusal.to_string())
 }
 
 fn root_error(message: impl Into<String>) -> StructuredError {

@@ -402,79 +402,6 @@ async fn mixed_profile_check_skips_only_the_no_budget_llama_candidate() {
     );
 }
 
-// T49 T07 (SPEC R01; ADR 0038 amendment): explicit held-out profiles are
-// refused before a create or replacement can admit durable runtime work.
-#[tokio::test]
-async fn a_tensorrt_llm_deployment_is_refused_before_embedded_admission() {
-    for version in ["1.2.1", "1.4.0rc3"] {
-        for requested in ["local", "tensorrt-llm"] {
-            let (_directory, state, mut config, mut host) = fixture();
-            let created = json_response(
-                app(state.clone(), host.clone())
-                    .oneshot(request(
-                        "POST",
-                        "/management/v1/deployments",
-                        "original",
-                        json!({"config":config,"activate":false}),
-                    ))
-                    .await
-                    .unwrap(),
-            )
-            .await;
-            let id = created["deployment_id"].as_str().unwrap();
-            hold_out_profile(&mut host, version);
-            config["runtime_profile"] = json!(requested);
-            config["residency"] = json!("restart_only");
-            config["engine_config"] = json!({"memory":{"kv_cache":"4GiB"}});
-            let router = app(state.clone(), host);
-            let replacement = format!("/management/v1/deployments/{id}");
-            for (method, path, body) in [
-                (
-                    "POST",
-                    "/management/v1/deployments",
-                    json!({"config":config,"activate":false}),
-                ),
-                (
-                    "PUT",
-                    replacement.as_str(),
-                    json!({"config":config,"expected_revision":1}),
-                ),
-            ] {
-                let response = router
-                    .clone()
-                    .oneshot(request(method, path, method, body))
-                    .await
-                    .unwrap();
-                assert_eq!(response.status(), 400, "{version} {requested} {method}");
-                let body = json_response(response).await;
-                assert_eq!(body["error"]["code"], "invalid_config", "{body}");
-                let message = body["error"]["message"].as_str().unwrap();
-                assert!(
-                    message.contains("engine_unavailable_in_release:tensorrt_llm"),
-                    "{body}"
-                );
-                assert!(message.contains("not supported"), "{body}");
-                assert!(!message.contains("returns"), "{body}");
-                assert_eq!(body["error"]["retryable"], false);
-                assert!(body["error"]["operation_id"].is_null());
-            }
-            let owner = state.lock().unwrap();
-            assert_eq!(owner.store().deployment_count().unwrap(), 1);
-            assert_eq!(
-                owner
-                    .store()
-                    .effective_configuration(id)
-                    .unwrap()
-                    .unwrap()
-                    .revision,
-                1
-            );
-            assert!(owner.store().runtime_binding(id).unwrap().is_none());
-            assert!(owner.store().resource_snapshot().unwrap().owners.is_empty());
-        }
-    }
-}
-
 // Model either a pre-holdout approval or a current source publication.
 // Current approval filters TRT, while retaining its name for diagnostics.
 fn held_out_host(
@@ -545,7 +472,7 @@ fn held_out_host(
     id
 }
 
-// T49 T07 (SPEC R01; ADR 0038 amendment A3): no held-out-only registry
+// T68 T07 (SPEC R01; ADR 0038 amendment A3): no held-out-only registry
 // deployment is admitted, while a runnable host wins in either host order.
 #[tokio::test]
 async fn registry_holdout_refuses_only_the_unavailable_hosts() {
@@ -628,7 +555,11 @@ async fn registry_holdout_refuses_only_the_unavailable_hosts() {
             config["engine_config"] = json!({"memory":{"kv_cache":"4GiB"}});
             for (hosts, requested_profile, selector) in [
                 (json!(["host-held"]), requested, json!({})),
-                (json!(["host-held"]), "tensorrt-llm", json!({})),
+                (
+                    json!(["host-held"]),
+                    capyctl_config::registration::RETIRED_ENGINE,
+                    json!({}),
+                ),
                 (json!(["host-held", "host-held-two"]), requested, json!({})),
                 (
                     json!(["host-held", "host-available"]),
@@ -650,11 +581,14 @@ async fn registry_holdout_refuses_only_the_unavailable_hosts() {
                     .unwrap();
                 assert_eq!(response.status(), 400);
                 let body = json_response(response).await;
-                assert_eq!(body["error"]["code"], "invalid_config", "{body}");
+                assert_eq!(
+                    body["error"]["code"], "engine_unavailable_in_release:tensorrt_llm",
+                    "{body}"
+                );
                 assert!(body["error"]["message"]
                     .as_str()
                     .unwrap()
-                    .contains("engine_unavailable_in_release:tensorrt_llm"));
+                    .contains(&format!("capyctl engine remove {requested}")));
                 assert_eq!(body["error"]["retryable"], false);
                 assert_eq!(state.lock().unwrap().store().deployment_count().unwrap(), 1);
             }

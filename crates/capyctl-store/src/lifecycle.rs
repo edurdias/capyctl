@@ -391,6 +391,9 @@ pub enum LifecycleError {
     /// own text; a corrected configuration (a new revision) is needed.
     #[error("the measured checkpoint does not resolve this revision: {0}")]
     CheckpointUnusableConfig(String),
+    /// A frozen revision refers to an engine removed from this release.
+    #[error(transparent)]
+    RemovedEngine(capyctl_config::ConfigError),
     /// ADR 0008: the revision's declared remote model source is not yet
     /// materialized on any host; activation waits for it.
     #[error("model source pending")]

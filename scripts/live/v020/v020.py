@@ -31,12 +31,9 @@ class UnavailableEngine(Exception):
 
 def rows():
     order = {name: index for index, name in enumerate(('ISSUE225', 'LC13', 'LC14', 'LC15', 'LC16',
-             'ISSUE236', 'ISSUE235', 'ISSUE240', 'EM1', 'EM8', 'OT8', 'TF2', 'TF3', 'TR3'))}
+             'ISSUE236', 'ISSUE235', 'ISSUE240', 'EM1', 'EM8', 'OT8', 'TF2', 'TF3'))}
     catalog = [dict(row, module=name) for name in MODULES
                for row in importlib.import_module('rows.' + name).ROWS]
-    for row in catalog:
-        if row['id'].startswith('TR') or row['id'].startswith('P3-TENSORRT_LLM'):
-            row['criteria'] = 'TensorRT-LLM is held out of 0.2.0 (ADR 0038 owner decision 2026-11-11)'
     return sorted(catalog, key=lambda row: (row['priority'], order.get(row['id'], 100)))
 
 
@@ -52,8 +49,6 @@ def select_rows(value, catalog=None):
 
 
 def skip_reason(row, functional_only=False, unified=False):
-    if row.get('id', '').startswith(('TR', 'P3-TENSORRT_LLM')):
-        return 'TensorRT-LLM is held out of 0.2.0 (ADR 0038 owner decision 2026-11-11)'
     if row.get('discrete') and unified:
         return 'needs a discrete GPU'
     if row.get('unified') and not unified:
@@ -103,10 +98,7 @@ def aggregate(catalog, records, selected):
     result = []
     for row in catalog:
         found = [record for record in records if record.get('id') == row['id']]
-        held_out = row['id'].upper().startswith(('TR', 'P3-TENSORRT_LLM'))
-        if held_out:
-            verdict, reason = 'skip', skip_reason(row)
-        elif row['id'] not in selected:
+        if row['id'] not in selected:
             verdict, reason = 'skip', 'not selected'
         elif not found:
             verdict, reason = 'fail', 'no completed evidence (interrupted or deadline)'
@@ -121,14 +113,11 @@ def aggregate(catalog, records, selected):
         else:
             verdict, reason = 'pass', found[-1]['reason']
         result.append(dict(id=row['id'], priority=row['priority'], budget=row['budget'],
-                           criteria=row['criteria'], verdict=verdict, reason=reason,
-                           release_scope=not held_out))
-    release = [row for row in result if row['release_scope']]
-    selected_release = [row for row in release if row['id'] in selected]
-    return dict(rows=result, release_scope=[row['id'] for row in release],
-                held_out=[row['id'] for row in result if not row['release_scope']],
-                selected_pass=bool(selected_release) and all(row['verdict'] == 'pass' for row in selected_release),
-                qualified=bool(release) and all(row['verdict'] == 'pass' for row in release))
+                           criteria=row['criteria'], verdict=verdict, reason=reason))
+    selected_rows = [row for row in result if row['id'] in selected]
+    return dict(rows=result,
+                selected_pass=bool(selected_rows) and all(row['verdict'] == 'pass' for row in selected_rows),
+                qualified=bool(result) and all(row['verdict'] == 'pass' for row in result))
 
 
 def credentials(path):
@@ -358,12 +347,9 @@ class Context:
         path = self.installation(key)
         name = 'q-' + key.lower().replace('_', '-')
         if (role, name) not in self.registered:
-            cuda_key = {'TENSORRT_LLM_121': 'CUDA_HOME_TRT121',
-                        'TENSORRT_LLM_140RC3': 'CUDA_HOME_TRT140RC3',
-                        'TENSORRT_LLM': 'CUDA_HOME_TRT121'}.get(key, 'CUDA_HOME')
             env = dict(os.environ)
-            if self.engines.get(cuda_key):
-                env['CUDA_HOME'] = self.engines[cuda_key]
+            if self.engines.get('CUDA_HOME'):
+                env['CUDA_HOME'] = self.engines['CUDA_HOME']
             self.cli('engine', 'add', path, '--name', name, role=role, host=role != 'standalone', env=env)
             self.registered.add((role, name))
         return name
@@ -382,9 +368,6 @@ class Context:
         if 'llamacpp' in engine.lower() and api == 'embeddings':
             # Preserve the qualification context/slots; GGUF metadata sizes native KV.
             config['engine_config'].pop('memory')
-        if engine.upper().startswith(('TENSORRT_LLM', 'TRT_LLM')):
-            # Let the controller fit context to the fixed, block-rounded KV pool.
-            config['engine_config'].pop('context_length')
         if role != 'standalone':
             config['host'] = 'qualification-host'
         if 'tensorfold' in engine.lower():

@@ -94,8 +94,9 @@ pub(super) fn pending_charges(
     let mut charges = Vec::new();
     for (_, raw) in rows {
         let plan: Plan = decode(&raw)?;
-        let e = decode_effective_snapshot(&plan.effective_json)
-            .map_err(|_| LifecycleError::CorruptStoredData)?;
+        let Some(e) = schedulable_snapshot(&plan.effective_json)? else {
+            continue; // No grant, and this engine cannot launch.
+        };
         charges.push((
             e.host.name.clone(),
             plan.owner(),
@@ -135,7 +136,9 @@ pub(super) fn candidates(
     let pending = pending_charges(tx)?;
     let mut candidates = Vec::new();
     for (host, raw, profile) in hosts {
-        let e = decode_effective_snapshot(&raw).map_err(|_| LifecycleError::CorruptStoredData)?;
+        let Some(e) = schedulable_snapshot(&raw)? else {
+            continue;
+        };
         let Some(policy) = read_selected_policy(tx, &e.host.name).map_err(resource)? else {
             continue;
         };
@@ -748,6 +751,7 @@ pub(crate) fn prepare(
         [deployment_id],
         |r| r.get(0),
     )?;
+    crate::Store::check_engine_support(tx, deployment_id, current)?;
     // MG14: measurement can refuse every host's provisional revision.
     // Check its recorded reason before placement turns the empty candidate
     // set into a generic capacity block. Retained and joined launches above

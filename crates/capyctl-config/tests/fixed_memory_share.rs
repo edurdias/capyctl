@@ -246,7 +246,7 @@ fn fixed_memory_share_conflicts_and_validation_are_explicit() {
         assert_eq!(error.path, "engine_config.extra_args");
         assert!(error.to_string().contains("memory.share"));
     }
-    for engine in ["tensorfold", "llamacpp", "tensorrt-llm", "custom"] {
+    for engine in ["tensorfold", "llamacpp", "custom"] {
         let (mut deployment, mut host) = fixture("vllm", false);
         host["runtime_profiles"]["local"]["engine"] = engine.into();
         deployment["residency"] = "restart_only".into();

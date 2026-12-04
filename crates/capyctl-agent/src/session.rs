@@ -1278,7 +1278,7 @@ mod tests {
         }
     }
 
-    // T03 T49: a publication refusal names its field without reflecting
+    // T03 T68: a publication refusal names its field without reflecting
     // unbounded, non-printable or unrelated controller payloads.
     #[test]
     fn publication_refusals_retain_only_the_bounded_operator_reason() {

@@ -195,7 +195,7 @@ fn cuda_graph_phase_objects_are_closed_and_sglang_only() {
         deployment["engine_config"]["cuda_graphs"] = policy;
         assert!(resolve_effective(&deployment, &host).is_err());
     }
-    for engine in ["vllm", "tensorfold", "llamacpp", "tensorrt-llm"] {
+    for engine in ["vllm", "tensorfold", "llamacpp"] {
         let (mut deployment, mut host) = fixture();
         host["runtime_profiles"]["local"]["engine"] = engine.into();
         host["runtime_profiles"]["local"]["args"] = json!([]);

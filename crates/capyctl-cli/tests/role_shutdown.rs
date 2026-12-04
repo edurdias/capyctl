@@ -1225,6 +1225,191 @@ fn server_command(state: &Path) -> Command {
     command
 }
 
+// T68: exercise the two role entry points with the same saved revisions.
+// Only the standalone has an engine (Fake); the server needs no enrolled host
+// to identify a removed engine and refuse it without accepting an operation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn t68_roles_open_old_revisions_and_refuse_only_the_removed_engine() {
+    use capyctl_controller::LifecyclePort as _;
+    use tokio::io::AsyncBufReadExt as _;
+
+    let root = support::safe_state_dir();
+    let ports = support::engine_ports();
+    let app = support::try_boot_on(root.path(), ports).await.unwrap();
+    let deploy = |name: &str| {
+        app.deploy(
+            name,
+            ModelSource::Local {
+                path: format!("/models/{name}"),
+            },
+        )
+        .unwrap()
+    };
+    let old = deploy("retired");
+    let healthy = deploy("supported");
+    app.shutdown().await.unwrap();
+    let database = root.path().join("server/srv.sqlite3");
+    let sql = rusqlite::Connection::open(&database).unwrap();
+    // The submitted short form selected a family; only the resolved host
+    // source names the registration. No executable is needed to read it.
+    for table in ["effective_revisions", "host_effective_revisions"] {
+        sql.execute(&format!("UPDATE {table} SET effective_json=json_set(effective_json,'$.profile.engine','tensorrt-llm','$.engine_config.engine','tensorrt-llm') WHERE deployment_id=?1"), [&old]).unwrap();
+    }
+    sql.execute("UPDATE managed_configuration_sources SET config_json=json_set(json_remove(config_json,'$.runtime_profile'),'$.engine','tensorrt-llm') WHERE deployment_id=?1", [&old]).unwrap();
+    sql.execute("UPDATE host_effective_revisions SET source_json=json_set(source_json,'$.runtime_profile','archived-gpu') WHERE deployment_id=?1", [&old]).unwrap();
+    assert_eq!(sql.execute("UPDATE checkpoint_digests SET state='pending',digest=NULL,weights_bytes=NULL,provisional=1,diagnostic=NULL WHERE deployment_id=?1", [&old]).unwrap(), 1);
+    drop(sql);
+
+    let (_server_root, state, config) = server_installation(&format!("127.0.0.1:{}", free_port()));
+    let server_db = state.join("srv.sqlite3");
+    std::fs::copy(&database, &server_db).unwrap();
+    let app = support::try_boot_on(root.path(), ports)
+        .await
+        .expect("standalone reopens the mixed store");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let management = tokio::spawn(support::serve_management(listener, app.management_router()));
+    let credentials = std::fs::read_to_string(root.path().join("identity/credentials")).unwrap();
+    let token = credentials
+        .lines()
+        .find_map(|l| l.strip_prefix("admin_token: "))
+        .unwrap();
+    let mut cli = server_command(root.path());
+    cli.env(capyctl_cli::roles::MANAGEMENT_ADDR_ENV, &addr);
+    t68_refused_start(&addr, token, cli, &database, &old).await;
+    let switch = app
+        .controller
+        .switcher()
+        .make_room_explicit(&old, Some(0))
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(
+        switch,
+        capyctl_controller::LifecycleFault::RemovedEngine(_)
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = app.router();
+    let inference = tokio::spawn(async move { axum::serve(listener, router).await });
+    let activation = reqwest::Client::new()
+        .post(format!("http://{address}/v1/chat/completions"))
+        .bearer_auth(app.api_key())
+        .json(&json!({"model":"retired","messages":[{"role":"user","content":"hello"}]}))
+        .send()
+        .await
+        .unwrap();
+    let status = activation.status();
+    let body: Value = activation.json().await.unwrap();
+    inference.abort();
+    assert_eq!(status, reqwest::StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["code"], "engine_unavailable_in_release:tensorrt_llm",
+        "{body}"
+    );
+    let op = app
+        .controller
+        .request_transition(&healthy, capyctl_domain::LifecycleAction::Start)
+        .await
+        .unwrap();
+    assert_eq!(
+        app.controller.wait_terminal(&op).await.unwrap(),
+        capyctl_domain::LifecycleState::Ready
+    );
+    management.abort();
+    app.shutdown().await.unwrap();
+
+    let mut start = server_command(&state);
+    start
+        .args(["start", "server", "--config"])
+        .arg(&config)
+        .stdout(Stdio::piped());
+    let mut server = tokio::process::Command::from(start)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut stdout = tokio::io::BufReader::new(server.stdout.take().unwrap()).lines();
+    let banner: Value = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let line = stdout
+                .next_line()
+                .await
+                .unwrap()
+                .expect("server ready banner");
+            if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                if value["ready"] == true {
+                    break value;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let credentials: Value = serde_json::from_slice(
+        &std::fs::read(state.join("identity/server-credentials.json")).unwrap(),
+    )
+    .unwrap();
+    let mut cli = server_command(&state);
+    cli.arg("--config").arg(&config);
+    t68_refused_start(
+        banner["management"].as_str().unwrap(),
+        credentials["admin_token"].as_str().unwrap(),
+        cli,
+        &server_db,
+        &old,
+    )
+    .await;
+    assert!(server.id().is_some_and(|pid| pid > 1) && server.try_wait().unwrap().is_none());
+    server.kill().await.unwrap();
+}
+
+async fn t68_refused_start(
+    address: &str,
+    token: &str,
+    mut cli: Command,
+    database: &Path,
+    id: &str,
+) {
+    let code = "engine_unavailable_in_release:tensorrt_llm";
+    let response = reqwest::Client::new().post(format!("http://{address}/management/v1/deployments/{id}/actions"))
+        .bearer_auth(token)
+        .header("idempotency-key", "retired-http")
+        .json(&json!({"expected_revision":1, "action":"start", "deadline_ms":capyctl_protocol::now_unix_ms()+10_000}))
+        .send().await.unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["code"], code, "{body}");
+    assert_eq!(body["error"]["operation_id"], Value::Null);
+    assert!(body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("capyctl engine remove archived-gpu"));
+    cli.args(["start", "deployment", id, "--json"]);
+    for extra in [&[][..], &["--wait", "--initialize-timeout", "3s"]] {
+        let output = cli.args(extra).output().unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(5), "{stderr}");
+        let error: Value = serde_json::from_str(stderr.lines().last().unwrap())
+            .unwrap_or_else(|e| panic!("{e}: {stderr}"));
+        assert_eq!(error["code"], code, "{stderr}");
+        assert!(error["message"]
+            .as_str()
+            .unwrap()
+            .contains("capyctl engine remove archived-gpu"));
+    }
+    let sql =
+        rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let counts: (i64, i64, i64, i64) = sql.query_row(
+        "SELECT (SELECT count(*) FROM operations WHERE deployment_id=?1 AND kind<>'managed_configuration_create'),
+                (SELECT count(*) FROM runtime_bindings WHERE deployment_id=?1),
+                (SELECT count(*) FROM resource_grants WHERE deployment_id=?1),
+                (SELECT count(*) FROM resource_owners WHERE deployment_id=?1)",
+        [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    ).unwrap();
+    assert_eq!(counts, (0, 0, 0, 0));
+}
+
 /// The inference address in a server's start banner.
 fn server_inference(banner: &str) -> String {
     serde_json::from_str::<Value>(banner).unwrap()["inference"]

@@ -133,7 +133,7 @@ prerequisites, not that the row passed. The integrated core supports the
 base embedding contracts, tracing, concurrency/no-floor and graph-phase
 regressions, and the native TensorFold base lifecycle. EM1–EM9, OT1–OT11,
 ISSUE225/235/236/240, LC13–LC17 and LC13U–LC16U, TF1–TF14 and the
-release-scoped P3 rows have their product dependencies included. Their
+P3 rows have their product dependencies included. Their
 engine-version arms still need the stated environments and approved live
 evidence. The patch and issue blockers below remain unchanged; no group is
 declared qualified by this stack.
@@ -162,9 +162,6 @@ declared qualified by this stack.
   Missing SDK-free/tracing/observer environments, native versions, baseline
   models, capture/ptrace permission or required measurements remain explicit
   non-pass evidence. Functional-only runs never qualify measurement rows.
-- TR1–TR11, TR3-140RC3 and both TensorRT P3 entries are **held out** of 0.2.0.
-  They stay catalogued, always report `skip` with the release decision, and
-  never install or launch TensorRT, MPI or its toolkit prerequisites.
 
 ## Environments and approvals
 
@@ -172,7 +169,7 @@ Use complete read-only mapping files on lab hosts, with explicit empty values
 for unavailable keys; paths are parsed as data, not shell code. Keep those files
 untracked and their machine-specific locations in `hosts.local.env`.
 Relevant keys are listed by `setup_selection.py --only ROWS [--unified]`;
-selected held-out or patch-blocked rows have no prerequisites.
+selected patch-blocked rows have no prerequisites.
 
 | Group | Required environment |
 |---|---|
@@ -269,15 +266,11 @@ credentials, engine keys or environment/argv dumps are exported. Failed launch
 logs are preserved; an empty log cannot prove expected refusal.
 
 `summary.txt` reports one `pass`, `fail`, `blocked` or `skip` and reason per
-catalog row. `summary.json` additionally reports each row's `release_scope`
-Boolean, the exact `release_scope` ID list and the `held_out` ID list.
-Held-out TensorRT rows always remain visible as **skip**, never pass; only
-those permanent release hold-outs are excluded from `qualified`.
-Every release-scoped row must pass for `qualified: true`, including P4,
+catalog row. Every row must pass for `qualified: true`, including P4,
 hardware-specific rows and patch/issue blockers. A partial selection cannot
 qualify the release. Different hardware protocols require their own evidence;
 a single machine cannot claim the other hardware's rows. `selected_pass`
-requires a nonempty release-scoped selection and every selected release row
+requires a nonempty selection and every selected row
 passing. Earlier failures, blockers or skips cannot be hidden by a later pass.
 
 The imported triage remains: EM8 has its four-hour row budget, EM5 uses the
@@ -322,16 +315,12 @@ Budgets are maximum seconds per row, not elapsed-time promises.
 | OT8 | P2 | 3000 | 200 requests per tracing arm/engine, phase arrays and throughput; SGLang trace levels 1 and 3. |
 | TF2 | P2 | 900 | TensorFold cold/warm readiness, full-context eight-stream device/process/host memory and startup sizing. |
 | TF3 | P2 | 1200 | TensorFold request options, drafted/no-draft greedy SHA equivalence and 1/8 stream baseline throughput. |
-| TR3 | P2 | 3000 | TensorRT-LLM is held out of 0.2.0 (ADR 0038 owner decision 2026-11-11) |
-| TR3-140RC3 | P2 | 3000 | TensorRT-LLM is held out of 0.2.0 (ADR 0038 owner decision 2026-11-11) |
 | P3-vllm033 | P3 | 600 | Register, ready, collected and SSE chat, verified stop; deep park/wake on vLLM/SGLang. |
 | P3-vllm034 | P3 | 600 | Register stable vLLM 0.34.0 without LMCache; ready, collected/SSE chat, deep park/wake and canary, verified stop. |
 | P3-sglang0522 | P3 | 600 | Register, ready, collected and SSE chat, verified stop; deep park/wake on vLLM/SGLang. |
 | P3-sglang0523 | P3 | 600 | Register, ready, collected and SSE chat, verified stop; deep park/wake on vLLM/SGLang. |
 | P3-llamacpp110 | P3 | 600 | Register, ready, collected and SSE chat, verified stop; deep park/wake on vLLM/SGLang. |
 | P3-tensorfold137 | P3 | 600 | Register, ready, collected and SSE chat, verified stop; deep park/wake on vLLM/SGLang. |
-| P3-TENSORRT_LLM_121 | P3 | 600 | TensorRT-LLM is held out of 0.2.0 (ADR 0038 owner decision 2026-11-11) |
-| P3-TENSORRT_LLM_140RC3 | P3 | 600 | TensorRT-LLM is held out of 0.2.0 (ADR 0038 owner decision 2026-11-11) |
 | P3-decisions-sglang0523 | P3 | 600 | Clef-Flash becomes ready and answers /v1/systemone, then stops with verified exit. |
 | P3-decisions-llamacpp110 | P3 | 600 | Clef-Flash becomes ready and answers /v1/systemone, then stops with verified exit. |
 | LC13U | P4 | 2300 | ADR0034 §2: 32k park/wake correctness, whole-chunk hits, salts, store race, footprint and wake bounds; uncertified required versus auto. Full original preservation protocols remain required for vLLM and SGLang. LMCache 0.5.8 permits vLLM 0.33.0 guard and SGLang 0.5.23 preserving arms only; vLLM 0.34.0 preserving arm is blocked by incompatible OTel bounds (owner 2026-12-01), never substituted by its guard. GB10 deep-parking counterpart. |
@@ -341,16 +330,6 @@ Budgets are maximum seconds per row, not elapsed-time promises.
 | LC12 | P4 | 7200 | ADR0034 LC12: per-engine historical qualified lmcache_driven deep launch, registration fallback or park/hit comparison, read-only GB10 fabric-handle support; qualifies nothing. |
 | LC17 | P4 | 14400 | ADR0034 LC17: auto pool basis, 32k retention with 4k interference, derived/raised caps, second-pool room exhaustion, stated pool and 15GiB server start bound. |
 | LC18 | P4 | 14400 | ADR0034 LC18: both engines, engine-driven restart_only, 15 alternating cycles with off answers, whole-prompt hits, stable covered GPU charge, no held KV or stops. |
-| TR1 | P4 | 1 | TensorRT-LLM is held out of 0.2.0 (ADR 0038 owner decision 2026-11-11) |
-| TR2 | P4 | 1 | TensorRT-LLM is held out of 0.2.0 (ADR 0038 owner decision 2026-11-11) |
-| TR4 | P4 | 1 | TensorRT-LLM is held out of 0.2.0 (ADR 0038 owner decision 2026-11-11) |
-| TR5 | P4 | 1 | TensorRT-LLM is held out of 0.2.0 (ADR 0038 owner decision 2026-11-11) |
-| TR6 | P4 | 1 | TensorRT-LLM is held out of 0.2.0 (ADR 0038 owner decision 2026-11-11) |
-| TR7 | P4 | 1 | TensorRT-LLM is held out of 0.2.0 (ADR 0038 owner decision 2026-11-11) |
-| TR8 | P4 | 1 | TensorRT-LLM is held out of 0.2.0 (ADR 0038 owner decision 2026-11-11) |
-| TR9 | P4 | 1 | TensorRT-LLM is held out of 0.2.0 (ADR 0038 owner decision 2026-11-11) |
-| TR10 | P4 | 1 | TensorRT-LLM is held out of 0.2.0 (ADR 0038 owner decision 2026-11-11) |
-| TR11 | P4 | 1 | TensorRT-LLM is held out of 0.2.0 (ADR 0038 owner decision 2026-11-11) |
 | EM2 | P4 | 1200 | Full embedding input/encoding/dimension/error contract on vLLM, SGLang and llama.cpp. |
 | EM4 | P4 | 1200 | Restart each embeddings deployment and require a journaled passing reference canary. |
 | TF1 | P4 | 120 | Exact TensorFold 1.0.0 and current 1.3.7 registration, archive checksums and native capabilities beside 0.6.6, with explicit name collision refusal. |

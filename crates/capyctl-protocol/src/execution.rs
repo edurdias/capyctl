@@ -1774,11 +1774,7 @@ pub const CHECKPOINT_REFUSALS: &[&str] = &[
 /// launch's allocation there with its free reserve kept, now or beside every
 /// claimed launch. ADR 0029 §6: `engine_config_file`: a llama.cpp launch on a
 /// host where `/etc/llama.cpp/config.ini` exists (llama-server would fill
-/// every option the command leaves unset from it). ADR 0038 §16:
-/// `kv_geometry_unsupported`: a TensorRT-LLM launch whose checkpoint, read on
-/// the launching host, has a KV geometry CapyCTL cannot size its pool from;
-/// `served_name_unsupported`: a TensorRT-LLM launch whose served name is not
-/// one path component.
+/// every option the command leaves unset from it).
 /// ADR 0017 / #235: `installation_unsupported:editable` is sent only toward
 /// a server whose SessionReady advertises `installation_unsupported`.
 pub const POLICY_REFUSALS: &[&str] = &[
@@ -1802,10 +1798,8 @@ pub const POLICY_REFUSALS: &[&str] = &[
     "capability_missing:core",
     "engine_config_file",
     "installation_unsupported:editable",
-    // SPEC R01/T49; ADR 0038 amendment (owner decision 2026-11-11).
-    "engine_unavailable_in_release:tensorrt_llm",
-    capyctl_config::tensorrt_llm::KV_GEOMETRY_UNSUPPORTED,
-    capyctl_config::tensorrt_llm::SERVED_NAME_UNSUPPORTED,
+    // T68: older hosts can still return the saved-profile refusal.
+    capyctl_config::registration::RETIRED_ENGINE_CODE,
 ];
 
 /// Whether `reason` is one of the closed [`POLICY_REFUSALS`].

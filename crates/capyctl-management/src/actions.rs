@@ -872,6 +872,7 @@ fn command_failure(error: CoordinatorCommandError) -> ConfigurationFailure {
             // ADR 0014 §7: the digest matched; the configuration does not
             // resolve with the measured weights. Never `checkpoint_mismatch`.
             LifecycleError::CheckpointUnusableConfig(reason) => F::CheckpointUnusable(reason),
+            LifecycleError::RemovedEngine(error) => error.into(),
             // ADR 0008.
             LifecycleError::ModelSourcePending => F::ModelSourcePending,
             LifecycleError::ModelSourceFailed => F::ModelSourceFailed,
@@ -991,6 +992,7 @@ fn switch_failure(fault: capyctl_controller::LifecycleFault) -> ConfigurationFai
     match fault {
         L::NotFound(_) => ConfigurationFailure::NotFound,
         L::Conflict(_) => ConfigurationFailure::LifecycleConflict,
+        L::RemovedEngine(error) => error.into(),
         // Nothing fits even after releasing every eligible READY instance;
         // the reason names the instance and each host's shortfall (owner
         // decision 2026-09-25).

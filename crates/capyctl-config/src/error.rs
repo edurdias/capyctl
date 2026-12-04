@@ -5,8 +5,8 @@ use thiserror::Error;
 /// Machine-readable error code for a config failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum ConfigErrorCode {
-    /// SPEC R01/T49, ADR 0038 amendment: TensorRT-LLM is not supported in 0.2.x.
-    #[error("engine_unavailable_in_release:tensorrt_llm")]
+    /// SPEC T68: a saved profile names an engine removed in 0.3.0.
+    #[error("{}", crate::registration::RETIRED_ENGINE_CODE)]
     EngineUnavailableInRelease,
     /// SPEC §7.2 / T26: placement needs a budget or fails the existing device bound.
     #[error("llamacpp_split_memory_unsupported")]

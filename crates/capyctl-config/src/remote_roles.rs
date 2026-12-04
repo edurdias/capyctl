@@ -342,7 +342,7 @@ pub struct HostConfig {
     pub skipped_profiles: Vec<crate::registration::UnknownEngineProfile>,
     /// Registered profiles omitted from publication, with their source and remedy.
     pub skipped_registration_warnings: Vec<String>,
-    /// SPEC R01/T49, ADR 0038: historical TensorRT-LLM profiles retained only
+    /// SPEC T68: removed engine profiles retained only
     /// for authenticated source publication, never runtime execution.
     pub held_out_profiles: Map<String, Value>,
     /// The period of the agent's engine load reports (`load_report_interval`).
@@ -956,40 +956,15 @@ impl HostConfig {
     /// (`crate::engine_settings`), to its document before it is published:
     /// the runtime directory, the engines' port range and the `local_engine`
     /// executables as the `local` runtime profiles. `probe` reads an
-    /// executable's version (ADR 0038 §2: with TensorRT-LLM's companion
-    /// versions) when no fingerprint is stated.
+    /// executable's version when no fingerprint is stated.
     pub fn with_engines(
         self,
         flags: &crate::engine_settings::EngineOverrides,
         env: &crate::engine_settings::EngineOverrides,
-        probe: &dyn Fn(
-            crate::engine_policy::Engine,
-            &Path,
-        ) -> Result<crate::registration::CheckedVersion, String>,
+        probe: &dyn Fn(crate::engine_policy::Engine, &Path) -> Result<String, String>,
     ) -> Result<Self, ConfigError> {
         let stated = crate::engine_settings::EngineOverrides::from_document(&self.document)?;
         let settings = crate::engine_settings::resolve(flags, env, &stated);
-        // SPEC R01/T49, ADR 0038 amendment: explicit local settings are an
-        // action gate, unlike historical profiles. Refuse before any probe
-        // or stated fingerprint can bypass the holdout.
-        if settings.tensorrt_llm.is_some() {
-            crate::registration::check_release_availability(
-                crate::engine_policy::Engine::TensorrtLlm,
-            )
-            .map_err(|mut error| {
-                let name = if settings.vllm.is_some()
-                    || settings.sglang.is_some()
-                    || settings.tensorfold.is_some()
-                    || settings.llamacpp.is_some()
-                {
-                    "local-tensorrt-llm"
-                } else {
-                    "local"
-                };
-                error.path = format!("runtime_profiles.{name}.engine");
-                error
-            })?;
-        }
         let overrides = self.overrides;
         let skipped_profiles = self.skipped_profiles;
         let skipped_registration_warnings = self.skipped_registration_warnings;
@@ -1003,7 +978,7 @@ impl HostConfig {
         config.held_out_profiles = held_out_profiles;
         Ok(config)
     }
-    /// SPEC R01/T49, ADR 0038: publish historical TensorRT-LLM profiles so a
+    /// SPEC T68: publish historical profiles so a
     /// deployment naming one receives the release refusal rather than a
     /// missing-profile error. Runtime consumers filter this source document.
     pub fn publication_document(&self) -> Value {
@@ -1075,7 +1050,9 @@ impl HostConfig {
             .and_then(Value::as_object)
             .into_iter()
             .flatten()
-            .filter(|(_, profile)| profile["engine"].as_str() == Some("tensorrt-llm"))
+            .filter(|(_, profile)| {
+                profile["engine"].as_str() == Some(crate::registration::RETIRED_ENGINE)
+            })
             .map(|(name, profile)| (name.clone(), profile.clone()))
             .collect();
         let skipped_profiles = crate::registration::filter_runtime_profiles(&mut document);
@@ -1100,7 +1077,7 @@ impl HostConfig {
             publishable
         });
         for (name, profile) in &engines.profiles {
-            if profile["engine"].as_str() == Some("tensorrt-llm") {
+            if profile["engine"].as_str() == Some(crate::registration::RETIRED_ENGINE) {
                 held_out_profiles
                     .entry(name.clone())
                     .or_insert_with(|| profile.clone());

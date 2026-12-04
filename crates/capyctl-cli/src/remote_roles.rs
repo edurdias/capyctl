@@ -1300,7 +1300,7 @@ fn load_host(
             config.with_engines(engine_flags, &engine_env, &crate::roles::engine_version)
         })
         .inspect(|config| {
-            // SPEC R01/T49, ADR 0038: name skipped inline profiles too.
+            // SPEC R01/T68, ADR 0038: name skipped inline profiles too.
             for profile in &config.skipped_profiles {
                 crate::roles::role_warning(&profile.warning(path));
             }

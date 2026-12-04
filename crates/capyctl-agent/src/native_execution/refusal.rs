@@ -333,10 +333,6 @@ impl NativeHostExecution {
         if self.pre_admitted(command) {
             let refused = LaunchVerdict::Refused;
             let effective = self.resolve(command).map_err(|_| refused("unauthorized"))?;
-            // SPEC R01/T49, ADR 0038: cached admission is not a holdout bypass.
-            if effective.profile.engine == capyctl_config::engine_policy::Engine::TensorrtLlm {
-                return Err(refused("engine_unavailable_in_release:tensorrt_llm"));
-            }
             if let Some(port) = super::leased_port(command) {
                 engine_port_free(port)?;
             }
@@ -346,9 +342,6 @@ impl NativeHostExecution {
                 crate::runtime_integrity::launch_required_files(&effective),
             )
             .map_err(|_| refused("runtime_integrity"))?;
-            // ADR 0038 §3, §4: the TensorRT-LLM checkpoint's geometry, read
-            // again here, as the full admission reads it.
-            self.admit_tensorrt_llm(&effective)?;
             return self.admit_memory(&effective, command, reading);
         }
         self.admit_launch_full(command, plan, reading)
@@ -364,11 +357,6 @@ impl NativeHostExecution {
     ) -> Result<(), LaunchVerdict> {
         let refused = LaunchVerdict::Refused;
         let effective = self.resolve(command).map_err(|_| refused("unauthorized"))?;
-        // SPEC R01/T49, ADR 0038 amendment: previously approved documents
-        // retain decoding, not permission to launch in 0.2.0.
-        if effective.profile.engine == capyctl_config::engine_policy::Engine::TensorrtLlm {
-            return Err(refused("engine_unavailable_in_release:tensorrt_llm"));
-        }
         // ADR 0028 §8: refuse an occupied leased port before anything starts.
         if let Some(port) = super::leased_port(command) {
             engine_port_free(port)?;
@@ -416,10 +404,6 @@ impl NativeHostExecution {
         // placement or any change).
         self.verify_checkpoint(&effective, plan)
             .map_err(|error| refused(checkpoint_refusal(error)))?;
-        // ADR 0038 §3, §4: a TensorRT-LLM checkpoint, measured as recorded,
-        // whose KV geometry CapyCTL cannot size the pool from (or a served
-        // name that cannot name its link) is refused before any effect.
-        self.admit_tensorrt_llm(&effective)?;
         self.admit_memory(&effective, command, reading)
     }
 

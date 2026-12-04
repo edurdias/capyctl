@@ -469,6 +469,11 @@ const GROUP_CODES: &[(&str, Named, Option<ExitCode>)] = &[
         Named::Required,
         Some(ExitCode::UNSUPPORTED),
     ),
+    (
+        capyctl_config::registration::RETIRED_ENGINE_CODE,
+        Named::Bare,
+        Some(ExitCode::UNSUPPORTED),
+    ),
     ("host_tuning_warning", Named::Required, None),
     ("group_member_failed", Named::Bare, None),
     ("group_member_uncertain", Named::Bare, None),

@@ -2,7 +2,7 @@
 import json
 
 
-ENGINES = ("vllm033", "vllm034", "sglang0522", "sglang0523", "llamacpp110", "tensorfold137", "TENSORRT_LLM_121", "TENSORRT_LLM_140RC3")
+ENGINES = ("vllm033", "vllm034", "sglang0522", "sglang0523", "llamacpp110", "tensorfold137")
 ROWS = [dict(id="P3-" + engine, priority=3, budget=600,
              criteria="Register, ready, collected and SSE chat, verified stop; deep park/wake on vLLM/SGLang.",
              engine=engine) for engine in ENGINES]
@@ -52,8 +52,6 @@ def passing_canary(ctx, name, restore=True):
 
 
 def run(ctx, row):
-    if row["engine"].startswith("TENSORRT_LLM"):
-        return dict(verdict="skip", reason="TensorRT-LLM is held out of 0.2.0 (ADR 0038 owner decision 2026-11-11)", evidence={})
     engine = row["engine"]
     name = row["id"].lower().replace("_", "-")
     decisions = row.get("decisions", False)

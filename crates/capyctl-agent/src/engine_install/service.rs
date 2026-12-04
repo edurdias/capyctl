@@ -270,7 +270,6 @@ fn admin_error(error: Error) -> HostAdminError {
     };
     let reason = detail.split(':').next().unwrap_or("");
     let code = match reason {
-        "engine_unavailable_in_release" => "engine_unavailable_in_release:tensorrt_llm",
         "confirmation_stale" => "confirmation_stale",
         "confirmation_required" => "confirmation_required",
         "operation_conflict" => "operation_conflict",

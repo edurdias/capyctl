@@ -58,7 +58,7 @@ impl ProfileSet {
         }
     }
 
-    /// SPEC R01/T49, ADR 0038: authenticated source retains held-out profiles
+    /// SPEC R01/T68, ADR 0038: authenticated source retains held-out profiles
     /// for diagnostics, never as runnable installations. The approved inventory
     /// and fingerprint remain unchanged for launch authorization and journaling.
     pub fn publication_inventory(&self) -> pb::ReportInventory {
@@ -189,7 +189,7 @@ mod tests {
         ProfileSet::new(config, inventory)
     }
 
-    // T49, SPEC R01 / ADR 0038: custom-named saved TRT profiles survive
+    // T68, SPEC R01 / ADR 0038: custom-named saved TRT profiles survive
     // publication and reload, but not runtime approval or measurements.
     #[test]
     fn publication_retains_held_out_source_without_runtime_installations() {

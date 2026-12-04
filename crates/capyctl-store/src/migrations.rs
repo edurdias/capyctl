@@ -118,7 +118,7 @@ pub const MIGRATIONS: &[&str] = &[
     SCHEMA_V64,
     // ADR 0008 / T34: sanitized source failure context, separate from reason.
     "ALTER TABLE model_sources ADD COLUMN detail TEXT NOT NULL DEFAULT '';",
-    // SPEC R01/T49; ADR 0038: retain the authenticated source separately
+    // SPEC R01/T68; ADR 0038: retain the authenticated source separately
     // from release-filtered approval, for diagnostics and live republication.
     "CREATE TABLE IF NOT EXISTS raw_host_publications (
        host_id TEXT PRIMARY KEY REFERENCES enrolled_hosts(host_id),
@@ -316,7 +316,7 @@ pub(crate) fn apply_through(conn: &Connection, last: i64) -> Result<(), StoreErr
 mod tests {
     use super::*;
 
-    // T49 T33 T34 (SPEC R01; ADR 0038; ADR 0008): both the published
+    // T68 T33 T34 (SPEC R01; ADR 0038; ADR 0008): both the published
     // candidate (64) and main (65) advance without losing approved documents
     // or source failures. The authenticated raw publication starts empty.
     #[test]

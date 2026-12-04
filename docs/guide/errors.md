@@ -8,16 +8,10 @@ their complete report to standard output, with `code`, `checks[]` and
 `refusals[]` in JSON. I use its exit status together with that report, not a
 missing JSON/error line.
 
-TensorRT-LLM is not supported by CapyCTL.
-Registration reports exit 5 with the reason below. Explicit local-engine
-configuration, validation and deployment management report `invalid_config`
-with `engine_unavailable_in_release:tensorrt_llm` in the message; launch
-refuses the same reason. Historical profiles are skipped with a named
-warning rather than stopping unrelated profiles.
-
 | Exit | Code | What it means | What to do |
 |---|---|---|---|
 | 2 | `invalid_config` | A document or command argument is invalid. | Run `capyctl validate config --file <file>` and fix what it reports. |
+| 2 | `invalid_config` (`unknown_field`) | In 0.3.0, `local_engine.tensorrt-llm` and `engine_config.tensorrt-llm` are no longer settings. | Remove those keys. `CAPYCTL_TENSORRT_LLM_BIN` no longer configures an engine. |
 | 2 or 4 | `llamacpp_split_memory_unsupported` | Without `engine_config.memory.request`, `engine_config.memory.kv_cache` or `resources`, a new built-in llama.cpp deployment with a placement setting is refused before checkpoint work (exit 2). With a declared budget on a discrete card, a whole-model GPU-bound failure is refused after the first checkpoint measurement. Where that failure is a capacity refusal (the card cannot hold the model), the stored diagnostic keeps the closed capacity code leading, with the split explanation and remedies in its message, and `start` still reports `insufficient_device_memory` (exit 4). Where the declared GPU budget is smaller than the model's weights, the deployment is `checkpoint_unusable` (exit 2), as before. Any numeric `n_gpu_layers` needs a budget; zero means CPU-only, not a split. Unified memory keeps shared-pool accounting. On a discrete card, CPU-part host memory counts only through `resources.ram`. | Declare a budget for the built-in path. If the whole-model bound fails, raise the GPU budget so it holds the whole model, or register the binary with `capyctl engine add --custom` and declare measured `resources.gpu` and `resources.ram` for a real split ([llama.cpp CPU-offload example](engines.md#example-llamacpp-cpu-offload)). |
 | 2 | `not_found` | The deployment, instance or host named does not exist. | Check the name with `capyctl list deployments` or `capyctl list hosts`. |
 | 2 | `device_policy_mismatch` | A host's file describes a card that does not match the GPU it found. | Fix the `gpuN` entries of `resource_policy` to match `nvidia-smi -L`. |
@@ -50,23 +44,22 @@ warning rather than stopping unrelated profiles.
 | 4 | `host_tuning_missing:<item>` | With `require_rdma: true`, a machine lacks `memlock` (unlimited locked memory) or `infiniband` (read-write `/dev/infiniband/uverbs*`). | Fix the item as root on that machine, or set `require_rdma: false`. |
 | 5 | `unsupported` | The request is valid but this release cannot do it. | Read the message; it names the missing capability. |
 | 5 | `store_from_newer_version` | The store is newer than this binary, or a stamp at least 59 lacks the released browser-auth lineage. The explanations are distinct. | Run the newer binary or restore a pre-upgrade backup. For incompatible prerelease lineage, back up first and follow the message's cleanup/recreation instructions; never edit migration stamps. |
-| 5 | `multi_gpu_unsupported` | The deployment names two or more GPUs without a `topology`, or asks for several GPUs on a machine with one unified-memory GPU (such as a GB10) or on an engine that runs on one GPU only (TensorFold, TensorRT-LLM, a custom engine). | Add `topology: {tensor_parallel: N}` with N the number of GPUs you named ([One model on several GPUs](deploy.md#one-model-on-several-gpus)); otherwise use one GPU, or several machines with `placement.hosts`. |
+| 5 | `multi_gpu_unsupported` | The deployment names two or more GPUs without a `topology`, or asks for several GPUs on a machine with one unified-memory GPU (such as a GB10) or on an engine that runs on one GPU only (TensorFold, a custom engine). | Add `topology: {tensor_parallel: N}` with N the number of GPUs you named ([One model on several GPUs](deploy.md#one-model-on-several-gpus)); otherwise use one GPU, or several machines with `placement.hosts`. |
 | 5 | `multi_gpu_mixed_devices` | The GPUs a deployment names differ in product or memory. | Name identical GPUs (`nvidia-smi -L` shows them). |
 | 5 | `tensor_parallel_indivisible` | On vLLM or SGLang, `tensor_parallel` does not divide the model's attention heads; the message names the head count and the numbers that divide it. | Use one of the numbers the message names, or `topology: auto`. |
 | 5 | `unsupported_gpu_topology` | The machine has both an integrated and a discrete GPU. | Not supported in this release. |
 | 5 | `host_backed_unavailable` | `residency: host_backed` on unified memory. | Use `deep`, or leave `residency` out. |
-| 5 | `engine_unavailable_in_release:tensorrt_llm` | TensorRT-LLM is not supported by CapyCTL. Its required single-process mode leaves `/metrics` iteration statistics empty in 1.2.1 and 1.4.0rc3, so CapyCTL cannot prove the KV pool. `engine add` refuses before probes or writes, including custom versions and deep-park requests. | Use another engine; remove a saved profile with `capyctl engine remove <name>`. |
-| 5 | `capability_missing`, `capability_missing:deep_park` | `--deep-park enabled` on an engine that cannot park (TensorFold, llama.cpp, TensorRT-LLM, a custom engine), or a deployment asking such an engine to park (`residency: deep` or `host_backed`); on TensorFold's native line also `kv_cache_dtype` (its KV cache is BF16), `model.draft` or a `--drafter` argument (it drafts with the checkpoint's own MTP head). | Leave `--deep-park` out; use `residency: restart_only`; on TensorFold native, remove `kv_cache_dtype`, `model.draft` and `--drafter` (`--no-drafts` turns drafting off). |
+| 5 | `engine_unavailable_in_release:tensorrt_llm` | The saved profile uses TensorRT-LLM, removed in 0.3.0. | Use `capyctl engine remove <name>` for a registered profile, or remove an inline profile from the host document. Choose a supported profile for the deployment. |
+| 5 | `capability_missing`, `capability_missing:deep_park` | `--deep-park enabled` on an engine that cannot park (TensorFold, llama.cpp, a custom engine), or a deployment asking such an engine to park (`residency: deep` or `host_backed`); on TensorFold's native line also `kv_cache_dtype` (its KV cache is BF16), `model.draft` or a `--drafter` argument (it drafts with the checkpoint's own MTP head). | Leave `--deep-park` out; use `residency: restart_only`; on TensorFold native, remove `kv_cache_dtype`, `model.draft` and `--drafter` (`--no-drafts` turns drafting off). |
 | 5 | `group_shape_unsupported`, `group_shape_unsupported:<engine>` | More than one rank per machine in a group, `pipeline_parallel` above 1 on one machine, or a shape the engine cannot run (TensorFold 0.6 runs `tensor_parallel: 2` on exactly two machines, and TensorFold's native line serves no group, `group_shape_unsupported:tensorfold`; a custom engine, `group_shape_unsupported:custom`, runs on one machine only). | Use one machine per rank and a shape the engine supports ([Groups across machines](engines.md#groups-across-machines)); on one machine use `tensor_parallel` only; for a custom engine or TensorFold native, remove `topology` and use `instances` for more copies. |
 | 5 | `group_instances_unsupported` | `instances` above 1 with a `topology` across machines. | Deploy one group per deployment. |
 | 5 | `group_drift:<field>`, `tp_drift:<field>` | The engine changed a multi-machine or multi-GPU setting CapyCTL rendered (the field is named). | Report it; the engine build behaves differently from the one CapyCTL supports. |
 | 5 | `host_capability_missing:engine_groups` | A machine runs a CapyCTL too old for groups. | Upgrade CapyCTL on that machine. |
 | 5 | `host_capability_missing:local_tensor_parallel` | A deployment with a `topology` on one machine names a machine that runs a CapyCTL too old to run a model on several GPUs; nothing was sent to it. | Upgrade CapyCTL on that machine. |
-| 5 | `capability_missing:decisions` | A deployment with `api: decisions` names an engine that cannot serve decision models: vLLM (any version: 0.32.0 answers Clef and Clef-Flash from their text output instead of their decision head), TensorFold, TensorRT-LLM, llama.cpp before 0.7.0, SGLang before 0.5.22, an installation whose registered build names no version, or a custom engine whose manifest says `api: chat`. | Use llama.cpp 0.7.0 or newer or SGLang 0.5.22 or newer, registered with `capyctl engine add`, or a custom engine with `api: decisions` ([Decision models](deploy.md#decision-models)). |
-| 5 | `served_name_unsupported` | On TensorRT-LLM, the deployment's served name (its first route) is empty, `.` or `..`, holds `/` or a NUL byte, or is longer than 255 bytes. TensorRT-LLM serves the name of the model directory it is given, so CapyCTL links the checkpoint under the served name. | Use a served name that is one path component ([TensorRT-LLM](engines.md#tensorrt-llm)). |
+| 5 | `capability_missing:decisions` | A deployment with `api: decisions` names an engine that cannot serve decision models: vLLM (any version: 0.32.0 answers Clef and Clef-Flash from their text output instead of their decision head), TensorFold, llama.cpp before 0.7.0, SGLang before 0.5.22, an installation whose registered build names no version, or a custom engine whose manifest says `api: chat`. | Use llama.cpp 0.7.0 or newer or SGLang 0.5.22 or newer, registered with `capyctl engine add`, or a custom engine with `api: decisions` ([Decision models](deploy.md#decision-models)). |
 | 5 | `capability_missing:chat` | A chat deployment (no `api`, or `api: chat`) names a custom engine whose manifest says `api: decisions`. | Add `api: decisions` to the deployment, or use a chat engine. |
 | 5 | `host_capability_missing:decisions` | A machine runs a CapyCTL too old for decision models. | Upgrade CapyCTL on that machine. |
-| 5 | `capability_missing:embeddings` | A deployment with `api: embeddings` names an engine that has no embeddings route (TensorFold, TensorRT-LLM), or a custom engine whose manifest names another `api`. | Use vLLM, SGLang or llama.cpp, or a custom engine with `api: embeddings`. |
+| 5 | `capability_missing:embeddings` | A deployment with `api: embeddings` names an engine that has no embeddings route (TensorFold), or a custom engine whose manifest names another `api`. | Use vLLM, SGLang or llama.cpp, or a custom engine with `api: embeddings`. |
 | 5 | `host_capability_missing:embeddings` | A machine runs a CapyCTL too old for embedding models. | Upgrade CapyCTL on that machine. |
 | 5 | `capability_missing:extractions` | An extraction deployment names a native engine, or a custom engine whose manifest declares another API. | Use a custom engine with `api: extractions` and declared `field_types`; no native engine is accepted. |
 | 5 | `host_capability_missing:extractions` | A machine does not advertise support for extraction models; nothing was placed on it. | Upgrade CapyCTL on that machine; an extraction custom engine needs both `custom_engines` and `extractions`. |
@@ -226,30 +219,6 @@ A deployment on one machine can show these codes the same way:
   and port. CapyCTL stops the engine and the start fails. Report it: CapyCTL
   renders the engine's only listener, so this release opened one CapyCTL
   does not expect.
-- `kv_geometry_unsupported` (TensorRT-LLM): the checkpoint's `config.json`
-  describes a model whose KV cache CapyCTL cannot size for TensorRT-LLM in
-  this version (sliding or per-layer attention windows, multi-head latent
-  attention, recurrent or hybrid layers, an encoder-decoder model, or a shape
-  or dtype it cannot read); the message names what. Nothing starts. Use
-  another engine for that model.
-- `kv_cache_short` (TensorRT-LLM): once started, the KV pool TensorRT-LLM
-  built holds less than one request's window (`context_length`); the message
-  names both figures. On a GB10 the engine sizes its pool from what the
-  machine has free at start, so other programs can make it smaller than the
-  grant. CapyCTL stops it; free memory, or lower `context_length`, and start
-  it again.
-- `effective_args_mismatch` (TensorRT-LLM): once started, TensorRT-LLM listed
-  another served name than CapyCTL gave it, or built a KV pool larger than
-  CapyCTL's `max_tokens` by more than one block. CapyCTL stops it. Report it:
-  the build behaves differently from the version CapyCTL renders for.
-- `installation_drift` (TensorRT-LLM): `/version` reported another version
-  than the one the engine profile registered. CapyCTL stops it; register the
-  installation again with `capyctl engine add`.
-- `engine_process_escaped` (TensorRT-LLM): once the engine was ready, or when
-  CapyCTL checked it again later, one of its descendant processes ran in
-  another process group than the engine's (as an MPI daemon that detaches
-  would); the message names the process. CapyCTL stops it and waits until
-  both the group and that process are gone, then fails the start.
 - `installation_unsupported:editable` (SGLang): the engine's SGLang is installed
   in editable mode, which CapyCTL cannot load (the row for exit 17 above).
   Standalone refuses the start before anything runs, whatever the profile's
@@ -271,8 +240,7 @@ A deployment on one machine can show these codes the same way:
   or `::1`; the message names the address and port. CapyCTL stops the engine
   and the start fails. Make the manifest's `args` bind the engine to
   `"{host}"` ([The listener check](engines.md#the-listener-check)).
-- `engine_listener_exposed` (TensorRT-LLM on every launch, and a model on
-  several GPUs): once the engine was ready, or when CapyCTL checked it again
+- `engine_listener_exposed` (a model on several GPUs): once the engine was ready, or when CapyCTL checked it again
   later, one of its processes listened on an address other than `127.0.0.1`
   or `::1`; the message names the process, the address and the port. CapyCTL
   stops the engine and the start fails. Report it: the engine build opened a
@@ -539,7 +507,7 @@ A deployment with `api: embeddings` ([Embedding models](deploy.md#embedding-mode
 is refused when it asks for something an embedding model cannot do in this
 release. The message is the one shown here:
 
-- On TensorFold or TensorRT-LLM, exit 5, `capability_missing:embeddings`:
+- On TensorFold, exit 5, `capability_missing:embeddings`:
   "<engine> has no embeddings route to forward to; serve embedding models
   on vLLM, SGLang, llama.cpp or a custom engine".
 - With `residency: deep` on llama.cpp or a custom engine, exit 5,

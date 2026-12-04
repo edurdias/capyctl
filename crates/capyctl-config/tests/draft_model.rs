@@ -496,7 +496,6 @@ fn serial_baseline_rejects_enabling_argument_aliases() {
         .is_err());
     }
     assert!(no_speculation_admitted(Engine::Custom, &[]).is_err());
-    assert!(no_speculation_admitted(Engine::TensorrtLlm, &[]).is_err());
 }
 
 // T03 T14 T51: only the literal off is accepted; fixed arguments are checked

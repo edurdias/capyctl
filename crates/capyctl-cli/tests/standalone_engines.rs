@@ -374,7 +374,7 @@ async fn a_name_in_both_is_refused_at_start() {
     assert_eq!(structured.code, "profile_exists", "{}", structured.message);
 }
 
-// T02 T03 T49, SPEC R01 / ADR 0038: unavailable profiles are skipped at
+// T02 T03 T68, SPEC R01 / ADR 0038: unavailable profiles are skipped at
 // start and reload without changing the file or hiding an available engine.
 #[tokio::test]
 async fn unavailable_profiles_are_skipped_at_start_and_reload() {
@@ -423,48 +423,36 @@ async fn unavailable_profiles_are_skipped_at_start_and_reload() {
         assert!(!status.is_success(), "{status} {body}");
         assert_eq!(
             body["error"]["code"],
-            if kind == "tensorrt-llm" {
-                "invalid_config"
+            if kind == capyctl_config::registration::RETIRED_ENGINE {
+                capyctl_config::registration::RETIRED_ENGINE_CODE
             } else {
                 "profile_not_published"
             },
             "{body}"
         );
-        if kind == "tensorrt-llm" {
-            assert!(
-                body["error"]["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains("engine_unavailable_in_release:tensorrt_llm"),
-                "{body}"
-            );
-        }
         assert_eq!(std::fs::read(&path).unwrap(), before);
-        if kind == "tensorrt-llm" {
-            {
-                let lock = lock_engines(&path).unwrap();
-                let mut file = EnginesFile::load(&path).unwrap();
-                let held = file.profiles["future"].clone();
-                file.profiles.insert("saved-custom-name".into(), held);
-                write_engines(&file, &lock, None).unwrap();
-            }
-            let reload = request(&socket, &ControlRequest::Add, Duration::from_secs(10))
+        if kind == capyctl_config::registration::RETIRED_ENGINE {
+            // T68: removing a skipped registration republishes its diagnostic
+            // source even though the set of runnable profiles has not changed.
+            let removed = capyctl_cli::engine::execute_in(
+                &capyctl_cli::grammar::Command::EngineRemove {
+                    name: "future".into(),
+                    drain: false,
+                    yes: true,
+                },
+                Some(&document),
+                state.path(),
+                &|key| (key == "HOME").then(|| state.path().display().to_string()),
+            )
+            .await
+            .unwrap();
+            assert_eq!(removed["published"], "published", "{removed}");
+            let (_, body) = deploy(&app, state.path(), "m", "future").await;
+            assert_eq!(body["error"]["code"], "profile_not_published", "{body}");
+            assert!(deploy(&app, state.path(), "working", "only")
                 .await
-                .unwrap();
-            assert_eq!(reload["ok"], true, "{reload}");
-            assert_eq!(app.profiles(), vec!["only".to_string()]);
-            assert!(app.host_document()["runtime_profiles"]
-                .get("saved-custom-name")
-                .is_none());
-            let (_, body) = deploy(&app, state.path(), "other", "saved-custom-name").await;
-            assert_eq!(body["error"]["code"], "invalid_config", "{body}");
-            assert!(
-                body["error"]["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains("engine_unavailable_in_release:tensorrt_llm"),
-                "{body}"
-            );
+                .0
+                .is_success());
         }
         let _ = app.shutdown().await;
     }

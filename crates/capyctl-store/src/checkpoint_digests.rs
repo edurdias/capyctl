@@ -711,35 +711,38 @@ impl crate::Store {
     /// Current revisions whose digest is still pending, oldest first.
     pub fn pending_checkpoint_digests(&self) -> Result<Vec<PendingDigest>> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred)?;
-        let rows = tx
-            // ADR 0013 §5: a host agent fences each deployment's commands by the
-            // generation it last saw. A measurement carries the generation of
-            // the instance placed on the measuring host, so it never moves that
-            // host past the launch it runs; with none placed there, the
-            // deployment's counter.
-            // ADR 0008: a remote source is measured only once its copy on the
-            // measuring host is verified; before that there is nothing to hash.
-            .prepare(&format!("SELECT c.deployment_id,c.revision,COALESCE((SELECT i.generation FROM deployment_instances i WHERE i.deployment_id=c.deployment_id AND i.host_id=c.host_id AND i.generation IS NOT NULL ORDER BY i.generation DESC LIMIT 1),d.current_generation),c.host_id,c.expected,COALESCE(c.weights_bytes,(SELECT z.weights_bytes FROM checkpoint_sizes z WHERE z.deployment_id=c.deployment_id AND z.revision=c.revision)) FROM checkpoint_digests c JOIN deployments d ON d.id=c.deployment_id AND d.revision=c.revision WHERE c.state='pending' AND {} ORDER BY c.updated_at_ms,c.deployment_id LIMIT 256", crate::model_sources::DIGEST_READY_CLAUSE))?
-            .query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?, r.get::<_, Option<String>>(4)?, r.get::<_, Option<i64>>(5)?))
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        rows.into_iter()
-            .map(
-                |(deployment_id, revision, generation, host_id, expected, weights_bytes)| {
-                    let (_, effective) = frozen(&tx, &deployment_id, revision)?;
-                    Ok(PendingDigest {
-                        deployment_id,
-                        revision,
-                        generation,
-                        host_id,
-                        expected,
-                        effective,
-                        weights_bytes,
-                    })
-                },
-            )
-            .collect()
+        // Fence a measurement by the instance on the measuring host, or the
+        // deployment counter if none is placed. Only verified sources can be
+        // measured. Exclude retired revisions before they can fill the batch.
+        let mut statement = tx.prepare(&format!(
+            "SELECT c.deployment_id,c.revision,COALESCE((SELECT i.generation FROM deployment_instances i
+                 WHERE i.deployment_id=c.deployment_id AND i.host_id=c.host_id AND i.generation IS NOT NULL
+                 ORDER BY i.generation DESC LIMIT 1),d.current_generation),c.host_id,c.expected,
+                 COALESCE(c.weights_bytes,(SELECT z.weights_bytes FROM checkpoint_sizes z
+                 WHERE z.deployment_id=c.deployment_id AND z.revision=c.revision)),e.effective_json
+             FROM checkpoint_digests c JOIN deployments d ON d.id=c.deployment_id AND d.revision=c.revision
+             JOIN effective_revisions e ON e.deployment_id=d.id AND e.revision=d.revision
+             WHERE c.state='pending' AND {}
+               AND CASE WHEN json_valid(e.effective_json) THEN json_extract(e.effective_json,'$.profile.engine') END IS NOT ?1
+             ORDER BY c.updated_at_ms,c.deployment_id LIMIT 256",
+            crate::model_sources::DIGEST_READY_CLAUSE
+        ))?;
+        let rows =
+            statement.query_and_then([capyctl_config::registration::RETIRED_ENGINE], |r| {
+                Ok(PendingDigest {
+                    deployment_id: r.get(0)?,
+                    revision: r.get(1)?,
+                    generation: r.get(2)?,
+                    host_id: r.get(3)?,
+                    expected: r.get(4)?,
+                    weights_bytes: r.get(5)?,
+                    effective: capyctl_config::effective::decode_effective_snapshot(
+                        &r.get::<_, String>(6)?,
+                    )
+                    .map_err(|_| CheckpointDigestError::CorruptStoredData)?,
+                })
+            })?;
+        rows.collect()
     }
 
     /// The digest a launch of this revision must carry: the recorded digest

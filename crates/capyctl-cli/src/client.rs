@@ -414,6 +414,15 @@ impl Management {
             };
             backoff = FIRST_BACKOFF;
             let current = deployment(&snapshot, id)?;
+            // T68: a retired revision will never materialize on this release.
+            // Let start return its authoritative refusal and recovery command.
+            if current["conditions"].as_array().is_some_and(|conditions| {
+                conditions
+                    .iter()
+                    .any(|c| c == capyctl_config::registration::RETIRED_ENGINE_CODE)
+            }) {
+                return Ok(());
+            }
             let digest = &current["checkpoint_digest"];
             let digest_pending = digest["state"] == "pending" && digest["provisional"] == true;
             if digest_pending {
@@ -799,8 +808,8 @@ pub(crate) fn refusal(status: reqwest::StatusCode, value: &Value) -> StructuredE
             "server_capability_missing:engine_install_v1"
         }
         "host_capability_missing:engine_install_v1" => "host_capability_missing:engine_install_v1",
-        "engine_unavailable_in_release:tensorrt_llm" => {
-            "engine_unavailable_in_release:tensorrt_llm"
+        capyctl_config::registration::RETIRED_ENGINE_CODE => {
+            capyctl_config::registration::RETIRED_ENGINE_CODE
         }
         "not_found" => "not_found",
         "invalid_config"

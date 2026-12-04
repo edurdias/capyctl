@@ -32,9 +32,7 @@ pub(super) fn host_estimate(
             .any(|arg| crate::engine_policy::normalize_option_name(arg) == "--no-mmap"),
         // ADR 0023 / ADR 0031: these engines must declare all resources.
         LaunchSettings::Tensorfold(_) | LaunchSettings::Custom(_) => return Ok(Some(steady)),
-        LaunchSettings::Vllm(_) | LaunchSettings::Sglang(_) | LaunchSettings::TensorrtLlm(_) => {
-            false
-        }
+        LaunchSettings::Vllm(_) | LaunchSettings::Sglang(_) => false,
     };
     if streaming {
         return Ok(Some(steady));

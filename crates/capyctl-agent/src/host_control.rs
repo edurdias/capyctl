@@ -72,7 +72,7 @@ impl HostControl {
         let loaded =
             HostConfig::load_with_overrides(&self.document, &self.engines, &self.running.overrides)
                 .map_err(invalid)?;
-        // SPEC R01/T49, ADR 0038: reload names skipped inline and registered
+        // SPEC R01/T68, ADR 0038: reload names skipped inline and registered
         // profiles while continuing to publish every available engine.
         for profile in &loaded.skipped_profiles {
             let warning = profile.warning(&self.document);
@@ -285,9 +285,6 @@ impl HostControl {
                     "installation": {"version": status.installation_version,
                         "digest": status.installation_digest, "state": status.installation_state},
                     "deep_park": declared["security"]["deep_park"], "deep_park_probe": probe,
-                    // ADR 0038 §2: TensorRT-LLM's companion versions, so a
-                    // role's own installation lists them as a registered one.
-                    "companions": declared["companions"],
                 }),
             );
         }

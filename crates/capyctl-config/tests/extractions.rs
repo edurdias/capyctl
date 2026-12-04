@@ -224,7 +224,6 @@ fn api_mismatch_and_native_engines_are_refused() {
         Engine::Sglang,
         Engine::Llamacpp,
         Engine::Tensorfold,
-        Engine::TensorrtLlm,
     ] {
         assert!(capyctl_config::extractions::check_engine(engine)
             .unwrap_err()

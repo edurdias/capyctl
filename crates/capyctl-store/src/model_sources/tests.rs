@@ -119,6 +119,38 @@ fn sanitized_source_failure_detail_roundtrips() {
         .is_err());
 }
 
+// T68: a retired revision cannot consume either background worker's batch.
+#[test]
+fn t68_materialization_and_measurement_continue_for_supported_engines() {
+    let (store, session, mut config, host) = setup();
+    let old = deploy(&store, &session, "old", &config, &host).deployment_id;
+    config["name"] = json!("supported");
+    config["routes"] = json!(["supported"]);
+    let supported = deploy(&store, &session, "supported", &config, &host).deployment_id;
+    store.conn.execute(
+        "UPDATE effective_revisions SET effective_json=json_set(effective_json,'$.profile.engine','tensorrt-llm') WHERE deployment_id=?1",
+        [&old],
+    ).unwrap();
+
+    let pending = store.pending_model_sources().unwrap();
+    assert!(matches!(&pending[..], [row] if row.deployment_id == supported));
+    for id in [&old, &supported] {
+        store
+            .record_model_source(
+                &session,
+                id,
+                1,
+                "lab",
+                &key(),
+                &report(SourceState::Verified, 100, 100, None),
+                2,
+            )
+            .unwrap();
+    }
+    let pending = store.pending_checkpoint_digests().unwrap();
+    assert!(matches!(&pending[..], [row] if row.deployment_id == supported));
+}
+
 // T14 (ADR 0008): a revision with a remote source starts pending; activation
 // and the checkpoint digest wait for a verified copy; status shows progress.
 #[test]

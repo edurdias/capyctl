@@ -459,6 +459,7 @@ impl crate::Store {
         }
         command_revision(&tx, deployment, expected_revision)?;
         super::check_managed_command_target(&tx, deployment)?;
+        Self::check_engine_support(&tx, deployment, expected_revision)?;
         // SPEC §6.3 / T10: a Start may supersede a Stop before a process
         // exists, but must not join an initialization already being killed.
         // Retry after its verified cleanup instead of reopening its intent.

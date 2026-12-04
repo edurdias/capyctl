@@ -146,7 +146,7 @@ impl EnginesFile {
     }
 
     /// Runnable profiles and skipped unknown or release-held-out engine kinds
-    /// (SPEC R01/T49, ADR 0018 amendment A3, ADR 0038 amendment).
+    /// (SPEC R01/T68, ADR 0018 amendment A3, ADR 0038 amendment).
     /// Missing or non-string engine values remain subject to validation.
     /// Writers retain every profile on disk.
     pub fn runnable(&self) -> (Map<String, Value>, Vec<UnknownEngineProfile>) {
@@ -222,7 +222,7 @@ fn kind_of(path: &Path) -> ConfigKind {
     }
 }
 
-/// ADR 0018 amendment A3, SPEC R01/T49, ADR 0038 amendment: a profile whose
+/// ADR 0018 amendment A3, SPEC R01/T68, ADR 0038 amendment: a profile whose
 /// engine is unknown or held out. Runtime documents skip it; a deployment
 /// naming it fails as any unpublished profile does.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -234,16 +234,13 @@ pub struct UnknownEngineProfile {
 impl UnknownEngineProfile {
     /// The start-up warning that names the skipped profile and its kind.
     pub fn warning(&self, engines: &Path) -> String {
-        // SPEC R01/T49, ADR 0038: distinguish the known release holdout from
-        // an unknown kind while retaining the named removal instruction.
-        if Engine::from_name(&self.engine) == Some(Engine::TensorrtLlm) {
+        if let Some(error) = retired_profile_error(&self.profile, Some(&self.engine)) {
             return format!(
-                "warning: {}: profile {} is skipped and not published \
-                 (engine_unavailable_in_release:tensorrt_llm); TensorRT-LLM is \
-                 not supported by CapyCTL; use another engine; run `capyctl engine remove {}`",
+                "warning: {}: profile {}: {}: {}",
                 engines.display(),
                 self.profile,
-                self.profile
+                error.code,
+                error.detail
             );
         }
         format!(
@@ -257,19 +254,28 @@ impl UnknownEngineProfile {
     }
 }
 
-fn available_in_release(engine: Engine) -> bool {
-    engine != Engine::TensorrtLlm
+pub const RETIRED_ENGINE: &str = "tensorrt-llm";
+pub const RETIRED_ENGINE_CODE: &str = "engine_unavailable_in_release:tensorrt_llm";
+
+/// Recognize the raw discriminator before resolving a historical profile. Never
+/// register, measure or otherwise inspect a removed engine's executable.
+pub fn retired_profile_error(name: &str, engine: Option<&str>) -> Option<ConfigError> {
+    (engine == Some(RETIRED_ENGINE)).then(|| removed_engine(name))
 }
 
+pub fn removed_engine(name: &str) -> ConfigError {
+    ConfigError::new(
+        ConfigErrorCode::EngineUnavailableInRelease,
+        format!("runtime_profiles.{name}.engine"),
+        format!("TensorRT-LLM is not supported; remove this profile with `capyctl engine remove {name}`"),
+    )
+}
 fn unavailable_engine(profile: &Value) -> Option<&str> {
     let kind = profile["engine"].as_str()?;
-    match Engine::from_name(kind) {
-        Some(engine) if available_in_release(engine) => None,
-        _ => Some(kind),
-    }
+    Engine::from_name(kind).is_none().then_some(kind)
 }
 
-/// SPEC R01/T49, ADR 0038 amendment, ADR 0018 amendment A3: filter an
+/// SPEC R01/T68, ADR 0038 amendment, ADR 0018 amendment A3: filter an
 /// in-memory runtime/publication document, retaining names for warnings.
 /// Source files and low-level normalization remain unchanged; malformed
 /// known profiles remain subject to the usual validation.
@@ -291,20 +297,6 @@ pub fn filter_runtime_profiles(document: &mut Value) -> Vec<UnknownEngineProfile
         });
     }
     skipped
-}
-
-/// Refuse a held-out engine without touching its installation.
-pub fn check_release_availability(engine: Engine) -> Result<(), ConfigError> {
-    // SPEC R01/T49, ADR 0038 amendment, owner decision 2026-11-11:
-    // single-process iteration statistics cannot prove the KV pool ready.
-    if !available_in_release(engine) {
-        return Err(ConfigError::new(
-            ConfigErrorCode::EngineUnavailableInRelease,
-            "engine",
-            "TensorRT-LLM is not supported by CapyCTL; use another engine",
-        ));
-    }
-    Ok(())
 }
 
 /// ADR 0018 §2: `document` (a host document) with `engines`' profiles added.
@@ -650,9 +642,6 @@ pub fn is_verified_in(table: &[(Engine, &str)], engine: Engine, version: &str) -
             None => return false,
         },
         Engine::Vllm | Engine::Sglang | Engine::Tensorfold => version.to_owned(),
-        // ADR 0038 §2: a TensorRT-LLM version alone is never verified; its
-        // entries name the torch build beside it ([`is_verified_with_torch`]).
-        Engine::TensorrtLlm => return false,
         // ADR 0031 §1: no custom engine is ever in the verified set.
         Engine::Custom => return false,
     };
@@ -698,140 +687,9 @@ pub fn executable_line(engine: Engine, executable: &Path) -> TensorfoldLine {
     }
 }
 
-/// ADR 0038 §2: TensorRT-LLM's verified set, each entry the checked
-/// `tensorrt_llm` version and the `torch` build beside it. Empty until the
-/// live rows pass: TR1–TR11 for 1.2.1 (with `2.9.1+cu130`), TR1a–TR11a for
-/// the 1.3 pre-release and TR1b–TR11b for 1.4.0rc1, each with the torch build
-/// its TR1 row records. Until then every version lists `custom` and runs as
-/// an uncertified custom setup; none is refused for being uncertified (owner
-/// decision 2026-10-27, question 7).
-pub const TENSORRT_LLM_VERIFIED: &[(&str, &str)] = &[];
-
-/// ADR 0018 §1, ADR 0038 §2: whether `version` is verified, with, for
-/// TensorRT-LLM, the `torch` build its environment holds: a qualified
-/// version beside another torch build (or none recorded) is uncertified.
-/// For every other engine `torch` is ignored and this is [`is_verified`].
-pub fn is_verified_with_torch(engine: Engine, version: &str, torch: Option<&str>) -> bool {
-    is_verified_with_torch_in(TENSORRT_LLM_VERIFIED, engine, version, torch)
-}
-
-/// [`is_verified_with_torch`] against `tensorrt_llm` (a test states its own
-/// TensorRT-LLM entries).
-pub fn is_verified_with_torch_in(
-    tensorrt_llm: &[(&str, &str)],
-    engine: Engine,
-    version: &str,
-    torch: Option<&str>,
-) -> bool {
-    match engine {
-        Engine::TensorrtLlm => torch.is_some_and(|torch| {
-            tensorrt_llm
-                .iter()
-                .any(|(v, t)| *v == version && *t == torch)
-        }),
-        _ => is_verified(engine, version),
-    }
-}
-
-/// ADR 0018 §1: whether a profile's version is verified, by its kind's own
-/// rule: TensorFold's native line against its certified set (ADR 0039 §3),
-/// TensorRT-LLM beside the `torch` build it records (ADR 0038 §2), every
-/// other engine against [`is_verified`].
-pub fn is_verified_profile(
-    engine: Engine,
-    line: TensorfoldLine,
-    version: &str,
-    torch: Option<&str>,
-) -> bool {
-    match engine {
-        Engine::TensorrtLlm => is_verified_with_torch(engine, version, torch),
-        _ => is_verified_line(engine, line, version),
-    }
-}
-
-/// ADR 0018 §1, ADR 0038 §2, ADR 0039 §3: whether a listed profile shows
-/// `custom`: a kind this release does not know, or a version outside its
-/// verified set (for TensorRT-LLM, beside the torch build the profile's
-/// `companions` record; for TensorFold's native line, its certified set).
+/// Whether a listed profile is unknown or outside its engine's verified set.
 pub fn listed_custom(engine: Option<Engine>, version: &str, profile: &Value) -> bool {
-    engine.is_none_or(|engine| {
-        !is_verified_profile(
-            engine,
-            profile_line(profile),
-            version,
-            profile["companions"][crate::tensorrt_llm::TORCH].as_str(),
-        )
-    })
-}
-
-/// ADR 0038 §2: what a version check read: the profile's `build_fingerprint`
-/// and, for TensorRT-LLM, the versions of its companion distributions
-/// ([`crate::tensorrt_llm::COMPANIONS`]) the same query read, recorded as the
-/// profile's `companions`. Every other engine has none.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct CheckedVersion {
-    pub build_fingerprint: String,
-    pub companions: BTreeMap<String, String>,
-}
-
-impl From<String> for CheckedVersion {
-    fn from(build_fingerprint: String) -> Self {
-        Self {
-            build_fingerprint,
-            companions: BTreeMap::new(),
-        }
-    }
-}
-
-impl From<&str> for CheckedVersion {
-    fn from(build_fingerprint: &str) -> Self {
-        build_fingerprint.to_owned().into()
-    }
-}
-
-/// ADR 0038 §2: a companion version as a version check may report it and a
-/// profile may record it: 1-128 printable ASCII characters.
-pub fn valid_companion_version(version: &str) -> bool {
-    !version.is_empty() && version.len() <= 128 && version.bytes().all(|b| b.is_ascii_graphic())
-}
-
-/// ADR 0038 §2: a profile's `companions`, stated only when non-empty so
-/// every other profile is unchanged.
-pub fn put_companions(profile: &mut Value, companions: &BTreeMap<String, String>) {
-    if !companions.is_empty() {
-        profile["companions"] = serde_json::json!(companions);
-    }
-}
-
-/// ADR 0038 §2: `companions` belong to a TensorRT-LLM profile only, name
-/// distributions of [`crate::tensorrt_llm::COMPANIONS`], and hold versions.
-pub fn check_companions(
-    engine: Engine,
-    companions: &BTreeMap<String, String>,
-) -> Result<(), String> {
-    if companions.is_empty() {
-        return Ok(());
-    }
-    if engine != Engine::TensorrtLlm {
-        return Err(format!(
-            "companions are recorded for TensorRT-LLM only, not {}",
-            engine.name()
-        ));
-    }
-    for (name, version) in companions {
-        if !crate::tensorrt_llm::COMPANIONS.contains(&name.as_str()) {
-            return Err(format!(
-                "{name:?} is not one of the companions {}",
-                crate::tensorrt_llm::COMPANIONS.join(", ")
-            ));
-        }
-        if !valid_companion_version(version) {
-            return Err(format!(
-                "{name}'s version must be 1-128 printable characters"
-            ));
-        }
-    }
-    Ok(())
+    engine.is_none_or(|engine| !is_verified_line(engine, profile_line(profile), version))
 }
 
 /// ADR 0018 §1: the version an engines listing shows and derives `custom`
@@ -856,15 +714,13 @@ pub fn listed_version(
 
 /// ADR 0018 §5: the profile names standalone gives its environment-variable
 /// installations (`CAPYCTL_VLLM_BIN`, `CAPYCTL_SGLANG_BIN`,
-/// `CAPYCTL_TENSORFOLD_BIN`, ADR 0029 §2, `CAPYCTL_LLAMACPP_BIN` and, ADR
-/// 0038 §2, `CAPYCTL_TENSORRT_LLM_BIN`).
+/// `CAPYCTL_TENSORFOLD_BIN` and `CAPYCTL_LLAMACPP_BIN`).
 pub const ENVIRONMENT_PROFILES: &[&str] = &[
     "local",
     "local-vllm",
     "local-sglang",
     "local-tensorfold",
     "local-llamacpp",
-    "local-tensorrt-llm",
 ];
 
 /// Bounds on operator-authored identifiers and inventory collections, shared

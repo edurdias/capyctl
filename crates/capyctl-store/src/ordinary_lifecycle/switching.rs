@@ -331,6 +331,10 @@ impl crate::Store {
         Ok(if ready {
             RequestView::Closed
         } else {
+            // Do not wait for a checkpoint that this release will never measure.
+            if let Some(error) = retired_profile(&self.conn, deployment, None)? {
+                return Err(LifecycleError::RemovedEngine(error));
+            }
             RequestView::Idle
         })
     }
@@ -1216,6 +1220,7 @@ fn plan_in(
         )
         .optional()?
         .ok_or(LifecycleError::NotFound)?;
+    crate::Store::check_engine_support(tx, target, revision)?;
     // Q5: a parked instance wakes in place (sticky placement); otherwise the
     // lowest stopped instance the operator left eligible starts. An explicit
     // start lifts the operator's per-instance stops (Q5, Q7), so it plans for

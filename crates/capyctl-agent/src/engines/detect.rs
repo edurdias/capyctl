@@ -5,8 +5,6 @@
 //! found by file name, its version read from a `libllama.so.X.Y.Z` name.
 //! ADR 0039 §2: TensorFold's native release is a third, found by its
 //! `bin/tensorfold-native`, its version read from the root's `VERSION` file.
-//! SPEC R01/T49, ADR 0038 amendment: TensorRT-LLM metadata resolution is
-//! retained for low-level callers, but release-held-out engines are not advertised.
 use super::{packages, release_version, resolve::entry, resolve::library_dirs, site_packages};
 use capyctl_config::engine_policy::Engine;
 use capyctl_config::llamacpp::EXECUTABLE;
@@ -132,14 +130,11 @@ impl Scan<'_> {
         }
         self.examined += 1;
         for (engine, version) in packages(env) {
-            if capyctl_config::registration::check_release_availability(engine).is_err() {
-                continue;
-            }
             let entry = entry(env, engine);
             if std::fs::symlink_metadata(&entry).is_err() {
                 continue;
             }
-            let custom = !super::verified_in_env(engine, &version, env);
+            let custom = !capyctl_config::registration::is_verified(engine, &version);
             self.found.push(Candidate {
                 engine,
                 version,

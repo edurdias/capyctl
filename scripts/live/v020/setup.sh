@@ -61,15 +61,13 @@ Setup (rented x86_64 VM only; approximately 60 minutes, downloads/installations 
      and the archive's own SHA256SUMS; install only bin/capyctl as bin/capyctl-old.
  11. Tracing rows run a loopback Python OTLP/HTTP protobuf receiver with the
      tracing environment's opentelemetry-proto; no collector binary is installed.
- 12. TensorRT-LLM is held out of 0.2.0. TR/P3-TENSORRT rows skip without
-     installing engines, CUDA 13.1/13.4, Open MPI or mpi4py.
- 13. Download pinned models concurrently with engine jobs. Record sanitized package
+ 12. Download pinned models concurrently with engine jobs. Record sanitized package
      freezes, RECORD/binary fingerprints, source commits, model lock and availability.
      Never save credentials, environment/command-line dumps, or dependency URLs.
      LC12 and LC18 are blocked until their historical qualification patches are
      regenerated against current main with zero fuzz. They provision no tools,
      source copies or qualification binaries.
- 14. Write all engine/model keys plus CUDA_HOME to engines.env; check installation
+ 13. Write all engine/model keys plus CUDA_HOME to engines.env; check installation
      artifacts exist. Setup does not claim live qualification or run inference.
 EOF
 }
@@ -632,12 +630,6 @@ v020_lmcache_builds() {
 }
 
 
-v020_trt_availability() {
-  "$V020/tools/bin/python" - "$EVIDENCE/$1.availability.json" "$2" "$3" <<'PY'
-import json,pathlib,sys
-pathlib.Path(sys.argv[1]).write_text(json.dumps({"available":sys.argv[2]=="true","reason":sys.argv[3]},sort_keys=True)+"\n")
-PY
-}
 
 v020_models() {
   local key needed=0
@@ -757,8 +749,7 @@ setup() (
     [TENSORFOLD_137]="$V020/engines/tensorfold-1.3.7" [TENSORFOLD_115]="$V020/engines/tensorfold-1.1.5"
     [TENSORFOLD_066]="$V020/engines/tensorfold-0.6.6-venv" [TENSORFOLD_100]=''
     [STRACE]="$V020/tools/strace-6.3"
-    [TENSORRT_LLM]='' [TRT_LLM]='' [TENSORRT_LLM_121]='' [TENSORRT_LLM_140RC3]=''
-    [CUDA_HOME]='' [CUDA_HOME_TRT121]='' [CUDA_HOME_TRT140RC3]=''
+    [CUDA_HOME]=''
     [MODEL_CHAT]="$V020/models/chat" [MODEL_CHAT_GGUF]="$V020/models/chat-gguf/Qwen3-4B-Q4_K_M.gguf"
     [MODEL_EMBED]="$V020/models/embed" [MODEL_EMBED_GGUF]="$V020/models/embed-gguf/Qwen3-Embedding-4B-Q8_0.gguf"
     [MODEL_EMBED8]="$V020/models/embed8" [MODEL_CLEF]="$V020/models/clef"
@@ -783,7 +774,7 @@ setup() (
     # Selected rows all skip: do not bootstrap even uv/CUDA/model tools.
     for key in "${!V020_PATHS[@]}"; do printf '%s=\n' "$key"; done >"$V020/engines.env"
     cp -- "$V020/engines.env" "$EVIDENCE/engines.env"
-    printf '%s\n' 'SETUP_OK (selected rows need no setup; held-out rows remain skips)'
+    printf '%s\n' 'SETUP_OK (selected rows need no setup)'
     return 0
   fi
   if [ -n "${ENGINES_FILE:-}" ]; then
@@ -819,19 +810,6 @@ PY
     done <"$overrides_file"
     rm -- "$overrides_file"
   fi
-  # A supplied legacy primary name selects the stable environment, not an
-  # additional installation. Explicit version-specific input takes precedence.
-  if [ -z "${V020_OVERRIDES[TENSORRT_LLM_121]:-}" ]; then
-    for key in TENSORRT_LLM TRT_LLM; do
-      if [ -n "${V020_OVERRIDES[$key]:-}" ]; then
-        V020_PATHS[TENSORRT_LLM_121]=${V020_PATHS[$key]}
-        V020_OVERRIDES[TENSORRT_LLM_121]=1
-        break
-      fi
-    done
-  fi
-  V020_PATHS[TENSORRT_LLM]=${V020_PATHS[TENSORRT_LLM_121]}
-  V020_PATHS[TRT_LLM]=${V020_PATHS[TENSORRT_LLM_121]}
   if [ "$(uname -m)" = aarch64 ]; then
     # The owner provisions approved lab engines separately. Even an unavailable
     # engine must have an explicit empty mapping; setup never upgrades a lab venv.
@@ -899,11 +877,6 @@ PY
     fi
   done
   [ "$failed" = 0 ] || exit 1
-  # TensorRT-LLM is held out of 0.2.0, including setup dependencies.
-  for key in TENSORRT_LLM_121 TENSORRT_LLM_140RC3; do
-    v020_trt_availability "$key" false 'TensorRT-LLM is held out of 0.2.0 (ADR 0038 owner decision 2026-11-11)'
-  done
-  printf '%s\n' 'TensorRT-LLM is held out of 0.2.0 (ADR 0038 owner decision 2026-11-11)' >"$EVIDENCE/tensorrt-availability.txt"
   # Artifact checks only; import/startup smokes never establish qualification.
   for key in "${!V020_PATHS[@]}"; do
     value=${!key}
@@ -935,9 +908,9 @@ pathlib.Path(sys.argv[1]).write_text(json.dumps(fingerprints,indent=2,sort_keys=
 PY
   {
     for key in VLLM_032 VLLM_033 EM6_VLLM VLLM_034 SGLANG_0522 SGLANG_0523 VLLM_034_TRACING SGLANG_0523_TRACING SGLANG_0523_SDK_FREE SGLANG_EDITABLE LMCACHE LMCACHE_SGLANG LLAMACPP TENSORFOLD_137 TENSORFOLD_115 TENSORFOLD_066 TENSORFOLD_100 \
-      TENSORRT_LLM TRT_LLM TENSORRT_LLM_121 TENSORRT_LLM_140RC3 STRACE \
+      STRACE \
       MODEL_CHAT MODEL_CHAT_GGUF MODEL_EMBED MODEL_EMBED_GGUF MODEL_EMBED8 MODEL_CLEF MODEL_CLEF_GGUF MODEL_TENSORFOLD \
-      CUDA_HOME CUDA_HOME_TRT121 CUDA_HOME_TRT140RC3; do
+      CUDA_HOME; do
       printf '%s=%s\n' "$key" "${!key}"
     done
   } >"$V020/engines.env.part"

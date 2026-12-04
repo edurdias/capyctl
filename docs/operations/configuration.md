@@ -249,7 +249,6 @@ model:
   draft: {http: {url: https://example.com/draft.tar, sha256: <64 hex>, archive: tar}}
 ```
 
-
 `speculation: off` is an optional deployment-only field. It declares real
 no-speculation intent, including built-in MTP: a `model.draft` or enabling
 engine argument in either the deployment or the runtime profile is a conflict,
@@ -275,7 +274,7 @@ does not confer quality approval or change a running deployment.
 
 These describe the role's own engine installation. One executable is published
 as the runtime profile `local`; several as `local-vllm`, `local-sglang`,
-`local-tensorfold`, `local-llamacpp` and `local-tensorrt-llm`. On a
+`local-tensorfold` and `local-llamacpp`. On a
 host the profile is added to the document the host publishes, beside the
 profiles in `runtime_profiles` and the ones registered with `capyctl engine add`;
 a name stated twice is refused. The switches below apply to the `local`
@@ -288,7 +287,6 @@ block.
 | SGLang interpreter | `local_engine.sglang` | `--sglang-bin <path>` | `CAPYCTL_SGLANG_BIN` | none | host, standalone |
 | TensorFold executable (a 0.6 venv's `bin/tensorfold`, or a native release's `bin/tensorfold-native`) | `local_engine.tensorfold` | `--tensorfold-bin <path>` | `CAPYCTL_TENSORFOLD_BIN` | none | host, standalone |
 | llama.cpp `llama-server` binary | `local_engine.llamacpp` | `--llamacpp-bin <path>` | `CAPYCTL_LLAMACPP_BIN` | none | host, standalone |
-| TensorRT-LLM `trtllm-serve` (not supported) | `local_engine.tensorrt-llm` | `--tensorrt-llm-bin <path>` | `CAPYCTL_TENSORRT_LLM_BIN` | none | host, standalone |
 | Build fingerprint | `local_engine.build_fingerprint` | `--engine-fingerprint <text>` | `CAPYCTL_ENGINE_FINGERPRINT` | what `<engine> --version` prints | host, standalone |
 | Host-fixed vLLM arguments | `local_engine.args` (a list) | `--engine-args "<args>"` | `CAPYCTL_ENGINE_ARGS` (space-separated) | none | host, standalone |
 | KV cache of generated deployments | `local_engine.kv_cache` | `--kv-cache <size>` | `CAPYCTL_KV_CACHE_BYTES` | `16GiB` (unified), sized from the GPU (discrete) | standalone |
@@ -298,18 +296,6 @@ block.
 | CapyCTL's runtime directory | `runtime_dir` | `--runtime-dir <dir>` | `CAPYCTL_RUNTIME_DIR` | the managed copy in `<state dir>/runtime` | host, standalone |
 | Engine port range (loopback) | `resource_policy.endpoint_port_range` (`start`, `end`) | `--engine-ports <start-end>` | `CAPYCTL_ENGINE_PORTS` (`CAPYCTL_STANDALONE_ENGINE_PORTS` still read, with a warning) | `8100-8199` | host, standalone |
 | CUDA toolkit for engine kernel builds (vLLM's FlashInfer, TensorFold's first start) | `local_engine.cuda_home` | `--cuda-home <dir>` | `CAPYCTL_CUDA_HOME` | none (the engine PATH stays minimal) | host, standalone |
-
-TensorRT-LLM is not supported by CapyCTL.
-Explicit flags, environment variables and `local_engine`
-document settings refuse `engine_unavailable_in_release:tensorrt_llm`
-before probing or fingerprinting. CapyCTL requires its single-process mode,
-which leaves `/metrics` iteration statistics empty in 1.2.1 and 1.4.0rc3;
-the KV pool therefore cannot be proven. Historical profiles in
-`engines.yaml` or host `runtime_profiles` are skipped at start, publication
-and reload with a warning naming the profile and
-`capyctl engine remove <name>`; other profiles continue. A deployment naming
-such a profile receives the same refusal. Files and stored engine kinds
-remain readable and are not rewritten.
 
 A host generates no deployment of its own, so `--kv-cache` exists only on
 `start standalone`; on a host, `local_engine.kv_cache` is refused and each
@@ -481,7 +467,6 @@ the server shows `unauthorized`, and the host log names
 See the [fixed-share memory analysis](../design/adr/0014-deployment-engine-configuration.md#amendment-a25-a-fixed-engine-memory-share-264)
 for engine-source semantics and the qualification boundary.
 
-
 On a discrete GPU, a deployment's `engine_config.memory.request` is the card
 memory the engine may use (the weights, the KV cache and a margin of the
 weights x 0.10), and the card is charged it plus 1.25 GiB for the engine's CUDA
@@ -513,8 +498,7 @@ SGLang use the lighter conservative `weights × 2.25` per worker plus that
 overhead: their safetensors loaders map files, but automatic loading can
 also deserialize PyTorch checkpoints, and weight bytes do not prove format.
 llama.cpp mmap retains the file-backed floor; without mmap it uses the
-2.25 factor in one loading process, even across cards. TensorRT-LLM uses
-the 2.25 factor; TensorFold keeps its required explicit resources.
+2.25 factor in one loading process, even across cards. TensorFold keeps its required explicit resources.
 The system charge is never below
 its existing steady charge; a parked CPU weight backup is not added twice.
 These are estimates, not per-format measurements. `validate config --host`
@@ -544,24 +528,6 @@ not set), `engine_config.kv_cache_dtype` (`f16` when not set) and the block
 directory); see [llama.cpp](../guide/engines.md#llamacpp). The role's own
 llama.cpp never parks, as a registered one does not, and is refused while
 `/etc/llama.cpp/config.ini` exists.
-
-The retained TensorRT-LLM implementation, not supported by CapyCTL, takes `engine_config.context_length`,
-`engine_config.max_concurrent_requests` (32 when not set), `dtype`,
-`kv_cache_dtype` (`auto` or `fp8`), `cuda_graphs`, `trust_remote_code` and the
-block `engine_config.tensorrt-llm`: `reasoning_parser`, `tool_call_parser`
-and `llm_api_options`, a mapping of LLM API arguments (at most 64 KiB as JSON,
-lower-case keys) that CapyCTL merges into the configuration file it writes.
-A key CapyCTL renders or keeps off is refused at deploy time and again at
-launch; see [Engine options](../guide/engine-flags.md#the-configuration-file).
-The role's own TensorRT-LLM never parks and runs on one GPU, as a registered
-one does.
-
-A TensorRT-LLM profile, from `engine add` or written in `runtime_profiles`,
-may carry `companions`: a mapping from the distributions `torch`, `tensorrt`,
-`flashinfer-python`, `transformers` and `mpi4py` to the versions the version
-check read (1–128 printable characters each). Any other name, or the field on
-a profile of another engine, is refused. A TensorRT-LLM version is verified
-only beside the `torch` build its entry names, read from `companions`.
 
 A vLLM deployment on a discrete GPU gets `--gpu-memory-utilization` from its
 memory request: the request's share of the card, rounded up to ten-billionths
