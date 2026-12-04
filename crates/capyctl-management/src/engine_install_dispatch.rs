@@ -491,6 +491,11 @@ async fn reconcile_removal(
         EngineInstallUsage::default(),
     )
     .await?;
+    if value.get("job").unwrap_or(&value)["state"] == "pending" {
+        // Lock contention proves no end state and must not replace recorded
+        // memory or disk accounting with an incomplete observation.
+        return Ok(false);
+    }
     settle(owner.clone(), host.clone(), value.clone(), inspections).await?;
     let job = value.get("job").unwrap_or(&value);
     if job["state"] == "uninstalled" && job["charged"].as_bool() == Some(false) {

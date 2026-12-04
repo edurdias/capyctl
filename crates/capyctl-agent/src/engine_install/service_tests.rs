@@ -1896,3 +1896,93 @@ async fn failed_status_stays_inline_when_staging_is_busy_or_full() {
         drop(held);
     }
 }
+
+#[tokio::test]
+async fn contended_admission_refuses_controls_and_leaves_reconciliation_pending() {
+    let fixture = Fixture::new().await;
+    let dir = state(&fixture.target).unwrap();
+    let snapshot = Directory::open(&snapshot_path(&fixture.target, fixture.operation())).unwrap();
+    let held = Lock::acquire(&snapshot, Path::new(".start.lock"), true)
+        .unwrap()
+        .unwrap();
+    for request in [
+        Request::Start {
+            operation_id: Some(fixture.operation().into()),
+            digest: fixture.digest().into(),
+            confirm_name: "tensorfold".into(),
+            spec_digest: None,
+            files: None,
+        },
+        Request::Status {
+            operation_id: fixture.operation().into(),
+        },
+        Request::Cancel {
+            operation_id: fixture.operation().into(),
+        },
+    ] {
+        let refusal = tokio::time::timeout(
+            Duration::from_millis(100),
+            handle(
+                &fixture.target,
+                "host-a",
+                fixture.host.clone(),
+                request,
+                None,
+            ),
+        )
+        .await
+        .expect("a busy lock must not retain an administration slot")
+        .unwrap_err();
+        assert_eq!(admin_error(refusal).code, "installation_in_use");
+    }
+    let pending = reconcile_uninstall(
+        &fixture.target,
+        &dir,
+        "host-a",
+        fixture.operation(),
+        fixture.digest(),
+    )
+    .unwrap();
+    assert_eq!(pending["state"], "pending");
+    assert_eq!(pending["uninstall_pending"], true);
+    drop(held);
+    let retained = reconcile_uninstall(
+        &fixture.target,
+        &dir,
+        "host-a",
+        fixture.operation(),
+        fixture.digest(),
+    )
+    .unwrap();
+    assert_eq!(retained["uninstall_pending"], false);
+}
+
+#[tokio::test]
+async fn contended_install_root_refuses_start_and_uninstall_without_waiting() {
+    let fixture = Fixture::new().await;
+    let root = super::super::root(&fixture.host).unwrap();
+    let _held = Lock::acquire(&root, Path::new(".lock"), true)
+        .unwrap()
+        .unwrap();
+    let refused = tokio::time::timeout(
+        Duration::from_millis(100),
+        start(
+            &fixture.target,
+            &state(&fixture.target).unwrap(),
+            "host-a",
+            fixture.worker(),
+            Some(fixture.operation()),
+            fixture.digest(),
+            "tensorfold",
+        ),
+    )
+    .await
+    .expect("root contention must not retain the start reply")
+    .unwrap_err();
+    assert_eq!(admin_error(refused).code, "installation_busy");
+    let refused = fixture
+        .worker()
+        .uninstall(fixture.operation(), fixture.digest(), &Usage::default())
+        .unwrap_err();
+    assert_eq!(admin_error(refused).code, "installation_busy");
+}

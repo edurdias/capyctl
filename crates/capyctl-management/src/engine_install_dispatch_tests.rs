@@ -630,7 +630,7 @@ async fn cancel_before_start_closes_operation_without_replay() {
 #[tokio::test]
 async fn reopened_server_retains_charge_until_host_restart_resolves_it() {
     let (temp, owner) = owner();
-    let (_inspection_tasks, inspections) = inspections();
+    let (inspection_tasks, inspections) = inspections();
     policy(&owner);
     admit(
         owner.clone(),
@@ -641,10 +641,13 @@ async fn reopened_server_retains_charge_until_host_restart_resolves_it() {
     )
     .await
     .unwrap();
+    inspection_tasks.join(Duration::from_secs(1)).await;
+    drop(inspections);
     drop(owner);
     let owner = Arc::new(Mutex::new(
         OwnedCoordinatorState::open(temp.path()).unwrap(),
     ));
+    let (_inspection_tasks, inspections) = self::inspections();
     let online = Arc::new(Mutex::new(false));
     let state = online.clone();
     let transport: Transport = Arc::new(move |request, _| {
@@ -1195,4 +1198,76 @@ async fn shutdown_interrupts_initial_recovery_backoff_and_releases_ownership() {
     assert_eq!(tasks.join(Duration::from_millis(50)).await, 0);
     drop(owner);
     OwnedCoordinatorState::open(temp.path()).unwrap();
+}
+
+#[tokio::test]
+async fn pending_removal_does_not_settle_memory_or_disk_reservations() {
+    let (_temp, owner) = owner();
+    let (_tasks, inspections) = inspections();
+    policy(&owner);
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let before = {
+        let owner = owner.lock().unwrap();
+        let now = capyctl_protocol::now_unix_ms();
+        owner
+            .store()
+            .record_engine_install_observations(
+                "host-a",
+                &[MemoryObservation {
+                    domain: "system".into(),
+                    capacity_bytes: 1000,
+                    available_bytes: 1000,
+                    sampled_at_ms: now,
+                    outside_processes: None,
+                }],
+                10000,
+                now,
+            )
+            .unwrap();
+        owner
+            .store()
+            .reserve_engine_install("host-a", "held", 300, 1000)
+            .unwrap();
+        owner
+            .store()
+            .claim_engine_uninstall(
+                "host-a",
+                "held",
+                std::path::Path::new("/home/me/install"),
+                &digest,
+            )
+            .unwrap();
+        owner.store().engine_install_charges("host-a").unwrap()
+    };
+    let confirmed = digest.clone();
+    let transport: Transport = Arc::new(move |_, _| {
+        let digest = confirmed.clone();
+        Box::pin(async move {
+            Ok(
+                json!({"operation_id":"held","host_id":"host-a","digest":digest,
+                "state":"pending","charged":true,"uninstall_pending":true}),
+            )
+        })
+    });
+    assert!(!reconcile_removal(
+        owner.clone(),
+        "host-a".into(),
+        "held".into(),
+        transport,
+        &inspections
+    )
+    .await
+    .unwrap());
+    let owner = owner.lock().unwrap();
+    assert_eq!(
+        owner.store().engine_install_charges("host-a").unwrap(),
+        before
+    );
+    assert_eq!(
+        owner
+            .store()
+            .pending_engine_uninstall_digest("host-a", "held")
+            .unwrap(),
+        Some(digest)
+    );
 }

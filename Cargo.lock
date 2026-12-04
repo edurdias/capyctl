@@ -501,6 +501,7 @@ dependencies = [
  "hex",
  "http-body-util",
  "libc",
+ "nix",
  "rand_core 0.6.4",
  "reqwest",
  "rusqlite",

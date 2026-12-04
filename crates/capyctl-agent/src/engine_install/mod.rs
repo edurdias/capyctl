@@ -287,7 +287,7 @@ impl Worker {
         spec::validate_tool_directories(&host, unsafe { libc::geteuid() }, plan.mode)
             .map_err(|e| Error::refuse(e.to_string()))?;
         let root = root(&host)?;
-        let _root_lock = Lock::acquire(&root, Path::new(".lock"), false)?
+        let _root_lock = Lock::acquire(&root, Path::new(".lock"), true)?
             .ok_or_else(|| Error::refuse("install_root_busy"))?;
         let relative = Path::new(operation);
         // Repeat lookup under the admission lock; another request may have won.
@@ -327,7 +327,7 @@ impl Worker {
         root.create_dir(relative)?;
         let dir = safe_fs::Directory::open(&directory)?;
         dir.write(Path::new(".lock"), b"")?;
-        let _lock = Lock::acquire(&dir, Path::new(".lock"), false)?
+        let _lock = Lock::acquire(&dir, Path::new(".lock"), true)?
             .ok_or_else(|| Error::refuse("operation_busy"))?;
         let mut job = Job {
             schema_version: 1,
@@ -1439,7 +1439,7 @@ impl Worker {
         token(operation)?;
         let root = root(&self.host)
             .map_err(|e| Error::refuse(format!("uninstall_preflight_failed: {e}")))?;
-        let _root_lock = Lock::acquire(&root, Path::new(".lock"), false)
+        let _root_lock = Lock::acquire(&root, Path::new(".lock"), true)
             .map_err(|e| Error::refuse(format!("uninstall_preflight_failed: {e}")))?
             .ok_or_else(|| Error::refuse("install_root_busy"))?;
         let dir = safe_fs::Directory::open(&self.host.install_root.join(operation))

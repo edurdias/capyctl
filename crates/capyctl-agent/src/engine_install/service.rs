@@ -1007,12 +1007,8 @@ async fn start(
         return Err(Error::refuse("confirmation_required"));
     }
     let snapshot = Directory::open(&snapshot_path(target, &preview.operation_id))?;
-    let _admission = loop {
-        if let Some(lock) = Lock::acquire(&snapshot, Path::new(".start.lock"), true)? {
-            break lock;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    };
+    let _admission = Lock::acquire(&snapshot, Path::new(".start.lock"), true)?
+        .ok_or_else(|| Error::refuse("installation_in_use"))?;
     match snapshot.read(Path::new("abandoned"), 128) {
         Ok(_) => return Ok(abandoned_value(&preview)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -1388,12 +1384,8 @@ async fn handle(
             }
             let preview = load_preview(target, &dir, host_id, Some(&operation_id), None)?;
             let snapshot = Directory::open(&snapshot_path(target, &operation_id))?;
-            let _admission = loop {
-                if let Some(lock) = Lock::acquire(&snapshot, Path::new(".start.lock"), true)? {
-                    break lock;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            };
+            let _admission = Lock::acquire(&snapshot, Path::new(".start.lock"), true)?
+                .ok_or_else(|| Error::refuse("installation_in_use"))?;
             let worker = worker(preview.plan.host.clone())?;
             // SPEC §15.3 / ADR 0044 §4: only a host-verified end releases a
             // charge. Close admission durably before reporting never-started,
@@ -1497,7 +1489,7 @@ async fn handle(
         Request::ReconcileUninstall {
             operation_id,
             digest,
-        } => reconcile_uninstall(target, &dir, host_id, &operation_id, &digest).await,
+        } => reconcile_uninstall(target, &dir, host_id, &operation_id, &digest),
         Request::UninstallPreview { operation_id } => {
             super::token(&operation_id)?;
             let usage = usage
@@ -1644,7 +1636,7 @@ async fn handle(
     with_staging(result?, &dir)
 }
 
-async fn reconcile_uninstall(
+fn reconcile_uninstall(
     target: &Target,
     dir: &Directory,
     host_id: &str,
@@ -1655,11 +1647,13 @@ async fn reconcile_uninstall(
         .ok_or_else(|| Error::refuse("confirmation_stale"))?;
     let preview = load_preview(target, dir, host_id, Some(operation), None)?;
     let snapshot = Directory::open(&snapshot_path(target, operation))?;
-    let _admission = loop {
-        if let Some(lock) = Lock::acquire(&snapshot, Path::new(".start.lock"), true)? {
-            break lock;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+    let Some(_admission) = Lock::acquire(&snapshot, Path::new(".start.lock"), true)? else {
+        // A controller timeout cannot cancel a dispatched host operation.
+        // Return its administration slot now; the inspector owns retries.
+        return Ok(json!({
+            "operation_id":operation,"host_id":host_id,"digest":digest,
+            "state":"pending","charged":true,"uninstall_pending":true,
+        }));
     };
     if let Some(removed) = tombstone(dir, host_id, operation)? {
         return Ok(removed.value());

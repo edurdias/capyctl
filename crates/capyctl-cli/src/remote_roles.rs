@@ -1188,6 +1188,8 @@ async fn serve_server(
         _ = signals.recv() => None,
     };
     if let Some(result) = failed {
+        admission.close();
+        stop.send_replace(true);
         listeners.abort();
         queue_limits.join().await;
         supervision

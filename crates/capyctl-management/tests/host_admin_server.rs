@@ -292,6 +292,14 @@ impl Harness {
     }
 
     async fn agent(&self, execution: Option<Arc<dyn SessionExecution>>) -> Agent {
+        self.agent_with_admin(execution, |handler| handler).await
+    }
+
+    async fn agent_with_admin(
+        &self,
+        execution: Option<Arc<dyn SessionExecution>>,
+        wrap: impl FnOnce(Arc<dyn HostAdminHandler>) -> Arc<dyn HostAdminHandler>,
+    ) -> Agent {
         let dir = directory();
         std::fs::create_dir(dir.path().join("etc")).unwrap();
         let document = dir.path().join("etc/host.yaml");
@@ -320,7 +328,11 @@ impl Harness {
             updates.clone(),
             journal.clone(),
         );
-        updates.serve_host_admin(host_service(dir.path(), control.clone(), self.host.clone()));
+        updates.serve_host_admin(wrap(host_service(
+            dir.path(),
+            control.clone(),
+            self.host.clone(),
+        )));
         let (stop, shutdown) = tokio::sync::watch::channel(false);
         let identity =
             PendingEnrollment::load(&IdentityDirectory::open(self.identity_dir.path()).unwrap())
@@ -1244,4 +1256,218 @@ async fn installer_recovery_gates_retry_but_not_reads_until_consent_is_reconcile
     let (status, result) = retry.await.unwrap();
     assert_eq!(status, 409, "{result}");
     assert_eq!(result["error"]["code"], "confirmation_stale", "{result}");
+}
+
+#[tokio::test]
+async fn held_installation_lock_does_not_exhaust_remote_administration_slots() {
+    const CHILD: &str = "CAPYCTL_REMOTE_INSTALL_LOCK_CHILD";
+    const TEST: &str = "held_installation_lock_does_not_exhaust_remote_administration_slots";
+    if std::env::var_os(CHILD).is_none() {
+        let home = directory();
+        let tools = home.path().join("tools");
+        std::fs::create_dir(&tools).unwrap();
+        std::fs::set_permissions(&tools, std::fs::Permissions::from_mode(0o700)).unwrap();
+        capyctl_config::test_support::write_executable(
+            &tools.join("git"),
+            "#!/bin/sh\ncase \"$*\" in *--version*) printf 'git version 2.40.0\\n'; exit 0;; esac\nprintf 'fixture source preparation failed\\n'\nexit 23\n",
+            0o700,
+        )
+        .unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        for (key, _) in std::env::vars_os() {
+            if key.as_encoded_bytes().starts_with(b"CAPYCTL_") {
+                child.env_remove(key);
+            }
+        }
+        let output = child
+            .args(["--exact", TEST, "--nocapture"])
+            .env(CHILD, "1")
+            .env("HOME", home.path())
+            .env("XDG_DATA_HOME", home.path().join("data"))
+            .env("CAPYCTL_INSTALL_TOOL_DIRECTORIES", tools)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        return;
+    }
+
+    struct CompletedReconciliations {
+        inner: Arc<dyn HostAdminHandler>,
+        count: Arc<std::sync::atomic::AtomicUsize>,
+    }
+    impl HostAdminHandler for CompletedReconciliations {
+        fn handle(
+            self: Arc<Self>,
+            request: pb::HostAdminRequest,
+        ) -> capyctl_agent::host_admin_remote::ReplyFuture {
+            Box::pin(async move {
+                let reconcile = matches!(
+                    &request.op,
+                    Some(pb::host_admin_request::Op::EngineInstall(control))
+                        if serde_json::from_str::<Value>(&control.request_json).unwrap()["action"] == "reconcile_uninstall"
+                );
+                let reply = self.inner.clone().handle(request).await;
+                if reconcile {
+                    self.count.fetch_add(1, Ordering::SeqCst);
+                }
+                reply
+            })
+        }
+    }
+    async fn install(target: &Target, host: &str, request: Value) -> Value {
+        capyctl_agent::engine_install::service::execute_with_usage(
+            target,
+            host,
+            request,
+            capyctl_agent::engine_install::Usage::default(),
+        )
+        .await
+        .unwrap()
+    }
+    let h = Harness::enrolled().await;
+    let rounds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = rounds.clone();
+    let mut a = h
+        .agent_with_admin(None, move |inner| {
+            Arc::new(CompletedReconciliations {
+                inner,
+                count: observed,
+            })
+        })
+        .await;
+    let target = Target {
+        role_document: a.document.clone(),
+        kind: RoleKind::Host,
+        engines: capyctl_config::test_support::host_engines_path(&a.document),
+        state_dir: a.dir.path().join("state"),
+        socket: a
+            .dir
+            .path()
+            .join("state")
+            .join(capyctl_agent::control_socket::SOCKET_NAME),
+    };
+    // A real admitted job fails before network or compiler execution.
+    let bytes = serde_json::to_vec(&json!({
+        "schema_version":1,"kind":"engine_install","engine":"tensorfold",
+        "platform":{"os":std::env::consts::OS,"arch":std::env::consts::ARCH},
+        "source":{"git":"https://fixture.invalid/repo.git","commit":"a".repeat(40)},
+        "build":{
+            "backend":"cmake","cmake":{"build_type":"Release"},
+            "tools":[{"name":"cmake","version":"3.25.1"}],
+            "limits":{"memory":"64MiB","swap":"0GiB","cpus":1,"timeout":"5s","disk":"16MiB","processes":32}
+        }
+    })).unwrap();
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    install(&target, &h.host, json!({"action":"upload","digest":digest,"offset":0,"hex":hex::encode(bytes),"complete":true})).await;
+    let preview = install(
+        &target,
+        &h.host,
+        json!({"action":"preview","spec_digest":digest,"files":[]}),
+    )
+    .await;
+    let operation = preview["operation_id"].as_str().unwrap();
+    install(&target, &h.host, json!({"action":"start","operation_id":operation,"digest":preview["digest"],"confirm_name":"tensorfold"})).await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let status = install(
+                &target,
+                &h.host,
+                json!({"action":"status","operation_id":operation}),
+            )
+            .await;
+            if status["state"] == "failed" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let consent = install(
+        &target,
+        &h.host,
+        json!({"action":"uninstall_preview","operation_id":operation}),
+    )
+    .await;
+    let removal_digest = consent["digest"].as_str().unwrap();
+    h.state
+        .lock()
+        .unwrap()
+        .store()
+        .claim_engine_uninstall(
+            &h.host,
+            operation,
+            Path::new(preview["destination"].as_str().unwrap()),
+            removal_digest,
+        )
+        .unwrap();
+    let snapshot = target
+        .state_dir
+        .join("engine-install-service/previews")
+        .join(operation);
+    let consent_path = snapshot.join("uninstall-preview.json");
+    let before = std::fs::read(&consent_path).unwrap();
+    let held = nix::fcntl::Flock::lock(
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(snapshot.join(".start.lock"))
+            .unwrap(),
+        nix::fcntl::FlockArg::LockExclusiveNonblock,
+    )
+    .unwrap();
+    let source = RemoteHostAdmin::new(h.state.clone(), h.sessions.clone(), h.inspections.spawner());
+    source.resume_installations();
+    let router = host_admin::router(source).layer(Extension(Principal::Admin));
+    // More completed watcher rounds than the host's entire administration
+    // budget must still leave unrelated, pre-existing administration usable.
+    eventually(|| rounds.load(Ordering::SeqCst) > capyctl_agent::host_admin_remote::MAX_RUNNING)
+        .await;
+    let env = vllm_env(&a.dir.path().join("ordinary/vllm-env"));
+    let query = format!(
+        "{}?path={}",
+        host_uri(&h.host, "/engines/detected"),
+        a.dir.path().join("ordinary").display()
+    );
+    let (status, detected) = http(&router, "GET", &query, None).await;
+    assert_eq!(status, 200, "{detected}");
+    assert!(detected["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|candidate| candidate["env"] == json!(env)));
+    assert_eq!(
+        h.state
+            .lock()
+            .unwrap()
+            .store()
+            .pending_engine_uninstall_digest(&h.host, operation)
+            .unwrap()
+            .as_deref(),
+        Some(removal_digest)
+    );
+    assert_eq!(std::fs::read(&consent_path).unwrap(), before);
+    let (status, refused) = http(
+        &router,
+        "POST",
+        &host_uri(&h.host, &format!("/engine-installs/{operation}/uninstall")),
+        Some(json!({"digest":removal_digest,"confirm_name":operation})),
+    )
+    .await;
+    assert_eq!(status, 409, "{refused}");
+    assert_eq!(refused["error"]["code"], "installation_busy");
+    drop(held);
+    eventually(|| {
+        h.state
+            .lock()
+            .unwrap()
+            .store()
+            .pending_engine_uninstall_digest(&h.host, operation)
+            .unwrap()
+            .is_none()
+    })
+    .await;
+    let revoked: Value = serde_json::from_slice(&std::fs::read(consent_path).unwrap()).unwrap();
+    assert_eq!(revoked["denied"], true);
+    a.stop().await;
 }
