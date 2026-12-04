@@ -30,13 +30,20 @@ reports `confirmation_required`; an unknown or changed plan reports
 A cancelled preview that never created an installation has nothing to uninstall
 and reports `operation_not_found`.
 
+Failed-job status includes the recorded command phase, program name and exit
+code or signal, without arguments or environment values. It names the job's
+log on the executing host and returns a redacted tail of at most 64 KiB in text
+and JSON output. Log reads use the engine-log export's bounds and redaction,
+and refuse replaced links. Missing or unreadable logs are reported separately
+without hiding the job's outcome. Earlier jobs can lack command metadata.
+
 Build admission adds a separate owner to the real host resource ledger, using server-received fresh host observations, the host's selected memory policy and existing deployment commitments. It never evicts models or stacks a second host build charge behind an uncertain operation. A status watchdog reconciles the same operation after disconnect or role restart. A never-started operation is abandoned under the host start lock before its charge is released, so a delayed start cannot run after settlement. A confirmation typo neither consumes consent nor releases another request's reservation. Standard-mode fallback still cannot enforce a memory overrun.
 
 Uninstall checks real retained bindings and process usage, serializes with local registration and fences new store bindings while deletion is outstanding. Definitive host refusals release the fence only after digest-bound host reconciliation prevents a delayed confirmation from deleting the retained installation. Lost replies and partial deletion retain it. A fenced host may reconnect for reconciliation without granting placement authority; publication can retry after the fence is cleared. Preview and confirmation verify the receipt manifest and bounded path/size/symlink metadata on the blocking pool, not a new hash of every installed byte. Traversal and deletion have explicit entry, size and five-second bounds.
 
 The ledger covers build memory and planned/retained receipt-owned disk bytes. Transient staging is bounded to 256 MiB and 8192 entries. Orphan transfers/results and unused preview payloads expire after 24 hours; unused previews are abandoned under the start lock before expiry, and charged or uncertain jobs keep their inputs. Durable consent, abandonment and removal records remain outside the transient quota, with their bytes reported and counted against observed filesystem headroom. Full receipts remain host-local; the API returns identified receipt summaries and transfers large previews as bounded digest-verified result chunks.
 
-No real engine or live machine was changed. Live qualification must still prove real pinned-wheel and patched-source installs, pinned submodules and binary-only dependencies, actual interpreter/tool prerequisites, complete provenance and output inspection, enforced limits and warned fallback, and bounded cold JIT. S4 additionally needs standalone and server-plus-host lost-response/reconnect checks, cancellation with verified charge release, separate registration approval/publication, in-use uninstall, and side-by-side upgrade/rollback. CPU fixtures are not engine qualification.
+Live qualification must still prove real pinned-wheel and patched-source installs, pinned submodules and binary-only dependencies, actual interpreter/tool prerequisites, complete provenance and output inspection, enforced limits and warned fallback, and bounded cold JIT. S4 additionally needs standalone and server-plus-host lost-response/reconnect checks, cancellation with verified charge release, separate registration approval/publication, in-use uninstall, and side-by-side upgrade/rollback. CPU fixtures are not engine qualification.
 
 Under SPEC §15.3 and ADR 0044, same-user standard build code can forge both the
 outside completion record and receipt/preview records. These records establish

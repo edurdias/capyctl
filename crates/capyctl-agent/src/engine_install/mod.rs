@@ -102,6 +102,39 @@ pub struct Receipt {
     pub result: State,
     pub settings: BTreeMap<String, String>,
 }
+
+/// Closed command context, never argv or environment values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandPhase {
+    PrerequisiteCheck,
+    SourcePreparation,
+    Build,
+    OutputInspection,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandDiagnostic {
+    pub phase: CommandPhase,
+    pub program: String,
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
+}
+
+fn diagnostic_program(program: &str) -> String {
+    let name = Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| {
+            !name.is_empty()
+                && name.len() <= 128
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-+".contains(&byte))
+        })
+        .unwrap_or("unknown");
+    capyctl_adapters::engine_log::LogRedactor::new().redact(name)
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Job {
     pub schema_version: u32,
@@ -120,6 +153,8 @@ pub struct Job {
     pub spawn_pending: bool,
     #[serde(default)]
     pub scope: Option<limits::ScopeIdentity>,
+    #[serde(default)]
+    pub command: Option<CommandDiagnostic>,
 }
 #[derive(Clone, Default)]
 pub struct Cancellation(Arc<AtomicBool>);
@@ -310,6 +345,7 @@ impl Worker {
             owner: process::Identity::read(std::process::id())?,
             spawn_pending: false,
             scope: None,
+            command: None,
         };
         dir.write(Path::new("plan.json"), &serde_json::to_vec(&plan)?)?;
         persist(&dir, &job)?;
@@ -751,7 +787,18 @@ impl Worker {
                 .iter()
                 .any(|argument| argument == spec::WHEEL_METADATA_INSPECTION);
             runner
-                .run(&invocation.argv, &invocation.cwd, &invocation.env)
+                .run(
+                    if inspecting_wheel {
+                        CommandPhase::OutputInspection
+                    } else if is_source_command {
+                        CommandPhase::SourcePreparation
+                    } else {
+                        CommandPhase::Build
+                    },
+                    &invocation.argv,
+                    &invocation.cwd,
+                    &invocation.env,
+                )
                 .await
                 .map_err(|error| {
                     if inspecting_wheel {
@@ -813,7 +860,12 @@ impl Worker {
                 inspection
             };
             runner
-                .run(&inspection.argv, &inspection.cwd, &inspection.env)
+                .run(
+                    CommandPhase::OutputInspection,
+                    &inspection.argv,
+                    &inspection.cwd,
+                    &inspection.env,
+                )
                 .await?;
         }
         let output = if plan.spec.build.backend == Backend::PythonWheel {
@@ -873,6 +925,7 @@ impl Worker {
         let cwd = runner.job.directory.clone();
         runner
             .run(
+                CommandPhase::SourcePreparation,
                 &git_args([
                     "init".into(),
                     "--bare".into(),
@@ -925,9 +978,12 @@ impl Worker {
                 format!("http.curloptResolve={hostname}:{port}:{address}"),
             ],
         );
-        runner.run(&fetch, &staging, &env).await?;
+        runner
+            .run(CommandPhase::SourcePreparation, &fetch, &staging, &env)
+            .await?;
         runner
             .run(
+                CommandPhase::SourcePreparation,
                 &git_args([
                     "update-ref".into(),
                     "refs/heads/selected".into(),
@@ -939,6 +995,7 @@ impl Worker {
             .await?;
         runner
             .run(
+                CommandPhase::SourcePreparation,
                 &git_args([
                     "bundle".into(),
                     "create".into(),
@@ -991,7 +1048,12 @@ impl Worker {
                 invocation
             };
             runner
-                .run(&invocation.argv, &invocation.cwd, &invocation.env)
+                .run(
+                    CommandPhase::PrerequisiteCheck,
+                    &invocation.argv,
+                    &invocation.cwd,
+                    &invocation.env,
+                )
                 .await?;
             let observed = String::from_utf8_lossy(&runner.last_output)
                 .trim()
@@ -1035,7 +1097,12 @@ impl Worker {
                 invocation
             };
             runner
-                .run(&invocation.argv, &invocation.cwd, &invocation.env)
+                .run(
+                    CommandPhase::PrerequisiteCheck,
+                    &invocation.argv,
+                    &invocation.cwd,
+                    &invocation.env,
+                )
                 .await?;
             let observed = String::from_utf8_lossy(&runner.last_output)
                 .trim()
@@ -1067,7 +1134,12 @@ impl Worker {
                 invocation
             };
             runner
-                .run(&invocation.argv, &invocation.cwd, &invocation.env)
+                .run(
+                    CommandPhase::PrerequisiteCheck,
+                    &invocation.argv,
+                    &invocation.cwd,
+                    &invocation.env,
+                )
                 .await?;
             let observed = String::from_utf8_lossy(&runner.last_output)
                 .trim()
@@ -1133,6 +1205,7 @@ impl Worker {
             owner: process::Identity::read(std::process::id())?,
             spawn_pending: true,
             scope: None,
+            command: None,
         })
     }
     /// A restart never replays a build. Missing ownership evidence retains charges.
@@ -1992,7 +2065,12 @@ async fn measure_source_git(
     let env = BTreeMap::from([("PATH".into(), path.clone())]);
     let cwd = runner.job.directory.clone();
     match runner
-        .run(&["git".into(), "--version".into()], &cwd, &env)
+        .run(
+            CommandPhase::PrerequisiteCheck,
+            &["git".into(), "--version".into()],
+            &cwd,
+            &env,
+        )
         .await
     {
         Ok(()) => {}

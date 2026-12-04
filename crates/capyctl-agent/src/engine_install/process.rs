@@ -1,5 +1,5 @@
 //! ADR 0044 §4: only owned process groups are stopped; uncertainty retains charges.
-use super::{Error, Job, Result, State};
+use super::{CommandPhase, Error, Job, Result, State};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -132,6 +132,7 @@ impl Runner<'_> {
 
     pub async fn run(
         &mut self,
+        phase: CommandPhase,
         argv: &[String],
         cwd: &Path,
         env: &BTreeMap<String, String>,
@@ -148,6 +149,12 @@ impl Runner<'_> {
         let (program, args) = argv
             .split_first()
             .ok_or_else(|| Error::refuse("empty_argv"))?;
+        self.job.command = Some(super::CommandDiagnostic {
+            phase,
+            program: super::diagnostic_program(program),
+            exit_code: None,
+            signal: None,
+        });
         let mut command = Command::new(program);
         command
             .args(args)
@@ -212,6 +219,12 @@ impl Runner<'_> {
         };
         let pid = child
             .id()
+            .filter(|pid| {
+                *pid > 1
+                    && *pid <= i32::MAX as u32
+                    // pre_exec made this unreaped child its group's leader.
+                    && unsafe { libc::getpgid(*pid as i32) } == *pid as i32
+            })
             .ok_or_else(|| Error::refuse("process_identity_unavailable"))?;
         let mut owned = OwnedGroup(Some(pid));
         let identity = match Identity::read(pid) {
@@ -367,6 +380,11 @@ impl Runner<'_> {
             self.job.process = None;
         }
         self.job.spawn_pending = false;
+        if let Some(command) = &mut self.job.command {
+            use std::os::unix::process::ExitStatusExt;
+            command.exit_code = status.code();
+            command.signal = status.signal();
+        }
         super::persist(self.dir, self.job)?;
         self.dir.write(Path::new("build.log"), &self.log)?;
         if let Some(reason) = failure {
@@ -403,7 +421,7 @@ impl Drop for OwnedGroup {
 /// Receipts detect this marker to disclose that the log digest covers retained
 /// diagnostics rather than complete command output (ADR 0044 §4).
 pub const LOG_TRUNCATION_MARKER: &[u8] = b"\n[capyctl: log truncated; head and tail retained]\n";
-const LOG_LIMIT: usize = 65536;
+const LOG_LIMIT: usize = capyctl_adapters::engine_log::TAIL_DEFAULT_BYTES;
 
 struct CaptureTask(tokio::task::JoinHandle<Vec<u8>>);
 impl Drop for CaptureTask {
@@ -474,7 +492,9 @@ fn redact(line: &[u8], oversized: bool, home: &Path, output: &mut Vec<u8>) {
     {
         "[redacted]".into()
     } else {
-        text.replace(home.to_string_lossy().as_ref(), "/home/me")
+        capyctl_adapters::engine_log::LogRedactor::new()
+            .redact(&text)
+            .replace(home.to_string_lossy().as_ref(), "/home/me")
     };
     append_window(output, text.as_bytes());
     append_window(output, b"\n");
@@ -689,6 +709,7 @@ mod tests {
                 charged: true, disk_bytes: 0, error: None, process: None,
                 owner: Identity::read(std::process::id()).unwrap(),
                 spawn_pending: false, scope: None,
+                command: None,
             };
             let mut runner = Runner {
                 job: &mut job, dir: &dir,
@@ -703,7 +724,7 @@ mod tests {
                 ("venv", vec!["python", "-I", "-m", "venv", "--without-pip", "venv"]),
             ] {
                 let argv: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
-                runner.run(&argv, &path, &env).await.unwrap();
+                runner.run(CommandPhase::Build, &argv, &path, &env).await.unwrap();
                 let report: serde_json::Value = serde_json::from_slice(
                     &dir.read(Path::new(&format!("environment-{kind}.json")), 65536).unwrap()
                 ).unwrap();

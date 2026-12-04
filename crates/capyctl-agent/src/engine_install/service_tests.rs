@@ -1792,3 +1792,37 @@ fn git_version_summary_accepts_only_measured_versions_or_fixed_tokens() {
     }
     assert_eq!(git_version_found("arbitrary /home/me/private"), "unknown");
 }
+
+// T58 / ADR 0044 §4: failed builds can replace files, but log export must
+// neither follow their links nor make status/settlement fail with native I/O.
+#[tokio::test]
+async fn failed_status_refuses_a_replaced_log_symlink() {
+    let fixture = Fixture::new().await;
+    start(
+        &fixture.target,
+        &state(&fixture.target).unwrap(),
+        "host-a",
+        fixture.worker(),
+        None,
+        fixture.digest(),
+        "tensorfold",
+    )
+    .await
+    .unwrap();
+    assert_eq!(fixture.terminal().await["state"], "installed");
+    let worker = fixture.worker();
+    let mut job = worker.inspect(fixture.operation()).unwrap();
+    job.state = State::Failed;
+    job.error = Some("command_failed".into());
+    let outside = fixture._home.path().join("outside-secret");
+    std::fs::write(&outside, "fixture-outside-secret").unwrap();
+    let log = job.directory.join("build.log");
+    std::fs::remove_file(&log).unwrap();
+    std::os::unix::fs::symlink(&outside, &log).unwrap();
+    let mut summary = job_value(&fixture.target, &worker, job, None).unwrap();
+    job_log(&worker, fixture.operation(), &mut summary);
+    assert_eq!(summary["error"], "command_failed");
+    assert_eq!(summary["log_status"], "unreadable");
+    assert!(summary.get("log_tail").is_none());
+    assert!(!summary.to_string().contains("fixture-outside-secret"));
+}

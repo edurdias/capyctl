@@ -1097,6 +1097,41 @@ fn git_version_found(message: &str) -> &str {
     }
 }
 
+fn job_log(worker: &Worker, operation: &str, value: &mut Value) {
+    if !matches!(
+        value["state"].as_str(),
+        Some("failed" | "cancelled" | "outcome_unknown")
+    ) {
+        return;
+    }
+    use capyctl_adapters::engine_log::{read_tail_file, TailError, TAIL_DEFAULT_BYTES};
+    let directory = worker.host.install_root.join(operation);
+    // Build code owns this tree. Never follow a replaced directory or log link,
+    // and never let diagnostic I/O prevent an authoritative status/settlement.
+    let tail = match Directory::open(&directory)
+        .and_then(|directory| directory.open_file(Path::new("build.log")))
+    {
+        Ok(file) => read_tail_file(file, TAIL_DEFAULT_BYTES),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(TailError::Missing),
+        Err(error) => Err(TailError::Unreadable(error.kind().to_string())),
+    };
+    match tail {
+        Ok(tail) => {
+            value["log_status"] = json!("served");
+            value["log_tail_truncated"] =
+                json!(tail.truncated || super::log_truncated(tail.text.as_bytes()));
+            value["log_tail"] = json!(tail.text);
+        }
+        Err(error) => {
+            value["log_status"] = json!(match error {
+                TailError::Missing => "missing",
+                TailError::Raw => "raw",
+                TailError::Unreadable(_) => "unreadable",
+            });
+        }
+    }
+}
+
 fn job_value(
     target: &Target,
     worker: &Worker,
@@ -1141,6 +1176,24 @@ fn job_value(
             None
         },
     });
+    if matches!(
+        job.state,
+        State::Failed | State::Cancelled | State::OutcomeUnknown
+    ) {
+        if let Some(command) = &job.command {
+            value["command"] = json!({
+                "phase":command.phase,
+                "program":super::diagnostic_program(&command.program),
+                "exit_code":command.exit_code,
+                "signal":command.signal,
+            });
+        }
+        value["log_path"] = json!(worker
+            .host
+            .install_root
+            .join(&job.operation_id)
+            .join("build.log"));
+    }
     if let Some(preview) = preview {
         value["digest"] = json!(preview.digest);
         value["host_id"] = json!(preview.host_id);
@@ -1355,6 +1408,7 @@ async fn handle(
                 worker.reconcile(&operation_id)?
             };
             let mut value = job_value(target, &worker, job, Some(&preview))?;
+            job_log(&worker, &operation_id, &mut value);
             value["uninstall_pending"] =
                 json!(snapshot.open_file(Path::new("uninstall-intent")).is_ok());
             Ok(value)

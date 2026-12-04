@@ -25,6 +25,7 @@ fn job(path: &Path) -> Job {
         owner: process::Identity::read(std::process::id()).unwrap(),
         spawn_pending: false,
         scope: None,
+        command: None,
     }
 }
 fn worker(home: &Path) -> Worker {
@@ -95,6 +96,7 @@ async fn owned_log_is_bounded_and_redacted() {
     };
     runner
         .run(
+            CommandPhase::Build,
             &[
                 "/usr/bin/python3".into(),
                 "-I".into(),
@@ -141,6 +143,7 @@ async fn cgroup_oom_stops_only_the_install_worker() {
     };
     let result = runner
         .run(
+            CommandPhase::Build,
             &[
                 "/usr/bin/python3".into(),
                 "-I".into(),
@@ -204,7 +207,12 @@ async fn strict_scope_denies_network_and_outside_writes() {
         last_output: Vec::new(),
     };
     runner
-        .run(&invocation.argv, &invocation.cwd, &invocation.env)
+        .run(
+            CommandPhase::Build,
+            &invocation.argv,
+            &invocation.cwd,
+            &invocation.env,
+        )
         .await
         .unwrap();
     assert_eq!(std::fs::read(outside).unwrap(), b"canary");

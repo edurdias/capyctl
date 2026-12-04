@@ -339,8 +339,24 @@ pub fn read_tail(path: &Path, max_bytes: usize) -> Result<EngineLogTail, TailErr
         return Err(TailError::Raw);
     }
     let limit = max_bytes.min(TAIL_MAX_BYTES);
-    let (bytes, mut truncated) = tail_bytes(path, limit)?;
-    let text = String::from_utf8_lossy(&bytes);
+    let (bytes, truncated) = tail_bytes(path, limit)?;
+    Ok(redact_tail(&bytes, truncated, limit))
+}
+
+/// The same bounded, redacted tail from an already validated file descriptor.
+/// Callers can enforce no-follow ownership rules before handing over the file.
+pub fn read_tail_file(
+    mut file: std::fs::File,
+    max_bytes: usize,
+) -> Result<EngineLogTail, TailError> {
+    let limit = max_bytes.min(TAIL_MAX_BYTES);
+    let (bytes, truncated) = read_end_file(&mut file, limit)
+        .map_err(|error| TailError::Unreadable(error.kind().to_string()))?;
+    Ok(redact_tail(&bytes, truncated, limit))
+}
+
+fn redact_tail(bytes: &[u8], mut truncated: bool, limit: usize) -> EngineLogTail {
+    let text = String::from_utf8_lossy(bytes);
     let redactor = LogRedactor::new();
     let mut lines: std::collections::VecDeque<String> =
         text.lines().map(|line| redactor.redact(line)).collect();
@@ -361,7 +377,7 @@ pub fn read_tail(path: &Path, max_bytes: usize) -> Result<EngineLogTail, TailErr
         text.push_str(&line);
         text.push('\n');
     }
-    Ok(EngineLogTail { text, truncated })
+    EngineLogTail { text, truncated }
 }
 
 /// Up to `limit` bytes from the end of the log, the rotated file first when
@@ -397,6 +413,10 @@ pub fn tail_bytes(path: &Path, limit: usize) -> Result<(Vec<u8>, bool), TailErro
 
 fn read_end(path: &Path, limit: usize) -> std::io::Result<(Vec<u8>, bool)> {
     let mut file = std::fs::File::open(path)?;
+    read_end_file(&mut file, limit)
+}
+
+fn read_end_file(file: &mut std::fs::File, limit: usize) -> std::io::Result<(Vec<u8>, bool)> {
     let len = file.metadata()?.len();
     let limit = limit as u64;
     let truncated = len > limit;

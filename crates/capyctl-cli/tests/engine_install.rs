@@ -767,8 +767,8 @@ async fn installs_refuses_overall_entry_limit_and_repeated_cursor() {
 }
 
 // T58 / ADR 0044 §§3–5: cross the real binary grammar, rendering, authenticated
-// management routes and host service. A failed offline download is intentional:
-// this tests durable admission and identifier handoff, not engine qualification.
+// management routes and host service. A failing fixture Git command proves
+// admission and safe diagnostics without upstream downloads or qualification.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn printed_preview_digest_can_confirm_through_the_real_management_path() {
     use serde_json::json;
@@ -779,6 +779,16 @@ async fn printed_preview_digest_can_confirm_through_the_real_management_path() {
         // The service reads role-owned HOME/XDG settings. Isolate those settings
         // in a fresh test process rather than mutate the parallel test runner.
         let root = support::safe_state_dir();
+        let tools = root.path().join("tools");
+        std::fs::create_dir(&tools).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tools, std::fs::Permissions::from_mode(0o700)).unwrap();
+        capyctl_config::test_support::write_executable(
+            &tools.join("git"),
+            "#!/bin/sh\ncase \"$*\" in *--version*) printf 'git version 2.40.0\\n'; exit 0;; esac\nprintf 'api_key=fixture-only-secret\\n'\nprintf 'https://fixture-user:fixture-pass@example.invalid/private?token=fixture-token\\n'\ni=0\nwhile [ \"$i\" -lt 4000 ]; do\n  printf 'diagnostic output padding 0123456789\\n'\n  i=$((i+1))\ndone\nprintf 'fixture source preparation failed: missing input\\n'\nexit 23\n",
+            0o700,
+        )
+        .unwrap();
         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
         support::isolate(&mut child);
         let result = child
@@ -786,6 +796,7 @@ async fn printed_preview_digest_can_confirm_through_the_real_management_path() {
             .env(CHILD, root.path())
             .env("HOME", root.path())
             .env("XDG_DATA_HOME", root.path().join("data"))
+            .env("CAPYCTL_INSTALL_TOOL_DIRECTORIES", &tools)
             .output()
             .unwrap();
         assert!(result.status.success(), "{result:?}");
@@ -803,10 +814,14 @@ async fn printed_preview_digest_can_confirm_through_the_real_management_path() {
     let original = json!({
         "schema_version":1,"kind":"engine_install","engine":"tensorfold",
         "platform":{"os":std::env::consts::OS,"arch":std::env::consts::ARCH},
-        "archive":{"url":"https://fixture.invalid/archive.tar","bytes":2048,"sha256":"a".repeat(64)},
-        "build":{"backend":"native_archive","limits":{
-            "memory":"64MiB","swap":"0GiB","cpus":1,"timeout":"1s","disk":"16MiB","processes":32
-        }}
+        "source":{"git":"https://fixture.invalid/repo.git","commit":"a".repeat(40)},
+        "build":{
+            "backend":"cmake","cmake":{"build_type":"Release"},
+            "tools":[{"name":"cmake","version":"3.25.1"}],
+            "limits":{
+                "memory":"64MiB","swap":"0GiB","cpus":1,"timeout":"5s","disk":"16MiB","processes":32
+            }
+        }
     })
     .to_string();
     std::fs::write(&file, &original).unwrap();
@@ -938,6 +953,51 @@ async fn printed_preview_digest_can_confirm_through_the_real_management_path() {
             assert_eq!(status["operation_id"], operation);
             if status["charged"] == false {
                 assert_eq!(status["state"], "failed", "{status}");
+                assert_eq!(status["error"], "command_failed", "{status}");
+                assert_eq!(
+                    status["command"],
+                    json!({"phase":"source_preparation","program":"git","exit_code":23,"signal":null})
+                );
+                assert_eq!(status["log_status"], "served");
+                assert_eq!(status["log_tail_truncated"], true);
+                let tail = status["log_tail"].as_str().unwrap();
+                assert!(tail.len() <= capyctl_adapters::engine_log::TAIL_DEFAULT_BYTES);
+                assert!(tail.contains("fixture source preparation failed: missing input"));
+                assert!(tail.contains("redacted"));
+                for secret in [
+                    "fixture-only-secret",
+                    "fixture-user",
+                    "fixture-pass",
+                    "fixture-token",
+                ] {
+                    assert!(!tail.contains(secret), "{tail}");
+                }
+                let log_path = Path::new(status["log_path"].as_str().unwrap());
+                assert_eq!(log_path.file_name().unwrap(), "build.log");
+                assert_eq!(log_path.parent().unwrap().file_name().unwrap(), operation);
+                let durable: Value = serde_json::from_slice(
+                    &std::fs::read(log_path.with_file_name("job.json")).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(durable["command"], status["command"]);
+                let text = success(run(&["engine", "install", "status", operation]));
+                for detail in [
+                    "source_preparation",
+                    "git",
+                    "23",
+                    "Build log tail (redacted):\n",
+                    "fixture source preparation failed: missing input",
+                ] {
+                    assert!(text.contains(detail), "{text}");
+                }
+                for secret in [
+                    "fixture-only-secret",
+                    "fixture-user",
+                    "fixture-pass",
+                    "fixture-token",
+                ] {
+                    assert!(!text.contains(secret), "{text}");
+                }
                 break;
             }
             assert!(Instant::now() < deadline, "{status}");

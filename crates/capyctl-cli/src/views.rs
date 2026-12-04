@@ -735,12 +735,23 @@ fn installer_record(title: &str, value: &Value) -> String {
     // handoff must remain visible in text just as in the complete JSON result.
     if let Some(fields) = value.as_object() {
         for (key, value) in fields {
+            if key == "log_tail" {
+                continue;
+            }
             detail = detail.row(key, value.to_string());
         }
     } else {
         detail = detail.row("result", value.to_string());
     }
-    detail.render()
+    let mut output = detail.render();
+    if let Some(tail) = value["log_tail"].as_str() {
+        output.push_str("\nBuild log tail (redacted):\n");
+        output.push_str(tail);
+        if !output.ends_with('\n') {
+            output.push('\n');
+        }
+    }
+    output
 }
 #[cfg(test)]
 mod tests {

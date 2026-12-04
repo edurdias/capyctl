@@ -133,6 +133,29 @@ deployment bindings that use the result. It never removes a manually installed
 environment, model weights or shared caches. Install upgrades side by side,
 register a new name, and explicitly revise deployments; no approvals are copied.
 
+### Troubleshoot a failed installation
+
+Read the failed operation rather than confirming it again:
+
+```bash
+capyctl engine install status OPERATION
+capyctl engine install status OPERATION --format json
+```
+
+Status includes the last command's phase, program name and exit code or signal
+when recorded. It never includes that command's arguments or environment.
+The `log_path` names the job's `build.log` on the executing host; for a remote
+job, add the same `--host HOST` and do not look for that path on the client.
+Status also returns `log_tail`, at most 64 KiB, redacted with the engine-log
+export's credential rules. Text output prints those lines directly.
+`log_tail_truncated` means earlier output was omitted. Older jobs may lack
+command metadata; `log_status: missing` or `unreadable` means no tail could be
+read, not that the failed operation should be retried.
+
+Fix the reported tool, build input or limit, then review and confirm a new
+retained preview. Keep uncertain operations for reconciliation; do not delete
+their journals or clear their charges by hand.
+
 
 ## Find your installations
 
