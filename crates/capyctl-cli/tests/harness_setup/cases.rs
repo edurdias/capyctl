@@ -24,7 +24,13 @@ async fn omp_migration_comments_and_modes() {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
     fs::write(dir.join("config.yml"), "").unwrap();
     f.ok(&["omp", "--make-default", "older", "--yes", "--json"]);
-    let mut block = fs::read_to_string(&path).unwrap();
+    let mut block = fs::read_to_string(&path)
+        .unwrap()
+        .replace("providers:\n", "providers: # configured providers\n")
+        .replace(
+            "  capyctl:\n",
+            "  capyctl: # managed route list\n    # declared locally\n",
+        );
     block.push_str("  # separately maintained provider\n  unrelated: {models: []}\n");
     fs::write(&path, block).unwrap();
     f.wire.extra.store(true, Ordering::Relaxed);
@@ -37,6 +43,9 @@ async fn omp_migration_comments_and_modes() {
     assert!(
         final_text.contains("# introductory comment")
             && final_text.contains("# separately maintained provider")
+            && final_text.contains("# configured providers")
+            && final_text.contains("# managed route list")
+            && final_text.contains("# declared locally")
             && !final_text.contains("capyctl:")
             && final_text.contains("unrelated:")
     );
