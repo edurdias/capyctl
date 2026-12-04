@@ -1,5 +1,6 @@
 //! ADR 0044 §4: only owned process groups are stopped; uncertainty retains charges.
 use super::{CommandPhase, Error, Job, Result, State};
+use capyctl_adapters::engine_log::LOG_TRUNCATION_MARKER;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -418,9 +419,6 @@ impl Drop for OwnedGroup {
     }
 }
 
-/// Receipts detect this marker to disclose that the log digest covers retained
-/// diagnostics rather than complete command output (ADR 0044 §4).
-pub const LOG_TRUNCATION_MARKER: &[u8] = b"\n[capyctl: log truncated; head and tail retained]\n";
 const LOG_LIMIT: usize = capyctl_adapters::engine_log::TAIL_DEFAULT_BYTES;
 
 struct CaptureTask(tokio::task::JoinHandle<Vec<u8>>);
@@ -438,7 +436,8 @@ fn append_window(output: &mut Vec<u8>, bytes: &[u8]) {
         let start = output.len() - tail;
         output.copy_within(start.., head + LOG_TRUNCATION_MARKER.len());
         output.truncate(LOG_LIMIT);
-        output[head..head + LOG_TRUNCATION_MARKER.len()].copy_from_slice(LOG_TRUNCATION_MARKER);
+        output[head..head + LOG_TRUNCATION_MARKER.len()]
+            .copy_from_slice(LOG_TRUNCATION_MARKER.as_bytes());
     }
 }
 
@@ -473,7 +472,7 @@ fn redact(line: &[u8], oversized: bool, home: &Path, output: &mut Vec<u8>) {
     // preserve an unchecked fragment of an oversized line.
     if oversized {
         append_window(output, b"[redacted oversized line]");
-        append_window(output, LOG_TRUNCATION_MARKER);
+        append_window(output, LOG_TRUNCATION_MARKER.as_bytes());
         return;
     }
     let text = String::from_utf8_lossy(line);
@@ -537,7 +536,7 @@ mod tests {
         assert!(log.ends_with(b"[redacted]\n/home/me/final failure\n"));
         assert!(log
             .windows(LOG_TRUNCATION_MARKER.len())
-            .any(|w| w == LOG_TRUNCATION_MARKER));
+            .any(|w| w == LOG_TRUNCATION_MARKER.as_bytes()));
         assert!(!String::from_utf8_lossy(&log).contains("do-not-retain"));
     }
 
@@ -549,7 +548,7 @@ mod tests {
         assert!(log.ends_with(b"last failure\n"));
         assert!(log
             .windows(LOG_TRUNCATION_MARKER.len())
-            .any(|w| w == LOG_TRUNCATION_MARKER));
+            .any(|w| w == LOG_TRUNCATION_MARKER.as_bytes()));
         assert!(!String::from_utf8_lossy(&log).contains("do-not-retain"));
     }
 

@@ -454,7 +454,7 @@ fn emit(
 fn notice_on_stderr(value: &serde_json::Value, format: OutputFormat) {
     if format == OutputFormat::Text {
         if let Some(notice) = value["notice"].as_str() {
-            eprintln!("{notice}");
+            eprintln!("{}", output::terminal_text(notice));
         }
     }
 }

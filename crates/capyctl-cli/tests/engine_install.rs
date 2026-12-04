@@ -368,7 +368,14 @@ impl ScriptedManagement {
                 let after = path.contains("after_operation_id=");
                 let oversized = path.contains("/hosts/oversized/");
                 let repeating = path.contains("/hosts/repeating/");
+                let control_message = path.contains("/hosts/terminal-control/");
                 captured.lock().unwrap().push((method, path, value));
+                if control_message {
+                    return (StatusCode::CONFLICT, Json(json!({"error": {
+                        "code": "confirmation_stale",
+                        "message": "upstream\u{1b}]0;title\u{7}\rrewritten\tcell\u{9b}31m",
+                    }})));
+                }
                 if stale {
                     return (StatusCode::CONFLICT, Json(json!({"error": {
                         "code": "confirmation_stale", "message": "input snapshot changed; preview again"
@@ -785,7 +792,7 @@ async fn printed_preview_digest_can_confirm_through_the_real_management_path() {
         std::fs::set_permissions(&tools, std::fs::Permissions::from_mode(0o700)).unwrap();
         capyctl_config::test_support::write_executable(
             &tools.join("git"),
-            "#!/bin/sh\ncase \"$*\" in *--version*) printf 'git version 2.40.0\\n'; exit 0;; esac\nprintf 'api_key=fixture-only-secret\\n'\nprintf 'https://fixture-user:fixture-pass@example.invalid/private?token=fixture-token\\n'\ni=0\nwhile [ \"$i\" -lt 4000 ]; do\n  printf 'diagnostic output padding 0123456789\\n'\n  i=$((i+1))\ndone\nprintf 'fixture source preparation failed: missing input\\n'\nexit 23\n",
+            "#!/bin/sh\ncase \"$*\" in *--version*) printf 'git version 2.40.0\\n'; exit 0;; esac\ni=0\nwhile [ \"$i\" -lt 4000 ]; do\n  printf 'diagnostic output padding 0123456789\\n'\n  i=$((i+1))\ndone\nprintf 'api_key=fixture-only-secret\\n'\nprintf 'https://fixture-user:fixture-pass@example.invalid/private?token=fixture-token\\n'\nprintf '\\033]0;fixture-title\\007\\033[31mcolored\\033[0m\\rrewritten\\tcell\\302\\23331m\\n'\nprintf 'fixture source preparation failed: missing input\\n'\nexit 23\n",
             0o700,
         )
         .unwrap();
@@ -981,6 +988,11 @@ async fn printed_preview_digest_can_confirm_through_the_real_management_path() {
                 .unwrap();
                 assert_eq!(durable["command"], status["command"]);
                 let text = success(run(&["engine", "install", "status", operation]));
+                assert!(text
+                    .chars()
+                    .all(|character| character == '\n' || !character.is_control()));
+                assert!(text.contains("\\u{1b}"), "{text}");
+                assert!(text.contains("\\u{9b}"), "{text}");
                 for detail in [
                     "source_preparation",
                     "git",
@@ -1041,4 +1053,27 @@ async fn printed_preview_digest_can_confirm_through_the_real_management_path() {
     }
     server.abort();
     app.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn installer_refusal_messages_cannot_control_the_terminal() {
+    let fixture = Fixture::new();
+    let api = ScriptedManagement::new(fixture.dir.path()).await;
+    let output = support::capyctl()
+        .arg("--state-dir")
+        .arg(&api.state)
+        .arg("--config")
+        .arg(&api.config)
+        .args(["engine", "install", "--file"])
+        .arg(&fixture.file)
+        .args(["--host", "terminal-control"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert!(text
+        .chars()
+        .all(|character| character == '\n' || !character.is_control()));
+    assert!(text.contains("\\u{1b}"), "{text}");
+    assert!(text.contains("\\u{9b}"), "{text}");
 }

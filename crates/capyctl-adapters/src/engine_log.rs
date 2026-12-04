@@ -66,6 +66,9 @@ pub const TAIL_DEFAULT_BYTES: usize = 64 * 1024;
 /// The most a single tail read returns, whatever the caller asks for.
 pub const TAIL_MAX_BYTES: usize = 256 * 1024;
 
+/// Legacy head/tail windows can cut credential-bearing lines on either side.
+pub const LOG_TRUNCATION_MARKER: &str = "\n[capyctl: log truncated; head and tail retained]\n";
+
 /// The redaction applied to every engine log line.
 ///
 /// Deliberately neither `Debug` nor `Clone`: it holds the launch's secrets.
@@ -358,10 +361,25 @@ pub fn read_tail_file(
 fn redact_tail(bytes: &[u8], mut truncated: bool, limit: usize) -> EngineLogTail {
     let text = String::from_utf8_lossy(bytes);
     let redactor = LogRedactor::new();
-    let mut lines: std::collections::VecDeque<String> =
-        text.lines().map(|line| redactor.redact(line)).collect();
-    // A cut mid-line leaves a fragment a rule may not recognise; drop it.
-    if truncated {
+    let cut_start = truncated;
+    let marker = LOG_TRUNCATION_MARKER.trim_matches('\n');
+    let mut lines: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    let mut omit_next = false;
+    for line in text.lines() {
+        if line == marker {
+            // Neither adjacent fragment has enough context for redaction.
+            lines.pop_back();
+            lines.push_back(marker.to_owned());
+            omit_next = true;
+            truncated = true;
+        } else if omit_next {
+            omit_next = false;
+        } else {
+            lines.push_back(redactor.redact(line));
+        }
+    }
+    // A read beginning mid-line also lacks redaction context.
+    if cut_start {
         lines.pop_front();
     }
     let mut size: usize = lines.iter().map(|line| line.len() + 1).sum();

@@ -1796,7 +1796,7 @@ fn git_version_summary_accepts_only_measured_versions_or_fixed_tokens() {
 // T58 / ADR 0044 §4: failed builds can replace files, but log export must
 // neither follow their links nor make status/settlement fail with native I/O.
 #[tokio::test]
-async fn failed_status_refuses_a_replaced_log_symlink() {
+async fn failed_status_refuses_replaced_log_links() {
     let fixture = Fixture::new().await;
     start(
         &fixture.target,
@@ -1817,12 +1817,82 @@ async fn failed_status_refuses_a_replaced_log_symlink() {
     let outside = fixture._home.path().join("outside-secret");
     std::fs::write(&outside, "fixture-outside-secret").unwrap();
     let log = job.directory.join("build.log");
-    std::fs::remove_file(&log).unwrap();
-    std::os::unix::fs::symlink(&outside, &log).unwrap();
+    for hard_link in [false, true] {
+        std::fs::remove_file(&log).unwrap();
+        if hard_link {
+            std::fs::hard_link(&outside, &log).unwrap();
+        } else {
+            std::os::unix::fs::symlink(&outside, &log).unwrap();
+        }
+        let mut summary = job_value(&fixture.target, &worker, job.clone(), None).unwrap();
+        job_log(&worker, fixture.operation(), &mut summary);
+        assert_eq!(summary["error"], "command_failed");
+        assert_eq!(summary["log_status"], "unreadable");
+        assert!(summary.get("log_tail").is_none());
+        assert!(!summary.to_string().contains("fixture-outside-secret"));
+    }
+}
+
+// Optional diagnostics must not turn terminal accounting evidence into a
+// staging-dependent transfer, even with JSON-expanding control characters.
+#[tokio::test]
+async fn failed_status_stays_inline_when_staging_is_busy_or_full() {
+    let fixture = Fixture::new().await;
+    start(
+        &fixture.target,
+        &state(&fixture.target).unwrap(),
+        "host-a",
+        fixture.worker(),
+        None,
+        fixture.digest(),
+        "tensorfold",
+    )
+    .await
+    .unwrap();
+    assert_eq!(fixture.terminal().await["state"], "installed");
+    let worker = fixture.worker();
+    let mut job = worker.inspect(fixture.operation()).unwrap();
+    job.state = State::Failed;
+    job.error = Some("command_failed".into());
+    let directory = Directory::open(&job.directory).unwrap();
+    directory
+        .write(
+            Path::new("build.log"),
+            format!(
+                "{}last diagnostic\n",
+                "progress\t\u{1b}[31m\u{9b}\n".repeat(9000)
+            )
+            .as_bytes(),
+        )
+        .unwrap();
     let mut summary = job_value(&fixture.target, &worker, job, None).unwrap();
     job_log(&worker, fixture.operation(), &mut summary);
-    assert_eq!(summary["error"], "command_failed");
-    assert_eq!(summary["log_status"], "unreadable");
-    assert!(summary.get("log_tail").is_none());
-    assert!(!summary.to_string().contains("fixture-outside-secret"));
+    let dir = state(&fixture.target).unwrap();
+    for full in [false, true] {
+        let held = if full {
+            dir.create_new_file(Path::new("results/full-fixture"))
+                .unwrap()
+                .set_len(MAX_STAGING_BYTES)
+                .unwrap();
+            None
+        } else {
+            Some(staging_lock(&dir).unwrap())
+        };
+        let reply = result_envelope(
+            &fixture.target,
+            with_staging(summary.clone(), &dir).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(reply["operation_id"], fixture.operation());
+        assert_eq!(reply["state"], "failed");
+        assert_eq!(reply["charged"], false);
+        assert!(reply.get("result_digest").is_none());
+        assert!(serde_json::to_vec(&reply).unwrap().len() <= INLINE_RESULT_BYTES);
+        assert!(reply["log_tail"]
+            .as_str()
+            .unwrap()
+            .ends_with("last diagnostic\n"));
+        assert_eq!(reply["log_tail_truncated"], true);
+        drop(held);
+    }
 }

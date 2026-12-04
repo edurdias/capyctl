@@ -696,9 +696,31 @@ pub fn print_json_result(value: &serde_json::Value) {
     );
 }
 
+/// Keep line breaks, but render terminal controls as visible escapes.
+pub fn terminal_text<'a>(text: impl Into<std::borrow::Cow<'a, str>>) -> std::borrow::Cow<'a, str> {
+    let text = text.into();
+    let needs_escape = |character: char| {
+        character != '\n'
+            && (character.is_control()
+                || matches!(character, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+    };
+    if !text.chars().any(needs_escape) {
+        return text;
+    }
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        if needs_escape(character) {
+            escaped.extend(character.escape_default());
+        } else {
+            escaped.push(character);
+        }
+    }
+    escaped.into()
+}
+
 pub fn print_error(err: &StructuredError, format: OutputFormat) {
     match format {
-        OutputFormat::Text => eprintln!("{err}"),
+        OutputFormat::Text => eprintln!("{}", terminal_text(err.to_string())),
         OutputFormat::Json => eprintln!("{}", err.to_json()),
     }
 }

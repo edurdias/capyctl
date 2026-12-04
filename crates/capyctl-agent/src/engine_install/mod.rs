@@ -2275,8 +2275,8 @@ fn finish_interrupted_receipt(dir: &safe_fs::Directory, job: &Job) -> Result<()>
 }
 
 fn log_truncated(log: &[u8]) -> bool {
-    log.windows(process::LOG_TRUNCATION_MARKER.len())
-        .any(|window| window == process::LOG_TRUNCATION_MARKER)
+    let marker = capyctl_adapters::engine_log::LOG_TRUNCATION_MARKER.as_bytes();
+    log.windows(marker.len()).any(|window| window == marker)
 }
 
 fn package_key(name: &str) -> String {

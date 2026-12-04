@@ -458,24 +458,40 @@ impl Write for ResultBuffer {
         Ok(())
     }
 }
-fn result_envelope(target: &Target, value: Value) -> super::Result<Value> {
-    // ADR 0044 §4: bounded control acknowledgements transfer retained data,
-    // never hold the host-admin reply open for the installation's lifetime.
-    let mut buffer = ResultBuffer {
-        bytes: Vec::new(),
-        exceeded: false,
+fn result_envelope(target: &Target, mut value: Value) -> super::Result<Value> {
+    // A diagnostic tail must not force terminal status through the staging
+    // lock/cache: ledger settlement depends on receiving that status.
+    let bytes = loop {
+        let mut buffer = ResultBuffer {
+            bytes: Vec::new(),
+            exceeded: false,
+        };
+        if let Err(error) = serde_json::to_writer(&mut buffer, &value) {
+            return Err(if buffer.exceeded {
+                Error::refuse("result_limit")
+            } else {
+                error.into()
+            });
+        }
+        if buffer.bytes.len() <= INLINE_RESULT_BYTES {
+            return Ok(value);
+        }
+        if let Some(Value::String(tail)) = value.get_mut("log_tail") {
+            if !tail.is_empty() {
+                // Halve at a whole-line boundary. Total work stays linear in
+                // the bounded tail, including worst-case JSON escaping.
+                let middle = tail.len() / 2;
+                let cut = tail.as_bytes()[middle..]
+                    .iter()
+                    .position(|byte| *byte == b'\n')
+                    .map_or(tail.len(), |offset| middle + offset + 1);
+                tail.replace_range(..cut, "");
+                value["log_tail_truncated"] = json!(true);
+                continue;
+            }
+        }
+        break buffer.bytes;
     };
-    if let Err(error) = serde_json::to_writer(&mut buffer, &value) {
-        return Err(if buffer.exceeded {
-            Error::refuse("result_limit")
-        } else {
-            error.into()
-        });
-    }
-    let bytes = buffer.bytes;
-    if bytes.len() <= INLINE_RESULT_BYTES {
-        return Ok(value);
-    }
     let dir = state(target)?;
     let _staging = staging_lock(&dir)?;
     let hash = super::digest(&bytes);
@@ -1111,7 +1127,11 @@ fn job_log(worker: &Worker, operation: &str, value: &mut Value) {
     let tail = match Directory::open(&directory)
         .and_then(|directory| directory.open_file(Path::new("build.log")))
     {
-        Ok(file) => read_tail_file(file, TAIL_DEFAULT_BYTES),
+        Ok(file) => match file.metadata() {
+            Ok(metadata) if metadata.nlink() == 1 => read_tail_file(file, TAIL_DEFAULT_BYTES),
+            Ok(_) => Err(TailError::Unreadable("linked installation log".into())),
+            Err(error) => Err(TailError::Unreadable(error.kind().to_string())),
+        },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(TailError::Missing),
         Err(error) => Err(TailError::Unreadable(error.kind().to_string())),
     };

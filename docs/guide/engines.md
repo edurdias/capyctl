@@ -147,7 +147,10 @@ when recorded. It never includes that command's arguments or environment.
 The `log_path` names the job's `build.log` on the executing host; for a remote
 job, add the same `--host HOST` and do not look for that path on the client.
 Status also returns `log_tail`, at most 64 KiB, redacted with the engine-log
-export's credential rules. Text output prints those lines directly.
+export's credential rules. Text output preserves line breaks but shows terminal
+controls as visible escapes. Tails may be shortened further so diagnostic
+storage cannot delay the terminal outcome or release of its charge. Lines cut
+by retained-log truncation are omitted; linked log files are not served.
 `log_tail_truncated` means earlier output was omitted. Older jobs may lack
 command metadata; `log_status: missing` or `unreadable` means no tail could be
 read, not that the failed operation should be retried.

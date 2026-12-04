@@ -255,3 +255,27 @@ fn a_log_with_neither_file_nor_buffer_is_missing() {
         Err(TailError::Missing)
     );
 }
+
+// Legacy retained windows cut both sides of their internal marker. Fragments
+// there may no longer look like credentials to the ordinary shape rules.
+#[test]
+fn retained_window_never_exports_lines_touching_its_marker() {
+    let directory = tempfile::tempdir().unwrap();
+    let log = directory.path().join("legacy.log");
+    write(
+        &log,
+        &format!(
+            "safe head\ncredential-prefix-fragment{LOG_TRUNCATION_MARKER}credential-suffix-fragment\nsafe tail\n"
+        ),
+    );
+    for tail in [
+        read_tail(&log, TAIL_DEFAULT_BYTES).unwrap(),
+        read_tail_file(std::fs::File::open(&log).unwrap(), TAIL_DEFAULT_BYTES).unwrap(),
+    ] {
+        assert!(tail.truncated);
+        assert!(tail.text.contains("safe head\n"));
+        assert!(tail.text.ends_with("safe tail\n"));
+        assert!(!tail.text.contains("credential-prefix-fragment"));
+        assert!(!tail.text.contains("credential-suffix-fragment"));
+    }
+}
