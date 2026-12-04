@@ -255,6 +255,7 @@ impl<'a> NativeLaunchHandoff<'a> {
             return Err(native_error("descriptor creation failed"));
         };
         let command = launch.render_for_launcher(
+            &|name| std::env::var(name).ok(),
             ProtectedDescriptorFds::for_launcher(
                 launch_fd.into(),
                 inference_fd.into(),

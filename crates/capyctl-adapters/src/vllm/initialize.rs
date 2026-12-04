@@ -31,12 +31,7 @@ const BUILDER_MARGIN_MS: i64 = 2_000;
 
 /// SPEC §13.3 / T21: variables an engine may take from the agent's own
 /// environment. Everything else it sees is named here by capyctl.
-const PASS_THROUGH: &[&str] = &[
-    "HOME",
-    "CUDA_VISIBLE_DEVICES",
-    "HF_HUB_OFFLINE",
-    "TRANSFORMERS_OFFLINE",
-];
+const PASS_THROUGH: &[&str] = &["HOME", "CUDA_VISIBLE_DEVICES"];
 
 /// Every variable a vLLM engine may be started with (SPEC §13.3 / T21). The
 /// launcher clears the agent's environment, so this is all the engine sees.
@@ -97,6 +92,7 @@ fn engine_environment(
             env.insert((*name).to_string(), value);
         }
     }
+    crate::engine_env::forward_offline_switches(&mut env, inherited);
     // ADR 0028 §2.1: the resolved engine env and the toolchain come before
     // everything CapyCTL renders, so a rendered or fixed value is never replaced.
     env.extend(toolchain.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -576,6 +572,37 @@ mod tests {
             &BTreeMap::new(),
             crate::engine_telemetry::EngineTelemetry::Off,
         )
+    }
+
+    // T67: each switch follows the role independently, including explicit 0.
+    #[test]
+    fn t67_offline_switches_follow_the_role() {
+        let plan = input(None);
+        for (hub, transformers) in [
+            (None, None),
+            (Some("1"), None),
+            (None, Some("0")),
+            (Some("0"), Some("1")),
+        ] {
+            let env = engine_environment(
+                &render_command(&plan).unwrap().env,
+                &plan,
+                "engine-key",
+                None,
+                &|name| match name {
+                    "HF_HUB_OFFLINE" => hub.map(str::to_owned),
+                    "TRANSFORMERS_OFFLINE" => transformers.map(str::to_owned),
+                    _ => None,
+                },
+                &BTreeMap::new(),
+                crate::engine_telemetry::EngineTelemetry::Off,
+            );
+            assert_eq!(env.get("HF_HUB_OFFLINE").map(String::as_str), hub);
+            assert_eq!(
+                env.get("TRANSFORMERS_OFFLINE").map(String::as_str),
+                transformers
+            );
+        }
     }
 
     fn assert_no_transport(env: &BTreeMap<String, String>, ifname: Option<&str>) {

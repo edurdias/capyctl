@@ -528,6 +528,7 @@ async fn a_chat_engine_is_ready_only_after_its_chat_probe() {
             "basal",
         ]
     );
+    // T67 / ADR 0031: custom launches always pin both switches.
     assert_eq!(spawned.env["HF_HUB_OFFLINE"], "1");
     assert_eq!(spawned.env["TRANSFORMERS_OFFLINE"], "1");
     // T21 (owner decision 2026-10-22): `engine_telemetry` is `off` unless a

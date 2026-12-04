@@ -1455,6 +1455,25 @@ is given, even when their output is piped. `start server`, `start host` and
 object per line otherwise, so the journal and log files are JSON; `--format`
 overrides that either way.
 
+## Offline model loading
+
+Set `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` in the service environment
+of the standalone role or the host role that launches the engine. Restart the
+role before the next launch. Setting them on the CLI client or a remote
+controller does not change the host. Both names are reserved for CapyCTL:
+`engine add --env` and deployment `engine_config.env` cannot override them.
+
+| Engine | Launch behavior |
+|---|---|
+| vLLM and SGLang | Each switch follows the launching role independently. An unset switch stays absent; a set value is passed unchanged. |
+| TensorFold 0.6 (Python) and custom engines | Both switches are always set to `1`. |
+| TensorFold native | `HF_HUB_OFFLINE=1`; no Transformers switch. |
+| llama.cpp | The engine uses its own `--offline` option. |
+
+These are library settings, not a network sandbox. The local source must
+already contain all files the model needs, including its tokenizer and any
+processor or template. Setting a switch cannot supply a missing file.
+
 ## Variables CapyCTL sets for engines
 
 CapyCTL starts each engine with a closed environment. `CAPYCTL_ENGINE_LOG`,
@@ -1474,10 +1493,11 @@ On a launch with engine tracing ([Tracing](#tracing)) it writes
 `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf` for vLLM and SGLang,
 `OTEL_SERVICE_NAME=vllm` and `OTEL_RESOURCE_ATTRIBUTES` (the deployment and
 instance) for vLLM, and `SGLANG_TRACE_LEVEL=1` for SGLang.
-Other variables in CapyCTL's own environment do not reach an engine. The CUDA
-toolkit is the exception by design: a profile's `cuda_home` (stated as above
-for the role's own installation, detected by `capyctl engine add`, or written in
-`runtime_profiles`) puts `<cuda_home>/bin` on the engine's PATH and sets its
-`CUDA_HOME`.
+Engines do not inherit the role's environment wholesale. vLLM and SGLang
+receive `HF_HUB_OFFLINE` and `TRANSFORMERS_OFFLINE` when set on the role
+([Offline model loading](#offline-model-loading)). The CUDA toolkit is also
+available through a profile's `cuda_home`: whether set for the role's own
+installation, detected by `capyctl engine add`, or written in `runtime_profiles`,
+it puts `<cuda_home>/bin` on the engine's PATH and sets its `CUDA_HOME`.
 
 The installer has its own options; see [Install](install.md#installing-with-installsh).

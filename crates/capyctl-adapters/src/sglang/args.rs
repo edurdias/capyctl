@@ -237,6 +237,7 @@ impl SglangLaunch {
     /// outside this renderer.
     pub fn render_for_launcher(
         &self,
+        inherited: &dyn Fn(&str) -> Option<String>,
         fds: ProtectedDescriptorFds,
         wrapper: &Path,
     ) -> Result<RenderedCommand, RuntimeError> {
@@ -287,6 +288,7 @@ impl SglangLaunch {
             capyctl_config::engine_env::SGLANG_NO_PLUGINS.to_owned(),
         )]
         .into();
+        crate::engine_env::forward_offline_switches(&mut env, inherited);
         // ADR 0033 §3 (A7): LMCache's connector runs in the engine; its usage
         // telemetry is off there too, whatever `engine_telemetry` says.
         if self.public["settings"].get("lmcache_config_file").is_some() {

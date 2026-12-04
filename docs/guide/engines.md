@@ -1149,9 +1149,10 @@ settle each way, `requests.settle_when_idle` and `requests.settle_at_stop`.
 
 ### What CapyCTL cannot promise
 
-For the known engines, CapyCTL keeps request logging off and keeps the engine
-from downloading models, because it sets their options. For a custom engine
-those hold only if the manifest keeps them. basal's `--log-decisions <file>`
+CapyCTL turns off request logging for its built-in engines. For vLLM and
+SGLang, [offline model loading](../operations/configuration.md#offline-model-loading)
+is off by default; the role that starts the engine controls it. For a custom
+engine, check its manifest and what the program does. basal's `--log-decisions <file>`
 would write every request's answer to a file, and its `--mcp on` adds a route
 with no authentication on the engine's port. `HF_HUB_OFFLINE` and
 `TRANSFORMERS_OFFLINE` stop the Hugging Face libraries from downloading, but a
