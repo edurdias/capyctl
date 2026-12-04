@@ -636,6 +636,11 @@ impl StructuredError {
             | "inference_key_last"
             | "inference_key_limit"
             | "inference_key_delivery" => ExitCode::INVALID_CONFIG,
+            "harness_not_configured"
+            | "harness_no_chat_models"
+            | "harness_config_conflict"
+            | "harness_storage_unsafe" => ExitCode::INVALID_CONFIG,
+            "harness_revocation_pending" => ExitCode::UNAUTHORIZED,
             "unauthorized" => ExitCode::UNAUTHORIZED,
             // ADR 0046: a desktop credential the role does not accept.
             "unauthenticated" => ExitCode::UNAUTHORIZED,

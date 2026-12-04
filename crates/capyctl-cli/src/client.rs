@@ -1071,6 +1071,10 @@ impl RoleClient {
         timeout: Duration,
     ) -> Result<Self, StructuredError> {
         let (endpoint, token, _) = management_context(state_dir, config)?;
+        Self::at(endpoint, token)
+    }
+
+    pub(crate) fn at(endpoint: String, token: String) -> Result<Self, StructuredError> {
         let client = Client::builder()
             .timeout(timeout)
             .redirect(reqwest::redirect::Policy::none())

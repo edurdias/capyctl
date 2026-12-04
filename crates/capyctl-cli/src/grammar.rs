@@ -94,6 +94,7 @@ pub enum Command {
     Start(Role),
     Init(InitTarget),
     InferenceKeys(KeyAction),
+    Harness(crate::harness::Adapter, Box<crate::harness::Options>),
     /// Issue #360: local, strictly non-writing state compatibility inspection.
     Preflight {
         role: PreflightRole,
@@ -339,6 +340,7 @@ impl Command {
             Command::DesktopAuthorize { .. } => "desktop authorize".into(),
             Command::DesktopGrants => "desktop grants".into(),
             Command::DesktopRevoke { .. } => "desktop revoke".into(),
+            Command::Harness(adapter, _) => adapter.name().into(),
             Command::InferenceKeys(action) => format!(
                 "inference keys {}",
                 match action {
@@ -488,6 +490,10 @@ struct Cli {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 enum CliCommand {
+    /// Configure Pi's CapyCTL provider without starting Pi.
+    Pi(crate::harness::Options),
+    /// Configure omp's CapyCTL provider without starting omp.
+    Omp(crate::harness::Options),
     /// Inspect state compatibility without writes, ownership, or engine execution.
     Preflight {
         #[arg(long, value_enum)]
@@ -1714,6 +1720,8 @@ impl From<CliCommand> for Command {
                 apply,
                 referenced_file,
             },
+            CliCommand::Pi(opts) => Command::Harness(crate::harness::Adapter::Pi, Box::new(opts)),
+            CliCommand::Omp(opts) => Command::Harness(crate::harness::Adapter::Omp, Box::new(opts)),
             CliCommand::Inference {
                 resource: InferenceArgs::Keys { action },
             } => Command::InferenceKeys(action),
