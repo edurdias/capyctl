@@ -359,10 +359,11 @@ recorded in the [source audit](../design/adr/0029-llamacpp-engine.md#amendment-a
 
 ## TensorRT-LLM 1.2.1, 1.3.0rc29 and 1.4.0rc1
 
-TensorRT-LLM is unavailable in 0.2.0 and returns in 0.2.x.
+TensorRT-LLM is not supported by CapyCTL.
 Registration, configuration and launch
 refuse `engine_unavailable_in_release:tensorrt_llm`. The tables below
 document retained code, not an available engine or a release-gate bypass.
+TensorRT-LLM will be removed in the next minor release.
 
 The options of `trtllm-serve serve` and the fields of its LLM API
 configuration, read from three tags: v1.2.1, v1.3.0rc29 and v1.4.0rc1

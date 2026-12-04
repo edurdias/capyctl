@@ -240,7 +240,7 @@ impl UnknownEngineProfile {
             return format!(
                 "warning: {}: profile {} is skipped and not published \
                  (engine_unavailable_in_release:tensorrt_llm); TensorRT-LLM is \
-                 unavailable in 0.2.0 and returns in 0.2.x; run `capyctl engine remove {}`",
+                 not supported by CapyCTL; use another engine; run `capyctl engine remove {}`",
                 engines.display(),
                 self.profile,
                 self.profile
@@ -301,8 +301,7 @@ pub fn check_release_availability(engine: Engine) -> Result<(), ConfigError> {
         return Err(ConfigError::new(
             ConfigErrorCode::EngineUnavailableInRelease,
             "engine",
-            "TensorRT-LLM is unavailable in CapyCTL 0.2.0; it is planned to return \
-             in a 0.2.x release after the single-process metrics readiness proof is fixed and qualified",
+            "TensorRT-LLM is not supported by CapyCTL; use another engine",
         ));
     }
     Ok(())

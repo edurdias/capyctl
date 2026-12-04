@@ -185,9 +185,10 @@ describe('refusal vocabulary', () => {
       error: { code: 'engine_unavailable_in_release:tensorrt_llm', message, retryable: false, operation_id: null, details: {} },
     }));
     expect(text.reason).toContain('TensorRT-LLM');
-    expect(text.reason).toContain('0.2.0');
+    expect(text.reason).toContain('not supported');
     expect(text.action).toContain('Choose another engine');
-    expect(text.action).toContain('0.2.x');
+    expect(text.action).toContain('capyctl engine remove <name>');
+    expect(`${text.reason} ${text.action}`).not.toContain('returns');
     expect(text.action).not.toMatch(/retry|try again/i);
     expect(text.details).toBe(message);
   });

@@ -288,7 +288,7 @@ block.
 | SGLang interpreter | `local_engine.sglang` | `--sglang-bin <path>` | `CAPYCTL_SGLANG_BIN` | none | host, standalone |
 | TensorFold executable (a 0.6 venv's `bin/tensorfold`, or a native release's `bin/tensorfold-native`) | `local_engine.tensorfold` | `--tensorfold-bin <path>` | `CAPYCTL_TENSORFOLD_BIN` | none | host, standalone |
 | llama.cpp `llama-server` binary | `local_engine.llamacpp` | `--llamacpp-bin <path>` | `CAPYCTL_LLAMACPP_BIN` | none | host, standalone |
-| TensorRT-LLM `trtllm-serve` (unavailable in 0.2.0) | `local_engine.tensorrt-llm` | `--tensorrt-llm-bin <path>` | `CAPYCTL_TENSORRT_LLM_BIN` | none | host, standalone |
+| TensorRT-LLM `trtllm-serve` (not supported) | `local_engine.tensorrt-llm` | `--tensorrt-llm-bin <path>` | `CAPYCTL_TENSORRT_LLM_BIN` | none | host, standalone |
 | Build fingerprint | `local_engine.build_fingerprint` | `--engine-fingerprint <text>` | `CAPYCTL_ENGINE_FINGERPRINT` | what `<engine> --version` prints | host, standalone |
 | Host-fixed vLLM arguments | `local_engine.args` (a list) | `--engine-args "<args>"` | `CAPYCTL_ENGINE_ARGS` (space-separated) | none | host, standalone |
 | KV cache of generated deployments | `local_engine.kv_cache` | `--kv-cache <size>` | `CAPYCTL_KV_CACHE_BYTES` | `16GiB` (unified), sized from the GPU (discrete) | standalone |
@@ -299,7 +299,7 @@ block.
 | Engine port range (loopback) | `resource_policy.endpoint_port_range` (`start`, `end`) | `--engine-ports <start-end>` | `CAPYCTL_ENGINE_PORTS` (`CAPYCTL_STANDALONE_ENGINE_PORTS` still read, with a warning) | `8100-8199` | host, standalone |
 | CUDA toolkit for engine kernel builds (vLLM's FlashInfer, TensorFold's first start) | `local_engine.cuda_home` | `--cuda-home <dir>` | `CAPYCTL_CUDA_HOME` | none (the engine PATH stays minimal) | host, standalone |
 
-TensorRT-LLM is held out of 0.2.0 and returns in 0.2.x.
+TensorRT-LLM is not supported by CapyCTL.
 Explicit flags, environment variables and `local_engine`
 document settings refuse `engine_unavailable_in_release:tensorrt_llm`
 before probing or fingerprinting. CapyCTL requires its single-process mode,
@@ -545,7 +545,7 @@ directory); see [llama.cpp](../guide/engines.md#llamacpp). The role's own
 llama.cpp never parks, as a registered one does not, and is refused while
 `/etc/llama.cpp/config.ini` exists.
 
-The retained TensorRT-LLM implementation, unavailable in 0.2.0, takes `engine_config.context_length`,
+The retained TensorRT-LLM implementation, not supported by CapyCTL, takes `engine_config.context_length`,
 `engine_config.max_concurrent_requests` (32 when not set), `dtype`,
 `kv_cache_dtype` (`auto` or `fp8`), `cuda_graphs`, `trust_remote_code` and the
 block `engine_config.tensorrt-llm`: `reasoning_parser`, `tool_call_parser`

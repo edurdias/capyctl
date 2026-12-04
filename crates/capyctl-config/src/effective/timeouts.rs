@@ -220,8 +220,8 @@ pub(super) fn resolve_timeouts(
         // ADR 0029 §9: llama.cpp follows ADR 0014 A1 and A7 until its live
         // rows measure its start. ADR 0039 §6: so does TensorFold's native
         // line, whose first start is not a build (TF2 measures it).
-        // ADR 0038 §5: TensorRT-LLM too, until its live rows (TR3) measure
-        // its start.
+        // ADR 0038 §5: the retained, unsupported TensorRT-LLM path uses
+        // the same derived timeout.
         Engine::Vllm
         | Engine::Sglang
         | Engine::Llamacpp
