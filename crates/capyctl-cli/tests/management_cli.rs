@@ -101,7 +101,7 @@ async fn binary_deploys_starts_observes_and_stops_through_management() {
         tokio::spawn(async move { support::serve_management(listener, router).await.unwrap() });
     let denied = reqwest::Client::new()
         .get(format!("http://{address}/management/v1/snapshot"))
-        .bearer_auth(app.api_key())
+        .bearer_auth(support::default_key(dir.path()))
         .send()
         .await
         .unwrap();

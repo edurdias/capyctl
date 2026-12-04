@@ -129,18 +129,17 @@ impl DesktopPrincipal {
             .unwrap_or_else(|p| p.into_inner())
             .status(Instant::now())
     }
+    pub(crate) fn is_active(&self) -> bool {
+        self.grants
+            .table
+            .read()
+            .is_ok_and(|table| table.iter().any(|entry| entry.grant.id == self.id))
+    }
     pub(crate) async fn revoked(&self) {
         // Subscribe before checking membership, exactly as browser sessions do.
         let mut changes = self.grants.revocations.subscribe();
         loop {
-            if !self
-                .grants
-                .table
-                .read()
-                .unwrap_or_else(|p| p.into_inner())
-                .iter()
-                .any(|entry| entry.grant.id == self.id)
-            {
+            if !self.is_active() {
                 return;
             }
             if matches!(

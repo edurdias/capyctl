@@ -93,6 +93,7 @@ pub enum DesktopTokenSource {
 pub enum Command {
     Start(Role),
     Init(InitTarget),
+    InferenceKeys(KeyAction),
     /// Issue #360: local, strictly non-writing state compatibility inspection.
     Preflight {
         role: PreflightRole,
@@ -338,6 +339,14 @@ impl Command {
             Command::DesktopAuthorize { .. } => "desktop authorize".into(),
             Command::DesktopGrants => "desktop grants".into(),
             Command::DesktopRevoke { .. } => "desktop revoke".into(),
+            Command::InferenceKeys(action) => format!(
+                "inference keys {}",
+                match action {
+                    KeyAction::Create { .. } => "create",
+                    KeyAction::List => "list",
+                    KeyAction::Revoke { .. } => "revoke",
+                }
+            ),
             Command::Invite { name, recover } => {
                 format!(
                     "invite host {name}{}",
@@ -635,6 +644,11 @@ enum CliCommand {
         #[command(subcommand)]
         resource: PruneArgs,
     },
+    /// Manage client access to the inference endpoint.
+    Inference {
+        #[command(subcommand)]
+        resource: InferenceArgs,
+    },
     /// Inspect installation plans or register, list and remove existing engines
     /// on this machine. Registration creates runtime profiles deployments can name.
     Engine {
@@ -703,6 +717,32 @@ enum DesktopTarget {
         name_or_id: Option<String>,
         #[arg(long)]
         all: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+enum InferenceArgs {
+    /// Create, list and revoke named inference keys on this role.
+    Keys {
+        #[command(subcommand)]
+        action: KeyAction,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum KeyAction {
+    /// Show a new key once, on a terminal or in a new private file.
+    Create {
+        name: String,
+        #[arg(long, value_name = "PATH")]
+        key_file: Option<PathBuf>,
+    },
+    /// Show active names, stable IDs and creation times, never secrets.
+    List,
+    /// Stop accepting new requests with this key.
+    Revoke {
+        #[arg(value_name = "NAME_OR_ID")]
+        selector: String,
     },
 }
 
@@ -1674,6 +1714,9 @@ impl From<CliCommand> for Command {
                 apply,
                 referenced_file,
             },
+            CliCommand::Inference {
+                resource: InferenceArgs::Keys { action },
+            } => Command::InferenceKeys(action),
             CliCommand::Engine { action } => match action {
                 EngineArgs::Detect { paths } => Command::EngineDetect { paths },
                 EngineArgs::Install {

@@ -796,6 +796,11 @@ pub(crate) fn refusal(status: reqwest::StatusCode, value: &Value) -> StructuredE
     let code = match server {
         _ if status == reqwest::StatusCode::UNAUTHORIZED => "unauthorized",
         "desktop_scope_refused" => "unauthorized",
+        "inference_key_name_invalid" => "inference_key_name_invalid",
+        "inference_key_name_in_use" => "inference_key_name_in_use",
+        "inference_key_limit" => "inference_key_limit",
+        "inference_key_not_found" => "inference_key_not_found",
+        "inference_key_last" => "inference_key_last",
         "capacity_blocked" | "startup_requires_empty_host" => "insufficient_resources",
         // Owner decision 2026-09-25: no allowed host is eligible for
         // placement; neither a capacity block nor the operator's input.
@@ -1047,15 +1052,15 @@ pub(crate) fn management_context(
     Ok((target.endpoint, target.token, target.journal_root))
 }
 
-/// ADR 0044 §§3–4: install effects belong to the running role. Each request
-/// returns an acknowledgement; the durable worker outlives this HTTP client.
-pub(crate) struct EngineInstallClient {
+/// Local administrator client for unjournaled management routes. Never
+/// persist or replay a one-time inference key response (ADR 0050).
+pub(crate) struct RoleClient {
     client: Client,
     endpoint: String,
     token: String,
 }
 
-impl EngineInstallClient {
+impl RoleClient {
     pub(crate) fn new(state_dir: &Path, config: Option<&Path>) -> Result<Self, StructuredError> {
         let (endpoint, token, _) = management_context(state_dir, config)?;
         let client = Client::builder()
@@ -1077,8 +1082,8 @@ impl EngineInstallClient {
         path: &str,
         body: Option<Value>,
     ) -> Result<Value, StructuredError> {
-        // The host journals the operation-bound digest, not a CLI request
-        // journal: reconnect/confirmation must never allocate another job.
+        // Neither an installer operation nor a one-time key response can be
+        // replayed through the CLI journal.
         let mut request = self
             .client
             .request(method, format!("{}{path}", self.endpoint))
@@ -1089,7 +1094,11 @@ impl EngineInstallClient {
         let mut response = request.send().await.map_err(|_| {
             error(
                 "management_unavailable",
-                "Management request did not complete; inspect the same operation before retrying",
+                if path.starts_with("/inference/keys") {
+                    "Management request did not complete; list inference keys before retrying"
+                } else {
+                    "Management request did not complete; inspect the same operation before retrying"
+                },
             )
         })?;
         let status = response.status();
@@ -1107,7 +1116,15 @@ impl EngineInstallClient {
         }
         let parsed = serde_json::from_slice::<Value>(&bytes);
         let value = parsed.as_ref().ok();
-        if installer_route_missing(status, path, value) {
+        if path.starts_with("/inference/keys") {
+            if status == reqwest::StatusCode::METHOD_NOT_ALLOWED
+                || (status == reqwest::StatusCode::NOT_FOUND
+                    && value.and_then(|v| v["error"]["code"].as_str())
+                        != Some("inference_key_not_found"))
+            {
+                return Err(error("unsupported", "This role does not support named inference keys. Upgrade the server or standalone role."));
+            }
+        } else if installer_route_missing(status, path, value) {
             return Err(error("server_capability_missing:engine_install_v1",
                 "server_capability_missing:engine_install_v1: upgrade the running management role to use engine installation"));
         }

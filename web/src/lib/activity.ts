@@ -46,6 +46,8 @@ export const EVENT_WORDS: Record<EventKind, string> = {
   host_resource_policy_updated: 'Host settings changed',
   host_resource_policy_migrated: 'Host settings upgraded',
   installation_drift_flagged: 'An engine installation changed on its host',
+  inference_key_created: 'Inference key created',
+  inference_key_revoked: 'Inference key revoked',
   host_revoked: 'Host revoked',
   host_recovery_invited: 'Host recovery invitation created',
   host_recovered: 'Host recovered',

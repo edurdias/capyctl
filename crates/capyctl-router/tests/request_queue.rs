@@ -233,7 +233,7 @@ fn fixture(limits: WaitLimits) -> Fixture {
             max_requests_per_deployment: 64,
             max_buffered_bytes_total: 64 * 1024,
         },
-        api_key: None,
+        inference_keys: None,
         inflight: Arc::new(capyctl_router::admission::InFlight::with_wait_limits(
             limits,
         )),
@@ -311,6 +311,48 @@ async fn queued_requests_join_one_activation_and_are_all_served() {
     assert_eq!(f.engine.served.load(Ordering::SeqCst), 5);
     assert_eq!(f.deps.inflight.waiting.totals(), (0, 0));
     assert_eq!(f.deps.inflight.current(DEPLOYMENT), 0);
+}
+
+// T64 T17 T19 / ADR 0050 §4: changing the key table affects the listener,
+// not work admitted before its engine was ready.
+#[tokio::test]
+async fn key_revocation_during_activation_only_refuses_new_requests() {
+    use capyctl_store::inference_keys::{fingerprint, Actor, InferenceKeys};
+    use tower::ServiceExt;
+    let mut f = fixture(limits(8, 1 << 20, 10_000));
+    let store = capyctl_store::Store::open_in_memory().unwrap();
+    let keys = Arc::new(InferenceKeys::open(&store, fingerprint("client"), 1).unwrap());
+    keys.create(
+        &store,
+        "replacement",
+        fingerprint("other"),
+        2,
+        Actor::Administrator,
+    )
+    .unwrap();
+    f.deps.inference_keys = Some(keys.clone());
+    let router = capyctl_router::serve_router(f.deps.clone());
+    let chat = || {
+        axum::http::Request::post("/v1/chat/completions")
+            .header("authorization", "Bearer client")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body(16).to_string()))
+            .unwrap()
+    };
+    let accepted = tokio::spawn(router.clone().oneshot(chat()));
+    until("accepted request awaiting engine", || {
+        f.deps.inflight.waiting.waiting(DEPLOYMENT) == 1
+    })
+    .await;
+    keys.revoke(&store, "default", 3, Actor::Administrator)
+        .unwrap();
+    assert_eq!(
+        router.oneshot(chat()).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    f.authority.release.add_permits(1);
+    assert_eq!(accepted.await.unwrap().unwrap().status(), StatusCode::OK);
+    assert_eq!(f.engine.served.load(Ordering::SeqCst), 1);
 }
 
 // T19 (SPEC §10: bound queues by requests and buffered bytes): past either

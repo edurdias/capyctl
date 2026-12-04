@@ -18,9 +18,9 @@ its private ingress.
 | Address | `0.0.0.0:8443` (all interfaces, port 8443) |
 | Protocol | plain HTTP |
 | Authentication | `Authorization: Bearer <api key>` required on every request |
-| The key | generated on first start: a random 256-bit value, never printed or logged |
+| Initial key | `default`, generated with 256 random bits |
 
-The key lives in an owner-only file under the role's state directory.
+The initial key lives in an owner-only file under the role's state directory.
 
 Standalone (the state root is `~/.local/state/capyctl` unless `--state-dir` or
 `CAPYCTL_STATE_DIR` names another; the packaged system unit uses
@@ -36,12 +36,12 @@ Server (created by `capyctl init server` in the document's `identity_dir`):
 sudo -u capyctl python3 -c 'import json; print(json.load(open("/var/lib/capyctl/server/identity/server-credentials.json"))["api_key"])'
 ```
 
-CapyCTL never prints the key. Copy the value to the client machine and keep it
-secret. On the client:
+I create keys over loopback or an encrypted connection: the creation response contains the secret. I transfer the key to its client over an encrypted path. On the client I read it without echoing it or putting it in shell history:
 
 ```bash
-KEY=...   # the api_key value
-curl -H "Authorization: Bearer $KEY" http://<host>:8443/v1/models
+read -rs KEY
+printf 'Authorization: Bearer %s\n' "$KEY" | curl -H @- http://<host>:8443/v1/models
+unset KEY
 ```
 
 `<host>` is the GPU machine's LAN name or address, or its Tailscale name. A
@@ -52,6 +52,26 @@ The address follows the usual settings rule (see the
 `CAPYCTL_INFERENCE_ADDR`, then `listeners.inference.bind` in the document
 (`server.listeners.inference.bind` in a standalone document), then
 `0.0.0.0:8443`. IPv6 is accepted (`[::]:8443`).
+
+## Named keys
+
+On the server or standalone machine, I give each client a separate key:
+
+```bash
+capyctl inference keys create notebook
+capyctl inference keys list
+capyctl inference keys revoke notebook
+```
+
+`create` shows the secret once on a terminal. To script it, pass `--key-file PATH` and `--json`: the file must be new, in a directory I own with mode 0700, with no symlinks. The file is mode 0600; only metadata goes to stdout. Without `--key-file`, a pipe or redirection is refused before the key is created. The **Inference keys** page in the signed-in UI offers the same actions.
+
+A name starts with a lowercase letter or digit and uses 1–32 lowercase letters, digits, hyphens, underscores or dots. The `ik_` prefix is reserved. Do not use secrets or personal data in names. Revoking a key frees its name and one of 16 slots; scripts should revoke by stable ID instead. There is no rename or rotate command. To replace a key, create another, update the client, then revoke the old one. At least one active key must remain. The name `default` can be used again.
+
+A stolen key can call every model and use its capacity until revoked. Revocation stops new requests immediately; accepted requests, including streams, finish. Use Stop to end accepted work. Keys cannot manage the role. Plain HTTP does not protect keys, prompts or answers: use an encrypted private network or a TLS proxy beyond one machine.
+
+Before upgrading from 0.2.x, back up the role state. The old shared key becomes `default`, and its file is not rewritten, even after revocation. A backup predating revocation restores the old key: revoke it again before reopening network access. Downgrading requires restoring the pre-upgrade store, not just replacing the binary. Rotating the administrator token does not rotate inference keys.
+
+Only the server checks inference keys, so an older host needs no new protocol capability. An older CLI does not recognize the command; a newer CLI reports `unsupported` against an older server. Stop there: never copy `default` or substitute an administrator token.
 
 ## Narrow to a Tailscale address
 
@@ -115,7 +135,7 @@ start, before it accepts connections:
 
 ```
 WARNING: the inference endpoint on 0.0.0.0:8443 accepts requests without an API key.
-Anyone who can reach this address can use your models and GPU.
+Inference keys are inactive. Anyone who can reach this address can use your models and GPU.
 Set listeners.inference.authentication: api_key, or bind to 127.0.0.1 or a Tailscale address with --listen.
 ```
 
@@ -133,7 +153,7 @@ With [tracing](configuration.md#tracing) on, the router reads a caller's
 `traceparent` and `tracestate` only after the API key is accepted. A request
 that fails authentication gets no span, and its trace headers are not read,
 so a client without the key cannot make CapyCTL record or export anything.
-With the key off, every caller counts as authenticated: anyone who can reach
+With the key off, no caller is authenticated. Anyone who can reach
 the address can choose whether its requests are sampled, and so add spans to
 your collector's load, up to CapyCTL's bounded queue. Trace headers never
 reach an engine from the network: CapyCTL replaces them with its own, and

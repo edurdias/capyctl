@@ -27,6 +27,47 @@ fn scheme_byte(b: u8) -> bool {
 /// path are kept. Any scheme is matched, not only `http(s)`. Borrowed when
 /// nothing was scrubbed; applying it twice changes nothing more.
 pub fn redact_urls(text: &str) -> Cow<'_, str> {
+    // Scrub a URL before inserting `<redacted>` into its path: `<` ends a
+    // URL in free text and would otherwise hide its query from the scrubber.
+    match scrub_urls(text) {
+        Cow::Borrowed(clean) => redact_inference_keys(clean),
+        Cow::Owned(clean) => match redact_inference_keys(&clean) {
+            Cow::Borrowed(_) => Cow::Owned(clean),
+            Cow::Owned(result) => Cow::Owned(result),
+        },
+    }
+}
+
+/// SPEC §13.3 / ADR 0050: also recognize a bare secret outside a URL,
+/// without suppressing diagnostic words such as `inference_key_last`.
+pub(crate) fn redact_inference_keys(text: &str) -> Cow<'_, str> {
+    let mut out = String::new();
+    let mut copied = 0;
+    for (start, prefix) in text.match_indices("inference_") {
+        let end = start + prefix.len() + 64;
+        if text
+            .as_bytes()
+            .get(start + prefix.len()..end)
+            .is_some_and(|bytes| {
+                bytes
+                    .iter()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+            })
+        {
+            out.push_str(&text[copied..start]);
+            out.push_str(REDACTED);
+            copied = end;
+        }
+    }
+    if copied == 0 {
+        Cow::Borrowed(text)
+    } else {
+        out.push_str(&text[copied..]);
+        Cow::Owned(out)
+    }
+}
+
+fn scrub_urls(text: &str) -> Cow<'_, str> {
     let bytes = text.as_bytes();
     let mut out: Option<String> = None;
     // Bytes of `text` already copied into `out`.
@@ -97,6 +138,28 @@ pub fn redact_urls(text: &str) -> Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // T63 T03 T37: naked credentials are scrubbed; diagnostic names remain.
+    #[test]
+    fn inference_keys_are_scrubbed_outside_headers() {
+        let secret = format!("inference_{}", "a".repeat(64));
+        let input = format!("inference_key_last: {secret} followed by {secret}");
+        assert_eq!(
+            redact_urls(&input),
+            "inference_key_last: <redacted> followed by <redacted>"
+        );
+        assert_eq!(
+            redact_urls(&format!("https://example.test/{secret}?signature=private")),
+            "https://example.test/<redacted>?<redacted>"
+        );
+        assert!(
+            !crate::role_log::render_notice(crate::role_log::Level::Warning, &input)
+                .contains(&secret)
+        );
+        assert!(
+            !crate::role_log::render_event(&serde_json::json!({"detail":input})).contains(&secret)
+        );
+    }
 
     // T37 (SPEC §13.3): a presigned URL's query authorizes the fetch, so it never
     // surfaces; the host and path stay for diagnosis.

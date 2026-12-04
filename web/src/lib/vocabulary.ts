@@ -43,6 +43,11 @@ export interface Refusal {
 // drain.rs, enrollment.rs, metrics.rs, hosts.rs), plus `origin_refused`
 // from ADR 0040's request checks (plan KTD5).
 export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
+  inference_key_last: { reason: 'This is the last active key.', action: 'Create a replacement before revoking it.' },
+  inference_key_limit: { reason: 'All 16 key slots are in use.', action: 'Revoke an unused key, then create another.' },
+  inference_key_name_in_use: { reason: 'An active key already has this name.', action: 'Choose a different name.' },
+  inference_key_name_invalid: { reason: 'The name does not meet the key naming rules.', action: 'Use the format shown under Key name.' },
+  inference_key_not_found: { reason: 'This key is no longer active.', action: 'Refresh the list before choosing a key.' },
   deployment_already_running: {
     reason: 'The targeted instances are recorded as running.',
     action: 'No start is needed; inspect status, or stop before starting again.',

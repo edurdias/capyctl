@@ -401,7 +401,7 @@ async fn stack_bounded(
             max_requests_per_deployment: in_flight,
             max_buffered_bytes_total: 1 << 20,
         },
-        api_key: key.map(str::to_owned),
+        inference_keys: key.map(capyctl_testkit::inference_keys),
         inflight: inflight.clone(),
         activation_join: Arc::new(capyctl_router::WakeJoin::new()),
         tracing,

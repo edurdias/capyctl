@@ -121,6 +121,16 @@ pub fn safe_state_dir() -> tempfile::TempDir {
     tempfile::TempDir::new_in(home).expect("a state directory under an owner-only root")
 }
 
+/// A client reads the initial key from its protected file, not the router.
+pub fn default_key(state: &std::path::Path) -> String {
+    std::fs::read_to_string(capyctl_cli::roles::credentials_path(state))
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix("api_key: "))
+        .unwrap()
+        .to_owned()
+}
+
 /// Serve a role's management router the way the role does: ADR 0040 §3 decides
 /// admin-token acceptance from each connection's peer and local addresses, so
 /// the router refuses requests served without them.

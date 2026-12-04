@@ -128,6 +128,8 @@ pub const MIGRATIONS: &[&str] = &[
     SCHEMA_V67,
     // ADR 0046 P4 / T61: hash-only local desktop grants, separate from UI sessions.
     crate::desktop_grants::SCHEMA,
+    // ADR 0050 / T62: named inference keys and their one-time default import.
+    crate::schema::SCHEMA_INFERENCE_KEYS,
 ];
 
 /// The newest schema version this binary knows how to read and write.
@@ -143,6 +145,8 @@ pub enum IncompatibleLineage {
     DesktopPreview,
     #[error("has a missing or different desktop_grants table definition for migration 68")]
     DesktopGrantsSchema,
+    #[error("has a missing, unexpected or different named inference key schema for migration 69")]
+    InferenceKeysSchema,
 }
 
 /// The only store facts needed for compatibility, not an integrity audit.
@@ -198,6 +202,8 @@ pub fn schema_metadata(conn: &Connection) -> Result<SchemaMetadata, StoreError> 
         )?
     {
         Some(IncompatibleLineage::DesktopGrantsSchema)
+    } else if stamp >= 68 && !key_schema_matches(conn, stamp)? {
+        Some(IncompatibleLineage::InferenceKeysSchema)
     } else {
         None
     };
@@ -205,6 +211,27 @@ pub fn schema_metadata(conn: &Connection) -> Result<SchemaMetadata, StoreError> 
         stamp,
         incompatible_lineage,
     })
+}
+
+// ADR 0050 / T62: detect a preview stamped 68 or an incompatible v69.
+// Inspect only sqlite_master, never key rows.
+fn key_schema_matches(conn: &Connection, stamp: i64) -> rusqlite::Result<bool> {
+    if stamp == 68 {
+        return conn.query_row(
+            "SELECT COUNT(*)=0 FROM sqlite_master WHERE name IN ('inference_keys','inference_keys_active','inference_default_import')",
+            [], |row| row.get(0),
+        );
+    }
+    let mut query = conn.prepare("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE sql=?1)")?;
+    for ddl in crate::schema::SCHEMA_INFERENCE_KEYS
+        .trim()
+        .split_terminator(';')
+    {
+        if !query.query_row([ddl.trim()], |row| row.get::<_, bool>(0))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// SPEC §13.2 / T33: startup and offline inspection share this pure decision.
@@ -241,7 +268,8 @@ pub fn apply(conn: &Connection) -> Result<(), StoreError> {
 
 /// [`apply`], stopping after version `last`. Tests use it to build a store as
 /// an older binary left it.
-pub(crate) fn apply_through(conn: &Connection, last: i64) -> Result<(), StoreError> {
+#[doc(hidden)]
+pub fn apply_through(conn: &Connection, last: i64) -> Result<(), StoreError> {
     let metadata = schema_metadata(conn)?;
     check_compatibility(metadata)?;
     let current = metadata.stamp;

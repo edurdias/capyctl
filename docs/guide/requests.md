@@ -10,7 +10,7 @@ an extraction model answers [extraction requests](#extraction-requests).
 
 ## The API key
 
-The first start wrote it to the credentials file:
+The first start wrote the initial `default` key to the credentials file:
 
 ```bash
 KEY=$(sed -n 's/^api_key: //p' ~/.local/state/capyctl/identity/credentials)
@@ -22,6 +22,8 @@ On several machines the key is on the server machine, in
 ```bash
 KEY=$(sed -n 's/.*"api_key": *"\([^"]*\)".*/\1/p' ~/.local/state/capyctl/identity/server-credentials.json)
 ```
+
+For a new client I run `capyctl inference keys create notebook` on the machine running the router, or use **Inference keys** in the signed-in web UI. I copy the secret before leaving the page; listing keys reveals only names, IDs and creation times. To remove access I run `capyctl inference keys revoke notebook`. Existing requests finish. For private file delivery, limits and replacing the default, see [Named keys](../operations/network-access.md#named-keys).
 
 ## List models
 

@@ -409,6 +409,74 @@ async fn value(response: axum::response::Response) -> (axum::http::StatusCode, V
     (status, serde_json::from_slice::<Value>(&bytes).unwrap())
 }
 
+// T63 T03 T37: roles share one authorization contract and disclose the
+// secret only on creation, regardless of which permitted principal reads next.
+#[tokio::test]
+async fn named_keys_on_both_roles() {
+    const URI: &str = "/management/v1/inference/keys";
+    let roles = roles().await;
+    for router in [&roles.server, &roles.standalone] {
+        let session = sign_in(router).await;
+        let browser = from(router, "198.51.100.7:50000");
+        let admin = from(router, "127.0.0.1:50000");
+        let args = json!({"name":"notebook"});
+        let mut cross_origin = request("POST", URI, Some(&args), As::Session, &session.token);
+        cross_origin
+            .headers_mut()
+            .insert("origin", "https://other.invalid".parse().unwrap());
+        assert_eq!(status(router, cross_origin, As::Session).await, 403);
+        let created = browser
+            .oneshot(request(
+                "POST",
+                URI,
+                Some(&args),
+                As::Session,
+                &session.token,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(created.status(), 201);
+        assert_eq!(created.headers()["cache-control"], "no-store");
+        let body = to_bytes(created.into_body(), 4096).await.unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        let secret = value["secret"].as_str().unwrap();
+        assert!(secret
+            .strip_prefix("inference_")
+            .is_some_and(|s| s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))));
+        let key = &value["key"];
+        let misuse = Request::get(URI)
+            .header("authorization", format!("Bearer {secret}"))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(status(router, misuse, As::Admin).await, 401);
+        let listed = admin
+            .clone()
+            .oneshot(request("GET", URI, None, As::Admin, ""))
+            .await
+            .unwrap();
+        assert_eq!(listed.status(), 200);
+        assert_eq!(listed.headers()["cache-control"], "no-store");
+        let listed: Value =
+            serde_json::from_slice(&to_bytes(listed.into_body(), 4096).await.unwrap()).unwrap();
+        assert!(listed["keys"].as_array().unwrap().contains(key));
+        assert!(
+            !listed.to_string().contains(secret) && !listed.to_string().contains("fingerprint")
+        );
+        let uri = format!("{URI}/{}/revoke", key["id"].as_str().unwrap());
+        let revoked = admin
+            .oneshot(request("POST", &uri, None, As::Admin, ""))
+            .await
+            .unwrap();
+        assert_eq!(revoked.status(), 200);
+        assert_eq!(revoked.headers()["cache-control"], "no-store");
+        let revoked: Value =
+            serde_json::from_slice(&to_bytes(revoked.into_body(), 4096).await.unwrap()).unwrap();
+        assert!(revoked == json!({"api_version":"1","key":key,"revoked":true}));
+    }
+}
+
 async fn status(router: &Router, request: Request<Body>, who: As) -> u16 {
     let must_exist = request.uri().path() != "/management/v1/no-such-route";
     let uri = request.uri().clone();
@@ -458,6 +526,19 @@ async fn every_route_of_both_roles_needs_a_principal() {
     let invalid = json!({});
     let invitation = json!({"host_name": "host-a", "lifetime_seconds": 300});
     let common: Vec<(&str, String, Option<&Value>)> = vec![
+        // T63 T03 T37: every key route goes through the same principal,
+        // origin checks and no-store layer, on both role compositions.
+        ("GET", "/management/v1/inference/keys".into(), None),
+        (
+            "POST",
+            "/management/v1/inference/keys".into(),
+            Some(&invalid),
+        ),
+        (
+            "POST",
+            "/management/v1/inference/keys/default/revoke".into(),
+            Some(&invalid),
+        ),
         ("GET", "/management/v1/snapshot".into(), None),
         ("GET", "/management/v1/events".into(), None),
         (
@@ -872,7 +953,7 @@ fn registered_management_routes() -> std::collections::BTreeSet<String> {
 
 // T61: every method on every registered management route, for both roles.
 // New routes are denied unless explicitly added to this independently checked
-// four-route authority table. UI and missing routes reveal no extra existence.
+// authority table. UI and missing routes reveal no extra existence.
 #[tokio::test]
 async fn desktop_scope_table_covers_every_router_registration() {
     let roles = roles().await;
@@ -891,21 +972,29 @@ async fn desktop_scope_table_covers_every_router_registration() {
                     .replace("{index}", "0")
                     .replace("{host}", "lab")
                     .replace("{name}", "profile")
+                    .replace("{selector}", "absent")
                     .replace("{name_or_id}", "absent");
                 for method in [
                     "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT",
                 ] {
-                    let allowed =
-                        (method == "GET"
+                    let allowed = (method == "GET"
+                        && matches!(
+                            route,
+                            "/management/v1/desktop/status" | "/management/v1/events"
+                        ))
+                        || (matches!(scope, "operate" | "manage")
+                            && method == "POST"
                             && matches!(
                                 route,
-                                "/management/v1/desktop/status" | "/management/v1/events"
+                                "/management/v1/deployments/{id}/actions"
+                                    | "/management/v1/deployments/{id}/instances/{index}/actions"
                             ))
-                            || (matches!(scope, "operate" | "manage")
-                                && method == "POST"
-                                && matches!(route,
-                            "/management/v1/deployments/{id}/actions" |
-                            "/management/v1/deployments/{id}/instances/{index}/actions"));
+                        || (scope == "manage"
+                            && matches!(
+                                (method, route),
+                                ("GET" | "POST", "/management/v1/inference/keys")
+                                    | ("POST", "/management/v1/inference/keys/{selector}/revoke")
+                            ));
                     let uri = if route == "/management/v1/events" {
                         format!("{path}?view=desktop")
                     } else {
@@ -935,6 +1024,153 @@ async fn desktop_scope_table_covers_every_router_registration() {
                     }
                 }
             }
+        }
+    }
+}
+
+// T61 T63: exercise successful and refused key operations through each
+// composition. The administrator can identify exactly which desktop acted.
+#[tokio::test]
+async fn desktop_grant_named_key_authority_and_audit() {
+    const KEYS: &str = "/management/v1/inference/keys";
+    let roles = roles().await;
+    for (router, db) in [
+        (&roles.server, "server-sessions.sqlite3"),
+        (&roles.standalone, "standalone-sessions.sqlite3"),
+    ] {
+        let call = |method: &str, uri: &str, token: &str, body: &str| {
+            from(router, "127.0.0.1:50000").oneshot(desktop_request(method, uri, token, body))
+        };
+        for scope in ["read", "operate", "manage"] {
+            let name = format!("{scope} panel");
+            let grant = desktop_grant(router, scope, &name).await;
+            let token = grant["token"].as_str().unwrap();
+            let create = call("POST", KEYS, token, r#"{"name":"writer"}"#)
+                .await
+                .unwrap();
+            if scope != "manage" {
+                for denied in [
+                    create,
+                    call("GET", KEYS, token, "").await.unwrap(),
+                    call("POST", &format!("{KEYS}/default/revoke"), token, "{}")
+                        .await
+                        .unwrap(),
+                ] {
+                    let (status, body) = value(denied).await;
+                    assert_eq!(status, 403);
+                    assert_eq!(body["error"]["code"], "desktop_scope_refused");
+                }
+                continue;
+            }
+            assert_eq!(create.headers()["cache-control"], "no-store");
+            let (status, created) = value(create).await;
+            assert_eq!(status, 201);
+            let secret = created["secret"].as_str().unwrap();
+            let key = &created["key"];
+            let (status, list) = value(call("GET", KEYS, token, "").await.unwrap()).await;
+            assert_eq!(status, 200);
+            assert!(list["keys"].as_array().unwrap().contains(key));
+            assert!(!list.to_string().contains(secret));
+            let revoke = format!("{KEYS}/{}/revoke", key["id"].as_str().unwrap());
+            let (status, result) = value(call("POST", &revoke, token, "{}").await.unwrap()).await;
+            assert_eq!(status, 200);
+            assert_eq!(result["key"], *key);
+            assert_eq!(result["revoked"], true);
+            let last = call("POST", &format!("{KEYS}/default/revoke"), token, "{}")
+                .await
+                .unwrap();
+            let (status, refusal) = value(last).await;
+            assert_eq!(status, 409);
+            assert_eq!(refusal["error"]["code"], "inference_key_last");
+            let store = Store::open(&roles._dir.path().join(db)).unwrap();
+            let mut actions = Vec::new();
+            for e in store.events_after(None, 100).unwrap().events {
+                let payload: Value = serde_json::from_str(&e.payload_json).unwrap();
+                if payload["key_id"] != key["id"] {
+                    continue;
+                }
+                assert_eq!(payload["actor"], "desktop_grant");
+                assert_eq!(payload["grant_id"], grant["grant"]["id"]);
+                assert_eq!(payload["grant_name"], name);
+                assert!(!e.payload_json.contains(secret));
+                actions.push(e.kind);
+            }
+            assert_eq!(actions, ["inference_key_created", "inference_key_revoked"]);
+        }
+    }
+}
+
+// T63: sign-out or grant revocation can complete while a key request waits
+// for its body. Neither mutation may then change the keys or append an event.
+#[tokio::test]
+async fn revocation_during_body_cannot_write_keys() {
+    const KEYS: &str = "/management/v1/inference/keys";
+    let roles = roles().await;
+    let router = &roles.standalone;
+    let admin = |method, path: &str, body: &str| {
+        from(router, "127.0.0.1:50000").oneshot(desktop_request(method, path, ADMIN, body))
+    };
+    assert_eq!(
+        admin("POST", KEYS, r#"{"name":"keep"}"#)
+            .await
+            .unwrap()
+            .status(),
+        201
+    );
+    let before = value(admin("GET", KEYS, "").await.unwrap()).await;
+    let store = Store::open(&roles._dir.path().join("standalone-sessions.sqlite3")).unwrap();
+    for (path, body) in [
+        (KEYS, r#"{"name":"pending"}"#),
+        ("/management/v1/inference/keys/keep/revoke", "{}"),
+    ] {
+        for browser in [false, true] {
+            let (peer, mut mutation, revoke, receipt_field) = if browser {
+                let session = sign_in(router).await;
+                let mut mutation = request("POST", path, None, As::Session, &session.token);
+                mutation
+                    .headers_mut()
+                    .insert("content-type", "application/json".parse().unwrap());
+                let sign_out = request(
+                    "POST",
+                    "/management/v1/ui/sign-out",
+                    None,
+                    As::Session,
+                    &session.token,
+                );
+                ("198.51.100.7:50000", mutation, sign_out, "signed_out")
+            } else {
+                let grant = desktop_grant(router, "manage", "panel").await;
+                let revoke = format!(
+                    "/management/v1/desktop/grants/{}/revoke",
+                    grant["grant"]["id"].as_str().unwrap()
+                );
+                (
+                    "127.0.0.1:50000",
+                    desktop_request("POST", path, grant["token"].as_str().unwrap(), ""),
+                    desktop_request("POST", &revoke, ADMIN, ""),
+                    "revoked",
+                )
+            };
+            let (entered, reading) = tokio::sync::oneshot::channel();
+            let (release, released) = tokio::sync::oneshot::channel();
+            *mutation.body_mut() = Body::from_stream(futures::stream::once(async move {
+                entered.send(()).unwrap();
+                released.await.unwrap();
+                Ok::<_, std::convert::Infallible>(axum::body::Bytes::from_static(body.as_bytes()))
+            }));
+            let client = from(router, peer);
+            let pending = tokio::spawn(client.clone().oneshot(mutation));
+            reading.await.unwrap();
+            let (status, receipt) = value(client.oneshot(revoke).await.unwrap()).await;
+            assert_eq!(status, 200);
+            assert_eq!(receipt[receipt_field], true);
+            let checkpoint = store.events_after(None, 1).unwrap().high_water;
+            release.send(()).unwrap();
+            let (status, denied) = value(pending.await.unwrap().unwrap()).await;
+            assert_eq!(status, 401);
+            assert_eq!(denied["error"]["code"], "unauthenticated");
+            assert_eq!(before, value(admin("GET", KEYS, "").await.unwrap()).await);
+            assert_eq!(store.events_after(None, 1).unwrap().high_water, checkpoint);
         }
     }
 }
@@ -1769,21 +2005,27 @@ async fn grant_clients_cannot_supply_a_deadline_on_either_action_route() {
     assert_eq!(audits, 0);
 }
 
-// T61: a missing target consumes no audit allowance, but cannot be probed
-// indefinitely. Stream disconnect/reconnect has its own window, not a slot.
+// T61 T63: a missing target and a key write share a grant's action window.
+// Stream disconnect/reconnect has a separate window, not just a slot.
 #[tokio::test]
 async fn grant_refusal_and_stream_open_rates_are_independent_and_per_permission() {
     let roles = roles().await;
     for router in [&roles.standalone, &roles.server] {
-        let issued = desktop_grant(router, "operate", "active").await;
+        let issued = desktop_grant(router, "manage", "active").await;
         let other = desktop_grant(router, "operate", "independent").await;
         let token = issued["token"].as_str().unwrap();
         let other = other["token"].as_str().unwrap();
         let unknown = format!("/management/v1/deployments/{}/actions", ulid::Ulid::new());
         let stream = "/management/v1/events?view=desktop";
         let body = r#"{"expected_revision":1,"action":"stop"}"#;
+        let keys = "/management/v1/inference/keys";
+        let first = from(router, "127.0.0.1:50000")
+            .oneshot(desktop_request("POST", keys, token, r#"{"name":"budget"}"#))
+            .await
+            .unwrap();
+        assert_eq!(first.status(), 201);
         for (method, path, data, allowed, status) in [
-            ("POST", unknown.as_str(), body, 64, 404),
+            ("POST", unknown.as_str(), body, 63, 404),
             ("GET", stream, "", 8, 200),
         ] {
             for _ in 0..allowed {
@@ -1814,6 +2056,23 @@ async fn grant_refusal_and_stream_open_rates_are_independent_and_per_permission(
                 .await
                 .unwrap();
             assert_eq!(response.status(), status);
+        }
+        for path in [keys, "/management/v1/inference/keys/budget/revoke"] {
+            let request = desktop_request("POST", path, token, "").map(|_| {
+                Body::from_stream(futures::stream::poll_fn(
+                    |_| -> std::task::Poll<Option<Result<axum::body::Bytes, std::io::Error>>> {
+                        panic!("a rate-limited key request must not read its body")
+                    },
+                ))
+            });
+            let response = from(router, "127.0.0.1:50000")
+                .oneshot(request)
+                .await
+                .unwrap();
+            assert!(response.headers().contains_key("retry-after"));
+            let (status, problem) = value(response).await;
+            assert_eq!(status, 429);
+            assert_eq!(problem["error"]["code"], "queue_full");
         }
     }
 }

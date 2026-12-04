@@ -704,8 +704,8 @@ fn authorize(context: AuthContext<'_>) -> Authorization {
                 && column_name.is_empty())
                 || (context.database_name == Some("main")
                     && match table_name {
-                        // Migration 68 compares the grant table's DDL in SQLite;
-                        // the inspector returns only a match, never its text or rows.
+                        // Migrations 68–69 compare grant and inference key DDL.
+                        // The inspector returns only a match, never text or rows.
                         "sqlite_master" => matches!(column_name, "name" | "type" | "sql" | ""),
                         "schema_migrations" => matches!(column_name, "version" | ""),
                         _ => false,

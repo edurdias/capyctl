@@ -18,11 +18,7 @@ fn t61_migrates_immediately_prior_schema_without_grants() {
     let path = dir.path().join("state.db");
     // Use the real runner, including its data migrations, to build v67.
     let conn = rusqlite::Connection::open(&path).unwrap();
-    migrations::apply(&conn).unwrap();
-    conn.execute_batch(
-        "DROP TABLE desktop_grants; DELETE FROM schema_migrations WHERE version = 68",
-    )
-    .unwrap();
+    migrations::apply_through(&conn, 67).unwrap();
     drop(conn);
     let store = Store::open(&path).unwrap();
     assert!(store.desktop_grants().unwrap().is_empty());
@@ -311,8 +307,8 @@ fn t61_same_number_missing_or_incompatible_grant_schema_fails_closed() {
     for missing in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        drop(Store::open(&path).unwrap());
         let conn = rusqlite::Connection::open(&path).unwrap();
+        migrations::apply_through(&conn, 68).unwrap();
         let schema: String = conn
             .query_row(
                 "SELECT sql FROM sqlite_master WHERE name='desktop_grants'",

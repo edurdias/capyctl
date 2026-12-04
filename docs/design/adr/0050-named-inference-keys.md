@@ -51,7 +51,7 @@ A new secret is `inference_` and 64 lowercase hexadecimal characters: 256 random
 
 ### 5. Reconciliation with ADR 0046 (desktop grants)
 
-ADR 0046 defines desktop grants and its `manage` scope as "operate plus delete an existing deployment, nothing else". This record widens it: **the `manage` scope now also includes inference key management** (create, list, revoke). Its other scopes are unchanged, and no grant can resume a held start or use inference. Pull request 329 carries ADR 0046 and the desktop grant code, so **pull request 329 must follow this record** before it merges: its scope definition, the warning printed when a `manage` grant is issued (it can now also create and revoke inference keys), its route allowlist and its tests are updated to say so. The desktop status projection still exposes nothing about keys; key actions go through the key routes above, not the status stream.
+I extend ADR 0046’s `manage` scope to the three inference key routes. Issuing a `manage` grant warns that it can delete deployments and create or revoke inference keys. `read` and `operate` cannot see or change keys. No desktop grant is an inference credential, but a `manage` grant can create a key that calls every model. Revoking the grant does not revoke keys it already created. No grant can resume a held start. Desktop status and its change stream expose no key metadata or secrets.
 
 ### 6. Security statements that still apply
 
@@ -60,7 +60,7 @@ ADR 0046 defines desktop grants and its `manage` scope as "operate plus delete a
 - Plain HTTP sends bearer keys, prompts and answers in the clear. Use a private encrypted network or a TLS proxy for anything beyond one machine. Keys do not stop connection floods or prove a server's identity.
 - Restoring a backup taken before a revocation brings that key back. After a restore, revoke the keys you do not want and create replacements before reopening network access.
 - An older server or CLI reports an unsupported command. A helper must stop there, never copy `default` or use an administrator token for inference.
-- Create and revoke write a bounded management audit event (key ID, name, time, actor: administrator, browser session or desktop grant). The key table is part of the role's durable store, so the schema change is a minor-release migration: back up the role state before upgrading; replacing only the binary is not a rollback.
+- Create and revoke write a bounded management audit event: key ID, name, time and actor. A desktop action records the grant’s ID and name; other actions record administrator or browser session. The key table is part of the role's durable store. Back up the role state before this minor-release migration; replacing only the binary is not a rollback.
 
 ## Owner decisions, 2026-12-04
 

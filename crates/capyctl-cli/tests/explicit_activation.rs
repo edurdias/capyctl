@@ -34,7 +34,7 @@ async fn settle(app: &App, id: &str, action: LifecycleAction, want: LifecycleSta
 }
 
 /// One chat request through the inference listener: its status and body.
-async fn chat(app: &App, model: &str) -> (u16, serde_json::Value) {
+async fn chat(app: &App, state: &std::path::Path, model: &str) -> (u16, serde_json::Value) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let router = app.router();
@@ -43,7 +43,7 @@ async fn chat(app: &App, model: &str) -> (u16, serde_json::Value) {
         std::time::Duration::from_secs(10),
         reqwest::Client::new()
             .post(format!("http://{addr}/v1/chat/completions"))
-            .header("Authorization", format!("Bearer {}", app.api_key()))
+            .bearer_auth(support::default_key(state))
             .json(&serde_json::json!({
                 "model": model,
                 "messages": [{"role": "user", "content": "hi"}]
@@ -123,13 +123,13 @@ async fn an_explicit_host_moves_its_deployments_only_on_an_operators_action() {
     };
 
     // Deployed and never started: the request starts nothing.
-    inactive(chat(&app, "explicit-m").await);
+    inactive(chat(&app, dir.path(), "explicit-m").await);
     assert_eq!(state(&app), LifecycleState::Stopped);
 
     settle(&app, &id, LifecycleAction::Start, LifecycleState::Ready).await;
     settle(&app, &id, LifecycleAction::Park, LifecycleState::Parked).await;
     // Parked by the operator: the request wakes nothing.
-    inactive(chat(&app, "explicit-m").await);
+    inactive(chat(&app, dir.path(), "explicit-m").await);
     assert_eq!(state(&app), LifecycleState::Parked);
     // The operator's start wakes it.
     settle(&app, &id, LifecycleAction::Start, LifecycleState::Ready).await;
@@ -138,7 +138,7 @@ async fn an_explicit_host_moves_its_deployments_only_on_an_operators_action() {
     // engine processes end first, so the stop's cleanup proves them gone.
     drop(group);
     settle(&app, &id, LifecycleAction::Stop, LifecycleState::Stopped).await;
-    let (status, body) = chat(&app, "explicit-m").await;
+    let (status, body) = chat(&app, dir.path(), "explicit-m").await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(body["code"], "deployment_stopped", "{body}");
     assert_eq!(state(&app), LifecycleState::Stopped);
@@ -173,7 +173,7 @@ async fn with_no_waiting_an_inactive_explicit_deployment_is_refused_409() {
             },
         )
         .expect("deployed");
-    let (status, body) = chat(&app, "explicit-q0").await;
+    let (status, body) = chat(&app, dir.path(), "explicit-q0").await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(body["code"], "deployment_inactive", "{body}");
     assert_eq!(
@@ -187,7 +187,7 @@ async fn with_no_waiting_an_inactive_explicit_deployment_is_refused_409() {
 
     // An operator's stop of the never-started deployment.
     settle(&app, &id, LifecycleAction::Stop, LifecycleState::Stopped).await;
-    let (status, body) = chat(&app, "explicit-q0").await;
+    let (status, body) = chat(&app, dir.path(), "explicit-q0").await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(body["code"], "deployment_stopped", "{body}");
 }
