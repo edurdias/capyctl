@@ -52,8 +52,8 @@ impl Role {
         let keyed = listener["authenticated"].as_bool().ok_or_else(invalid)?;
         let snapshot = api.request(Method::GET, "/snapshot", None).await?;
         // Migration 7 creates event_meta.incarnation once; normal restarts,
-        // reservations and event appends retain it. Recreating or restoring
-        // the store starts another incarnation, which must not inherit keys.
+        // reservations and event appends retain it. Recreating the store or
+        // rotating its incarnation after restore must not transfer ownership.
         let store_id = snapshot["cursor"]
             .as_str()
             .and_then(|cursor| cursor.split_once(':'))

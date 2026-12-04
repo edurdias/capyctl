@@ -27,7 +27,7 @@ Select `capyctl/<route>` in the agent. To set it as the startup default, add `--
 
 `PI_CODING_AGENT_DIR` or `--harness-dir DIR` selects the agent directory. For a named omp profile, pass its agent directory. If omp still has a legacy `models.json`, let omp migrate it first. For Pi, remove any saved `capyctl` credential in Pi before set-up: it would override the new provider's key.
 
-Before using `omp --make-default`, start omp once if its directory still has `settings.json` or `agent.db` but no `config.yml` or `config.yaml`. Otherwise omp would stop reading your old settings. You can configure the provider without migrating by omitting `--make-default`.
+Before using `omp --make-default`, start omp once if its directory still has `settings.json` or `agent.db` but no `config.yml` or `config.yaml`. Otherwise omp would stop reading your old settings. If migration leaves no settings, create an empty `config.yml` and retry. To configure just the provider, omit `--make-default`.
 
 The provider refers to a separate 0600 key file under `$XDG_CONFIG_HOME/capyctl/harnesses/<harness>` (default `~/.config/capyctl/harnesses/<harness>`). Keep that directory private. A single registration belongs to each agent per user. Subsequent set-up and refresh reuse its key.
 
@@ -43,7 +43,9 @@ capyctl omp --remove
 
 `--status` reads local files only. `--refresh` shows added and removed chat routes and changes to their limits; it does not change your default. `--remove` undoes the provider configuration and asks the original local role to revoke the registration's key by ID. If you have made other edits, removal keeps those changes and retains the backup. An edited default stays as you set it.
 
-After an interruption, run `--status`. If it reports an interrupted file change, repeat the command to recover the files, then run the original command. If it reports an interrupted key delivery, run `--remove`. If the role created the key but never returned its ID, verify the candidate in the original role's key list before revoking it: names alone are not proof of ownership.
+After an interruption, run `--status`. For an interrupted file change, repeat the command: it recovers the files first, then performs the requested operation. For an interrupted key delivery, run `--remove`. If the role created the key but never returned its ID, verify the candidate in the original role's key list before revoking it: names alone are not proof of ownership. When a corrupt registration prevents automatic removal of the provider, `--remove --force` reports the entry and key reference to remove manually.
+
+A restart does not change which store owns the key. If a restored backup retains the store identity, removal still revokes by ID; an ID absent from that backup is already gone there. A recreated store, or a restore that rotates its identity, is different: refresh refuses it, and removal undoes the local configuration without revoking on the replacement. Ask the owner to check the original and any restored copy that may still accept the key. Confirm revocation only after the ID no longer works on those stores.
 
 ## Use a separately owned role
 
@@ -55,4 +57,4 @@ Removal deletes the local key copy. If CapyCTL cannot revoke the key, the comman
 
 Neither adapter has a recorded live qualification here. For each one, record the exact harness and engine versions and model, select a discovered `capyctl/<route>` and send a short prompt from the harness itself. Verify the answer came through CapyCTL from that real model. Then remove the provider, check that other settings survived and the old key is refused on a new request. A model list or a written configuration file is not sufficient. Claims about tool use or parked-model wake need a real tool-call round trip or a real parked wake and answer, respectively.
 
-The repository includes `scripts/live/harness/check.py`. Run its `--help` for the inputs. It uses a temporary agent directory, the installed harness binary, a running keyed role, and that role's JSON request log. Run it separately for `pi` and `omp` and retain each successful receipt before merge. It installs nothing and does not start a model.
+The repository includes `scripts/live/harness/check.py`. Run its `--help` for the inputs. It uses a temporary agent directory, the installed harness binary, a running keyed standalone role, and that role's JSON request log. It checks the deployment's pinned engine against the role's measured installation and published engine version. Run it separately for `pi` and `omp` and retain both successful receipts before merge. It installs nothing and does not start a model.
