@@ -77,6 +77,7 @@ def check(args):
         model = next((m for m in receipt['models'] if m['id'] == args.model), {})
         deployment = model.get('deployment_id')
         require(deployment, 'The role must resolve this visible chat route to exactly one deployment.')
+        require(model.get('state') == 'ready', 'Select a Ready deployment; this check does not qualify model wake or cold start.')
         secret = Path(receipt['key_file']).read_text().strip()
         probe = urllib.request.Request(endpoint+'/models', headers={'Authorization':'Bearer '+secret})
         with opener.open(probe, timeout=15) as response:
