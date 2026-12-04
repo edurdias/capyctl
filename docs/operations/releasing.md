@@ -32,9 +32,18 @@ checks build the proposed guides but do not deploy them.
 
 ## Release steps
 
-1. **Bump the version.** On a branch, set `version` in the workspace
-   `Cargo.toml`, run `cargo update -w` so `Cargo.lock` follows, and update any
-   documented version examples.
+A release is cut from one *release line*. `main` is the line for a new minor
+or major release. Once a minor release is tagged, its patch releases are cut
+from the branch `release/<major>.<minor>` (for example `release/0.2`), which
+the maintainer creates at the release commit right after tagging
+(`git branch release/0.2 v0.2.1`, then push it). The steps below apply to
+both; [Patch releases](#patch-releases-from-a-release-branch) lists what
+differs. Wherever a step says "the release line", read `main` or the release
+branch.
+
+1. **Bump the version.** On a branch from the release line, set `version` in
+   the workspace `Cargo.toml`, run `cargo update -w` so `Cargo.lock` follows,
+   and update any documented version examples.
 
    Then fold the pending change files into the status runbook and the release
    notes. Pull requests do not edit either; each adds a file under
@@ -63,14 +72,23 @@ checks build the proposed guides but do not deploy them.
    issues and documentation; distinguish measurements from estimates and
    CPU checks from native qualification.
 
-   Merge the pull request once the verification in `CONTRIBUTING.md` passes.
+   Merge the pull request into the release line once the verification in
+   `CONTRIBUTING.md` passes. Nothing is pushed to `main` or to a release branch
+   directly.
 
-2. **Build both architectures** from the merged `main`, in one of two ways:
+2. **Build both architectures** from the exact commit that was tested, the tip
+   of the release line after the preparation merged, in one of two ways:
    - Run the **Release build** workflow manually (Actions → Release build → Run
-     workflow) with the exact Rust version `rust-toolchain.toml` pins (`1.99.0`
-     today). It builds x86_64 and aarch64, checks the archives are reproducible, runs
+     workflow, or `gh workflow run release-build.yml --ref <release line>`) with
+     the exact Rust version the release line's `rust-toolchain.toml` pins
+     (`1.99.0` today). The workflow checks out the ref it was started on and
+     runs that ref's copy of the workflow, so the release branch must carry
+     `.github/workflows/release-build.yml` (it does for `release/0.2`). It
+     builds x86_64 and aarch64, checks the archives are reproducible, runs
      `scripts/verify-packaging.sh`, and uploads a `release-assets` artifact
      holding both tarballs, `install.sh` and `SHA256SUMS`. It never publishes.
+     Check that the run's head commit (`gh run view <id> --json headSha`)
+     is the commit you tested: a branch can move between merge and dispatch.
    - Or build locally on one x86_64 and one aarch64 Linux machine with the same
      Rust version. First build the web UI from the same commit with Node 22
      (`cd web && npm ci && npm run build`); `release.sh` refuses to package
@@ -103,7 +121,8 @@ checks build the proposed guides but do not deploy them.
    with no `SKIP` lines, for both architectures. Remove the denylist copy from
    any machine it was copied to for the check.
 
-4. **Create a draft release** tagged `v<version>` on the release commit and
+4. **Create a draft release** tagged `v<version>` on the release commit (on
+   the release branch, for a patch) and
    upload the two tarballs, their `.sha256` files, `install.sh` and
    `SHA256SUMS`. Its description is the release notes with their links
    pinned to that commit: the notes link to the other documents by relative
@@ -113,12 +132,14 @@ checks build the proposed guides but do not deploy them.
    scripts/release-notes-body.sh <version> <release commit> >release-body.md
    ```
 
-   For the 0.2.0 candidates and final release, keep one growing notes file:
-   `docs/operations/release-notes-0.2.0.md`. Assemble with `0.2.0` and pass
-   `0.2.0` to `release-notes-body.sh`, even when a candidate's tag and installer
-   version include an `-rc.N` suffix. Mark candidates as GitHub pre-releases;
-   they are not selected by the installer's latest-release lookup. The final
-   0.2.0 release extends the same notes rather than starting a second file.
+   Each release has its own notes file, `docs/operations/release-notes-<version>.md`
+   for its own `major.minor.patch`: assemble with that version and pass it to
+   `release-notes-body.sh` (0.2.1 started `release-notes-0.2.1.md`). The 0.2.0
+   candidates and the final 0.2.0 shared one growing file,
+   `release-notes-0.2.0.md`, so for a release candidate assemble and pass the
+   base version even when the tag and installer version include an `-rc.N`
+   suffix. Mark candidates as GitHub pre-releases; they are not selected by
+   the installer's latest-release lookup.
 
    It prints `docs/operations/release-notes-<version>.md` with every relative
    link made `https://github.com/edurdias/capyctl/blob/<commit>/docs/...`,
@@ -152,5 +173,63 @@ checks build the proposed guides but do not deploy them.
    `PREFIX=...` to keep the check apart from a capyctl already installed on
    that host.
 
-6. **Publish** the draft with the appropriate latest-release designation. Then
-   [publish and check the documentation](#publishing-the-documentation).
+6. **Publish** the draft with the appropriate latest-release designation (see
+   [Patch releases](#patch-releases-from-a-release-branch) for an older minor).
+   Then [publish and check the documentation](#publishing-the-documentation).
+
+## Patch releases from a release branch
+
+Once `main` carries the next minor release, a patch for the previous minor is
+cut from its release branch. The rules:
+
+- **A fix lands on `main` first**, with its change file and its own
+  verification, and is then applied to the release branch with a pull request
+  (`git cherry-pick -x <squash commit>`, so the commit names its origin). Do
+  not fix on the release branch only: the next minor would lose the fix. Take
+  only what the patch needs; a change that depends on other unreleased work
+  stays on `main`.
+- **The backport has its own full run.** A passing run on `main` does not
+  stand in for one on the release branch: run
+  `scripts/ci-local.sh --deep --ci-shape` on the backport's exact tree before
+  merging it, and again on the preparation commit, as for any release (step 1
+  and `CONTRIBUTING.md`). Hosted Rust and web CI runs only for pull requests
+  and pushes that target `main` (`.github/workflows/ci.yml` lists
+  `branches: [main]`), so a pull request into a release branch has no hosted
+  CI checks: the local runs are the only ones. `.github/workflows/site.yml`
+  runs on pull requests targeting `release/*` once backported to that branch;
+  run the site check (`cd site && npm run check`) locally too when the patch
+  touches documentation.
+- **No store-schema change in a patch.** The store's migrations are
+  forward-only and a binary refuses a store stamped newer than it knows. A
+  patch must not add a migration, change a stamp or alter any stored or wire
+  format, so that a store opened by any 0.2.x binary can be opened by any other
+  0.2.x binary again, as 0.2.1's notes promise. A fix that needs a migration is
+  not a patch; it waits for the next minor. Before tagging, compare the
+  migration list on the release branch with the previous release's
+  (`git diff v<previous>..HEAD -- crates/capyctl-store/src/schema.rs
+  crates/capyctl-store/src/migrations.rs`) and state in the notes what is
+  unchanged and what is not.
+- **Builds from `main` are not release binaries.** After a minor release, `main`
+  carries the next version and may advance the store schema. A binary built
+  from `main` can migrate a store forward, after which every older binary,
+  including all 0.2.x releases, refuses it. Do not start a `main` build on a
+  state directory that a release binary must still open; give it its own
+  `--state-dir`. Release binaries come only from tags on the release line.
+- **The patch gets its own version, notes and tag.** On the release branch the
+  preparation bumps `version` (for example `0.2.2`), folds the backported
+  change files with `scripts/assemble-changes.sh <version>` into a new
+  `release-notes-<version>.md`, and carries a remarks section as every release
+  does. The runbook's order follows when each change file landed on that branch.
+  The tag `v<version>` points at the release-branch commit, and the draft's
+  notes are pinned to it.
+- **A patch for an older minor must not become "latest".** GitHub chooses the
+  latest release by date and version, so a patch published after a newer minor
+  could take over the installer's default. Publish it with
+  `gh release edit v<version> --latest=false` (or leave "Set as the latest
+  release" unticked), then confirm
+  `gh api repos/edurdias/capyctl/releases/latest --jq .tag_name` still names
+  the newest minor's latest release.
+- **After publishing**, open a documentation pull request into `main` that adds
+  the patch's `release-notes-<version>.md`. Edit the backported fixes' change
+  files on `main` to say they first shipped in that patch, so the next minor's
+  notes mention each fix once, as already released, instead of presenting it as new.
