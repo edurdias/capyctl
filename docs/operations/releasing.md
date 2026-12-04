@@ -2,6 +2,29 @@
 
 Only the owner publishes a release. Contributors and automation stop at a draft.
 
+## Publishing the documentation
+
+After publishing, check which tag GitHub marks as latest and start the site
+workflow **from `main`**, even for a patch cut from `release/0.2`:
+
+```bash
+gh api repos/edurdias/capyctl/releases/latest --jq .tag_name
+gh workflow run site.yml --ref main
+```
+
+Check the [published tag](https://edurdias.github.io/capyctl/release-tag.txt)
+and the [install guide](https://edurdias.github.io/capyctl/docs/install/).
+Both should name that tag. The workflow checks the designation hourly as well;
+it does not need a new commit on `main` or a workflow on an old release branch.
+A draft, prerelease or patch not marked latest does not replace the default.
+`main`'s guides are available under [Next](https://edurdias.github.io/capyctl/next/docs/).
+
+For a correction to released product documentation, fix it on `main`, backport
+it to the release branch and publish the next patch. Re-running the workflow
+does not change an immutable tag or publish a release branch's unshipped work.
+
+## Release steps
+
 1. **Bump the version.** On a branch, set `version` in the workspace
    `Cargo.toml`, run `cargo update -w` so `Cargo.lock` follows, and update any
    documented version examples.

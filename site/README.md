@@ -29,7 +29,9 @@ Astro's telemetry is turned off in every script.
 - The landing page's `capyctl list deployments` table is rendered by the CLI's
   own table code from `src/data/hero-deployments.json` and
   `src/data/hero-hosts.json` (`cargo run -p capyctl-cli --example hero_table`).
-- The version shown is the workspace version in `Cargo.toml`.
+- The docs, sidebar, landing page content, installer and CLI all come from the
+  edition's checkout. The install tag for both editions comes from GitHub's
+  `releases/latest`, not from either workspace version.
 - Command output in the guide is pasted from a real run:
   `node scripts/transcript/capture.mjs ../target/debug/capyctl` runs every
   command the guide shows against a built binary, in private sandbox homes
@@ -41,9 +43,21 @@ Astro's telemetry is turned off in every script.
 
 ## Settings
 
-The site is published to GitHub Pages by `.github/workflows/site.yml` on every
-push to `main`. Each URL is a build setting whose default is the production
-value (`scripts/lib/settings.mjs`):
+The [release docs](https://edurdias.github.io/capyctl/docs/) come from the
+published tag. [Next](https://edurdias.github.io/capyctl/next/docs/) follows
+`main`. `.github/workflows/site.yml` checks both before uploading one Pages
+artifact, with a separate search index for each. The release check downloads
+the published CLI and verifies its checksum before looking up commands; both
+editions generate their CLI reference and hero from their own Rust sources.
+For older 0.2 tags, `scripts/prepare-release.sh` supplies the edition labels
+and install settings without backporting unreleased product content.
+
+- `CAPYCTL_RELEASE_TAG`: the stable tag for install commands (required for a
+  publish build). A local preview without it lets the installer find latest.
+- `CAPYCTL_DOCS_NEXT=1`: serve the development edition under `/next/`. Leave
+  this unset when building the release checkout.
+
+Each URL has a production default (`scripts/lib/settings.mjs`):
 
 - `CAPYCTL_SITE_URL`: where the site is served; its path is the base path every
   link is built under.

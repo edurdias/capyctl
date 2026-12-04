@@ -23,13 +23,13 @@ mutual TLS. [How it works](docs/guide/how-it-works.md) has a picture.
 
 ## Status
 
-0.2.1 adds patch fixes for role settings, startup ownership and llama.cpp split
-refusal, plus read-only state preflight for supervisors; only the owner publishes
-it. Live qualification of the core 0.2 features and fixes is still pending. CPU
-and Fake-engine tests are not qualification. It is early software: expect rough
-edges and breaking changes between minor versions.
+[0.2.2](https://github.com/edurdias/capyctl/releases/tag/v0.2.2) is the
+latest release. The [published guides](https://edurdias.github.io/capyctl/docs/)
+match it; `main` is the development line for 0.3.0. Live qualification of the
+core 0.2 features and fixes is still pending. CPU and Fake-engine tests are not
+qualification. Expect breaking changes between minor versions.
 
-Capabilities carried into 0.2.1 (CPU and Fake-engine tests are not qualification):
+Capabilities in the 0.2 release line (CPU and Fake-engine tests are not qualification):
 
 - vLLM, SGLang, TensorFold and llama.cpp engines, one GPU per model, on unified-memory
   machines and on discrete NVIDIA cards, where CapyCTL counts the card's memory apart from
@@ -97,7 +97,7 @@ capyctl --version
 
 The installer checks every download against the release's `SHA256SUMS` and
 refuses on a mismatch. To install a particular release, add
-`-s -- --version v0.2.1`. See [`docs/guide/install.md`](docs/guide/install.md)
+`-s -- --version v0.2.2`. See the [release install guide](https://edurdias.github.io/capyctl/docs/install/)
 to get started, and [`docs/operations/install.md`](docs/operations/install.md)
 for services, upgrades and rollback. Building from source needs stable Rust
 and `protoc` (`sudo apt install protobuf-compiler`), on ARM64 too:
@@ -268,8 +268,8 @@ Upgrade the server first, then the hosts one at a time.
   the inference endpoint on your network, its API key, and a TLS proxy.
 - [`docs/operations/data-retention.md`](docs/operations/data-retention.md):
   what CapyCTL keeps about requests, where and for how long.
-- [`docs/operations/release-notes-0.2.1.md`](docs/operations/release-notes-0.2.1.md):
-  what changed in 0.2.1.
+- [Latest release notes](https://github.com/edurdias/capyctl/releases/latest):
+  what changed in the published release.
 - [`docs/examples/`](docs/examples/): example server, host, standalone and
   deployment documents. A test checks that `capyctl validate config` accepts
   them; they show the schema and are not tested engine recipes.

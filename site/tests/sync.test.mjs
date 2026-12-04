@@ -74,6 +74,11 @@ test('the main install line becomes the exact install command; other lines get t
   assert.equal(substitute(md, SETTINGS), 'Run\n\n```bash\n' + SETTINGS.installCommand + '\ncurl -fsSL https://get.example.net/install.sh | sh -s -- --uninstall\n```\n\nVersion `v1.0.0-rc.1`.\n');
 });
 
+test('a service install pins the release without losing the service arguments', () => {
+  const md = '```bash\ncurl -fsSL https://h.test/install.sh | sh -s -- --systemd standalone\n```';
+  assert.equal(substitute(md, SETTINGS), `\`\`\`bash\n${SETTINGS.installCommand} --systemd standalone\n\`\`\``);
+});
+
 test('a preview build puts a banner on every synced page', () => {
   const out = toStarlight('# T\n\nBody\n', PAGES[2], PAGES, REPO, () => '', { settings: SETTINGS, banner: 'Preview' });
   assert.match(out, /^---\ntitle: "T"\nbanner:\n  content: "Preview"\n---\n/);

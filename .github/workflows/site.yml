@@ -1,8 +1,7 @@
-# Check the project site (site/) on pull requests and publish it to GitHub Pages
-# on pushes to main or manual runs from main. The build runs the CLI to generate the CLI reference and the
-# landing page's terminal output, so it needs the Rust toolchain as well as
-# Node. It runs only once the repository is public and Pages is enabled with
-# "GitHub Actions" as its source.
+# #383: Pages serves the latest published tag at the root and main at /next/.
+# Poll the release designation from main as well: old release branches and
+# tags do not contain this workflow. Drafts, prereleases and older-minor
+# patches not marked latest must never change the default documentation.
 #
 # The build runs only when something the site is made from changed (the
 # `changes` job). `build` is a required check, so it is skipped by its `if:`
@@ -16,12 +15,14 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: '23 * * * *'
 
 permissions:
   contents: read
 
 concurrency:
-  group: pages-${{ github.event.pull_request.number || github.ref }}
+  group: pages-${{ github.event.pull_request.number || 'publication' }}
   cancel-in-progress: false
 
 jobs:
@@ -31,6 +32,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       site: ${{ steps.diff.outputs.site }}
+      tag: ${{ steps.diff.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,16 +42,13 @@ jobs:
         name: Did a site input change?
         env:
           EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
           SHA: ${{ github.sha }}
-        # Keep this list in step with what site/ reads: site/scripts/pages.mjs
-        # (the synced docs pages), site/site.config.mjs (the workspace version
-        # in Cargo.toml) and site/scripts/gen-cli.mjs and gen-hero.mjs (the
-        # capyctl-cli examples).
         run: |
-          inputs='^(site/|docs/guide/|docs/operations/configuration\.md$|docs/operations/network-access\.md$|crates/capyctl-cli/(src|examples)/|crates/capyctl-cli/Cargo\.toml$|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.github/workflows/site\.yml$)'
+          inputs='^(site/|docs/(guide|examples)/|docs/operations/(configuration|data-retention|network-access|release-notes-[^/]+)\.md$|packaging/install\.sh$|crates/|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.github/workflows/site\.yml$)'
           case "$EVENT" in
             pull_request) range="$PR_BASE...$PR_HEAD" ;;
             push) range="$PUSH_BEFORE..$SHA" ;;
@@ -57,10 +56,19 @@ jobs:
           esac
           if [ -z "$range" ] || [ "$PUSH_BEFORE" = "0000000000000000000000000000000000000000" ]; then
             site=true
-          elif git diff --name-only "$range" | grep -Eq "$inputs"; then
+          elif [[ -n "$(git diff --name-only "$range" | grep -E "$inputs")" ]]; then
             site=true
           else
             site=false
+          fi
+          if [[ "$site" == true ]]; then
+            tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Expected a stable release tag"; exit 1; }
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+            if [[ "$EVENT" == schedule ]]; then
+              live=$(curl -fsSL --max-time 20 https://edurdias.github.io/capyctl/release-tag.txt) || live=''
+              if [[ "$live" == "$tag" ]]; then site=false; fi
+            fi
           fi
           echo "site=$site" >> "$GITHUB_OUTPUT"
           echo "Site inputs changed: $site" >> "$GITHUB_STEP_SUMMARY"
@@ -69,38 +77,72 @@ jobs:
     needs: changes
     if: github.event.repository.private == false && needs.changes.outputs.site == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 50
+    env:
+      CAPYCTL_RELEASE_TAG: ${{ needs.changes.outputs.tag }}
+      CAPYCTL_PUBLISH: "1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.event_name == 'pull_request' && github.sha || 'main' }}
+      - name: Check out the release (including its site and CLI)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: refs/tags/${{ needs.changes.outputs.tag }}
+          path: released
       - name: Install protoc
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler
-      - name: Rust toolchain
-        run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" --profile minimal
-      - name: Fetch crates
-        run: cargo fetch --locked
+      - name: Prepare the release edition
+        run: bash site/scripts/prepare-release.sh released
+      - name: Download and verify the published CLI for the command check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          asset="capyctl-${CAPYCTL_RELEASE_TAG#v}-linux-x86_64"
+          mkdir "$RUNNER_TEMP/release-cli"
+          cd "$RUNNER_TEMP/release-cli"
+          gh release download "$CAPYCTL_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" -p "$asset.tar.gz" -p "$asset.tar.gz.sha256"
+          sha256sum --check "$asset.tar.gz.sha256"
+          tar -xzf "$asset.tar.gz" "$asset/bin/capyctl"
+          echo "RELEASE_CLI=$PWD/$asset/bin/capyctl" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: released/site/.nvmrc
+          cache: npm
+          cache-dependency-path: released/site/package-lock.json
+      - name: Check release docs with the release's generators and binary
+        working-directory: released/site
+        run: |
+          cargo fetch --locked
+          npm ci
+          CAPYCTL_SITE_BINARY="$RELEASE_CLI" npm run check
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version-file: site/.nvmrc
           cache: npm
           cache-dependency-path: site/package-lock.json
-      - name: Install site dependencies
-        working-directory: site
-        run: npm ci
-      - name: Build and check
+      - name: Check next docs with the development CLI
         working-directory: site
         env:
-          # The production URLs are the defaults in site/scripts/lib/settings.mjs;
-          # a publish build refuses an empty or placeholder value.
-          CAPYCTL_PUBLISH: "1"
-        run: npm run check
+          CAPYCTL_DOCS_NEXT: "1"
+        run: |
+          cargo fetch --locked
+          npm ci
+          npm run check
+      - name: Assemble one Pages artifact
+        run: |
+          mv -T site/dist released/site/dist/next
+          printf '%s\n' "$CAPYCTL_RELEASE_TAG" > released/site/dist/release-tag.txt
       - if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
-          path: site/dist
+          path: released/site/dist
 
   deploy:
     if: github.event.repository.private == false && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
