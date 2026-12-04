@@ -25,6 +25,7 @@ export const REPO_SLUG = settings.repoSlug;
 export const INSTALL_URL = settings.installUrl;
 export const EDITION = edition(settings, process.env.CAPYCTL_RELEASE_TAG, process.env.CAPYCTL_DOCS_NEXT === '1');
 export const SITE_URL = EDITION.siteUrl;
+export const RELEASE_SITE_URL = settings.siteUrl;
 export const SITE_ORIGIN = settings.siteOrigin;
 export const BASE = EDITION.base;
 /** A site path (starting with "/") under the base path, e.g. `href('/docs/')`. */

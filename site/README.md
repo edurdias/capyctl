@@ -53,9 +53,13 @@ For older 0.2 tags, `scripts/prepare-release.sh` supplies the edition labels
 and install settings without backporting unreleased product content.
 
 - `CAPYCTL_RELEASE_TAG`: the stable tag for install commands (required for a
-  publish build). A local preview without it lets the installer find latest.
+  publish build). Without it the local preview's install command gets the latest
+  release, and examples that explicitly select a version keep `v<version>`.
 - `CAPYCTL_DOCS_NEXT=1`: serve the development edition under `/next/`. Leave
   this unset when building the release checkout.
+- `CAPYCTL_RELEASE_DIST`: the release edition's built `dist/` directory. Pages
+  passes it to the Next build so a guide links search engines to its released
+  counterpart only if that page exists. Next pages always request `noindex`.
 
 Each URL has a production default (`scripts/lib/settings.mjs`):
 

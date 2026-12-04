@@ -5,8 +5,8 @@ import { fileURLToPath } from 'node:url';
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
 const options = { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] };
 
-// The publisher builds the two examples from this edition's commit. Local
-// builds may let Cargo run them directly, as before.
+// Pages builds both examples once per checkout and passes their directory.
+// An ordinary local build runs them with Cargo in the current checkout.
 export function example(name, ...args) {
   return process.env.CAPYCTL_SITE_EXAMPLES
     ? execFileSync(join(process.env.CAPYCTL_SITE_EXAMPLES, name), args, options)

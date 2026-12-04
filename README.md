@@ -23,9 +23,9 @@ mutual TLS. [How it works](docs/guide/how-it-works.md) has a picture.
 
 ## Status
 
-[0.2.2](https://github.com/edurdias/capyctl/releases/tag/v0.2.2) is the
-latest release. The [published guides](https://edurdias.github.io/capyctl/docs/)
-match it; `main` is the development line for 0.3.0. Live qualification of the
+The [published guides](https://edurdias.github.io/capyctl/docs/) match the
+[latest release](https://github.com/edurdias/capyctl/releases/latest).
+`main` also includes work for the next release. Live qualification of the
 core 0.2 features and fixes is still pending. CPU and Fake-engine tests are not
 qualification. Expect breaking changes between minor versions.
 
@@ -96,9 +96,8 @@ capyctl --version
 ```
 
 The installer checks every download against the release's `SHA256SUMS` and
-refuses on a mismatch. To install a particular release, add
-`-s -- --version v0.2.2`. See the [release install guide](https://edurdias.github.io/capyctl/docs/install/)
-to get started, and [`docs/operations/install.md`](docs/operations/install.md)
+refuses on a mismatch. See the [release install guide](https://edurdias.github.io/capyctl/docs/install/)
+to install a particular version and [`docs/operations/install.md`](docs/operations/install.md)
 for services, upgrades and rollback. Building from source needs stable Rust
 and `protoc` (`sudo apt install protobuf-compiler`), on ARM64 too:
 `cargo build --release --locked -p capyctl-cli`.

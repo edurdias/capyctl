@@ -1,6 +1,6 @@
 # #383: Pages serves the latest published tag at the root and main at /next/.
-# Poll the release designation from main as well: old release branches and
-# tags do not contain this workflow. Drafts, prereleases and older-minor
+# Reconcile the deployed release tag and main commit hourly: old release
+# branches need not contain this workflow. Drafts, prereleases and older-minor
 # patches not marked latest must never change the default documentation.
 #
 # The build runs only when something the site is made from changed (the
@@ -13,7 +13,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, 'release/*']
   workflow_dispatch:
   schedule:
     - cron: '23 * * * *'
@@ -23,7 +23,8 @@ permissions:
 
 concurrency:
   group: pages-${{ github.event.pull_request.number || 'publication' }}
-  cancel-in-progress: false
+  # A no-op scheduled check must not replace a push waiting to publish.
+  queue: max
 
 jobs:
   changes:
@@ -37,7 +38,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
+          ref: ${{ github.event_name == 'schedule' && 'main' || github.sha }}
+          fetch-depth: ${{ github.event_name == 'schedule' && 1 || 0 }}
       - id: diff
         name: Did a site input change?
         env:
@@ -62,12 +64,16 @@ jobs:
             site=false
           fi
           if [[ "$site" == true ]]; then
-            tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+            tag=$(curl -fsSL --retry 3 --retry-all-errors --max-time 20 \
+              -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/latest" | jq -er .tag_name)
             [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Expected a stable release tag"; exit 1; }
             echo "tag=$tag" >> "$GITHUB_OUTPUT"
             if [[ "$EVENT" == schedule ]]; then
-              live=$(curl -fsSL --max-time 20 https://edurdias.github.io/capyctl/release-tag.txt) || live=''
-              if [[ "$live" == "$tag" ]]; then site=false; fi
+              pages=https://edurdias.github.io/capyctl
+              marker() { curl -fsSL --retry 3 --retry-connrefused --max-time 20 "$pages/$1" || true; }
+              if [[ "$(marker release-tag.txt)" == "$tag" && "$(marker next/commit.txt)" == "$(git rev-parse HEAD)" ]]; then
+                site=false
+              fi
             fi
           fi
           echo "site=$site" >> "$GITHUB_OUTPUT"
@@ -83,6 +89,8 @@ jobs:
       CAPYCTL_PUBLISH: "1"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target-site
+      CAPYCTL_SITE_EXAMPLES: ${{ github.workspace }}/target-site/debug/examples
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -96,6 +104,10 @@ jobs:
           path: released
       - name: Install protoc
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler
+      - name: Install the Rust toolchains pinned by both editions
+        run: |
+          sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml released/rust-toolchain.toml |
+            sort -u | while read -r channel; do rustup toolchain install "$channel" --profile minimal; done
       - name: Prepare the release edition
         run: bash site/scripts/prepare-release.sh released
       - name: Download and verify the published CLI for the command check
@@ -117,7 +129,7 @@ jobs:
       - name: Check release docs with the release's generators and binary
         working-directory: released/site
         run: |
-          cargo fetch --locked
+          cargo build --locked -p capyctl-cli --example cli_reference --example hero_table
           npm ci
           CAPYCTL_SITE_BINARY="$RELEASE_CLI" npm run check
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -129,14 +141,17 @@ jobs:
         working-directory: site
         env:
           CAPYCTL_DOCS_NEXT: "1"
+          CAPYCTL_RELEASE_DIST: ${{ github.workspace }}/released/site/dist
+          CAPYCTL_SITE_BINARY: ${{ github.workspace }}/target-site/debug/capyctl
         run: |
-          cargo fetch --locked
+          cargo build --locked -p capyctl-cli --bin capyctl --example cli_reference --example hero_table
           npm ci
           npm run check
       - name: Assemble one Pages artifact
         run: |
           mv -T site/dist released/site/dist/next
           printf '%s\n' "$CAPYCTL_RELEASE_TAG" > released/site/dist/release-tag.txt
+          git rev-parse HEAD > released/site/dist/next/commit.txt
       - if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'

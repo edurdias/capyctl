@@ -1,6 +1,5 @@
-// Owner feedback 2026-09-25: every `capyctl` command the guide and the landing
-// page show must exist in the CLI built from this tree: each subcommand and
-// each long option is looked up in that binary's own `--help`.
+// Every documented subcommand and long option must appear in this edition's
+// own --help: the downloaded release binary for stable, the candidate for next.
 import { execFileSync } from 'node:child_process';
 import { cliBinary } from './lib/cli-tools.mjs';
 import { readFileSync, readdirSync } from 'node:fs';

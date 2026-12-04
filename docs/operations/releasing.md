@@ -14,14 +14,21 @@ gh workflow run site.yml --ref main
 
 Check the [published tag](https://edurdias.github.io/capyctl/release-tag.txt)
 and the [install guide](https://edurdias.github.io/capyctl/docs/install/).
-Both should name that tag. The workflow checks the designation hourly as well;
-it does not need a new commit on `main` or a workflow on an old release branch.
-A draft, prerelease or patch not marked latest does not replace the default.
-`main`'s guides are available under [Next](https://edurdias.github.io/capyctl/next/docs/).
+Both should name that tag. The hourly site check compares the tag and
+the [Next commit](https://edurdias.github.io/capyctl/next/commit.txt) with
+GitHub's latest release and the tip of `main`. It rebuilds if either differs.
+This also works for releases cut from branches that predate the workflow.
+
+When publishing a patch for an older minor after a newer minor is out, untick
+**Set as the latest release** (or pass `--latest=false` to `gh release edit`).
+Otherwise both the site and the installer will switch back to the older minor.
 
 For a correction to released product documentation, fix it on `main`, backport
 it to the release branch and publish the next patch. Re-running the workflow
 does not change an immutable tag or publish a release branch's unshipped work.
+Backport this site's workflow and its build scripts to each maintained release
+branch: a pull request into `release/*` needs them for the site check. Backport
+checks build the proposed guides but do not deploy them.
 
 ## Release steps
 
@@ -145,5 +152,5 @@ does not change an immutable tag or publish a release branch's unshipped work.
    `PREFIX=...` to keep the check apart from a capyctl already installed on
    that host.
 
-6. **Publish** the draft. The site's `install.sh` then resolves the new release
-   as the latest.
+6. **Publish** the draft with the appropriate latest-release designation. Then
+   [publish and check the documentation](#publishing-the-documentation).
