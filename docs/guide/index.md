@@ -26,6 +26,7 @@ Tasks:
 - [Make a request](requests.md): curl, streaming, the Python client, other
   machines, decision requests, and
   [request IDs and metrics](requests.md#request-ids-and-metrics).
+- [Configure a coding agent](harnesses.md): set up Pi or omp with its own inference key, then refresh or remove its provider.
 - [Parking and switching](parking.md): more models than your GPU holds.
 - [How requests wait and models switch](parking.md#how-requests-wait-and-models-switch):
   two apps, two models, one GPU.

@@ -10,6 +10,7 @@ export const PAGES = [
   { source: 'docs/guide/engines.md', slug: 'docs/engines' },
   { source: 'docs/guide/deploy.md', slug: 'docs/deploy' },
   { source: 'docs/guide/requests.md', slug: 'docs/requests' },
+  { source: 'docs/guide/harnesses.md', slug: 'docs/harnesses' },
   { source: 'docs/guide/parking.md', slug: 'docs/parking' },
   { source: 'docs/guide/controller.md', slug: 'docs/controller' },
   { source: 'docs/guide/web-ui.md', slug: 'docs/web-ui' },

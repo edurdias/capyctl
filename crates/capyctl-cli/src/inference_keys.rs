@@ -24,7 +24,7 @@ use std::{
     path::{Component, Path},
 };
 
-const ROOT: &str = "/inference/keys";
+pub(crate) const ROOT: &str = "/inference/keys";
 fn delivery() -> StructuredError {
     StructuredError {
         code: "inference_key_delivery",
@@ -43,14 +43,14 @@ fn check_selector(selector: &str) -> Result<(), StructuredError> {
         })
     }
 }
-struct Destination {
+pub(crate) struct Destination {
     parent: File,
     name: std::ffi::OsString,
     file: File,
     keep: bool,
 }
 impl Destination {
-    fn create(path: &Path) -> Result<Self, StructuredError> {
+    pub(crate) fn create(path: &Path) -> Result<Self, StructuredError> {
         let directory = |parent: Option<i32>, name: &Path| {
             opened(parent, name, OFlag::O_DIRECTORY | OFlag::O_RDONLY)
         };
@@ -107,13 +107,16 @@ impl Destination {
             Err(delivery())
         }
     }
-    fn write(&mut self, secret: &str) -> Result<(), StructuredError> {
+    pub(crate) fn write(&mut self, secret: &str) -> Result<(), StructuredError> {
         self.check()?;
         writeln!(self.file, "{secret}")
             .and_then(|_| self.file.sync_all())
             .and_then(|_| self.parent.sync_all())
             .map_err(|_| delivery())?;
         self.check()
+    }
+    pub(crate) fn persist(mut self) {
+        self.keep = true;
     }
 }
 fn private_parent(dir: &File) -> Result<bool, StructuredError> {
@@ -208,7 +211,7 @@ pub async fn execute(
     }
     delivered
 }
-async fn revoke(api: &RoleClient, selector: &str) -> Result<Value, StructuredError> {
+pub(crate) async fn revoke(api: &RoleClient, selector: &str) -> Result<Value, StructuredError> {
     api.request(
         Method::POST,
         &format!("{ROOT}/{selector}/revoke"),

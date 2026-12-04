@@ -17,6 +17,7 @@ pub mod engine;
 // Design §9: the inference authentication opt-out and its warning.
 pub mod exposure;
 pub mod grammar;
+pub mod harness;
 pub mod host_observation;
 // Owner decision 2026-09-26: the role running on this machine, which client
 // commands use without --config.
