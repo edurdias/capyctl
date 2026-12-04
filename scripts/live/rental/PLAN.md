@@ -256,11 +256,12 @@ the result records the public source and exact revision. This small model keeps
 
 ### Optional feature binary, built on the workstation before renting
 
-I do not ship unreleased engine installation as a 0.2.x feature. D uses PR #357's
-`feat/engine-install-spec` commit recorded once in `feature-source-commit`,
-with separate state/config/home. The runner and parser audit read that same pin.
-On this x86_64 workstation, with the repository's pinned Rust and protoc already
-available, I prepare it without changing the active checkout:
+D uses engine installation merged into `main`, at the commit recorded once in
+`feature-source-commit`, rather than a published runtime archive. Its private
+state/config/home and source pin remain independent of E's release. The runner
+and parser audit read that same pin. On this x86_64 workstation, with the
+repository's pinned Rust and protoc already available, I build without changing
+the active checkout and use only cached frontend dependencies:
 
 ```bash
 set -euo pipefail
@@ -269,13 +270,23 @@ FEATURE_COMMIT=$(cat scripts/live/rental/feature-source-commit)
 FEATURE_ROOT=$(mktemp -d "$HOME/.cache/capyctl-agent-tmp/rental-build-${FEATURE_COMMIT:0:8}-XXXXXX")
 FEATURE_BIN="$HOME/.cache/capyctl-agent-tmp/rental-prep/bin-${FEATURE_COMMIT:0:8}"
 mkdir -p "$FEATURE_BIN"
-git worktree add --detach "$FEATURE_ROOT/source" "$FEATURE_COMMIT"
+mkdir -p "$FEATURE_ROOT/source"
+git archive "$FEATURE_COMMIT" | tar -x -C "$FEATURE_ROOT/source"
 (cd "$FEATURE_ROOT/source/web" && \
-  npm_config_cache="$FEATURE_ROOT/npm-cache" npm ci --no-audit --no-fund && npm run build)
-(cd "$FEATURE_ROOT/source" && \
-  export RUSTFLAGS="--remap-path-prefix=$HOME=/home/me" CAPYCTL_BUILD_COMMIT="$FEATURE_COMMIT" && \
-  /usr/bin/flock /tmp/capyctl-ci-lane4.lock env CARGO_TARGET_DIR="$FEATURE_ROOT/build" \
-    taskset -c 16-23 cargo build --release --locked -p capyctl-cli)
+  CAPYCTL_BUILD_COMMIT="$FEATURE_COMMIT" npm ci --offline --no-audit --no-fund && \
+  CAPYCTL_BUILD_COMMIT="$FEATURE_COMMIT" npm run build)
+free -g
+(
+  cd "$FEATURE_ROOT/source"
+  /usr/bin/flock 9
+  while [ "$(awk '/MemAvailable:/ {print int($2 / 1048576)}' /proc/meminfo)" -lt 8 ]; do
+    echo 'Waiting for at least 8 GiB available memory'
+    sleep 15
+  done
+  export RUSTFLAGS="--remap-path-prefix=$HOME=/home/me" CAPYCTL_BUILD_COMMIT="$FEATURE_COMMIT"
+  CARGO_BUILD_JOBS=4 CARGO_TARGET_DIR="$FEATURE_ROOT/build" \
+    taskset -c 16-23 cargo build --release --locked -p capyctl-cli
+) 9>/tmp/capyctl-ci-lane4.lock
 cp "$FEATURE_ROOT/build/release/capyctl" "$FEATURE_BIN/capyctl"
 printf '%s\n' "$FEATURE_COMMIT" >"$FEATURE_BIN/source-commit"
 (cd "$FEATURE_BIN" && sha256sum capyctl >capyctl.sha256)
@@ -541,6 +552,19 @@ under test is still built by D. Optional sandbox checks that require an already
 installed SGLang environment are recorded as blocked rather than preparing one.
 Results identify a separate session and do not import A, B or C evidence.
 
+The current D-only target is the known-good **Vultr A40 in
+`losangeles-usa-1`**, with **Ubuntu 24.04 / glibc 2.39**, a working CUDA
+13-capable driver and the existing idle-image preflight. The **Scaleway H100**
+is the alternative, not an automatic substitution. This continuation never
+reboots, so the earlier full-session A/B reboot-preservation comparison does
+not decide its provider. Provisioning remains outside the runner.
+
+The session spend trigger must be **at most $12**, and lower if necessary to
+stay within the reconciled campaign budget. The creation example below retains
+the more conservative $11 trigger; it is not permission to exceed the remaining
+budget. Keep the two-hour absolute provider deadline and 5400-second runner cap.
+Preparation does not create, restart, delete or connect to a rental.
+
 Before renting, run the real local-role audit below. The ordinary audit checks
 previews, both confirmation-digest spellings, refusal cases and cancelled
 previews without starting a build. `--exercise-jobs` additionally confirms two
@@ -560,6 +584,15 @@ If the selected local interpreter differs, the audit reports its real version
 and the effective description hash rather than inventing interpreter facts.
 Canonical `sha256:<lowercase hex>` digests and bare lowercase hex are accepted;
 changed bytes and unknown valid digests must reach `confirmation_stale`.
+
+If a busy workstation's memory admission masks the changed-input refusal, use
+a private audit-only copy with a smaller memory request that fits **after the
+role's free reserve**. Check both digest spellings for `confirmation_stale`
+(exit 2), and retain that copy and its effective hash separately. Do not lower
+the real rental description's 12 GiB request or claim this proves its capacity.
+The driver still repeats the ordinary audit with the real description before
+SSH; let local test pressure clear before that gate. A laptop capacity refusal
+does not establish a problem with the selected rental machine.
 
 The description keeps wheel-only installation. It explicitly stages the
 `cuda-tile==1.6.0rc5` CPython 3.12/x86_64 wheel from NVIDIA as a hashed install
@@ -592,12 +625,17 @@ hour-long deadline.
 ```bash
 FEATURE_COMMIT=$(cat scripts/live/rental/feature-source-commit)
 FEATURE_BINARY="$HOME/.cache/capyctl-agent-tmp/rental-prep/bin-${FEATURE_COMMIT:0:8}/capyctl"
-PYTHON_3_12_12=$(uv python find 3.12.12)
 python3 scripts/live/rental/install_audit.py --binary "$FEATURE_BINARY" \
-  --python "$PYTHON_3_12_12" --exercise-jobs \
   --out "$HOME/.cache/capyctl-agent-tmp/rental-prep/installer-local-audit.json" || exit 1
 bash scripts/live/rental/run.sh --dry-run --only-d \
   --install-binary "$FEATURE_BINARY" --max-seconds 5400
+# The parser check compiles the unchanged specification with explicit lexical
+# target-Python facts. It starts no role, interpreter probe or installation.
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=scripts/live/rental \
+  RENTAL_CLI_BIN_FEATURE="$FEATURE_BINARY" \
+  RENTAL_CLI_RESULTS="$HOME/.cache/capyctl-agent-tmp/rental-prep/installer-parser-audit.json" \
+  python3 -m unittest test_cli.CatalogCoverage test_cli.RealParsers.test_feature
+# Do not add --exercise-jobs to this offline gate: it admits real build jobs.
 
 # Only after that audit passes, use the creation/key/connection steps above,
 # with these guards set BEFORE creation: at most two hours including provisioning,
