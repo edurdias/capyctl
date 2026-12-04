@@ -1,5 +1,7 @@
 //! ADR 0052 T73–T75: drive the binary in a private temporary home. The HTTP
 //! fixture exercises wire contracts, not a live engine or harness.
+mod support;
+
 use axum::{
     extract::State,
     http::{header, HeaderMap, StatusCode},
@@ -198,10 +200,14 @@ impl Fixture {
     fn command(&self, args: &[&str]) -> Command {
         let home = self.home.path();
         let role = home.join("role");
-        let mut command = Command::new(env!("CARGO_BIN_EXE_capyctl"));
+        let mut command = support::capyctl();
         command
-            .env_clear()
+            .env_remove("PI_CODING_AGENT_DIR")
+            .env_remove("PI_CONFIG_DIR")
+            .env_remove("PI_PROFILE")
+            .env_remove("OMP_PROFILE")
             .env("HOME", home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
             .env("CAPYCTL_MANAGEMENT_ADDR", &self.wire.bind)
             .arg("--state-dir")
             .arg(&role)
