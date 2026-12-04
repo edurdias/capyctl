@@ -72,7 +72,9 @@ release may migrate it beyond what any 0.2.x binary can read.
 - **TensorRT-LLM is not supported in 0.2.x.** It remains refused and is to be
   removed in the next minor release, not restored in a later 0.2 patch.
 - **Live verification remains limited.**
-  At the time of writing, 0.2.2 has not yet completed its real-engine check or its GPU-at-start check on a GB10.
+  Before publication the release build served a request from one real
+  engine on one GB10, and the GPU-at-start refusal and its recovery were
+  exercised there once; neither covers other recipes, machines or drivers.
   CPU and Fake-engine tests are not qualification. The
   [0.2.1 limits](../operations/release-notes-0.2.1.md#remarks-for-people-upgrading)
   and [0.2.0 limits](../operations/release-notes-0.2.0.md#remarks-for-people-trying-this-release)
