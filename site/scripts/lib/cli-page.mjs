@@ -12,7 +12,7 @@ export function cliPage(raw, { banner } = {}) {
     ...(banner ? ['banner:', `  content: ${JSON.stringify(banner)}`] : []),
     '---',
     '',
-    'Generated from the command definitions of this release. `capyctl <command> --help` prints the same descriptions.',
+    'Generated from the command definitions for these docs. `capyctl <command> --help` prints the same descriptions.',
     '',
     body,
   ].join('\n');

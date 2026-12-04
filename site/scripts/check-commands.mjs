@@ -1,7 +1,7 @@
-// Owner feedback 2026-09-25: every `capyctl` command the guide and the landing
-// page show must exist in the CLI built from this tree: each subcommand and
-// each long option is looked up in that binary's own `--help`.
+// Every documented subcommand and long option must appear in this edition's
+// own --help: the downloaded release binary for stable, the candidate for next.
 import { execFileSync } from 'node:child_process';
+import { cliBinary } from './lib/cli-tools.mjs';
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,12 +9,7 @@ import { checkInvocation, invocations, pageCommands } from './lib/commands.mjs';
 import { HERO_COMMAND } from '../src/data/hero.mjs';
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const build = execFileSync('cargo', ['build', '--quiet', '--locked', '--offline', '-p', 'capyctl-cli', '--bin', 'capyctl', '--message-format=json'], {
-  cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 64 << 20,
-});
-const bin = build.split('\n').filter(Boolean).map((l) => JSON.parse(l))
-  .find((m) => m.reason === 'compiler-artifact' && m.target?.name === 'capyctl' && m.executable)?.executable;
-if (!bin) throw new Error('cargo did not report the capyctl binary');
+const bin = cliBinary();
 
 const cache = new Map();
 const help = (path) => {

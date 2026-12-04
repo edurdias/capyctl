@@ -6,7 +6,7 @@ const INCLUDE = /^<!-- include: (\S+) -->$/;
 const FENCE = /^(`{3,}|~{3,})/;
 const LINK = /\]\(([^)\s]+)\)/g;
 
-export function rewriteLink(href, sourcePath, pages, repoUrl, base = '') {
+export function rewriteLink(href, sourcePath, pages, repoUrl, base = '', ref = 'main') {
   if (/^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith('#')) return href;
   // A site path written in a doc (`/docs/reference/cli/`) is under the base path.
   if (href.startsWith('/')) return `${base}${href}`;
@@ -17,7 +17,7 @@ export function rewriteLink(href, sourcePath, pages, repoUrl, base = '') {
   if (page) return `${base}/${page.slug}/${suffix}`;
   // A directory is a tree on GitHub, a file a blob.
   const kind = target.endsWith('/') ? 'tree' : 'blob';
-  return `${repoUrl}/${kind}/main/${resolved}${suffix}`;
+  return `${repoUrl}/${kind}/${ref}/${resolved}${suffix}`;
 }
 
 export function expandIncludes(md, sourcePath, read) {
@@ -84,11 +84,15 @@ export function substitute(md, { installUrl, installCommand, version, defaultIns
       else if (line.startsWith(open) && line.trim() === open) open = null;
     }
     if (open && line.trim() === main) return line.replace(main, installCommand);
+    const options = `${main} -s -- `;
+    if (open && version !== '<version>' && line.trimStart().startsWith(options) && !/ --(?:version|uninstall)\b/.test(line)) {
+      return line.replace(options, `${installCommand} `);
+    }
     return line.replaceAll(defaultInstallUrl, installUrl).replaceAll('<version>', version);
   }).join('\n');
 }
 
-export function toStarlight(md, page, pages, repoUrl, read, { settings, banner, base = '' } = {}) {
+export function toStarlight(md, page, pages, repoUrl, read, { settings, banner, base = '', ref } = {}) {
   let body = settings ? substitute(md, settings) : md;
   let title = page.title;
   const h1 = body.match(/^# (.+)\n+/);
@@ -98,7 +102,7 @@ export function toStarlight(md, page, pages, repoUrl, read, { settings, banner, 
   }
   if (!title) throw new Error(`${page.source}: no title and no H1`);
   body = inlineSvgs(body, page.source, read);
-  body = rewriteOutsideFences(body, (href) => rewriteLink(href, page.source, pages, repoUrl, base));
+  body = rewriteOutsideFences(body, (href) => rewriteLink(href, page.source, pages, repoUrl, base, ref));
   body = expandIncludes(body, page.source, read);
   const head = [`title: ${JSON.stringify(title)}`];
   if (banner) head.push('banner:', `  content: ${JSON.stringify(banner)}`);
