@@ -22,6 +22,10 @@ class ToolkitTests(unittest.TestCase):
         with patch.object(probe.subprocess, 'check_output', return_value='release 12.8'):
             self.assertEqual(probe.toolkit_plan('/private', '/usr/bin/nvcc')['source'], 'private')
 
+    def test_newer_cuda_does_not_emit_ptx_beyond_the_cuda13_driver(self):
+        with patch.object(probe.subprocess, 'check_output', return_value='release 13.5, V13.5.37'):
+            self.assertEqual(probe.toolkit_plan('/private', '/usr/bin/nvcc')['source'], 'private')
+
     def test_scratch_refused(self):
         with self.assertRaisesRegex(SystemExit, '/scratch'):
             probe.check_storage('/scratch/private', '/tmp')

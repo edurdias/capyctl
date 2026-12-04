@@ -175,11 +175,12 @@ SGLang/vLLM environments, session-private CUDA toolkit and their shared download
 for Python, kernels and caches, 10 GB for releases/state/backups/evidence, and
 about 60 GB spare for optional adoption/installation, build scratch and resolver
 variation. I do not install drivers, system packages or a system CUDA toolkit.
-If `nvcc` is absent, I use pinned NVIDIA CUDA 13 wheels in another private
-managed-Python environment, with compiler, headers, NVVM, runtime and libraries
-under the session root. I record the wheel freeze and toolkit fingerprints.
+If `nvcc` is absent or is not CUDA 13.0, I use pinned NVIDIA CUDA 13.0 wheels
+in another private managed-Python environment, with compiler, headers, NVVM,
+runtime and libraries under the session root. A newer system compiler can emit
+PTX unsupported by the driver baseline. I record wheel freeze and fingerprints.
 I use copied uv and managed Python for every fresh environment; the image does
-not need uv, `python3-venv` or ensurepip. It must provide Bash, Python 3,
+not need uv, `python3-venv` or ensurepip. It must provide Bash and `/usr/bin/python3` with Linux pidfd bindings for supervision,
 curl, tar/gzip/xz, sha256sum, findmnt (root-filesystem UUID available), timeout,
 setsid, rsync, Git >=2.37, C/C++ compilers, make, NVIDIA tools, strace, unshare,
 ip and jq. Missing bubblewrap or restricted unprivileged namespaces block D's

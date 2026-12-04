@@ -74,7 +74,8 @@ def toolkit_plan(root, nvcc=None):
     if nvcc:
         version = subprocess.check_output([nvcc, '--version'], text=True)
         match = re.search(r'release (\d+)\.(\d+)', version)
-        if match and tuple(map(int, match.groups())) >= (13, 0):
+        # Newer nvcc can emit PTX beyond the CUDA 13.0 driver baseline.
+        if match and tuple(map(int, match.groups())) == (13, 0):
             return dict(source='system', cuda_home=str(Path(nvcc).resolve().parent.parent))
     return dict(source='private', cuda_home=str(Path(root) / 'cuda'))
 
@@ -114,6 +115,13 @@ def preflight(root=None):
     glibc = check_glibc(os.confstr('CS_GNU_LIBC_VERSION'))
     header = subprocess.check_output(['nvidia-smi'], text=True)
     driver = check_driver(header)
+    # Portable build interpreters can omit Linux pidfd bindings even on a new
+    # kernel. Supervision uses the image's system interpreter, not that venv.
+    kernel_python = subprocess.run(
+        ['/usr/bin/python3', '-c', 'import os, signal; signal.pidfd_send_signal; fd = os.pidfd_open(os.getpid()); os.close(fd)'],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False)
+    if kernel_python.returncode != 0:
+        raise SystemExit('/usr/bin/python3 must support Linux pidfds for worker supervision; no system change attempted')
     match = re.search(r'CUDA (?:UMD )?Version:\s*(\d+)\.(\d+)', header)
     if not match or tuple(map(int, match.groups())) < (13, 0):
         raise SystemExit('Image driver must support CUDA 13.0; no driver change allowed')
@@ -151,6 +159,7 @@ def preflight(root=None):
     plan = toolkit_plan(root)
     plan['cuda_home'] = plan['cuda_home'].replace(home, '/home/me')
     print(json.dumps(dict(glibc=glibc, driver_version=driver, tools=tools, storage=storage, toolkit=plan, compilers=compilers,
+                          supervision_python='/usr/bin/python3',
                           system_ensurepip=importlib.util.find_spec('ensurepip') is not None,
                           preserve_hostname=policy, hostname_sha256=hashlib.sha256(platform.node().encode()).hexdigest(),
                           userns=userns, sudo_netns_drop=fallback,

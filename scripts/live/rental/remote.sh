@@ -285,7 +285,7 @@ WORKER_KILL_AFTER=${WORKER_KILL_AFTER:-30}
 WORKER_LOST_STATUS=125
 export WORKER_TIMEOUT
 worker_py() {
-  HERE=$HERE python3 - "$@" <<'PY'
+  HERE=$HERE /usr/bin/python3 - "$@" <<'PY'
 import fcntl, json, os, signal, sys, time
 from pathlib import Path
 

@@ -131,6 +131,19 @@ class WorkerProtocol(unittest.TestCase):
             self.assertEqual((doc['exit'], doc['reason'], doc['observed']), (code, 'completed', True))
         self.assertEqual(self.ledger(), [])
 
+    def test_portable_python_without_pidfds_does_not_delay_completion(self):
+        portable = self.root / 'portable'
+        portable.mkdir()
+        (portable / 'sitecustomize.py').write_text("import os\nif hasattr(os, 'pidfd_open'): del os.pidfd_open\n")
+        wrapper = portable / 'python3'
+        wrapper.write_text(f'#!/bin/sh\nPYTHONPATH="{portable}" exec /usr/bin/python3 "$@"\n')
+        wrapper.chmod(0o755)
+        self.pend('t-ok')
+        self.spawn('t-ok', PATH=str(portable) + os.pathsep + self.env['PATH'], WORKER_TIMEOUT='12')
+        self.assertTrue(until(lambda: (self.root / 'results/stage-t-ok-exit.json').exists(), 3),
+                        'A completed stage must not wait for its diagnostic watcher deadline')
+        self.assertEqual((self.exit_doc('t-ok')['exit'], self.exit_doc('t-ok')['reason']), (0, 'completed'))
+
     def test_stage_killed_by_signal_is_interrupted_not_a_failure(self):
         self.pend('t-selfterm')
         self.assertEqual(self.remote('execute', 't-selfterm').returncode, 143)
