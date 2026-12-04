@@ -381,7 +381,12 @@ pub fn lock_engines_for(
     owner: Option<(u32, u32)>,
 ) -> Result<EnginesLock, ConfigError> {
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(|e| io(dir, e))?;
     }
     // ADR 0031 amendment A1: one lock for engines.yaml and custom-engines.yaml.
     let pair = pair_of(path);

@@ -245,6 +245,7 @@ mod tests {
         assert!(root.torch_extensions("0.6.0").is_err());
         let elsewhere = dir.path().join("elsewhere");
         std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::os::unix::fs::symlink(&elsewhere, dir.path().join("engines/tensorfold/0.7.0"))
             .unwrap();
         assert!(root.torch_extensions("0.7.0").is_err());
