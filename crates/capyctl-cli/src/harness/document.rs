@@ -175,7 +175,9 @@ fn yaml_edit(text: &str, path: &[&str], value: Option<&Value>, indent: usize) ->
         }
     }
     if let Some((start, child)) = found {
-        if path.len() > 1 && text[start..child].trim().ends_with(':') {
+        let header_tail = text[start..child].split_once(':')?.1.trim();
+        let block_header = header_tail.is_empty() || header_tail.starts_with('#');
+        if path.len() > 1 && block_header {
             let block = &text[child..end];
             let depth = block
                 .lines()
@@ -191,16 +193,41 @@ fn yaml_edit(text: &str, path: &[&str], value: Option<&Value>, indent: usize) ->
             {
                 out.replace_range(
                     start..end,
-                    &format!("{:indent$}{}: {{}}\n{updated}", "", path[0]),
+                    &format!(
+                        "{:indent$}{}: {{}}{}\n{updated}",
+                        "",
+                        path[0],
+                        if header_tail.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" {header_tail}")
+                        }
+                    ),
                 );
             } else {
                 out.replace_range(child..end, &updated);
             }
         } else {
+            // An inline heading comment and the notes immediately under it
+            // introduce the entry; retain them even when the entry is removed.
+            let leading = if block_header {
+                text[child..end]
+                    .split_inclusive('\n')
+                    .take_while(|l| l.trim().is_empty() || l.trim_start().starts_with('#'))
+                    .map(str::len)
+                    .sum()
+            } else {
+                0
+            };
+            let content = if block_header { child + leading } else { start };
             if value.is_some()
-                && text[start..end]
-                    .lines()
-                    .any(|l| l.contains('#') || l.contains(" &") || l.contains(" !"))
+                && text[content..end].lines().any(|l| {
+                    // The emitter quotes strings as JSON; a literal '#',
+                    // ' &' or ' !' in a route or key path is not syntax.
+                    let scalar = l.split_once(':').map_or(l, |(_, v)| v).trim();
+                    (l.contains('#') || l.contains(" &") || l.contains(" !"))
+                        && serde_json::from_str::<String>(scalar).is_err()
+                })
             {
                 return None;
             }
@@ -209,10 +236,17 @@ fn yaml_edit(text: &str, path: &[&str], value: Option<&Value>, indent: usize) ->
                 let (_, tail) = text[start..end].split_once(':')?;
                 Some(json_edit(tail.trim(), &path[1..], value)?)
             } else {
-                out.replace_range(
-                    start..end,
-                    &value.map_or_else(String::new, |v| block_field(path[0], v, indent)),
-                );
+                let mut replacement =
+                    value.map_or_else(String::new, |v| block_field(path[0], v, indent));
+                if block_header {
+                    let mut notes = String::new();
+                    if !header_tail.is_empty() {
+                        notes.push_str(&format!("{:indent$}{header_tail}\n", ""));
+                    }
+                    notes.push_str(&text[child..content]);
+                    replacement.insert_str(0, &notes);
+                }
+                out.replace_range(start..end, &replacement);
                 return Some(out);
             };
             let line = replacement
