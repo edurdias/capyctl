@@ -38,6 +38,16 @@ pub fn local_host_document(raw: &Value) -> Result<Value, ConfigError> {
     ] {
         object.remove(field);
     }
+    // T68: the signed source retains the saved profile for removal, but it
+    // is not an executable candidate when decoding this host's resource policy.
+    if let Some(profiles) = object
+        .get_mut("runtime_profiles")
+        .and_then(Value::as_object_mut)
+    {
+        profiles.retain(|_, profile| {
+            profile["engine"].as_str() != Some(crate::registration::RETIRED_ENGINE)
+        });
+    }
     Ok(host)
 }
 pub fn scope_host_document(host_id: &str, raw: &Value) -> Result<Value, ConfigError> {

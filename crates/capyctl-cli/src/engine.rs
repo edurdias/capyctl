@@ -154,13 +154,12 @@ pub async fn execute_with(
             // ADR 0028 §2.1: refused before anything runs or is written.
             let (profile_env, approved_env) = engine_add_env(env_flags, approved_env, env)
                 .map_err(|r| error("invalid_config", r.code()))?;
-            // SPEC R01/T49, ADR 0038 amendment: refuse before write_target
+            // SPEC R01/T68, ADR 0038 amendment: refuse before write_target
             // can migrate registration files, even on a first invocation.
             let path = match path {
                 Some(path) => path.clone(),
                 None => pick()?,
             };
-            refuse_release_holdout(&path)?;
             let target = write_target(config, state_dir, env)?;
             check_socket(&target)?;
             let request = BuiltinAdd {
@@ -205,7 +204,6 @@ pub async fn execute_with(
             // written.
             let (profile_env, approved_env) = engine_add_env(env_flags, approved_env, env)
                 .map_err(|r| error("invalid_config", r.code()))?;
-            refuse_release_holdout(executable)?;
             let target = write_target(config, state_dir, env)?;
             check_socket(&target)?;
             let request = CustomEngine {
@@ -228,21 +226,6 @@ pub async fn execute_with(
         }
         _ => Err(error("invalid_config", "not an engine command")),
     }
-}
-
-/// SPEC R01/T49, ADR 0038 amendment: recognize held-out built-ins without
-/// executing anything; custom executables still use their own resolver.
-fn refuse_release_holdout(path: &Path) -> Result<(), StructuredError> {
-    if capyctl_agent::engines::resolve(path)
-        .is_ok_and(|resolved| resolved.engine == Engine::TensorrtLlm)
-    {
-        return Err(error(
-            "engine_unavailable_in_release:tensorrt_llm",
-            "TensorRT-LLM is not supported by CapyCTL; use another engine; \
-             nothing was written",
-        ));
-    }
-    Ok(())
 }
 
 fn write_target(
@@ -498,12 +481,10 @@ async fn list(target: &Target) -> Result<Value, StructuredError> {
             if known.contains(name) {
                 continue;
             }
-            // ADR 0038 §2: a role's own TensorRT-LLM lists its companions.
             let mut profile = json!({
                 "engine": entry["engine"], "executable": entry["executable"],
                 "build_fingerprint": entry["build_fingerprint"],
                 "security": {"deep_park": entry["deep_park"]},
-                "companions": entry["companions"],
             });
             // ADR 0039 §2: the role's own installation takes its line from
             // its file name.
@@ -538,31 +519,19 @@ async fn list(target: &Target) -> Result<Value, StructuredError> {
                 profile["build_fingerprint"].as_str(),
             );
             // ADR 0031 §6, §7: a custom engine's idle signal (or `none`) and
-            // whether its launches carry a per-launch engine key. ADR 0038
-            // §2, §7: TensorRT-LLM reports no idle signal and takes no engine
-            // key.
+            // whether its launches carry a per-launch engine key.
             let manifest = capyctl_agent::installation::custom_manifest(&profile);
             let native = profile
                 .get("native")
                 .and_then(|n| serde_json::from_value::<NativeRegistration>(n.clone()).ok());
             let view = native_view(engine, line, &version, native.as_ref());
-            let tensorrt_llm = kind == Some(Engine::TensorrtLlm);
-            let companions = &profile["companions"];
             let mut row = json!({
                 "profile": name, "source": source, "engine": profile["engine"], "version": version,
-                // ADR 0039 §3, ADR 0038 §2: by each kind's own verified set.
-                "custom": !capyctl_config::registration::is_verified_profile(
-                    engine,
-                    line,
-                    &version,
-                    companions[capyctl_config::tensorrt_llm::TORCH].as_str(),
-                ),
+                "custom": capyctl_config::registration::listed_custom(kind, &version, &profile),
                 "idle_signal": manifest
                     .as_ref()
-                    .map(|m| m.idle.as_ref().map_or_else(|| "none".to_owned(), |idle| idle.describe()))
-                    .or_else(|| tensorrt_llm.then(|| "none".to_owned())),
-                "engine_key": manifest.as_ref().map(engine_key).or(tensorrt_llm.then_some("none")),
-                "companions": tensorrt_llm.then(|| companions.clone()),
+                    .map(|m| m.idle.as_ref().map_or_else(|| "none".to_owned(), |idle| idle.describe())),
+                "engine_key": manifest.as_ref().map(engine_key),
                 "api": manifest.as_ref().map(|m| m.api),
                 "executable": profile["executable"],
                 "fingerprint": accepted.clone().flatten().map(|a| a["installation"].clone()),
@@ -577,6 +546,9 @@ async fn list(target: &Target) -> Result<Value, StructuredError> {
             });
             if let (Some(fields), Some(object)) = (view.as_object(), row.as_object_mut()) {
                 object.extend(fields.clone());
+            }
+            if let Some(error) = capyctl_config::registration::retired_profile_error(&name, profile["engine"].as_str()) {
+                row["notes"] = json!([error.detail]);
             }
             row
         })
@@ -691,45 +663,6 @@ fn listed_lmcache(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // T49 T37, SPEC R01 / ADR 0038: the picker shares detection's candidate
-    // boundary and keeps an allowed co-installation visible.
-    #[test]
-    fn picker_candidates_omit_held_out_engines() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("venv");
-        let site = root.join("lib/python3.12/site-packages");
-        std::fs::create_dir_all(root.join("bin")).unwrap();
-        std::fs::write(root.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
-        for (package, version, entry) in [
-            ("tensorrt_llm", "1.4.0rc3", "trtllm-serve"),
-            ("vllm", "0.29.0", "vllm"),
-        ] {
-            let metadata = site.join(format!("{package}-{version}.dist-info"));
-            std::fs::create_dir_all(&metadata).unwrap();
-            std::fs::create_dir_all(site.join(package)).unwrap();
-            std::fs::write(
-                metadata.join("METADATA"),
-                format!("Name: {package}\nVersion: {version}\n"),
-            )
-            .unwrap();
-            std::fs::write(root.join("bin").join(entry), "").unwrap();
-        }
-        let found = host_admin::candidates(&ScanRoots {
-            extra: vec![root.clone()],
-            ..Default::default()
-        });
-        assert!(
-            found
-                .iter()
-                .any(|c| c.env == root && c.engine == Engine::Vllm),
-            "{found:?}"
-        );
-        assert!(
-            found.iter().all(|c| c.engine != Engine::TensorrtLlm),
-            "{found:?}"
-        );
-    }
 
     // T45 (ADR 0033 §§2, 9, 10): before any file is read, a profile is off
     // for the host's zero retention, then the host's `lmcache: off`, then

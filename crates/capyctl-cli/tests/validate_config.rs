@@ -295,7 +295,7 @@ fn invalid_host_publication_fields_fail_validation_and_start_locally() {
     }
 }
 
-// T03 T49, SPEC R01 / ADR 0038: historical inline and registered profiles
+// T03 T68, SPEC R01 / ADR 0038: historical inline and registered profiles
 // are skipped without invalidating another engine's role or deployment.
 #[test]
 fn validation_skips_held_out_profiles_and_keeps_vllm() {
@@ -344,37 +344,24 @@ fn validation_skips_held_out_profiles_and_keeps_vllm() {
         assert_eq!(code, 0, "{raw}");
         assert_eq!(value["valid"], true, "{raw}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), host.to_string());
-    }
-}
-
-// T03 T49, SPEC R01 / ADR 0038: explicit local TRT in either role document
-// is a named refusal, without requiring an installation to exist.
-#[test]
-fn validation_refuses_explicit_held_out_local_engine() {
-    let dir = tempfile::tempdir().unwrap();
-    for standalone in [false, true] {
-        let mut host = host_document(dir.path());
-        host["local_engine"] = json!({"tensorrt-llm": "/does/not/exist/trtllm-serve"});
-        let document = if standalone {
-            json!({
-                "schema_version": 1, "kind": "standalone", "name": "local",
-                "host": {"local_engine": host["local_engine"]}
-            })
-        } else {
-            host
-        };
-        let file = write(dir.path(), "role.yaml", &document.to_string());
-        let before = listing(dir.path());
-        let (code, value, raw) = validate(&["--file", file.to_str().unwrap()]);
-        assert_eq!(code, 2, "{raw}");
-        assert_eq!(value["code"], "invalid_config", "{raw}");
-        let message = value["message"].as_str().unwrap();
+        let mut removed = deployment_document();
+        removed["runtime_profile"] = json!("historical-trt");
+        let deployment = write(dir.path(), "deployment.yaml", &removed.to_string());
+        let (code, _, raw) = validate(&[
+            "--file",
+            deployment.to_str().unwrap(),
+            "--host",
+            file.to_str().unwrap(),
+        ]);
+        assert_eq!(code, 5, "{raw}");
         assert!(
-            message.contains("engine_unavailable_in_release:tensorrt_llm"),
+            raw.contains("engine_unavailable_in_release:tensorrt_llm"),
             "{raw}"
         );
-        assert!(message.contains("runtime_profiles.local.engine"), "{raw}");
-        assert_eq!(listing(dir.path()), before);
+        assert!(
+            raw.contains("capyctl engine remove historical-trt"),
+            "{raw}"
+        );
     }
 }
 

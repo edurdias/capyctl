@@ -169,7 +169,7 @@ fn vllm_profile() -> serde_json::Value {
         "security":{"deep_park":"enabled","trust_remote_code":false,"credential_ref":"secret://engine-key","admin_credential_ref":"secret://admin-key"}})
 }
 
-// T49 T33 (SPEC R01; ADR 0038 amendment): authenticate historical host
+// T68 T33 (SPEC R01; ADR 0038 amendment): authenticate historical host
 // documents before filtering, and fingerprint precisely what is approved.
 #[test]
 fn a_publication_skips_held_out_profiles_and_keeps_other_engines() {
@@ -259,7 +259,7 @@ fn a_publication_skips_held_out_profiles_and_keeps_other_engines() {
     );
 }
 
-// T49 T33 (SPEC R01; ADR 0038 amendment): an old approved document loses
+// T68 T33 (SPEC R01; ADR 0038 amendment): an old approved document loses
 // its held-out profile on republication without requiring its retirement.
 #[test]
 fn a_live_republication_filters_a_pre_holdout_approved_document() {

@@ -199,7 +199,11 @@ fn context_status(
     deployment_id: &str,
 ) -> rusqlite::Result<LaunchStatus> {
     let Some((effective, remote)) = current_effective(conn, deployment_id)? else {
-        return Ok((None, None, Default::default(), Vec::new()));
+        let notes = crate::ordinary_lifecycle::retired_profile(conn, deployment_id, None)?
+            .map(|error| error.detail)
+            .into_iter()
+            .collect();
+        return Ok((None, None, Default::default(), notes));
     };
     Ok(if remote {
         (

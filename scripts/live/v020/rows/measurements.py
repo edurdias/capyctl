@@ -22,10 +22,7 @@ ROWS = [dict(id=key, priority=2, budget=budget, measurement=True, criteria=crite
     ("EM8", 14400, "Enrolled-host embedding latency/load matrix and pinned retrieval; Qwen8B 2048-input float/base64 router memory bound."),
     ("OT8", 3000, "200 requests per tracing arm/engine, phase arrays and throughput; SGLang trace levels 1 and 3."),
     ("TF2", 900, "TensorFold cold/warm readiness, full-context eight-stream device/process/host memory and startup sizing."),
-    ("TF3", 1200, "TensorFold request options, drafted/no-draft greedy SHA equivalence and 1/8 stream baseline throughput."),
-    ("TR3", 3000, "TensorRT cold/three warm starts, 30-minute mixed traffic and unchanged block-rounded pool beside 20GiB allocation."))]
-ROWS += [dict(id="TR3-140RC3",priority=2,budget=3000,measurement=True,
-              criteria="TensorRT-LLM 1.4.0rc3: full TR3 protocol after tiny CUDA kernel preflight.")]
+    ("TF3", 1200, "TensorFold request options, drafted/no-draft greedy SHA equivalence and 1/8 stream baseline throughput."))]
 
 
 @contextlib.contextmanager
@@ -100,12 +97,6 @@ def metric_values(text):
     return result
 
 
-def number(log, names):
-    for name in names:
-        matches = re.findall(r'(?i)\b' + re.escape(name) + r'[\s"\x27:=]+([0-9]+(?:\.[0-9]+)?)', log)
-        if matches:
-            return float(matches[-1])
-    raise AssertionError('missing numeric engine evidence: ' + '/'.join(names))
 
 
 def tensorfold_startup_sizes(log):
@@ -354,18 +345,13 @@ def tf3(ctx,evidence,native='TENSORFOLD_100'):
 def run(ctx,row):
     evidence={}
     try:
-        if row['id']=='TR3-140RC3':
-            failure=trt_preflight(ctx)
-            if failure:
-                return failure
-            tr3(ctx,evidence,engine='TENSORRT_LLM_140RC3')
-        elif row['id'] in ('TF2','TF3'):
+        if row['id'] in ('TF2','TF3'):
             # T41 / ADR0039: stable evidence never replaces exact 1.0.0 evidence.
             for engine in ('TENSORFOLD_100','TENSORFOLD_137'):
                 evidence[engine]={}
                 {'TF2':tf2,'TF3':tf3}[row['id']](ctx,evidence[engine],engine)
         else:
-            {'EM1':em1,'EM8':em8,'OT8':ot8,'TF2':tf2,'TF3':tf3,'TR3':tr3}[row['id']](ctx,evidence)
+            {'EM1':em1,'EM8':em8,'OT8':ot8}[row['id']](ctx,evidence)
         if evidence.get('retrieval_skipped'):
             return dict(verdict='skip',reason=evidence['retrieval_skipped'],evidence=evidence)
         return dict(verdict='pass',reason='All required measurement arms and evidence bounds passed',evidence=evidence)
@@ -605,84 +591,6 @@ def sglang_levels(ctx):
     return result
 
 
-def tr3(ctx,evidence,engine='TENSORRT_LLM_121'):
-    label='tr3-'+engine.lower().replace('_','-')
-    cache=ctx.root/'state'/(label+'-kernel-cache')
-    cache.mkdir(mode=0o700,parents=True,exist_ok=False)
-    environment={key:str(cache/key.lower()) for key in
-                 ('XDG_CACHE_HOME','TORCHINDUCTOR_CACHE_DIR','TRITON_CACHE_DIR','FLASHINFER_WORKSPACE_BASE')}
-    for path in environment.values():
-        Path(path).mkdir(mode=0o700)
-    with isolated_role(ctx,label+'-isolated',environment=environment):
-        name=label+'-engine'
-        starts=[]
-        evidence['starts']=starts
-        for index in range(4):
-            before=ctx.sample()
-            start=time.monotonic()
-            with sampling(ctx) as samples:
-                if index==0:
-                    ctx.deploy(name,engine,extra={'engine_config':{'memory':{'kv_cache':'4GiB'}}})
-                else:
-                    ctx.lifecycle('start',name)
-            validate_samples(ctx,samples)
-            logs=engine_logs(ctx,name)
-            weights=number(logs,('weights_bytes','model_weights_bytes','loaded_weights_bytes'))
-            pool=number(logs,('max_tokens','max_num_tokens'))
-            block=number(logs,('tokens_per_block','block_size'))
-            kv=number(logs,('kv_cache_bytes','kv_cache_size_bytes'))
-            requested=number(logs,('requested_max_tokens','rendered_max_tokens'))
-            ctx.assertion(pool==math.floor(requested/block)*block,'built TensorRT pool differs from whole-block floor of rendered max_tokens')
-            # Prove the cold launch uses only the newly-created session cache.
-            if index==0:
-                proved=False
-                for identity in ctx.owned(name):
-                    path=Path('/proc')/str(identity['pid'])/'environ'
-                    if path.exists():
-                        selected={item.split('=',1)[0]:item.split('=',1)[1] for item in path.read_bytes().decode(errors='replace').split('\0') if '=' in item and item.split('=',1)[0] in environment}
-                        proved=proved or all(selected.get(key)==value for key,value in environment.items())
-                ctx.assertion(proved,'cold kernel-cache isolation not preserved in owned engine environment')
-            peak=max(sum(sample['owned_gpu_bytes_by_pid'].values()) for sample in samples)
-            ctx.assertion(peak>0,'per-process startup GPU peak unavailable')
-            starts.append(dict(kind='cold' if index==0 else 'warm',ready_s=time.monotonic()-start,memory=samples,weights_bytes=weights,kv_bytes=kv,built_pool_tokens=pool,rendered_pool_tokens=requested,block_tokens=block,peak_increment_bytes=peak,startup_margin_bytes=peak-weights-kv))
-            if index<3:
-                stopped(ctx,name)
-        traffic=[]
-        evidence['mixed_traffic']=traffic
-        until=time.monotonic()+1800
-        ctx.assertion(ctx.remaining()>1800+180,'insufficient row budget for required 30-minute mixed traffic and allocation repeat')
-        while time.monotonic()<until:
-            for clients in (1,4,8):
-                batch=ctx.bench(name,concurrency=clients,tokens=(32 if len(traffic)%2 else 256),rounds=1)
-                ctx.assertion(batch['ok']==batch['requests'],'mixed traffic request failed')
-                traffic.append({key:value for key,value in batch.items() if key!='results'})
-                if time.monotonic()>=until:
-                    break
-        evidence['steady']=dict(**ctx.sample(),**process_memory(ctx))
-        stopped(ctx,name)
-        installation=Path(ctx.engines[engine])
-        python=installation/'bin/python' if installation.is_dir() else installation.parent/'python'
-        marker=ctx.root/(label+'-allocation-ready')
-        code='import pathlib,time,torch; x=torch.empty(20*1024**3,dtype=torch.uint8,device=\"cuda\"); x.fill_(1); torch.cuda.synchronize(); pathlib.Path('+repr(str(marker))+').write_text(str(x.numel())); time.sleep(3600)'
-        allocation=ctx.spawn([python,'-c',code],'tr3-allocation')
-        try:
-            while not marker.exists():
-                ctx.assertion(allocation.poll() is None,'bounded 20GiB allocation failed')
-                ctx.assertion(ctx.remaining()>1,'allocation readiness deadline')
-                time.sleep(.2)
-            ctx.assertion(int(marker.read_text())==20*1024**3,'allocation did not hold exactly 20GiB')
-            with sampling(ctx) as samples:
-                start=time.monotonic()
-                ctx.lifecycle('start',name)
-            logs=engine_logs(ctx,name)
-            pool=number(logs,('max_tokens','max_num_tokens'))
-            ctx.assertion(pool==starts[-1]['built_pool_tokens'],'resident 20GiB allocation changed TensorRT KV pool')
-            evidence['beside_20gib']=dict(ready_s=time.monotonic()-start,built_pool_tokens=pool,memory=samples)
-            answered(ctx,ctx.request(name))
-            stopped(ctx,name)
-        finally:
-            allocation.terminate()
-            allocation.wait(timeout=min(15,ctx.remaining()))
 
 
 def engine_logs(ctx,name):
@@ -721,28 +629,3 @@ def process_memory(ctx):
     return dict(owned_gpu_bytes_by_pid=gpu,owned_rss_bytes_by_pid=rss)
 
 
-def trt_preflight(ctx):
-    """A real tiny CUDA kernel distinguishes driver incompatibility from recipe errors."""
-    import subprocess
-    availability=ctx.evidence/'TENSORRT_LLM_140RC3.availability.json'
-    if availability.is_file():
-        record=json.loads(availability.read_text())
-        if record.get('available') is False:
-            ctx.assertion(str(record.get('reason','')).startswith('driver_unsupported:'),'rc3 unavailable for a non-driver reason')
-            return dict(verdict='skip',reason='driver does not support cu132',evidence={'diagnostic':ctx.clean(record['reason'])})
-        ctx.assertion(record.get('available') is True,'invalid rc3 preflight availability evidence')
-        ctx.assertion(ctx.engines.get('TENSORRT_LLM_140RC3'),'successful rc3 preflight has no installation mapping')
-        return None
-    value=ctx.engines.get('TENSORRT_LLM_140RC3')
-    ctx.assertion(value,'missing TensorRT-LLM rc3 installation mapping')
-    installation=Path(value)
-    python=installation/'bin/python' if installation.is_dir() else installation.parent/'python'
-    result=subprocess.run([str(python),'-c','import torch; x=torch.ones(1,device=\"cuda\"); y=x+1; torch.cuda.synchronize(); assert y.item()==2; print(\"cuda_kernel_ok\")'],
-                          capture_output=True,text=True,timeout=min(60,ctx.remaining()))
-    if result.returncode==0:
-        ctx.assertion('cuda_kernel_ok' in result.stdout,'CUDA preflight produced no successful kernel marker')
-        return None
-    diagnostic=ctx.clean((result.stdout+'\n'+result.stderr)[-3000:])
-    if re.search(r'(?i)(driver.{0,80}(too old|insufficient|incompatible|not support|mismatch)|unsupported display driver|forward compatibility|error 80[34])',diagnostic):
-        return dict(verdict='skip',reason='driver does not support cu132',evidence={'diagnostic':diagnostic})
-    raise AssertionError('TensorRT rc3 CUDA kernel preflight failed: '+diagnostic)

@@ -120,33 +120,22 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
     .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
 }
 
-// T49 T07 (SPEC R01; ADR 0038 amendment): pre-holdout stored revisions
-// retain TRT decoding, but neither a local nor remote driver may launch them.
-// Other engines continue on the same coordinator after this refusal.
+// T68: an old frozen engine is inspectable but is not a launch authority.
 #[tokio::test]
-async fn a_stored_tensorrt_revision_is_refused_before_driver_or_reservation() {
-    let (_dir, owner, available, observations) = setup().await;
+async fn t68_a_saved_revision_is_refused_without_disabling_other_engines() {
+    let (dir, owner, available, observations) = setup().await;
     let held = {
         let o = owner.lock().unwrap();
         let source: serde_json::Value = serde_json::from_str(include_str!(
             "../../../capyctl-config/tests/fixtures/effective-vllm-golden.json"
         ))
         .unwrap();
-        let mut host = source["input"]["host"].clone();
-        let profile = &mut host["runtime_profiles"]["local"];
-        profile["engine"] = serde_json::json!("tensorrt-llm");
-        profile["executable"] = serde_json::json!("/opt/trt/bin/trtllm-serve");
-        profile["build_fingerprint"] = serde_json::json!("1.2.1");
-        profile["args"] = serde_json::json!([]);
-        profile["env"] = serde_json::json!({});
-        profile["security"]["deep_park"] = serde_json::json!("disabled");
+        let host = source["input"]["host"].clone();
         let mut deployment = source["input"]["deployment"].clone();
         deployment["name"] = serde_json::json!("historical-trt");
         deployment["routes"] = serde_json::json!(["historical-trt"]);
         deployment["residency"] = serde_json::json!("restart_only");
         deployment["engine_config"] = serde_json::json!({"memory":{"kv_cache":"4GiB"}});
-        // The low-level stored format remains supported for historical data;
-        // management admission, not decoding, owns the release restriction.
         let receipt = o
             .store()
             .create_stopped_managed_configuration(
@@ -158,6 +147,28 @@ async fn a_stored_tensorrt_revision_is_refused_before_driver_or_reservation() {
                 1700,
             )
             .unwrap();
+        // Simulate the rows an earlier binary wrote. The current registration
+        // and resolver must not be able to create this kind.
+        let path = dir.path().join("srv.sqlite3");
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute("UPDATE effective_revisions SET effective_json=json_set(effective_json,'$.profile.engine','tensorrt-llm','$.engine_config.engine','tensorrt-llm') WHERE deployment_id=?1", [&receipt.deployment_id]).unwrap();
+        drop(db);
+        let reopened = capyctl_store::Store::open(&path).unwrap();
+        assert_eq!(
+            reopened
+                .effective_configuration(&receipt.deployment_id)
+                .unwrap()
+                .unwrap()
+                .effective["profile"]["engine"],
+            "tensorrt-llm"
+        );
+        let snapshot = reopened.snapshot().unwrap();
+        let listed = snapshot
+            .deployments
+            .iter()
+            .find(|d| d.id == receipt.deployment_id)
+            .unwrap();
+        assert_eq!(listed.notes, ["TensorRT-LLM is not supported; remove this profile with `capyctl engine remove local`"]);
         DeploymentFence {
             deployment_id: receipt.deployment_id,
             revision: receipt.revision,
@@ -179,21 +190,18 @@ async fn a_stored_tensorrt_revision_is_refused_before_driver_or_reservation() {
         }),
     )
     .unwrap();
-    let start = w.start(&held, 60_000).unwrap();
-    assert_eq!(
-        start.wait(Duration::from_secs(10)).await.unwrap(),
-        InitializeStatus::Closed
+    let refusal = w
+        .start(&held, 60_000)
+        .err()
+        .expect("removed engine must not start")
+        .to_string();
+    assert!(
+        refusal.contains("engine_unavailable_in_release:tensorrt_llm"),
+        "{refusal}"
     );
+    assert!(refusal.contains("capyctl engine remove local"), "{refusal}");
     assert_eq!(built.load(Ordering::SeqCst), 0);
     assert!(footprint(&owner, &held.deployment_id).is_none());
-    {
-        let o = owner.lock().unwrap();
-        let journal = o.store().journal_evidence(start.operation_id()).unwrap();
-        assert!(journal
-            .iter()
-            .any(|entry| { entry.contains("engine_unavailable_in_release:tensorrt_llm") }));
-        assert_eq!(o.store().attempts(&held).unwrap().unwrap().attempts, 1);
-    }
     assert_eq!(
         w.start(&available, 60_000)
             .unwrap()

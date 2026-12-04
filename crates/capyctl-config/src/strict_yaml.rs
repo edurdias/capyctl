@@ -416,7 +416,11 @@ fn check_object(
     path: &str,
 ) -> Result<(), ConfigError> {
     for key in obj.keys() {
-        if !fields.iter().any(|(name, _)| name == key) {
+        if !fields.iter().any(|(name, _)| name == key)
+            || (key == "companions"
+                && obj.get("engine").and_then(Value::as_str)
+                    != Some(crate::registration::RETIRED_ENGINE))
+        {
             return Err(ConfigError::new(
                 ConfigErrorCode::UnknownField,
                 join(path, key),
@@ -527,9 +531,6 @@ fn check_value(value: &Value, spec: &FieldSpec, path: &str) -> Result<(), Config
             }
             Ok(())
         }
-        FieldSpec::Mapping => value.as_object().map(|_| ()).ok_or_else(|| {
-            ConfigError::new(ConfigErrorCode::SchemaVersion, path, "expected a mapping")
-        }),
         FieldSpec::Moved(pointer) => Err(ConfigError::new(
             ConfigErrorCode::UnknownField,
             path,

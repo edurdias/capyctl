@@ -150,7 +150,7 @@ impl Store {
         {
             return Err(StoreError::Conflict);
         }
-        // SPEC R01/T49; ADR 0038 amendment: authenticate the original document
+        // SPEC R01/T68; ADR 0038 amendment: authenticate the original document
         // before filtering historical profiles; approve and fingerprint only
         // the document this release can run.
         let skipped = capyctl_config::registration::filter_runtime_profiles(&mut config.document);
@@ -236,7 +236,7 @@ impl Store {
         {
             return Err(RepublishRefusal::Invalid);
         }
-        // SPEC R01/T49; ADR 0038: the sender authenticates its original
+        // SPEC R01/T68; ADR 0038: the sender authenticates its original
         // document, while approval covers only release-available profiles.
         let skipped = capyctl_config::registration::filter_runtime_profiles(&mut config.document);
         let fingerprint = capyctl_config::remote_resources::policy_fingerprint(&config.document);
@@ -357,7 +357,7 @@ impl Store {
         }
         Ok(result)
     }
-    /// SPEC R01/T49; ADR 0038: the authenticated source is diagnostic evidence,
+    /// SPEC R01/T68; ADR 0038: the authenticated source is diagnostic evidence,
     /// not executable authority. Old stores have only the original approval.
     pub fn host_publication_source(
         &self,

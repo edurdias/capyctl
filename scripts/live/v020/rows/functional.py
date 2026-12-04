@@ -8,21 +8,7 @@ import struct
 from .engines import document, passing_canary, stopped
 
 
-SKIPS = {
-    "TR1": "Needs wheel provenance, non-executing detection audit, CUDA/OpenMPI companion evidence and no-CUDA-context registration observation.",
-    "TR2": "Needs direct version/readiness step evidence, rendered YAML and both tool-call/reasoning parser assertions; P3 chat is not equivalent.",
-    "TR4": "Needs the single load-reader's burst/lull observations, not direct metrics polling that starts another reader.",
-    "TR5": "Needs client-cut injection, engine abort timing, uncertain leases and 32-cut single-restart proof.",
-    "TR6": "Needs per-process memory disappearance, five fresh-launch cycles and exact deep refusal code, beyond P3 verified stop.",
-    "TR7": "Needs complete pre-launch refusal matrix including reserved LLM API nested keys and exact refusal codes.",
-    "TR8": "Needs cold-start outbound sockets sampled each second and sanitized telemetry/offline environment-name assertions.",
-    "TR9": "Needs owned-process SIGKILL, process-group/listener proof and release-order evidence.",
-    "TR10": "Needs authorized unmanaged MPI baseline with process/session/listener inventory; managed throughput alone is insufficient.",
-    "TR11": "Needs enrolled host ingress and TR5's cancellation settlement protocol.",
-}
-SKIPS = {key: "not implemented: " + reason for key, reason in SKIPS.items()}
-ROWS = [dict(id=key, priority=4, budget=1, criteria=reason) for key, reason in SKIPS.items()]
-ROWS += [dict(id=key, priority=4, budget=1200, criteria=criteria) for key, criteria in (
+ROWS = [dict(id=key, priority=4, budget=1200, criteria=criteria) for key, criteria in (
     ("EM2", "Full embedding input/encoding/dimension/error contract on vLLM, SGLang and llama.cpp."),
     ("EM4", "Restart each embeddings deployment and require a journaled passing reference canary."))]
 ROWS += [dict(id=key, priority=4, budget=budget, criteria=criteria) for key,budget,criteria in (
@@ -93,10 +79,6 @@ def restart_canary_verdict(events):
 
 
 def run(ctx, row):
-    if row["id"].startswith("TR"):
-        return dict(verdict="skip", reason="TensorRT-LLM is held out of 0.2.0 (ADR 0038 owner decision 2026-11-11)", evidence={})
-    if row["id"] in SKIPS:
-        return dict(verdict="skip", reason=SKIPS[row["id"]], evidence={})
     evidence = {}
     try:
         if row["id"] in ("TF1", "TF11"):

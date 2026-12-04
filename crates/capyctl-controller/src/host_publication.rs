@@ -31,14 +31,12 @@ pub fn eligible(inventory: &ReportInventory) -> bool {
     inventory.profiles.iter().any(|profile| {
         !matches!(profile.eligibility.as_str(), "disabled" | "unsupported")
             && config.profiles.get(&profile.name).is_some_and(|approved| {
-                // SPEC R01/T49; ADR 0038: an older host's raw inventory is
+                // SPEC R01/T68; ADR 0038: an older host's raw inventory is
                 // not evidence that its release-held-out engine can run.
                 approved["engine"]
                     .as_str()
                     .and_then(capyctl_config::engine_policy::Engine::from_name)
-                    .is_some_and(|engine| {
-                        capyctl_config::registration::check_release_availability(engine).is_ok()
-                    })
+                    .is_some()
                     // The same derivation the host uses when it reports the profile.
                     && approved["build_fingerprint"].as_str().unwrap_or("unknown")
                         == profile.build_fingerprint
@@ -273,7 +271,7 @@ pub fn republish(
     let mut old =
         capyctl_config::remote_roles::HostConfig::parse(&previous.approved_host_config_json)
             .map_err(|_| "the approved document could not be read".to_owned())?;
-    // SPEC R01/T49; ADR 0038: validate added runnable profiles only, after
+    // SPEC R01/T68; ADR 0038: validate added runnable profiles only, after
     // authenticating the original source. Keep that source for diagnostics.
     let publication = capyctl_store::host_publication::HostPublication {
         host_id: host_id.into(),
@@ -403,7 +401,7 @@ mod tests {
         }
     }
 
-    // T03 T34 T49: SPEC §§4.2, 8.1, 12 / ADR 0017. Supported historical
+    // T03 T34 T68: SPEC §§4.2, 8.1, 12 / ADR 0017. Supported historical
     // profiles still publish, with or without a resource policy; the release
     // holdout must not reject unrelated engines. Both revisions merge profiles
     // unchanged (registration.rs:252-283 / :254-285), then publish the complete
@@ -522,7 +520,7 @@ mod tests {
         }
     }
 
-    // T49 T33 (SPEC R01; ADR 0038): raw inventories still decode, but TRT
+    // T68 T33 (SPEC R01; ADR 0038): raw inventories still decode, but TRT
     // alone grants no placement; an unrelated runnable profile still does.
     #[test]
     fn a_held_out_inventory_profile_never_grants_eligibility() {
@@ -551,7 +549,7 @@ mod tests {
         assert!(eligible(&inventory));
     }
 
-    // T49 T33 (SPEC R01; ADR 0038): a peer's fingerprint authenticates its
+    // T68 T33 (SPEC R01; ADR 0038): a peer's fingerprint authenticates its
     // source, not its filtered approval. Live updates remain fenced and may
     // add runnable profiles beside historical TRT without reapproving TRT.
     #[test]
@@ -645,7 +643,7 @@ mod tests {
         ).unwrap();
         let refusal = publish(&lab.state, host, &inventory).unwrap_err();
         assert_eq!(refusal.reason.as_deref(), Some("installation_fenced"));
-        // T49 T58: a held-out raw profile cannot misattribute another
+        // T68 T58: a held-out raw profile cannot misattribute another
         // publication refusal to a fence ignored by the runnable document.
         let mut held_out = config.clone();
         held_out["runtime_profiles"]["local"]["engine"] = json!("tensorrt-llm");

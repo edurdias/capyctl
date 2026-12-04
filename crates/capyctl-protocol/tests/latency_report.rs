@@ -89,7 +89,7 @@ fn malformed_latency_refuses_the_report() {
         engine: Some("vllm".into()),
         histograms: vec![],
     }));
-    unknown_engine.samples[0].latency.as_mut().unwrap().engine = "trtllm".into();
+    unknown_engine.samples[0].latency.as_mut().unwrap().engine = "unknown-engine".into();
     assert!(LoadReport::try_from(unknown_engine).is_err());
     let mut inconsistent = wire(Some(SampleLatency {
         engine: None,

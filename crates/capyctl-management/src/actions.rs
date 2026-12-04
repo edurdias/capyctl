@@ -872,6 +872,7 @@ fn command_failure(error: CoordinatorCommandError) -> ConfigurationFailure {
             // ADR 0014 §7: the digest matched; the configuration does not
             // resolve with the measured weights. Never `checkpoint_mismatch`.
             LifecycleError::CheckpointUnusableConfig(reason) => F::CheckpointUnusable(reason),
+            LifecycleError::RemovedEngine(error) => error.into(),
             // ADR 0008.
             LifecycleError::ModelSourcePending => F::ModelSourcePending,
             LifecycleError::ModelSourceFailed => F::ModelSourceFailed,

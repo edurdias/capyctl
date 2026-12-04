@@ -141,7 +141,6 @@ silently overriding them. You can also state `speculation: off` in a deployment
 you write yourself. Existing deployments without this field keep their behavior.
 Catalog validation and generation are not engine or quality qualification.
 
-
 ## One model on several GPUs
 
 A model too large for one card can run on several identical cards of one
@@ -325,8 +324,7 @@ choosing a newer version or renaming a built-in profile does not enable it.
 A patched or custom variant of vLLM, SGLang, llama.cpp or
 TensorFold can instead use the existing [custom-engine registration](engines.md#example-a-patched-extraction-engine),
 provided it serves the `fields` contract. The manifest declares the types it
-actually answers. TensorRT-LLM is not supported; custom registration does not
-bypass its refusal. For a patched vLLM executable, for example:
+actually answers. For a patched vLLM executable, for example:
 
 ```yaml title="vllm-extraction.yaml"
 kind: custom_engine
@@ -436,8 +434,8 @@ release an `embeddings` deployment:
 
 - runs on vLLM, SGLang, llama.cpp or a
   [custom engine](engines.md#custom-engines) whose manifest says
-  `api: embeddings`. TensorFold and TensorRT-LLM have no embeddings endpoint
-  and are refused with `capability_missing:embeddings`
+  `api: embeddings`. TensorFold has no embeddings endpoint
+  and is refused with `capability_missing:embeddings`
   ([Exit codes and errors](errors.md));
 - runs on one GPU of one machine: a `topology` is refused;
 - parks `deep` on vLLM and SGLang when it states no `residency` (on a

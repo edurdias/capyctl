@@ -282,7 +282,6 @@ pub enum Engine {
     Vllm,
     Llamacpp,
     Tensorfold,
-    TensorrtLlm,
 }
 
 /// A strict lock is a complete, reachable dependency graph, not a constraints file.
@@ -447,17 +446,6 @@ fn validate_package(p: &Package, indexes: &BTreeSet<&str>) -> Result<()> {
     Ok(())
 }
 fn validate(spec: &EngineInstall) -> Result<()> {
-    // SPEC R01/T49; ADR 0038: installation cannot offer a release-held engine.
-    // Keep its decoder/backend, but share the gate lifted for registration.
-    let engine = match spec.engine {
-        Engine::Sglang => crate::engine_policy::Engine::Sglang,
-        Engine::Vllm => crate::engine_policy::Engine::Vllm,
-        Engine::Llamacpp => crate::engine_policy::Engine::Llamacpp,
-        Engine::Tensorfold => crate::engine_policy::Engine::Tensorfold,
-        Engine::TensorrtLlm => crate::engine_policy::Engine::TensorrtLlm,
-    };
-    crate::registration::check_release_availability(engine)
-        .map_err(|error| InstallError(format!("{}: {}", error.code, error.detail)))?;
     if spec.schema_version != 1 || spec.kind != "engine_install" {
         return refuse("expected kind engine_install, schema_version 1");
     }
@@ -2280,7 +2268,6 @@ fn preview_inner(
                     Engine::Vllm => "vllm",
                     Engine::Llamacpp => "llama-cpp-python",
                     Engine::Tensorfold => "tensorfold",
-                    Engine::TensorrtLlm => "tensorrt-llm",
                 };
                 // The worker substitutes only the one validated wheel produced
                 // by this build, never a remote distribution with the same name.

@@ -304,7 +304,9 @@ pub fn profile_on_host(requested: &str, host: &Value) -> Option<String> {
         return Some(requested.to_owned());
     }
     // An `engine:` value may name an engine family instead of a profile.
-    crate::engine_policy::Engine::from_name(requested)?;
+    if requested != crate::registration::RETIRED_ENGINE {
+        crate::engine_policy::Engine::from_name(requested)?;
+    }
     let mut family = profiles
         .iter()
         .filter(|(_, profile)| profile["engine"].as_str() == Some(requested))

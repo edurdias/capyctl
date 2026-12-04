@@ -6,8 +6,8 @@
 //!   vLLM, SGLang, llama.cpp and custom engines whose manifest says
 //!   `api: embeddings` (owner decision 2026-10-27, ADR 0036 §1). Engine
 //!   versions do not gate support; deployments have no certification label
-//!   (SPEC §15.1, T47; owner decision 2026-12-02). TensorFold and
-//!   (ADR 0038 §11) TensorRT-LLM have no embeddings route and are refused
+//!   (SPEC §15.1, T47; owner decision 2026-12-02). TensorFold has no
+//!   embeddings route and is refused
 //!   `capability_missing:embeddings`.
 //! - One GPU on one machine (§7.1): a deployment declaring a `topology` is
 //!   refused.
@@ -37,13 +37,11 @@ fn invalid(path: &str, detail: impl Into<String>) -> ConfigError {
 }
 
 /// ADR 0036 §1: why `engine` cannot serve embedding models, or `None` when it
-/// can. TensorFold and (ADR 0038 §11) TensorRT-LLM are refused: neither has
-/// an embeddings route. The version is never a reason (owner decision
+/// can. TensorFold has no embeddings route. The version is never a reason (owner decision
 /// 2026-10-27).
 pub fn engine_refusal(engine: Engine) -> Option<String> {
     let name = match engine {
         Engine::Tensorfold => "TensorFold",
-        Engine::TensorrtLlm => "TensorRT-LLM",
         _ => return None,
     };
     Some(format!(
@@ -71,13 +69,13 @@ pub struct EmbeddingSupport {
 
 /// ADR 0036 §7.2: the support data of each engine that can park an
 /// embeddings deployment; `None` for one that never parks (llama.cpp,
-/// custom engines, TensorFold, TensorRT-LLM).
+/// custom engines, TensorFold).
 pub fn support(engine: Engine) -> Option<EmbeddingSupport> {
     match engine {
         // Owner decision 2026-10-27, question 2: deep parking in 0.2.0,
         // qualified per engine by row EM9.
         Engine::Vllm | Engine::Sglang => Some(EmbeddingSupport { deep_park: true }),
-        Engine::Llamacpp | Engine::Custom | Engine::Tensorfold | Engine::TensorrtLlm => None,
+        Engine::Llamacpp | Engine::Custom | Engine::Tensorfold => None,
     }
 }
 
@@ -139,24 +137,4 @@ pub fn check_document(deployment: &Value) -> Result<(), ConfigError> {
         return Err(host_backed_refusal());
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // T47 T49 (ADR 0036 §1, ADR 0038 §11): TensorRT-LLM has no embeddings
-    // route: refused `capability_missing:embeddings`, and never parks an
-    // embeddings deployment.
-    #[test]
-    fn tensorrt_llm_serves_no_embeddings() {
-        let refusal = engine_refusal(Engine::TensorrtLlm).unwrap();
-        assert!(
-            refusal.starts_with("capability_missing:embeddings: TensorRT-LLM"),
-            "{refusal}"
-        );
-        assert!(engine_refusal(Engine::Tensorfold).is_some());
-        assert!(engine_refusal(Engine::Vllm).is_none());
-        assert_eq!(support(Engine::TensorrtLlm), None);
-    }
 }

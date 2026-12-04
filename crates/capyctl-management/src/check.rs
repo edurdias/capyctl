@@ -101,10 +101,14 @@ fn invalid_config(
     error: ConfigError,
     position: Option<capyctl_config::strict_yaml::Position>,
 ) -> Response {
-    let code = if error.code == capyctl_config::ConfigErrorCode::LlamacppSplitMemoryUnsupported {
-        "llamacpp_split_memory_unsupported"
-    } else {
-        "invalid_config"
+    let code = match error.code {
+        capyctl_config::ConfigErrorCode::LlamacppSplitMemoryUnsupported => {
+            "llamacpp_split_memory_unsupported"
+        }
+        capyctl_config::ConfigErrorCode::EngineUnavailableInRelease => {
+            capyctl_config::registration::RETIRED_ENGINE_CODE
+        }
+        _ => "invalid_config",
     };
     let position = position.map(|p| json!({"line":p.line,"column":p.column}));
     (

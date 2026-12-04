@@ -56,29 +56,6 @@ fn digest(value: &Value) -> String {
     install::preview(&verified(value), &host()).unwrap().digest
 }
 
-#[test] // T49 T56: the shared release holdout applies before any install plan exists.
-fn held_out_engine_cannot_be_parsed_or_previewed() {
-    let mut value = package();
-    value["engine"] = json!("tensorrt_llm");
-    let code = "engine_unavailable_in_release:tensorrt_llm";
-    assert!(install::parse(&value.to_string())
-        .unwrap_err()
-        .to_string()
-        .starts_with(code));
-    let mut retained = verified(&package());
-    retained.document.engine = Engine::TensorrtLlm;
-    assert!(install::preview(&retained, &host())
-        .unwrap_err()
-        .to_string()
-        .starts_with(code));
-    assert!(
-        install::preview_for_operation(&retained, &host(), "held-out")
-            .unwrap_err()
-            .to_string()
-            .starts_with(code)
-    );
-}
-
 #[test] // T56
 fn closed_document_rejects_unknown_and_duplicate_fields() {
     for path in [

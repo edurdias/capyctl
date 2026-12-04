@@ -589,7 +589,7 @@ async fn add_without_a_path_needs_a_terminal() {
     );
 }
 
-// T37 T49: detect lists available environments, omits TRT, and runs nothing.
+// T37: detection reads metadata without running the executable.
 #[tokio::test]
 async fn detect_lists_candidates_and_runs_nothing() {
     let dir = private_dir();
@@ -599,7 +599,6 @@ async fn detect_lists_candidates_and_runs_nothing() {
         &env.join("bin/vllm"),
         &format!("touch {}", marker.display()),
     );
-    let trt = trtllm_env(&dir.path().join("envs/trt"), "1.4.0rc3", &marker);
     let out = execute(
         &Command::EngineDetect {
             paths: vec![dir.path().join("envs")],
@@ -614,12 +613,6 @@ async fn detect_lists_candidates_and_runs_nothing() {
         found
             .iter()
             .any(|c| c["env"] == env.to_string_lossy().as_ref() && c["engine"] == "vllm"),
-        "{out}"
-    );
-    assert!(
-        found
-            .iter()
-            .all(|c| c["engine"] != "tensorrt-llm" && c["env"] != trt.to_string_lossy().as_ref()),
         "{out}"
     );
     assert!(!marker.exists());
@@ -2118,212 +2111,54 @@ async fn detect_lists_a_native_release_with_its_line() {
     );
 }
 
-/// ADR 0038 §2: a TensorRT-LLM venv: the `tensorrt_llm` dist-info and its
-/// import packages, `bin/trtllm-serve` (which leaves `marker` behind if it is
-/// ever run) and an interpreter that answers only the metadata-only version
-/// query (`-I ... tensorrt_llm <companions>`), anything else leaving
-/// `marker` too.
-fn trtllm_env(root: &Path, version: &str, marker: &Path) -> PathBuf {
-    let site = root.join("lib/python3.12/site-packages");
-    for package in ["tensorrt_llm", "triton_kernels"] {
-        std::fs::create_dir_all(site.join(package)).unwrap();
-        std::fs::write(site.join(package).join("__init__.py"), "").unwrap();
-    }
-    let dist = site.join(format!("tensorrt_llm-{version}.dist-info"));
-    std::fs::create_dir_all(&dist).unwrap();
-    std::fs::write(
-        dist.join("METADATA"),
-        format!("Name: tensorrt_llm\nVersion: {version}\n"),
-    )
-    .unwrap();
-    std::fs::write(root.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
-    std::fs::create_dir_all(root.join("bin")).unwrap();
-    let ran = format!("touch {}", marker.display());
-    script(&root.join("bin/trtllm-serve"), &ran);
-    script(
-        &root.join("bin/python3"),
-        &format!(
-            "[ \"$1\" = -I ] && [ \"$5\" = tensorrt_llm ] || {{ {ran}; exit 9; }}\n\
-             printf 'tensorrt_llm {version}\\ntorch 2.9.1+cu130\\ntensorrt 10.14.1.48\\n\
-             flashinfer-python 0.6.4\\ntransformers 4.57.3\\nmpi4py 4.1.1\\n'"
-        ),
-    );
-    root.to_path_buf()
-}
-
-// T49 T07 T37, SPEC R01 / ADR 0038 amendment: all TRT versions, explicitly
-// named profiles and --deep-park enabled refuse before any effect.
+// T68: a saved profile remains visible and removable without its executable.
 #[tokio::test]
-async fn add_refuses_tensorrt_llm_in_this_release_before_any_writes() {
-    for version in ["1.2.1", "1.4.0rc3", "9.9.9"] {
-        let dir = private_dir();
-        let marker = dir.path().join("ran");
-        let env = trtllm_env(&dir.path().join("trt"), version, &marker);
-        script(
-            &env.join("bin/python3"),
-            &format!("touch {}; exit 9", marker.display()),
-        );
-        let document = host_doc(dir.path());
-        let host_before = std::fs::read(&document).unwrap();
-        let (role, _stop) = role(&document, json!({"ok": true, "published": "published"})).await;
-        let entries_before = std::fs::read_dir(dir.path()).unwrap().count();
-        let state_entries_before = std::fs::read_dir(dir.path().join("s")).unwrap().count();
-        let executable = env.join("bin/trtllm-serve");
-        for path in [&env, &executable] {
-            for deep_park in [None, Some(DeepParkChoice::Enabled)] {
-                let mut command = add(path);
-                if let Command::EngineAdd {
-                    name,
-                    deep_park: requested,
-                    ..
-                } = &mut command
-                {
-                    *name = Some("uncertified-trt".into());
-                    *requested = deep_park;
-                }
-                let error = execute(&command, Some(&document), dir.path())
-                    .await
-                    .unwrap_err();
-                assert_eq!(
-                    error.code, "engine_unavailable_in_release:tensorrt_llm",
-                    "{version}: {error:?}"
-                );
-                assert!(error.message.contains("not supported"), "{error:?}");
-                assert!(!error.message.contains("returns"), "{error:?}");
-                let encoded: Value = serde_json::from_str(&error.to_json()).unwrap();
-                assert_eq!(
-                    encoded["code"],
-                    "engine_unavailable_in_release:tensorrt_llm"
-                );
-                assert_eq!(
-                    error.exit_code(),
-                    capyctl_cli::output::ExitCode::UNSUPPORTED
-                );
-                assert!(!capyctl_config::test_support::host_engines_path(&document).exists());
-                assert!(!marker.exists(), "an installation program ran");
-                assert_eq!(std::fs::read(&document).unwrap(), host_before);
-                assert_eq!(
-                    std::fs::read_dir(dir.path()).unwrap().count(),
-                    entries_before,
-                    "no registration file or lock may be created"
-                );
-                assert_eq!(
-                    std::fs::read_dir(dir.path().join("s")).unwrap().count(),
-                    state_entries_before,
-                    "no probe directory may be created"
-                );
-                assert!(role.0.lock().unwrap().is_empty(), "the role was contacted");
-            }
-        }
-    }
-}
-
-// T49 T37, SPEC R01 / ADR 0038: historical profiles and companions remain
-// readable and listable despite the registration holdout.
-#[tokio::test]
-async fn list_preserves_historical_tensorrt_llm_companions() {
+async fn t68_list_and_remove_a_retired_profile() {
     let dir = private_dir();
-    let marker = dir.path().join("ran");
-    let env = trtllm_env(&dir.path().join("trt"), "1.2.1", &marker);
     let document = host_doc(dir.path());
-    let profile = json!({
-        "engine": "tensorrt-llm",
-        "executable": env.join("bin/trtllm-serve"),
-        "build_fingerprint": "1.2.1",
-        "security": {"deep_park": "disabled", "trust_remote_code": false},
-        "companions": {"torch": "2.9.1+cu130", "tensorrt": "10.14.1.48",
-            "flashinfer-python": "0.6.4", "transformers": "4.57.3", "mpi4py": "4.1.1"}
-    });
-    let mut engines = engines_of(&document);
-    engines
-        .profiles
-        .insert("tensorrt-llm".into(), profile.clone());
-    std::fs::write(
-        capyctl_config::test_support::host_engines_path(&document),
-        engines.render(1),
-    )
-    .unwrap();
-    let own = json!({"engine": "tensorrt-llm", "executable": "/t/bin/trtllm-serve",
-        "build_fingerprint": "1.4.0rc1",
-        "installation": {"version": "1.4.0rc1", "digest": "sha256:00", "state": "recorded"},
-        "deep_park": "disabled", "deep_park_probe": "capability_missing",
-        "companions": {"torch": "2.10.0+cu134"}});
-    let (_role, _stop) = role(
-        &document,
-        json!({"ok": true, "connected": true, "live_profile_update": true,
-        "accepted": {"local-tensorrt-llm": own}, "users": {}}),
-    )
-    .await;
+    let installation = vllm_env(&dir.path().join("v"), "0.29.0", "0.29.0", &[]);
+    let added = execute(&add(&installation), Some(&document), dir.path())
+        .await
+        .unwrap();
+    let file = Path::new(added["engines_file"].as_str().unwrap());
+    let mut engines = EnginesFile::load(file).unwrap();
+    engines.profiles.insert(
+        "old".into(),
+        serde_json::json!({
+            "engine": "tensorrt-llm", "executable": "/gone/bin/engine",
+            "build_fingerprint": "1.2.1", "companions": {"torch": "2.9.1"}
+        }),
+    );
+    std::fs::write(file, engines.render(engines.revision + 1)).unwrap();
     let listed = execute(&Command::EngineList, Some(&document), dir.path())
         .await
         .unwrap();
-    let rows = listed["engines"].as_array().unwrap();
-    let row = |name: &str| {
-        rows.iter()
-            .find(|r| r["profile"] == name)
-            .cloned()
-            .unwrap_or_else(|| panic!("{name} missing from {listed}"))
-    };
-    let registered = row("tensorrt-llm");
-    assert_eq!(registered["engine"], "tensorrt-llm");
-    assert_eq!(registered["version"], "1.2.1");
-    assert_eq!(registered["custom"], true);
-    assert_eq!(registered["companions"], profile["companions"]);
-    assert_eq!(registered["idle_signal"], "none");
-    assert_eq!(registered["engine_key"], "none");
-    let environment = row("local-tensorrt-llm");
-    assert_eq!(environment["source"], "environment");
-    assert_eq!(environment["version"], "1.4.0rc1");
-    assert_eq!(environment["custom"], true);
-    assert_eq!(environment["companions"]["torch"], "2.10.0+cu134");
-    assert_eq!(environment["idle_signal"], "none");
-    assert_eq!(environment["engine_key"], "none");
-    assert!(
-        !marker.exists(),
-        "engine list ran a program of an environment"
+    let row = listed["engines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["profile"] == "old")
+        .unwrap();
+    assert_eq!(
+        row["notes"],
+        serde_json::json!([
+            "TensorRT-LLM is not supported; remove this profile with `capyctl engine remove old`"
+        ])
     );
-}
-
-// T49 T02 T07, SPEC R01 / ADR 0038: first-run and --custom refusals create
-// neither state nor default config; deep park and a missing manifest cannot
-// disguise the recognized held-out installation.
-#[tokio::test]
-async fn add_tensorrt_llm_on_a_fresh_home_writes_nothing() {
-    let dir = private_dir();
-    let marker = dir.path().join("ran");
-    let installation = trtllm_env(&dir.path().join("trt"), "1.2.1", &marker);
-    script(
-        &installation.join("bin/python3"),
-        &format!("touch {}; exit 9", marker.display()),
-    );
-    let home = dir.path().join("home");
-    std::fs::create_dir(&home).unwrap();
-    let state = dir.path().join("s");
-    let home_text = home.to_string_lossy().into_owned();
-    let fresh = move |key: &str| (key == "HOME").then(|| home_text.clone());
-    for command in [
-        add(&installation),
-        Command::EngineAddCustom {
-            executable: installation.join("bin/trtllm-serve"),
-            name: "custom-trt".into(),
-            manifest: dir.path().join("absent-manifest.yaml"),
-            deep_park: Some(DeepParkChoice::Enabled),
-            drift: DriftChoice::Warn,
-            env: vec![],
-            approved_env: vec![],
+    execute(
+        &Command::EngineRemove {
+            name: "old".into(),
+            drain: false,
             yes: true,
         },
-    ] {
-        let error = capyctl_cli::engine::execute_in(&command, None, &state, &fresh)
-            .await
-            .unwrap_err();
-        assert_eq!(error.code, "engine_unavailable_in_release:tensorrt_llm");
-        assert!(error.message.contains("not supported"), "{error:?}");
-        assert!(!error.message.contains("returns"), "{error:?}");
-        assert!(!state.exists(), "the state directory was created");
-        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0);
-        assert!(!marker.exists(), "an installation program ran");
-    }
+        Some(&document),
+        dir.path(),
+    )
+    .await
+    .unwrap();
+    let after = EnginesFile::load(file).unwrap();
+    assert!(!after.profiles.contains_key("old"));
+    assert!(after.profiles.contains_key("vllm"));
 }
 
 // T04, ADR 0018 amendment A4: whichever starts first, the offline CLI or

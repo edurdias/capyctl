@@ -62,7 +62,6 @@ const MANAGEMENT_CODES = [...new Set([
   'host_upgrade_required',
   'outcome_unknown',
   'fixed_share_memory_total_changed',
-  'engine_unavailable_in_release:tensorrt_llm',
   'llamacpp_split_memory_unsupported',
   'host_capability_missing:engine_install_v1',
   'server_capability_missing:engine_install_v1',
@@ -206,22 +205,6 @@ describe('refusal vocabulary', () => {
     expect(MANAGEMENT_REFUSALS[code]?.action).toBeTruthy();
   });
 
-  // T49 (SPEC R01; ADR 0038): a release refusal has both an explanation and
-  // a recovery action, while the server's exact details remain visible.
-  it('explains the TensorRT-LLM holdout without suggesting a retry', () => {
-    const message = 'engine_unavailable_in_release:tensorrt_llm: held out of 0.2.0';
-    const text = describeRefusal(parseError(400, {
-      api_version: '1',
-      error: { code: 'engine_unavailable_in_release:tensorrt_llm', message, retryable: false, operation_id: null, details: {} },
-    }));
-    expect(text.reason).toContain('TensorRT-LLM');
-    expect(text.reason).toContain('not supported');
-    expect(text.action).toContain('Choose another engine');
-    expect(text.action).toContain('capyctl engine remove <name>');
-    expect(`${text.reason} ${text.action}`).not.toContain('returns');
-    expect(text.action).not.toMatch(/retry|try again/i);
-    expect(text.details).toBe(message);
-  });
 
   // T14 T44 / issue #337: actual no-budget check and selected-GGUF sizing
   // diagnostics, not a fabricated invalid_config message or generic fallback.

@@ -110,28 +110,6 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     files
 }
 
-#[tokio::test] // T49 T56: release refusal survives the local preview boundary.
-async fn held_out_engine_refuses_before_preview_effects() {
-    let fixture = Fixture::new();
-    let contents = std::fs::read_to_string(&fixture.file).unwrap();
-    std::fs::write(
-        &fixture.file,
-        contents.replace("engine: vllm", "engine: tensorrt_llm"),
-    )
-    .unwrap();
-    let before = snapshot(fixture.dir.path());
-    let refusal = execute_in(
-        &fixture.command(),
-        None,
-        &fixture.dir.path().join("state"),
-        &|key| fixture.env(key),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(refusal.code, "engine_unavailable_in_release:tensorrt_llm");
-    assert_eq!(snapshot(fixture.dir.path()), before);
-}
-
 // T58: --yes cannot authorize execution without a reviewed plan digest.
 #[tokio::test]
 async fn execution_requires_digest_before_reading_any_inputs() {

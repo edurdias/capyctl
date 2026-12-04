@@ -17,8 +17,8 @@ use crate::installation::{InstallationFingerprint, InstallationMeasurer, UNMEASU
 use capyctl_config::effective::InstallationDrift;
 use capyctl_config::engine_policy::Engine;
 use capyctl_config::registration::{
-    check_profile, lock_engines_for, profile_document, put_companions, valid_profile_name,
-    write_engines, EnginesFile, ProfileSpec, ENVIRONMENT_PROFILES,
+    check_profile, lock_engines_for, profile_document, valid_profile_name, write_engines,
+    EnginesFile, ProfileSpec, ENVIRONMENT_PROFILES,
 };
 use capyctl_config::tensorfold_native::{NativeRegistration, TensorfoldLine};
 use serde_json::{json, Value};
@@ -323,15 +323,6 @@ fn check_builtin(
     toolchain: &Toolchain<'_>,
 ) -> Result<Checked, HostAdminError> {
     let resolved = resolve(&request.path).map_err(|e| error(e.code(), e.to_string()))?;
-    // SPEC R01/T49, ADR 0038 amendment: refuse the release holdout before
-    // version checks, fingerprints, probes, registration writes or publication.
-    if resolved.engine == Engine::TensorrtLlm {
-        return Err(error(
-            "engine_unavailable_in_release:tensorrt_llm",
-            "TensorRT-LLM is not supported by CapyCTL; use another engine; \
-             nothing was written",
-        ));
-    }
     // ADR 0039 §1: the line is the installation's form, fixed by resolution.
     let native = resolved.engine == Engine::Tensorfold && resolved.line.is_native();
     let name = request
@@ -347,7 +338,10 @@ fn check_builtin(
     // Owner rule 2026-09-25: on a host as in standalone, these names are the
     // role's own installation (`local_engine`, `--vllm-bin`, `CAPYCTL_VLLM_BIN`).
     if ENVIRONMENT_PROFILES.contains(&name.as_str()) {
-        return Err(error("profile_exists", format!("{name} is reserved for the role's own installation (--vllm-bin / --sglang-bin / --tensorfold-bin / --llamacpp-bin / --tensorrt-llm-bin, CAPYCTL_VLLM_BIN / CAPYCTL_SGLANG_BIN / CAPYCTL_TENSORFOLD_BIN / CAPYCTL_LLAMACPP_BIN / CAPYCTL_TENSORRT_LLM_BIN or local_engine); use --name")));
+        return Err(error(
+            "profile_exists",
+            format!("{name} is reserved for the role's own installation; use --name"),
+        ));
     }
     // ADR 0039 §2: never replace an existing TensorFold profile. ADR 0040
     // §10: preview executes nothing, so the suggestion uses discovery's
@@ -399,12 +393,11 @@ fn check_builtin(
     }
     // SPEC §13.3, ADR 0029 §2, ADR 0039 §2: llama.cpp and TensorFold's
     // native line compile nothing at run time and record no toolkit.
-    // ADR 0038 §2: TensorRT-LLM records one, without checking its toolchain.
     let cuda_home = match resolved.engine {
         // ADR 0031 §1: `--custom` registers through its own path.
         Engine::Llamacpp | Engine::Custom => None,
         Engine::Tensorfold if native => None,
-        Engine::Vllm | Engine::Sglang | Engine::Tensorfold | Engine::TensorrtLlm => {
+        Engine::Vllm | Engine::Sglang | Engine::Tensorfold => {
             capyctl_config::registration::detect_cuda_home_in(
                 toolchain.cuda_home_env.as_deref(),
                 &toolchain.search.default_cuda_home,
@@ -419,17 +412,12 @@ fn check_builtin(
         if let Some(family) = match resolved.engine {
             Engine::Tensorfold => Some("TensorFold"),
             Engine::Llamacpp => Some("llama.cpp"),
-            Engine::Vllm | Engine::Sglang | Engine::TensorrtLlm => None,
-            // ADR 0031 §1: `--custom` registers through its own path.
+            Engine::Vllm | Engine::Sglang => None,
             Engine::Custom => Some("a custom engine"),
         } {
-            return Err(error(
-                "capability_missing",
-                format!(
-                    "{family} runs no code shipped with a checkpoint, so --allow-remote-code \
-                     is refused and nothing was written"
-                ),
-            ));
+            return Err(error("capability_missing", format!(
+                "{family} runs no code shipped with a checkpoint, so --allow-remote-code is refused and nothing was written"
+            )));
         }
     }
     if resolved.engine == Engine::Tensorfold {
@@ -477,14 +465,6 @@ fn check_builtin(
                 format!("{refusal}; nothing was written"),
             ));
         }
-    }
-    // ADR 0038 §2, §8: TensorRT-LLM is restart-only; no toolchain check.
-    if resolved.engine == Engine::TensorrtLlm && request.deep_park == Some(true) {
-        return Err(error(
-            "capability_missing",
-            "TensorRT-LLM's sleep mode is a prototype its server does not expose; it runs \
-             restart_only, so --deep-park enabled is refused and nothing was written",
-        ));
     }
     Ok(Checked {
         resolved,
@@ -742,7 +722,7 @@ fn register(
                 .ok()
                 .flatten()
         }
-        Engine::Tensorfold | Engine::Llamacpp | Engine::TensorrtLlm | Engine::Custom => None,
+        Engine::Tensorfold | Engine::Llamacpp | Engine::Custom => None,
     };
     // review decision 2026-09-25: `engine add` before any role has started
     // is the first run. The state root the role will use is created
@@ -789,13 +769,11 @@ fn register(
 
 /// ADR 0018 §2: lock engines.yaml, re-check the name against both files,
 /// validate, write. The role document is never written. The revision written.
-/// ADR 0038 §2: companions are the versions the metadata-only check read.
 fn write_profile(
     target: &Target,
     root: Option<&Path>,
     name: &str,
     spec: &ProfileSpec,
-    companions: &BTreeMap<String, String>,
     receipt: Option<&capyctl_config::registration::InstallReceipt>,
     check: &dyn Fn() -> std::io::Result<()>,
 ) -> Result<u64, HostAdminError> {
@@ -835,7 +813,6 @@ fn write_profile(
     if let Some(receipt) = receipt {
         profile["install_receipt"] = json!(receipt);
     }
-    put_companions(&mut profile, companions);
     check_profile(name, &profile)
         .map_err(|e| error("invalid_config", format!("{}: {}", e.path, e.detail)))?;
     check().map_err(registration_error)?;
@@ -894,13 +871,11 @@ pub async fn add_builtin(
     // Owner decision 2026-09-25: missing deep park is recorded as disabled unless asked.
     let deep = match request.deep_park {
         Some(asked) => asked,
-        // ADR 0023 §2, ADR 0029 §2, ADR 0038 §2: restart-only engines
+        // ADR 0023 §2, ADR 0029 §2: restart-only engines
         // remain disabled even when the probe could not run.
         None => {
-            !matches!(
-                resolved.engine,
-                Engine::Tensorfold | Engine::Llamacpp | Engine::TensorrtLlm
-            ) && registration.deep_park_missing != Some(true)
+            !matches!(resolved.engine, Engine::Tensorfold | Engine::Llamacpp)
+                && registration.deep_park_missing != Some(true)
         }
     };
     let spec = ProfileSpec {
@@ -936,7 +911,6 @@ pub async fn add_builtin(
             root.as_deref(),
             &name,
             &spec,
-            &registration.reported.companions,
             receipt.as_ref(),
             &|| budget.check(),
         )?;
@@ -944,18 +918,14 @@ pub async fn add_builtin(
     })
     .await
     .map_err(|_| error("internal", "registration failed"))??;
-    let companions = &registration.reported.companions;
     let mut out = json!({
         "profile": name, "engine": resolved.engine.name(),
         "version": registration.reported.version,
         "build_fingerprint": spec.build_fingerprint,
-        "custom": !capyctl_config::registration::is_verified_profile(
+        "custom": !capyctl_config::registration::is_verified_line(
             resolved.engine,
             resolved.line,
             &spec.build_fingerprint,
-            companions
-                .get(capyctl_config::tensorrt_llm::TORCH)
-                .map(String::as_str),
         ),
         "executable": resolved.executable,
         "fingerprint": registration.fingerprint.map(|f| json!({"version": f.version, "digest": f.digest})),
@@ -990,10 +960,6 @@ pub async fn add_builtin(
             out["notes"] = json!(notes);
         }
     }
-    // ADR 0038 §2: show the recorded companion versions.
-    if resolved.engine == Engine::TensorrtLlm {
-        out["companions"] = json!(companions);
-    }
     publish(channel, target, out, revision, &target.engines).await
 }
 
@@ -1012,7 +978,7 @@ pub async fn remove(
 ) -> Result<Value, HostAdminError> {
     if ENVIRONMENT_PROFILES.contains(&name) && !registered_or_declared(target, name)? {
         return Err(error("invalid_config", format!(
-            "{name} comes from the role's own installation (--vllm-bin / --sglang-bin / --tensorfold-bin / --llamacpp-bin / --tensorrt-llm-bin, CAPYCTL_VLLM_BIN / CAPYCTL_SGLANG_BIN / CAPYCTL_TENSORFOLD_BIN / CAPYCTL_LLAMACPP_BIN / CAPYCTL_TENSORRT_LLM_BIN or local_engine); unset it and restart the role instead"
+            "{name} comes from the role's own installation; unset it in the role's flags, environment or local_engine settings and restart the role instead"
         )));
     }
     // ADR 0031 amendment A1: the profile is in engines.yaml or in
@@ -1268,7 +1234,6 @@ mod install_receipt_tests {
             Some(&root),
             "manual",
             &profile(manual),
-            &BTreeMap::new(),
             None,
             &|| Ok(()),
         )
@@ -1302,7 +1267,6 @@ mod install_receipt_tests {
                 Some(&host.install_root),
                 "interrupted",
                 &spec,
-                &BTreeMap::new(),
                 Some(&receipt),
                 &|| {
                     if checks.fetch_add(1, Ordering::Relaxed) >= 5 {
@@ -1321,7 +1285,6 @@ mod install_receipt_tests {
             Some(&host.install_root),
             "installed",
             &spec,
-            &BTreeMap::new(),
             Some(&receipt),
             &|| Ok(()),
         )
@@ -1368,7 +1331,6 @@ mod install_receipt_tests {
             Some(&host.install_root),
             "tampered",
             &spec,
-            &BTreeMap::new(),
             Some(&receipt),
             &|| Ok(()),
         )
@@ -1394,7 +1356,6 @@ mod install_receipt_tests {
             Some(&host.install_root),
             "executable-tampered",
             &spec,
-            &BTreeMap::new(),
             Some(&receipt),
             &|| Ok(()),
         )
@@ -1407,7 +1368,6 @@ mod install_receipt_tests {
                 Some(&host.install_root),
                 "disappeared",
                 &spec,
-                &BTreeMap::new(),
                 Some(&receipt),
                 &|| Ok(()),
             )
@@ -1448,7 +1408,6 @@ mod install_receipt_tests {
                 Some(&host.install_root),
                 "pending",
                 &spec,
-                &BTreeMap::new(),
                 Some(&receipt),
                 &|| Ok(()),
             )

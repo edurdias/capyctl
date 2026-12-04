@@ -182,6 +182,7 @@ impl From<LifecycleError> for LifecycleFault {
             // own; a checkpoint known not to match needs the operator.
             LifecycleError::CheckpointDigestPending => Self::Unavailable(text),
             LifecycleError::CheckpointMismatch
+            | LifecycleError::RemovedEngine(_)
             | LifecycleError::CheckpointUnusable(_)
             | LifecycleError::CheckpointUnusableConfig(_) => Self::Blocked(text),
             // ADR 0008: a source still materializing clears on its own; one

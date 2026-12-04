@@ -263,7 +263,6 @@ fn spec(engine: Engine) -> ProfileSpec {
             Engine::Sglang => "/home/u/venv/bin/python3".into(),
             Engine::Tensorfold => "/home/u/venv/bin/tensorfold".into(),
             Engine::Llamacpp => "/home/u/llama.cpp/build/bin/llama-server".into(),
-            Engine::TensorrtLlm => "/home/u/tensorrt-llm-1.2.1-venv/bin/trtllm-serve".into(),
             Engine::Custom => "/home/u/basal-venv/bin/basal-serve".into(),
         },
         build_fingerprint: "0.29.0".into(),
@@ -735,7 +734,7 @@ fn a_profile_for_an_unknown_engine_kind_is_skipped_and_kept_in_the_file() {
         .is_none());
 }
 
-// T49 T03 T04 (SPEC R01/T49, ADR 0038 amendment): keeping an old TensorRT-LLM profile
+// T68 T03 T04 (SPEC R01/T68, ADR 0038 amendment): keeping an old TensorRT-LLM profile
 // never prevents another registration, and neither source document is rewritten.
 #[test]
 fn adding_an_engine_keeps_held_out_profiles_but_does_not_run_them() {
@@ -781,7 +780,7 @@ fn adding_an_engine_keeps_held_out_profiles_but_does_not_run_them() {
     let loaded = HostConfig::load(&host).unwrap();
     assert_eq!(loaded.profiles, runnable);
     assert!(loaded.document["runtime_profiles"].get("old-trt").is_none());
-    // T49: the authenticated source retains the historical profile so an
+    // T68: the authenticated source retains the historical profile so an
     // upgraded server can report the release refusal, not profile-not-found.
     assert_eq!(
         loaded.publication_document()["runtime_profiles"]["old-trt"],
@@ -791,7 +790,7 @@ fn adding_an_engine_keeps_held_out_profiles_but_does_not_run_them() {
     assert_eq!(std::fs::read(&host).unwrap(), original);
 }
 
-// T49 T03: a held-out profile written directly in host.yaml follows the
+// T68 T03: a held-out profile written directly in host.yaml follows the
 // same runtime filtering rule and warning as one in engines.yaml.
 #[test]
 fn loading_a_host_skips_direct_held_out_profiles_without_rewriting_it() {
@@ -810,7 +809,7 @@ fn loading_a_host_skips_direct_held_out_profiles_without_rewriting_it() {
     assert_eq!(loaded.profiles.len(), 1);
     assert!(loaded.profiles.contains_key("vllm"));
     assert!(loaded.document["runtime_profiles"].get("old-trt").is_none());
-    // T49: runtime and source publication intentionally differ.
+    // T68: runtime and source publication intentionally differ.
     assert_eq!(
         loaded.publication_document()["runtime_profiles"]["old-trt"],
         document["runtime_profiles"]["old-trt"]
@@ -840,7 +839,7 @@ fn loading_a_host_skips_direct_held_out_profiles_without_rewriting_it() {
         .is_none());
 }
 
-// T49 T03: filtering runtime documents must not hide malformed known
+// T68 T03: filtering runtime documents must not hide malformed known
 // profiles or manufacture a runtime_profiles field in a document without one.
 #[test]
 fn runtime_filtering_only_removes_unavailable_engine_profiles() {
@@ -883,7 +882,7 @@ fn runtime_filtering_only_removes_unavailable_engine_profiles() {
     );
 }
 
-// SPEC §15.3, R01/T49: unknown and held-out kinds are skipped. Other
+// SPEC §15.3, R01/T68: unknown and held-out kinds are skipped. Other
 // known kinds remain strictly validated, and a missing or non-string
 // `engine` is still refused.
 #[test]
@@ -975,64 +974,7 @@ fn profile_without_flags_is_unchanged() {
     assert_eq!(profile_document(&fixture), before);
 }
 
-// T49 T14 (ADR 0038 §2): a TensorRT-LLM version is verified only beside the
-// torch build its entry names; a qualified version beside another torch
-// build, or with none recorded, lists `custom`. The shipped set has no
-// TensorRT-LLM entry until TR1–TR11 (and the pre-releases' rows) pass.
-#[test]
-fn a_tensorrt_llm_version_is_verified_only_beside_its_torch_build() {
-    let table = [("1.2.1", "2.9.1+cu130"), ("1.4.0rc1", "2.10.0+cu134")];
-    let verified = |version: &str, torch: Option<&str>| {
-        is_verified_with_torch_in(&table, Engine::TensorrtLlm, version, torch)
-    };
-    assert!(verified("1.2.1", Some("2.9.1+cu130")));
-    assert!(verified("1.4.0rc1", Some("2.10.0+cu134")));
-    assert!(
-        !verified("1.2.1", Some("2.9.1+cu128")),
-        "another torch build"
-    );
-    assert!(
-        !verified("1.2.1", Some("2.10.0+cu134")),
-        "another entry's torch"
-    );
-    assert!(!verified("1.2.1", None), "no torch recorded");
-    assert!(
-        !verified("1.3.0rc1", Some("2.9.1+cu130")),
-        "an unlisted version"
-    );
-    // A version alone never counts, whatever the general table holds.
-    assert!(!is_verified_in(
-        &[(Engine::TensorrtLlm, "1.2.1")],
-        Engine::TensorrtLlm,
-        "1.2.1"
-    ));
-    // Every other engine ignores torch.
-    assert!(is_verified_with_torch_in(
-        &table,
-        Engine::Vllm,
-        "0.29.0",
-        None
-    ));
-    assert!(!is_verified_with_torch_in(
-        &table,
-        Engine::Vllm,
-        "1.2.1",
-        Some("2.9.1+cu130")
-    ));
-    // Shipped: no entry yet, so every version lists custom.
-    assert!(TENSORRT_LLM_VERIFIED.is_empty());
-    assert!(!is_verified_with_torch(
-        Engine::TensorrtLlm,
-        "1.2.1",
-        Some("2.9.1+cu130")
-    ));
-    let profile = serde_json::json!({"companions": {"torch": "2.9.1+cu130"}});
-    assert!(listed_custom(Some(Engine::TensorrtLlm), "1.2.1", &profile));
-    assert!(listed_custom(None, "1.2.1", &profile), "an unknown kind");
-    assert!(!listed_custom(Some(Engine::Vllm), "0.29.0", &profile));
-}
-
-// T41 T49 (ADR 0039 §3, ADR 0038 §2): a host listing reads a native
+// T41 T68 (ADR 0039 §3, ADR 0038 §2): a host listing reads a native
 // TensorFold profile against the native certified set, never the 0.6 set.
 #[test]
 fn a_listed_native_tensorfold_profile_is_read_against_its_own_set() {
@@ -1045,58 +987,6 @@ fn a_listed_native_tensorfold_profile_is_read_against_its_own_set() {
             listed_custom(Some(Engine::Tensorfold), version, &native),
             !capyctl_config::tensorfold_native::is_certified(version)
         );
-    }
-}
-
-// T49 T14 (ADR 0038 §2): a TensorRT-LLM profile records its companion
-// versions and deep park disabled, passes the resolution rules and the
-// engines file's schema, and an unlisted version is written all the same;
-// companions on another engine, an unknown companion or a malformed version
-// are refused.
-#[test]
-fn a_tensorrt_llm_profile_records_its_companions() {
-    let companions: std::collections::BTreeMap<String, String> = [
-        ("torch", "2.9.1+cu130"),
-        ("tensorrt", "10.14.1.48"),
-        ("flashinfer-python", "0.6.4"),
-        ("transformers", "4.57.3"),
-        ("mpi4py", "4.1.1"),
-    ]
-    .into_iter()
-    .map(|(name, version)| (name.to_owned(), version.to_owned()))
-    .collect();
-    let mut profile = profile_document(&ProfileSpec {
-        build_fingerprint: "9.9.9".into(),
-        deep_park: false,
-        ..spec(Engine::TensorrtLlm)
-    });
-    put_companions(&mut profile, &companions);
-    assert_eq!(profile["engine"], "tensorrt-llm");
-    assert_eq!(profile["security"]["deep_park"], "disabled");
-    assert_eq!(profile["companions"]["torch"], "2.9.1+cu130");
-    check_profile("tensorrt-llm", &profile).unwrap();
-    let text = serde_json::json!({"schema_version": 1, "kind": "engines",
-        "runtime_profiles": {"tensorrt-llm": profile.clone()}})
-    .to_string();
-    EnginesFile::parse(Path::new("engines.yaml"), &text).unwrap();
-    // Nothing recorded: the field is left out.
-    let mut bare = profile_document(&spec(Engine::Vllm));
-    put_companions(&mut bare, &Default::default());
-    assert!(bare.get("companions").is_none());
-    let mut on_vllm = profile.clone();
-    on_vllm["engine"] = "vllm".into();
-    on_vllm["executable"] = "/home/u/venv/bin/vllm".into();
-    let mut unknown = profile.clone();
-    unknown["companions"] = serde_json::json!({"numpy": "1.26.4"});
-    let mut malformed = profile.clone();
-    malformed["companions"] = serde_json::json!({"torch": "2.9.1 cu130"});
-    for (bad, what) in [
-        (on_vllm, "another engine"),
-        (unknown, "an unknown companion"),
-        (malformed, "a malformed version"),
-    ] {
-        let error = check_profile("tensorrt-llm", &bad).unwrap_err();
-        assert_eq!(error.path, "runtime_profiles.companions", "{what}: {error}");
     }
 }
 

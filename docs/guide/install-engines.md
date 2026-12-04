@@ -13,7 +13,6 @@ available; you can install more than one engine, each in its own environment.
 | TensorFold | 0.6.6, 0.6.5, 0.6.3, 0.6.2, 0.6.1, 0.6.0 | `~/venvs/tensorfold` |
 | TensorFold native | 1.2.6 (compatibility target; not certified) | Complete release archive |
 | llama.cpp | v1.1.0 (newest audited), v1.0.0, v0.9.0, v0.7.0, v0.6.0 (every build lists as `CUSTOM yes` pending live qualification) | `~/llama.cpp` (a build, no environment) |
-| TensorRT-LLM | Not supported by CapyCTL | retained instructions below |
 
 Another version still runs, but `capyctl engine detect` shows it as
 `CUSTOM yes` ([Custom builds](engines.md#custom-builds)). Pin the version as
@@ -333,79 +332,6 @@ outside CapyCTL's retention accounting. Static lookup caches still require
 path approval. New FP8 cache storage is `kv_cache_dtype: f8_e4m3`; its model
 and backend restrictions are validated by llama.cpp, not certified by the
 source audit.
-
-## TensorRT-LLM 1.2.1, 1.3 pre-release or 1.4.0rc1
-
-TensorRT-LLM is **not supported by CapyCTL**.
-CapyCTL requires single-process mode,
-which leaves `/metrics` iteration statistics empty in 1.2.1 and 1.4.0rc3,
-so the KV pool cannot be proven. Registration, local configuration,
-deployment admission and launch refuse
-`engine_unavailable_in_release:tensorrt_llm`, including custom versions and
-deep-park requests. Detection does not offer it. Use another engine.
-
-The installation steps below describe the retained implementation; they do
-not enable TensorRT-LLM in CapyCTL.
-TensorRT-LLM will be removed in the next minor release.
-
-TensorRT-LLM needs two things outside its environment, installed once by an
-administrator:
-
-- Open MPI, which `mpi4py` loads at run time. On Ubuntu 24.04:
-
-  ```bash
-  sudo apt-get -y install libopenmpi-dev
-  ```
-
-- The CUDA toolkit from NVIDIA's packages: 13.1 for 1.2.1, 13.4 for 1.4.
-  The toolkits install side by side.
-
-The steps for 1.2.1 on ARM64 (a DGX Spark); the pre-releases follow the same
-shape from their own installation guides:
-
-1. Create the environment:
-
-   ```bash
-   python3.12 -m venv ~/tensorrt-llm-1.2.1-venv
-   ```
-
-2. Install PyTorch first, then pin it so the wheel cannot replace it:
-
-   ```bash
-   ~/tensorrt-llm-1.2.1-venv/bin/pip install torch==2.9.1 torchvision \
-     --index-url https://download.pytorch.org/whl/cu130
-   echo "torch==2.9.1+cu130" > constraints.txt
-   ```
-
-3. Install the wheel by URL with its hash, so nothing else can be substituted:
-
-   ```bash
-   ~/tensorrt-llm-1.2.1-venv/bin/pip install -c constraints.txt \
-     --extra-index-url https://pypi.nvidia.com/ \
-     "tensorrt_llm @ https://pypi.nvidia.com/tensorrt-llm/tensorrt_llm-1.2.1-cp312-cp312-linux_aarch64.whl#sha256=4c4cf7c00e0e54fe1038ffeb4247b66664d585d054c67810ce04d1c7a018f57a"
-   ```
-
-   The extra index supplies its NVIDIA dependencies (`tensorrt`, `nvidia-*`).
-
-4. Check it without importing it (an import starts MPI and CUDA):
-
-   ```bash
-   ~/tensorrt-llm-1.2.1-venv/bin/python -I -c \
-     'import importlib.metadata as m; print(m.version("tensorrt_llm"), m.version("torch"))'
-   ```
-
-   It prints `1.2.1 2.9.1+cu130`.
-
-5. Get a Hugging Face checkpoint in BF16 into a directory under `~/models`.
-   TensorRT-LLM on CapyCTL serves full-attention decoders; a model with
-   sliding windows, latent attention or recurrent layers is refused
-   (`kv_geometry_unsupported`).
-
-On its first start FlashInfer may download prebuilt kernels over the network.
-CapyCTL allows these downloads.
-
-Register it by naming `~/tensorrt-llm-1.2.1-venv/bin/trtllm-serve`
-([TensorRT-LLM](engines.md#tensorrt-llm)).
 
 ## Register it with CapyCTL
 

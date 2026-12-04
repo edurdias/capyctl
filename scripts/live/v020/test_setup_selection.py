@@ -5,8 +5,6 @@ from lmcache_builds import selected_builds
 
 
 class SetupSelectionTests(unittest.TestCase):
-    def test_held_out_rows_have_no_dependencies(self):
-        self.assertEqual(dependencies('TR1,TR3,P3-TENSORRT_LLM_121'), set())
 
     def test_stale_qualification_patches_are_not_built_or_installed(self):
         for unified in (False, True):
@@ -37,10 +35,9 @@ class SetupSelectionTests(unittest.TestCase):
                     self.assertNotIn('LMCACHE_VLLM_034', needed)
                     self.assertNotIn('VLLM_034', needed)
 
-    def test_full_discrete_catalog_does_not_install_incompatible_cache_or_trt(self):
+    def test_full_discrete_catalog_does_not_install_incompatible_cache(self):
         needed = dependencies()
         self.assertNotIn('CAPYCTL_LC12', needed)
-        self.assertFalse(any('TENSORRT' in key for key in needed))
         self.assertIn('VLLM_034', needed)
         self.assertNotIn('LMCACHE_VLLM_034', needed)
 
@@ -92,7 +89,7 @@ uname() { printf 'x86_64\\n'; }
 v020_setup_tools() { exit 99; }
 setup
 '''
-        for selection in ('TR1,P3-TENSORRT_LLM_121', 'LC12'):
+        for selection in ('LC12', 'LC18'):
             with self.subTest(selection=selection), tempfile.TemporaryDirectory() as root:
                 result = subprocess.run(['bash', '-c', script, 'setup', str(setup), root, selection],
                                         capture_output=True, text=True)

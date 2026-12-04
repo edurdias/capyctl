@@ -98,31 +98,13 @@ pub fn validate_config_at(
             Value::Null
         }
         ConfigKind::Host => {
-            host_policy_document(file, &overrides)
+            host_policy_document(file, &overrides, None)
                 .map_err(|e| named(file, Some(kind), &overrides.annotate(e)))?;
             Value::Null
         }
         ConfigKind::Standalone => {
             let document =
                 parse_strict(kind, &overridden(&text)?).map_err(|e| named(file, Some(kind), &e))?;
-            // SPEC R01/T49, ADR 0038 amendment: offline validation refuses
-            // explicit held-out local engines without inspecting the installation.
-            let stated =
-                capyctl_config::engine_settings::EngineOverrides::from_document(&document["host"])
-                    .map_err(|e| named(file, Some(kind), &e))?;
-            let env = capyctl_config::engine_settings::EngineOverrides::from_process_env()
-                .map_err(|e| named(file, Some(kind), &e))?;
-            for (profile, engine, _) in
-                capyctl_config::engine_settings::resolve(&Default::default(), &env, &stated)
-                    .installations()
-            {
-                capyctl_config::registration::check_release_availability(engine).map_err(
-                    |mut e| {
-                        e.path = format!("host.runtime_profiles.{profile}.engine");
-                        named(file, Some(kind), &e)
-                    },
-                )?;
-            }
             capyctl_config::remote_roles::drain_timeout(&document)
                 .map_err(|e| named(file, Some(kind), &e))?;
             // Final review I10: the checks `start standalone` runs before any
@@ -236,7 +218,7 @@ pub fn validate_deployment_value(
             Ok(out)
         }
         ([host_file], None) => {
-            let (name, host_document) = host_file_document(host_file)?;
+            let (name, host_document) = host_file_document(host_file, deployment)?;
             resolve_on_host(file, deployment, &instances, host_file, &name, &host_document)
                 .map(|(report, _)| report)
         }
@@ -251,11 +233,15 @@ pub fn validate_deployment_value(
 
 /// A `--host` document as host publication reads it: its name and its policy
 /// document.
-fn host_file_document(host_file: &Path) -> Result<(String, Value), StructuredError> {
+fn host_file_document(
+    host_file: &Path,
+    deployment: &Value,
+) -> Result<(String, Value), StructuredError> {
     read(host_file)?;
     host_policy_document(
         host_file,
         &capyctl_config::setting_overrides::SettingOverrides::none(ConfigKind::Host),
+        deployment["runtime_profile"].as_str(),
     )
     .map_err(|e| named(host_file, Some(ConfigKind::Host), &e))
 }
@@ -489,7 +475,7 @@ fn resolve_group(
 ) -> Result<Value, StructuredError> {
     let mut documents: Vec<(&Path, String, Value)> = Vec::with_capacity(hosts.len());
     for host_file in hosts {
-        let (name, document) = host_file_document(host_file)?;
+        let (name, document) = host_file_document(host_file, deployment)?;
         if !shape.hosts.contains(&name) {
             return Err(invalid(format!(
                 "{}: host `{name}` is not named in the group's placement.hosts ({}) of {}",
@@ -708,6 +694,7 @@ fn resolve_for_acceptance(
 fn host_policy_document(
     path: &Path,
     overrides: &capyctl_config::setting_overrides::SettingOverrides,
+    requested: Option<&str>,
 ) -> Result<(String, Value), ConfigError> {
     let engines = host_engines_path(path, overrides)?;
     // Owner decision 2026-09-25: the models directory and the model-source
@@ -729,6 +716,19 @@ fn host_policy_document(
                 &capyctl_config::engine_settings::EngineOverrides::from_process_env()?,
                 &|_, _| Ok("unknown (validate does not run the engine)".into()),
             )?;
+    if let Some(requested) = requested.filter(|_| !config.held_out_profiles.is_empty()) {
+        if config.held_out_profiles.contains_key(requested) {
+            return Err(capyctl_config::registration::removed_engine(requested));
+        }
+        if requested == capyctl_config::registration::RETIRED_ENGINE
+            && !config.profiles.contains_key(requested)
+            && config.held_out_profiles.len() == 1
+        {
+            if let Some(name) = config.held_out_profiles.keys().next() {
+                return Err(capyctl_config::registration::removed_engine(name));
+            }
+        }
+    }
     let local = capyctl_config::remote_resources::local_host_document(&config.document)?;
     capyctl_config::effective::normalize_host_policy(&local)?;
     Ok((config.name, local))
@@ -837,8 +837,10 @@ fn error_name(code: ConfigErrorCode) -> &'static str {
         ConfigErrorCode::InvalidValue => "invalid_value",
         ConfigErrorCode::MissingRequired => "missing_required",
         ConfigErrorCode::UnsupportedCombination => "unsupported_combination",
-        // SPEC R01/T49, ADR 0038 amendment: stable release refusal.
-        ConfigErrorCode::EngineUnavailableInRelease => "engine_unavailable_in_release:tensorrt_llm",
+        // SPEC R01/T68, ADR 0038 amendment: stable release refusal.
+        ConfigErrorCode::EngineUnavailableInRelease => {
+            capyctl_config::registration::RETIRED_ENGINE_CODE
+        }
         // SPEC §7.2 / T26, issue #337: the stable split-accounting refusal.
         ConfigErrorCode::LlamacppSplitMemoryUnsupported => "llamacpp_split_memory_unsupported",
         ConfigErrorCode::ConflictingArgs => "conflicting_args",
@@ -853,13 +855,20 @@ fn error_name(code: ConfigErrorCode) -> &'static str {
 
 fn named(file: &Path, kind: Option<ConfigKind>, error: &ConfigError) -> StructuredError {
     let kind = kind.map(|k| format!("{} ", k.as_str())).unwrap_or_default();
-    invalid(format!(
-        "{}: {kind}document: {} at `{}`: {}",
-        file.display(),
-        error_name(error.code),
-        error.path,
-        error.detail
-    ))
+    StructuredError {
+        code: if error.code == ConfigErrorCode::EngineUnavailableInRelease {
+            capyctl_config::registration::RETIRED_ENGINE_CODE
+        } else {
+            "invalid_config"
+        },
+        message: format!(
+            "{}: {kind}document: {} at `{}`: {}",
+            file.display(),
+            error_name(error.code),
+            error.path,
+            error.detail
+        ),
+    }
 }
 
 fn invalid(message: String) -> StructuredError {

@@ -45,6 +45,10 @@ pub enum ConfigurationFailure {
         path: String,
         reason: String,
     },
+    RemovedEngine {
+        path: String,
+        reason: String,
+    },
     BodyTooLarge,
     QueueFull,
     DeadlineExceeded,
@@ -117,12 +121,13 @@ impl ConfigurationFailure {
             return failure.response();
         }
         if let InvalidConfigReason { path, reason }
-        | LlamacppSplitMemoryUnsupported { path, reason } = &self
+        | LlamacppSplitMemoryUnsupported { path, reason }
+        | RemovedEngine { path, reason } = &self
         {
-            let code = if matches!(self, LlamacppSplitMemoryUnsupported { .. }) {
-                "llamacpp_split_memory_unsupported"
-            } else {
-                "invalid_config"
+            let code = match self {
+                LlamacppSplitMemoryUnsupported { .. } => "llamacpp_split_memory_unsupported",
+                RemovedEngine { .. } => capyctl_config::registration::RETIRED_ENGINE_CODE,
+                _ => "invalid_config",
             };
             let message = format!("Invalid deployment configuration: {reason}");
             return (
@@ -217,6 +222,7 @@ impl ConfigurationFailure {
         let (status, code, message, retryable) = match self {
             InvalidConfigReason { .. }
             | LlamacppSplitMemoryUnsupported { .. }
+            | RemovedEngine { .. }
             | CapacityBlockedBecause(_)
             | HostIneligible(_)
             | CheckpointUnusable(_)
@@ -414,12 +420,19 @@ impl From<ManagedConfigurationError> for ConfigurationFailure {
 
 impl From<capyctl_config::ConfigError> for ConfigurationFailure {
     fn from(error: capyctl_config::ConfigError) -> Self {
-        let path = error.path.clone();
+        if error.code == capyctl_config::ConfigErrorCode::EngineUnavailableInRelease {
+            return Self::RemovedEngine {
+                path: error.path,
+                reason: error.detail,
+            };
+        }
         let reason = error.to_string();
-        if error.code == capyctl_config::ConfigErrorCode::LlamacppSplitMemoryUnsupported {
-            Self::LlamacppSplitMemoryUnsupported { path, reason }
-        } else {
-            Self::InvalidConfigReason { path, reason }
+        let path = error.path;
+        match error.code {
+            capyctl_config::ConfigErrorCode::LlamacppSplitMemoryUnsupported => {
+                Self::LlamacppSplitMemoryUnsupported { path, reason }
+            }
+            _ => Self::InvalidConfigReason { path, reason },
         }
     }
 }
@@ -1142,14 +1155,13 @@ fn registry_targets(
         let host_profile = config["runtime_profile"].as_str().and_then(|requested| {
             capyctl_config::deployment_defaults::profile_on_host(requested, &source)
         });
-        // SPEC R01/T49; ADR 0038 amendment A3: a held-out profile refuses
+        // SPEC R01/T68; ADR 0038 amendment A3: a held-out profile refuses
         // this host without vetoing another host's runnable match.
-        if let Some(engine) = host_profile
-            .as_ref()
-            .and_then(|name| source["runtime_profiles"][name]["engine"].as_str())
-            .and_then(capyctl_config::engine_policy::Engine::from_name)
-        {
-            if let Err(error) = capyctl_config::registration::check_release_availability(engine) {
+        if let Some(name) = host_profile.as_deref() {
+            if let Some(error) = capyctl_config::registration::retired_profile_error(
+                name,
+                source["runtime_profiles"][name]["engine"].as_str(),
+            ) {
                 let reason = error.to_string();
                 single = Some(refuse(error.into(), &reason, &mut refusals));
                 continue;
@@ -1472,19 +1484,14 @@ fn require_published(
     for (_, document) in &published {
         if let Some(name) = capyctl_config::deployment_defaults::profile_on_host(&profile, document)
         {
-            // SPEC R01/T49; ADR 0038 amendment A3: only refuse the whole
+            // SPEC R01/T68; ADR 0038 amendment A3: only refuse the whole
             // deployment when no eligible host offers a runnable match.
-            if let Some(engine) = document["runtime_profiles"][&name]["engine"]
-                .as_str()
-                .and_then(capyctl_config::engine_policy::Engine::from_name)
-            {
-                if let Err(mut error) =
-                    capyctl_config::registration::check_release_availability(engine)
-                {
-                    error.path = format!("runtime_profiles.{name}.engine");
-                    held_out = Some(error);
-                    continue;
-                }
+            if let Some(error) = capyctl_config::registration::retired_profile_error(
+                &name,
+                document["runtime_profiles"][&name]["engine"].as_str(),
+            ) {
+                held_out = Some(error);
+                continue;
             }
             return Ok(profile);
         }

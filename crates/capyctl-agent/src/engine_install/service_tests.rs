@@ -1650,15 +1650,6 @@ async fn uncertain_removal_retains_intent_and_does_not_allow_a_second_delete() {
     assert!(snapshot.open_file(Path::new("uninstall-intent")).is_ok());
 }
 
-#[test] // T49 T58: the release gate's document refusal keeps its wire code.
-fn held_out_engine_document_keeps_the_release_refusal() {
-    let code = "engine_unavailable_in_release:tensorrt_llm";
-    let refusal = admin_error(Error::Spec(spec::InstallError(format!(
-        "{code}: unavailable in this release"
-    ))));
-    assert_eq!(refusal.code, code);
-}
-
 #[tokio::test] // T58 / ADR 0044 §5: restart/status/list never mint completion evidence.
 async fn reconciled_job_cannot_publish_completion_and_resolve_keeps_private_usage_context() {
     let fixture = Fixture::new().await;

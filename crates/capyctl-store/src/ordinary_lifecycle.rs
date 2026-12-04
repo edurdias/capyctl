@@ -759,7 +759,37 @@ fn residency_name(residency: capyctl_config::effective::Residency) -> &'static s
     }
 }
 
+/// Frozen deployments outlive native adapters. Only their saved discriminator
+/// and declarative profile name are needed to explain why they cannot start.
+pub(crate) fn retired_profile(
+    conn: &rusqlite::Connection,
+    deployment: &str,
+    revision: Option<i64>,
+) -> rusqlite::Result<Option<capyctl_config::ConfigError>> {
+    use capyctl_config::registration::{removed_engine, RETIRED_ENGINE};
+    conn.query_row(
+        "SELECT COALESCE(json_extract(s.config_json,'$.runtime_profile'), json_extract(s.config_json,'$.engine'), '<name>')
+         FROM effective_revisions e JOIN deployments d ON d.id=e.deployment_id
+         LEFT JOIN managed_configuration_sources s ON s.deployment_id=e.deployment_id AND s.revision=e.revision
+         WHERE e.deployment_id=?1 AND e.revision=COALESCE(?2,d.revision)
+         AND CASE WHEN json_valid(e.effective_json) THEN json_extract(e.effective_json,'$.profile.engine') END=?3",
+        params![deployment, revision, RETIRED_ENGINE],
+        |row| Ok(removed_engine(&row.get::<_, String>(0)?)),
+    ).optional()
+}
+
 impl crate::Store {
+    pub(super) fn check_engine_support(
+        tx: &Transaction<'_>,
+        deployment: &str,
+        revision: i64,
+    ) -> Result<(), LifecycleError> {
+        match retired_profile(tx, deployment, Some(revision))? {
+            Some(error) => Err(LifecycleError::RemovedEngine(error)),
+            None => Ok(()),
+        }
+    }
+
     /// SPEC §6.4, ADR 0014 §7 and ADR 0008: check the target's checkpoint
     /// before releasing switch victims. Acceptance repeats these checks in
     /// its transaction; this read-only preflight grants no start authority.
@@ -769,6 +799,7 @@ impl crate::Store {
         revision: i64,
     ) -> Result<(), LifecycleError> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred)?;
+        Self::check_engine_support(&tx, deployment, revision)?;
         crate::checkpoint_digests::admit_start(&tx, deployment, revision)?;
         crate::model_sources::admit_start(&tx, deployment, revision)
     }
@@ -899,6 +930,7 @@ impl crate::Store {
         detailed: bool,
         force_off: Option<capyctl_config::lmcache::LmcacheOffReason>,
     ) -> Result<Start, LifecycleError> {
+        Self::check_engine_support(tx, &f.deployment_id, f.revision)?;
         let existing: Option<String> = tx.query_row("SELECT s.id FROM lifecycle_steps s JOIN lifecycle_runs r ON r.operation_id=s.operation_id JOIN operations o ON o.id=r.operation_id WHERE r.deployment_id=?1 AND r.revision=?2 AND r.generation=?3 AND r.state IN ('queued','running','uncertain') AND o.kind='initialize'",params![f.deployment_id,f.revision,f.generation],|r|r.get(0)).optional()?;
         if let Some(id) = existing {
             let (p, _, _) = load(tx, &id)?;

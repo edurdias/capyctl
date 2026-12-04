@@ -1,17 +1,12 @@
 # Add an engine
 
 CapyCTL runs the vLLM, SGLang, TensorFold or llama.cpp you already have.
-TensorRT-LLM is not supported by CapyCTL. CapyCTL
-can prepare an explicitly confirmed engine in your user-owned installation
+It can prepare an explicitly confirmed engine in your user-owned installation
 root, as described below. For manual installation, see
 [Install an engine](install-engines.md). An executable outside those built-in
 launch or API contracts can run as a [custom engine](#custom-engines).
 You register each installation once per machine; CapyCTL calls it an engine
 profile, and a deployment names the profile in `engine`.
-
-TensorRT-LLM installation is refused before preview with
-`engine_unavailable_in_release:tensorrt_llm`, using the same release restriction
-as registration and launch. It is not an available installation choice.
 
 ## Prepare an engine
 
@@ -158,7 +153,6 @@ read, not that the failed operation should be retried.
 Fix the reported tool, build input or limit, then review and confirm a new
 retained preview. Keep uncertain operations for reconciliation; do not delete
 their journals or clear their charges by hand.
-
 
 ## Find your installations
 
@@ -818,101 +812,6 @@ choose.
 
 llama.cpp has run on a discrete NVIDIA GPU so far; a GB10 has not run it yet.
 
-## TensorRT-LLM
-
-TensorRT-LLM is **not supported by CapyCTL**.
-CapyCTL requires its single-process mode, which leaves `/metrics` iteration
-statistics empty in 1.2.1 and 1.4.0rc3, so the KV pool cannot be proven.
-
-Registration, local-engine configuration, deployment admission and launch
-refuse `engine_unavailable_in_release:tensorrt_llm` before probes,
-fingerprinting or writes. This includes custom versions and deep-park
-requests. Detection and the interactive picker do not offer it. Use another
-engine.
-
-If a release candidate saved a TensorRT-LLM profile in `engines.yaml` or a
-host's `runtime_profiles`, start, publication and reload skip it with a
-warning naming the profile and `capyctl engine remove <name>`. Other
-profiles continue; the saved file is not rewritten. A deployment naming
-that profile receives the holdout refusal. Stored and protocol engine
-values remain readable.
-
-The retained TensorRT-LLM instructions below describe an engine CapyCTL does
-not support and that will be removed in the next minor release.
-
-### A TensorRT-LLM deployment
-
-The settings TensorRT-LLM takes from the deployment:
-
-| Setting | What it does | Default |
-|---|---|---|
-| `engine_config.context_length` | Each request's window (`--max_seq_len`). | none |
-| `engine_config.max_concurrent_requests` | How many requests run together (`--max_batch_size`). | 32 |
-| `engine_config.dtype` | The weights' dtype. | `auto` |
-| `engine_config.kv_cache_dtype` | The KV cache dtype: `auto` (the model's) or `fp8`. | `auto` |
-| `engine_config.cuda_graphs` | `false` turns CUDA graphs off. | the engine's |
-| `engine_config.tensorrt-llm.reasoning_parser`, `engine_config.tensorrt-llm.tool_call_parser` | The parsers, in TensorRT-LLM's names. | by model family |
-| `engine_config.tensorrt-llm.llm_api_options` | More LLM API arguments, a mapping merged under CapyCTL's own keys. | none |
-
-CapyCTL writes the engine's configuration file itself and refuses a mapping
-that names a key it sets or keeps off
-([the configuration file](engine-flags.md#the-configuration-file)). The served
-name must be one path component (not empty, `.` or `..`, no `/`, at most 255
-bytes), because TensorRT-LLM serves the name of the model directory and
-CapyCTL links the checkpoint under it; another name is refused
-`served_name_unsupported`.
-
-The KV cache comes from the grant: CapyCTL turns `memory.kv_cache` into a
-token count from the checkpoint's `config.json` and renders it as
-`kv_cache_config.max_tokens`. A model it cannot size that way (sliding or
-per-layer attention windows, multi-head latent attention, recurrent or hybrid
-layers, encoder-decoder models) is refused `kv_geometry_unsupported`. Once the
-engine is up, CapyCTL reads the pool it built: one that cannot hold a single
-request's window stops the launch with `kv_cache_short`, and one larger than
-the rendered figure by more than a block fails it `effective_args_mismatch`.
-
-Refused for TensorRT-LLM, with the reason:
-
-- `residency: deep` or `host_backed` (`capability_missing:deep_park`), and
-  `--deep-park enabled` at `engine add`: TensorRT-LLM parks by stopping
-  ([Parking](parking.md)).
-- `topology`, on one host or across machines (`multi_gpu_unsupported`):
-  TensorRT-LLM runs on one GPU in this version.
-- `api: decisions`, `embeddings` and `extractions` (`capability_missing`).
-- `quantization` (the checkpoint carries it), `language_model_only`, and
-  `model.draft` (speculative decoding is out of scope).
-- `lmcache: required` (`engine_unsupported`): LMCache is not qualified with
-  TensorRT-LLM, and an `auto` deployment shows LMCache off with that reason.
-- Options and keys CapyCTL renders or keeps off, and the engine variables of
-  [Engine options](engine-flags.md#tensorrt-llm-121-130rc29-and-140rc1)
-  (`engine_env_reserved:<name>`), even when `approved_env` lists them.
-
-Every launch runs the model in the `trtllm-serve` process
-(`TLLM_WORKER_USE_SINGLE_PROCESS=1`) and pins Open MPI to one local process
-with no daemon and no network transport. At readiness and whenever a host
-re-proves the launch, CapyCTL checks two things: that no process the engine
-started has left its process group (else the launch stops,
-`engine_process_escaped`, naming the process), and that no process of the
-launch listens anywhere but loopback (else `engine_listener_exposed`).
-
-`trtllm-serve` listens on `127.0.0.1` with no key; `engine list` shows
-`engine key: none`. It is reached only through CapyCTL's endpoint, which
-checks your API key, but any local user can reach its port, as with llama.cpp
-and TensorFold.
-
-TensorRT-LLM reports no idle signal CapyCTL accepts (`engine list` shows
-`idle signal: none`), so a cancelled request is settled as for a custom
-engine without one ([Cancelled requests](#cancelled-requests)): it stays
-`cancelling` until the engine's next stop or restart. CapyCTL reads the
-engine's `/metrics` for load only.
-
-On first start FlashInfer may download prebuilt kernels over the network; CapyCTL
-allows this. With the host's `engine_telemetry: off`, CapyCTL sets
-`DO_NOT_TRACK=1`; TensorRT-LLM has no usage reporting of its own in 1.2.1.
-
-No TensorRT-LLM live check has passed yet. CPU and Fake-engine tests are not
-qualification.
-
 ## Custom engines
 
 A custom engine registration describes an executable whose launch or API contract
@@ -1389,7 +1288,7 @@ change.
 ### Example: a patched extraction engine
 
 Extraction is an engine capability, not a model-specific server integration.
-A patched or custom variant of vLLM, SGLang, llama.cpp, TensorRT-LLM or TensorFold
+A patched or custom variant of vLLM, SGLang, llama.cpp or TensorFold
 may serve typed `fields` at `POST /v1/systemone` through custom-engine
 registration. Current built-in engine paths refuse `api: extractions` with
 `capability_missing:extractions`; native support requires a qualified amendment.
@@ -2099,7 +1998,6 @@ curl -s http://127.0.0.1:8443/v1/chat/completions \
 
 ```text
 
-
 The largest planet in our solar system is Jupiter.
 ```
 
@@ -2164,7 +2062,6 @@ curl -s http://127.0.0.1:8443/v1/chat/completions \
 ```
 
 ```text
-
 
 The largest planet in our solar system is Jupiter.
 ```

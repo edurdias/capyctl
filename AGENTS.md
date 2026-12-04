@@ -8,9 +8,9 @@ Current phase: 0.2.2 is the latest release, cut from `release/0.2`. Work on
 `main` is for 0.3.0 and need not match what a release binary supports.
 The core 0.2 features remain: web UI, embeddings, typed extraction, tracing,
 LMCache sleep support and fixed memory shares. Live qualification is still
-pending; CPU and Fake-engine tests are not qualification. TensorRT-LLM is not
-supported in 0.2.x and is to be removed in the next minor release (owner
-decision 2026-12-03). Only the owner publishes releases.
+pending; CPU and Fake-engine tests are not qualification. TensorRT-LLM was
+removed for 0.3.0 (owner decision 2026-12-03). Keep its saved profiles
+readable and removable; do not reinstate a launch path. Only the owner publishes releases.
 
 This file is the working agreement for every contributor, human or coding agent.
 

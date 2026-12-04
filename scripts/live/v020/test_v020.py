@@ -108,9 +108,9 @@ class HelperTests(unittest.TestCase):
 
     def test_engine_env_is_parsed_not_executed(self):
         path = self.root / 'engines.env'
-        path.write_text('VLLM_033=~/vllm-0.33.0-venv\nTENSORRT_LLM=\nMODEL_CHAT="/home/me/models/chat model"\n')
+        path.write_text('VLLM_033=~/vllm-0.33.0-venv\nCUDA_HOME=\nMODEL_CHAT="/home/me/models/chat model"\n')
         data = v020.load_env(path)
-        self.assertEqual(data['TENSORRT_LLM'], '')
+        self.assertEqual(data['CUDA_HOME'], '')
         self.assertEqual(data['MODEL_CHAT'], '/home/me/models/chat model')
         path.write_text('VLLM_033=$(touch /tmp/unsafe)\n')
         with self.assertRaises(ValueError):
@@ -207,15 +207,6 @@ class HelperTests(unittest.TestCase):
         self.assertTrue(matches(record))
         self.assertFalse(matches(dict(record, start_ticks=record['start_ticks'] + 1)))
 
-    def test_tensorrt_rows_are_listed_but_never_launch(self):
-        held = [row for row in v020.rows()
-                if row['id'].startswith('TR') or row['id'].startswith('P3-TENSORRT_LLM')]
-        self.assertTrue(held)
-        reason = 'TensorRT-LLM is held out of 0.2.0 (ADR 0038 owner decision 2026-11-11)'
-        for row in held:
-            self.assertEqual(row['criteria'], reason)
-            for unified in (False, True):
-                self.assertEqual(v020.skip_reason(row, unified=unified), reason)
 
     def test_catalog_contains_all_required_rows(self):
         catalog = v020.rows()
@@ -225,8 +216,7 @@ class HelperTests(unittest.TestCase):
                          *('LC' + str(i) for i in range(12, 19)),
                          *('EM' + str(i) for i in range(1, 10)),
                          *('OT' + str(i) for i in range(1, 12)),
-                         *('TF' + str(i) for i in range(1, 15)),
-                         *('TR' + str(i) for i in range(1, 12))]:
+                         *('TF' + str(i) for i in range(1, 15))]:
             self.assertIn(expected, ids)
         for row in catalog:
             self.assertGreater(row['budget'], 0)
@@ -308,7 +298,7 @@ class HelperTests(unittest.TestCase):
         names = ('VLLM_032 VLLM_033 VLLM_034 SGLANG_0522 SGLANG_0523 SGLANG_EDITABLE '
                  'VLLM_034_TRACING SGLANG_0523_TRACING SGLANG_0523_SDK_FREE '
                  'LMCACHE LMCACHE_SGLANG LLAMACPP TENSORFOLD_137 TENSORFOLD_115 '
-                 'TENSORFOLD_066 TENSORRT_LLM_121 TENSORRT_LLM_140RC3 CUDA_HOME').split()
+                 'TENSORFOLD_066 CUDA_HOME').split()
         script = '''
 source "$1"
 export HOME=$2 V020=$2/session BIN=$2/session/bin EVIDENCE=$2/session/evidence
@@ -496,21 +486,6 @@ printf '%s\\n' "${NVCC_CCBIN:-unset}"
             em8(ctx, {})
         self.assertEqual(launches[0]['extra']['engine_config']['max_concurrent_requests'], 16)
 
-    def test_tensorrt_fixture_fits_context_to_its_fixed_kv_pool(self):
-        ctx = v020.Context(self.root, {})
-        ctx.role = lambda role: None
-        ctx.register = lambda engine, role: 'profile'
-        ctx.cli = lambda *args, **kwargs: None
-        ctx.status = lambda *args: {}
-        ctx.deploy('trt', 'TENSORRT_LLM_121', extra={
-            'engine_config': {'memory': {'kv_cache': '4GiB'}}})
-        config = json.loads((self.root / 'trt.json').read_text())['engine_config']
-        self.assertNotIn('context_length', config)
-        self.assertEqual(config['memory']['kv_cache'], '4GiB')
-        ctx.deploy('explicit', 'TENSORRT_LLM_121', extra={
-            'engine_config': {'context_length': 8192}})
-        config = json.loads((self.root / 'explicit.json').read_text())['engine_config']
-        self.assertEqual(config['context_length'], 8192)
 
     def test_em2_enrolls_python_matryoshka_without_changing_restart_fixtures(self):
         from rows.functional import run
