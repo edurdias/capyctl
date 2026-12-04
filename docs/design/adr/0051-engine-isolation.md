@@ -1,7 +1,7 @@
 # ADR 0051 — Required, opt-in filesystem confinement for engines
 
 **Status:** Accepted (owner decision, 2026-12-04; files level only).
-Owner decision 2026-12-04: scheduled for 0.4.0.
+Owner decision 2026-12-04: scheduled for 0.4.0 (accepted earlier that day for 0.3.0).
 **Amends:** SPEC §§9.1, 13, 14, 17 and 18; ADR 0014's effective launch configuration; ADR 0017's capability catalogue.
 **Related:** ADR 0027 (owned helpers), ADR 0028 (groups), ADR 0031 (custom engines), ADRs 0033–0034 (LMCache); installation ADR 0044 and build-phase ADR 0049 on their branches.
 **Issues:** [366](https://github.com/edurdias/capyctl/issues/366).
@@ -93,6 +93,6 @@ Network isolation, an administrator-installed system-manager backend, a private 
 
 ## Owner decisions, 2026-12-04
 
-1. Only the files level is in scope: Landlock filesystem confinement, opt-in, off by default, with required semantics (a named refusal, never a silent fallback).
+1. The original 0.3.0 decision covered the files level only: Landlock filesystem confinement, opt-in, off by default, with required semantics (a named refusal, never a silent fallback). The move to 0.4.0 did not change that scope.
 2. The kernel cache stays shared, even with isolation on: speed over that protection.
 3. Network isolation moves to a later release; the administrator step, the system-manager backend, the private Unix control transport, the host floor setting and the performance claim gate fall away with it.

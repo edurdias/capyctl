@@ -1,7 +1,7 @@
 # ADR 0047 — Held starts and explicit resume across roles
 
 **Status:** Accepted (owner decision, 2026-12-04).
-Owner decision 2026-12-04: scheduled for 0.4.0.
+Owner decision 2026-12-04: scheduled for 0.4.0 (accepted earlier that day for 0.3.0).
 **Amends if accepted:** SPEC §§6.3–6.5, 11, 13.1–13.3; ADR 0011 (recovery waits while held), ADR 0017 (`held_start_v1`).
 **Related:** [Issue 362](https://github.com/edurdias/capyctl/issues/362), [ADR 0017](0017-version-skew-and-capability-gating.md), [ADR 0040](0040-web-ui.md), [ADR 0048](0048-start-admission-query.md); ADR 0044 on `feat/engine-install-spec` (installation jobs), ADR 0046 on `feat/desktop-status` (desktop grants).
 
