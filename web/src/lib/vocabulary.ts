@@ -488,6 +488,10 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     reason: 'CapyCTL cannot prove process ownership or safe cleanup.',
     action: 'Inspect the same operation on its host; do not delete its files or assume its capacity has been released.',
   },
+  uninstall_inventory_limit: {
+    reason: 'The installation inventory exceeded a safety limit. The details give the measured value and the limit.',
+    action: 'Inspect the operation on its host. If removal began, do not assume all files were removed or disk space was released.',
+  },
   uninstall_preflight_failed: {
     reason: 'CapyCTL cannot prove process ownership or safe cleanup.',
     action: 'Inspect the same operation on its host; do not delete its files or assume its capacity has been released.',

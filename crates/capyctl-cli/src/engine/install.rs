@@ -160,7 +160,12 @@ pub(super) async fn execute(
                     "--yes requires --confirm DIGEST",
                 ));
             }
-            let api = crate::client::RoleClient::new(state_dir, config)?;
+            // Allow the host's walks plus management's status and usage checks.
+            let api = crate::client::RoleClient::with_timeout(
+                state_dir,
+                config,
+                capyctl_protocol::UNINSTALL_CONTROL_TIMEOUT + std::time::Duration::from_secs(90),
+            )?;
             let path = format!(
                 "{}/{}/uninstall",
                 host_path(host.as_deref())?,

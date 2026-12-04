@@ -23,6 +23,7 @@ const MAX_BLOB: u64 = 16 << 20;
 const MAX_CHUNK: usize = 16 << 10;
 const MAX_FILES: usize = 128;
 const MAX_PLAN: u64 = 16 << 20;
+const UNINSTALL_INVENTORY: &str = "uninstall-inventory.json";
 // The host's authenticated staging area is independently bounded; it is not
 // part of an installation receipt's worker-owned disk_bytes.
 const MAX_STAGING_BYTES: u64 = 256 << 20;
@@ -136,6 +137,16 @@ struct UninstallConsent {
     denied: bool,
 }
 impl Tombstone {
+    fn publish(&self, dir: &Directory, snapshot: &Directory) -> super::Result<()> {
+        // The full host-only listing lives only as long as this installation.
+        snapshot.remove_file_if_present(Path::new(UNINSTALL_INVENTORY))?;
+        dir.write_json(
+            &PathBuf::from(format!("tombstones/{}.json", self.operation_id)),
+            self,
+        )?;
+        Ok(())
+    }
+
     fn value(&self) -> Value {
         json!({"host_id":self.host_id,"operation_id":self.operation_id,"state":"uninstalled","charged":false,"disk_bytes":0,"uninstalled":true})
     }
@@ -279,6 +290,7 @@ fn admin_error(error: Error) -> HostAdminError {
         "git_version_unsupported" => "git_version_unsupported",
         "installation_in_use" => "installation_in_use",
         "usage_unavailable" => "usage_unavailable",
+        "uninstall_inventory_limit" => "uninstall_inventory_limit",
         "input_staging_full" => "input_staging_full",
         "input_staging_busy" => "input_staging_busy",
         "outcome_unknown" => "outcome_unknown",
@@ -1432,10 +1444,7 @@ async fn handle(
                             directory: preview.plan.destination.clone(),
                             digest,
                         };
-                        dir.write(
-                            &PathBuf::from(format!("tombstones/{operation_id}.json")),
-                            &serde_json::to_vec(&removed)?,
-                        )?;
+                        removed.publish(&dir, &snapshot)?;
                         return with_staging(removed.value(), &dir);
                     }
                     snapshot.write(Path::new("abandoned"), operation_id.as_bytes())?;
@@ -1536,12 +1545,12 @@ async fn handle(
                     Err(error) => return Err(error.into()),
                 }
                 let executor = worker(host, observation)?;
-                let job = executor.inspect(&operation_id)?;
-                let local = host_admin::installed_usage(&target, &operation_id, &job.directory)
+                let directory = super::job_directory(&executor.host, &operation_id);
+                let local = host_admin::installed_usage(&target, &operation_id, &directory)
                     .map_err(|error| Error::refuse(format!("usage_unavailable: {error}")))?;
                 let mut usage = usage;
                 usage.registered_profiles.extend(local);
-                let mut plan = executor.uninstall_preview(&operation_id, &usage)?;
+                let plan = executor.uninstall_preview(&operation_id, &usage)?;
                 // ADR 0044 §5: fresh deletion consent is distinct from a
                 // previously revoked/queued request, even for identical bytes.
                 let digest = format!(
@@ -1553,6 +1562,21 @@ async fn handle(
                         ulid::Ulid::new().to_string(),
                     ))?)
                 );
+                snapshot.write_json(Path::new(UNINSTALL_INVENTORY), &plan.files)?;
+                // Bound even a tree with a million top-level directories. All
+                // paths remain available in the exact, digest-identified file.
+                let mut directories = Vec::new();
+                let mut directory_count = 0usize;
+                let mut total_bytes = 0u64;
+                for entry in &plan.files {
+                    total_bytes += entry.bytes;
+                    if let Some(name) = entry.path.strip_suffix('/').filter(|s| !s.contains('/')) {
+                        if directories.len() < 16 {
+                            directories.push(name);
+                        }
+                        directory_count += 1;
+                    }
+                }
                 let consent = UninstallConsent {
                     digest: digest.clone(),
                     worker_digest: plan.digest,
@@ -1562,8 +1586,13 @@ async fn handle(
                     Path::new("uninstall-preview.json"),
                     &serde_json::to_vec(&consent)?,
                 )?;
-                plan.digest = digest;
-                Ok(serde_json::to_value(plan)?)
+                Ok(json!({
+                    "operation_id":operation_id, "digest":digest,
+                    "entry_count":plan.files.len(), "total_bytes":total_bytes,
+                    "top_level_directories":directories, "top_level_directory_count":directory_count,
+                    "receipt_sha256":plan.receipt_sha256, "inventory_sha256":plan.inventory_sha256,
+                    "inventory_path":snapshot_path(&target, &operation_id).join(UNINSTALL_INVENTORY)
+                }))
             })
             .await
             .map_err(|_| Error::refuse("outcome_unknown"))?
@@ -1603,8 +1632,9 @@ async fn handle(
                     return with_staging(tombstone.value(), &dir);
                 }
                 let worker = worker(host, observation)?;
-                let job = worker.inspect(&operation_id)?;
-                let local = host_admin::installed_usage(&target, &operation_id, &job.directory)
+                super::token(&operation_id)?;
+                let directory = super::job_directory(&worker.host, &operation_id);
+                let local = host_admin::installed_usage(&target, &operation_id, &directory)
                     .map_err(|e| Error::refuse(format!("usage_unavailable: {e}")))?;
                 if !local.is_empty() {
                     return Err(Error::refuse("installation_in_use"));
@@ -1650,13 +1680,10 @@ async fn handle(
                 let tombstone = Tombstone {
                     host_id,
                     operation_id,
-                    directory: job.directory,
+                    directory,
                     digest,
                 };
-                dir.write(
-                    &PathBuf::from(format!("tombstones/{}.json", tombstone.operation_id)),
-                    &serde_json::to_vec(&tombstone)?,
-                )?;
+                tombstone.publish(&dir, &snapshot)?;
                 Ok(tombstone.value())
             })
             .await
@@ -1700,10 +1727,7 @@ fn reconcile_uninstall(
                         directory: preview.plan.destination,
                         digest: intent,
                     };
-                    dir.write(
-                        &PathBuf::from(format!("tombstones/{operation}.json")),
-                        &serde_json::to_vec(&removed)?,
-                    )?;
+                    removed.publish(dir, &snapshot)?;
                     return Ok(removed.value());
                 }
                 Err(error) => return Err(error.into()),

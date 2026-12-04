@@ -1231,6 +1231,15 @@ async fn stale_uninstall_clears_intent_and_removed_reply_recovers_after_restart(
     .unwrap_err();
     assert_eq!(error.to_string(), "confirmation_stale");
     assert_eq!(fixture.status().await["uninstall_pending"], false);
+    // Even a wide installation returns bounded names, not a path list.
+    let installation = fixture.host.install_root.join(fixture.operation());
+    for i in 0..20 {
+        std::fs::create_dir(installation.join(format!("extra-{i}"))).unwrap();
+    }
+    let long = "x".repeat(200);
+    for i in 0..256 {
+        std::fs::File::create(installation.join("extra-0").join(format!("{long}-{i}"))).unwrap();
+    }
     let plan = handle(
         &fixture.target,
         "host-a",
@@ -1243,25 +1252,67 @@ async fn stale_uninstall_clears_intent_and_removed_reply_recovers_after_restart(
     )
     .await
     .unwrap();
-    assert!(plan["files"]
-        .as_array()
-        .unwrap()
+    assert!(plan.get("files").is_none());
+    let inventory_path = Path::new(plan["inventory_path"].as_str().unwrap());
+    let bytes = std::fs::read(inventory_path).unwrap();
+    assert!(bytes.len() > INLINE_RESULT_BYTES);
+    assert!(serde_json::to_vec(&plan).unwrap().len() < INLINE_RESULT_BYTES);
+    let entries: Vec<super::super::safe_fs::Entry> = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(plan["entry_count"], entries.len());
+    assert_eq!(
+        plan["total_bytes"],
+        entries.iter().map(|e| e.bytes).sum::<u64>()
+    );
+    assert!(entries.iter().all(|e| e.sha256.is_none()));
+    assert_eq!(plan["inventory_sha256"], super::super::digest(&bytes));
+    let receipt = fixture
+        .host
+        .install_root
+        .join(fixture.operation())
+        .join("receipt.complete.json");
+    assert_eq!(
+        plan["receipt_sha256"],
+        super::super::digest(&std::fs::read(receipt).unwrap())
+    );
+    let directories: Vec<_> = entries
         .iter()
-        .all(|entry| entry["sha256"].is_null()));
-    handle(
-        &fixture.target,
-        "host-a",
-        fixture.host.clone(),
-        Request::Uninstall {
-            operation_id: fixture.operation().into(),
-            digest: plan["digest"].as_str().unwrap().into(),
-            confirm_name: fixture.operation().into(),
-        },
-        Some(&usage),
-        Some(OBSERVATION),
-    )
-    .await
-    .unwrap();
+        .filter_map(|entry| {
+            entry
+                .path
+                .strip_suffix('/')
+                .filter(|name| !name.contains('/'))
+        })
+        .collect();
+    assert_eq!(plan["top_level_directory_count"], directories.len());
+    assert_eq!(plan["top_level_directories"], json!(&directories[..16]));
+    let remove = || {
+        handle(
+            &fixture.target,
+            "host-a",
+            fixture.host.clone(),
+            Request::Uninstall {
+                operation_id: fixture.operation().into(),
+                digest: plan["digest"].as_str().unwrap().into(),
+                confirm_name: fixture.operation().into(),
+            },
+            Some(&usage),
+            Some(OBSERVATION),
+        )
+    };
+    // A genuine over-limit tree is a measured preflight refusal, not a
+    // partial removal. No deletion intent survives this failed confirmation.
+    let excess = installation.join("too-deep");
+    std::fs::create_dir_all((0..64).fold(excess.clone(), |p, _| p.join("d"))).unwrap();
+    let refusal = admin_error(remove().await.unwrap_err());
+    assert_eq!(refusal.code, "uninstall_inventory_limit");
+    assert!(refusal.message.contains("depth: observed 65, limit 64"));
+    assert!(installation.join("prefix/bin/fixture").is_file());
+    assert!(!snapshot_path(&fixture.target, fixture.operation())
+        .join("uninstall-intent")
+        .exists());
+    std::fs::remove_dir_all(excess).unwrap();
+    remove().await.unwrap();
+    assert!(!inventory_path.exists());
     // Model a crash after deletion but before the tombstone was published.
     dir.remove(&PathBuf::from(format!(
         "tombstones/{}.json",
@@ -1461,6 +1512,21 @@ async fn uninstall_inventory_checks_recorded_size_without_rehashing_payload() {
     let before = worker
         .uninstall_preview(fixture.operation(), &Usage::default())
         .unwrap();
+    // Empty directories are removal targets too. Changing one revokes consent.
+    let empty = fixture
+        .host
+        .install_root
+        .join(fixture.operation())
+        .join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    assert_eq!(
+        worker
+            .uninstall(fixture.operation(), &before.digest, &Usage::default())
+            .unwrap_err()
+            .to_string(),
+        "confirmation_stale"
+    );
+    std::fs::remove_dir(&empty).unwrap();
     let executable = fixture
         .host
         .install_root
@@ -1472,6 +1538,14 @@ async fn uninstall_inventory_checks_recorded_size_without_rehashing_payload() {
         .unwrap();
     assert_eq!(before.digest, same_size.digest);
     std::fs::write(&executable, b"larger").unwrap();
+    assert_eq!(
+        worker
+            .uninstall(fixture.operation(), &before.digest, &Usage::default())
+            .unwrap_err()
+            .to_string(),
+        "confirmation_stale"
+    );
+    assert!(executable.is_file());
     assert_eq!(
         worker
             .uninstall_preview(fixture.operation(), &Usage::default())
