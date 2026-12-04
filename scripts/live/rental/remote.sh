@@ -38,7 +38,16 @@ export LD_LIBRARY_PATH=$SESSION_ROOT/cuda/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_P
 export SESSION_PYTHON=$SESSION_ROOT/cuda-env/bin/python3
 mkdir -p "$ROOT/home" "$ROOT/home/run" "$ROOT/tmp" "$ROOT/cache" "$ROOT/results" "$ROOT/config"
 fi
-session() { python3 "$SESSION_ROOT/live/session.py" "$1" "$SESSION_ROOT" "${@:2}"; }
+session() {
+  # Collection and the worker both retain installer evidence. Serialize their
+  # atomic replacements, including the shared export cache, without a PID lock.
+  if [[ $1 == export || $1 == install-evidence ]]; then
+    /usr/bin/flock --timeout 30 "$SESSION_ROOT/.evidence.lock" \
+      python3 "$SESSION_ROOT/live/session.py" "$1" "$SESSION_ROOT" "${@:2}"
+  else
+    python3 "$SESSION_ROOT/live/session.py" "$1" "$SESSION_ROOT" "${@:2}"
+  fi
+}
 cli() { "$BIN" --config "$ROOT/config/standalone.yaml" --state-dir "$ROOT/state" "$@"; }
 record() { session record "$@"; }
 manifest_namespace() { session manifest-namespace "$1"; }

@@ -97,7 +97,7 @@ def preflight(root=None):
     required = ('bash', 'python3', 'curl', 'tar', 'gzip', 'xz', 'sha256sum',
                 'findmnt', 'nvidia-smi', 'timeout', 'setsid', 'rsync', 'git',
                 'gcc', 'g++', 'make', 'cmake', 'strace', 'unshare', 'ip', 'jq', 'sudo',
-                'setpriv', 'sh', 'id', 'nsenter')
+                'setpriv', 'sh', 'id', 'nsenter', '/usr/bin/flock')
     tools = {name: bool(shutil.which(name)) for name in required + ('bwrap', 'uv', 'newuidmap')}
     missing = [name for name in required if not tools[name]]
     if missing:

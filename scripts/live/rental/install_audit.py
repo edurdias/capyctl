@@ -57,7 +57,7 @@ def audit(binary, python, exercise_jobs=False):
         home.mkdir(mode=0o700)
         env = {"PATH": os.environ["PATH"], "HOME": str(home), "TMPDIR": str(root / "tmp"),
                "PYTHONDONTWRITEBYTECODE": "1", "CUDA_VISIBLE_DEVICES": "",
-               "CAPYCTL_INSTALL_PYTHON_EXECUTABLE": str(Path(python).resolve()),
+               "CAPYCTL_INSTALL_PYTHON_EXECUTABLE": str(Path(python).absolute()),
                "CAPYCTL_INSTALL_PYTHON_VERSION": version}
         (root / "tmp").mkdir()
         for key, leaf in (("XDG_DATA_HOME", "data"), ("XDG_CONFIG_HOME", "config"),

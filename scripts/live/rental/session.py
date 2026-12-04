@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import signal
 import socket
 import subprocess
@@ -201,10 +202,79 @@ def redact(text, homes=(), hosts=()):
     text = re.sub(r"\b(?:capy_[A-Za-z0-9_-]+|hf_[A-Za-z0-9]+)\b", "[redacted]", text)
     return text
 
+def install_evidence(root, operation):
+    """Retain only this session's installer diagnostics, before removal or exit."""
+    root = Path(root)
+    if not re.fullmatch(r"[0-9A-HJKMNP-TV-Z]{26}", operation):
+        raise ValueError("invalid installation operation")
+    job = root / "d/home/data/capyctl/engine-installs" / operation
+    if job.is_symlink() or not job.resolve().is_relative_to(root.resolve()):
+        raise ValueError("installation journal is a symlink or outside the session")
+    saved = root / "results/install-jobs" / operation
+    saved.mkdir(mode=0o700, parents=True, exist_ok=True)
+    previous = saved / "diagnostics.json"
+    signatures = json.loads(previous.read_text()).get("source_signatures", {}) if previous.is_file() else {}
+    for name in ("build.log", "job.json", "plan.json", "receipt.incomplete.json", "receipt.complete.json"):
+        source, target = job / name, saved / name
+        if not source.is_file() or source.is_symlink():
+            continue
+        st = source.stat()
+        signature = [st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size]
+        if target.is_file() and signatures.get(name) == signature:
+            continue
+        text = redact(source.read_text(errors="replace"),
+                      [str(root), os.environ.get("ORIGINAL_HOME", "")], [socket.gethostname()])
+        partial = target.with_name(name + ".partial")
+        partial.write_text(text)
+        partial.replace(target)
+        signatures[name] = signature
+    def document(name):
+        path = saved / name
+        return json.loads(path.read_text()) if path.is_file() else {}
+    journal = document("job.json")
+    error = journal.get("error")
+    command, basis, candidates = None, "not recorded by the feature build", []
+    log = (saved / "build.log").read_text() if (saved / "build.log").is_file() else ""
+    if error:
+        plan = document("plan.json")
+        candidates = [invocation["argv"] for invocation in plan.get("invocations", [])]
+        receipt = document("receipt.incomplete.json")
+        python = plan.get("host", {}).get("python") or {}
+        if error.startswith("command_failed") and receipt and plan.get("spec", {}).get("python") and not receipt.get("toolchain", {}).get("python") and python.get("executable"):
+            command = [python["executable"], "-I", "-S", "-B", "-c",
+                       "import sys; print('.'.join(map(str,sys.version_info[:3])))"]
+            basis = "inferred from failed measurement before Python was recorded"
+        elif "ensurepip" in log:
+            matches = [argv for argv in candidates if "venv" in argv and "-m" in argv]
+            if len(matches) == 1:
+                command, basis = matches[0], "inferred from ensurepip failure output"
+        elif re.search(r"(?m)^ERROR: (?:Could not find a version|No matching distribution)", log):
+            matches = [argv for argv in candidates if argv[1:3] == ["-m", "pip"] and "install" in argv]
+            if len(matches) == 1:
+                command, basis = matches[0], "inferred from pip resolution output"
+    status = re.search(r"exit status: (\d+)", error or "")
+    command = shlex.join(command) if command else None
+    result = {"operation_id": operation, "state": journal.get("state"), "error": error,
+              "source_present": job.is_dir(), "exit_status": int(status[1]) if status else None,
+              "failing_command": command, "command_basis": basis, "command_candidates": candidates,
+              "source_signatures": signatures,
+              "log_excerpt": log[-2000:]}
+    result["summary"] = (f"state={result['state']}; error={error}; exit_status={result['exit_status']}; "
+                         f"failing command={command or 'not recorded'} ({basis}); "
+                         f"see install-jobs/{operation}/build.log and job.json; "
+                         f"log tail: {result['log_excerpt']}").replace("\n", " ")
+    atomic_json(saved / "diagnostics.json", result)
+    return result
+
+
 
 def export(root):
     root = Path(root)
     dest = root / "export"
+    operations = root / "d/operations"
+    if operations.is_file():
+        for operation in dict.fromkeys(operations.read_text().splitlines()):
+            install_evidence(root, operation)
     dest.mkdir(mode=0o700, exist_ok=True)
     hosts = [socket.gethostname()]
     homes = [os.environ.get("ORIGINAL_HOME", ""), str(root)]
@@ -226,7 +296,7 @@ def export(root):
     cache = json.loads(cache_path.read_text()) if cache_path.exists() else {}
     for name, path in sources.items():
         st = path.stat()
-        signature = [st.st_mtime_ns, st.st_size]
+        signature = [st.st_ino, st.st_mtime_ns, st.st_size]
         target = dest / name
         prior = cache.get(name, {})
         if prior.get("source") == signature and target.is_file():
@@ -348,7 +418,7 @@ def terminate_worker(path, seconds=15):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=("init", "next", "complete", "arm", "resume", "verify", "snapshot", "export", "record", "capture-status", "pid-record", "pid-alive", "stop-worker", "assets-check", "manifest-check", "manifest-namespace", "redact", "state-check", "idle"))
+    parser.add_argument("command", choices=("init", "next", "complete", "arm", "resume", "verify", "snapshot", "export", "install-evidence", "record", "capture-status", "pid-record", "pid-alive", "stop-worker", "assets-check", "manifest-check", "manifest-namespace", "redact", "state-check", "idle"))
     parser.add_argument("root")
     parser.add_argument("args", nargs="*")
     a = parser.parse_args()
@@ -358,6 +428,9 @@ def main():
                          [os.environ.get("RENTAL_REDACT_TARGET", ""), os.environ.get("RENTAL_REDACT_TARGET", "").split("@")[-1]]), flush=True)
         return
     root = Path(a.root)
+    if a.command == "install-evidence":
+        print(json.dumps(install_evidence(root, a.args[0]), sort_keys=True))
+        return
     if a.command == "idle":
         print(idle_seconds(root))
         return

@@ -462,6 +462,53 @@ echo continued
             self.assertEqual(result.stdout.splitlines(), ["pass", "fail", "continued"])
             self.assertEqual(result.returncode, 0)
 
+    def test_failed_installation_poll_captures_the_job_command_status_and_log(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "results").mkdir()
+            operation = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+            job = root / "d/home/data/capyctl/engine-installs" / operation
+            job.mkdir(parents=True)
+            (job / "job.json").write_text('{"state":"failed","error":"command_failed: exit status: 1"}')
+            (job / "receipt.incomplete.json").write_text('{"toolchain":{"python":"3.12.12"}}')
+            (job / "plan.json").write_text(json.dumps({"invocations": [
+                {"argv": ["python", "-m", "pip", "--isolated", "install", "sglang==0.5.21"]}]}))
+            (job / "build.log").write_text("ERROR: No matching distribution found for cuda-tile==1.6.0rc5\n")
+            result = self.shell('''
+SESSION_SCRIPT="${1%/*}/session.py"
+session() { "$SESSION_PYTHON" "$SESSION_SCRIPT" "$1" "$SESSION_ROOT" "${@:2}"; }
+record() { printf '%s\\t%s\\t%s\\t%s\\n' "$@"; }
+cd_capture() { local label=$1; shift; "$@" >"$EVIDENCE/$label.out"; }
+cli() { echo '{"state":"failed","error":"command_failed"}'; }
+if cd_d_poll ''' + operation + ''' d-install installed; then exit 19; fi
+record D installation fail "$(jq -r .summary "$EVIDENCE/d-install-diagnostics.json")"
+''', root)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("-m pip", result.stdout)
+            self.assertIn("exit_status=1", result.stdout)
+            self.assertIn("inferred from pip resolution output", result.stdout)
+            self.assertTrue((root / "results/install-jobs" / operation / "build.log").is_file())
+
+    def test_exit_cancellation_has_a_short_bound_instead_of_the_installation_budget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "results").mkdir()
+            result = self.shell('''
+n=0
+cli() { n=$((n+1)); ((n < 25)) || return 91; echo '{"state":"building"}'; }
+cd_capture() { local label=$1; shift; "$@" >"$EVIDENCE/$label.out"; }
+cd_d_snapshot() { :; }
+record() { echo "$4"; }
+sleep() { SECONDS=$((SECONDS+5)); }
+cd_d_poll 01ARZ3NDEKTSV4RRFFQ69G5FAV exit-cancel cancelled || :
+echo "status_requests=$n"
+''', root)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            requests = int(result.stdout.strip().split("status_requests=")[-1])
+            self.assertLessEqual(requests, 24, "Cancellation exceeded two minutes of five-second polling")
+            self.assertIn("cancelled", result.stdout)
+
+
     def test_cleanup_refuses_a_manifest_naming_the_hosts_own_namespace(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

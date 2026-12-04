@@ -360,8 +360,8 @@ nor marks A/B completed. Its state, ledger rows and results say so plainly
 (`session_scope`), and I retain the earlier results unchanged. The driver
 rejects reuse of a full-session output directory.
 
-The recorded aggregate spend is approximately **$8.78**, leaving at most
-**$11.22** of the owner's **$20 total rental cap**. Before any continuation I
+The recorded aggregate spend is approximately **$8.89**, leaving at most
+**$11.11** of the owner's **$20 total rental cap**. Before any continuation I
 reconcile all receipts again. The new machine's spend trigger is **$11.00 or
 less**, never more than the reconciled remaining allowance, with headroom, and its
 absolute deletion deadline is **at most three hours from creation**, including
@@ -463,6 +463,34 @@ If the selected local interpreter differs, the audit reports its real version
 and the effective description hash rather than inventing interpreter facts.
 Canonical `sha256:<lowercase hex>` digests and bare lowercase hex are accepted;
 changed bytes and unknown valid digests must reach `confirmation_stale`.
+
+The description keeps wheel-only installation. It explicitly stages the
+`cuda-tile==1.6.0rc5` CPython 3.12/x86_64 wheel from NVIDIA as a hashed install
+prerequisite; its ordinary dependencies still resolve from PyPI. The NVIDIA
+artifact URL, 353300-byte size and SHA-256 are visible in the preview's downloads.
+PyPI provides only a source bootstrap for this exact dependency. Allowing that
+bootstrap instead would run `wheel_stub.buildapi`, fetching NVIDIA's wheel
+through an origin absent from the concrete download preview. Do not remove the
+wheel-only restriction just to conceal that missing artifact.
+
+Before another rental, complete dependency resolution locally with the actual
+Python 3.12.12 and Ubuntu 24.04-compatible wheel tags, not merely admission and
+early cancellation. Keep its full pip report and output. A control-flow audit
+does not prove the package graph can resolve or install.
+
+D retains each operation's `build.log`, `job.json`, `plan.json` and incomplete
+or complete receipt under `install-jobs/` in the redacted export. Terminal
+polling and exit cleanup snapshot them before uninstall; collection also
+captures them if the worker exits without a terminal row. Failed rows include
+the journal's exit status and a command inferred from available evidence.
+When this feature build did not record enough to identify the command, the row
+says so rather than treating the preview as an execution history. A product
+diagnostic fix is required before further billing: status must identify the
+failed step/command, termination status and retained log without leaking
+credentials or private host paths.
+
+Cancellation has its own one-minute polling budget, not the installation's
+hour-long deadline.
 
 ```bash
 FEATURE_COMMIT=$(cat scripts/live/rental/feature-source-commit)

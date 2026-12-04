@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import shutil
 import unittest
 from unittest.mock import patch
 
@@ -97,6 +98,100 @@ class SessionTests(unittest.TestCase):
         self.assertFalse(module.state_matches({"observed_state": "failed", "ready_instances": 0,
                                                "latest_operation": {"state": "ready"}}, "ready"))
         self.assertTrue(module.state_matches({"observed_state": "parked"}, "parked"))
+
+    def test_installation_failure_survives_removal_with_redacted_log_and_journal(self):
+        operation = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+        job = self.root / "d/home/data/capyctl/engine-installs" / operation
+        job.mkdir(parents=True)
+        python = str(self.root / "envs/tools/bin/python3")
+        pip = [str(job / "venv/bin/python"), "-m", "pip", "--isolated", "install", "sglang==0.5.21"]
+        (job / "job.json").write_text(json.dumps({"state": "failed", "error": "command_failed: exit status: 1"}))
+        (job / "plan.json").write_text(json.dumps({"host": {"python": {"executable": python}},
+            "spec": {"python": {"version": "3.12.12"}}, "invocations": [{"argv": pip}]}))
+        (job / "receipt.incomplete.json").write_text(json.dumps({"toolchain": {"python": "3.12.12"}}))
+        (job / "build.log").write_text(f"{self.root}/private\napi_key=fake-secret\nERROR: No matching distribution found for cuda-tile==1.6.0rc5\n")
+        (job / "credentials.json").write_text("must not export")
+        diagnostic = module.install_evidence(self.root, operation)
+        self.assertIn("-m pip", diagnostic["failing_command"])
+        self.assertEqual(diagnostic["command_basis"], "inferred from pip resolution output")
+        self.assertEqual(diagnostic["exit_status"], 1)
+        shutil.rmtree(job)
+        module.export(self.root)
+        saved = self.root / "export/install-jobs" / operation
+        self.assertIn("No matching distribution", (saved / "build.log").read_text())
+        self.assertIn("exit status: 1", (saved / "job.json").read_text())
+        combined = "".join(path.read_text() for path in saved.iterdir())
+        self.assertNotIn(str(self.root), combined)
+        self.assertNotIn("fake-secret", combined)
+        self.assertFalse((saved / "credentials.json").exists())
+
+    def test_installation_diagnostic_never_guesses_a_command_from_the_plan_alone(self):
+        operation = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+        job = self.root / "d/home/data/capyctl/engine-installs" / operation
+        job.mkdir(parents=True)
+        (job / "job.json").write_text('{"state":"failed","error":"command_failed: exit status: 2"}')
+        (job / "plan.json").write_text('{"invocations":[{"argv":["python","-m","venv","venv"]}]}')
+        diagnostic = module.install_evidence(self.root, operation)
+        self.assertIsNone(diagnostic["failing_command"])
+        self.assertIn("not recorded", diagnostic["summary"])
+        self.assertEqual(diagnostic["command_candidates"], [["python", "-m", "venv", "venv"]])
+
+    def test_installation_evidence_refuses_a_job_symlink_outside_the_session(self):
+        operation = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+        parent = self.root / "d/home/data/capyctl/engine-installs"
+        parent.mkdir(parents=True)
+        with tempfile.TemporaryDirectory() as external:
+            (parent / operation).symlink_to(external, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, "outside|symlink"):
+                module.install_evidence(self.root, operation)
+
+    def test_export_captures_job_logs_even_without_a_terminal_worker_row(self):
+        operation = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+        job = self.root / "d/home/data/capyctl/engine-installs" / operation
+        job.mkdir(parents=True)
+        (self.root / "d/operations").write_text(operation + "\n")
+        (job / "job.json").write_text('{"state":"cancelled","charged":false,"error":"cancelled"}')
+        (job / "build.log").write_text("last installer output\n")
+        module.export(self.root)
+        saved = self.root / "export/install-jobs" / operation
+        self.assertEqual((saved / "build.log").read_text(), "last installer output\n")
+        self.assertEqual(json.loads((saved / "job.json").read_text())["state"], "cancelled")
+
+    def test_ensurepip_failure_is_not_misattributed_to_the_later_package_install(self):
+        operation = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+        job = self.root / "d/home/data/capyctl/engine-installs" / operation
+        job.mkdir(parents=True)
+        (job / "job.json").write_text('{"state":"failed","error":"command_failed: exit status: 1"}')
+        (job / "receipt.incomplete.json").write_text('{"toolchain":{"python":"3.12.12"}}')
+        (job / "plan.json").write_text(json.dumps({"invocations": [
+            {"argv": ["python", "-B", "-m", "venv", "venv"]},
+            {"argv": ["python", "-m", "pip", "install", "sglang==0.5.21"]}]}))
+        (job / "build.log").write_text("ERROR: No matching distribution found for pip\nError: ensurepip returned non-zero exit status 1\n")
+        diagnostic = module.install_evidence(self.root, operation)
+        self.assertIn("-m venv", diagnostic["failing_command"])
+        self.assertNotIn("-m pip", diagnostic["failing_command"])
+
+    def test_atomic_journal_replacement_with_the_same_timestamp_is_not_exported_stale(self):
+        operation = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+        job = self.root / "d/home/data/capyctl/engine-installs" / operation
+        job.mkdir(parents=True)
+        (self.root / "d/operations").write_text(operation + "\n")
+        journal = job / "job.json"
+        journal.write_text('{"state":"failed","error":"command_failed: exit status: 1"}')
+        source_time = journal.stat()
+        module.export(self.root)
+        saved = self.root / "results/install-jobs" / operation / "job.json"
+        saved_time = saved.stat()
+        replacement = job / "job.next"
+        replacement.write_text('{"state":"failed","error":"command_failed: exit status: 2"}')
+        os.utime(replacement, ns=(source_time.st_atime_ns, source_time.st_mtime_ns))
+        replacement.replace(journal)
+        module.install_evidence(self.root, operation)
+        # Model a filesystem whose timestamp resolution cannot separate writes.
+        os.utime(saved, ns=(saved_time.st_atime_ns, saved_time.st_mtime_ns))
+        module.export(self.root)
+        exported = self.root / "export/install-jobs" / operation / "job.json"
+        self.assertEqual(json.loads(exported.read_text())["error"], "command_failed: exit status: 2")
 
     def test_redaction_hides_list_and_scalar_keys(self):
         text = "api_key=['private-one'], admin_token='private-two', engine_key=private-three"

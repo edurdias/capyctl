@@ -456,21 +456,32 @@ stage_c() (
     # Observational engine failures never gate the core reboot/upgrade rows.
 )
 
+cd_d_snapshot() {
+    session install-evidence "$1" >"$EVIDENCE/$2-diagnostics.json"
+}
+
 cd_d_poll() {
-    local operation=$1 label=$2 expected=$3 state i
-    for ((i=0; i<750; i++)); do
-        cd_capture "$label-$i" cli engine install status "$operation" --format json || return
+    local operation=$1 label=$2 expected=$3 state i budget=3750
+    [[ $expected != cancelled ]] || budget=60
+    local deadline=$((SECONDS + budget))
+    for ((i=0; SECONDS<deadline; i++)); do
+        cd_capture "$label-$i" cli engine install status "$operation" --format json || {
+            cd_d_snapshot "$operation" "$label"
+            return 1
+        }
         state=$(cd_json "$EVIDENCE/$label-$i.out" state) || return
         cp "$EVIDENCE/$label-$i.out" "$EVIDENCE/$label-final.json"
         case $state in
             installed|failed|cancelled|outcome_unknown|abandoned|uninstalled)
+                cd_d_snapshot "$operation" "$label" || return
                 [[ $state == "$expected" ]]
                 return
                 ;;
         esac
         sleep 5
     done
-    record D "$label" fail 'Timeout: status did not reach a terminal state within 3750 seconds'
+    cd_d_snapshot "$operation" "$label"
+    record D "$label" fail "Timeout: status did not reach $expected within the $budget-second polling budget"
     return 1
 }
 
@@ -596,6 +607,25 @@ PY
     record D strict-install blocked 'No complete independently pinned interpreter/dependency artifact lock supplied; sandbox probe is not a strict installation pass'
 }
 
+cd_d_cleanup() {
+    local rc=$1 operation
+    trap - EXIT
+    if [[ -f $ROOT/operations ]]; then
+        while IFS= read -r operation; do
+            cd_d_snapshot "$operation" "d-exit-before-$operation" || :
+            cd_capture "d-exit-cancel-$operation" cli engine install cancel "$operation" --format json || :
+            cd_d_poll "$operation" "d-exit-settled-$operation" cancelled || :
+            cd_d_snapshot "$operation" "d-exit-after-$operation" || :
+        done <"$ROOT/operations"
+    fi
+    if cd_capture d-exit-exists cli status deployment install-canary --format json; then
+        cd_capture d-exit-stop cli stop deployment install-canary || :
+        ready install-canary d-exit-stopped stopped || :
+    fi
+    role_down || :
+    exit "$rc"
+}
+
 stage_d() (
     set -Eeuo pipefail
     if [[ ! -x ${INSTALL_BIN:-} ]]; then
@@ -617,7 +647,8 @@ stage_d() (
         export CAPYCTL_INSTALL_PYTHON_EXECUTABLE="$D_ENV/bin/python3"
     fi
     export CAPYCTL_INSTALL_PYTHON_VERSION=3.12.12
-    trap 'rc=$?; trap - EXIT; if [[ -f $ROOT/operations ]]; then while IFS= read -r operation; do cd_capture "d-exit-cancel-$operation" cli engine install cancel "$operation" --format json || :; cd_d_poll "$operation" "d-exit-settled-$operation" cancelled || :; done <"$ROOT/operations"; fi; if cd_capture d-exit-exists cli status deployment install-canary --format json; then cd_capture d-exit-stop cli stop deployment install-canary || :; ready install-canary d-exit-stopped stopped || :; fi; role_down || :; exit "$rc"' EXIT
+    export CAPYCTL_INSTALL_TOOL_DIRECTORIES="$CUDA_HOME/bin:$SESSION_ROOT/cuda-env/bin:/usr/bin:/bin"
+    trap 'cd_d_cleanup "$?"' EXIT
     cd_capture d-binary sha256sum "$BIN"
     cd_capture d-version "$BIN" --version
     cd_capture d-python "$CAPYCTL_INSTALL_PYTHON_EXECUTABLE" -c 'import sys; print(sys.version); assert sys.version_info[:3] == (3, 12, 12)'
@@ -682,7 +713,8 @@ stage_d() (
         return 1
     fi
     if ! cd_d_poll "$operation" d-install installed; then
-        record D installation fail 'Confirmed installation did not finish installed; inspect actual job result'
+        cd_d_snapshot "$operation" d-install
+        record D installation fail "$(jq -r .summary "$EVIDENCE/d-install-diagnostics.json")"
         return 1
     fi
     jq -e '[.. | objects | select(has("registration_available")) | .registration_available] | any(. == true)' "$EVIDENCE/d-install-final.json" >/dev/null
