@@ -1486,7 +1486,7 @@ impl Worker {
         let (owner, manifest) = if let Some(owner) = resume {
             // Only a verified deletion can checkpoint this identity outside
             // the tree. The job, receipt and lock inside it may already be gone.
-            if root_id != owner.root || parent_id != owner.parent {
+            if !owner.root.matches(root_id) || !owner.parent.matches(parent_id) {
                 return Err(Error::refuse("uninstall_root_changed"));
             }
             (owner.clone(), None)
@@ -1571,7 +1571,7 @@ impl Worker {
         })
     }
     pub fn uninstall(&self, operation: &str, confirmed: &str, usage: &Usage) -> Result<()> {
-        self.remove_confirmed(operation, confirmed, usage, None, |_| Ok(()))
+        self.remove_confirmed(operation, confirmed, usage, None, |_, _| Ok(()))
     }
 
     fn remove_confirmed(
@@ -1580,7 +1580,7 @@ impl Worker {
         confirmed: &str,
         usage: &Usage,
         resume: Option<&RemovalOwner>,
-        begin: impl FnOnce(&RemovalOwner) -> Result<()>,
+        begin: impl FnOnce(&RemovalOwner, &safe_fs::Directory) -> Result<()>,
     ) -> Result<()> {
         token(operation)?;
         let root = safe_fs::Directory::open(&self.host.install_root)
@@ -1606,7 +1606,7 @@ impl Worker {
                 Error::Refused(_) => error,
                 _ => Error::refuse(format!("uninstall_preflight_failed: {error}")),
             })?;
-        begin(&plan.owner)?;
+        begin(&plan.owner, &root)?;
         drop(plan);
         root.remove_installation(Path::new(operation), &dir)
             .map_err(|e| {
