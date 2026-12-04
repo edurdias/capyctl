@@ -1702,7 +1702,9 @@ Added standalone/remote role boundaries, per-host agents and head-only ingress, 
 
 ### Later amendments
 
-- 2026-12-03, [ADR 0038 amendment](design/adr/0038-tensorrt-llm-engine.md) (owner decision): TensorRT-LLM is not supported in 0.2.x and will be removed in the next minor release; the retained implementation, refusal code, exit statuses and saved-profile removal remedy stay unchanged (§1.1 R01, §9.4, §20 T49).
+- 2026-12-03, [ADR 0038 removal amendment](design/adr/0038-tensorrt-llm-engine.md#amendment-removal-in-030-owner-decision-2026-12-03) (0.3.0): remove the built-in TensorRT-LLM implementation and its live qualification rows. Saved profiles remain readable and removable. Saved deployments still list, but cannot start or reserve resources (§1.1 R01, §9.4, §20 T68).
+
+- 2026-12-03, [ADR 0038 amendment](design/adr/0038-tensorrt-llm-engine.md) (0.2.x): keep TensorRT-LLM out of the release, with the named refusal, exit 5 and saved-profile removal command (§1.1 R01, §9.4, historical T49).
 
 - 2026-12-02, [ADR 0036 amendment](design/adr/0036-embeddings.md#amendment--2026-12-02-no-deployment-certification-status) (owner decision): embeddings deployments have no certified or uncertified status in text, JSON or the management API (§15.1, T47). The guide names live-row engine versions and names a model and engine pair once its rows pass; rows have begun, and none has passed all its rows yet (§20).
 

@@ -992,6 +992,7 @@ fn switch_failure(fault: capyctl_controller::LifecycleFault) -> ConfigurationFai
     match fault {
         L::NotFound(_) => ConfigurationFailure::NotFound,
         L::Conflict(_) => ConfigurationFailure::LifecycleConflict,
+        L::RemovedEngine(error) => error.into(),
         // Nothing fits even after releasing every eligible READY instance;
         // the reason names the instance and each host's shortfall (owner
         // decision 2026-09-25).

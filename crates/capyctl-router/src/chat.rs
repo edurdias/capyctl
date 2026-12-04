@@ -1089,6 +1089,7 @@ fn err(code: &str, message: &str) -> (StatusCode, Json<serde_json::Value>) {
             "queue_full" => StatusCode::TOO_MANY_REQUESTS,
             "request_too_large" => StatusCode::PAYLOAD_TOO_LARGE,
             "unsupported" => StatusCode::NOT_IMPLEMENTED,
+            capyctl_config::registration::RETIRED_ENGINE_CODE => StatusCode::BAD_REQUEST,
             "insufficient_resources" => StatusCode::TOO_MANY_REQUESTS,
             "conflict" => StatusCode::CONFLICT,
             // SPEC §10 (owner decision 2026-09-25): an operator's stop is not
@@ -1126,6 +1127,10 @@ pub(crate) fn map_controller(
     match e {
         F::NotFound(d) => err("unknown_model", &format!("deployment {d} vanished")),
         F::Blocked(m) => err("insufficient_resources", &format!("admission blocked: {m}")),
+        F::RemovedEngine(error) => err(
+            capyctl_config::registration::RETIRED_ENGINE_CODE,
+            &error.detail,
+        ),
         F::Stopped(m) => err("deployment_stopped", &m),
         F::Inactive(m) => err("deployment_inactive", &m),
         F::Conflict(m) => err("conflict", &m),

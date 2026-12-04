@@ -1295,6 +1295,39 @@ fn fixed_share_capacity_refusal_is_a_policy_refusal() {
     }
 }
 
+// T68 (ADR 0038): an older host may return the release refusal or have a
+// journaled launch referring to a removed profile. Decoding grants no launch.
+#[test]
+fn historical_tensorrt_refusals_and_launch_commands_still_decode() {
+    let reason = "engine_unavailable_in_release:tensorrt_llm";
+    assert!(capyctl_protocol::execution::is_policy_refusal(reason));
+    assert!(capabilities::server_takes_refusal(
+        &capabilities::server_capabilities(),
+        reason,
+    ));
+
+    let MemberAction::LaunchSingle(mut plan) = launch(true, true) else {
+        unreachable!()
+    };
+    let mut document: serde_json::Value = serde_json::from_str(&plan.deployment_config).unwrap();
+    document.as_object_mut().unwrap().remove("engine");
+    document["runtime_profile"] = serde_json::json!("tensorrt-llm");
+    plan.profile_name = "tensorrt-llm".into();
+    plan.deployment_config = document.to_string();
+    let encoded = wire(MemberAction::LaunchSingle(plan), 0);
+    let decoded = MemberCommand::try_from(pb::ServerToAgent {
+        msg: Some(pb::server_to_agent::Msg::ExecuteMember(encoded)),
+    })
+    .unwrap();
+    decoded.verify_digest().unwrap();
+    let MemberAction::LaunchSingle(plan) = decoded.action else {
+        unreachable!()
+    };
+    let document: serde_json::Value = serde_json::from_str(&plan.deployment_config).unwrap();
+    assert_eq!(plan.profile_name, "tensorrt-llm");
+    assert_eq!(document["runtime_profile"], "tensorrt-llm");
+}
+
 // T16 T26 T34 (ADR 0035 §8 / SPEC §7.2): diagnostics never gate placement
 // or commands, and old servers skip their additive fields.
 #[test]

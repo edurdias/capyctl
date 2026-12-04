@@ -32,6 +32,10 @@ pub enum LifecycleFault {
     #[error("blocked: {0}")]
     Blocked(String),
 
+    /// A saved profile cannot run in this release, regardless of capacity.
+    #[error(transparent)]
+    RemovedEngine(capyctl_config::ConfigError),
+
     /// SPEC §6.3: an operator stopped the deployment (or every instance of it),
     /// and inference must not undo that. Not a capacity refusal: nothing is
     /// queued and waiting does not help; the operator starts it again.
@@ -181,8 +185,8 @@ impl From<LifecycleError> for LifecycleFault {
             // ADR 0014 §7 (WE3): a digest still being measured clears on its
             // own; a checkpoint known not to match needs the operator.
             LifecycleError::CheckpointDigestPending => Self::Unavailable(text),
+            LifecycleError::RemovedEngine(error) => Self::RemovedEngine(error),
             LifecycleError::CheckpointMismatch
-            | LifecycleError::RemovedEngine(_)
             | LifecycleError::CheckpointUnusable(_)
             | LifecycleError::CheckpointUnusableConfig(_) => Self::Blocked(text),
             // ADR 0008: a source still materializing clears on its own; one

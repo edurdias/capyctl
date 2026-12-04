@@ -655,8 +655,9 @@ fn starting_owners(
     let mut owners = BTreeMap::new();
     for raw in rows {
         let plan: Plan = decode(&raw)?;
-        let e = decode_effective_snapshot(&plan.effective_json)
-            .map_err(|_| LifecycleError::CorruptStoredData)?;
+        let Some(e) = schedulable_snapshot(&plan.effective_json)? else {
+            continue; // Keep the full ledger charge; never forecast Ready.
+        };
         owners.insert(plan.owner(), steady(tx, &plan, &e)?);
     }
     Ok(owners)

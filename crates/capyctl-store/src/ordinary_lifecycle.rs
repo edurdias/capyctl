@@ -759,6 +759,24 @@ fn residency_name(residency: capyctl_config::effective::Residency) -> &'static s
     }
 }
 
+/// Whole-store scheduling scans must not deserialize a retired engine, but
+/// must still fail closed on malformed snapshots of a supported engine.
+fn schedulable_snapshot(raw: &str) -> Result<Option<EffectiveDeployment>, LifecycleError> {
+    match decode_effective_snapshot(raw) {
+        Ok(effective) => Ok(Some(effective)),
+        Err(_) => {
+            let snapshot: serde_json::Value = decode(raw)?;
+            if snapshot["profile"]["engine"].as_str()
+                == Some(capyctl_config::registration::RETIRED_ENGINE)
+            {
+                Ok(None)
+            } else {
+                Err(LifecycleError::CorruptStoredData)
+            }
+        }
+    }
+}
+
 /// Frozen deployments outlive native adapters. Only their saved discriminator
 /// and declarative profile name are needed to explain why they cannot start.
 pub(crate) fn retired_profile(
@@ -768,13 +786,24 @@ pub(crate) fn retired_profile(
 ) -> rusqlite::Result<Option<capyctl_config::ConfigError>> {
     use capyctl_config::registration::{removed_engine, RETIRED_ENGINE};
     conn.query_row(
-        "SELECT COALESCE(json_extract(s.config_json,'$.runtime_profile'), json_extract(s.config_json,'$.engine'), '<name>')
+        "SELECT COALESCE(json_extract(h.source_json,'$.runtime_profile'),NULLIF(json_extract(s.config_json,'$.runtime_profile'),?3))
          FROM effective_revisions e JOIN deployments d ON d.id=e.deployment_id
+         LEFT JOIN host_effective_revisions h ON h.deployment_id=e.deployment_id AND h.revision=e.revision
+           AND h.host_id=json_extract(e.effective_json,'$.host.name') AND h.outcome='resolved'
          LEFT JOIN managed_configuration_sources s ON s.deployment_id=e.deployment_id AND s.revision=e.revision
          WHERE e.deployment_id=?1 AND e.revision=COALESCE(?2,d.revision)
          AND CASE WHEN json_valid(e.effective_json) THEN json_extract(e.effective_json,'$.profile.engine') END=?3",
         params![deployment, revision, RETIRED_ENGINE],
-        |row| Ok(removed_engine(&row.get::<_, String>(0)?)),
+        |row| Ok(match row.get::<_, Option<String>>(0)? {
+            Some(name) => removed_engine(&name),
+            // Revisions from before sources were retained have no profile
+            // name. Never suggest removing a family or a guessed name.
+            None => capyctl_config::ConfigError::new(
+                capyctl_config::ConfigErrorCode::EngineUnavailableInRelease,
+                "profile.engine",
+                "TensorRT-LLM is not supported; this revision did not retain the profile name. Use `capyctl engine list` to identify the saved profile.",
+            ),
+        }),
     ).optional()
 }
 

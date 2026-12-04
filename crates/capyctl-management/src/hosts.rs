@@ -236,12 +236,12 @@ struct EngineRow<'a> {
 /// ADR 0018: the engines row, one shape for every role.
 fn engine_row(row: EngineRow<'_>) -> serde_json::Value {
     let profile = row.profile;
-    let engine = profile["engine"].as_str().unwrap_or("unknown").to_owned();
+    let engine = profile["engine"].as_str().unwrap_or("unknown");
     use capyctl_config::{
         engine_policy::Engine,
         registration::{listed_custom, listed_version},
     };
-    let kind = Engine::from_name(&engine);
+    let kind = Engine::from_name(engine);
     // ADR 0029 §2: a llama.cpp row shows its `<version>+<commit>` fingerprint.
     let version = listed_version(
         kind,
@@ -266,11 +266,6 @@ fn engine_row(row: EngineRow<'_>) -> serde_json::Value {
         // launch uses.
         "lmcache": lmcache_view(row.host_lmcache, kind, &version, profile),
     });
-    if let Some(error) =
-        capyctl_config::registration::retired_profile_error(row.profile_name, Some(&engine))
-    {
-        row_value["notes"] = serde_json::json!([error.detail]);
-    }
     if kind == Some(Engine::Custom) {
         if let Some(object) = row_value.as_object_mut() {
             object.extend(custom_engine_view(profile));

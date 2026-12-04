@@ -277,6 +277,10 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     reason: 'This engine installation does not support the requested setup.',
     action: 'Choose a supported engine installation or change the requested settings.',
   },
+  'engine_unavailable_in_release:tensorrt_llm': {
+    reason: 'CapyCTL removed TensorRT-LLM in 0.3.0.',
+    action: 'Choose a supported profile for the deployment. To remove the old profile, use the command in Details or edit the host document if it was declared there.',
+  },
   host_admin_busy: {
     reason: 'The host is busy with other configuration changes.',
     action: 'Wait for those changes to finish, refresh the host’s details, then try again.',
@@ -736,6 +740,7 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
 // Every code the router envelope carries today
 // (crates/capyctl-router/src/chat.rs `err` and lib.rs `err_json`).
 export const ROUTER_REFUSALS: Record<string, Refusal> = {
+  'engine_unavailable_in_release:tensorrt_llm': MANAGEMENT_REFUSALS['engine_unavailable_in_release:tensorrt_llm'],
   deadline_exceeded: {
     reason: 'The request passed its deadline before the answer finished.',
     action: 'The engine may still be working; check the model’s status before deciding whether to send another request.',

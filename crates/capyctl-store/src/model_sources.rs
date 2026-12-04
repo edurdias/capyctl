@@ -255,32 +255,31 @@ impl crate::Store {
     /// (pending, downloading, or failed with a retryable reason), oldest first.
     pub fn pending_model_sources(&self) -> Result<Vec<PendingSource>> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred)?;
-        let rows: Vec<(String, i64, i64, String, String)> = tx
-            .prepare("SELECT s.deployment_id,s.revision,COALESCE((SELECT i.generation FROM deployment_instances i WHERE i.deployment_id=s.deployment_id AND i.host_id=s.host_id AND i.generation IS NOT NULL ORDER BY i.generation DESC LIMIT 1),d.current_generation),s.host_id,s.source_key FROM model_sources s JOIN deployments d ON d.id=s.deployment_id AND d.revision=s.revision WHERE s.state<>'verified' AND NOT (s.state='failed' AND s.terminal=1) ORDER BY s.updated_at_ms,s.deployment_id LIMIT 256")?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        rows.into_iter()
-            .map(|(deployment_id, revision, generation, host_id, source_key)| {
-                let raw: String = tx
-                    .query_row(
-                        "SELECT effective_json FROM effective_revisions WHERE deployment_id=?1 AND revision=?2",
-                        params![deployment_id, revision],
-                        |r| r.get(0),
-                    )
-                    .optional()?
-                    .ok_or(ModelSourceError::NotFound)?;
-                let effective = capyctl_config::effective::decode_effective_snapshot(&raw)
-                    .map_err(|_| ModelSourceError::CorruptStoredData)?;
+        let mut statement = tx.prepare(
+            "SELECT s.deployment_id,s.revision,COALESCE((SELECT i.generation FROM deployment_instances i
+                 WHERE i.deployment_id=s.deployment_id AND i.host_id=s.host_id AND i.generation IS NOT NULL
+                 ORDER BY i.generation DESC LIMIT 1),d.current_generation),s.host_id,s.source_key,e.effective_json
+             FROM model_sources s JOIN deployments d ON d.id=s.deployment_id AND d.revision=s.revision
+             JOIN effective_revisions e ON e.deployment_id=d.id AND e.revision=d.revision
+             WHERE s.state<>'verified' AND NOT (s.state='failed' AND s.terminal=1)
+               AND CASE WHEN json_valid(e.effective_json) THEN json_extract(e.effective_json,'$.profile.engine') END IS NOT ?1
+             ORDER BY s.updated_at_ms,s.deployment_id LIMIT 256",
+        )?;
+        let rows =
+            statement.query_and_then([capyctl_config::registration::RETIRED_ENGINE], |r| {
                 Ok(PendingSource {
-                    deployment_id,
-                    revision,
-                    generation,
-                    host_id,
-                    source_key,
-                    effective,
+                    deployment_id: r.get(0)?,
+                    revision: r.get(1)?,
+                    generation: r.get(2)?,
+                    host_id: r.get(3)?,
+                    source_key: r.get(4)?,
+                    effective: capyctl_config::effective::decode_effective_snapshot(
+                        &r.get::<_, String>(5)?,
+                    )
+                    .map_err(|_| ModelSourceError::CorruptStoredData)?,
                 })
-            })
-            .collect()
+            })?;
+        rows.collect()
     }
 
     /// Record a host's answer about one of a revision's sources. A host with

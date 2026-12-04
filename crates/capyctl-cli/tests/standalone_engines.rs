@@ -431,6 +431,29 @@ async fn unavailable_profiles_are_skipped_at_start_and_reload() {
             "{body}"
         );
         assert_eq!(std::fs::read(&path).unwrap(), before);
+        if kind == capyctl_config::registration::RETIRED_ENGINE {
+            // T68: removing a skipped registration republishes its diagnostic
+            // source even though the set of runnable profiles has not changed.
+            let removed = capyctl_cli::engine::execute_in(
+                &capyctl_cli::grammar::Command::EngineRemove {
+                    name: "future".into(),
+                    drain: false,
+                    yes: true,
+                },
+                Some(&document),
+                state.path(),
+                &|key| (key == "HOME").then(|| state.path().display().to_string()),
+            )
+            .await
+            .unwrap();
+            assert_eq!(removed["published"], "published", "{removed}");
+            let (_, body) = deploy(&app, state.path(), "m", "future").await;
+            assert_eq!(body["error"]["code"], "profile_not_published", "{body}");
+            assert!(deploy(&app, state.path(), "working", "only")
+                .await
+                .0
+                .is_success());
+        }
         let _ = app.shutdown().await;
     }
 }

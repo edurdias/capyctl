@@ -164,6 +164,9 @@ const CANCELLING: &str = "FROM request_lease_cancellations c
 /// instance's own, else the deployment's), as resolved on its host when it
 /// was, names a custom engine without an idle signal or an unknown engine.
 pub(crate) fn lane_without_idle_signal(deployment: &str, index: &str) -> String {
+    use capyctl_config::engine_policy::Engine;
+    static ENGINES: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| Engine::ALL.map(Engine::name).join("','"));
     let chosen = "COALESCE(nh.effective_json,ne.effective_json)";
     format!(
         "EXISTS(SELECT 1 FROM deployment_instances ni JOIN deployments nd ON nd.id=ni.deployment_id
@@ -171,9 +174,10 @@ pub(crate) fn lane_without_idle_signal(deployment: &str, index: &str) -> String 
            LEFT JOIN host_effective_revisions nh ON nh.deployment_id=nd.id AND nh.revision=COALESCE(ni.revision,nd.revision)
              AND nh.host_id=ni.host_id AND nh.outcome='resolved'
           WHERE ni.deployment_id={deployment} AND ni.instance_index={index}
-            AND CASE WHEN json_valid({chosen}) THEN json_extract({chosen},'$.profile.engine') NOT IN ('vllm','sglang','tensorfold','llamacpp','custom')
+            AND CASE WHEN json_valid({chosen}) THEN json_extract({chosen},'$.profile.engine') NOT IN ('{}')
                   OR (json_extract({chosen},'$.profile.engine')='custom'
-                  AND json_type({chosen},'$.profile.custom.manifest.idle') IS NULL) ELSE 0 END)"
+                  AND json_type({chosen},'$.profile.custom.manifest.idle') IS NULL) ELSE 0 END)",
+        *ENGINES
     )
 }
 

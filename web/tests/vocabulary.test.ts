@@ -62,6 +62,7 @@ const MANAGEMENT_CODES = [...new Set([
   'host_upgrade_required',
   'outcome_unknown',
   'fixed_share_memory_total_changed',
+  'engine_unavailable_in_release:tensorrt_llm',
   'llamacpp_split_memory_unsupported',
   'host_capability_missing:engine_install_v1',
   'server_capability_missing:engine_install_v1',
@@ -84,6 +85,7 @@ const ROUTER_CODES = [
   'cache_salt_unsupported',
   'api_mismatch',
   'unsupported',
+  'engine_unavailable_in_release:tensorrt_llm',
   'insufficient_resources',
   'conflict',
   'deployment_stopped',
@@ -205,6 +207,18 @@ describe('refusal vocabulary', () => {
     expect(MANAGEMENT_REFUSALS[code]?.action).toBeTruthy();
   });
 
+  // T68: keep the server's profile-specific command alongside the remedy.
+  it('explains a removed engine without suggesting a retry', () => {
+    const message = 'TensorRT-LLM is not supported; remove this profile with `capyctl engine remove old-gpu`';
+    const text = describeRefusal(parseError(400, {
+      api_version: '1',
+      error: { code: 'engine_unavailable_in_release:tensorrt_llm', message, retryable: false, operation_id: null, details: {} },
+    }));
+    expect(text.reason).toContain('removed TensorRT-LLM in 0.3.0');
+    expect(text.action).toContain('Choose a supported profile');
+    expect(text.action).not.toMatch(/retry|try again/i);
+    expect(text.details).toBe(message);
+  });
 
   // T14 T44 / issue #337: actual no-budget check and selected-GGUF sizing
   // diagnostics, not a fabricated invalid_config message or generic fallback.

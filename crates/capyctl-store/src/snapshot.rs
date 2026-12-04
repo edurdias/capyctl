@@ -95,9 +95,9 @@ pub struct DeploymentSnapshot {
     pub desired_instances: u32,
     /// ADR 0013 §6: instances whose derived state is `ready`. Additive.
     pub ready_instances: u32,
-    /// ADR 0013 §6: `degraded` when at least one instance is READY but fewer
-    /// than the desired count (declared, less operator-stopped instances) are.
-    /// Additive.
+    /// `degraded` when some but not all desired instances are Ready (ADR 0013
+    /// §6); the named engine refusal when this release cannot activate the
+    /// revision.
     pub conditions: Vec<&'static str>,
     /// ADR 0013 §6: every instance: index, placement, generation, derived state,
     /// reservation owner and its own development-control mark. Additive.
@@ -1004,6 +1004,13 @@ impl Store {
         let deployments_sql = format!("SELECT d.id,d.name,d.kind,d.route_model_id,d.revision,d.current_generation,d.desired_state,{},d.admission_enabled,d.dispatch_enabled,d.suspended,e.fingerprint,{},{},{},COALESCE({},{}),{},(SELECT 'engine configuration not carried forward by the upgrade: '||substr(m.diagnostic,1,1024)||'; stop the deployment and replace its configuration with an engine_config' FROM engine_config_migrations m WHERE m.deployment_id=d.id AND m.revision=d.revision AND m.outcome='refused'),(SELECT n.instances FROM deployment_revision_instances n WHERE n.deployment_id=d.id AND n.revision=d.revision) FROM deployments d LEFT JOIN effective_revisions e ON e.deployment_id=d.id AND e.revision=d.revision WHERE d.kind!='deleted' ORDER BY d.id",
             OBSERVED_STATE, effective_text("$.profile.engine"), effective_text("$.profile.security.deep_park"), effective_text("$.profile.security.deep_park_source"), effective_bool("$.engine_config.enable_sleep_mode"), effective_bool("$.profile.launch_settings.enable_sleep_mode"), effective_text("$.residency"));
         let deployments = budget.read(&tx, &deployments_sql, |r| {
+            let engine: Option<String> = r.get(12)?;
+            let conditions =
+                if engine.as_deref() == Some(capyctl_config::registration::RETIRED_ENGINE) {
+                    vec![capyctl_config::registration::RETIRED_ENGINE_CODE]
+                } else {
+                    Vec::new()
+                };
             Ok(DeploymentSnapshot {
                 id: r.get(0)?,
                 name: r.get(1)?,
@@ -1018,7 +1025,7 @@ impl Store {
                 suspended: boolean(r, 10)?,
                 effective_fingerprint: r.get(11)?,
                 development_controls: from_stored(
-                    r.get(12)?,
+                    engine,
                     r.get(13)?,
                     r.get(14)?,
                     r.get(15)?,
@@ -1029,7 +1036,7 @@ impl Store {
                 model_sources: Vec::new(),
                 desired_instances: r.get::<_, Option<u32>>(18)?.unwrap_or(0),
                 ready_instances: 0,
-                conditions: Vec::new(),
+                conditions,
                 instances: Vec::new(),
                 hosts: Vec::new(),
                 timeouts: None,

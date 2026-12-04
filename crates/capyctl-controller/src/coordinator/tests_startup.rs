@@ -211,6 +211,18 @@ async fn t68_a_saved_revision_is_refused_without_disabling_other_engines() {
         InitializeStatus::Completed
     );
     assert_eq!(built.load(Ordering::SeqCst), 1);
+    // Older revisions did not keep per-host sources. A family selector in
+    // the submitted config is not proof of the registration's name.
+    let db = rusqlite::Connection::open(dir.path().join("srv.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE host_effective_revisions SET source_json=NULL WHERE deployment_id=?1",
+        [&held.deployment_id],
+    )
+    .unwrap();
+    db.execute("UPDATE managed_configuration_sources SET config_json=json_set(json_remove(config_json,'$.runtime_profile'),'$.engine','tensorrt-llm') WHERE deployment_id=?1", [&held.deployment_id]).unwrap();
+    let refusal = w.start(&held, 60_000).err().unwrap().to_string();
+    assert!(refusal.contains("capyctl engine list"), "{refusal}");
+    assert!(!refusal.contains("capyctl engine remove"), "{refusal}");
     w.shutdown().await.unwrap();
 }
 

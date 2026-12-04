@@ -4,4 +4,4 @@ For SPEC R01/T68 and the 2026-12-03 amendment to ADR 0038, I removed the built-i
 
 # Release note: Changes
 
-- TensorRT-LLM is no longer a built-in engine. Starting a saved deployment that uses it reports `engine_unavailable_in_release:tensorrt_llm` (exit 5) without starting the engine. Use `capyctl engine remove <name>` to remove a registered profile, or remove an inline profile from the host document. Select a supported profile before starting that deployment.
+- TensorRT-LLM is no longer a built-in engine. Standalone and server can open a store with saved TensorRT-LLM deployments and run other deployments. Starting, switching to or activating a retired revision reports `engine_unavailable_in_release:tensorrt_llm` (CLI exit 5). Use the registered profile name in the diagnostic to remove it, or edit the host document if the profile was declared there. If the revision predates saved profile names, `capyctl engine list` identifies the registered profiles. Select a supported profile before starting the deployment again.

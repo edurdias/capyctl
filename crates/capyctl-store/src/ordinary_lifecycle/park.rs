@@ -1522,6 +1522,9 @@ impl crate::Store {
                 .map(|r| r.0)
                 .collect(),
         };
+        if !targets.is_empty() {
+            Self::check_engine_support(&tx, deployment, expected_revision)?;
+        }
         let mut first: Option<ResidencyReceipt> = None;
         for instance in targets {
             match accept_instance(

@@ -246,9 +246,11 @@ impl crate::Store {
                  JOIN effective_revisions e ON e.deployment_id=d.id AND e.revision=d.revision
                  LEFT JOIN managed_configuration_sources s ON s.deployment_id=d.id AND s.revision=d.revision
                  LEFT JOIN deployment_revision_instances i ON i.deployment_id=d.id AND i.revision=d.revision
-                 WHERE d.kind<>?1 ORDER BY d.created_at,d.id",
+                 WHERE d.kind<>?1
+                   AND CASE WHEN json_valid(e.effective_json) THEN json_extract(e.effective_json,'$.profile.engine') END IS NOT ?2
+                 ORDER BY d.created_at,d.id",
             )?
-            .query_map([crate::delete::DELETED_KIND], |r| {
+            .query_map([crate::delete::DELETED_KIND, capyctl_config::registration::RETIRED_ENGINE], |r| {
                 Ok((
                     r.get(0)?,
                     r.get(1)?,
