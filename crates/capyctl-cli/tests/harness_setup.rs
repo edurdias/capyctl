@@ -247,6 +247,13 @@ async fn configure_both_harnesses_and_remove() {
         assert_eq!(preview["key_action"], "create");
         assert!(!dir.exists());
         let report = f.ok(&[h, "--yes", "--make-default", "parked", "--json"]);
+        let joined = report["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == "parked")
+            .unwrap();
+        assert_eq!(joined["deployment_id"], "d");
         let key_name = report["key_name"].as_str().unwrap();
         assert_eq!(key_name.len(), h.len() + 7);
         assert!(key_name
