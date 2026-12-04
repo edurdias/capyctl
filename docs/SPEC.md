@@ -1134,6 +1134,9 @@ Authenticated management resources are `POST /management/v1/hosts/{host}/engine-
 
 After success, status prints the exact `capyctl engine add PATH --name NAME` handoff and explains the existing deployment approvals; it MUST NOT run the command. Adding a completed managed result attaches receipt provenance alongside, never instead of, its measured fingerprint. Manual registration remains unchanged. Profile removal never deletes installation bytes. Uninstall rechecks registered profiles, active or uncertain processes, and retained deployment bindings from authoritative usage before deleting only receipt-owned files. The build has its own host memory owner and disk charge, never evicts models, and refuses with the accounting reason when current policy, observations or capacity cannot admit it. Uncertainty retains its reservation until verified end evidence.
 
+An uninstall preview reports the entry count, apparent bytes, top-level directories and receipt identity. It gives the digest and host path of the full inventory rather than transferring every path. Confirmation MUST recheck the complete inventory before deleting anything; a changed digest requires fresh consent.
+A different filesystem mounted inside the installation MUST NOT be traversed. After interrupted removal, a fresh preview and confirmation can remove what remains of the original directory. The host retains the installation's identity and the role retains its accounting fence until absence is verified.
+
 > **Amended by [ADR 0046](design/adr/0046-desktop-status.md)** (owner decision 2026-12-02; not part of 0.2.0).
 
 `GET /management/v1/desktop/status` and `capyctl desktop status` add an

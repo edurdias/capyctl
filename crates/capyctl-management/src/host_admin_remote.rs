@@ -404,13 +404,19 @@ fn install_transport(
         let host = host.clone();
         Box::pin(async move {
             online(&sessions, &host)?;
+            let timeout = match body["action"].as_str() {
+                Some("uninstall_preview" | "uninstall") => {
+                    capyctl_protocol::UNINSTALL_CONTROL_TIMEOUT
+                }
+                _ => READ_DEADLINE,
+            };
             let reply = request(
                 &sessions,&host,
                 Op::EngineInstall(pb::EngineInstallControl {
                     request_json: body.to_string(),
                     usage_json: serde_json::to_string(&usage).map_err(|_| internal())?,
                 }),
-                READ_DEADLINE,
+                timeout,
             ).await.map_err(|reason| Failure {
                 code:reason.code().to_owned(),
                 message: if reason.code().starts_with("host_capability_missing") {

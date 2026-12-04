@@ -318,6 +318,108 @@ async fn uncertain_status_retains_fence_and_tombstone_finishes_it() {
         .is_err());
 }
 
+#[tokio::test] // T58: fresh host consent continues under the original removal claim.
+async fn interrupted_uninstall_retains_accounting_until_resumed_removal_finishes() {
+    let (_temp, owner) = owner();
+    let (_tasks, inspections) = inspections();
+    policy(&owner);
+    let id = "build-a";
+    let directory = PathBuf::from("/installs/build-a");
+    let first = "a".repeat(64);
+    let fresh = "b".repeat(64);
+    admit(
+        owner.clone(),
+        "host-a".into(),
+        json!({"operation_id":id,"limits":{"memory":300,"disk":1000}}),
+        json!({"memory_total":1000,"memory_available":1000,"disk_available":10000}),
+        &inspections,
+    )
+    .await
+    .unwrap();
+    settle(
+        owner.clone(),
+        "host-a".into(),
+        json!({"operation_id":id,"state":"installed","charged":false,"disk_bytes":42}),
+        &inspections,
+    )
+    .await
+    .unwrap();
+    owner
+        .lock()
+        .unwrap()
+        .store()
+        .claim_engine_uninstall("host-a", id, &directory, &first)
+        .unwrap();
+    let host_claim = format!("sha256:{first}");
+    let new_digest = fresh.clone();
+    let transport: Transport = Arc::new(move |r, _| {
+        let response = match r["action"].as_str().unwrap() {
+            "status" | "reconcile_uninstall" => {
+                json!({"operation_id":id,"state":"outcome_unknown","uninstall_pending":true,"charged":true})
+            }
+            "resolve" => json!({"directory":directory, "uninstall_claim":host_claim}),
+            "uninstall_preview" => json!({"operation_id":id,"digest":new_digest,"entry_count":2}),
+            "uninstall" => {
+                assert_eq!(r["digest"], new_digest);
+                json!({"operation_id":id,"state":"uninstalled","charged":false,"disk_bytes":0})
+            }
+            _ => panic!("unexpected request"),
+        };
+        Box::pin(async move { Ok(response) })
+    });
+    // An old build completion must not lower the disk charge mid-removal.
+    settle(
+        owner.clone(),
+        "host-a".into(),
+        json!({"operation_id":id,"state":"installed","charged":false,"disk_bytes":0}),
+        &inspections,
+    )
+    .await
+    .unwrap();
+    let request = |body| {
+        execute(
+            owner.clone(),
+            "host-a".into(),
+            body,
+            transport.clone(),
+            &inspections,
+        )
+    };
+    let preview = request(json!({"action":"uninstall_preview","operation_id":id}))
+        .await
+        .unwrap();
+    assert_eq!(preview["digest"], fresh);
+    {
+        let guard = owner.lock().unwrap();
+        assert_eq!(
+            guard
+                .store()
+                .pending_engine_uninstall_digest("host-a", id)
+                .unwrap()
+                .as_deref(),
+            Some(first.as_str())
+        );
+        assert_eq!(
+            guard.store().engine_install_charges("host-a").unwrap()[0].disk,
+            42
+        );
+    }
+    request(json!({"action":"uninstall","operation_id":id,"digest":fresh,"confirm_name":id}))
+        .await
+        .unwrap();
+    let guard = owner.lock().unwrap();
+    assert!(guard
+        .store()
+        .pending_engine_uninstalls("host-a")
+        .unwrap()
+        .is_empty());
+    assert!(guard
+        .store()
+        .engine_install_charges("host-a")
+        .unwrap()
+        .is_empty());
+}
+
 // T58: definitive uninstall refusals release the claim, transport uncertainty
 // retains it, and a verified removal leaves the deleted directory fenced.
 #[tokio::test]

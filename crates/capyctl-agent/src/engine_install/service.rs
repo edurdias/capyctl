@@ -23,6 +23,7 @@ const MAX_BLOB: u64 = 16 << 20;
 const MAX_CHUNK: usize = 16 << 10;
 const MAX_FILES: usize = 128;
 const MAX_PLAN: u64 = 16 << 20;
+const UNINSTALL_INVENTORY: &str = "uninstall-inventory.json";
 // The host's authenticated staging area is independently bounded; it is not
 // part of an installation receipt's worker-owned disk_bytes.
 const MAX_STAGING_BYTES: u64 = 256 << 20;
@@ -134,8 +135,101 @@ struct UninstallConsent {
     digest: String,
     worker_digest: String,
     denied: bool,
+    #[serde(default)]
+    resume: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RemovalIntent {
+    digest: String,
+    owner: Option<super::RemovalOwner>,
+    parent_marker: Option<[u8; 16]>,
+}
+
+const PARENT_MARKER: &str = ".uninstall-root-id";
+
+/// Called under the install-root lock before the first unlink. A persistent
+/// marker distinguishes a renumbered mount from an empty mount point.
+fn removal_parent_marker(parent: &Directory) -> super::Result<[u8; 16]> {
+    let path = Path::new(PARENT_MARKER);
+    match parent.read(path, 16) {
+        Ok(bytes) => bytes
+            .try_into()
+            .map_err(|_| Error::refuse("uninstall_root_changed")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let id = ulid::Ulid::new().to_bytes();
+            parent.write(path, &id)?;
+            Ok(id)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn removal_intent(snapshot: &Directory) -> super::Result<Option<RemovalIntent>> {
+    let bytes = match snapshot.read(Path::new("uninstall-intent"), 4096) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    // Earlier hosts saved only the confirmation. Without root identity the
+    // original job and receipt checks must still pass before removing bytes.
+    let intent: RemovalIntent = if bytes.starts_with(b"{") {
+        serde_json::from_slice(&bytes)?
+    } else {
+        RemovalIntent {
+            digest: String::from_utf8(bytes).map_err(|_| Error::refuse("outcome_unknown"))?,
+            owner: None,
+            parent_marker: None,
+        }
+    };
+    sha(&intent.digest).map_err(|_| Error::refuse("outcome_unknown"))?;
+    Ok(Some(intent))
+}
+
+fn interrupted(host: &str, operation: &str) -> Value {
+    json!({"operation_id":operation,"host_id":host,"state":"outcome_unknown","charged":true,"uninstall_pending":true})
 }
 impl Tombstone {
+    fn publish(&self, dir: &Directory, snapshot: &Directory) -> super::Result<()> {
+        let parent = Directory::open(
+            self.directory
+                .parent()
+                .ok_or_else(|| Error::refuse("invalid_receipt_ownership"))?,
+        )?;
+        let intent = removal_intent(snapshot)?.ok_or_else(|| Error::refuse("outcome_unknown"))?;
+        if let Some(owner) = intent.owner {
+            let current = parent.identity()?;
+            // Device renumbering never authorizes deletion. For absence only,
+            // the retained marker can identify the same parent across mounts.
+            let same_parent = match intent.parent_marker {
+                Some(id) => {
+                    owner.parent.same_inode_and_birth(current)
+                        && parent
+                            .read(Path::new(PARENT_MARKER), id.len() as u64)
+                            .is_ok_and(|bytes| bytes == id)
+                }
+                None => owner.parent.matches(current),
+            };
+            if !same_parent {
+                return Err(Error::refuse("uninstall_root_changed"));
+            }
+        }
+        if !parent.absent(Path::new(
+            self.directory
+                .file_name()
+                .ok_or_else(|| Error::refuse("invalid_receipt_ownership"))?,
+        ))? {
+            return Err(Error::refuse("outcome_unknown"));
+        }
+        // The full host-only listing lives only as long as this installation.
+        snapshot.remove_file_if_present(Path::new(UNINSTALL_INVENTORY))?;
+        dir.write_json(
+            &PathBuf::from(format!("tombstones/{}.json", self.operation_id)),
+            self,
+        )?;
+        Ok(())
+    }
+
     fn value(&self) -> Value {
         json!({"host_id":self.host_id,"operation_id":self.operation_id,"state":"uninstalled","charged":false,"disk_bytes":0,"uninstalled":true})
     }
@@ -279,6 +373,10 @@ fn admin_error(error: Error) -> HostAdminError {
         "git_version_unsupported" => "git_version_unsupported",
         "installation_in_use" => "installation_in_use",
         "usage_unavailable" => "usage_unavailable",
+        "uninstall_inventory_limit" => "uninstall_inventory_limit",
+        "uninstall_mount_boundary" => "uninstall_mount_boundary",
+        "uninstall_root_changed" => "uninstall_root_changed",
+        "uninstall_interrupted" => "uninstall_interrupted",
         "input_staging_full" => "input_staging_full",
         "input_staging_busy" => "input_staging_busy",
         "outcome_unknown" => "outcome_unknown",
@@ -695,6 +793,15 @@ fn load_preview(
             Error::Io(error)
         }
     })?;
+    read_preview(&snapshot, host_id, operation, digest)
+}
+
+fn read_preview(
+    snapshot: &Directory,
+    host_id: &str,
+    operation: &str,
+    digest: Option<&str>,
+) -> super::Result<Preview> {
     let preview: Preview =
         serde_json::from_slice(&snapshot.read(Path::new("preview.json"), MAX_PLAN)?)?;
     if preview.operation_id != operation
@@ -1038,6 +1145,9 @@ async fn start(
     let snapshot = Directory::open(&snapshot_path(target, &preview.operation_id))?;
     let _admission = Lock::acquire(&snapshot, Path::new(".start.lock"), true)?
         .ok_or_else(|| Error::refuse("installation_in_use"))?;
+    if removal_intent(&snapshot)?.is_some() {
+        return Err(Error::refuse("operation_not_found"));
+    }
     match snapshot.read(Path::new("abandoned"), 128) {
         Ok(_) => return Ok(abandoned_value(&preview)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -1052,11 +1162,6 @@ async fn start(
             return Err(Error::refuse("operation_conflict"));
         }
         return job_value(target, &existing, job, Some(&preview));
-    }
-    match snapshot.read(Path::new("uninstall-intent"), 128) {
-        Ok(_) => return Err(Error::refuse("operation_not_found")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
     }
     if preview.plan.mode != Mode::Strict {
         executor.host.strict_sandbox_available = false;
@@ -1361,6 +1466,12 @@ async fn handle(
             let mut value = plan_value(&preview)?;
             // Trusted control transport only; HTTP never exposes resolve.
             value["directory"] = json!(preview.plan.destination);
+            if let Some(intent) = removal_intent(&Directory::open(&snapshot_path(
+                target,
+                &preview.operation_id,
+            ))?)? {
+                value["uninstall_claim"] = json!(intent.digest);
+            }
             Ok(value)
         }
         Request::ReadResult { digest, offset } => return read_result(&dir, &digest, offset),
@@ -1420,28 +1531,26 @@ async fn handle(
             // SPEC §15.3 / ADR 0044 §4: only a host-verified end releases a
             // charge. Close admission durably before reporting never-started,
             // including recovery from a controller crash before sending start.
+            let intent = removal_intent(&snapshot)?;
             match std::fs::symlink_metadata(&preview.plan.destination) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    if let Ok(bytes) = snapshot.read(Path::new("uninstall-intent"), 128) {
-                        let digest = String::from_utf8(bytes)
-                            .map_err(|_| Error::refuse("outcome_unknown"))?;
-                        sha(&digest).map_err(|_| Error::refuse("outcome_unknown"))?;
+                    if let Some(intent) = intent {
                         let removed = Tombstone {
                             host_id: host_id.into(),
                             operation_id: operation_id.clone(),
                             directory: preview.plan.destination.clone(),
-                            digest,
+                            digest: intent.digest,
                         };
-                        dir.write(
-                            &PathBuf::from(format!("tombstones/{operation_id}.json")),
-                            &serde_json::to_vec(&removed)?,
-                        )?;
+                        removed.publish(&dir, &snapshot)?;
                         return with_staging(removed.value(), &dir);
                     }
                     snapshot.write(Path::new("abandoned"), operation_id.as_bytes())?;
                     return with_staging(abandoned_value(&preview), &dir);
                 }
                 Err(e) => return Err(e.into()),
+                Ok(_) if intent.is_some() => {
+                    return with_staging(interrupted(host_id, &operation_id), &dir)
+                }
                 Ok(_) => {}
             }
             let job = if cancel {
@@ -1451,8 +1560,7 @@ async fn handle(
             };
             let mut value = job_value(target, &worker, job, Some(&preview))?;
             job_log(&worker, &operation_id, &mut value);
-            value["uninstall_pending"] =
-                json!(snapshot.open_file(Path::new("uninstall-intent")).is_ok());
+            value["uninstall_pending"] = json!(false);
             Ok(value)
         }
         Request::List {
@@ -1507,6 +1615,15 @@ async fn handle(
             };
             let mut jobs = Vec::with_capacity(operations.len());
             for operation in operations {
+                match Directory::open(&snapshot_path(target, &operation)) {
+                    Ok(snapshot) if removal_intent(&snapshot)?.is_some() => {
+                        jobs.push(interrupted(host_id, &operation));
+                        continue;
+                    }
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.into()),
+                }
                 let job = worker.reconcile(&operation)?;
                 let preview = load_preview(target, &dir, host_id, Some(&operation), None).ok();
                 jobs.push(job_value(target, &worker, job, preview.as_ref())?);
@@ -1526,22 +1643,20 @@ async fn handle(
                 .ok_or_else(|| Error::refuse("usage_unavailable"))?
                 .clone();
             let target = target.clone();
+            let host_id = host_id.to_owned();
             tokio::task::spawn_blocking(move || -> super::Result<Value> {
                 let snapshot = Directory::open(&snapshot_path(&target, &operation_id))?;
                 let _admission = Lock::acquire(&snapshot, Path::new(".start.lock"), true)?
                     .ok_or_else(|| Error::refuse("installation_in_use"))?;
-                match snapshot.read(Path::new("uninstall-intent"), 128) {
-                    Ok(_) => return Err(Error::refuse("outcome_unknown")),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error.into()),
-                }
-                let executor = worker(host, observation)?;
-                let job = executor.inspect(&operation_id)?;
-                let local = host_admin::installed_usage(&target, &operation_id, &job.directory)
+                let intent = removal_intent(&snapshot)?;
+                let stored = read_preview(&snapshot, &host_id, &operation_id, None)?;
+                let executor = worker(stored.plan.host, observation)?;
+                let directory = super::job_directory(&executor.host, &operation_id);
+                let local = host_admin::installed_usage(&target, &operation_id, &directory)
                     .map_err(|error| Error::refuse(format!("usage_unavailable: {error}")))?;
                 let mut usage = usage;
                 usage.registered_profiles.extend(local);
-                let mut plan = executor.uninstall_preview(&operation_id, &usage)?;
+                let plan = executor.preview_removal(&operation_id, &usage, intent.as_ref().and_then(|i| i.owner.as_ref()))?;
                 // ADR 0044 §5: fresh deletion consent is distinct from a
                 // previously revoked/queued request, even for identical bytes.
                 let digest = format!(
@@ -1553,17 +1668,38 @@ async fn handle(
                         ulid::Ulid::new().to_string(),
                     ))?)
                 );
+                snapshot.write_json(Path::new(UNINSTALL_INVENTORY), &plan.files)?;
+                // Bound even a tree with a million top-level directories. All
+                // paths remain available in the exact, digest-identified file.
+                let mut directories = Vec::new();
+                let mut directory_count = 0usize;
+                let mut total_bytes = 0u64;
+                for entry in &plan.files {
+                    total_bytes += entry.bytes;
+                    if let Some(name) = entry.path.strip_suffix('/').filter(|s| !s.contains('/')) {
+                        if directories.len() < 16 {
+                            directories.push(name);
+                        }
+                        directory_count += 1;
+                    }
+                }
                 let consent = UninstallConsent {
                     digest: digest.clone(),
                     worker_digest: plan.digest,
                     denied: false,
+                    resume: intent.is_some(),
                 };
                 snapshot.write(
                     Path::new("uninstall-preview.json"),
                     &serde_json::to_vec(&consent)?,
                 )?;
-                plan.digest = digest;
-                Ok(serde_json::to_value(plan)?)
+                Ok(json!({
+                    "operation_id":operation_id, "digest":digest,
+                    "entry_count":plan.files.len(), "total_bytes":total_bytes,
+                    "top_level_directories":directories, "top_level_directory_count":directory_count,
+                    "receipt_sha256":plan.owner.receipt_sha256, "inventory_sha256":plan.inventory_sha256,
+                    "inventory_path":snapshot_path(&target, &operation_id).join(UNINSTALL_INVENTORY)
+                }))
             })
             .await
             .map_err(|_| Error::refuse("outcome_unknown"))?
@@ -1602,22 +1738,19 @@ async fn handle(
                     }
                     return with_staging(tombstone.value(), &dir);
                 }
-                let worker = worker(host, observation)?;
-                let job = worker.inspect(&operation_id)?;
-                let local = host_admin::installed_usage(&target, &operation_id, &job.directory)
+                let snapshot = Directory::open(&snapshot_path(&target, &operation_id))?;
+                let _admission = Lock::acquire(&snapshot, Path::new(".start.lock"), true)?
+                    .ok_or_else(|| Error::refuse("installation_in_use"))?;
+                let stored = read_preview(&snapshot, &host_id, &operation_id, None)?;
+                let worker = worker(stored.plan.host, observation)?;
+                let directory = super::job_directory(&worker.host, &operation_id);
+                let local = host_admin::installed_usage(&target, &operation_id, &directory)
                     .map_err(|e| Error::refuse(format!("usage_unavailable: {e}")))?;
                 if !local.is_empty() {
                     return Err(Error::refuse("installation_in_use"));
                 }
-                let snapshot = Directory::open(&snapshot_path(&target, &operation_id))?;
-                let _admission = Lock::acquire(&snapshot, Path::new(".start.lock"), true)?
-                    .ok_or_else(|| Error::refuse("installation_in_use"))?;
-                match snapshot.read(Path::new("uninstall-intent"), 128) {
-                    Ok(_) => return Err(Error::refuse("outcome_unknown")),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error.into()),
-                }
-                let consent: UninstallConsent =
+                let intent = removal_intent(&snapshot)?;
+                let mut consent: UninstallConsent =
                     match snapshot.read(Path::new("uninstall-preview.json"), MAX_PLAN) {
                         Ok(bytes) => serde_json::from_slice(&bytes)?,
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -1625,38 +1758,50 @@ async fn handle(
                         }
                         Err(error) => return Err(error.into()),
                     };
-                if spec::normalize_confirmation_digest(&consent.digest).as_deref()
-                    != Some(digest.as_str())
+                if intent.is_some() != consent.resume
+                    || spec::normalize_confirmation_digest(&consent.digest).as_deref()
+                        != Some(digest.as_str())
                     || consent.denied
                 {
                     return Err(Error::refuse("confirmation_stale"));
                 }
-                let _staging = staging_lock(&dir)?;
-                staging_budget(&dir, 16 * 1024, 3)?;
-                // Retain deletion intent before removing the job: even a crash
-                // cannot turn this operation's old consent into a second build.
-                snapshot.write(Path::new("uninstall-intent"), digest.as_bytes())?;
-                if let Err(error) = worker.uninstall(&operation_id, &consent.worker_digest, &usage)
-                {
-                    // Refused means no deletion began. I/O failure can follow a
-                    // partial removal and must retain the intent/fence (ADR 0044 §4).
-                    if matches!(&error, Error::Refused(_)) {
-                        snapshot.remove(Path::new("uninstall-intent"))?;
-                    }
-                    return Err(error);
-                }
+                // All usage, identity and digest checks precede this checkpoint;
+                // it survives even if the first unlinks remove the on-tree journal.
+                let prior_owner = intent.as_ref().and_then(|i| i.owner.as_ref());
+                consent.denied = true;
+                worker.remove_confirmed(
+                    &operation_id,
+                    &consent.worker_digest,
+                    &usage,
+                    prior_owner,
+                    |owner, parent| {
+                        let _staging = staging_lock(&dir)?;
+                        staging_budget(&dir, 16 * 1024, 3)?;
+                        snapshot.write_json(Path::new("uninstall-preview.json"), &consent)?;
+                        if prior_owner.is_none() {
+                            snapshot.write_json(
+                                Path::new("uninstall-intent"),
+                                &RemovalIntent {
+                                    digest: intent
+                                        .as_ref()
+                                        .map_or_else(|| digest.clone(), |i| i.digest.clone()),
+                                    owner: Some(owner.clone()),
+                                    parent_marker: Some(removal_parent_marker(parent)?),
+                                },
+                            )?;
+                        }
+                        Ok(())
+                    },
+                )?;
                 // Publish only after verified deletion, outside the removed receipt
                 // directory, so a lost reply can settle the role's uninstall fence.
                 let tombstone = Tombstone {
                     host_id,
                     operation_id,
-                    directory: job.directory,
+                    directory,
                     digest,
                 };
-                dir.write(
-                    &PathBuf::from(format!("tombstones/{}.json", tombstone.operation_id)),
-                    &serde_json::to_vec(&tombstone)?,
-                )?;
+                tombstone.publish(&dir, &snapshot)?;
                 Ok(tombstone.value())
             })
             .await
@@ -1688,35 +1833,26 @@ fn reconcile_uninstall(
     if let Some(removed) = tombstone(dir, host_id, operation)? {
         return Ok(removed.value());
     }
-    match snapshot.read(Path::new("uninstall-intent"), 128) {
-        Ok(bytes) => {
-            let intent = String::from_utf8(bytes).map_err(|_| Error::refuse("outcome_unknown"))?;
-            sha(&intent).map_err(|_| Error::refuse("outcome_unknown"))?;
-            match std::fs::symlink_metadata(&preview.plan.destination) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    let removed = Tombstone {
-                        host_id: host_id.into(),
-                        operation_id: operation.into(),
-                        directory: preview.plan.destination,
-                        digest: intent,
-                    };
-                    dir.write(
-                        &PathBuf::from(format!("tombstones/{operation}.json")),
-                        &serde_json::to_vec(&removed)?,
-                    )?;
-                    return Ok(removed.value());
-                }
-                Err(error) => return Err(error.into()),
-                Ok(_) => {
-                    return Ok(json!({
-                        "operation_id":operation,"host_id":host_id,"digest":digest,
-                        "state":"outcome_unknown","charged":true,"uninstall_pending":true,
-                    }))
-                }
+    if let Some(intent) = removal_intent(&snapshot)? {
+        match std::fs::symlink_metadata(&preview.plan.destination) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let removed = Tombstone {
+                    host_id: host_id.into(),
+                    operation_id: operation.into(),
+                    directory: preview.plan.destination,
+                    digest: intent.digest,
+                };
+                removed.publish(dir, &snapshot)?;
+                return Ok(removed.value());
+            }
+            Err(error) => return Err(error.into()),
+            Ok(_) => {
+                return Ok(json!({
+                    "operation_id":operation,"host_id":host_id,"digest":digest,
+                    "state":"outcome_unknown","charged":true,"uninstall_pending":true,
+                }))
             }
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
     }
     // SPEC §15.3 / ADR 0044 §4: absence of intent alone is not end evidence:
     // a delayed request may not have reached this lock yet. Revoke its exact
