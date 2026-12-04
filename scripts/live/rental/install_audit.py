@@ -65,7 +65,12 @@ def audit(binary, python, exercise_jobs=False, audit_memory=None):
             env[key] = str(home / leaf)
             (home / leaf).mkdir(mode=0o700)
         config = root / "role.yaml"
-        config.write_text("schema_version: 1\nkind: standalone\nname: rental-check\nhost:\n  lmcache: auto\n")
+        role_config = "schema_version: 1\nkind: standalone\nname: rental-check\nhost:\n  lmcache: auto\n"
+        if audit_memory is not None:
+            # This role cannot build jobs. Its reserve must not make a protocol
+            # check depend on unrelated workstation test pressure.
+            role_config += "  resource_policy:\n    memory:\n      system:\n        free_reserve: 0MiB\n"
+        config.write_text(role_config)
         base = [str(binary), "--config", str(config), "--state-dir", str(root / "state")]
         source_description = Path(__file__).with_name("install-description.json").read_bytes()
         spec = json.loads(source_description)
@@ -142,6 +147,7 @@ def audit(binary, python, exercise_jobs=False, audit_memory=None):
         report = {"ready": False, "reason": "audit did not reach confirmation checking",
                   "jobs_exercised": exercise_jobs, "source_commit": source_commit,
                   "audit_memory_override": audit_memory,
+                  "audit_system_free_reserve": "0MiB" if audit_memory is not None else None,
                   "description_sha256": hashlib.sha256(source_description).hexdigest(),
                   "effective_description_sha256": hashlib.sha256(effective_description).hexdigest(),
                   "python": version, "binary_sha256": binary_sha256, "commands": rows}

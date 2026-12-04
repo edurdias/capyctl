@@ -36,7 +36,7 @@ class ToolkitTests(unittest.TestCase):
             if command[-1] == '--version':
                 return command[0] + ' 13.3.0'
             if command == ['nvidia-smi']:
-                return 'CUDA Version: 13.0'
+                return 'Driver Version: 580.178.04 CUDA Version: 13.0'
             if '--query-gpu=memory.total,memory.used,utilization.gpu' in command:
                 return '81559, 0, 0\n'
             if '--query-compute-apps=pid' in command:

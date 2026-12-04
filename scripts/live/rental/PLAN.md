@@ -589,10 +589,10 @@ The driver uses `--audit-memory 512MiB` for its non-executing local protocol
 gate. That changes only the audit's private copy, alongside its recorded local
 Python version; both original and effective description hashes are retained.
 Both digest spellings must return `confirmation_stale` (exit 2). The option
-cannot be combined with `--exercise-jobs`. The real rental description remains
-at 12 GiB, and this local check does not prove remote capacity. Available laptop
-memory must still cover the small request plus the role's free reserve. A
-laptop capacity refusal does not establish a problem with the rental machine.
+cannot be combined with `--exercise-jobs`. This non-executing audit role sets
+only its own system-memory free reserve to zero, so unrelated laptop tests do
+not consume the protocol gate's headroom. The real rental description remains
+at 12 GiB with its real role policy. This is not a remote-capacity qualification.
 
 The description keeps wheel-only installation. It explicitly stages the
 `cuda-tile==1.6.0rc5` CPython 3.12/x86_64 wheel from NVIDIA as a hashed install

@@ -94,6 +94,11 @@ class AssetsAndShutdown(unittest.TestCase):
     def test_ubuntu_2404_glibc_is_accepted(self):
         self.assertEqual(probe.check_glibc('glibc 2.39'), 'glibc 2.39')
 
+    def test_cuda_thirteen_requires_driver_580(self):
+        with self.assertRaisesRegex(SystemExit, '580'):
+            probe.check_driver('Driver Version: 550.54.15 CUDA Version: 12.4')
+        self.assertEqual(probe.check_driver('Driver Version: 580.178.04 CUDA Version: 13.0'), '580.178.04')
+
 
 if __name__ == '__main__':
     unittest.main()

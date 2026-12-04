@@ -60,6 +60,13 @@ def check_glibc(value):
     return value
 
 
+def check_driver(header):
+    match = re.search(r'Driver Version:\s*(\d+(?:\.\d+)+)', header)
+    if not match or int(match.group(1).split('.')[0]) < 580:
+        raise SystemExit('NVIDIA driver 580 or newer is required for the selected CUDA 13 wheels; no driver change allowed')
+    return match.group(1)
+
+
 def toolkit_plan(root, nvcc=None):
     nvcc = nvcc or shutil.which('nvcc')
     if not nvcc and Path('/usr/local/cuda/bin/nvcc').is_file():
@@ -106,6 +113,7 @@ def preflight(root=None):
         raise SystemExit('x86_64 required')
     glibc = check_glibc(os.confstr('CS_GNU_LIBC_VERSION'))
     header = subprocess.check_output(['nvidia-smi'], text=True)
+    driver = check_driver(header)
     match = re.search(r'CUDA (?:UMD )?Version:\s*(\d+)\.(\d+)', header)
     if not match or tuple(map(int, match.groups())) < (13, 0):
         raise SystemExit('Image driver must support CUDA 13.0; no driver change allowed')
@@ -142,7 +150,7 @@ def preflight(root=None):
                  for name in ('gcc', 'g++', 'cmake')}
     plan = toolkit_plan(root)
     plan['cuda_home'] = plan['cuda_home'].replace(home, '/home/me')
-    print(json.dumps(dict(glibc=glibc, tools=tools, storage=storage, toolkit=plan, compilers=compilers,
+    print(json.dumps(dict(glibc=glibc, driver_version=driver, tools=tools, storage=storage, toolkit=plan, compilers=compilers,
                           system_ensurepip=importlib.util.find_spec('ensurepip') is not None,
                           preserve_hostname=policy, hostname_sha256=hashlib.sha256(platform.node().encode()).hexdigest(),
                           userns=userns, sudo_netns_drop=fallback,
