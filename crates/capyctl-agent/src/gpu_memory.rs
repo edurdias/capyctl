@@ -51,19 +51,29 @@ pub struct GpuSample {
 
 /// What one attempt to read this machine's GPUs found.
 ///
-/// The three outcomes are different facts and must never be folded into one:
-/// an answer, the absence of the tool that answers, and a tool that is there
-/// but did not answer. Only the first two say anything about the hardware.
+/// The outcomes are different facts and must never be folded into one: an
+/// answer, the absence of the tool that answers, a tool this process cannot
+/// run, and a tool that ran and did not answer. Only an answer says what the
+/// hardware is. The others say what could not be seen, and a caller that holds
+/// a known device requirement keeps it across all three.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GpuObservation {
     /// `nvidia-smi` answered. A real run answers with at least one device; a
     /// pinned test reading ([`TEST_PINNED_GPU_ENV`]) may state none.
     Sample(GpuSample),
-    /// There is no `nvidia-smi` executable on this machine: the machine has no
-    /// NVIDIA driver to ask, which is a valid answer for a CPU-only host.
+    /// No `nvidia-smi` was found where this process looks ([`NvidiaSmi`]).
+    /// That is the usual state of a machine with no NVIDIA driver, and also
+    /// what a `PATH` that differs from the installation's looks like, so on
+    /// its own it is never proof that a card is gone.
     NoNvidia,
-    /// `nvidia-smi` is there but failed, overran its bound, or printed nothing
-    /// usable (empty or malformed). Nothing is known about the hardware.
+    /// An `nvidia-smi` exists, or its metadata cannot be read, but this
+    /// process cannot run it (no execute permission, a denied exec, a file
+    /// system that forbids execution). Waiting does not change that.
+    NotRunnable,
+    /// `nvidia-smi` ran and failed, overran its bound, or printed nothing
+    /// usable (empty, malformed, or a message such as `No devices were found`
+    /// with exit status 6 or 9, which a card that is not ready also prints).
+    /// Nothing is known about the hardware.
     Failed,
 }
 
@@ -72,14 +82,30 @@ impl GpuObservation {
     pub fn sample(&self) -> Option<&GpuSample> {
         match self {
             Self::Sample(sample) => Some(sample),
-            Self::NoNvidia | Self::Failed => None,
+            Self::NoNvidia | Self::NotRunnable | Self::Failed => None,
         }
     }
 
     pub fn into_sample(self) -> Option<GpuSample> {
         match self {
             Self::Sample(sample) => Some(sample),
-            Self::NoNvidia | Self::Failed => None,
+            Self::NoNvidia | Self::NotRunnable | Self::Failed => None,
+        }
+    }
+
+    /// A short statement of why there is no reading, for a warning or a
+    /// refusal; `None` for an answer.
+    pub fn why_unread(&self) -> Option<&'static str> {
+        match self {
+            Self::Sample(_) => None,
+            Self::NoNvidia => {
+                Some("no nvidia-smi was found (looked in /usr/bin, /bin and the role's PATH)")
+            }
+            Self::NotRunnable => Some("an nvidia-smi exists but this user cannot run it"),
+            Self::Failed => Some(
+                "nvidia-smi is installed but gave no usable reading (it failed, timed out or \
+                 printed nothing valid)",
+            ),
         }
     }
 }
@@ -98,10 +124,10 @@ pub enum GpuShapeError {
     /// `nvidia-smi` is on this machine but gave no usable reading, so the
     /// shape is unknown: it is neither "no GPU" nor "unified".
     #[error(
-        "device_unobserved: nvidia-smi is installed but gave no usable GPU reading (it failed, \
-         timed out or printed nothing valid, even after retrying), so this machine's GPU shape \
-         is not known; nothing was generated or changed from a guess. Make `nvidia-smi` answer \
-         (check the NVIDIA driver), then start again"
+        "device_unobserved: nvidia-smi gave no usable GPU reading (it could not be run, failed, \
+         timed out or printed nothing valid), so this machine's GPU shape is not known and no \
+         policy was written from a guess. Make `nvidia-smi` answer (check the NVIDIA driver), \
+         then start again"
     )]
     Unobserved,
 }
@@ -122,13 +148,15 @@ pub type GpuSampler = dyn Fn() -> Option<GpuSample> + Send + Sync;
 /// one ([`GpuObservation`]).
 pub type GpuObserver = dyn Fn() -> GpuObservation + Send + Sync;
 
-/// Longest a role waits, at boot, for a present `nvidia-smi` to answer: no
-/// new attempt starts after this. A service started at boot races the driver
-/// (module load, persistence daemon), and a card is usually answering within
-/// seconds; half a minute covers a slow one. It is short enough that a
-/// machine whose tool is simply broken is reported promptly, and the packaged
-/// units restart a role that refuses with `device_unobserved` (exit 4), so a
-/// card that takes longer is picked up by the next start.
+/// Longest a role waits, at boot, for a present but failing `nvidia-smi` to
+/// answer, where the state it uses requires a card: no new attempt starts after
+/// this. A service started at boot races the driver (module load, persistence
+/// daemon), and a card is usually answering within seconds; half a minute
+/// covers a slow one. The whole wait is this plus one attempt's bound
+/// ([`BOOT_RUN_BOUND`]), because a run is bounded end to end. It is short
+/// enough that a machine whose tool is simply broken is reported promptly, and
+/// the packaged units restart a role that refuses with `device_unobserved`
+/// (exit 4), so a card that takes longer is picked up by the next start.
 pub const BOOT_RETRY_WINDOW: Duration = Duration::from_secs(30);
 /// The pause between two boot attempts.
 pub const BOOT_RETRY_PAUSE: Duration = Duration::from_secs(1);
@@ -159,19 +187,87 @@ impl BootRetry {
     };
 }
 
-/// Read the GPUs for a boot decision: ask until `observe` answers (a sample, or
-/// no `nvidia-smi` at all) or the retry window is spent, and stop at the first
-/// answer, so a healthy start never waits. Blocking: callers run it off the
-/// async threads. Returns [`GpuObservation::Failed`] only when every attempt
-/// failed.
+/// The time source of a boot retry, so a test decides what the clock says
+/// instead of racing the scheduler.
+pub trait BootClock: Send + Sync {
+    /// Time since this clock started.
+    fn elapsed(&self) -> Duration;
+    /// Wait `pause`.
+    fn sleep(&self, pause: Duration);
+}
+
+/// The wall clock.
+pub struct SystemClock(Instant);
+
+impl SystemClock {
+    pub fn new() -> Self {
+        Self(Instant::now())
+    }
+}
+
+impl Default for SystemClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BootClock for SystemClock {
+    fn elapsed(&self) -> Duration {
+        self.0.elapsed()
+    }
+    fn sleep(&self, pause: Duration) {
+        std::thread::sleep(pause);
+    }
+}
+
+/// A clock that moves only when told to: a sleep advances it by exactly the
+/// pause, and [`ManualClock::advance`] by an attempt's duration. For tests.
+#[derive(Default)]
+pub struct ManualClock(Mutex<Duration>);
+
+impl ManualClock {
+    pub fn advance(&self, by: Duration) {
+        if let Ok(mut now) = self.0.lock() {
+            *now += by;
+        }
+    }
+}
+
+impl BootClock for ManualClock {
+    fn elapsed(&self) -> Duration {
+        self.0.lock().map(|now| *now).unwrap_or_default()
+    }
+    fn sleep(&self, pause: Duration) {
+        self.advance(pause);
+    }
+}
+
+/// Read the GPUs for a boot decision: ask until `observe` gives a reading that
+/// waiting cannot improve or the retry window is spent. Only
+/// [`GpuObservation::Failed`] is asked again: an answer, a missing tool and a
+/// tool that cannot be run are the same a second later. A healthy start
+/// therefore never waits. Blocking: callers run it off the async threads.
+/// Returns [`GpuObservation::Failed`] only when every attempt failed.
 pub fn observe_at_boot(observe: &GpuObserver, retry: BootRetry) -> GpuObservation {
-    let deadline = Instant::now() + retry.window;
+    observe_at_boot_with(observe, retry, &SystemClock::new())
+}
+
+/// [`observe_at_boot`] on `clock`. No attempt starts once `retry.window` has
+/// elapsed on it, so the whole wait is the window plus one attempt's bound.
+pub fn observe_at_boot_with(
+    observe: &GpuObserver,
+    retry: BootRetry,
+    clock: &dyn BootClock,
+) -> GpuObservation {
+    let started = clock.elapsed();
     loop {
         let observation = observe();
-        if observation != GpuObservation::Failed || Instant::now() + retry.pause >= deadline {
+        if observation != GpuObservation::Failed
+            || clock.elapsed().saturating_sub(started) + retry.pause >= retry.window
+        {
             return observation;
         }
-        std::thread::sleep(retry.pause);
+        clock.sleep(retry.pause);
     }
 }
 
@@ -356,7 +452,9 @@ pub fn parse_query_gpu(text: &str, sampled_at_ms: i64) -> Option<GpuSample> {
 /// ([`GpuObservation::NoNvidia`]) says what the machine is.
 pub fn shape(observation: &GpuObservation) -> Result<HostShape, GpuShapeError> {
     let sample = match observation {
-        GpuObservation::Failed => return Err(GpuShapeError::Unobserved),
+        GpuObservation::Failed | GpuObservation::NotRunnable => {
+            return Err(GpuShapeError::Unobserved)
+        }
         GpuObservation::NoNvidia => return Ok(HostShape::NoGpu),
         GpuObservation::Sample(sample) => sample,
     };
@@ -385,34 +483,92 @@ pub fn device_index(device_id: &str) -> Option<u32> {
 /// The fixed locations `nvidia-smi` is looked for at first.
 pub const NVIDIA_SMI_PATHS: [&str; 2] = ["/usr/bin/nvidia-smi", "/bin/nvidia-smi"];
 
+/// Where `nvidia-smi` is, as far as this process can tell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NvidiaSmi {
+    /// The first candidate this process can run.
+    Found(PathBuf),
+    /// A candidate exists, or its metadata cannot be read, but none can be run
+    /// by this user (no execute permission for it, a permission error on its
+    /// directory). Different from [`NvidiaSmi::Absent`]: the tool is there, and
+    /// only this process's view of it failed.
+    NotRunnable,
+    /// No candidate exists.
+    Absent,
+}
+
 /// SPEC §7.2 / T26: where `nvidia-smi` is. The fixed system paths first, then
 /// each directory on this process's `PATH`, so a container image that puts
 /// the NVIDIA tools elsewhere (`/usr/local/nvidia/bin`, a toolkit prefix) is
 /// still observed. Each run stays bounded by [`BOUND`].
-pub fn nvidia_smi() -> Option<PathBuf> {
+pub fn lookup_nvidia_smi() -> NvidiaSmi {
     locate_nvidia_smi(&NVIDIA_SMI_PATHS, std::env::var_os("PATH").as_deref())
 }
 
-/// [`nvidia_smi`] with explicit inputs: the first executable file among
+/// The runnable `nvidia-smi`, if there is one.
+pub fn nvidia_smi() -> Option<PathBuf> {
+    match lookup_nvidia_smi() {
+        NvidiaSmi::Found(path) => Some(path),
+        NvidiaSmi::NotRunnable | NvidiaSmi::Absent => None,
+    }
+}
+
+/// [`lookup_nvidia_smi`] with explicit inputs: the first runnable file among
 /// `fixed`, then `nvidia-smi` in each absolute directory of `path`. A relative
-/// entry is skipped: it names the working directory, not a tool location.
-pub fn locate_nvidia_smi(fixed: &[&str], path: Option<&OsStr>) -> Option<PathBuf> {
+/// entry is skipped: it names the working directory, not a tool location. A
+/// candidate that exists but cannot be run (or whose metadata cannot be read
+/// for another reason than not existing) is [`NvidiaSmi::NotRunnable`] unless
+/// a later candidate can be run.
+pub fn locate_nvidia_smi(fixed: &[&str], path: Option<&OsStr>) -> NvidiaSmi {
     let on_path = path
         .into_iter()
         .flat_map(std::env::split_paths)
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join("nvidia-smi"));
-    fixed
-        .iter()
-        .map(PathBuf::from)
-        .chain(on_path)
-        .find(|candidate| executable(candidate))
+    let mut seen_unrunnable = false;
+    for candidate in fixed.iter().map(PathBuf::from).chain(on_path) {
+        match classify(&candidate) {
+            Candidate::Runnable => return NvidiaSmi::Found(candidate),
+            Candidate::NotRunnable => seen_unrunnable = true,
+            Candidate::Missing => {}
+        }
+    }
+    if seen_unrunnable {
+        NvidiaSmi::NotRunnable
+    } else {
+        NvidiaSmi::Absent
+    }
 }
 
-fn executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path)
-        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+enum Candidate {
+    Runnable,
+    NotRunnable,
+    Missing,
+}
+
+fn classify(path: &Path) -> Candidate {
+    use std::os::unix::ffi::OsStrExt;
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() => {
+            let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+                return Candidate::Missing;
+            };
+            // SAFETY: `c_path` is a valid NUL-terminated string for the call.
+            if unsafe { libc::access(c_path.as_ptr(), libc::X_OK) } == 0 {
+                Candidate::Runnable
+            } else {
+                Candidate::NotRunnable
+            }
+        }
+        Ok(_) => Candidate::Missing,
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(libc::ENOTDIR) =>
+        {
+            Candidate::Missing
+        }
+        Err(_) => Candidate::NotRunnable,
+    }
 }
 
 /// Test-only, never a user setting: the environment variable the `capyctl`
@@ -454,18 +610,23 @@ pub fn observe_within(bound: Duration) -> GpuObservation {
     if let Some(pinned) = pinned_reading() {
         return pinned.map_or(GpuObservation::Failed, GpuObservation::Sample);
     }
-    let Some(program) = nvidia_smi() else {
-        return GpuObservation::NoNvidia;
-    };
-    observe_program(&program, bound)
+    match lookup_nvidia_smi() {
+        NvidiaSmi::Found(program) => observe_program(&program, bound),
+        NvidiaSmi::NotRunnable => GpuObservation::NotRunnable,
+        NvidiaSmi::Absent => GpuObservation::NoNvidia,
+    }
 }
 
 /// [`observe_within`] for an executable known to exist.
 pub fn observe_program(program: &Path, bound: Duration) -> GpuObservation {
-    match read_sample(program, bound) {
-        // Exit 0 with no device row says nothing about the hardware.
-        Some(sample) if !sample.devices.is_empty() => GpuObservation::Sample(sample),
-        _ => GpuObservation::Failed,
+    match run_bounded(program, &[QUERY, "--format=csv,noheader,nounits"], bound) {
+        Err(RunFailure::NotRunnable) => GpuObservation::NotRunnable,
+        Err(RunFailure::Failed) => GpuObservation::Failed,
+        Ok(text) => match now_ms().and_then(|now| parse_query_gpu(&text, now)) {
+            // Exit 0 with no device row says nothing about the hardware.
+            Some(sample) if !sample.devices.is_empty() => GpuObservation::Sample(sample),
+            _ => GpuObservation::Failed,
+        },
     }
 }
 
@@ -494,15 +655,31 @@ fn pinned_reading() -> Option<Option<GpuSample>> {
 
 /// One bounded `nvidia-smi` run, parsed; `None` on any failure.
 fn read_sample(program: &Path, bound: Duration) -> Option<GpuSample> {
-    let text = run_bounded(program, &[QUERY, "--format=csv,noheader,nounits"], bound)?;
+    let text = run_bounded(program, &[QUERY, "--format=csv,noheader,nounits"], bound).ok()?;
     parse_query_gpu(&text, now_ms()?)
 }
 
+/// Why a bounded run gave no output.
+#[derive(Debug, PartialEq, Eq)]
+enum RunFailure {
+    /// The process could not be started because this user may not execute it.
+    NotRunnable,
+    /// It ran (or could not be started for another reason) and gave no usable
+    /// output: a timeout, a non-zero exit, unreadable or oversized output.
+    Failed,
+}
+
 /// Run `program` with a cleared environment, stdin closed and stderr
-/// discarded; killed at `bound`. `None` on a failed spawn, a timeout, a
-/// non-zero exit or unreadable output. Output beyond [`MAX_OUTPUT`] is kept
-/// one byte over the limit so the parser refuses it.
-fn run_bounded(program: impl AsRef<OsStr>, args: &[&str], bound: Duration) -> Option<String> {
+/// discarded, bounded end to end by `bound` (plus the reaping of a killed
+/// child): the output is read while the process runs, so a program that fills
+/// its pipe or leaves it open after exiting cannot outlast the bound. Output
+/// beyond [`MAX_OUTPUT`] is kept one byte over the limit so the parser
+/// refuses it. A non-zero exit gives no output, whatever it printed.
+fn run_bounded(
+    program: impl AsRef<OsStr>,
+    args: &[&str],
+    bound: Duration,
+) -> Result<String, RunFailure> {
     let mut child = Command::new(program)
         .args(args)
         .env_clear()
@@ -510,30 +687,56 @@ fn run_bounded(program: impl AsRef<OsStr>, args: &[&str], bound: Duration) -> Op
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .ok()?;
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::PermissionDenied => RunFailure::NotRunnable,
+            _ if error.raw_os_error() == Some(libc::ENOEXEC) => RunFailure::NotRunnable,
+            _ => RunFailure::Failed,
+        })?;
     let deadline = Instant::now() + bound;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(RunFailure::Failed);
+    };
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let reader = std::thread::Builder::new()
+        .name("capyctl-nvidia-smi-read".into())
+        .spawn(move || {
+            let mut text = String::new();
+            let read = stdout
+                .take(MAX_OUTPUT as u64 + 1)
+                .read_to_string(&mut text)
+                .is_ok();
+            let _ = sender.send(read.then_some(text));
+        });
+    let abandon = |child: &mut std::process::Child| {
+        let _ = child.kill();
+        let _ = child.wait();
+        Err(RunFailure::Failed)
+    };
+    if reader.is_err() {
+        return abandon(&mut child);
+    }
     let status = loop {
-        match child.try_wait().ok()? {
-            Some(status) => break status,
-            None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            None => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
             }
+            _ => return abandon(&mut child),
         }
     };
-    let mut text = String::new();
-    child
-        .stdout
-        .take()?
-        .take(MAX_OUTPUT as u64 + 1)
-        .read_to_string(&mut text)
-        .ok()?;
+    // The child is gone; its output is at most what the pipe already holds,
+    // unless another process kept the pipe open, which the deadline bounds.
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let text = match receiver.recv_timeout(remaining.max(Duration::from_millis(50))) {
+        Ok(Some(text)) => text,
+        _ => return Err(RunFailure::Failed),
+    };
     if !status.success() {
-        return None;
+        return Err(RunFailure::Failed);
     }
-    Some(text)
+    Ok(text)
 }
 
 #[cfg(test)]
@@ -603,11 +806,10 @@ mod tests {
     // A tool that is there but gave no reading is not a host with no GPU: it
     // has no shape at all (issue 384).
     #[test]
-    fn a_failed_reading_has_no_shape() {
-        assert_eq!(
-            shape(&GpuObservation::Failed),
-            Err(GpuShapeError::Unobserved)
-        );
+    fn a_reading_that_never_came_has_no_shape() {
+        for unread in [GpuObservation::Failed, GpuObservation::NotRunnable] {
+            assert_eq!(shape(&unread), Err(GpuShapeError::Unobserved));
+        }
     }
 
     // T26: mixed integrated and discrete devices are refused, never guessed.
@@ -626,18 +828,18 @@ mod tests {
     #[test]
     fn a_timed_out_run_yields_nothing() {
         let started = Instant::now();
-        assert!(run_bounded("/bin/sleep", &["5"], Duration::from_millis(200)).is_none());
+        assert!(run_bounded("/bin/sleep", &["5"], Duration::from_millis(200)).is_err());
         assert!(started.elapsed() < Duration::from_secs(3));
     }
 
     // T26: a failing collector yields nothing; a clean one yields its output.
     #[test]
     fn a_bounded_run_reports_only_success() {
-        assert!(run_bounded("/bin/false", &[], BOUND).is_none());
-        assert!(run_bounded("/nonexistent/nvidia-smi", &[], BOUND).is_none());
+        assert!(run_bounded("/bin/false", &[], BOUND).is_err());
+        assert!(run_bounded("/nonexistent/nvidia-smi", &[], BOUND).is_err());
         assert_eq!(
             run_bounded("/bin/echo", &["ok"], BOUND).as_deref(),
-            Some("ok\n")
+            Ok("ok\n")
         );
     }
 
@@ -665,13 +867,21 @@ mod tests {
             toolkit.path(),
         ])
         .unwrap();
-        assert_eq!(locate_nvidia_smi(&none, Some(&path)), Some(found));
-        assert_eq!(locate_nvidia_smi(&none, None), None);
+        // The 0o644 file earlier on the path is there but not runnable; the
+        // runnable one after it still wins.
+        assert_eq!(
+            locate_nvidia_smi(&none, Some(&path)),
+            NvidiaSmi::Found(found)
+        );
+        assert_eq!(locate_nvidia_smi(&none, None), NvidiaSmi::Absent);
         // A fixed path wins over PATH.
         let fixed = tempfile::tempdir().unwrap();
         let first = tool(fixed.path(), 0o755);
         let fixed_path = first.to_str().unwrap();
-        assert_eq!(locate_nvidia_smi(&[fixed_path], Some(&path)), Some(first));
+        assert_eq!(
+            locate_nvidia_smi(&[fixed_path], Some(&path)),
+            NvidiaSmi::Found(first)
+        );
     }
 
     #[test]
@@ -834,14 +1044,24 @@ mod tests {
 
     /// A fake `nvidia-smi`: a script that runs `body`, executable once the
     /// kernel agrees (a script another thread's fork still holds open for
-    /// writing is `ETXTBSY` until that child execs).
+    /// writing is `ETXTBSY` until that child execs). The readiness probe runs
+    /// the script with `--probe`, which every body answers at once, so it never
+    /// waits on the body itself.
     fn fake_smi(dir: &Path, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join("nvidia-smi");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::write(
+            &path,
+            format!("#!/bin/sh\n[ \"$1\" = --probe ] && exit 0\n{body}\n"),
+        )
+        .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        for _ in 0..200 {
-            match Command::new(&path).stdout(Stdio::null()).status() {
+        for _ in 0..500 {
+            match Command::new(&path)
+                .arg("--probe")
+                .stdout(Stdio::null())
+                .status()
+            {
                 Err(error) if error.raw_os_error() == Some(26) => {
                     std::thread::sleep(Duration::from_millis(10));
                 }
@@ -854,64 +1074,115 @@ mod tests {
     const ROW: &str =
         "0, GPU-11111111-2222-3333-4444-555555555555, 00000000:01:00.0, RTX, 16376, 1500, 14876";
 
-    // Issue 384: an `nvidia-smi` that is there and answers is a sample; one
-    // that errors, prints nothing or prints rubbish is a failed reading, not a
-    // machine without a card.
+    // Issue 384: an `nvidia-smi` that answers is a sample. One that exits
+    // non-zero (including status 6 and 9 with "No devices were found", which a
+    // card that is not ready prints too), prints nothing, or prints rubbish is
+    // a failed reading, never a valid zero-device observation.
     #[test]
     fn an_executable_that_does_not_answer_is_failed_not_absent() {
         let dir = tempfile::tempdir().unwrap();
         let good = fake_smi(dir.path(), &format!("echo '{ROW}'"));
-        let observation = observe_program(&good, BOUND);
+        let observation = observe_program(&good, Duration::from_secs(30));
         assert!(matches!(&observation, GpuObservation::Sample(s) if s.devices.len() == 1));
         for (what, body) in [
-            ("exits non-zero", "echo 'No devices were found'; exit 9"),
+            ("exits 9", "echo 'No devices were found'; exit 9"),
+            ("exits 6", "echo 'No devices were found'; exit 6"),
             ("prints nothing", "exit 0"),
-            ("prints rubbish", "echo 'Failed to initialize NVML'"),
+            (
+                "prints the message with exit 0",
+                "echo 'No devices were found'",
+            ),
             ("prints a half row", "echo '0, GPU-1, 00000000:01:00.0'"),
         ] {
             let failing = fake_smi(dir.path(), body);
             assert_eq!(
-                observe_program(&failing, BOUND),
+                observe_program(&failing, Duration::from_secs(30)),
                 GpuObservation::Failed,
                 "{what}"
             );
         }
-        let hung = fake_smi(dir.path(), "exec sleep 5");
+    }
+
+    // Issue 384: a run is bounded end to end. A program that never exits is
+    // killed at its bound, and so is one that exits but leaves its output open
+    // in a process that keeps running.
+    #[test]
+    fn a_run_is_bounded_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let hung = fake_smi(dir.path(), "exec sleep 30");
         let started = Instant::now();
         assert_eq!(
-            observe_program(&hung, Duration::from_millis(200)),
+            observe_program(&hung, Duration::from_millis(300)),
             GpuObservation::Failed
         );
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() < Duration::from_secs(20));
+        let leaked = fake_smi(dir.path(), &format!("echo '{ROW}'; sleep 3 &\nexit 0"));
+        let started = Instant::now();
+        let observation = observe_program(&leaked, Duration::from_millis(300));
+        assert_eq!(observation, GpuObservation::Failed);
+        assert!(started.elapsed() < Duration::from_secs(20));
     }
 
-    // Issue 384: a machine with no `nvidia-smi` anywhere has no NVIDIA card to
-    // ask; that is an answer, and CPU-only hosts keep working on it.
+    // Issue 384: the lookup tells a tool that is not there from one that is
+    // there and cannot be run, so a change in what this process can see never
+    // reads as a card that went away.
     #[test]
-    fn no_executable_is_the_absence_of_a_card() {
+    fn lookup_separates_absent_from_not_runnable() {
+        use std::os::unix::fs::PermissionsExt;
+        let none = &["/nonexistent/nvidia-smi"];
         let empty = tempfile::tempdir().unwrap();
         let path = std::env::join_paths([empty.path()]).unwrap();
-        assert_eq!(
-            locate_nvidia_smi(&["/nonexistent/nvidia-smi"], Some(&path)),
-            None
-        );
-        // A present executable is found, and is then asked (never "absent").
+        assert_eq!(locate_nvidia_smi(none, Some(&path)), NvidiaSmi::Absent);
+        assert_eq!(locate_nvidia_smi(none, None), NvidiaSmi::Absent);
+
         let dir = tempfile::tempdir().unwrap();
-        let present = fake_smi(dir.path(), "exit 1");
+        let tool = fake_smi(dir.path(), "exit 1");
         let path = std::env::join_paths([dir.path()]).unwrap();
         assert_eq!(
-            locate_nvidia_smi(&["/nonexistent/nvidia-smi"], Some(&path)),
-            Some(present)
+            locate_nvidia_smi(none, Some(&path)),
+            NvidiaSmi::Found(tool.clone())
+        );
+        // A file with no execute bit is there but not runnable.
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(locate_nvidia_smi(none, Some(&path)), NvidiaSmi::NotRunnable);
+        // A runnable one later on the path still wins.
+        let other = tempfile::tempdir().unwrap();
+        let runnable = fake_smi(other.path(), "exit 1");
+        let both = std::env::join_paths([dir.path(), other.path()]).unwrap();
+        assert_eq!(
+            locate_nvidia_smi(none, Some(&both)),
+            NvidiaSmi::Found(runnable)
+        );
+        // A directory of that name is no tool.
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::create_dir(directory.path().join("nvidia-smi")).unwrap();
+        let path = std::env::join_paths([directory.path()]).unwrap();
+        assert_eq!(locate_nvidia_smi(none, Some(&path)), NvidiaSmi::Absent);
+        // A file that cannot be started is not runnable, and not a failed run.
+        let broken = tempfile::tempdir().unwrap();
+        let program = broken.path().join("nvidia-smi");
+        std::fs::write(&program, "not a program").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            observe_program(&program, Duration::from_secs(30)),
+            GpuObservation::NotRunnable
         );
     }
 
-    fn sequence(answers: Vec<GpuObservation>) -> (Arc<GpuObserver>, Arc<Mutex<usize>>) {
+    /// An observer that answers `answers` in order, then repeats its last
+    /// answer; each call also advances `clock` by `taking`.
+    fn sequence(
+        answers: Vec<GpuObservation>,
+        clock: Arc<ManualClock>,
+        taking: Duration,
+    ) -> (Arc<GpuObserver>, Arc<Mutex<usize>>) {
         let calls = Arc::new(Mutex::new(0));
         let counted = calls.clone();
         let observer: Arc<GpuObserver> = Arc::new(move || {
             let mut calls = counted.lock().unwrap();
             let answer = answers[(*calls).min(answers.len() - 1)].clone();
             *calls += 1;
+            clock.advance(taking);
             answer
         });
         (observer, calls)
@@ -921,53 +1192,70 @@ mod tests {
         GpuObservation::Sample(parse_query_gpu(ROW, 1).unwrap())
     }
 
-    const FAST: BootRetry = BootRetry {
-        window: Duration::from_secs(10),
-        pause: Duration::from_millis(5),
-    };
-
     // Issue 384: a card that answers on the third try is a normal start, and
-    // the retry stops at the first answer.
+    // the retry stops at the first answer. No real time passes.
     #[test]
     fn boot_retries_until_the_first_answer() {
-        let (observer, calls) =
-            sequence(vec![GpuObservation::Failed, GpuObservation::Failed, card()]);
-        assert_eq!(observe_at_boot(observer.as_ref(), FAST), card());
-        assert_eq!(*calls.lock().unwrap(), 3);
-        // A healthy machine is asked once.
-        let (observer, calls) = sequence(vec![card()]);
-        let started = Instant::now();
-        assert_eq!(observe_at_boot(observer.as_ref(), BootRetry::BOOT), card());
-        assert_eq!(*calls.lock().unwrap(), 1);
-        assert!(started.elapsed() < Duration::from_secs(1));
-        // No tool is an answer too: nothing to wait for.
-        let (observer, calls) = sequence(vec![GpuObservation::NoNvidia]);
-        assert_eq!(
-            observe_at_boot(observer.as_ref(), BootRetry::BOOT),
-            GpuObservation::NoNvidia
+        let clock = Arc::new(ManualClock::default());
+        let (observer, calls) = sequence(
+            vec![GpuObservation::Failed, GpuObservation::Failed, card()],
+            clock.clone(),
+            Duration::from_secs(2),
         );
-        assert_eq!(*calls.lock().unwrap(), 1);
+        assert_eq!(
+            observe_at_boot_with(observer.as_ref(), BootRetry::BOOT, clock.as_ref()),
+            card()
+        );
+        assert_eq!(*calls.lock().unwrap(), 3);
+        // Two failed attempts of 2 s and two pauses of 1 s.
+        assert_eq!(clock.elapsed(), Duration::from_secs(2 * 3 + 2));
     }
 
-    // Issue 384: a tool that never answers is retried for the window and then
-    // reported failed; one attempt when no retry is allowed.
+    // Issue 384: a reading that waiting cannot change is returned at once: an
+    // answer, no tool, and a tool that cannot be run are each asked once.
+    #[test]
+    fn boot_does_not_wait_for_what_waiting_cannot_change() {
+        for answer in [
+            card(),
+            GpuObservation::NoNvidia,
+            GpuObservation::NotRunnable,
+        ] {
+            let clock = Arc::new(ManualClock::default());
+            let (observer, calls) = sequence(vec![answer.clone()], clock.clone(), Duration::ZERO);
+            assert_eq!(
+                observe_at_boot_with(observer.as_ref(), BootRetry::BOOT, clock.as_ref()),
+                answer
+            );
+            assert_eq!(*calls.lock().unwrap(), 1);
+            assert_eq!(clock.elapsed(), Duration::ZERO, "no sleep");
+        }
+    }
+
+    // Issue 384: a tool that never answers is asked until the window is spent,
+    // then reported failed. No attempt starts after the window, so the whole
+    // wait is the window plus one attempt's bound.
     #[test]
     fn boot_gives_up_when_the_window_is_spent() {
-        let (observer, calls) = sequence(vec![GpuObservation::Failed]);
-        let retry = BootRetry {
-            window: Duration::from_millis(100),
-            pause: Duration::from_millis(10),
-        };
-        let started = Instant::now();
+        let clock = Arc::new(ManualClock::default());
+        let (observer, calls) = sequence(
+            vec![GpuObservation::Failed],
+            clock.clone(),
+            Duration::from_secs(10),
+        );
         assert_eq!(
-            observe_at_boot(observer.as_ref(), retry),
+            observe_at_boot_with(observer.as_ref(), BootRetry::BOOT, clock.as_ref()),
             GpuObservation::Failed
         );
-        assert!(*calls.lock().unwrap() > 2);
-        assert!(started.elapsed() < Duration::from_secs(3));
-        let (observer, calls) = sequence(vec![GpuObservation::Failed]);
+        // 10 s attempts and 1 s pauses: attempts start at 0, 11, 22 and 33 s
+        // is past the 30 s window, so the third is the last.
+        assert_eq!(*calls.lock().unwrap(), 3);
+        assert!(clock.elapsed() <= BOOT_RETRY_WINDOW + BOOT_RUN_BOUND);
+
+        let clock = Arc::new(ManualClock::default());
+        let (observer, calls) =
+            sequence(vec![GpuObservation::Failed], clock.clone(), Duration::ZERO);
         assert_eq!(
-            observe_at_boot(observer.as_ref(), BootRetry::ONCE),
+            observe_at_boot_with(observer.as_ref(), BootRetry::ONCE, clock.as_ref()),
             GpuObservation::Failed
         );
         assert_eq!(*calls.lock().unwrap(), 1);

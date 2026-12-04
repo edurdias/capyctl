@@ -250,12 +250,14 @@ pub async fn try_boot_discrete_on(
 }
 
 /// As [`try_boot_discrete_on`], reading the boot's GPUs through `observe`
-/// (which tells a missing `nvidia-smi` from a failing one, and is asked again
-/// within `retry`) and every later reading through `gpu` (issue 384).
+/// (which tells a missing `nvidia-smi` from one that cannot be run and from a
+/// failing one, and is asked again within `retry` on `clock` where the state
+/// requires a card) and every later reading through `gpu` (issue 384).
 pub async fn try_boot_observed(
     state_dir: &std::path::Path,
     observe: Arc<capyctl_agent::gpu_memory::GpuObserver>,
     retry: capyctl_agent::gpu_memory::BootRetry,
+    clock: Arc<dyn capyctl_agent::gpu_memory::BootClock>,
     gpu: impl Fn() -> Option<capyctl_agent::gpu_memory::GpuSample> + Send + Sync + 'static,
     models_root: &std::path::Path,
     ports: (u16, u16),
@@ -273,6 +275,7 @@ pub async fn try_boot_observed(
         test_memory(),
         observe,
         retry,
+        clock,
         Arc::new(gpu),
     )
     .await

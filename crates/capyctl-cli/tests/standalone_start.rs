@@ -1633,30 +1633,34 @@ async fn fixed_share_reboot_rebases_stopped_accepted_configuration() {
 }
 
 // ---------------------------------------------------------------------------
-// Issue 384: a GPU reading that fails is not a machine without a GPU.
+// Issue 384: a GPU reading that never came is not a machine without a GPU.
 // ---------------------------------------------------------------------------
+
+use capyctl_agent::gpu_memory::{BootClock, BootRetry, GpuObserver, ManualClock};
+use capyctl_cli::output::{ExitCode, StructuredError};
+use capyctl_cli::roles::StartError;
 
 /// What one boot reading of the GPUs finds.
 #[derive(Clone, Copy)]
 enum Reading {
-    /// `nvidia-smi` is there and did not answer.
+    /// `nvidia-smi` ran and did not answer.
     Failed,
-    /// There is no `nvidia-smi` on the machine.
+    /// An `nvidia-smi` exists and this user cannot run it.
+    NotRunnable,
+    /// No `nvidia-smi` was found.
     Absent,
     /// A discrete 16 GB card.
     Card,
+    /// A discrete card whose reading is ten seconds old: valid for the shape,
+    /// too old to justify a policy.
+    StaleCard,
     /// An integrated GPU sharing host memory.
     Unified,
 }
 
 /// An observer that answers `script` in order, then repeats its last answer,
 /// and the count of its calls. Every sample is taken now, as a real one is.
-fn readings(
-    script: &'static [Reading],
-) -> (
-    Arc<capyctl_agent::gpu_memory::GpuObserver>,
-    Arc<std::sync::atomic::AtomicUsize>,
-) {
+fn readings(script: &'static [Reading]) -> (Arc<GpuObserver>, Arc<std::sync::atomic::AtomicUsize>) {
     use capyctl_agent::gpu_memory::{GpuDevice, GpuObservation, GpuSample};
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = calls.clone();
@@ -1664,8 +1668,14 @@ fn readings(
         let call = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         match script[call.min(script.len() - 1)] {
             Reading::Failed => GpuObservation::Failed,
+            Reading::NotRunnable => GpuObservation::NotRunnable,
             Reading::Absent => GpuObservation::NoNvidia,
             Reading::Card => GpuObservation::Sample(discrete_card().unwrap()),
+            Reading::StaleCard => {
+                let mut sample = discrete_card().unwrap();
+                sample.sampled_at_ms -= 10_000;
+                GpuObservation::Sample(sample)
+            }
             Reading::Unified => GpuObservation::Sample(GpuSample {
                 devices: vec![GpuDevice {
                     index: 0,
@@ -1681,11 +1691,39 @@ fn readings(
     (observer, calls)
 }
 
-/// Asks again for a tenth of a second: the boot's retry, scaled down.
-const QUICK: capyctl_agent::gpu_memory::BootRetry = capyctl_agent::gpu_memory::BootRetry {
-    window: std::time::Duration::from_millis(100),
-    pause: std::time::Duration::from_millis(5),
-};
+/// A clock that only the boot's own sleeps move, so no test waits and none
+/// depends on the scheduler.
+fn clock() -> Arc<dyn BootClock> {
+    Arc::new(ManualClock::default())
+}
+
+static PORTS: std::sync::OnceLock<(u16, u16)> = std::sync::OnceLock::new();
+
+async fn boot_observed(
+    dir: &std::path::Path,
+    script: &'static [Reading],
+    models: &std::path::Path,
+) -> (
+    Result<capyctl_cli::roles::App, StartError>,
+    Arc<std::sync::atomic::AtomicUsize>,
+) {
+    let (observe, calls) = readings(script);
+    let started = support::try_boot_observed(
+        dir,
+        observe,
+        BootRetry::BOOT,
+        clock(),
+        // Nothing after the boot reading may depend on a second `nvidia-smi`
+        // run: the boot sample is reused while it is fresh.
+        || None,
+        models,
+        // The engine port range is part of the generated policy: one range for
+        // every start of a test binary, as one machine has.
+        *PORTS.get_or_init(support::engine_ports),
+    )
+    .await;
+    (started, calls)
+}
 
 fn domains_of(app: &capyctl_cli::roles::App, name: &str) -> Vec<String> {
     app.store
@@ -1698,33 +1736,19 @@ fn domains_of(app: &capyctl_cli::roles::App, name: &str) -> Vec<String> {
         .collect()
 }
 
-/// Issue 384, T26, SPEC §13.2 (uncertainty retains accounting): a role started
-/// while `nvidia-smi` does not answer refuses to start, `device_unobserved`
-/// (exit 4), and changes nothing: the stored discrete policy keeps its
-/// revision and so does every deployment, across any number of failed starts.
-/// The next start with an answering card finds everything as it was, with no
-/// migration notice.
-// T26 T13
-#[tokio::test]
-async fn a_failed_gpu_reading_never_replaces_a_stored_discrete_policy() {
-    use capyctl_agent::gpu_memory::{BootRetry, GpuShapeError};
-    use capyctl_cli::output::{ExitCode, StructuredError};
-    use capyctl_cli::roles::StartError;
-    use std::sync::atomic::Ordering;
-    let dir = safe_state_dir();
-    let store = store_with_checkpoint(2 << 30);
-    let ports = support::engine_ports();
-    let (card, _) = readings(&[Reading::Card]);
-    let app = support::try_boot_observed(
-        dir.path(),
-        card,
-        BootRetry::ONCE,
-        discrete_card,
-        store.path(),
-        ports,
-    )
-    .await
-    .expect("the discrete boot");
+fn policy_revision(app: &capyctl_cli::roles::App, name: &str) -> i64 {
+    app.store.resource_policy(name).unwrap().unwrap().revision
+}
+
+/// Boot a discrete state once and leave it stopped: a stored policy with
+/// device domains and one deployment. Returns the host name, the deployment
+/// and its revision.
+async fn stored_discrete(
+    dir: &std::path::Path,
+    models: &std::path::Path,
+) -> (String, String, Option<i64>) {
+    let (started, _) = boot_observed(dir, &[Reading::Card], models).await;
+    let app = started.expect("the discrete boot");
     let name = app.host_document()["name"].as_str().unwrap().to_owned();
     assert_eq!(domains_of(&app, &name), ["gpu0", "system"]);
     let id = app
@@ -1732,22 +1756,77 @@ async fn a_failed_gpu_reading_never_replaces_a_stored_discrete_policy() {
         .unwrap();
     let revision = app.store.current_revision(&id).unwrap();
     let _ = app.shutdown().await;
+    (name, id, revision)
+}
 
-    for _ in 0..2 {
-        let (failing, calls) = readings(&[Reading::Failed]);
-        let error =
-            support::try_boot_observed(dir.path(), failing, QUICK, || None, store.path(), ports)
-                .await
-                .err()
-                .expect("a start whose card does not answer is refused");
-        assert!(
-            matches!(error, StartError::GpuTopology(GpuShapeError::Unobserved)),
-            "{error:?}"
-        );
-        assert!(
-            calls.load(Ordering::SeqCst) > 1,
-            "the boot asked again before it gave up"
-        );
+/// The tree under `root`: every path with its kind, mode, size, modification
+/// time and bytes. Read access times are not part of it.
+fn snapshot(
+    root: &std::path::Path,
+) -> std::collections::BTreeMap<std::path::PathBuf, (u32, u64, i128, Vec<u8>)> {
+    use std::os::unix::fs::MetadataExt;
+    fn walk(
+        dir: &std::path::Path,
+        root: &std::path::Path,
+        out: &mut std::collections::BTreeMap<std::path::PathBuf, (u32, u64, i128, Vec<u8>)>,
+    ) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            let bytes = if meta.is_file() {
+                std::fs::read(&path).unwrap()
+            } else {
+                Vec::new()
+            };
+            out.insert(
+                path.strip_prefix(root).unwrap().to_path_buf(),
+                (
+                    meta.mode(),
+                    meta.len(),
+                    i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec()),
+                    bytes,
+                ),
+            );
+            if meta.is_dir() {
+                walk(&path, root, out);
+            }
+        }
+    }
+    let mut out = Default::default();
+    walk(root, root, &mut out);
+    out
+}
+
+/// Issue 384, T26, SPEC §13.2 (uncertainty retains accounting): a start whose
+/// state declares a card, and whose GPU reading never shows one, is refused
+/// `device_unobserved` (exit 4) and changes nothing. A tool that fails is asked
+/// again until the window is spent; a tool this user cannot run, and one that
+/// is not found (a `PATH` that differs from the installation's looks the
+/// same), are not waited for and are not read as the card going away. The
+/// next start with an answering card finds the policy and every deployment as
+/// they were, with no migration notice.
+// T26 T13
+#[tokio::test]
+async fn an_unread_gpu_never_replaces_a_stored_discrete_policy() {
+    let dir = safe_state_dir();
+    let store = store_with_checkpoint(2 << 30);
+    let (name, id, revision) = stored_discrete(dir.path(), store.path()).await;
+
+    for (script, waits) in [
+        (&[Reading::Failed][..], true),
+        (&[Reading::NotRunnable][..], false),
+        (&[Reading::Absent][..], false),
+    ] {
+        let (started, calls) = boot_observed(dir.path(), script, store.path()).await;
+        let error = started.err().expect("a start with no reading is refused");
+        assert!(matches!(error, StartError::GpuUnobserved(_)), "{error:?}");
+        let calls = calls.load(std::sync::atomic::Ordering::SeqCst);
+        if waits {
+            // One try a second inside a 30 s window.
+            assert!((2..=31).contains(&calls), "{calls}");
+        } else {
+            assert_eq!(calls, 1, "waiting cannot change this reading");
+        }
         let refused = StructuredError::from(error);
         assert_eq!(refused.code, "device_unobserved");
         assert_eq!(refused.exit_code(), ExitCode::INSUFFICIENT_RESOURCES);
@@ -1756,174 +1835,199 @@ async fn a_failed_gpu_reading_never_replaces_a_stored_discrete_policy() {
             "{}",
             refused.message
         );
+        assert!(refused.message.contains("GPU memory domains"));
     }
 
-    let (card, _) = readings(&[Reading::Card]);
-    let app = support::try_boot_observed(
-        dir.path(),
-        card,
-        BootRetry::ONCE,
-        discrete_card,
-        store.path(),
-        ports,
-    )
-    .await
-    .expect("the good start after the failed ones");
+    let (started, _) = boot_observed(dir.path(), &[Reading::Card], store.path()).await;
+    let app = started.expect("the good start after the refused ones");
     let notices = app.config_notices().join("\n");
     assert!(!notices.contains("was replaced"), "{notices}");
     assert_eq!(domains_of(&app, &name), ["gpu0", "system"]);
-    assert_eq!(
-        app.store.resource_policy(&name).unwrap().unwrap().revision,
-        1,
-        "the policy was never replaced"
-    );
+    assert_eq!(policy_revision(&app, &name), 1);
     assert_eq!(app.store.current_revision(&id).unwrap(), revision);
     let _ = app.shutdown().await;
 }
 
-/// Issue 384: a card that answers on the third try is a normal start. The
-/// boot stops asking at the first answer, and the host publishes the
-/// discrete shape from the very first start.
+/// Issue 384: a refused start writes nothing but what the lock needs. The tree
+/// of a prepared root holding a stored discrete policy, a store with one
+/// migration still pending and a generated configuration that has to be
+/// written again is identical, byte for byte and in modification time, after
+/// the refusal; the same start with a card then does the pending work.
+// T26 T04
+#[tokio::test]
+async fn a_refused_gpu_start_leaves_a_prepared_state_tree_untouched() {
+    let dir = safe_state_dir();
+    let store = store_with_checkpoint(2 << 30);
+    stored_discrete(dir.path(), store.path()).await;
+    // (The test crate has no SQLite binding; Python's does the one edit.) The
+    // newest migration only creates a table: forget it, as an older binary
+    // left the store.
+    let pending = std::process::Command::new("python3")
+        .args([
+            "-c",
+            "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); \
+             c.execute('DROP TABLE raw_host_publications'); \
+             c.execute('DELETE FROM schema_migrations WHERE version=\
+                        (SELECT MAX(version) FROM schema_migrations)'); c.commit()",
+        ])
+        .arg(dir.path().join("server/srv.sqlite3"))
+        .status()
+        .unwrap();
+    assert!(pending.success());
+    let configuration = dir.path().join("config/standalone.yaml");
+    std::fs::remove_file(&configuration).unwrap();
+
+    let before = snapshot(dir.path());
+    let (started, _) = boot_observed(dir.path(), &[Reading::Failed], store.path()).await;
+    assert!(matches!(
+        started.err().expect("refused"),
+        StartError::GpuUnobserved(_)
+    ));
+    assert!(
+        snapshot(dir.path()) == before,
+        "a refused start changed the state tree"
+    );
+    assert!(!configuration.exists(), "no configuration was generated");
+
+    let (started, _) = boot_observed(dir.path(), &[Reading::Card], store.path()).await;
+    let app = started.expect("the start with a card does the pending work");
+    assert!(configuration.exists(), "the configuration is generated now");
+    let _ = app.shutdown().await;
+    let applied = std::process::Command::new("python3")
+        .args([
+            "-c",
+            "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); \
+             c.execute('SELECT 1 FROM raw_host_publications')",
+        ])
+        .arg(dir.path().join("server/srv.sqlite3"))
+        .status()
+        .unwrap();
+    assert!(applied.success(), "the pending migration ran on this start");
+}
+
+/// Issue 384: where nothing requires a card, a reading that never came does not
+/// block the role: a first start, and a start over a stored unified policy,
+/// keep the CPU-capable behaviour (one `unified` domain) with a warning that
+/// names the failed telemetry. Nothing is migrated or removed on the strength of
+/// it, and only one try is made (nothing is waited for).
 // T26
 #[tokio::test]
-async fn a_card_that_answers_on_the_third_try_starts_as_discrete() {
+async fn an_unread_gpu_does_not_block_a_state_that_requires_no_card() {
+    use std::sync::atomic::Ordering;
+    let store = store_with_checkpoint(2 << 30);
+    for unread in [&[Reading::Failed][..], &[Reading::NotRunnable][..]] {
+        // A first start.
+        let dir = safe_state_dir();
+        let (started, calls) = boot_observed(dir.path(), unread, store.path()).await;
+        let app = started.expect("a first start with an unread GPU boots");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let name = app.host_document()["name"].as_str().unwrap().to_owned();
+        assert_eq!(domains_of(&app, &name), ["unified"]);
+        let notices = app.config_notices().join("\n");
+        assert!(
+            notices.contains("warning:") && notices.contains("could not be read"),
+            "{notices}"
+        );
+        assert!(notices.contains("nvidia-smi"), "{notices}");
+        let _ = app.shutdown().await;
+
+        // A start over a stored unified policy, reached through a machine with
+        // no `nvidia-smi` at all.
+        let dir = safe_state_dir();
+        let (started, _) = boot_observed(dir.path(), &[Reading::Absent], store.path()).await;
+        let app = started.expect("the unified boot");
+        assert!(
+            app.config_notices().iter().all(|n| !n.contains("warning:")),
+            "a machine with no nvidia-smi is not warned about"
+        );
+        let _ = app.shutdown().await;
+        let (started, _) = boot_observed(dir.path(), unread, store.path()).await;
+        let app = started.expect("a stored unified policy does not need a card");
+        assert_eq!(domains_of(&app, &name), ["unified"]);
+        assert_eq!(policy_revision(&app, &name), 1, "nothing was replaced");
+        let notices = app.config_notices().join("\n");
+        assert!(!notices.contains("was replaced"), "{notices}");
+        assert!(notices.contains("could not be read"), "{notices}");
+        let _ = app.shutdown().await;
+    }
+}
+
+/// Issue 384: a card that answers on the third try is a normal start, where the
+/// state requires one: the boot stops asking at the first answer and the
+/// stored policy is untouched. A first start asks once.
+// T26
+#[tokio::test]
+async fn a_card_that_answers_on_the_third_try_is_a_normal_start() {
     use std::sync::atomic::Ordering;
     let dir = safe_state_dir();
     let store = store_with_checkpoint(2 << 30);
-    let (late, calls) = readings(&[Reading::Failed, Reading::Failed, Reading::Card]);
-    let app = support::try_boot_observed(
+    let (name, _, _) = stored_discrete(dir.path(), store.path()).await;
+    let (started, calls) = boot_observed(
         dir.path(),
-        late,
-        QUICK,
-        discrete_card,
+        &[Reading::Failed, Reading::Failed, Reading::Card],
         store.path(),
-        support::engine_ports(),
     )
-    .await
-    .expect("a card that answers within the retries starts");
+    .await;
+    let app = started.expect("a card that answers within the window starts");
     assert_eq!(calls.load(Ordering::SeqCst), 3);
     assert!(matches!(
         app.gpu_shape,
         capyctl_agent::gpu_memory::HostShape::Discrete(_)
     ));
-    let name = app.host_document()["name"].as_str().unwrap().to_owned();
-    assert_eq!(domains_of(&app, &name), ["gpu0", "system"]);
+    assert_eq!(policy_revision(&app, &name), 1);
     assert!(app.config_notices().iter().all(|n| !n.contains("replaced")));
+    let _ = app.shutdown().await;
+
+    // Nothing required a card here, so a first start does not wait for one.
+    let fresh = safe_state_dir();
+    let (started, calls) = boot_observed(
+        fresh.path(),
+        &[Reading::Failed, Reading::Card],
+        store.path(),
+    )
+    .await;
+    let app = started.expect("boots unified, with a warning");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     let _ = app.shutdown().await;
 }
 
-/// Issue 384: a machine with no `nvidia-smi` at all is a machine without an
-/// NVIDIA GPU: its first start and every later start publish the one
-/// `unified` domain, and nothing waits or is refused.
+/// Issue 384: no `nvidia-smi` at all, on a machine whose state requires no
+/// card, boots at once on the `unified` domain, first start included, and
+/// every later start keeps it.
 // T26
 #[tokio::test]
 async fn a_machine_with_no_nvidia_smi_boots_unified_without_waiting() {
     use std::sync::atomic::Ordering;
     let dir = safe_state_dir();
     let store = store_with_checkpoint(2 << 30);
-    let ports = support::engine_ports();
-    let mut name = String::new();
     for start in 0..2 {
-        let (absent, calls) = readings(&[Reading::Absent]);
-        let started = std::time::Instant::now();
-        let app = support::try_boot_observed(
-            dir.path(),
-            absent,
-            capyctl_agent::gpu_memory::BootRetry::BOOT,
-            || None,
-            store.path(),
-            ports,
-        )
-        .await
-        .expect("a machine without nvidia-smi boots");
+        let (started, calls) = boot_observed(dir.path(), &[Reading::Absent], store.path()).await;
+        let app = started.expect("a machine without nvidia-smi boots");
         assert_eq!(calls.load(Ordering::SeqCst), 1, "nothing to wait for");
-        assert!(started.elapsed() < std::time::Duration::from_secs(20));
         assert_eq!(app.gpu_shape, capyctl_agent::gpu_memory::HostShape::NoGpu);
-        name = app.host_document()["name"].as_str().unwrap().to_owned();
+        let name = app.host_document()["name"].as_str().unwrap().to_owned();
         assert_eq!(domains_of(&app, &name), ["unified"]);
-        assert_eq!(
-            app.store.resource_policy(&name).unwrap().unwrap().revision,
-            1,
-            "start {start}"
-        );
+        assert_eq!(policy_revision(&app, &name), 1, "start {start}");
         let _ = app.shutdown().await;
     }
-    assert!(!name.is_empty());
-}
-
-/// Issue 384: a first start whose `nvidia-smi` does not answer generates no
-/// policy from a guess. It is refused, and the state it leaves behind holds
-/// nothing a later start would have to undo: the next start, with the card
-/// answering, publishes the discrete policy as revision 1.
-// T26
-#[tokio::test]
-async fn a_first_start_with_a_failing_nvidia_smi_generates_no_policy() {
-    use capyctl_agent::gpu_memory::BootRetry;
-    let dir = safe_state_dir();
-    let store = store_with_checkpoint(2 << 30);
-    let ports = support::engine_ports();
-    let (failing, _) = readings(&[Reading::Failed]);
-    let error =
-        support::try_boot_observed(dir.path(), failing, QUICK, || None, store.path(), ports)
-            .await
-            .err()
-            .expect("a first start with no reading is refused");
-    assert_eq!(
-        capyctl_cli::output::StructuredError::from(error).code,
-        "device_unobserved"
-    );
-
-    let (card, _) = readings(&[Reading::Card]);
-    let app = support::try_boot_observed(
-        dir.path(),
-        card,
-        BootRetry::ONCE,
-        discrete_card,
-        store.path(),
-        ports,
-    )
-    .await
-    .expect("the first start that has a reading");
-    let name = app.host_document()["name"].as_str().unwrap().to_owned();
-    assert_eq!(domains_of(&app, &name), ["gpu0", "system"]);
-    assert_eq!(
-        app.store.resource_policy(&name).unwrap().unwrap().revision,
-        1
-    );
-    assert!(app.config_notices().iter().all(|n| !n.contains("replaced")));
-    let _ = app.shutdown().await;
 }
 
 /// Issue 384, ADR 0019: a real change of shape, confirmed by an answering
-/// `nvidia-smi`, still migrates the generated policy, with its notice; a
-/// unified machine (every memory column not available) stays unified.
+/// `nvidia-smi`, still migrates the generated policy, with its notice, even
+/// after readings that failed; a unified machine stays unified.
 // T26 T13
 #[tokio::test]
 async fn a_shape_change_confirmed_by_a_valid_reading_still_migrates() {
-    use capyctl_agent::gpu_memory::BootRetry;
     let dir = safe_state_dir();
     let store = store_with_checkpoint(2 << 30);
-    let ports = support::engine_ports();
-    let (card, _) = readings(&[Reading::Card]);
-    let app = support::try_boot_observed(
+    let (name, _, _) = stored_discrete(dir.path(), store.path()).await;
+    let (started, _) = boot_observed(
         dir.path(),
-        card,
-        BootRetry::ONCE,
-        discrete_card,
+        &[Reading::Failed, Reading::Unified],
         store.path(),
-        ports,
     )
-    .await
-    .expect("the discrete boot");
-    let name = app.host_document()["name"].as_str().unwrap().to_owned();
-    assert_eq!(domains_of(&app, &name), ["gpu0", "system"]);
-    let _ = app.shutdown().await;
-
-    // The card is gone and an integrated GPU answers: a confirmed change.
-    let (unified, _) = readings(&[Reading::Failed, Reading::Unified]);
-    let app = support::try_boot_observed(dir.path(), unified, QUICK, || None, store.path(), ports)
-        .await
-        .expect("a valid reading after a failed one migrates");
+    .await;
+    let app = started.expect("a valid reading after a failed one migrates");
     assert_eq!(app.gpu_shape, capyctl_agent::gpu_memory::HostShape::Unified);
     assert_eq!(domains_of(&app, &name), ["unified"]);
     let notices = app.config_notices().join("\n");
@@ -1931,20 +2035,64 @@ async fn a_shape_change_confirmed_by_a_valid_reading_still_migrates() {
         notices.contains("[gpu0, system] are now [unified]"),
         "{notices}"
     );
-    assert_eq!(
-        app.store.resource_policy(&name).unwrap().unwrap().revision,
-        2
-    );
+    assert_eq!(policy_revision(&app, &name), 2);
+    let _ = app.shutdown().await;
+}
+
+/// Issue 384: the boot reading and the readings that justify the policy are
+/// one decision. A card that answered at start but gives no fresh reading when
+/// the role checks or publishes its policy is the same `device_unobserved`
+/// refusal, naming the domains, not an invalid-observation error from the
+/// store, and it replaces nothing.
+// T26 T13
+#[tokio::test]
+async fn a_card_that_answers_at_boot_but_not_at_publication_is_refused_the_same_way() {
+    let dir = safe_state_dir();
+    let store = store_with_checkpoint(2 << 30);
+    let (name, _, _) = stored_discrete(dir.path(), store.path()).await;
+    // The boot sample is ten seconds old, so it is not reused as a fresh
+    // observation, and the live reading (`|| None`) fails.
+    let (started, _) = boot_observed(dir.path(), &[Reading::StaleCard], store.path()).await;
+    let error = started.err().expect("no fresh observation of the card");
+    let StartError::GpuUnobserved(message) = &error else {
+        panic!("{error:?}");
+    };
+    assert!(message.contains("gpu0"), "{message}");
+    assert_eq!(StructuredError::from(error).code, "device_unobserved");
+
+    // A start refused this late has spawned tasks that release the controller
+    // lock a moment after it returns (the process exits at once in production).
+    let mut next = boot_observed(dir.path(), &[Reading::Card], store.path())
+        .await
+        .0;
+    for _ in 0..100 {
+        if !matches!(next, Err(StartError::Ownership(_))) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        next = boot_observed(dir.path(), &[Reading::Card], store.path())
+            .await
+            .0;
+    }
+    let app = next.expect("the next start with a fresh card");
+    assert_eq!(policy_revision(&app, &name), 1);
+    assert!(app.config_notices().iter().all(|n| !n.contains("replaced")));
     let _ = app.shutdown().await;
 }
 
 /// Issue 384: the same decision end to end through a real `nvidia-smi`
-/// executable: a fake that fails twice, as a driver still loading does, then
-/// answers. The role starts discrete and the fake was asked three times.
+/// executable that fails twice, as a driver still loading does, then answers.
+/// The role starts discrete over its stored policy and the fake was run three
+/// times. The retry runs on a manual clock, so nothing here depends on how
+/// quickly processes start.
 // T26
 #[tokio::test]
 async fn a_nvidia_smi_that_fails_twice_then_answers_starts_discrete() {
     use std::os::unix::fs::PermissionsExt;
+    let dir = safe_state_dir();
+    let store = store_with_checkpoint(2 << 30);
+    let (name, _, _) = stored_discrete(dir.path(), store.path()).await;
+
     let tools = safe_state_dir();
     let counter = tools.path().join("calls");
     let row =
@@ -1962,7 +2110,7 @@ async fn a_nvidia_smi_that_fails_twice_then_answers_starts_discrete() {
     )
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    for _ in 0..200 {
+    for _ in 0..500 {
         match std::process::Command::new(&script).arg("--probe").status() {
             Err(error) if error.raw_os_error() == Some(26) => {
                 std::thread::sleep(std::time::Duration::from_millis(10));
@@ -1970,19 +2118,17 @@ async fn a_nvidia_smi_that_fails_twice_then_answers_starts_discrete() {
             _ => break,
         }
     }
-
-    let dir = safe_state_dir();
-    let store = store_with_checkpoint(2 << 30);
-    let observe: Arc<capyctl_agent::gpu_memory::GpuObserver> = Arc::new(move || {
-        capyctl_agent::gpu_memory::observe_program(&script, std::time::Duration::from_secs(5))
+    let observe: Arc<GpuObserver> = Arc::new(move || {
+        capyctl_agent::gpu_memory::observe_program(&script, std::time::Duration::from_secs(60))
     });
     let app = support::try_boot_observed(
         dir.path(),
         observe,
-        QUICK,
+        BootRetry::BOOT,
+        clock(),
         discrete_card,
         store.path(),
-        support::engine_ports(),
+        *PORTS.get_or_init(support::engine_ports),
     )
     .await
     .expect("a card that answers on the third run starts");
@@ -1991,5 +2137,6 @@ async fn a_nvidia_smi_that_fails_twice_then_answers_starts_discrete() {
         app.gpu_shape,
         capyctl_agent::gpu_memory::HostShape::Discrete(_)
     ));
+    assert_eq!(policy_revision(&app, &name), 1);
     let _ = app.shutdown().await;
 }

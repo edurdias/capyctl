@@ -31,13 +31,15 @@ use capyctl_controller::coordinator::{
 };
 use capyctl_controller::{CoordinatorLifecycle, OwnedCoordinatorState, ProfileBindings};
 use capyctl_launchers::DurableProcessLaunch;
+use capyctl_store::resource_policy::StoredDeviceRequirement;
 use capyctl_store::secrets::SecretsKey;
 use capyctl_store::Store;
 
+use crate::boot_gpu::{BootGpu, GpuSource};
 use crate::device_inventory::InventoryPublication;
 use crate::host_observation::{system_clock, HostMemoryObservation};
 use capyctl_agent::gpu_memory::{
-    BootRetry, GpuObservation, GpuObserver, GpuSample, GpuSampler, HostShape,
+    BootClock, BootRetry, GpuObserver, GpuSample, GpuSampler, HostShape,
 };
 
 use crate::grammar::Command as CliCommand;
@@ -837,6 +839,10 @@ pub enum StartError {
     /// boot, not guessed at (`unsupported_gpu_topology`).
     #[error("{0}")]
     GpuTopology(capyctl_agent::gpu_memory::GpuShapeError),
+    /// Issue 384: the state requires a GPU and the reading of the machine's
+    /// GPUs did not show one (`device_unobserved`).
+    #[error("{0}")]
+    GpuUnobserved(String),
     /// Spec §3, §11: the generated deployment cannot fit this host's device
     /// (`insufficient_device_memory`).
     #[error("{0}")]
@@ -970,6 +976,7 @@ impl From<StartError> for StructuredError {
                 StartError::ProfileExists(_) => "profile_exists",
                 StartError::Setting(_) => "invalid_config",
                 StartError::GpuTopology(error) => error.code(),
+                StartError::GpuUnobserved(_) => "device_unobserved",
                 StartError::Template(ref error) => error.code(),
                 StartError::HostNameChanged { .. } => crate::output::HOST_NAME_CHANGED,
                 _ => "internal",
@@ -1718,6 +1725,7 @@ async fn start_standalone_production(
             boot: BootGpu {
                 observe: Arc::new(capyctl_agent::gpu_memory::observe_for_boot),
                 retry: BootRetry::BOOT,
+                clock: Arc::new(capyctl_agent::gpu_memory::SystemClock::new()),
             },
             runtime: Arc::new(capyctl_agent::gpu_memory::sample),
         },
@@ -1795,14 +1803,15 @@ pub async fn start_standalone_with_gpu(
 
 /// As [`start_standalone_with_gpu`], reading the boot's GPUs through `observe`
 /// (which tells a missing `nvidia-smi` from a failing one, and is asked again
-/// within `retry`) and every later reading through `gpu`. A seam for tests of
-/// the boot decision (issue 384).
+/// within `retry` on `clock`, where the state requires a card) and every later
+/// reading through `gpu`. A seam for tests of the boot decision (issue 384).
 pub async fn start_standalone_with_gpu_observer(
     state_dir: &Path,
     provider: Arc<dyn EngineProvider>,
     memory: crate::host_observation::MemoryReader,
     observe: Arc<GpuObserver>,
     retry: BootRetry,
+    clock: Arc<dyn BootClock>,
     gpu: Arc<GpuSampler>,
 ) -> Result<App, StartError> {
     start_standalone_inner(
@@ -1811,45 +1820,17 @@ pub async fn start_standalone_with_gpu_observer(
         provider,
         memory,
         GpuSource {
-            boot: BootGpu { observe, retry },
+            boot: BootGpu {
+                observe,
+                retry,
+                clock,
+            },
             runtime: gpu,
         },
         &ModelOverrides::default(),
         &no_overrides(),
     )
     .await
-}
-
-/// How a boot reads this machine's GPUs (issue 384).
-struct BootGpu {
-    /// One reading, which tells a missing `nvidia-smi` from a failing one.
-    observe: Arc<GpuObserver>,
-    /// How long a failing reading is asked again.
-    retry: BootRetry,
-}
-
-/// The GPU readings of one standalone start: the boot's, which decides the
-/// host's shape, and the sampler every later observation uses.
-struct GpuSource {
-    boot: BootGpu,
-    runtime: Arc<GpuSampler>,
-}
-
-impl GpuSource {
-    /// A source whose boot reading is one call of `gpu`: `None` is a machine
-    /// with no `nvidia-smi`, as a test that states its GPUs means it.
-    fn sampled(gpu: Arc<GpuSampler>) -> Self {
-        let boot = gpu.clone();
-        Self {
-            boot: BootGpu {
-                observe: Arc::new(move || {
-                    boot().map_or(GpuObservation::NoNvidia, GpuObservation::Sample)
-                }),
-                retry: BootRetry::ONCE,
-            },
-            runtime: gpu,
-        }
-    }
 }
 
 /// The source of a boot that observes no GPU.
@@ -2220,6 +2201,22 @@ async fn start_standalone_in(
         repairable_root,
     )
     .map_err(|error| startup_ownership_error(error, needs_generation || needs_credentials))?;
+    // Issue 384: the machine's GPUs are read, and what they mean for this state
+    // is decided, under the lock and before anything else is written: a start
+    // that is refused for a GPU reading that never came leaves the state tree
+    // as the lock bootstrap left it (the state directories and their
+    // permissions, `controller.lock`), with no generated document, credentials,
+    // store migration or runtime refresh.
+    let requirement = capyctl_store::resource_policy::stored_device_requirement_at(&db_path);
+    let GpuSource { boot, runtime: gpu } = gpu;
+    let window = boot.retry.window;
+    let observation = {
+        let boot = Arc::new(boot);
+        tokio::task::spawn_blocking(move || crate::boot_gpu::read(&boot, requirement))
+            .await
+            .map_err(|_| StartError::Deploy("the GPU reading did not finish".into()))?
+    };
+    let judged = crate::boot_gpu::judge(&observation, requirement, window)?;
     if needs_generation {
         resolve_startup(ConfigKind::Standalone, config, state_dir)?;
     }
@@ -2232,6 +2229,28 @@ async fn start_standalone_in(
         capyctl_config::defaults::create_standalone_credentials(state_dir)?;
     }
     let preparing = ownership.open()?;
+    // A stored policy that could not be read before the store was recovered is
+    // read now; one that still cannot be understood counts as requiring a card.
+    let crate::boot_gpu::BootShape {
+        shape: gpu_shape,
+        sample: gpu_sample,
+        warning: gpu_warning,
+    } = match judged {
+        crate::boot_gpu::Judgement::Settled(settled) => settled,
+        crate::boot_gpu::Judgement::Pending => {
+            let opened = match preparing.store().stored_device_requirement() {
+                StoredDeviceRequirement::Unknown => StoredDeviceRequirement::Device,
+                known => known,
+            };
+            match crate::boot_gpu::judge(&observation, opened, window)? {
+                crate::boot_gpu::Judgement::Settled(settled) => settled,
+                crate::boot_gpu::Judgement::Pending => {
+                    unreachable!("a known requirement is never pending")
+                }
+            }
+        }
+    };
+    let gpu = crate::boot_gpu::primed(gpu_sample.clone(), gpu);
     let api_key = read_api_key(state_dir)?;
 
     // SPEC §8 (amended 2026-10-01): what this host publishes about its engines
@@ -2288,27 +2307,8 @@ async fn start_standalone_in(
         .map(|sample| sample.memory.capacity_bytes)
         .map_err(|error| StartError::Deploy(format!("host capacity unreadable: {error}")))?;
 
-    // Design §1: the GPUs are sampled once, and the shape they describe decides
-    // the domains this host publishes. Integrated and discrete devices mixed on
-    // one host are refused rather than guessed at. A machine with no
-    // `nvidia-smi` is a host with no GPU, which publishes as before. An
-    // `nvidia-smi` that is there but does not answer, even after the boot's
-    // retries, says nothing about the hardware: the start is refused
-    // (`device_unobserved`) before any policy is generated or replaced
-    // (issue 384; uncertainty retains accounting).
-    let GpuSource {
-        boot: BootGpu { observe, retry },
-        runtime: gpu,
-    } = gpu;
-    let observation = tokio::task::spawn_blocking(move || {
-        capyctl_agent::gpu_memory::observe_at_boot(observe.as_ref(), retry)
-    })
-    .await
-    .map_err(|_| StartError::Deploy("the GPU reading did not finish".into()))?;
-    let gpu_shape =
-        capyctl_agent::gpu_memory::shape(&observation).map_err(StartError::GpuTopology)?;
-    let gpu_sample = observation.into_sample();
-
+    // Design §1: the shape the one boot reading describes decides the domains
+    // this host publishes, as judged above (`boot_gpu`).
     // SPEC §3: the NVIDIA device inventory is a host fact published at boot
     // like the fingerprints. The collector is bounded and closed-error: a
     // machine with no NVIDIA devices, or one whose collection fails or
@@ -2836,6 +2836,13 @@ async fn start_standalone_in(
         .observe(declared_host.name.clone())
         .await
         .map_err(|error| StartError::Deploy(error.to_string()))?;
+        // Issue 384: a card that answered at start but not for this reading is
+        // the same refusal, naming the telemetry, not an invalid observation.
+        crate::boot_gpu::ensure_devices_observed(
+            &declared_host,
+            &observations,
+            "when the role published its policy",
+        )?;
         controller
             .publish_resource_policy(&declared_host, &observations)
             .map_err(|error| StartError::Deploy(error.to_string()))?;
@@ -2905,6 +2912,8 @@ async fn start_standalone_in(
     // role, no engines file) is reported and the role runs without it, so
     // `engine add` answers `agent_unreachable` and takes effect at start.
     let mut config_notices = config_notices;
+    // Issue 384: a failed GPU reading that nothing here required is said first.
+    config_notices.extend(gpu_warning);
     config_notices.extend(migration_notices);
     config_notices.extend(share_notices);
     match &engines {

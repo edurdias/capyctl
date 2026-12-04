@@ -62,6 +62,13 @@ pub async fn migrate(
         let now = commands
             .now_ms()
             .map_err(|error| failed(error.to_string()))?;
+        // Issue 384: a device domain without a fresh reading is the start's
+        // telemetry refusal, not the store's invalid-observation error.
+        crate::boot_gpu::ensure_devices_observed(
+            host,
+            &observations,
+            "when the role checked its stored policy",
+        )?;
         let outcome = {
             let owner = commands
                 .owner_for_read()
