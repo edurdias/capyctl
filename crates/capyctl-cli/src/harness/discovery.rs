@@ -185,6 +185,7 @@ pub async fn models(endpoint: &str, key: Option<&str>, snapshot: Option<&Value>)
                 model["contextWindow"] = ctx.into();
                 model["maxTokens"] = (ctx / 2).min(16384).into();
             }
+            info["deployment_id"] = d["id"].clone();
             info["state"] = d["observed_state"].clone();
             info["activation"] = d["activation"].clone();
         }
