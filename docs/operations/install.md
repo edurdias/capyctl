@@ -590,8 +590,12 @@ refused to start cannot be drained. To state the removal, stop the engines the
 role left running (drain the role while it still runs, before the card is
 removed), keep the old state directory as it is, and start the role on a new,
 empty state directory (`CAPYCTL_STATE_DIR`); credentials and deployments are not
-carried over, so apply the deployments again. For a host, remove the device
-domain from its document.
+carried over, so apply the deployments again. A host is different: it states its
+domains in its own document, which CapyCTL never rewrites, and an enrolled host's
+server refuses a document whose domains differ from the ones it recorded
+(`resource policy shape changed`, naming both). Removing the device domain from
+the document is therefore not enough: either keep stating the recorded domains,
+or drain the host and enrol it again so the server records the new shape.
 
 A host role whose document declares a device domain behaves alike: under its
 identity lock, before it writes anything else, it asks again for the same 30 s

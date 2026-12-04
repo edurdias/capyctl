@@ -195,30 +195,40 @@ fn refusal(observation: &GpuObservation, window: Duration) -> StartError {
 }
 
 /// A reading taken later on the start path (a migration's observations, the
-/// policy's publication) that lacks a device domain the policy declares: the
-/// same refusal, naming the domains, instead of an invalid-observation error
-/// from the store. `after` says truthfully what this start had already
-/// written when it got here.
+/// policy's publication) that lacks a device domain the policy declares, or
+/// whose reading is older than the policy accepts: the same refusal, naming the
+/// domains, instead of an invalid-observation error from the store. A reading
+/// is judged by the age it has when it is consumed and is never renewed. `after`
+/// says truthfully what this start had already written when it got here.
 pub fn ensure_devices_observed(
     host: &HostPolicy,
     observations: &[MemoryObservation],
     when: &str,
     after: &str,
 ) -> Result<(), StartError> {
+    let now = capyctl_protocol::now_unix_ms();
+    let fresh = |observation: &MemoryObservation| {
+        (0..=host.observation_ttl_ms).contains(&(now - observation.sampled_at_ms))
+    };
     let missing: Vec<&str> = host
         .domains
         .iter()
         .filter(|(_, domain)| domain.memory == DomainMemory::Device)
         .map(|(name, _)| name.as_str())
-        .filter(|name| !observations.iter().any(|seen| seen.domain == *name))
+        .filter(|name| {
+            !observations
+                .iter()
+                .any(|seen| seen.domain == *name && fresh(seen))
+        })
         .collect();
     if missing.is_empty() {
         return Ok(());
     }
     Err(StartError::GpuUnobserved(format!(
-        "device_unobserved: nvidia-smi answered at start but gave no fresh reading for {} {when}, \
-         so the policy cannot be justified by an observation of the card. {after} Start again \
-         once `nvidia-smi` answers promptly",
-        missing.join(", ")
+        "device_unobserved: nvidia-smi gave no fresh reading for {} {when} (none, or older \
+         than the {} ms the policy accepts), so the policy cannot be justified by an \
+         observation of the card. {after} Start again once `nvidia-smi` answers promptly",
+        missing.join(", "),
+        host.observation_ttl_ms
     )))
 }

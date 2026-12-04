@@ -38,9 +38,35 @@ fn failed(message: String) -> crate::roles::StartError {
     crate::roles::StartError::Deploy(message)
 }
 
+/// What a start's migration did: the notices to print once the start finishes
+/// (none when nothing changed) and, for a later refusal that must say what was
+/// already written, whether the stored policy was replaced and how many
+/// deployments were re-sized.
+#[derive(Debug, Default)]
+pub struct MigrationOutcome {
+    pub notices: Vec<String>,
+    pub replaced_policy: bool,
+    pub resized_deployments: usize,
+}
+
+impl MigrationOutcome {
+    /// What this start had written, for a refusal that comes after it.
+    pub fn written(&self) -> String {
+        if self.replaced_policy {
+            format!(
+                "This start had already replaced the generated policy and re-sized {} \
+                 deployment(s) (its migration notice is printed only by a start that \
+                 finishes); `capyctl status` shows the result.",
+                self.resized_deployments
+            )
+        } else {
+            "This attempt did not replace the stored policy.".to_owned()
+        }
+    }
+}
+
 /// Migrate the embedded host's generated policy to `host` when the machine
 /// changed shape, then re-size the deployments resolved for another shape.
-/// Returns the notices to print at start (none when nothing changed).
 ///
 /// `stop_bound` bounds the whole wait for the Stops' verified cleanup.
 pub async fn migrate(
@@ -49,8 +75,9 @@ pub async fn migrate(
     observation: &dyn ServiceObservation,
     host: &HostPolicy,
     stop_bound: Duration,
-) -> Result<Vec<String>, crate::roles::StartError> {
+) -> Result<MigrationOutcome, crate::roles::StartError> {
     let deadline = Instant::now() + stop_bound;
+    let mut replaced_policy = false;
     let mut stopping: Vec<(String, String)> = Vec::new();
     let mut refusals: std::collections::BTreeMap<String, String> = Default::default();
     let mut notices = Vec::new();
@@ -109,6 +136,7 @@ pub async fn migrate(
                     ));
                 }
                 notices.push(notice);
+                replaced_policy = true;
                 break;
             }
             GeneratedPolicyMigration::ChargesRemain {
@@ -193,8 +221,13 @@ pub async fn migrate(
             }
         }
     }
-    notices.extend(resize(commands, configuration, &host.name)?);
-    Ok(notices)
+    let (resize_notices, resized_deployments) = resize(commands, configuration, &host.name)?;
+    notices.extend(resize_notices);
+    Ok(MigrationOutcome {
+        notices,
+        replaced_policy,
+        resized_deployments,
+    })
 }
 
 /// Accept every deployment resolved against another policy context again,
@@ -203,7 +236,7 @@ fn resize(
     commands: &CoordinatorCommands,
     configuration: &dyn ConfigurationSource,
     host: &str,
-) -> Result<Vec<String>, crate::roles::StartError> {
+) -> Result<(Vec<String>, usize), crate::roles::StartError> {
     let stale = {
         let owner = commands
             .owner_for_read()
@@ -231,6 +264,7 @@ fn resize(
             Err(failure) => refused.push(format!("{} ({failure:?})", deployment.name)),
         }
     }
+    let resized_count = resized.len();
     let mut notices = Vec::new();
     if !resized.is_empty() {
         notices.push(format!(
@@ -254,5 +288,5 @@ fn resize(
             skipped.join(", ")
         ));
     }
-    Ok(notices)
+    Ok((notices, resized_count))
 }

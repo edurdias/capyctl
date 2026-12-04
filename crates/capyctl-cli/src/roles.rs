@@ -2583,7 +2583,7 @@ async fn start_standalone_in(
     // since the stored policy was generated gets its policy replaced here,
     // before it is published; charged engines are stopped with verified
     // cleanup first and deployments are re-sized for the new shape.
-    let migration_notices = crate::policy_migration::migrate(
+    let migration = crate::policy_migration::migrate(
         &coordinator.commands(),
         configuration.as_ref(),
         &HostMemoryObservation::with_domains(crate::host_observation::observed_domains(
@@ -2842,13 +2842,7 @@ async fn start_standalone_in(
             &declared_host,
             &observations,
             "when the role published its policy",
-            if migration_notices.is_empty() {
-                "This attempt did not replace the stored policy."
-            } else {
-                "This start had already replaced the generated policy and re-sized its \
-                 deployments (its migration notice is printed only by a start that \
-                 finishes); `capyctl status` shows the result."
-            },
+            &migration.written(),
         )?;
         controller
             .publish_resource_policy(&declared_host, &observations)
@@ -2921,7 +2915,7 @@ async fn start_standalone_in(
     let mut config_notices = config_notices;
     // Issue 384: a failed GPU reading that nothing here required is said first.
     config_notices.extend(gpu_warning);
-    config_notices.extend(migration_notices);
+    config_notices.extend(migration.notices);
     config_notices.extend(share_notices);
     match &engines {
         None => config_notices.push(

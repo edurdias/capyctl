@@ -245,6 +245,21 @@ impl HostMemoryObservation {
         });
         let residency = self.residency.clone();
         Box::pin(async move {
+            // ADR 0035 §8 / SPEC §7.2: collect residents and outside holders
+            // together, once per observation, never with a second compute-apps
+            // query. This is the slow part (a bounded process of up to 3 s), so
+            // it goes first: the readings below are stamped when they are taken,
+            // and the policy accepts none older than its freshness limit (2 s
+            // in the generated policy), which a reading taken before this wait
+            // would exceed.
+            let (residents, outside) = match residency {
+                Some(sampler) => {
+                    tokio::task::spawn_blocking(move || sampler.sample_fresh_with_outside())
+                        .await
+                        .unwrap_or_default()
+                }
+                None => (Vec::new(), BTreeMap::new()),
+            };
             // Synchronous and short: `/proc` and cgroup reads, not a syscall
             // that blocks.
             let host = reader().map_err(|error| {
@@ -259,16 +274,6 @@ impl HostMemoryObservation {
                     .ok()
                     .flatten(),
                 None => None,
-            };
-            // ADR 0035 §8 / SPEC §7.2: collect residents and outside holders
-            // together, once per observation, never with a second compute-apps query.
-            let (residents, outside) = match residency {
-                Some(sampler) => {
-                    tokio::task::spawn_blocking(move || sampler.sample_fresh_with_outside())
-                        .await
-                        .unwrap_or_default()
-                }
-                None => (Vec::new(), BTreeMap::new()),
             };
             Ok((
                 observe_domains(&domains, &host, sample.as_ref(), &outside),

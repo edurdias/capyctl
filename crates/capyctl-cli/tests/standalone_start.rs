@@ -2091,6 +2091,114 @@ async fn a_card_that_answers_at_boot_but_not_when_the_policy_is_checked_is_refus
     let _ = app.shutdown().await;
 }
 
+/// Issue 384: a reading is judged by the age it has when the policy consumes
+/// it, and is never renewed. A card that answers, but with a reading older than
+/// the policy accepts (2 s in the generated policy), is `device_unobserved`
+/// (exit 4), not an invalid-observation `internal` (exit 13) from the store.
+// T26 T13
+#[tokio::test]
+async fn a_reading_older_than_the_policy_accepts_is_unobserved_not_internal() {
+    let dir = safe_state_dir();
+    let store = store_with_checkpoint(2 << 30);
+    let (name, _, _) = stored_discrete(dir.path(), store.path()).await;
+    let stale = || {
+        let mut sample = discrete_card().unwrap();
+        sample.sampled_at_ms -= 10_000;
+        Some(sample)
+    };
+    let (started, _) = boot_observed_with(dir.path(), &[Reading::Card], store.path(), stale).await;
+    let error = started.err().expect("a stale reading is not evidence");
+    let refused = StructuredError::from(error);
+    assert_eq!(refused.code, "device_unobserved", "{}", refused.message);
+    assert_eq!(refused.exit_code(), ExitCode::INSUFFICIENT_RESOURCES);
+    assert!(
+        refused.message.contains("older than"),
+        "{}",
+        refused.message
+    );
+
+    let mut next = boot_observed(dir.path(), &[Reading::Card], store.path())
+        .await
+        .0;
+    for _ in 0..100 {
+        if !matches!(next, Err(StartError::Ownership(_))) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        next = boot_observed(dir.path(), &[Reading::Card], store.path())
+            .await
+            .0;
+    }
+    let app = next.expect("the next start with a fresh reading");
+    assert_eq!(policy_revision(&app, &name), 1);
+    let _ = app.shutdown().await;
+}
+
+/// Issue 384: a refusal that comes at publication, after the migration of the
+/// stored policy had committed, says so, from the migration's own outcome. The
+/// first reading (the check before the migration) is good, the next (the
+/// publication) is not: the policy was replaced by then, and the message and
+/// the store agree.
+// T26 T13
+#[tokio::test]
+async fn a_refusal_at_publication_after_a_migration_says_what_was_written() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = safe_state_dir();
+    let store = store_with_checkpoint(2 << 30);
+    // A stored unified policy: a card now shows, so the start migrates.
+    let (started, _) = boot_observed(dir.path(), &[Reading::Absent], store.path()).await;
+    let app = started.expect("the unified boot");
+    let name = app.host_document()["name"].as_str().unwrap().to_owned();
+    let _ = app.shutdown().await;
+
+    let readings = Arc::new(AtomicUsize::new(0));
+    let counted = readings.clone();
+    let one_good_reading = move || {
+        (counted.fetch_add(1, Ordering::SeqCst) == 0)
+            .then(discrete_card)
+            .flatten()
+    };
+    let (started, _) =
+        boot_observed_with(dir.path(), &[Reading::Card], store.path(), one_good_reading).await;
+    let error = started.err().expect("the publication reading fails");
+    let StartError::GpuUnobserved(message) = &error else {
+        panic!("{error:?}");
+    };
+    assert!(
+        message.contains("when the role published its policy"),
+        "refused at publication, not at the first check: {message}"
+    );
+    assert!(
+        message.contains("already replaced the generated policy"),
+        "{message}"
+    );
+    assert!(readings.load(Ordering::SeqCst) >= 2);
+
+    // The store agrees: the migration had committed.
+    let mut next = boot_observed(dir.path(), &[Reading::Card], store.path())
+        .await
+        .0;
+    for _ in 0..100 {
+        if !matches!(next, Err(StartError::Ownership(_))) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        next = boot_observed(dir.path(), &[Reading::Card], store.path())
+            .await
+            .0;
+    }
+    let app = next.expect("the next start");
+    assert_eq!(domains_of(&app, &name), ["gpu0", "system"]);
+    assert_eq!(policy_revision(&app, &name), 2);
+    assert!(
+        app.config_notices()
+            .iter()
+            .all(|n| !n.contains("was replaced")),
+        "already current: no second migration"
+    );
+    let _ = app.shutdown().await;
+}
+
 /// Issue 384: only the embedded host's stored policy is a requirement. A device
 /// policy stored for another host does not block a role whose own policy is
 /// unified.

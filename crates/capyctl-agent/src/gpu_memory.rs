@@ -691,15 +691,29 @@ enum RunFailure {
     Failed,
 }
 
+/// What one non-blocking read of the program's output found.
+enum Drain {
+    /// The pipe is empty for now; a writer may still hold it.
+    Pending,
+    /// End of file: every writer has closed it.
+    Eof,
+    /// More than [`MAX_OUTPUT`] bytes.
+    Oversize,
+    /// A read failed for another reason than being empty or interrupted.
+    Error,
+}
+
 /// Run `program` with a cleared environment, stdin closed and stderr
-/// discarded, bounded end to end by `bound`. No thread is spawned: the output
-/// is read without blocking while the process is polled, so a program that
-/// fills its pipe is not left waiting on a reader, and a descendant that keeps
-/// the pipe open after the program exited cannot hold the caller (what the
-/// program wrote before it exited is its output). A run that overruns `bound`
-/// is killed through its own `Child` handle, and its reaping is waited for only
-/// briefly. Output beyond [`MAX_OUTPUT`] is kept one byte over the limit so the
-/// parser refuses it. A non-zero exit gives no output, whatever it printed.
+/// discarded, bounded end to end by `bound`. A run is accepted only if it exits
+/// successfully **and** its output reached end of file by the deadline: a
+/// wrapper that exits while a helper still holds the pipe has not finished
+/// writing, and a partial list must never stand for the whole machine. So the
+/// output is read without blocking while the process is polled, no thread is
+/// spawned, and a run that is not complete by `bound` is a failure, as is
+/// output past [`MAX_OUTPUT`] or a read error (both at once). An overrunning
+/// or failing run is killed through its own `Child` handle, and its reaping is
+/// waited for only briefly. A non-zero exit gives no output, whatever it
+/// printed.
 fn run_bounded(
     program: impl AsRef<OsStr>,
     args: &[&str],
@@ -742,31 +756,44 @@ fn run_bounded(
     }
     let mut output = Vec::new();
     let mut chunk = [0u8; 4096];
-    // Everything the pipe holds now; bytes past the limit are read and dropped
-    // so the program is never blocked writing them.
     let mut drain = |stdout: &mut std::process::ChildStdout| loop {
         match stdout.read(&mut chunk) {
-            Ok(0) => return,
+            Ok(0) => return Drain::Eof,
             Ok(count) => {
-                let room = (MAX_OUTPUT + 1).saturating_sub(output.len());
-                output.extend_from_slice(&chunk[..count.min(room)]);
+                if output.len() + count > MAX_OUTPUT {
+                    return Drain::Oversize;
+                }
+                output.extend_from_slice(&chunk[..count]);
             }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Drain::Pending,
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => return,
+            Err(_) => return Drain::Error,
         }
     };
-    let status = loop {
-        drain(&mut stdout);
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(20));
+    let (mut eof, mut status) = (false, None);
+    loop {
+        if !eof {
+            match drain(&mut stdout) {
+                Drain::Eof => eof = true,
+                Drain::Pending => {}
+                Drain::Oversize | Drain::Error => return abandon(&mut child),
             }
-            _ => return abandon(&mut child),
         }
-    };
-    drain(&mut stdout);
-    if !status.success() {
+        if status.is_none() {
+            match child.try_wait() {
+                Ok(exited) => status = exited,
+                Err(_) => return abandon(&mut child),
+            }
+        }
+        if eof && status.is_some() {
+            break;
+        }
+        if Instant::now() >= deadline {
+            return abandon(&mut child);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if !status.is_some_and(|status| status.success()) {
         return Err(RunFailure::Failed);
     }
     String::from_utf8(output).map_err(|_| RunFailure::Failed)
@@ -1136,14 +1163,19 @@ mod tests {
         }
     }
 
-    // Issue 384: a run is bounded end to end and spawns no thread. A program
-    // that never exits is killed at its bound; one that writes more than a pipe
-    // holds, or more than the limit, is read as it writes and never left
-    // blocked; and a descendant that keeps the pipe open after the program has
-    // exited does not hold the caller, since what the program wrote is its
-    // output.
+    /// A second device row, for a list that must not be cut in half.
+    const ROW_TWO: &str =
+        "1, GPU-66666666-7777-8888-9999-000000000000, 00000000:02:00.0, RTX, 16376, 1500, 14876";
+
+    // Issue 384: a run is complete or it is a failure. It is bounded end to end
+    // and spawns no thread; a program that never exits is killed at its bound;
+    // one that writes more than a pipe holds is read as it writes, and more
+    // than the output limit fails at once; and a wrapper that exits while a
+    // helper still holds its output is not accepted at the moment it exits: the
+    // output counts only once it reached end of file, or the run is a failure.
+    // A partial list would otherwise stand for the whole machine.
     #[test]
-    fn a_run_is_bounded_end_to_end() {
+    fn a_run_is_complete_or_a_failure() {
         let dir = tempfile::tempdir().unwrap();
         let hung = fake_smi(dir.path(), "exec sleep 30");
         let started = Instant::now();
@@ -1162,17 +1194,41 @@ mod tests {
         assert_eq!(
             observe_program(&flood, Duration::from_secs(30)),
             GpuObservation::Failed,
-            "more than the output limit is refused, not waited for"
+            "more than the output limit is refused at once, not waited for"
         );
         assert!(started.elapsed() < Duration::from_secs(20));
 
-        let leaked = fake_smi(dir.path(), &format!("echo '{ROW}'; sleep 3 &\nexit 0"));
+        // The wrapper exits at once with the first device; a helper that keeps
+        // the output open writes the second one a moment later. Complete by
+        // the deadline: both devices, the whole machine.
+        let slow_helper = fake_smi(
+            dir.path(),
+            &format!("echo '{ROW}'; (sleep 0.3; echo '{ROW_TWO}') &\nexit 0"),
+        );
+        match observe_program(&slow_helper, Duration::from_secs(30)) {
+            GpuObservation::Sample(sample) => assert_eq!(sample.devices.len(), 2),
+            other => panic!("{other:?}"),
+        }
+
+        // The helper still holds the output at the deadline: the first device
+        // alone is a partial list, and a failure, never a one-card machine.
+        let partial = fake_smi(
+            dir.path(),
+            &format!("echo '{ROW}'; (sleep 3; echo '{ROW_TWO}') &\nexit 0"),
+        );
         let started = Instant::now();
-        assert!(matches!(
-            observe_program(&leaked, Duration::from_secs(30)),
-            GpuObservation::Sample(_)
-        ));
+        assert_eq!(
+            observe_program(&partial, Duration::from_millis(500)),
+            GpuObservation::Failed
+        );
         assert!(started.elapsed() < Duration::from_secs(2));
+
+        // The same for output that is complete but never closed.
+        let open = fake_smi(dir.path(), &format!("echo '{ROW}'; sleep 3 &\nexit 0"));
+        assert_eq!(
+            observe_program(&open, Duration::from_millis(500)),
+            GpuObservation::Failed
+        );
     }
 
     // Issue 384: the lookup tells a tool that is not there from one that is

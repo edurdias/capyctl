@@ -461,7 +461,9 @@ async fn host_boot_gpu(
              (check the NVIDIA driver and the role's PATH), then start again; a service unit \
              restarts the host by itself. `No devices were found` (exit status 6 or 9) is this \
              case too: a card that has not come up prints it. If the card was removed on \
-             purpose, remove the device domain from the document"
+             purpose, the document's device domain has to change, and an enrolled host \
+             must also be drained and enrolled again, because the server refuses a \
+             changed shape; see the install guide"
         )));
     }
     Ok(Some(observation))
