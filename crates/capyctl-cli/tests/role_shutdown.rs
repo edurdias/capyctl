@@ -650,6 +650,7 @@ async fn standalone_signal_restarts_and_drain_stops_with_cleanup() {
     assert_eq!(report["engines"], "retained", "{report}");
     assert_eq!(report["drain"]["in_flight_at_close"], 1, "{report}");
     assert_eq!(report["drain"]["drained"], true, "{report}");
+    assert_closed_wal(&installation.state().join("server"));
     // T33: the restart did not delete the deployment or stop the engine.
     assert!(alive(engine), "the engine outlives the role restart");
 
@@ -704,6 +705,7 @@ async fn standalone_signal_restarts_and_drain_stops_with_cleanup() {
     );
     assert_eq!(report["drain"]["cancelled"], 1, "{report}");
     assert_eq!(report["drain"]["drained"], false, "{report}");
+    assert_closed_wal(&installation.state().join("server"));
     assert!(alive(engine), "a cut stream never stops the engine");
 
     // T33: the re-attachment is journaled as evidence: the restarted role adopted
@@ -1169,6 +1171,23 @@ fn the_standalone_inference_address_follows_flag_then_environment_then_document(
 /// except inference, which states `inference`.
 fn server_installation(inference: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
     let root = tempfile::tempdir_in(std::env::var_os("HOME").unwrap()).unwrap();
+    server_installation_in(root, inference)
+}
+
+fn protected_server_installation(inference: &str) -> Option<(tempfile::TempDir, PathBuf, PathBuf)> {
+    match support::protected_scratch::protected_fixture(true) {
+        Some(root) => Some(server_installation_in(root, inference)),
+        None => {
+            eprintln!("SKIP: no protected supported test scratch (CAPYCTL_PREFLIGHT_ALLOW_MISSING_TEST_ROOT=1)");
+            None
+        }
+    }
+}
+
+fn server_installation_in(
+    root: tempfile::TempDir,
+    inference: &str,
+) -> (tempfile::TempDir, PathBuf, PathBuf) {
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let state = root.path().join("server");
     let config = root.path().join("server.yaml");
@@ -1212,6 +1231,227 @@ fn server_inference(banner: &str) -> String {
         .as_str()
         .unwrap()
         .to_owned()
+}
+
+fn assert_closed_wal(state: &Path) {
+    assert!(
+        state.join("srv.sqlite3").is_file(),
+        "main database is missing"
+    );
+    let bytes = std::fs::metadata(state.join("srv.sqlite3-wal"))
+        .map(|metadata| metadata.len())
+        .unwrap_or_else(|error| {
+            assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+            0
+        });
+    assert_eq!(bytes, 0, "graceful stop left {bytes} WAL bytes");
+}
+
+fn invite_before_stop(state: &Path, config: &Path, output: &Path) {
+    let out = server_command(state)
+        .args([
+            "invite",
+            "host",
+            "--name",
+            "committed-before-stop",
+            "--output",
+            output.to_str().unwrap(),
+            "--config",
+            config.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn assert_committed_invitation(state: &Path, expected: i64) {
+    // T33: immutable reads only the main file, never recovers its WAL.
+    let connection = rusqlite::Connection::open_with_flags(
+        format!("file:{}?immutable=1", state.join("srv.sqlite3").display()),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+    )
+    .unwrap();
+    let count: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM host_invitations WHERE host_name='committed-before-stop'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        count, expected,
+        "last committed invitation is in the main database"
+    );
+}
+
+/// T01 T04 T33: SIGTERM is the unit's ordinary stop, not a crash. Closing
+/// every owner makes preflight authoritative without opening SQLite writable.
+#[test]
+fn graceful_server_stop_closes_wal_and_preflight_accepts() {
+    let Some((root, state, config)) =
+        protected_server_installation(&format!("127.0.0.1:{}", free_port()))
+    else {
+        return;
+    };
+    for expected in 1..=2 {
+        let server = Role::spawn(server_command(&state).args([
+            "start",
+            "server",
+            "--config",
+            config.to_str().unwrap(),
+        ]));
+        server.expect_line(
+            |line| line.contains("\"ready\":true"),
+            Duration::from_secs(30),
+        );
+        invite_before_stop(
+            &state,
+            &config,
+            &root.path().join(format!("host-{expected}.join")),
+        );
+        let wal_bytes = std::fs::metadata(state.join("srv.sqlite3-wal"))
+            .unwrap()
+            .len();
+        let started = Instant::now();
+        server.signal();
+        let report = final_report(server, "server", Duration::from_secs(5));
+        eprintln!(
+            "server stop: {:?}; reported {} ms; WAL before stop: {wal_bytes} bytes",
+            started.elapsed(),
+            report["shutdown_ms"]
+        );
+        assert!(started.elapsed() < Duration::from_secs(5), "{report}");
+        assert_closed_wal(&state);
+        assert_committed_invitation(&state, expected);
+        let out = server_command(&state)
+            .args([
+                "preflight",
+                "--role",
+                "server",
+                "--state-dir",
+                state.to_str().unwrap(),
+                "--config",
+                config.to_str().unwrap(),
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "preflight: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(value["store"]["compatibility"], "compatible", "{value}");
+        assert_eq!(value["verdict"], "accepted", "{value}");
+    }
+}
+
+/// T04 T33: SIGKILL must leave recovery to the next normal start, never to
+/// preflight or a shutdown checkpoint running while writers are still alive.
+#[test]
+fn killed_server_preserves_wal_and_next_start_recovers() {
+    let Some((root, state, config)) =
+        protected_server_installation(&format!("127.0.0.1:{}", free_port()))
+    else {
+        return;
+    };
+    let mut server = Role::spawn(server_command(&state).args([
+        "start",
+        "server",
+        "--config",
+        config.to_str().unwrap(),
+    ]));
+    server.expect_line(
+        |line| line.contains("\"ready\":true"),
+        Duration::from_secs(30),
+    );
+    invite_before_stop(&state, &config, &root.path().join("host.join"));
+    server.child.signal(libc::SIGKILL);
+    assert!(!server.child.child().wait().unwrap().success());
+    assert!(
+        std::fs::metadata(state.join("srv.sqlite3-wal"))
+            .unwrap()
+            .len()
+            > 0
+    );
+    let server = Role::spawn(server_command(&state).args([
+        "start",
+        "server",
+        "--config",
+        config.to_str().unwrap(),
+    ]));
+    server.expect_line(
+        |line| line.contains("\"ready\":true"),
+        Duration::from_secs(30),
+    );
+    server.signal();
+    final_report(server, "server", Duration::from_secs(5));
+    assert_closed_wal(&state);
+    assert_committed_invitation(&state, 1);
+}
+
+/// T04 T17 T33: an open management SSE response retains router/verifier state.
+/// Stop must meet the existing 25-second role-exit bound, not the stream's
+/// five-minute lifetime; inspect the log before dropping the client response.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn server_stop_with_open_management_events_closes_wal() {
+    let Some((root, state, config)) =
+        protected_server_installation(&format!("127.0.0.1:{}", free_port()))
+    else {
+        return;
+    };
+    let server = Role::spawn(server_command(&state).args([
+        "start",
+        "server",
+        "--config",
+        config.to_str().unwrap(),
+    ]));
+    let banner = server.expect_line(
+        |line| line.contains("\"ready\":true"),
+        Duration::from_secs(30),
+    );
+    let banner: Value = serde_json::from_str(&banner).unwrap();
+    let management = banner["management"].as_str().unwrap();
+    invite_before_stop(&state, &config, &root.path().join("host.join"));
+    let credentials: Value = serde_json::from_slice(
+        &std::fs::read(state.join("identity/server-credentials.json")).unwrap(),
+    )
+    .unwrap();
+    let client = reqwest::Client::new();
+    let mut events = tokio::time::timeout(
+        Duration::from_secs(20),
+        client
+            .get(format!("http://{management}/management/v1/events"))
+            .bearer_auth(credentials["admin_token"].as_str().unwrap())
+            .send(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(events.status(), 200);
+    assert_eq!(events.headers()["content-type"], "text/event-stream");
+    let chunk = tokio::time::timeout(Duration::from_secs(20), events.chunk())
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("the event stream is open");
+    assert!(!chunk.is_empty());
+    let started = Instant::now();
+    server.signal();
+    let report = final_report(server, "server", Duration::from_secs(25));
+    assert_eq!(report["drain"]["drained"], true, "{report}");
+    assert_closed_wal(&state);
+    assert_committed_invitation(&state, 1);
+    eprintln!(
+        "server stop with management stream: {:?}",
+        started.elapsed()
+    );
+    drop(events);
 }
 
 /// T01 T02 T03 (design §9, owner rule): `capyctl start server --listen` moves
@@ -1894,6 +2134,7 @@ async fn remote_signals_restart_and_drain_host_stops_with_cleanup() {
     assert_eq!(report["engines"], "retained", "{report}");
     assert_eq!(report["drain"]["in_flight_at_close"], 1, "{report}");
     assert_eq!(report["drain"]["drained"], true, "{report}");
+    assert_closed_wal(&roles.server_state);
     assert!(alive(engine), "the engine outlives the server restart");
     let server = roles.start("server");
     roles.hosts(true, 1);
@@ -2229,6 +2470,7 @@ fn start_server_names_a_listener_address_in_use() {
         )),
         "{said}"
     );
+    assert_closed_wal(&state);
     drop(held);
 }
 

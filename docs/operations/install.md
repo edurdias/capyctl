@@ -1748,15 +1748,16 @@ nonempty WAL or journal without a positively identified owner means
 `unavailable`/exit 28: normal startup must recover it; preflight cannot
 declare it compatible.
 
-A normal standalone stop closes its store and removes or empties its WAL.
-**The current server shutdown retains store connections until process exit:
-an initialized server leaves a nonempty WAL after a normal stop, so its
-preflight reports exit 28 even though the role stopped successfully.** I
-still use `--role server` for the path and configuration checks it can answer.
-For initialized server state, I leave registrations alone and read the
-server's result from its normal start under my supervisor's outer lock;
-another normal stop does not make preflight return 0. I do not delete or
-truncate the WAL to force an inspection result.
+A normal standalone or server stop closes its store and removes or empties
+its WAL. After a graceful server stop with 0.2.2 or newer, I can use
+`preflight --role server` for a definite answer about initialized state.
+A refused server start, such as a listener address already in use, also
+closes any state it opened without leaving a nonempty WAL.
+A server stopped by an older version can leave a nonempty WAL and report
+exit 28 even after a successful stop. For that state, I leave registrations
+alone and let a normal start recover the log under my supervisor's outer
+lock. A subsequent graceful stop with the fixed version closes it cleanly.
+I do not delete or truncate the WAL to force an inspection result.
 
 #### Exit status and supervisor action
 

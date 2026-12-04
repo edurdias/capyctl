@@ -229,7 +229,7 @@ pub struct ProfileUpdates {
     server: watch::Sender<std::collections::BTreeSet<String>>,
     /// ADR 0040 §10: the host's administration operations, once the role
     /// installs them. A session declares `host_admin` only then.
-    host_admin: std::sync::OnceLock<Arc<dyn crate::host_admin_remote::HostAdminHandler>>,
+    host_admin: std::sync::Mutex<Option<Arc<dyn crate::host_admin_remote::HostAdminHandler>>>,
     /// The operations running now, at most `MAX_RUNNING`.
     host_admin_running: Arc<tokio::sync::Semaphore>,
 }
@@ -286,7 +286,7 @@ impl ProfileUpdates {
             receiver: tokio::sync::Mutex::new(receiver),
             connected: watch::channel(false).0,
             server: watch::channel(Default::default()).0,
-            host_admin: std::sync::OnceLock::new(),
+            host_admin: std::sync::Mutex::new(None),
             host_admin_running: Arc::new(tokio::sync::Semaphore::new(
                 crate::host_admin_remote::MAX_RUNNING,
             )),
@@ -295,7 +295,19 @@ impl ProfileUpdates {
     /// ADR 0040 §10: serve the server's host administration requests with
     /// `handler` from the next session on. Installed once.
     pub fn serve_host_admin(&self, handler: Arc<dyn crate::host_admin_remote::HostAdminHandler>) {
-        let _ = self.host_admin.set(handler);
+        if let Ok(mut installed) = self.host_admin.lock() {
+            if installed.is_none() {
+                *installed = Some(handler);
+            }
+        }
+    }
+    /// SPEC §4.3 / T33: after the role ends its session, release the installed
+    /// service's callback through HostControl to these updates and its journal.
+    /// In-flight operations retain their own handler until they finish.
+    pub fn stop_host_admin(&self) {
+        if let Ok(mut installed) = self.host_admin.lock() {
+            installed.take();
+        }
     }
     pub fn profiles(&self) -> &Arc<crate::profiles::HostProfiles> {
         &self.profiles
@@ -639,7 +651,7 @@ async fn connect_once(
                 name != capyctl_protocol::capabilities::HOST_ADMIN
                     || updates
                         .as_ref()
-                        .is_some_and(|u| u.host_admin.get().is_some())
+                        .is_some_and(|u| u.host_admin.lock().is_ok_and(|h| h.is_some()))
             })
             .collect(),
     })))
@@ -1150,10 +1162,10 @@ async fn connect_once(
                 if fence.is_some()
                     && updates
                         .as_ref()
-                        .is_some_and(|u| u.host_admin.get().is_some()) =>
+                        .is_some_and(|u| u.host_admin.lock().is_ok_and(|h| h.is_some())) =>
             {
                 let Some(u) = updates.as_ref() else { continue };
-                let Some(handler) = u.host_admin.get().cloned() else {
+                let Some(handler) = u.host_admin.lock().ok().and_then(|h| h.clone()) else {
                     continue;
                 };
                 if request.request_id.is_empty()

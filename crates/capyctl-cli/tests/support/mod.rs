@@ -5,6 +5,7 @@
 #![allow(dead_code)]
 
 pub mod process;
+pub mod protected_scratch;
 
 /// Final review I14: an isolated home for every `capyctl` process a test spawns,
 /// one per test binary, owner-only, so a spawned role or client never reads
