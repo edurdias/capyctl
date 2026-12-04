@@ -157,6 +157,20 @@ class SessionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unknown session mode"):
             module.stages(False, mode="unrecognized")
 
+    def test_d_only_continuation_runs_no_earlier_stages(self):
+        state = module.new_state(self.identity, "0.2.1", True, 5400, mode="continuation-d")
+        self.assertIn("earlier A/B/C evidence is not included", state["session_scope"])
+        self.assertEqual(module.next_action(state), "setup")
+        module.complete_stage(state, "setup")
+        self.assertEqual(module.next_action(state), "d")
+        with self.assertRaisesRegex(ValueError, "order"):
+            module.complete_stage(state, "c")
+        module.complete_stage(state, "d")
+        self.assertEqual(module.next_action(state), "done")
+        self.assertEqual(state["completed"], ["setup", "d"])
+        with self.assertRaisesRegex(ValueError, "requires the installer"):
+            module.stages(False, mode="continuation-d")
+
     def test_idle_keeps_real_progress_when_a_cache_file_disappears(self):
         progress = self.root / "progress"
         progress.write_text("download")

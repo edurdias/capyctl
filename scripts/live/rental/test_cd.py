@@ -457,9 +457,10 @@ cd_capture() { local label=$1; shift; "$@" >"$EVIDENCE/$label.out"; }
 refuse() { echo 'required: --confirm <DIGEST>'; return 2; }
 cd_d_negative no-digest '--confirm <DIGEST>' 2 refuse
 cd_d_negative wrong-exit '--confirm <DIGEST>' 20 refuse
+echo continued
 ''', root)
-            self.assertEqual(result.stdout.splitlines(), ["pass", "fail"])
-            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout.splitlines(), ["pass", "fail", "continued"])
+            self.assertEqual(result.returncode, 0)
 
     def test_cleanup_refuses_a_manifest_naming_the_hosts_own_namespace(self):
         with tempfile.TemporaryDirectory() as directory:

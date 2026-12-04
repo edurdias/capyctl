@@ -8,7 +8,7 @@ LOCAL_ASSETS='' SSH_KEY='' REBOOT_MODE=guest INSTANCE=''
 WITH_INSTALL=0 WITH_ADOPT=0 FEATURE='' CONFIRMED=0 REBOOT_OK=0 DRY=0 PURGE=0 RESUME_STAGE=0 PROBE_ONLY=0
 SESSION_MODE=full MAX_SECONDS_SET=0
 usage() {
-  echo 'run.sh --ssh SSH_ALIAS --out DIR --owner-confirmed [--probe-only | --only-cd | --persistent-reboot] [--release-version 0.2.1] [--local-assets DIR] [--ssh-key FILE] [--reboot-mode guest|shade] [--instance UUID] [--max-seconds N] [--adopt] [--install-binary FILE] [--purge-only] [--resume-stage] [--dry-run]' >&2
+  echo 'run.sh --ssh SSH_ALIAS --out DIR --owner-confirmed [--probe-only | --only-cd | --only-d | --persistent-reboot] [--release-version 0.2.1] [--local-assets DIR] [--ssh-key FILE] [--reboot-mode guest|shade] [--instance UUID] [--max-seconds N] [--adopt] [--install-binary FILE] [--purge-only] [--resume-stage] [--dry-run]' >&2
   exit 2
 }
 while [ $# -gt 0 ]; do
@@ -30,6 +30,7 @@ while [ $# -gt 0 ]; do
     --resume-stage) RESUME_STAGE=1; shift ;;
     --probe-only) PROBE_ONLY=1; shift ;;
     --only-cd) SESSION_MODE=continuation-cd; shift ;;
+    --only-d) SESSION_MODE=continuation-d; shift ;;
     --dry-run) DRY=1; shift ;;
     *) usage ;;
   esac
@@ -41,13 +42,20 @@ done
 # double: installs and downloads there are quieter than stage evidence.
 STALL_SECONDS=${RENTAL_STALL_SECONDS:-300}
 [[ $STALL_SECONDS =~ ^[1-9][0-9]*$ ]] && [ "$STALL_SECONDS" -le 600 ] || { echo 'RENTAL_STALL_SECONDS must be 1-600' >&2; exit 2; }
-if [ "$SESSION_MODE" = continuation-cd ]; then
+if [ "$SESSION_MODE" != full ]; then
   [ "$WITH_ADOPT" = 0 ] || usage
-  if [ "$MAX_SECONDS_SET" = 0 ]; then MAX_SECONDS=8400; fi
+  if [ "$MAX_SECONDS_SET" = 0 ]; then
+    if [ "$SESSION_MODE" = continuation-d ]; then MAX_SECONDS=5400; else MAX_SECONDS=8400; fi
+  fi
   [ "$MAX_SECONDS" -le 8400 ] || { echo 'C/D continuation is bounded to 8400 seconds, plus supervised cleanup' >&2; exit 2; }
+fi
+if [ "$SESSION_MODE" = continuation-d ]; then
+  [ "$WITH_INSTALL" = 1 ] || { echo '--only-d requires --install-binary' >&2; exit 2; }
+  [ "$MAX_SECONDS" -le 5400 ] || { echo 'D-only continuation is bounded to 5400 seconds, plus supervised cleanup' >&2; exit 2; }
 fi
 VERSIONS=(0.1.12 0.2.0 "$RELEASE_VERSION")
 if [ "$SESSION_MODE" = continuation-cd ]; then VERSIONS=("$RELEASE_VERSION"); fi
+if [ "$SESSION_MODE" = continuation-d ]; then VERSIONS=(); fi
 [[ $REBOOT_MODE = guest || $REBOOT_MODE = shade ]] || usage
 if [ "$REBOOT_MODE" = shade ]; then
   [[ $INSTANCE =~ ^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$ ]] || usage
@@ -75,6 +83,10 @@ if [ "$DRY" = 1 ]; then
     echo 'No connection: run the complete read-only image preflight; install, upload and launch nothing.'
     exit
   fi
+  if [ "$SESSION_MODE" = continuation-d ]; then
+    echo 'Separate session and machine: setup installer tools, toolkit and model -> D -> collect -> cleanup; no C engine environments, A/B replay or reboot.'
+    exit
+  fi
   if [ "$SESSION_MODE" = continuation-cd ]; then
     printf 'Separate session and machine: setup -> C four arms -> installer D=%s -> collect -> cleanup; no A/B replay or reboot.\n' "$WITH_INSTALL"
     exit
@@ -95,7 +107,7 @@ mkdir -p "$OUT/assets" "$OUT/results"
 OUT=$(cd "$OUT" && pwd)
 if [ -f "$OUT/session-mode" ]; then
   [ "$(<"$OUT/session-mode")" = "$SESSION_MODE" ] || { echo 'Session mode differs: use a fresh output directory for a separate C/D continuation' >&2; exit 2; }
-elif [ "$SESSION_MODE" = continuation-cd ] && [ -e "$OUT/session-id" ]; then
+elif [ "$SESSION_MODE" != full ] && [ -e "$OUT/session-id" ]; then
   echo 'Use a fresh output directory: C/D continuation is a separate session, not a resume of A/B' >&2
   exit 2
 else
@@ -183,6 +195,11 @@ unset GH_TOKEN
 if [ "$WITH_INSTALL" = 1 ]; then
   [ -x "$FEATURE" ] && [ -f "$(dirname "$FEATURE")/source-commit" ] || { echo 'Feature binary and sibling source-commit required; see PLAN.md'; exit 1; }
   grep -qx b29a0f402d09b851c0d0f6d7a2f23ceacfefbf46 "$(dirname "$FEATURE")/source-commit" || { echo 'Feature commit differs from prepared description'; exit 1; }
+  # Run before any SSH action. This repeats the private local protocol audit;
+  # PLAN.md also requires it before creating a billable machine.
+  python3 "$HERE/install_audit.py" --binary "$FEATURE" --out "$OUT/installer-local-audit.json" || {
+    echo 'Local installer protocol audit failed; no remote work will be launched' >&2; exit 1;
+  }
 fi
 fi
 # Refuse a busy or unsuitable machine before installing anything. No package changes.
@@ -231,7 +248,7 @@ if [ "$EXISTING" = 0 ]; then ROOT_OWNED=1; fi
 timeout --kill-after=2 30 "${SSH[@]}" "umask 077; mkdir -m 700 -p \"\$HOME/$REMOTE/live\" \"\$HOME/$REMOTE/assets\""
 # A stable settings file is part of resume identity; never silently switch versions/options.
 HARNESS=(remote.sh session.py probe.py reboot.py ab.sh cd.sh install-description.json)
-HARNESS_SHA=$(cd "$HERE" && sha256sum run.sh "${HARNESS[@]}" | sha256sum | cut -d' ' -f1)
+HARNESS_SHA=$(cd "$HERE" && sha256sum run.sh install_audit.py "${HARNESS[@]}" | sha256sum | cut -d' ' -f1)
 ASSETS_SHA=$(cd "$OUT/assets" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
 INSTANCE_SHA=$(printf %s "$INSTANCE" | sha256sum | cut -d' ' -f1)
 TRANSPORT_SHA=$(printf '%s\n' "$TARGET" "$SSH_PORT" "$SSH_KEY" | sha256sum | cut -d' ' -f1)
@@ -251,6 +268,8 @@ remote init
 INITIALIZED=1
 if [ "$SESSION_MODE" = continuation-cd ]; then
   echo 'Separate C/D continuation session; no prior A/B result is rerun or claimed.'
+elif [ "$SESSION_MODE" = continuation-d ]; then
+  echo 'Separate D-only continuation session; no prior A/B/C result is imported or claimed.'
 fi
 start=$SECONDS
 while [ $((SECONDS - start)) -lt "$MAX_SECONDS" ]; do

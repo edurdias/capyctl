@@ -27,6 +27,7 @@ export CAPYCTL_MODELS_ROOT=$ROOT/models CAPYCTL_MODEL_SOURCES_ROOT=$ROOT/models/
 export EVIDENCE=$ROOT/results OLD_BIN=$ROOT/installs/0.1.12/bin/capyctl NEW_BIN=$ROOT/installs/$UPGRADE_VERSION/bin/capyctl
 export RELEASE_BIN=$ROOT/installs/$RELEASE_VERSION/bin/capyctl INSTALL_BIN=$ROOT/bin/install-feature/capyctl
 export SG_ENV=$ROOT/envs/sglang VLLM_ENV=$ROOT/envs/vllm SG_ADOPT_ENV=$ROOT/envs/sglang-adopt
+export D_ENV=$ROOT/envs/installer-tools
 export MODEL_REPO=Qwen/Qwen3-0.6B MODEL_REV=c1899de289a04d12100db370d81485cdf75e47ca
 export MODEL_PATH=$ROOT/models/qwen
 BIN=$OLD_BIN
@@ -205,11 +206,15 @@ ensure_vllm_environment() {
   printf 'complete\n' >"$EVIDENCE/vllm-environment-complete.txt"
 }
 setup_versions() {
-  # Continuation C/D has no A/B: only the selected release is installed.
-  if [ "${SESSION_MODE:-full}" = continuation-cd ]; then printf '%s\n' "$RELEASE_VERSION"; else printf '%s\n' 0.1.12 0.2.0 "$RELEASE_VERSION"; fi
+  # D uses the supplied feature binary, not any published runtime release.
+  case ${SESSION_MODE:-full} in
+    continuation-d) ;;
+    continuation-cd) printf '%s\n' "$RELEASE_VERSION" ;;
+    *) printf '%s\n' 0.1.12 0.2.0 "$RELEASE_VERSION" ;;
+  esac
 }
 stage_setup() {
-  local version archive
+  local version archive model_python
   local -a versions
   mapfile -t versions < <(setup_versions)
   [ "$(uname -m)" = x86_64 ] || { echo 'x86_64 required'; return 1; }
@@ -230,20 +235,32 @@ stage_setup() {
   "$ROOT/tools/uv" --version >"$EVIDENCE/uv-version.txt"
   sha256sum "$ROOT/tools/uv" >"$EVIDENCE/uv.sha256"
   setup_toolkit
-  if [ ! -f "$EVIDENCE/sglang-environment-complete.txt" ]; then
-    "$ROOT/tools/uv" venv --python 3.12.12 --managed-python --seed "$SG_ENV"
-    "$ROOT/tools/uv" pip install --python "$SG_ENV/bin/python3" --prerelease=allow 'sglang==0.5.21'
-    fingerprint "$SG_ENV" sglang
-    printf 'complete\n' >"$EVIDENCE/sglang-environment-complete.txt"
+  if [ "${SESSION_MODE:-full}" = continuation-d ]; then
+    "$ROOT/tools/uv" venv --python 3.12.12 --managed-python --seed "$D_ENV"
+    "$ROOT/tools/uv" pip install --python "$D_ENV/bin/python3" 'huggingface-hub==1.33.0'
+    fingerprint "$D_ENV" installer-tools
+    model_python=$D_ENV/bin/python3
+  else
+    if [ ! -f "$EVIDENCE/sglang-environment-complete.txt" ]; then
+      "$ROOT/tools/uv" venv --python 3.12.12 --managed-python --seed "$SG_ENV"
+      "$ROOT/tools/uv" pip install --python "$SG_ENV/bin/python3" --prerelease=allow 'sglang==0.5.21'
+      fingerprint "$SG_ENV" sglang
+      printf 'complete\n' >"$EVIDENCE/sglang-environment-complete.txt"
+    fi
+    model_python=$SG_ENV/bin/python3
   fi
-  "$SG_ENV/bin/python3" - "$MODEL_REPO" "$MODEL_REV" "$MODEL_PATH" <<'PY'
+  "$model_python" - "$MODEL_REPO" "$MODEL_REV" "$MODEL_PATH" <<'PY'
 from huggingface_hub import snapshot_download
 import sys
 snapshot_download(sys.argv[1], revision=sys.argv[2], local_dir=sys.argv[3], token=False)
 PY
   python3 "$SESSION_ROOT/live/session.py" snapshot "$MODEL_PATH" >"$EVIDENCE/model-files.json"
   nvidia-smi --query-gpu=name,uuid,pci.bus_id,driver_version,memory.total,compute_cap --format=csv >"$EVIDENCE/gpu.txt"
-  record SETUP complete pass 'Published checksum-verified binaries, pinned model and fresh SGLang environment'
+  if [ "${SESSION_MODE:-full}" = continuation-d ]; then
+    record SETUP complete pass 'Installer interpreter/tools, private toolkit and pinned model prepared; no C engine environments'
+  else
+    record SETUP complete pass 'Published checksum-verified binaries, pinned model and fresh SGLang environment'
+  fi
 }
 # BEGIN worker supervision
 # The detached worker must always leave a durable, atomic stage exit. A trapped

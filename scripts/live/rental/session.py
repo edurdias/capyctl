@@ -51,6 +51,10 @@ def identity(root):
 
 
 def stages(optional, adopt=False, mode="full"):
+    if mode == "continuation-d":
+        if adopt or not optional:
+            raise ValueError("D-only continuation requires the installer and cannot include reboot adoption")
+        return ["setup", "d"]
     if mode == "continuation-cd":
         if adopt:
             raise ValueError("C/D continuation cannot include reboot adoption")
@@ -67,8 +71,8 @@ def new_state(found, release, optional, seconds, adopt=False, mode="full"):
     stages(optional, adopt, mode)
     return {"schema": 1, "identity": found, "release": release, "optional": optional, "adopt": adopt,
             "mode": mode, "session_scope": (
-                "Separate session and machine; earlier A/B evidence is not included"
-                if mode == "continuation-cd" else "Full session on one machine"),
+                "Separate session and machine; earlier A/B/C evidence is not included"
+                if mode != "full" else "Full session on one machine"),
             "completed": [], "pending_reboot": None, "reboot_verified": [],
             "created": time.time(), "deadline": time.time() + seconds}
 

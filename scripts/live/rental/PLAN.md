@@ -348,9 +348,9 @@ nor marks A/B completed. Its state, ledger rows and results say so plainly
 (`session_scope`), and I retain the earlier results unchanged. The driver
 rejects reuse of a full-session output directory.
 
-The recorded aggregate spend is approximately **$7.80**, leaving at most
-**$12.20** of the owner's **$20 total rental cap**. Before any continuation I
-reconcile all receipts again. The new machine's spend trigger is **$12.00 or
+The recorded aggregate spend is approximately **$8.78**, leaving at most
+**$11.22** of the owner's **$20 total rental cap**. Before any continuation I
+reconcile all receipts again. The new machine's spend trigger is **$11.00 or
 less**, never more than the reconciled remaining allowance, with headroom, and its
 absolute deletion deadline is **at most three hours from creation**, including
 provisioning. At $3.30/hour three hours cost $9.90, below both. I never reset
@@ -365,10 +365,14 @@ OUT_NEW="$HOME/.cache/capyctl-agent-tmp/rental-session/results-cd-$RUN_ID"
 FEATURE_BINARY="$HOME/.cache/capyctl-agent-tmp/rental-prep/bin/capyctl"
 scripts/live/rental/run.sh --dry-run --only-cd --release-version 0.2.1 \
   --local-assets "$ASSETS" --install-binary "$FEATURE_BINARY"
+# Must pass before the creation block. The currently pinned b29a0f4 build fails;
+# do not create another rental until its confirmation protocol is corrected.
+python3 scripts/live/rental/install_audit.py --binary "$FEATURE_BINARY" \
+  --out "$HOME/.cache/capyctl-agent-tmp/rental-prep/installer-local-audit.json" || exit 1
 DEADLINE_EPOCH=$(($(date +%s) + 10200))
 DELETE_AT=$(date -u -d "@$DEADLINE_EPOCH" +%Y-%m-%dT%H:%M:%SZ)
 AUTO_DELETE=$(jq -cn --arg t "$DELETE_AT" \
-  '{date_threshold:$t,spend_threshold:"12.00"}')
+  '{date_threshold:$t,spend_threshold:"11.00"}')
 INSTANCE_UUID=$(shade instances create \
   --cloud scaleway --region paris-france-1 --shade-instance-type H100 \
   --shade-cloud true --rental-type on_demand \
@@ -417,6 +421,68 @@ session instead of waiting for the outer timeout:
 
 The continuation state and every ledger row identify a separate session and
 machine; no A/B result is imported or called a resume.
+
+### A separate D-only continuation
+
+`--only-d --install-binary "$FEATURE_BINARY"` runs setup and D only. Setup
+prepares the private CUDA toolkit, Python 3.12.12, lightweight model-download
+tools and the pinned model. It does not install any published runtime release,
+SGLang environment for C or vLLM environment. The actual SGLang installation
+under test is still built by D. Optional sandbox checks that require an already
+installed SGLang environment are recorded as blocked rather than preparing one.
+Results identify a separate session and do not import A, B or C evidence.
+
+Before renting, run the real local-role audit below. It exercises previews,
+digest/refusal cases, cancelled previews and unknown operations without
+starting an engine or a build. It writes actual stdout, stderr and exit status.
+The role has private state and loopback ports; its recorded child identity is
+checked before shutdown, and the temporary root is removed. This is a
+compatibility check, not GPU qualification. The driver repeats it before SSH.
+
+**Do not rent with the currently pinned feature build.** Its preview returns
+`sha256:<64 hex characters>`, but its CLI accepts only 64 bare characters.
+The service then rejects that bare spelling as stale even for unchanged input.
+Neither spelling can confirm the installation. The local audit reports this
+and exits nonzero. Correct the product build and explicitly update its source
+pin before proceeding; do not bypass confirmation with an HTTP request.
+
+```bash
+FEATURE_BINARY="$HOME/.cache/capyctl-agent-tmp/rental-prep/bin/capyctl"
+python3 scripts/live/rental/install_audit.py --binary "$FEATURE_BINARY" \
+  --out "$HOME/.cache/capyctl-agent-tmp/rental-prep/installer-local-audit.json" || exit 1
+bash scripts/live/rental/run.sh --dry-run --only-d \
+  --install-binary "$FEATURE_BINARY" --max-seconds 5400
+
+# Only after that audit passes, use the creation/key/connection steps above,
+# with these guards set BEFORE creation: at most two hours including provisioning,
+# at most $11 (and never more than the reconciled remaining budget).
+DEADLINE_EPOCH=$(($(date +%s) + 7200))
+DELETE_AT=$(date -u -d "@$DEADLINE_EPOCH" +%Y-%m-%dT%H:%M:%SZ)
+AUTO_DELETE=$(jq -cn --arg t "$DELETE_AT" \
+  '{date_threshold:$t,spend_threshold:"11.00"}')
+# Perform the authorized creation with --auto-delete "$AUTO_DELETE" and bounded
+# connection lookup above; then use its INSTANCE_UUID, SSH_TARGET/PORT and key.
+RUN_ID=$(date -u +%Y%m%dT%H%M%S)
+OUT_D="$HOME/.cache/capyctl-agent-tmp/rental-session/results-d-$RUN_ID"
+WRAPPER_SECONDS=$((DEADLINE_EPOCH - $(date +%s)))
+RUNNER_SECONDS=$((WRAPPER_SECONDS - 600))
+[ "$RUNNER_SECONDS" -gt 0 ] || exit 1
+[ "$RUNNER_SECONDS" -le 5400 ] || RUNNER_SECONDS=5400
+systemd-run --user --unit="capyctl-rental-d-$RUN_ID" --collect \
+  --property=TimeoutStopSec=300 --working-directory="$PWD" --setenv=PATH="$PATH" \
+  python3 scripts/live/shade_session.py --instance "$INSTANCE_UUID" \
+  --out "$OUT_D" --max-seconds "$WRAPPER_SECONDS" -- \
+  bash scripts/live/rental/run.sh --ssh "$SSH_TARGET" --ssh-port "$SSH_PORT" \
+  --ssh-key "$SSH_KEY" --out "$OUT_D" --owner-confirmed --only-d \
+  --install-binary "$FEATURE_BINARY" --max-seconds "$RUNNER_SECONDS"
+```
+
+No `--persistent-reboot`, `--adopt` or local release archives are needed.
+After the product blocker is fixed, allow roughly 20–40 minutes ($1.10–$2.20 at
+$3.30/hour); installation resolution, downloads and compilation remain live
+observations. The runner has a 90-minute cap and the independent deletion
+deadline includes provisioning.
+
 
 
 ## Exact order and evidence decisions
@@ -575,6 +641,13 @@ durable job to completion, retain receipt/download/command provenance, then
 separately `engine add`, deploy and serve the model. I request uninstall while
 in use and retain the refusal; I cancel a second admitted installation while
 running and inspect accounting/worker exit/retained bytes before cleanup.
+
+Every negative row records expected versus observed output/status as pass or
+fail and continues. A mismatch does not prevent later independent probes or
+the real installation attempt. A failed real confirmation/build is recorded as
+an installation failure and ends the stage. A bare-digest stale refusal alone
+does not prove changed-input validation: it must be read alongside the local
+audit's confirmation-protocol result.
 
 I check user namespaces and exercise the pinned bubblewrap sandbox path only
 when it is available. A stock image without bwrap and with

@@ -295,6 +295,44 @@ ready deployment checked ready 1
         self.assertEqual(run(), ['0.1.12', '0.2.0', '0.2.1'])
         self.assertEqual(run(SESSION_MODE='full'), ['0.1.12', '0.2.0', '0.2.1'])
         self.assertEqual(run(SESSION_MODE='continuation-cd'), ['0.2.1'])
+        self.assertEqual(run(SESSION_MODE='continuation-d'), [])
+
+    def test_d_only_setup_prepares_tools_without_installing_c_engine_environments(self):
+        tools = self.root / 'tools'
+        tools.mkdir()
+        (self.root / 'assets').mkdir()
+        uv = tools / 'uv'
+        uv.write_text('''#!/bin/bash
+case $1 in
+    venv) destination=${@: -1}; mkdir -p "$destination/bin"; ln -s /bin/true "$destination/bin/python3" ;;
+    pip) printf '%s\\n' "${@:5}" >"$(dirname "$(dirname "$4")")/installed.txt" ;;
+esac
+''')
+        uv.chmod(0o700)
+        installer = self.root / 'envs/installer-tools'
+        env = self.env | {'ROOT': str(self.root), 'SESSION_ROOT': str(self.root),
+                          'EVIDENCE': str(self.root / 'results'), 'SESSION_MODE': 'continuation-d',
+                          'D_ENV': str(installer), 'SG_ENV': str(self.root / 'envs/sglang'),
+                          'VLLM_ENV': str(self.root / 'envs/vllm'), 'MODEL_REPO': 'model',
+                          'MODEL_REV': 'revision', 'MODEL_PATH': str(self.root / 'model')}
+        script = '''
+source "$1" library
+python3() { :; }
+setup_toolkit() { :; }
+sha256sum() { :; }
+tar() { :; }
+nvidia-smi() { :; }
+fingerprint() { :; }
+record() { echo "$4"; }
+stage_setup
+'''
+        result = subprocess.run(['bash', '-c', script, 'test', str(self.root / 'live/remote.sh')],
+                                env=env, text=True, capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((installer / 'installed.txt').read_text().strip(), 'huggingface-hub==1.33.0')
+        self.assertFalse((self.root / 'envs/sglang').exists())
+        self.assertFalse((self.root / 'envs/vllm').exists())
+        self.assertIn('no C engine environments', result.stdout)
 
     def test_init_passes_session_mode_after_existing_arguments(self):
         live = self.root / 'live'

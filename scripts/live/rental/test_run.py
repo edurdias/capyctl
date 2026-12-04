@@ -334,5 +334,34 @@ if args.endswith(' complete c'):
         self.assertIn('bounded to 8400 seconds', result.stderr)
         self.assertEqual(self.calls(), '')
 
+    def test_d_only_dry_plan_needs_a_feature_binary_and_skips_c_and_releases(self):
+        result = self.run_driver('--only-d', '--dry-run')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('--only-d requires --install-binary', result.stderr)
+        # A dry plan never executes the supplied path.
+        result = self.run_driver('--only-d', '--install-binary', '/home/me/feature/capyctl', '--dry-run')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('no C engine environments', result.stdout)
+        self.assertNotIn('C four arms', result.stdout)
+        result = self.run_driver('--only-d', '--install-binary', '/home/me/feature/capyctl',
+                                 '--max-seconds', '5401', '--dry-run')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('bounded to 5400 seconds', result.stderr)
+        self.assertEqual(self.calls(), '')
+
+    def test_unusable_installer_is_rejected_before_any_ssh_action(self):
+        feature = self.root / 'feature'
+        feature.mkdir()
+        binary = feature / 'capyctl'
+        binary.write_text('#!/bin/sh\nexit 2\n')
+        binary.chmod(0o700)
+        (feature / 'source-commit').write_text('b29a0f402d09b851c0d0f6d7a2f23ceacfefbf46\n')
+        result = self.run_driver('--only-d', '--install-binary', str(binary))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('Local installer protocol audit failed', result.stdout + result.stderr)
+        self.assertNotIn('ssh ', self.calls())
+        self.assertNotIn('rsync ', self.calls())
+        self.assertTrue((self.out / 'installer-local-audit.json').exists())
+
 if __name__ == '__main__':
     unittest.main()

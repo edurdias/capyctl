@@ -475,15 +475,17 @@ cd_d_poll() {
 }
 
 cd_d_negative() {
-    local label=$1 code=$2 expected_exit=$3 rc=0
+    local label=$1 code=$2 expected_exit=$3 rc=0 actual
     shift 3
     cd_capture "$label" "$@" || rc=$?
     if (( rc == expected_exit )) && grep -Fq -- "$code" "$EVIDENCE/$label.out"; then
         record D "$label" pass "Real command refused with $code; exit=$rc"
     else
-        record D "$label" fail "Expected $code refusal with exit=$expected_exit; actual exit=$rc"
-        return 1
+        actual=$(jq -r '.code // .error.code // "unstructured output"' "$EVIDENCE/$label.out" 2>/dev/null) || actual='unstructured output'
+        record D "$label" fail "Expected $code refusal with exit=$expected_exit; observed code=$actual exit=$rc; see $label.out"
     fi
+    # A refusal probe is evidence, never a gate for subsequent installer rows.
+    return 0
 }
 
 cd_d_cancel() {
@@ -540,6 +542,11 @@ cd_d_sandbox_probe() {
     if ! cd_d_bwrap_available; then
         record D strict-sandbox blocked "Image lacks /usr/bin/bwrap; apparmor_restrict_unprivileged_userns=$policy; strict confinement unavailable; no package or namespace-policy changes attempted"
         record D strict-install blocked 'Complete independently pinned interpreter/dependency artifact lock also required; no strict installation attempted'
+        return 0
+    fi
+    if [[ ! -x $SG_ENV/bin/python3 ]]; then
+        record D strict-sandbox blocked 'D-only setup has no preinstalled SGLang environment for the optional sandbox probe'
+        record D strict-install blocked 'No complete independently pinned interpreter/dependency artifact lock supplied'
         return 0
     fi
     mkdir -p "$probe/build" "$probe/home" "$probe/tmp"
@@ -605,6 +612,9 @@ stage_d() (
     # shellcheck disable=SC2031
     export BIN=$INSTALL_BIN
     export CAPYCTL_INSTALL_PYTHON_EXECUTABLE="$SG_ENV/bin/python3"
+    if [[ ${SESSION_MODE:-full} == continuation-d ]]; then
+        export CAPYCTL_INSTALL_PYTHON_EXECUTABLE="$D_ENV/bin/python3"
+    fi
     export CAPYCTL_INSTALL_PYTHON_VERSION=3.12.12
     trap 'rc=$?; trap - EXIT; if [[ -f $ROOT/operations ]]; then while IFS= read -r operation; do cd_capture "d-exit-cancel-$operation" cli engine install cancel "$operation" --format json || :; cd_d_poll "$operation" "d-exit-settled-$operation" cancelled || :; done <"$ROOT/operations"; fi; if cd_capture d-exit-exists cli status deployment install-canary --format json; then cd_capture d-exit-stop cli stop deployment install-canary || :; ready install-canary d-exit-stopped stopped || :; fi; role_down || :; exit "$rc"' EXIT
     cd_capture d-binary sha256sum "$BIN"
@@ -646,18 +656,32 @@ stage_d() (
     # Use a real retained digest with changed bytes, not an invented digest
     # whose absence would test I/O lookup rather than stale confirmation.
     jq '.build.env.OMP_NUM_THREADS = "1"' "$spec" >"$ROOT/changed-description.json"
-    cd_d_negative d-stale-digest confirmation_stale 2 cli engine install --file "$ROOT/changed-description.json" --confirm "$digest" --yes --format json
+    # The pinned CLI rejects the prefixed digest returned by its own preview.
+    # Keep that parser observation separate from the bare-digest stale refusal;
+    # the latter alone cannot prove changed-byte checking.
+    cd_d_negative d-returned-digest-format confirmation_required 2 cli engine install --file "$ROOT/changed-description.json" --confirm "$digest" --yes --format json
+    local bare_digest=${digest#sha256:}
+    cd_d_negative d-stale-digest confirmation_stale 2 cli engine install --file "$ROOT/changed-description.json" --confirm "$bare_digest" --yes --format json
+    cd_d_negative d-malformed-digest confirmation_required 2 cli engine install --file "$spec" --confirm wrong --yes --format json
+    cd_d_negative d-unknown-digest outcome_unknown 2 cli engine install --file "$spec" --confirm 0000000000000000000000000000000000000000000000000000000000000000 --yes --format json
+    cd_d_negative d-status-unknown operation_not_found 2 cli engine install status 01ARZ3NDEKTSV4RRFFQ69G5FAV --format json
+    cd_d_negative d-cancel-unknown operation_not_found 2 cli engine install cancel 01ARZ3NDEKTSV4RRFFQ69G5FAV --format json
+    cd_d_negative d-uninstall-unknown operation_not_found 2 cli engine uninstall 01ARZ3NDEKTSV4RRFFQ69G5FAV --format json
     # The pinned service rejects changed bytes before dispatching start. Close
     # that negative-test preview explicitly, then obtain separate fresh consent
     # for the real build; never reuse potentially abandoned preview authority.
-    cd_capture d-negative-preview-cancel cli engine install cancel "$operation" --format json
+    cd_capture d-negative-preview-cancel cli engine install cancel "$operation" --format json ||
+        record D d-negative-preview-cancel fail 'Could not cancel the negative-test preview; later independent rows continue'
     cd_capture d-preview-confirmable cli engine install --file "$spec" --format json
     digest=$(cd_json "$EVIDENCE/d-preview-confirmable.out" digest)
     operation=$(cd_json "$EVIDENCE/d-preview-confirmable.out" operation_id)
     destination=$(cd_json "$EVIDENCE/d-preview-confirmable.out" destination)
     [[ $destination == "$XDG_DATA_HOME/capyctl/engine-installs/"* ]]
     printf '%s\n' "$operation" >>"$ROOT/operations"
-    cd_capture d-confirm cli engine install --file "$spec" --confirm "$digest" --yes --format json
+    if ! cd_capture d-confirm cli engine install --file "$spec" --confirm "$digest" --yes --format json; then
+        record D installation fail 'Real installation confirmation was refused; no build started; inspect d-confirm.out'
+        return 1
+    fi
     if ! cd_d_poll "$operation" d-install installed; then
         record D installation fail 'Confirmed installation did not finish installed; inspect actual job result'
         return 1
@@ -703,7 +727,9 @@ PY
     ready install-canary d-stopped stopped
     cd_capture d-delete cli delete deployment install-canary --stop
     cd_capture d-remove cli engine remove "$name"
-    cd_d_cancel "$spec"
+    if ! cd_d_cancel "$spec"; then
+        record D cancel-mid-install fail 'Cancellation experiment failed; independent uninstall rows continue'
+    fi
     cd_capture d-uninstall-preview cli engine uninstall "$operation" --format json
     digest=$(cd_json "$EVIDENCE/d-uninstall-preview.out" digest)
     cd_capture d-uninstall-confirm cli engine uninstall "$operation" --confirm "$digest" --yes --format json
