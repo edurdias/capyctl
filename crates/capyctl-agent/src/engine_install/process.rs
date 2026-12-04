@@ -1,6 +1,6 @@
 //! ADR 0044 §4: only owned process groups are stopped; uncertainty retains charges.
 use super::{CommandPhase, Error, Job, Result, State};
-use capyctl_adapters::engine_log::LOG_TRUNCATION_MARKER;
+use capyctl_adapters::engine_log::{LOG_OMITTED_LINE_MARKER, LOG_TRUNCATION_MARKER};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -471,8 +471,7 @@ fn redact(line: &[u8], oversized: bool, home: &Path, output: &mut Vec<u8>) {
     // Secret indicators may occur beyond the bounded line buffer. Never
     // preserve an unchecked fragment of an oversized line.
     if oversized {
-        append_window(output, b"[redacted oversized line]");
-        append_window(output, LOG_TRUNCATION_MARKER.as_bytes());
+        append_window(output, LOG_OMITTED_LINE_MARKER.as_bytes());
         return;
     }
     let text = String::from_utf8_lossy(line);
@@ -547,9 +546,24 @@ mod tests {
         let log = capture(&bytes[..], PathBuf::from("/home/me")).await;
         assert!(log.ends_with(b"last failure\n"));
         assert!(log
-            .windows(LOG_TRUNCATION_MARKER.len())
-            .any(|w| w == LOG_TRUNCATION_MARKER.as_bytes()));
+            .windows(LOG_OMITTED_LINE_MARKER.len())
+            .any(|w| w == LOG_OMITTED_LINE_MARKER.as_bytes()));
         assert!(!String::from_utf8_lossy(&log).contains("do-not-retain"));
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("build.log");
+        std::fs::write(&path, &log).unwrap();
+        for tail in [
+            capyctl_adapters::engine_log::read_tail(&path, LOG_LIMIT).unwrap(),
+            capyctl_adapters::engine_log::read_tail_file(
+                std::fs::File::open(&path).unwrap(),
+                LOG_LIMIT,
+            )
+            .unwrap(),
+        ] {
+            assert!(tail.truncated);
+            assert!(tail.text.ends_with("last failure\n"));
+            assert!(!tail.text.contains("do-not-retain"));
+        }
     }
 
     #[tokio::test] // T57: setsid escapes standard-mode groups; never claim containment.
