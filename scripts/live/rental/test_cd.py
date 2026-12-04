@@ -3,6 +3,8 @@
 import json
 import os
 from pathlib import Path
+import shutil
+import signal
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -12,6 +14,24 @@ from unittest.mock import patch
 
 SCRIPT = Path(__file__).with_name("cd.sh")
 DESCRIPTION = SCRIPT.with_name("install-description.json")
+
+
+def signal_recorded(member, sig=signal.SIGTERM):
+    """Signal a process this test started, only while it is still that process.
+
+    The recorded pid must be an integer above 1 (kill(1) and kill(-1) reach far
+    more than a test's own process), owned by this user, not us, and still carry
+    the start time recorded when it was created.
+    """
+    pid, start = member["pid"], member["start"]
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1 or pid == os.getpid():
+        return
+    try:
+        current = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+        if current == start and os.stat(f"/proc/{pid}").st_uid == os.geteuid():
+            os.kill(pid, sig)
+    except (FileNotFoundError, ProcessLookupError):
+        pass
 
 
 class RentalCDTests(unittest.TestCase):
@@ -148,6 +168,64 @@ printf 'selected=%s groups=%s\\n' "$CD_C_PATH" "$CD_C_GROUPS"
             self.assertEqual(json.loads(manifest.read_text())["members"],
                              [{"pid": 42, "start": "123"}, {"pid": 43, "start": "456"}])
 
+    def test_tracer_returns_arm_failure_while_namespace_guardian_survives(self):
+        if not shutil.which("strace"):
+            self.skipTest("strace unavailable")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "results").mkdir()
+            (root / "arm.sh").write_text("exit 7\n")
+            manifest = root / "c/sglang-off/namespace.json"
+            try:
+                result = self.shell('''
+cd_capture() { shift; "$@"; }
+cd_c_verify() { :; }
+export CD_C_PATH=test
+cd_c_trace sglang off "$SESSION_ROOT/arm.sh"
+''', root)
+                self.assertEqual(result.returncode, 7, result.stderr)
+                members = json.loads(manifest.read_text())["members"]
+                guardian = members[-1]["pid"]
+                self.assertTrue(Path(f"/proc/{guardian}").exists())
+            finally:
+                # Never run cleanup_c on this test's host namespace.
+                if manifest.exists():
+                    for member in json.loads(manifest.read_text())["members"][1:]:
+                        signal_recorded(member)
+
+    def test_all_four_registrations_use_inherited_toolkit_and_role_switches(self):
+        for engine in ("sglang", "vllm"):
+            for offline in ("off", "on"):
+                with self.subTest(engine=engine, offline=offline), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    (root / "results").mkdir()
+                    result = self.shell('''
+export SG_ENV="$SESSION_ROOT/envs/sglang" VLLM_ENV="$SESSION_ROOT/envs/vllm" RELEASE_BIN=/bin/true
+record() { printf '%s\\n' "$4" >>"$EVIDENCE/switch-finding"; }
+cd_capture() {
+    local label=$1; shift
+    case $label in
+        *-boundary|*-denial) cat >/dev/null ;;
+        *-add) "$@"; return 7 ;;
+        *-final-exists) return 1 ;;
+    esac
+}
+role_up() { printf '%s %s %s\\n' "$CUDA_HOME" "${HF_HUB_OFFLINE:-unset}" "${TRANSFORMERS_OFFLINE:-unset}"; }
+role_down() { :; }
+cli() { "$SESSION_PYTHON" -c 'import json,sys; print(json.dumps(sys.argv[1:]))' "$@"; }
+cd_c_arm ''' + engine + " " + offline, root)
+                    self.assertEqual(result.returncode, 7, result.stderr)
+                    role, argv = result.stdout.splitlines()
+                    switches = "1 1" if offline == "on" else "unset unset"
+                    self.assertEqual(role, f"{root}/cuda {switches}")
+                    self.assertEqual(json.loads(argv), [
+                        "engine", "add", f"{root}/envs/{engine}", "--name", f"offline-{engine}-{offline}"])
+                    if engine == "sglang" and offline == "on":
+                        finding = (root / "results/switch-finding").read_text()
+                        self.assertIn("Switches requested on the host but not forwarded to the engine by 0.2.1", finding)
+                        self.assertIn("v0.2.1:crates/capyctl-adapters/src/sglang/args.rs:238-302", finding)
+                        self.assertIn("not an effective engine-switch comparison", finding)
+
     def embedded_python(self, function):
         return SCRIPT.read_text().split(function + "() {", 1)[1].split("<<'PY'\n", 1)[1].split("\nPY", 1)[0]
 
@@ -218,7 +296,7 @@ stage_d
                  patch("os.getuid", return_value=1001), patch.object(Path, "read_text", read_text), \
                  patch("glob.glob", side_effect=lambda _: ["/proc/1/ns/net"] + [f"/proc/{pid}/ns/net" for pid in live]), \
                  patch("os.stat", side_effect=lambda path, *args, **kwargs: SimpleNamespace(st_uid=0 if str(path) == "/proc/1" else 1001) if str(path) in ("/proc/1", "/proc/43", "/proc/44") else original_stat(path, *args, **kwargs)), \
-                 patch("os.readlink", return_value="net:[private]"), patch("os.kill", side_effect=kill):
+                 patch("os.readlink", side_effect=lambda path: "net:[host]" if path == "/proc/self/ns/net" else "net:[private]"), patch("os.kill", side_effect=kill):
                 with self.assertRaises(SystemExit) as result:
                     exec(compile(self.embedded_python("cleanup_c"), str(SCRIPT), "exec"), {})
                 self.assertEqual(result.exception.code, 0)
@@ -261,6 +339,57 @@ stage_c
             blocked = [row for row in rows if row[2] == "blocked"]
             self.assertEqual([row[1] for row in blocked], ["sglang-off", "sglang-on", "vllm-off", "vllm-on"])
             self.assertFalse(any(row[2] == "observed" and "Ready/chat succeeded" in row[3] for row in rows))
+
+    def test_stuck_arm_is_stopped_through_verified_cleanup_not_the_outer_timeout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "results").mkdir()
+            # The stub ends only when cleanup_c says so, as a tracer would when its
+            # namespace members are ended. Nothing here signals a process.
+            result = self.shell('''
+record() { printf '%s\\t%s\\t%s\\t%s\\n' "$@" >>"$EVIDENCE/rows"; }
+cd_capture() { shift; "$@"; }
+cd_c_namespace_exec() { while [[ ! -f $ROOT/cleaned ]]; do sleep .1; done; return 9; }
+cleanup_c() { : >"$ROOT/cleaned"; }
+export C_ARM_SECONDS=1
+rc=0
+cd_c_run_arm c-sglang-off sglang off runner || rc=$?
+printf '%s\\n' "$rc"
+''', root)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "9")
+            self.assertIn("exceeded its 1s limit", (root / "results/rows").read_text())
+
+    def test_arm_that_finishes_is_not_stopped_and_keeps_its_status(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "results").mkdir()
+            result = self.shell('''
+record() { echo recorded >>"$EVIDENCE/rows"; }
+cd_capture() { shift; "$@"; }
+cd_c_namespace_exec() { return 7; }
+cleanup_c() { : >"$ROOT/cleaned"; }
+rc=0
+cd_c_run_arm c-sglang-off sglang off runner || rc=$?
+printf '%s\\n' "$rc"
+''', root)
+            self.assertEqual(result.stdout.strip(), "7")
+            self.assertFalse((root / "cleaned").exists())
+            self.assertFalse((root / "results/rows").exists())
+
+    def test_cleanup_refuses_a_manifest_naming_the_hosts_own_namespace(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            arm = root / "c" / "sglang-off"
+            arm.mkdir(parents=True)
+            boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+            # No recorded members, so even a failed guard would signal nothing.
+            (arm / "namespace.json").write_text(json.dumps(
+                {"boot": boot, "netns": os.readlink("/proc/self/ns/net"), "uid": os.getuid(), "members": []}))
+            result = self.shell("cleanup_c", root)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("own network namespace", result.stderr)
+            self.assertFalse((arm / "cleanup.json").exists())
 
     def test_capture_records_argv_and_preserves_real_failure_status(self):
         with tempfile.TemporaryDirectory() as directory:

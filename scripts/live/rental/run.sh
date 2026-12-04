@@ -6,8 +6,9 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 TARGET='' OUT='' SSH_PORT=22 RELEASE_VERSION=0.2.1 MAX_SECONDS=13800
 LOCAL_ASSETS='' SSH_KEY='' REBOOT_MODE=guest INSTANCE=''
 WITH_INSTALL=0 WITH_ADOPT=0 FEATURE='' CONFIRMED=0 REBOOT_OK=0 DRY=0 PURGE=0 RESUME_STAGE=0 PROBE_ONLY=0
+SESSION_MODE=full MAX_SECONDS_SET=0
 usage() {
-  echo 'run.sh --ssh SSH_ALIAS --out DIR --owner-confirmed [--probe-only | --persistent-reboot] [--release-version 0.2.1] [--local-assets DIR] [--ssh-key FILE] [--reboot-mode guest|shade] [--instance UUID] [--adopt] [--install-binary FILE] [--purge-only] [--resume-stage] [--dry-run]' >&2
+  echo 'run.sh --ssh SSH_ALIAS --out DIR --owner-confirmed [--probe-only | --only-cd | --persistent-reboot] [--release-version 0.2.1] [--local-assets DIR] [--ssh-key FILE] [--reboot-mode guest|shade] [--instance UUID] [--max-seconds N] [--adopt] [--install-binary FILE] [--purge-only] [--resume-stage] [--dry-run]' >&2
   exit 2
 }
 while [ $# -gt 0 ]; do
@@ -20,7 +21,7 @@ while [ $# -gt 0 ]; do
     --ssh-key) SSH_KEY=${2:?}; shift 2 ;;
     --reboot-mode) REBOOT_MODE=${2:?}; shift 2 ;;
     --instance) INSTANCE=${2:?}; shift 2 ;;
-    --max-seconds) MAX_SECONDS=${2:?}; shift 2 ;;
+    --max-seconds) MAX_SECONDS=${2:?}; MAX_SECONDS_SET=1; shift 2 ;;
     --owner-confirmed) CONFIRMED=1; shift ;;
     --persistent-reboot) REBOOT_OK=1; shift ;;
     --adopt) WITH_ADOPT=1; shift ;;
@@ -28,6 +29,7 @@ while [ $# -gt 0 ]; do
     --purge-only) PURGE=1; shift ;;
     --resume-stage) RESUME_STAGE=1; shift ;;
     --probe-only) PROBE_ONLY=1; shift ;;
+    --only-cd) SESSION_MODE=continuation-cd; shift ;;
     --dry-run) DRY=1; shift ;;
     *) usage ;;
   esac
@@ -35,6 +37,17 @@ done
 [[ $RELEASE_VERSION =~ ^0\.2\.[0-9]+$ ]] || usage
 [[ $MAX_SECONDS =~ ^[1-9][0-9]*$ && $SSH_PORT =~ ^[1-9][0-9]*$ ]] || usage
 [ "$MAX_SECONDS" -le 13800 ] || { echo 'Maximum driver duration is 13800 seconds' >&2; exit 2; }
+# Longest a live stage may change nothing under the private root. Setup gets
+# double: installs and downloads there are quieter than stage evidence.
+STALL_SECONDS=${RENTAL_STALL_SECONDS:-300}
+[[ $STALL_SECONDS =~ ^[1-9][0-9]*$ ]] && [ "$STALL_SECONDS" -le 600 ] || { echo 'RENTAL_STALL_SECONDS must be 1-600' >&2; exit 2; }
+if [ "$SESSION_MODE" = continuation-cd ]; then
+  [ "$WITH_ADOPT" = 0 ] || usage
+  if [ "$MAX_SECONDS_SET" = 0 ]; then MAX_SECONDS=8400; fi
+  [ "$MAX_SECONDS" -le 8400 ] || { echo 'C/D continuation is bounded to 8400 seconds, plus supervised cleanup' >&2; exit 2; }
+fi
+VERSIONS=(0.1.12 0.2.0 "$RELEASE_VERSION")
+if [ "$SESSION_MODE" = continuation-cd ]; then VERSIONS=("$RELEASE_VERSION"); fi
 [[ $REBOOT_MODE = guest || $REBOOT_MODE = shade ]] || usage
 if [ "$REBOOT_MODE" = shade ]; then
   [[ $INSTANCE =~ ^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$ ]] || usage
@@ -48,7 +61,7 @@ verify_release() {
 if [ "$PROBE_ONLY" = 0 ]; then
 if [ -n "$LOCAL_ASSETS" ]; then verify_release "$LOCAL_ASSETS" "$RELEASE_VERSION"; fi
 if [ -n "$OUT" ]; then
-  for version in 0.1.12 0.2.0 "$RELEASE_VERSION"; do
+  for version in "${VERSIONS[@]}"; do
     if [ -d "$OUT/assets/$version" ]; then verify_release "$OUT/assets/$version" "$version"; fi
   done
   uv='uv-x86_64-unknown-linux-gnu.tar.gz'
@@ -62,13 +75,17 @@ if [ "$DRY" = 1 ]; then
     echo 'No connection: run the complete read-only image preflight; install, upload and launch nothing.'
     exit
   fi
+  if [ "$SESSION_MODE" = continuation-cd ]; then
+    printf 'Separate session and machine: setup -> C four arms -> installer D=%s -> collect -> cleanup; no A/B replay or reboot.\n' "$WITH_INSTALL"
+    exit
+  fi
   printf '%s\n' 'No connection: prepare published release archives and optional feature binary on this workstation.' \
     "setup -> A old Ready/stop -> reboot -> old plain start twice -> reapply Ready -> stopped-state backup -> $RELEASE_VERSION Ready/stop -> reboot -> first plain start Ready" \
     "optional adopted wake=$WITH_ADOPT -> B release=$RELEASE_VERSION smoke and preflight -> C four isolated-network arms -> optional installer=$WITH_INSTALL -> collect -> cleanup proof" \
     'Reboots require persisted stage evidence, unchanged disk/state/hostname, and no remaining GPU process.'
   exit
 fi
-if [ "$CONFIRMED" != 1 ] || { [ "$PROBE_ONLY" = 0 ] && [ "$REBOOT_OK" != 1 ]; }; then
+if [ "$CONFIRMED" != 1 ] || { [ "$PROBE_ONLY" = 0 ] && [ "$SESSION_MODE" = full ] && [ "$REBOOT_OK" != 1 ]; }; then
   echo 'Owner authorization is required; a live session also requires --persistent-reboot' >&2
   exit 2
 fi
@@ -76,6 +93,14 @@ fi
 [ -n "$OUT" ] || usage
 mkdir -p "$OUT/assets" "$OUT/results"
 OUT=$(cd "$OUT" && pwd)
+if [ -f "$OUT/session-mode" ]; then
+  [ "$(<"$OUT/session-mode")" = "$SESSION_MODE" ] || { echo 'Session mode differs: use a fresh output directory for a separate C/D continuation' >&2; exit 2; }
+elif [ "$SESSION_MODE" = continuation-cd ] && [ -e "$OUT/session-id" ]; then
+  echo 'Use a fresh output directory: C/D continuation is a separate session, not a resume of A/B' >&2
+  exit 2
+else
+  printf '%s\n' "$SESSION_MODE" >"$OUT/session-mode"
+fi
 if [ ! -f "$OUT/session-id" ]; then python3 -c 'import uuid; print(uuid.uuid4().hex[:12])' >"$OUT/session-id"; fi
 ID=$(<"$OUT/session-id")
 [[ $ID =~ ^[a-f0-9]{12}$ ]] || usage
@@ -90,7 +115,7 @@ printf -v RSYNC_SSH '%q ' ssh "${SSH_OPTS[@]}"
 # Do not print destinations, user's paths or transport diagnostics verbatim.
 export RENTAL_REDACT_HOME=$HOME RENTAL_REDACT_TARGET=$TARGET
 exec > >(trap '' INT TERM HUP; python3 -u "$HERE/session.py" redact /unused) 2>&1
-remote() { timeout --kill-after=2 30 "${SSH[@]}" "bash \"\$HOME/$REMOTE/live/remote.sh\" $*"; }
+remote() { timeout --kill-after=2 "${REMOTE_TIMEOUT:-30}" "${SSH[@]}" "bash \"\$HOME/$REMOTE/live/remote.sh\" $*"; }
 collect() {
   remote export && timeout --kill-after=2 45 rsync -qrlt --timeout=25 -e "$RSYNC_SSH" "$TARGET:$REMOTE/export/" "$OUT/results/"
 }
@@ -132,7 +157,7 @@ if [ "$PROBE_ONLY" = 0 ]; then
 # Credentials stay on the workstation and are never written to evidence.
 GH_TOKEN="$(printf 'protocol=https\nhost=github.com\n\n' | git credential fill 2>/dev/null | sed -n 's/^password=//p')" || true
 export GH_TOKEN
-for version in 0.1.12 0.2.0 "$RELEASE_VERSION"; do
+for version in "${VERSIONS[@]}"; do
   dir=$OUT/assets/$version
   name=capyctl-$version-linux-x86_64.tar.gz
   mkdir -p "$dir"
@@ -212,6 +237,7 @@ INSTANCE_SHA=$(printf %s "$INSTANCE" | sha256sum | cut -d' ' -f1)
 TRANSPORT_SHA=$(printf '%s\n' "$TARGET" "$SSH_PORT" "$SSH_KEY" | sha256sum | cut -d' ' -f1)
 printf 'RELEASE_VERSION=%q\nUPGRADE_VERSION=%q\nWITH_INSTALL=%q\nWITH_ADOPT=%q\nMAX_SECONDS=%q\nHARNESS_SHA=%q\nASSETS_SHA=%q\nREBOOT_MODE=%q\nINSTANCE_SHA=%q\n' "$RELEASE_VERSION" "$RELEASE_VERSION" "$WITH_INSTALL" "$WITH_ADOPT" "$MAX_SECONDS" "$HARNESS_SHA" "$ASSETS_SHA" "$REBOOT_MODE" "$INSTANCE_SHA" >"$OUT/settings.env"
 printf 'TRANSPORT_SHA=%q\n' "$TRANSPORT_SHA" >>"$OUT/settings.env"
+printf 'SESSION_MODE=%q\n' "$SESSION_MODE" >>"$OUT/settings.env"
 timeout 30 rsync -qz --timeout=20 -e "$RSYNC_SSH" "$OUT/settings.env" "$TARGET:$REMOTE/settings.candidate"
 timeout 30 "${SSH[@]}" "set -eu; cd \"\$HOME/$REMOTE\"; if test -f settings.env; then cmp settings.env settings.candidate; else mv settings.candidate settings.env; fi"
 timeout 30 rsync -qrlt --timeout=20 -e "$RSYNC_SSH" "${HARNESS[@]/#/$HERE/}" "$TARGET:$REMOTE/live/"
@@ -223,6 +249,9 @@ if [ "$WITH_INSTALL" = 1 ]; then
 fi
 remote init
 INITIALIZED=1
+if [ "$SESSION_MODE" = continuation-cd ]; then
+  echo 'Separate C/D continuation session; no prior A/B result is rerun or claimed.'
+fi
 start=$SECONDS
 while [ $((SECONDS - start)) -lt "$MAX_SECONDS" ]; do
   action=$(remote next) || exit 1
@@ -251,20 +280,52 @@ while [ $((SECONDS - start)) -lt "$MAX_SECONDS" ]; do
     *)
       if [ "$RESUME_STAGE" = 1 ]; then remote retry "$action"; RESUME_STAGE=0; fi
       remote launch "$action" >/dev/null
-      disconnected=0
+      stall_limit=$STALL_SECONDS
+      if [ "$action" = setup ]; then stall_limit=$((STALL_SECONDS * 2)); fi
+      disconnected=-1
       while :; do
-        if status=$(remote status "$action"); then disconnected=0; else
-          disconnected=$((disconnected + 15))
-          [ "$disconnected" -lt 300 ] || { echo 'Transport lost for five minutes; evidence retained locally'; exit 1; }
-          sleep 15; continue
+        remaining=$((MAX_SECONDS - (SECONDS - start)))
+        [ "$remaining" -gt 0 ] || { echo 'Session deadline: stop further work and billing'; exit 1; }
+        if [ "$disconnected" -ge 0 ]; then
+          transport_left=$((300 - (SECONDS - disconnected)))
+          [ "$transport_left" -gt 0 ] || { echo 'SSH transport unavailable for five minutes; evidence retained locally'; exit 1; }
+          if [ "$remaining" -gt "$transport_left" ]; then remaining=$transport_left; fi
+        fi
+        poll_timeout=$((remaining < 30 ? remaining : 30))
+        status_started=$SECONDS
+        if status=$(REMOTE_TIMEOUT="$poll_timeout" remote status "$action"); then disconnected=-1; else
+          status_rc=$?
+          case $status_rc in
+            255|124|137) ;;
+            *) echo "Remote status failed (exit $status_rc), not an SSH transport failure; collecting evidence and stopping" >&2
+               collect || true
+               exit 1 ;;
+          esac
+          if [ "$disconnected" -lt 0 ]; then disconnected=$status_started; fi
+          transport_left=$((300 - (SECONDS - disconnected)))
+          [ "$transport_left" -gt 0 ] || { echo 'SSH transport unavailable for five minutes; evidence retained locally'; exit 1; }
+          sleep "$((transport_left < 15 ? transport_left : 15))"
+          continue
         fi
         collect || true
         if [ "$status" != running ]; then break; fi
         [ $((SECONDS - start)) -lt "$MAX_SECONDS" ] || { echo 'Session deadline: stop further work and billing'; exit 1; }
+        # A stage that is alive but changes nothing is a hang, not a long run.
+        # An unanswered idle probe is a transport matter for the next status poll.
+        if idle=$(REMOTE_TIMEOUT=20 remote idle) && [[ $idle =~ ^[0-9]+$ ]] && [ "$idle" -gt "$stall_limit" ]; then
+          printf 'Stage %s made no progress for %ss (limit %ss); recording its process tree, collecting evidence and stopping\n' "$action" "$idle" "$stall_limit"
+          remote stall "$action" "$idle" "$stall_limit" || true
+          collect || true
+          exit 1
+        fi
         sleep 15
       done
       if [ "$status" != 0 ]; then
-        printf 'Stage %s failed; collected evidence, refusing later stages\n' "$action"
+        if [ "$status" = 125 ]; then
+          printf 'Stage %s failed: worker exited without completion (status 125); collected evidence, refusing later stages\n' "$action"
+        else
+          printf 'Stage %s failed: worker exit status %s; collected evidence, refusing later stages\n' "$action" "$status"
+        fi
         exit 1
       fi
       remote complete "$action"

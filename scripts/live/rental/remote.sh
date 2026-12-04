@@ -71,6 +71,8 @@ role_down() {
   local pid n
   if ! python3 "$SESSION_ROOT/live/session.py" pid-alive "$ROOT/role.json"; then return; fi
   pid=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$ROOT/role.json")
+  # kill -TERM with an empty, 0 or 1 value would signal far more than the role.
+  if [[ ! $pid =~ ^[0-9]+$ ]] || ((pid <= 1)); then echo "recorded role pid '$pid' is not signalable; refusal to reboot or delete state" >&2; return 1; fi
   kill -TERM "$pid"
   for n in {1..90}; do
     if ! python3 "$SESSION_ROOT/live/session.py" pid-alive "$ROOT/role.json"; then rm -f "$ROOT/role.json"; return; fi
@@ -140,7 +142,9 @@ write_deployment() {
   python3 - "$file" "$name" "$engine" "$model" <<'PY'
 import json, sys
 json.dump(dict(name=sys.argv[2], engine=sys.argv[3], model=sys.argv[4],
-               residency='restart_only', engine_config=dict(context_length=2048)), open(sys.argv[1], 'w'), indent=2)
+               residency='restart_only', lifecycle=dict(activation='explicit'),
+               timeouts=dict(initialize='600s', wake='600s'),
+               engine_config=dict(context_length=4096, max_concurrent_requests=1)), open(sys.argv[1], 'w'), indent=2)
 PY
 }
 fingerprint() {
@@ -195,11 +199,17 @@ ensure_vllm_environment() {
   fingerprint "$VLLM_ENV" vllm
   printf 'complete\n' >"$EVIDENCE/vllm-environment-complete.txt"
 }
+setup_versions() {
+  # Continuation C/D has no A/B: only the selected release is installed.
+  if [ "${SESSION_MODE:-full}" = continuation-cd ]; then printf '%s\n' "$RELEASE_VERSION"; else printf '%s\n' 0.1.12 0.2.0 "$RELEASE_VERSION"; fi
+}
 stage_setup() {
   local version archive
+  local -a versions
+  mapfile -t versions < <(setup_versions)
   [ "$(uname -m)" = x86_64 ] || { echo 'x86_64 required'; return 1; }
   python3 "$SESSION_ROOT/live/probe.py" preflight "$SESSION_ROOT" >"$EVIDENCE/image-preflight.json"
-  for version in 0.1.12 0.2.0 "$RELEASE_VERSION"; do
+  for version in "${versions[@]}"; do
     [ -x "$ROOT/installs/$version/bin/capyctl" ] && continue
     archive=$ROOT/assets/$version
     python3 "$HERE/session.py" assets-check "$archive" "$version" >"$EVIDENCE/capyctl-$version-assets.sha256"
@@ -230,12 +240,298 @@ PY
   nvidia-smi --query-gpu=name,uuid,pci.bus_id,driver_version,memory.total,compute_cap --format=csv >"$EVIDENCE/gpu.txt"
   record SETUP complete pass 'Published checksum-verified binaries, pinned model and fresh SGLang environment'
 }
+# BEGIN worker supervision
+# The detached worker must always leave a durable, atomic stage exit. A trapped
+# signal records the real status; SIGKILL or host loss cannot be trapped, so
+# `status` publishes 125 (outcome unknown, never an observed engine result).
+WORKER_TIMEOUT=${WORKER_TIMEOUT:-2700}
+WORKER_KILL_AFTER=${WORKER_KILL_AFTER:-30}
+WORKER_LOST_STATUS=125
+export WORKER_TIMEOUT
+worker_py() {
+  HERE=$HERE python3 - "$@" <<'PY'
+import fcntl, json, os, signal, sys, time
+from pathlib import Path
+
+
+def sync_replace(path, text):
+    path = Path(path)
+    partial = path.with_name(path.name + '.partial')
+    with partial.open('w') as stream:
+        stream.write(text)
+        stream.flush()
+        os.fsync(stream.fileno())
+    partial.replace(path)
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def stat_row(pid):
+    try:
+        raw = Path('/proc/%d/stat' % pid).read_text()
+        tail = raw.rsplit(')', 1)[1].split()
+        return dict(pid=pid, comm=raw[raw.index('(') + 1:raw.rindex(')')], state=tail[0], ppid=int(tail[1]),
+                    pgid=int(tail[2]), sid=int(tail[3]), start=tail[19])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def table():
+    rows = {}
+    for name in os.listdir('/proc'):
+        row = stat_row(int(name)) if name.isdigit() else None
+        if row:
+            rows[row['pid']] = row
+    return rows
+
+
+def session_of(root):
+    if root <= 0:
+        return -root
+    try:
+        return os.getsid(root)
+    except OSError:
+        return root
+
+
+def descendants(rows, root):
+    children = {}
+    for row in rows.values():
+        children.setdefault(row['ppid'], []).append(row['pid'])
+    found, stack = set(), [root] if root > 0 else []
+    while stack:
+        for child in children.get(stack.pop(), ()):
+            if child not in found:
+                found.add(child)
+                stack.append(child)
+    return found
+
+
+def detail(row):
+    pid = row['pid']
+    out = dict(row)
+    try:
+        out['uid'] = os.stat('/proc/%d' % pid).st_uid
+        out['cmdline'] = Path('/proc/%d/cmdline' % pid).read_bytes().replace(b'\0', b' ').decode(errors='replace')[:300]
+        out['wchan'] = Path('/proc/%d/wchan' % pid).read_text()
+        out['fds'] = ['%s=%s' % (name, os.readlink('/proc/%d/fd/%s' % (pid, name)))
+                      for name in sorted(os.listdir('/proc/%d/fd' % pid), key=int)[:24]]
+    except OSError:
+        pass
+    return out
+
+
+def snapshot(target, root, label):
+    # A negative root names a dead worker: its session id only, no descendants.
+    root = int(root)
+    rows = table()
+    sid = session_of(root)
+    # sid 0 is every kernel thread, not a session of ours.
+    scope = descendants(rows, root) | {pid for pid, row in rows.items() if sid > 0 and row['sid'] == sid}
+    if root > 0:
+        scope.add(root)
+    scope = (scope & set(rows)) - {os.getpid()}
+    doc = dict(label=label, recorded_at=time.time(), root=root, sid=sid, root_alive=root in rows,
+               processes=[detail(rows[pid]) for pid in sorted(scope)])
+    sync_replace(target, json.dumps(doc, indent=2, sort_keys=True) + '\n')
+
+
+def victims(root):
+    # Never a signal target unless an integer above 1: kill(1, ...) and, worse,
+    # kill(-1, ...) must be unreachable from any recorded or computed id.
+    if root <= 1:
+        raise SystemExit('refusing to supervise root %d' % root)
+    rows = table()
+    sid = session_of(root)
+    # Only our own descendants in the worker's session; deliberately detached
+    # (setsid) anchors such as the namespace guardian belong to cleanup_c.
+    found = {}
+    for pid in sorted(descendants(rows, root) - {os.getpid(), root}):
+        try:
+            mine = os.stat('/proc/%d' % pid).st_uid == os.geteuid()
+        except OSError:
+            continue
+        if pid > 1 and mine and rows[pid]['sid'] == sid and rows[pid]['state'] != 'Z':
+            found[pid] = rows[pid]['start']
+    return found
+
+
+def terminate(root, grace):
+    root = int(root)
+    report = dict(terminated=[], killed=[])
+    for sig, key, seconds in ((signal.SIGTERM, 'terminated', float(grace)), (signal.SIGKILL, 'killed', 2.0)):
+        deadline = time.monotonic() + seconds
+        sent = set()
+        while True:
+            alive = victims(root)
+            if not alive:
+                break
+            for pid, start in alive.items():
+                if pid not in sent:
+                    sent.add(pid)
+                    report[key].append(pid)
+                    # Same process still (an id reused since the scan is not ours).
+                    row = stat_row(pid)
+                    if row is None or row['start'] != start:
+                        continue
+                    try:
+                        os.kill(pid, sig)
+                    except ProcessLookupError:
+                        pass
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(.1)
+        if not victims(root):
+            break
+    report['survivors'] = sorted(victims(root))
+    print(json.dumps(report, sort_keys=True))
+
+
+def publish(stage, rc, reason, signame, note):
+    root, evidence = Path(os.environ['ROOT']), Path(os.environ['EVIDENCE'])
+    limit = int(os.environ['WORKER_TIMEOUT'])
+    rc = int(rc)
+    try:
+        started = int((root / ('stage-%s.pending' % stage)).read_text().strip())
+    except (FileNotFoundError, ValueError):
+        started = None
+    elapsed = None if started is None else max(0, int(time.time() - started))
+    if signame == 'TERM' and elapsed is not None and elapsed >= limit - 5:
+        reason, note = 'deadline', 'worker deadline of %ds reached' % limit
+    text = {
+        'completed': 'Stage exited %d' % rc,
+        'worker_lost': 'Worker disappeared without recording an exit (outer timeout, SIGKILL or host loss); outcome unknown, not an observed engine failure',
+        'deadline': 'Worker deadline of %ds reached after %ss; interrupted, outcome unknown' % (limit, elapsed),
+        'interrupted': 'Worker interrupted by SIG%s after %ss; outcome unknown' % (signame, elapsed),
+        'stage_signal': 'Stage process killed by SIG%s after %ss; outcome unknown' % (signame, elapsed),
+        'worker_exited': 'Worker shell exited %d before the stage completed; outcome unknown' % rc,
+    }[reason]
+    with (root / ('stage-%s.exit.lock' % stage)).open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        final = root / ('stage-%s.exit' % stage)
+        if final.exists():
+            return
+        doc = dict(schema=1, stage=stage, exit=rc, reason=reason, observed=reason == 'completed', signal=signame or None,
+                   detail=note or None, elapsed_seconds=elapsed, deadline_seconds=limit, recorded_at=time.time())
+        sync_replace(evidence / ('stage-%s-exit.json' % stage), json.dumps(doc, indent=2, sort_keys=True) + '\n')
+        if reason != 'completed':
+            sys.path.insert(0, os.environ['HERE'])
+            import session
+            session.record(root, 'WORKER', stage, 'invalid', text + (': ' + note if note else ''))
+        sync_replace(final, '%d\n' % rc)
+
+
+command, args = sys.argv[1], sys.argv[2:]
+{'snapshot': snapshot, 'terminate': terminate, 'publish': publish}[command](*args)
+PY
+}
+worker_publish() { worker_py publish "$@"; }
+worker_watch() {
+  # One late snapshot, taken before the outer deadline destroys the evidence of a hang.
+  # Short sleeps only: a long-lived orphaned sleeper would hold the worker's log open.
+  local stage=$1 end=$((SECONDS + (WORKER_TIMEOUT > 240 ? WORKER_TIMEOUT - 120 : WORKER_TIMEOUT / 2)))
+  while ((SECONDS < end)); do
+    sleep 1
+    kill -0 "$WORKER_PID" 2>/dev/null || return 0
+  done
+  worker_py snapshot "$EVIDENCE/stage-$stage-tree-late.json" "$WORKER_PID" late
+}
+worker_on_signal() {
+  local code=$((128 + $(kill -l "$1")))
+  [ "$WORKER_DONE" = 0 ] || exit "$code"
+  WORKER_DONE=1
+  trap '' HUP INT TERM
+  worker_py snapshot "$EVIDENCE/stage-$WORKER_STAGE-tree-signal.json" "$WORKER_PID" "$1"
+  worker_py terminate "$WORKER_PID" 12 >"$EVIDENCE/stage-$WORKER_STAGE-teardown.json"
+  worker_publish "$WORKER_STAGE" "$code" interrupted "$1" ''
+  exit "$code"
+}
+worker_on_exit() {
+  local rc=$1
+  [ "$WORKER_DONE" = 0 ] || return 0
+  WORKER_DONE=1
+  worker_py terminate "$WORKER_PID" 12 >"$EVIDENCE/stage-$WORKER_STAGE-teardown.json"
+  [ "$rc" != 0 ] || rc=$WORKER_LOST_STATUS
+  worker_publish "$WORKER_STAGE" "$rc" worker_exited '' ''
+}
+worker_execute() {
+  local rc=0 stage_pid watcher
+  WORKER_STAGE=$1 WORKER_DONE=0 WORKER_PID=$$
+  trap 'worker_on_signal HUP' HUP
+  trap 'worker_on_signal INT' INT
+  trap 'worker_on_signal TERM' TERM
+  trap 'worker_on_exit $?' EXIT
+  set +e
+  ( set -e; "stage_${WORKER_STAGE//-/_}" ) & stage_pid=$!
+  worker_watch "$WORKER_STAGE" & watcher=$!
+  wait "$stage_pid"; rc=$?
+  kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null
+  WORKER_DONE=1
+  if (( rc > 128 && rc < 193 )); then
+    worker_publish "$WORKER_STAGE" "$rc" stage_signal "$(kill -l $((rc - 128)))" '' || exit "$WORKER_LOST_STATUS"
+  else
+    worker_publish "$WORKER_STAGE" "$rc" completed '' '' || exit "$WORKER_LOST_STATUS"
+  fi
+  exit "$rc"
+}
+worker_limit() {
+  # Outer last-resort caps. C is four arms of at most ARM_SECONDS plus the
+  # vLLM environment; D polls an installation for up to 3750 seconds. Progress
+  # is judged by the driver (`idle`), long before any of these.
+  case $1 in
+    c) printf '%s\n' "${WORKER_TIMEOUT_C:-4800}" ;;
+    d) printf '%s\n' "${WORKER_TIMEOUT_D:-4500}" ;;
+    *) printf '%s\n' "$WORKER_TIMEOUT" ;;
+  esac
+}
+worker_spawn() {
+  local limit
+  limit=$(worker_limit "$1")
+  date +%s >"$ROOT/stage-$1.pending"
+  WORKER_TIMEOUT=$limit nohup setsid timeout --kill-after="$WORKER_KILL_AFTER" "$limit" bash "$HERE/remote.sh" execute "$1" >"$EVIDENCE/stage-$1.log" 2>&1 </dev/null &
+  python3 "$HERE/session.py" pid-record "$ROOT/worker.json" "$!"
+}
+worker_status() {
+  local stage=$1 pid=0
+  [ ! -f "$ROOT/stage-$stage.exit" ] || { cat "$ROOT/stage-$stage.exit"; return; }
+  if python3 "$HERE/session.py" pid-alive "$ROOT/worker.json"; then echo running; return; fi
+  # The worker may have published between the two checks above.
+  [ ! -f "$ROOT/stage-$stage.exit" ] || { cat "$ROOT/stage-$stage.exit"; return; }
+  [ -f "$ROOT/stage-$stage.pending" ] || { echo "stage $stage was not launched" >&2; return 1; }
+  [ ! -f "$ROOT/worker.json" ] || pid=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$ROOT/worker.json")
+  worker_py snapshot "$EVIDENCE/stage-$stage-tree-lost.json" "-$pid" worker_lost
+  worker_publish "$stage" "$WORKER_LOST_STATUS" worker_lost '' "process tree: stage-$stage-tree-lost.json"
+  cat "$ROOT/stage-$stage.exit"
+}
+worker_idle() {
+  # Seconds since any regular file under the private root last changed. Evidence,
+  # engine and installer logs, downloads and package caches all count as progress.
+  # The driver's own collection (export tree and its cache) does not.
+  local newest
+  newest=$(find "$ROOT" \( -path "$ROOT/export" -o -name 'export-cache.json*' \) -prune -o -type f -printf '%T@\n' 2>/dev/null |
+    awk '$1 > newest { newest = $1 } END { printf "%d\n", newest }') || newest=0
+  echo $(($(date +%s) - ${newest:-0}))
+}
+worker_stall() {
+  # The driver found no progress: keep the hung process tree as evidence before
+  # it stops the stage. Stopping goes through the worker's signal handler.
+  local stage=$1 idle=$2 limit=$3 pid=0
+  [ ! -f "$ROOT/worker.json" ] || pid=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$ROOT/worker.json")
+  if [[ $pid =~ ^[0-9]+$ ]] && ((pid > 1)); then
+    worker_py snapshot "$EVIDENCE/stage-$stage-tree-stall.json" "$pid" stalled
+  fi
+  record WORKER "$stage" invalid "No progress for ${idle}s (limit ${limit}s); the driver stopped the stage. Outcome unknown, not an observed engine failure; process tree: stage-$stage-tree-stall.json"
+}
+# END worker supervision
 # shellcheck source=/dev/null
 . "$HERE/ab.sh"
 # shellcheck source=/dev/null
 . "$HERE/cd.sh"
 case ${1:-} in
-  init) session init "$RELEASE_VERSION" "$WITH_INSTALL" "$MAX_SECONDS" "$WITH_ADOPT"; session verify ;;
+  init) session init "$RELEASE_VERSION" "$WITH_INSTALL" "$MAX_SECONDS" "$WITH_ADOPT" "${SESSION_MODE:-full}"; session verify ;;
   next) session next ;;
   export) session export ;;
   retry)
@@ -249,21 +545,12 @@ case ${1:-} in
     if [ -f "$ROOT/stage-$stage.exit" ]; then cat "$ROOT/stage-$stage.exit"; exit; fi
     if python3 "$HERE/session.py" pid-alive "$ROOT/worker.json"; then echo running; exit; fi
     if [ -f "$ROOT/stage-$stage.pending" ]; then echo 'interrupted stage: resume with explicit --resume-stage after inspecting collected evidence' >&2; exit 1; fi
-    : >"$ROOT/stage-$stage.pending"
-    nohup setsid timeout --kill-after=15 2700 bash "$HERE/remote.sh" execute "$stage" >"$EVIDENCE/stage-$stage.log" 2>&1 </dev/null &
-    python3 "$HERE/session.py" pid-record "$ROOT/worker.json" "$!"
+    worker_spawn "$stage"
     echo running ;;
-  execute)
-    stage=$2
-    set +e
-    (set -e; "stage_${stage//-/_}")
-    rc=$?
-    printf '%s\n' "$rc" >"$ROOT/stage-$stage.exit"
-    exit "$rc" ;;
-  status)
-    if [ -f "$ROOT/stage-$2.exit" ]; then cat "$ROOT/stage-$2.exit";
-    elif python3 "$HERE/session.py" pid-alive "$ROOT/worker.json"; then echo running;
-    else echo 'worker disappeared without completion' >&2; exit 1; fi ;;
+  execute) worker_execute "$2" ;;
+  status) worker_status "$2" ;;
+  idle) worker_idle ;;
+  stall) worker_stall "$2" "$3" "$4" ;;
   complete) session complete "$2" ;;
   arm)
     if python3 "$HERE/session.py" pid-alive "$ROOT/role.json"; then echo 'role still running: reboot refused' >&2; exit 1; fi

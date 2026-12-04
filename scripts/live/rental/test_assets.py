@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -69,6 +70,22 @@ class AssetsAndShutdown(unittest.TestCase):
         self.assertIsNone(child.poll())
         child.terminate()
         child.wait(timeout=2)
+
+    def test_group_signal_target_is_never_init_or_everything(self):
+        # owned_group only validates; it never signals. killpg(1, sig) is kill(-1, sig).
+        for value in (1, 0, -1, True, '1', None, os.getpid(), os.getpgrp()):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'cleanup refused'):
+                session.owned_group(value)
+        leader = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)
+        self.addCleanup(leader.wait, timeout=2)
+        self.addCleanup(leader.kill)
+        self.assertEqual(session.owned_group(leader.pid), leader.pid)
+        # A child in our own group is not a group leader: refused, never signalled.
+        member = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+        self.addCleanup(member.wait, timeout=2)
+        self.addCleanup(member.kill)
+        with self.assertRaisesRegex(ValueError, 'process-group leader'):
+            session.owned_group(member.pid)
 
     def test_ubuntu_2204_glibc_is_refused(self):
         with self.assertRaisesRegex(SystemExit, 'Ubuntu 24.04'):

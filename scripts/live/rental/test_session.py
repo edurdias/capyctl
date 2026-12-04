@@ -134,6 +134,27 @@ class SessionTests(unittest.TestCase):
         self.assertIn("MASKED", row["reason"])
         self.assertFalse(row["qualification"])
 
+    def test_cd_continuation_never_claims_prior_a_or_b(self):
+        state = module.new_state(self.identity, "0.2.1", False, 8400, mode="continuation-cd")
+        self.assertIn("Separate session and machine", state["session_scope"])
+        self.assertEqual(state["mode"], "continuation-cd")
+        self.assertEqual(state["completed"], [])
+        self.assertEqual(module.next_action(state), "setup")
+        module.complete_stage(state, "setup")
+        self.assertEqual(module.next_action(state), "c")
+        with self.assertRaisesRegex(ValueError, "order"):
+            module.complete_stage(state, "b")
+        module.complete_stage(state, "c")
+        self.assertEqual(module.next_action(state), "done")
+        self.assertEqual(state["completed"], ["setup", "c"])
+
+    def test_cd_continuation_keeps_optional_d_last_without_reboots(self):
+        self.assertEqual(module.stages(True, mode="continuation-cd"), ["setup", "c", "d"])
+        with self.assertRaisesRegex(ValueError, "adoption"):
+            module.stages(True, True, "continuation-cd")
+        with self.assertRaisesRegex(ValueError, "unknown session mode"):
+            module.stages(False, mode="unrecognized")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -333,7 +333,7 @@
       ]
     },
     {
-      "id": "engine_add_env",
+      "id": "engine_add_format",
       "versions": [
         "0.1.12",
         "0.2.0",
@@ -346,68 +346,6 @@
         "/home/me/rental/envs/sglang",
         "--name",
         "rental-sglang",
-        "--env",
-        "CUDA_HOME=/home/me/rental/cuda",
-        "--env",
-        "PATH=/home/me/rental/cuda/bin:/usr/bin:/bin",
-        "--env",
-        "LD_LIBRARY_PATH=/home/me/rental/cuda/lib64"
-      ],
-      "command": [
-        "engine",
-        "add"
-      ]
-    },
-    {
-      "id": "engine_add_offline_env",
-      "versions": [
-        "0.1.12",
-        "0.2.0",
-        "0.2.1",
-        "b29a0f4"
-      ],
-      "argv": [
-        "engine",
-        "add",
-        "/home/me/rental/envs/sglang",
-        "--name",
-        "rental-sglang",
-        "--env",
-        "CUDA_HOME=/home/me/rental/cuda",
-        "--env",
-        "PATH=/home/me/rental/cuda/bin:/usr/bin:/bin",
-        "--env",
-        "LD_LIBRARY_PATH=/home/me/rental/cuda/lib64",
-        "--env",
-        "HF_HUB_OFFLINE=1",
-        "--env",
-        "TRANSFORMERS_OFFLINE=1"
-      ],
-      "command": [
-        "engine",
-        "add"
-      ]
-    },
-    {
-      "id": "engine_add_env_format",
-      "versions": [
-        "0.1.12",
-        "0.2.0",
-        "0.2.1",
-        "b29a0f4"
-      ],
-      "argv": [
-        "engine",
-        "add",
-        "/home/me/rental/envs/sglang",
-        "--name",
-        "rental-sglang",
-        "--env",
-        "CUDA_HOME=/home/me/rental/cuda",
-        "--env",
-        "PATH=/home/me/rental/cuda/bin:/usr/bin:/bin",
-        "--env",
-        "LD_LIBRARY_PATH=/home/me/rental/cuda/lib64",
         "--format",
         "json"
       ],
@@ -417,7 +355,7 @@
       ]
     },
     {
-      "id": "engine_add_env_json",
+      "id": "engine_add_json",
       "versions": [
         "0.1.12",
         "0.2.0",
@@ -430,12 +368,6 @@
         "/home/me/rental/envs/sglang",
         "--name",
         "rental-sglang",
-        "--env",
-        "CUDA_HOME=/home/me/rental/cuda",
-        "--env",
-        "PATH=/home/me/rental/cuda/bin:/usr/bin:/bin",
-        "--env",
-        "LD_LIBRARY_PATH=/home/me/rental/cuda/lib64",
         "--json"
       ],
       "command": [

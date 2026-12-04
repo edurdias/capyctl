@@ -49,15 +49,25 @@ def identity(root):
             "token": (root / "session-token").read_text().strip()}
 
 
-def stages(optional, adopt=False):
+def stages(optional, adopt=False, mode="full"):
+    if mode == "continuation-cd":
+        if adopt:
+            raise ValueError("C/D continuation cannot include reboot adoption")
+        return ["setup", "c"] + (["d"] if optional else [])
+    if mode != "full":
+        raise ValueError("unknown session mode")
     order = list(ORDER)
     if adopt:
         order[5:5] = ["a-adopt-before", "a-adopt-after"]
     return order + (["d"] if optional else [])
 
 
-def new_state(found, release, optional, seconds, adopt=False):
+def new_state(found, release, optional, seconds, adopt=False, mode="full"):
+    stages(optional, adopt, mode)
     return {"schema": 1, "identity": found, "release": release, "optional": optional, "adopt": adopt,
+            "mode": mode, "session_scope": (
+                "Separate session and machine; earlier A/B evidence is not included"
+                if mode == "continuation-cd" else "Full session on one machine"),
             "completed": [], "pending_reboot": None, "reboot_verified": [],
             "created": time.time(), "deadline": time.time() + seconds}
 
@@ -72,7 +82,7 @@ def next_action(state):
     last = state["completed"][-1] if state["completed"] else None
     if last in REBOOTS and last not in state["reboot_verified"]:
         return "reboot"
-    order = stages(state["optional"], state.get("adopt", False))
+    order = stages(state["optional"], state.get("adopt", False), state.get("mode", "full"))
     return order[len(state["completed"])] if len(state["completed"]) < len(order) else "done"
 
 
@@ -218,7 +228,9 @@ def record(root, row, part, verdict, reason):
     state = json.loads((Path(root) / "session.json").read_text())
     doc = {"id": row, "part": part, "verdict": verdict, "reason": reason,
            "started": time.time(), "finished": time.time(), "evidence": sorted(p.name for p in results.iterdir() if p.is_file()),
-           "release": state["release"], "identity": state["identity"], "qualification": False}
+           "release": state["release"], "session_mode": state.get("mode", "full"),
+           "session_scope": state.get("session_scope", "Full session on one machine"),
+           "identity": state["identity"], "qualification": False}
     with (results / "ledger.jsonl").open("a") as stream:
         stream.write(json.dumps(doc, sort_keys=True) + "\n")
 
@@ -264,14 +276,31 @@ def verify_assets(directory, version):
     return hashlib.sha256(manifest.read_bytes()).hexdigest()
 
 
+def owned_group(pid):
+    """A process-group id that is safe to signal: a group led by one of our own processes.
+
+    killpg(1, sig) is kill(-1, sig), which signals every process the user owns.
+    The recorded id must be an integer above 1, not our own group, a group
+    whose leader is that process, and owned by this user.
+    """
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 1 or pid == os.getpgrp() or pid == os.getpid():
+        raise ValueError(f"recorded worker pid {pid!r} is not a signalable process group; cleanup refused")
+    try:
+        if os.getpgid(pid) != pid or os.stat(f"/proc/{pid}").st_uid != os.geteuid():
+            raise ValueError("owned worker is not its detached process-group leader; cleanup refused")
+    except (ProcessLookupError, FileNotFoundError):
+        return None
+    return pid
+
+
 def terminate_worker(path, seconds=15):
     if not pid_alive(path):
         return
     worker = json.loads(Path(path).read_text())
-    pid = worker["pid"]
+    pid = owned_group(worker["pid"])
+    if pid is None:
+        return
     try:
-        if os.getpgid(pid) != pid:
-            raise ValueError("owned worker is not its detached process-group leader; cleanup refused")
         os.killpg(pid, signal.SIGTERM)
     except ProcessLookupError:
         return
@@ -279,7 +308,11 @@ def terminate_worker(path, seconds=15):
     while pid_alive(path) and time.monotonic() < deadline:
         time.sleep(0.1)
     if pid_alive(path):
-        os.killpg(pid, signal.SIGKILL)
+        # Still the recorded process (same boot and start time): not a reused id.
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         deadline = time.monotonic() + 2
         while pid_alive(path) and time.monotonic() < deadline:
             time.sleep(0.1)
@@ -307,13 +340,16 @@ def main():
         terminate_worker(root)
         return
     if a.command == "init":
+        mode = a.args[4] if len(a.args) > 4 else "full"
         if file.exists():
+            if json.loads(file.read_text()).get("mode", "full") != mode:
+                raise ValueError("session mode changed: use a fresh output directory and private root")
             verify_identity(json.loads(file.read_text()), identity(root))
             return
         (root / "state").mkdir(mode=0o700, exist_ok=True)
         (root / "results").mkdir(mode=0o700, exist_ok=True)
         (root / "session-token").write_text(str(uuid.uuid4()))
-        atomic_json(file, new_state(identity(root), a.args[0], a.args[1] == "1", int(a.args[2]), len(a.args) > 3 and a.args[3] == "1"))
+        atomic_json(file, new_state(identity(root), a.args[0], a.args[1] == "1", int(a.args[2]), len(a.args) > 3 and a.args[3] == "1", mode))
         atomic_json(root / "created.json", [{"kind": "path", "path": str(root)}])
         return
     if a.command == "snapshot":

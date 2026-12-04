@@ -336,6 +336,88 @@ scripts/live/rental/run.sh --ssh "$SSH_ALIAS" --out "$OUT" \
   --owner-confirmed --persistent-reboot --purge-only
 ```
 
+### A separate C/D continuation
+
+After A and B have passed, I do not repeat them on another machine. `--only-cd`
+creates a **different session on a different machine** from the one that produced
+A and B: `mode: continuation-cd`, a fresh output directory and private root, and
+only setup, C and optional D (D runs only with `--install-binary`; without it the
+continuation is setup and C). It installs only the selected release, fresh
+private engine environments and the pinned model; it neither copies old state
+nor marks A/B completed. Its state, ledger rows and results say so plainly
+(`session_scope`), and I retain the earlier results unchanged. The driver
+rejects reuse of a full-session output directory.
+
+The recorded aggregate spend is **$4.24**, leaving at most **$15.76** of the
+owner's **$20 total rental cap**. Before any continuation I reconcile all
+receipts again. The new machine is created with the provider's spend trigger
+**$15.00** (never more than the remaining allowance, with headroom) and an
+absolute deletion deadline **at most three hours from creation**, which includes
+provisioning. At $3.30/hour three hours cost $9.90, below both. I never reset
+the cumulative allowance to $20. This preparation does not authorize a rental.
+
+```bash
+# Owner executes this block only when ready to rent. SSH_KEY_ID and SSH_KEY come
+# from the key lookup above. The deadline below is 2 h 50 min from creation.
+ASSETS=/var/tmp/capyctl-webui/release-0.2.1
+OUT_NEW="$HOME/.cache/capyctl-agent-tmp/rental-session/results-cd"   # fresh directory
+FEATURE_BINARY="$HOME/.cache/capyctl-agent-tmp/rental-prep/bin/capyctl"
+RUN_ID=$(date -u +%Y%m%dT%H%M%S)
+scripts/live/rental/run.sh --dry-run --only-cd --release-version 0.2.1 \
+  --local-assets "$ASSETS" --install-binary "$FEATURE_BINARY"
+DEADLINE_EPOCH=$(($(date +%s) + 10200))
+DELETE_AT=$(date -u -d "@$DEADLINE_EPOCH" +%Y-%m-%dT%H:%M:%SZ)
+AUTO_DELETE=$(jq -cn --arg t "$DELETE_AT" \
+  '{date_threshold:$t,spend_threshold:"15.00"}')
+INSTANCE_UUID=$(shade instances create \
+  --cloud scaleway --region paris-france-1 --shade-instance-type H100 \
+  --shade-cloud true --rental-type on_demand \
+  --os ubuntu24.04_cuda13.0_shade_os --name "capyctl-cd-$RUN_ID" \
+  --ssh-key-id "$SSH_KEY_ID" --auto-delete "$AUTO_DELETE" \
+  --agent-mode=false --no-interactive --output-format json --jq .id --raw-output)
+# Connection lookup bounded to ten minutes, exactly as in the block above, then:
+WRAPPER_SECONDS=$((DEADLINE_EPOCH - $(date +%s)))
+RUNNER_SECONDS=$((WRAPPER_SECONDS - 600))
+[ "$RUNNER_SECONDS" -gt 3600 ] || { echo 'too little time left; delete the rental'; exit 1; }
+[ "$RUNNER_SECONDS" -le 8400 ] || RUNNER_SECONDS=8400
+systemd-run --user --unit="capyctl-rental-cd-$RUN_ID" --collect \
+  --property=TimeoutStopSec=300 --working-directory="$PWD" --setenv=PATH="$PATH" \
+  python3 scripts/live/shade_session.py --instance "$INSTANCE_UUID" \
+  --out "$OUT_NEW" --max-seconds "$WRAPPER_SECONDS" -- \
+  bash scripts/live/rental/run.sh --ssh "$SSH_TARGET" --ssh-port "$SSH_PORT" \
+  --ssh-key "$SSH_KEY" --out "$OUT_NEW" --owner-confirmed --only-cd \
+  --release-version 0.2.1 --local-assets "$ASSETS" \
+  --install-binary "$FEATURE_BINARY" --max-seconds "$RUNNER_SECONDS"
+```
+
+Drop `--install-binary` for setup and C only. Do not pass `--persistent-reboot`,
+`--adopt` or `--reboot-mode`: the continuation never reboots. The runner is
+bounded to 8400 seconds and the wrapper deletes the machine at the deadline.
+
+A worker that dies, or a stage that is alive but changes nothing, stops the
+session instead of waiting for the outer timeout:
+
+- Every worker leaves a terminal marker with its exit status. A trapped signal
+  or deadline records the real status; SIGKILL or host loss cannot be trapped,
+  so the next `status` publishes **125** (outcome unknown, never an observed
+  engine result) and keeps the process tree.
+- The driver tells a dead worker (status 125 or any non-transport status:
+  evidence collected, session stopped at once) from a lost transport
+  (SSH exit 255 or timeout: five-minute wall-clock reconnect allowance).
+- While a worker runs, the driver asks how long nothing under the private root
+  (evidence, logs, downloads, package caches) has changed. More than **300 s**
+  (600 s in setup) records the stage's process tree, collects evidence and stops;
+  cleanup then quiesces the worker, whose handler records the interrupt.
+  `RENTAL_STALL_SECONDS` (1-600) overrides the 300 s.
+- Each C arm is capped at 900 s. On the cap the stage ends that arm's verified
+  namespace members (the tracer included) through the same cleanup that runs
+  after every arm, records it, and goes on to the next arm. Outer worker caps:
+  C 4800 s, D 4500 s, others 2700 s.
+
+The continuation state and every ledger row identify a separate session and
+machine; no A/B result is imported or called a resume.
+
+
 ## Exact order and evidence decisions
 
 ### A — #302, first
@@ -447,11 +529,25 @@ answer, and capture text/JSON status before clean stop.
 
 I use a full already-fetched local source and stopped serving role. Each engine
 runs twice under the release binary, in its own disposable network namespace
-with loopback up but no external interface: first without offline
-switches, then with both approved environment values `HF_HUB_OFFLINE=1` and
-`TRANSFORMERS_OFFLINE=1`. I do not inject unapproved flags. strace follows role
-and engine descendants for `connect` attempts; the trace and engine tails
-identify actual targets/errors and separate loopback from outbound attempts.
+with loopback up but no external interface: first without offline switches in
+the role environment, then with `HF_HUB_OFFLINE=1` and
+`TRANSFORMERS_OFFLINE=1` exported **before starting the role**. None is passed
+through `engine add --env`: these names, CUDA_HOME, PATH and LD_* are reserved.
+As in A/B, `engine add` detects inherited `CUDA_HOME` and records `cuda_home`;
+CapyCTL constructs the engine's toolchain environment itself.
+
+vLLM forwards the two role variables (`v0.2.1:crates/capyctl-adapters/src/vllm/initialize.rs:34-39,95-99`).
+SGLang does **not** forward them: its protected renderer creates a closed
+environment (`v0.2.1:crates/capyctl-adapters/src/sglang/args.rs:238-302`),
+and its initializer adds toolchain, telemetry and protected launch settings,
+not these switches (`sglang/initialize.rs:229-274`). The SGLang switched arm
+retains this finding in its results row: switches requested on the host but not
+forwarded to the engine by 0.2.1, so it cannot establish a genuine
+with/without-switch comparison.
+All four arms still run. strace follows role and engine descendants for
+`connect` attempts; traces and engine tails separate loopback from outbound
+attempts. The namespace guardian is reparented before strace starts, so it
+cannot keep strace waiting after the traced arm exits.
 I verify namespace isolation and GPU access; failure is blocked evidence, never
 a successful offline startup. C does not touch host SSH networking.
 I prefer an unprivileged user/network namespace. If Ubuntu's AppArmor policy

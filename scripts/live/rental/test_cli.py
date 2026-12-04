@@ -213,11 +213,73 @@ def fixtures(root):
     (root / 'changed-description.json').write_text(json.dumps(description))
 
 
+def reserved_policy():
+    """Read the complete common reservation policy from the tested release."""
+    try:
+        source = subprocess.run(
+            ['git', 'show', 'v0.2.1:crates/capyctl-config/src/engine_env.rs'],
+            cwd=HERE, check=True, capture_output=True, text=True, timeout=5).stdout
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        raise unittest.SkipTest('the v0.2.1 tag is not in this checkout')
+
+    def constant(name):
+        match = re.search(r'\bconst ' + name + r'\s*:[^=]+=\s*&?\[(.*?)\];', source, re.S)
+        if not match:
+            raise ValueError('missing pinned reservation constant: ' + name)
+        return re.sub(r'//[^\n]*', '', match[1])
+
+    def words(name):
+        return set(re.findall(r'"([A-Z][A-Z0-9_]*)"', constant(name)))
+
+    def firsts(name):
+        return set(re.findall(r'\(\s*"([A-Z][A-Z0-9_]*)"\s*,', constant(name)))
+
+    names = words('OWNED_NAMES') | firsts('DUMP_RESERVED_NAMES') | firsts('TRACING_RESERVED_NAMES')
+    prefixes = words('OWNED_PREFIXES') | firsts('DUMP_RESERVED_PREFIXES') | firsts('TRACING_RESERVED_PREFIXES')
+    lmcache = re.search(r'const LMCACHE_RESERVED_PREFIX[^=]+=\s*\(\s*"([^"]+)"', source)
+    if not lmcache:
+        raise ValueError('missing pinned LMCache reservation')
+    prefixes.add(lmcache[1])
+    safe = words('SAFE_NAMES')
+    return lambda name: name.upper() not in safe and (
+        name.upper() in names or any(name.upper().startswith(prefix) for prefix in prefixes))
+
+
+def reserved_add_env(args, owned):
+    if args[:2] != ['engine', 'add']:
+        return []
+    values = [args[i + 1] for i, arg in enumerate(args) if arg == '--env']
+    values += [arg.split('=', 1)[1] for arg in args if arg.startswith('--env=')]
+    return [value.split('=', 1)[0] for value in values if owned(value.split('=', 1)[0])]
+
+
 class CatalogCoverage(unittest.TestCase):
     def test_all_runner_invocations_are_catalogued(self):
         for source in sorted(HERE.glob('*.sh')):
             with self.subTest(source=source.name):
                 self.assertEqual(uncovered(source.read_text()), [])
+
+    def test_engine_add_vectors_never_set_reserved_environment(self):
+        owned = reserved_policy()
+        for row in CATALOG['commands'] + CATALOG['negative_commands']:
+            with self.subTest(command=row['id']):
+                self.assertEqual(reserved_add_env(row['argv'], owned), [])
+        # Check names as well as parser shapes: normalization masks values.
+        for source in sorted(HERE.glob('*.sh')):
+            for args in expanded_invocations(source.read_text()):
+                with self.subTest(source=source.name, args=args):
+                    self.assertEqual(reserved_add_env(args, owned), [])
+
+    def test_semantic_audit_catches_names_families_and_case_not_just_cuda(self):
+        owned = reserved_policy()
+        for name in ('CUDA_HOME', 'PATH', 'LD_LIBRARY_PATH', 'HF_HUB_OFFLINE',
+                     'TRANSFORMERS_OFFLINE', 'nccl_debug', 'DUMPER_ENABLE',
+                     'LMCACHE_CONFIG_FILE', 'OTEL_EXPORTER_OTLP_ENDPOINT', 'traceparent'):
+            for flag in (['--env', name + '=1'], ['--env=' + name + '=1']):
+                with self.subTest(name=name, flag=flag):
+                    self.assertEqual(reserved_add_env(['engine', 'add', '/home/me/env'] + flag, owned), [name])
+        self.assertEqual(reserved_add_env(
+            ['engine', 'add', '/home/me/env', '--env', 'PYTHONUNBUFFERED=1'], owned), [])
 
     def test_helper_global_flags_match_catalog(self):
         text = (HERE / 'remote.sh').read_text()
@@ -236,8 +298,8 @@ class CatalogCoverage(unittest.TestCase):
         self.assertEqual(uncovered('cli drain standalone'), [])
 
     def test_coverage_includes_traps_arrays_and_direct_binary(self):
-        text = '''local -a env_args=(--env CUDA_HOME=/home/me/cuda --env PATH=/usr/bin --env LD_LIBRARY_PATH=)
-        env_args+=(--env HF_HUB_OFFLINE=1 --env TRANSFORMERS_OFFLINE=1)
+        text = '''local -a env_args=()
+        env_args+=(--format json)
         cli engine add "$path" --name "$name" "${env_args[@]}"
         trap 'if cli status deployment "$name" --format json; then cli stop deployment "$name"; fi' EXIT
         "$BIN" --state-dir "$ROOT/state" --config "$ROOT/config/standalone.yaml" start standalone --listen 127.0.0.1:18643 --management-listen 127.0.0.1:18644

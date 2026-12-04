@@ -47,6 +47,10 @@ if 'test -f' in args and 'session.json' in args: sys.exit(0 if os.environ.get('E
 if 'cmp settings.env settings.candidate' in args and os.environ.get('MISMATCH'): sys.exit(1)
 if args.endswith(' init') and os.environ.get('FAIL_INIT'): sys.exit(1)
 if args.endswith(' next'):
+    if os.environ.get('RUN_STAGE'):
+        complete = pathlib.Path(os.environ['CALLS'] + '.complete')
+        print('done' if complete.exists() else os.environ['RUN_STAGE'])
+        sys.exit(0)
     if os.environ.get('SIGNAL_NEXT'):
         time.sleep(0.5)
     marker = pathlib.Path(os.environ['CALLS'] + '.reboot')
@@ -56,6 +60,25 @@ if args.endswith(' next'):
     else: print('done')
 if args.endswith(' arm'): print('new')
 if args.endswith(' purge'): print('CLEANUP_OK')
+if args.endswith(' status c'):
+    if os.environ.get('LOST_TRANSPORT'):
+        time.sleep(.1)
+        sys.exit(int(os.environ['LOST_TRANSPORT']))
+    if os.environ.get('REMOTE_STATUS_ERROR'):
+        print('remote worker status failure', file=sys.stderr)
+        sys.exit(1)
+    if os.environ.get('TRANSIENT_TRANSPORT'):
+        marker = pathlib.Path(os.environ['CALLS'] + '.transport')
+        if not marker.exists():
+            marker.touch()
+            sys.exit(255)
+    if os.environ.get('STALLED'):
+        print('running')
+        sys.exit(0)
+    print('125' if os.environ.get('LOST_WORKER') else '0')
+if args.endswith(' idle'): print(os.environ.get('IDLE_SECONDS', '0'))
+if args.endswith(' complete c'):
+    pathlib.Path(os.environ['CALLS'] + '.complete').touch()
 ''')
             script.chmod(0o700)
         self.local = self.root / 'local'
@@ -111,7 +134,9 @@ if args.endswith(' purge'): print('CLEANUP_OK')
             deadline = time.monotonic() + 8
             while ' next' not in self.calls() and process.poll() is None and time.monotonic() < deadline:
                 time.sleep(0.01)
-            os.killpg(process.pid, signal.SIGTERM)
+            # The group this test just created for its own child (a new session leader).
+            if process.pid > 1 and process.poll() is None:
+                os.killpg(process.pid, signal.SIGTERM)
             stdout, stderr = process.communicate(timeout=5)
             result = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
         self.assertEqual(result.returncode, 143, result.stdout + result.stderr)
@@ -223,6 +248,91 @@ if args.endswith(' purge'): print('CLEANUP_OK')
         self.assertIn('insufficient root-filesystem space', result.stdout + result.stderr)
         for forbidden in ('rsync ', 'mkdir -m', ' init', ' quiesce', ' purge', 'rm -rf --'):
             self.assertNotIn(forbidden, self.calls())
+
+    def test_lost_worker_is_a_stage_failure_not_transport_loss(self):
+        result = self.run_driver('--only-cd', RUN_STAGE='c', LOST_WORKER='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('worker exited without completion (status 125)', result.stdout)
+        self.assertIn('Stage c failed', result.stdout + result.stderr)
+        self.assertNotIn('transport unavailable', result.stdout + result.stderr)
+        self.assertEqual(self.calls().count(' status c'), 1)
+        self.assertLess(self.calls().index(' status c'), self.calls().index(' export'))
+
+    def test_stalled_worker_stops_at_once_with_tree_and_evidence(self):
+        result = self.run_driver('--only-cd', RUN_STAGE='c', STALLED='1', IDLE_SECONDS='999')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('made no progress for 999s (limit 300s)', result.stdout)
+        calls = self.calls()
+        self.assertEqual(calls.count(' status c'), 1)
+        self.assertLess(calls.index(' idle'), calls.index(' stall c 999 300'))
+        self.assertLess(calls.index(' stall c 999 300'), calls.index(' quiesce'))
+        self.assertLess(calls.index(' stall c 999 300'), calls.rindex('/export/'))
+        self.assertIn(' purge', calls)
+
+    def test_stall_limit_is_bounded_and_doubled_only_for_setup(self):
+        result = self.run_driver('--dry-run', RENTAL_STALL_SECONDS='601')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('RENTAL_STALL_SECONDS', result.stderr)
+        text = (HERE / 'run.sh').read_text()
+        self.assertIn('if [ "$action" = setup ]; then stall_limit=$((STALL_SECONDS * 2)); fi', text)
+
+    def test_remote_status_error_is_not_retried_as_transport(self):
+        result = self.run_driver('--only-cd', RUN_STAGE='c', REMOTE_STATUS_ERROR='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('not an SSH transport failure', result.stdout + result.stderr)
+        self.assertEqual(self.calls().count(' status c'), 1)
+
+    def test_transient_ssh_failure_can_reconnect_to_the_same_stage(self):
+        result = self.run_driver('--only-cd', RUN_STAGE='c', TRANSIENT_TRANSPORT='1')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.calls().count(' status c'), 2)
+        self.assertIn(' complete c', self.calls())
+
+    def test_persistent_ssh_loss_and_timeout_respect_session_deadline(self):
+        for code in ('255', '124'):
+            with self.subTest(transport_exit=code):
+                self.log.unlink(missing_ok=True)
+                started = time.monotonic()
+                result = self.run_driver('--only-cd', '--max-seconds', '1',
+                                         RUN_STAGE='c', LOST_TRANSPORT=code)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Session deadline', result.stdout + result.stderr)
+                self.assertNotIn('worker exited', result.stdout + result.stderr)
+                self.assertLess(time.monotonic() - started, 4)
+                self.assertNotIn(' complete c', self.calls())
+
+    def test_cd_continuation_is_separate_and_needs_no_reboot_permission(self):
+        result = subprocess.run(
+            ['bash', str(HERE / 'run.sh'), '--ssh', 'fake-host', '--out', str(self.out),
+             '--owner-confirmed', '--only-cd', '--local-assets', str(self.local)],
+            env=self.env, capture_output=True, text=True, timeout=12)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('Separate C/D continuation session', result.stdout)
+        settings = (self.out / 'settings.env').read_text()
+        self.assertIn('SESSION_MODE=continuation-cd', settings)
+        self.assertIn('MAX_SECONDS=8400', settings)
+        self.assertEqual((self.out / 'session-mode').read_text(), 'continuation-cd\n')
+        self.assertNotIn(' arm', self.calls())
+        self.assertNotIn(' reboot', self.calls())
+
+    def test_cd_continuation_refuses_full_session_output(self):
+        result = self.run_driver()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.log.unlink()
+        result = self.run_driver('--only-cd')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('fresh output directory', result.stdout + result.stderr)
+        self.assertEqual(self.calls(), '')
+
+    def test_cd_continuation_ignores_old_release_assets_and_caps_duration(self):
+        (self.out / 'assets/0.1.12/install.sh').write_text('not used in C/D')
+        result = self.run_driver('--only-cd', '--dry-run')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('no A/B replay or reboot', result.stdout)
+        result = self.run_driver('--only-cd', '--max-seconds', '8401', '--dry-run')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('bounded to 8400 seconds', result.stderr)
+        self.assertEqual(self.calls(), '')
 
 if __name__ == '__main__':
     unittest.main()

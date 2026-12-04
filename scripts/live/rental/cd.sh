@@ -115,6 +115,10 @@ PY
     # group cancellation. It holds only this anonymous namespace and is removed
     # by cleanup_c, including when strace/arm shells have already been killed.
     rm -f "$ROOT/guardian.ready"
+    # Reparent the anchor before exec: strace waits for pre-existing children
+    # too, even untraced ones. Keeping it as our child stalls every arm until
+    # the outer worker timeout, before capture can record the arm's status.
+    (
     setsid "$SESSION_PYTHON" - "$ROOT/namespace.json" <<'PY' >"$ROOT/guardian.log" 2>&1 &
 import json, os, signal, sys
 from pathlib import Path
@@ -131,6 +135,7 @@ signal.alarm(4 * 60 * 60)
 while True:
     signal.pause()
 PY
+    )
     local attempt
     for ((attempt=0; attempt<50; attempt++)); do
         [[ ! -f $ROOT/guardian.ready ]] || break
@@ -160,6 +165,9 @@ for manifest in root.glob('*/namespace.json'):
         (manifest.parent / 'cleanup.json').write_text(json.dumps({'removed': True, 'reason': 'previous_boot'}))
         continue
     inode = data['netns']
+    if inode == os.readlink('/proc/self/ns/net'):
+        # Every process of this user would be a "member": never signal them.
+        raise RuntimeError('namespace manifest names the cleanup process\'s own network namespace')
     if data.get('uid', os.getuid()) != os.getuid():
         raise RuntimeError('namespace manifest belongs to another user')
     recorded = {entry['pid']: entry['start'] for entry in data.get('members', [])}
@@ -197,6 +205,9 @@ for manifest in root.glob('*/namespace.json'):
         continue
     for sig in (signal.SIGTERM, signal.SIGKILL):
         for pid, start in members():
+            # Verified members only; never init, never ourselves, never a group or -1.
+            if pid <= 1 or pid == os.getpid():
+                continue
             try:
                 current = Path('/proc/' + str(pid) + '/stat').read_text().rsplit(')', 1)[1].split()[19]
                 if current == start and os.readlink('/proc/' + str(pid) + '/ns/net') == inode:
@@ -213,6 +224,31 @@ for manifest in root.glob('*/namespace.json'):
     failed |= bool(remaining)
 sys.exit(1 if failed else 0)
 PY
+}
+
+cd_c_run_arm() {
+    # One arm is at most C_ARM_SECONDS. A traced arm whose descendants never
+    # exit leaves strace waiting forever, so the stage supervises it from outside:
+    # on the limit, cleanup_c ends the arm's verified namespace members (the
+    # tracer included), which is the same path that runs after every arm.
+    local arm=$1 engine=$2 offline=$3 runner=$4 limit=${C_ARM_SECONDS:-900} pid started=$SECONDS rc=0 grace
+    cd_capture "$arm-run" cd_c_namespace_exec bash "$runner" trace "$engine" "$offline" "$runner" &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+        if (( SECONDS - started >= limit )); then
+            record C "$engine-$offline" observed "Arm exceeded its ${limit}s limit and was stopped through the verified namespace cleanup; no inferred pass"
+            cleanup_c || :
+            for ((grace = 0; grace < 30; grace++)); do
+                kill -0 "$pid" 2>/dev/null || break
+                sleep 1
+            done
+            if kill -0 "$pid" 2>/dev/null; then return 124; fi
+            break
+        fi
+        sleep 1
+    done
+    wait "$pid" || rc=$?
+    return "$rc"
 }
 
 cd_c_arm() (
@@ -257,15 +293,21 @@ except OSError as error:
     print('loopback reachable; outbound denied:', error.errno)
     assert error.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EACCES, errno.EPERM), error
 PY
+    # As in A/B, engine add detects the inherited CUDA_HOME and records
+    # cuda_home. PATH, LD_* and the offline switches are reserved profile env.
     unset HF_HUB_OFFLINE TRANSFORMERS_OFFLINE
+    if [[ $offline == on ]]; then
+        export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+    fi
+    if [[ $engine == sglang && $offline == on ]]; then
+        record C "$engine-$offline-switches" observed 'Switches requested on the host but not forwarded to the engine by 0.2.1: HF_HUB_OFFLINE and TRANSFORMERS_OFFLINE are set in the role environment, but the SGLang launcher builds the engine environment without them (v0.2.1:crates/capyctl-adapters/src/sglang/args.rs:238-302 and sglang/initialize.rs:229-274). The only denial of the network in this arm is the namespace, so it is not an effective engine-switch comparison.'
+    elif [[ $engine == vllm ]]; then
+        record C "$engine-$offline-switches" observed "Host switches=$offline; v0.2.1:crates/capyctl-adapters/src/vllm/initialize.rs:34-39,95-99 explicitly forwards them. Startup remains a live observation."
+    fi
     role_up
     local env_path=$SG_ENV
     [[ $engine != vllm ]] || env_path=$VLLM_ENV
-    local -a env_args=(--env "CUDA_HOME=$CUDA_HOME" --env "PATH=$PATH" --env "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}")
-    if [[ $offline == on ]]; then
-        env_args+=(--env HF_HUB_OFFLINE=1 --env TRANSFORMERS_OFFLINE=1)
-    fi
-    cd_capture "$arm-add" cli engine add "$env_path" --name "$profile" "${env_args[@]}"
+    cd_capture "$arm-add" cli engine add "$env_path" --name "$profile"
     write_deployment "$ROOT/deployment.json" "$name" "$profile" "$MODEL_PATH"
     cd_capture "$arm-deploy" cli deploy model --file "$ROOT/deployment.json"
     cd_capture "$arm-before-start" cli status deployment "$name" --format json
@@ -356,7 +398,7 @@ stage_c() (
                 record C "$engine-$offline" blocked 'Could not record namespace intent in the session cleanup manifest'
                 continue
             fi
-            cd_capture "$arm-run" cd_c_namespace_exec bash "$runner" trace "$engine" "$offline" "$runner" || rc=$?
+            cd_c_run_arm "$arm" "$engine" "$offline" "$runner" || rc=$?
             if (( rc != 0 )); then
                 if [[ -f $SESSION_ROOT/c/$engine-$offline/namespace.json ]]; then
                     record C "$engine-$offline" observed "Incomplete arm exited $rc; see $arm-run.out; no inferred pass"
@@ -605,8 +647,8 @@ PY
     path="$destination/venv"
     # Preserve the supplied handoff rather than eval'ing its shell text.
     cd_capture d-handoff cli engine install status "$operation"
-    cd_capture d-register cli engine add "$path" --name "$name" \
-        --env "CUDA_HOME=$CUDA_HOME" --env "PATH=$PATH" --env "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" --format json
+    # Same inherited-toolkit registration as the already exercised A/B path.
+    cd_capture d-register cli engine add "$path" --name "$name" --format json
     cd_capture d-profile cli engine list --format json
     write_deployment "$ROOT/deployment.json" install-canary "$name" "$MODEL_PATH"
     cd_capture d-deploy cli deploy model --file "$ROOT/deployment.json"
