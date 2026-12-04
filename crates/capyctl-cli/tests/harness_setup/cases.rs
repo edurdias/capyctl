@@ -315,8 +315,8 @@ fn root_never_resolves_paths_or_issues_keys() {
         eprintln!("skipped: requires UID 0");
         return;
     }
-    let o = Command::new(env!("CARGO_BIN_EXE_capyctl"))
-        .env_clear()
+    let o = support::capyctl()
+        .env_remove("HOME")
         .args(["pi", "--status", "--json"])
         .output()
         .unwrap();
@@ -398,11 +398,12 @@ fn foreign_owned_agent_file_is_refused_even_with_force() {
     // Install an executable under a traversable temporary parent so a root
     // checkout's own private /root path cannot determine the outcome.
     let bin = home.path().join("capyctl");
-    fs::copy(env!("CARGO_BIN_EXE_capyctl"), &bin).unwrap();
+    fs::copy(support::capyctl().get_program(), &bin).unwrap();
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
-    let out = Command::new(bin)
-        .env_clear()
+    let mut command = Command::new(bin);
+    let out = support::isolate(&mut command)
         .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path().join(".config"))
         .uid(uid)
         .gid(uid)
         .args(["pi", "--force", "--yes", "--json", "--harness-dir"])
