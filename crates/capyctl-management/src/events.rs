@@ -451,6 +451,10 @@ enum Field {
     Id,
     /// A ULID or null when a request did not create an operation.
     OptionalId,
+    KeyId,
+    KeyName,
+    KeyActor,
+    KeyAction,
     /// A non-negative integer, rendered as a decimal string.
     Number,
     /// A non-negative integer or null for a deployment-wide request.
@@ -691,6 +695,25 @@ fn project(event: &ManagementEvent) -> Result<String, Failure> {
             ("registered_digest", Token),
             ("observed_digest", Token),
         ],
+        // ADR 0050: publish only the key's public identity and the actor class.
+        "inference_key_created" | "inference_key_revoked"
+            if input.get("actor").and_then(Value::as_str) == Some("desktop_grant") =>
+        {
+            &[
+                ("key_id", Field::KeyId),
+                ("name", Field::KeyName),
+                ("actor", Field::KeyActor),
+                ("action", Field::KeyAction),
+                ("grant_id", Id),
+                ("grant_name", Text),
+            ]
+        }
+        "inference_key_created" | "inference_key_revoked" => &[
+            ("key_id", Field::KeyId),
+            ("name", Field::KeyName),
+            ("actor", Field::KeyActor),
+            ("action", Field::KeyAction),
+        ],
         // SPEC §§4.1, 13.3: an administrator revoked a host identity.
         "host_revoked" => &[("host_id", Token), ("host_name", Token)],
         // ADR 0016: a revoked host was invited to, and did, re-enroll under
@@ -798,6 +821,24 @@ fn project(event: &ManagementEvent) -> Result<String, Failure> {
             Field::Id | Field::OptionalId => {
                 let id = value.as_str().ok_or(Failure::Internal)?;
                 if id.len() != 26 || id.parse::<ulid::Ulid>().is_err() {
+                    return Err(Failure::Internal);
+                }
+                value.clone()
+            }
+            Field::KeyId | Field::KeyName | Field::KeyActor | Field::KeyAction => {
+                let text = value.as_str().ok_or(Failure::Internal)?;
+                let valid = match kind {
+                    Field::KeyId => capyctl_store::inference_keys::valid_id(text),
+                    Field::KeyName => capyctl_store::inference_keys::valid_name(text),
+                    Field::KeyActor => {
+                        matches!(text, "administrator" | "browser_session" | "desktop_grant")
+                    }
+                    _ => matches!(
+                        (event.kind.as_str(), text),
+                        ("inference_key_created", "create") | ("inference_key_revoked", "revoke")
+                    ),
+                };
+                if !valid {
                     return Err(Failure::Internal);
                 }
                 value.clone()

@@ -101,7 +101,10 @@ pub fn compose(
     });
     routers
         .into_iter()
-        .fold(ui_sessions::router(verifier), Router::merge)
+        .fold(
+            ui_sessions::router(verifier.clone()).merge(crate::inference_keys::router(verifier)),
+            Router::merge,
+        )
         .layer(middleware::from_fn_with_state(access, resolve))
 }
 
@@ -251,31 +254,7 @@ async fn resolve(State(access): State<Arc<Access>>, mut request: Request, next: 
             request.extensions_mut().insert(Principal::Admin);
             next.run(request).await
         }
-        Outcome::Desktop(grant) => {
-            if !desktop_route(&request, grant.scope()) {
-                error(
-                    axum::http::StatusCode::FORBIDDEN,
-                    "desktop_scope_refused",
-                    false,
-                )
-            } else if let Err(limit) = match *request.method() {
-                // Charge before reading the body or looking up a target. A
-                // malformed or missing-target action consumes no audit entry.
-                Method::POST => grant.attempt(crate::desktop_grants::Attempt::Action),
-                _ => Ok(()),
-            } {
-                limit.response()
-            } else {
-                let action = request.method() == Method::POST;
-                request.extensions_mut().insert(Principal::Desktop(grant));
-                let response = next.run(request).await;
-                if action {
-                    crate::desktop::grant_action_response(response).await
-                } else {
-                    response
-                }
-            }
-        }
+        Outcome::Desktop(grant) => serve_desktop(grant, request, next).await,
         Outcome::Session { principal, refresh } => {
             request.extensions_mut().insert(principal);
             let mut response = next.run(request).await;
@@ -415,15 +394,70 @@ fn desktop_bearer(request: &Request) -> bool {
         })
 }
 
+enum DesktopRoute {
+    Read,
+    Lifecycle,
+    Keys(crate::inference_keys::DesktopKeyManager),
+}
+
+async fn serve_desktop(
+    grant: crate::desktop_grants::DesktopPrincipal,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    use crate::configuration::ConfigurationFailure::QueueFull;
+    let Some(route) = desktop_route(&request, &grant) else {
+        return error(
+            axum::http::StatusCode::FORBIDDEN,
+            "desktop_scope_refused",
+            false,
+        );
+    };
+    let action = request.method() == Method::POST;
+    if action {
+        // All authorized POSTs share one attempt window, before any body read.
+        if let Err(limit) = grant.attempt(crate::desktop_grants::Attempt::Action) {
+            return limit.response();
+        }
+    }
+    let mut _body = None;
+    if let DesktopRoute::Keys(manager) = route {
+        if action {
+            let Some(permit) = grant.body_permit() else {
+                return QueueFull.response();
+            };
+            if let Err(limit) = grant.audit_attempt() {
+                return limit.response();
+            }
+            _body = Some(permit);
+        } else if !grant.status_read() {
+            return QueueFull.response();
+        }
+        request.extensions_mut().insert(manager);
+    }
+    request.extensions_mut().insert(Principal::Desktop(grant));
+    let response = next.run(request).await;
+    if matches!(route, DesktopRoute::Lifecycle) {
+        crate::desktop::grant_action_response(response).await
+    } else {
+        response
+    }
+}
+
 // ADR 0046 P4: use the actual matched route, not path-prefix authority.
 // An unregistered route (including a public UI path) is refused identically.
-fn desktop_route(request: &Request, scope: capyctl_store::desktop_grants::DesktopScope) -> bool {
+fn desktop_route(
+    request: &Request,
+    grant: &crate::desktop_grants::DesktopPrincipal,
+) -> Option<DesktopRoute> {
     let route = request
         .extensions()
         .get::<axum::extract::MatchedPath>()
         .map(|path| path.as_str());
     match (request.method(), route) {
-        (&Method::GET, Some("/management/v1/desktop/status" | "/management/v1/events")) => true,
+        (&Method::GET, Some("/management/v1/desktop/status" | "/management/v1/events")) => {
+            Some(DesktopRoute::Read)
+        }
         (
             &Method::POST,
             Some(
@@ -431,13 +465,17 @@ fn desktop_route(request: &Request, scope: capyctl_store::desktop_grants::Deskto
                 | "/management/v1/deployments/{id}/instances/{index}/actions",
             ),
         ) => matches!(
-            scope,
+            grant.scope(),
             capyctl_store::desktop_grants::DesktopScope::Operate
                 | capyctl_store::desktop_grants::DesktopScope::Manage
-        ),
-        // Named-key management belongs here only when its routes exist and
-        // are explicitly authorized for Manage. No key route is allowed now.
-        _ => false,
+        )
+        .then_some(DesktopRoute::Lifecycle),
+        (&Method::GET | &Method::POST, Some("/management/v1/inference/keys"))
+        | (&Method::POST, Some("/management/v1/inference/keys/{selector}/revoke")) => {
+            crate::inference_keys::DesktopKeyManager::from_verified_scope(grant)
+                .map(DesktopRoute::Keys)
+        }
+        _ => None,
     }
 }
 

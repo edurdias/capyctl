@@ -45,7 +45,7 @@ pub fn exposure_warning(bind: SocketAddr, auth: InferenceAuth) -> Option<String>
     }
     Some(format!(
         "WARNING: the inference endpoint on {bind} accepts requests without an API key.\n\
-         Anyone who can reach this address can use your models and GPU.\n\
+         Inference keys are inactive. Anyone who can reach this address can use your models and GPU.\n\
          Set listeners.inference.authentication: api_key, or bind to 127.0.0.1 or a Tailscale address with --listen."
     ))
 }

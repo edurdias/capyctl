@@ -83,6 +83,10 @@ allows.
 - **Playground**: chat with a model, or send a decision request, and see the
   timings. History stays in the browser.
 - **Activity**: the event log.
+- **Inference keys**: create a [named key](../operations/network-access.md#named-keys)
+  for a client and copy its secret before leaving the page. The list shows
+  names, IDs and creation times. Revoking a key stops new requests, not
+  requests already accepted. Create a replacement before revoking the last key.
 - **Settings**: your signed-in browsers, and the version.
 
 On a phone the sections are in a tab bar at the bottom: Overview, Models,

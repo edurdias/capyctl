@@ -75,7 +75,7 @@ async fn router_serves_models_and_chat_over_http() {
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
 
     let client = reqwest::Client::new();
-    let key = app.api_key();
+    let key = support::default_key(dir.path());
     let models = client
         .get(format!("http://{addr}/v1/models"))
         .header("Authorization", format!("Bearer {key}"))
@@ -412,13 +412,13 @@ async fn erring_standalone(
 
 /// One chat completion through the router: its status and JSON answer.
 async fn chat_once(
-    app: &capyctl_cli::roles::App,
+    key: &str,
     router: std::net::SocketAddr,
     name: &str,
 ) -> (u16, serde_json::Value) {
     let response = reqwest::Client::new()
         .post(format!("http://{router}/v1/chat/completions"))
-        .header("Authorization", format!("Bearer {}", app.api_key()))
+        .bearer_auth(key)
         .json(&serde_json::json!({"model": name, "messages": [{"role": "user", "content": "hi"}]}))
         .send()
         .await
@@ -439,12 +439,13 @@ async fn chat_once(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn engine_error_answers_never_exhaust_the_deployment() {
     let dir = safe_state_dir();
-    let (app, router, hits) = erring_standalone(dir.path(), "erring-m", false).await;
+    let (_app, router, hits) = erring_standalone(dir.path(), "erring-m", false).await;
+    let key = support::default_key(dir.path());
     let bound = capyctl_domain::launch::MAX_REQUESTS_PER_DEPLOYMENT as usize;
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
     let mut answered = 0;
     while answered < 3 * bound {
-        let (status, body) = chat_once(&app, router, "erring-m").await;
+        let (status, body) = chat_once(&key, router, "erring-m").await;
         if status == 429 {
             // The bound is reached until the engine's quiescence settles the
             // cancelling leases; it must not stay reached.
@@ -483,17 +484,18 @@ async fn engine_error_answers_never_exhaust_the_deployment() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cut_engine_error_answer_stays_uncertain() {
     let dir = safe_state_dir();
-    let (app, router, hits) = erring_standalone(dir.path(), "cut-m", true).await;
+    let (_app, router, hits) = erring_standalone(dir.path(), "cut-m", true).await;
+    let key = support::default_key(dir.path());
     let bound = capyctl_domain::launch::MAX_REQUESTS_PER_DEPLOYMENT as usize;
     for _ in 0..bound {
-        let (status, body) = chat_once(&app, router, "cut-m").await;
+        let (status, body) = chat_once(&key, router, "cut-m").await;
         assert_eq!(status, 500, "{body}");
         assert_eq!(body["code"], "engine_error", "{body}");
         assert_eq!(body["message"], "backend completion unverified", "{body}");
     }
     // Several quiescence questions later, every lease is still charged.
     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-    let (status, body) = chat_once(&app, router, "cut-m").await;
+    let (status, body) = chat_once(&key, router, "cut-m").await;
     assert_eq!(status, 429, "{body}");
     assert_eq!(body["code"], "queue_full", "{body}");
     assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), bound);

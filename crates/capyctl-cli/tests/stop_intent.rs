@@ -111,7 +111,7 @@ async fn an_idle_stop_leaves_the_deployment_on_demand_eligible() {
 // the reason. The error body keeps its shape (`code`, `message`).
 #[tokio::test]
 async fn a_request_for_an_operator_stopped_deployment_is_409_deployment_stopped() {
-    let (_dir, app, id) = ready().await;
+    let (dir, app, id) = ready().await;
     settle(&app, &id, LifecycleAction::Stop, LifecycleState::Stopped).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -119,7 +119,7 @@ async fn a_request_for_an_operator_stopped_deployment_is_409_deployment_stopped(
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let chat = reqwest::Client::new()
         .post(format!("http://{addr}/v1/chat/completions"))
-        .header("Authorization", format!("Bearer {}", app.api_key()))
+        .bearer_auth(support::default_key(dir.path()))
         .json(&serde_json::json!({"model": "intent-m", "messages": [{"role": "user", "content": "hi"}]}))
         .send()
         .await

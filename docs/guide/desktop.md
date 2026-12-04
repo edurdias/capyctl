@@ -16,7 +16,7 @@ recognize it later. `manage` is never a default.
 |---|---|---|
 | `read` | Cached desktop status and filtered change notices. | `[]` |
 | `operate` | Read, plus start, park and stop existing deployments; start and stop existing instances. | `["start","park","stop"]` |
-| `manage` | Operate, plus delete an existing deployment. Nothing else. | `["start","park","stop","delete"]` |
+| `manage` | Operate, plus delete an existing deployment and create, list or revoke inference keys. | `["start","park","stop","delete"]` |
 
 Admin tokens and browser sessions advertise `["start","park","stop","delete"]`
 in desktop status; their other authority is not advertised there. A parked
@@ -27,15 +27,19 @@ I check both, ignore unknown verbs and never infer Delete from Stop.
 
 No grant can create, replace or update deployments, preinitialize, evict another
 model, read configuration or engine logs, install or register engines, manage
-hosts, registries or bundles, open sessions, manage grants, run inference or
-start a service. The only readable model view is desktop status, not `/snapshot`
-or `/hosts`; events contain only generic invalidations and cursors.
+hosts, registries or bundles, open sessions, manage grants or start a service.
+I cannot use a desktop grant directly for inference, but a `manage` grant can
+create an inference key that calls every model. The only readable model view is
+desktop status, not `/snapshot` or `/hosts`; events contain only generic
+invalidations and cursors.
 
 A scope cannot be edited. To widen or narrow access I issue a new grant and
 revoke the old one. There is no expiration or automatic renewal: grants remain
 valid until revoked, invalidated by admin rotation on role restart, or discarded
 with reinitialized role state. A transient disconnect does not revoke a grant.
 Any future power beyond the table needs a separate design amendment and review.
+
+With `manage`, my desktop can list or create keys with `GET` or `POST /management/v1/inference/keys` and revoke a key with `POST /management/v1/inference/keys/{id}/revoke`. Creating a key returns its secret once. I keep it out of logs and never use my desktop grant as an inference key. Key actions name the grant in administrator activity, not in desktop status or its change notices.
 
 ## Issuing, listing and revoking
 
@@ -52,7 +56,7 @@ capyctl desktop grants
 The target file must not already exist. For lifecycle controls I explicitly
 choose `--scope operate`; for deletion I explicitly choose `--scope manage`.
 Issuing `manage` also warns on standard error that this grant can delete
-deployments. At most 16 grants exist; `desktop_grant_limit` means I must revoke
+deployments and create or revoke inference keys. At most 16 grants exist; `desktop_grant_limit` means I must revoke
 one before issuing another.
 
 For an installed service I issue as its owner into a private transfer directory
@@ -252,6 +256,9 @@ that broader activity stream.
   revisions are unavailable through the product. Model files, engines and their
   registrations, original deployment files and logs stay. I revoke and redeploy
   from saved files or in the UI under new IDs; UI-only settings need reentry.
+- **Manage can create and revoke inference keys.** Revoking a stolen grant
+  blocks further key changes but leaves keys it already created usable. I check
+  administrator activity for that grant's ID and revoke those keys separately.
 - **File permissions are not same-user isolation.** A malicious program running
   as the desktop user can read the token. Root or a compromised role/controller
   is also outside this protection.
@@ -273,7 +280,8 @@ grant. A grant may try to open eight streams per rolling minute, even when it
 disconnects immediately. All grants share one command slot after body reading.
 Body readers allow one per grant and four overall, separate from command capacity.
 Grant action bodies are limited to 4 KiB; privileged action bodies retain 1 MiB.
-Each grant may send 64 action requests per rolling minute. This limit applies
+Each grant may send 64 action requests per rolling minute. Creating or revoking
+an inference key counts toward the same limit as a deployment action. It applies
 before the controller reads the body or looks up the target, even if the
 request would not produce an audit entry. Exceeding either request limit
 returns `429 queue_full` with `Retry-After` for that grant.

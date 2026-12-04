@@ -21,6 +21,7 @@ pub mod host_observation;
 // Owner decision 2026-09-26: the role running on this machine, which client
 // commands use without --config.
 pub mod boot_gpu;
+pub mod inference_keys;
 pub mod local_role;
 pub mod managed_runtime;
 pub mod open_ui;

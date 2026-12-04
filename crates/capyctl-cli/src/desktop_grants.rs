@@ -196,9 +196,9 @@ pub async fn execute(
                 .as_deref()
                 .map(credential::Destination::create)
                 .transpose()?;
-            // ADR 0046 / T61: manage adds deletion of existing deployments only.
+            // ADR 0046 / ADR 0050: neither destructive permission is implicit.
             if *scope == DesktopScope::Manage {
-                eprintln!("warning: this manage grant can delete deployments");
+                eprintln!("warning: this manage grant can delete deployments and create or revoke inference keys");
             }
             let mut body = json!({"scope": match scope { DesktopScope::Read => "read", DesktopScope::Operate => "operate", DesktopScope::Manage => "manage" }});
             if let Some(name) = name {

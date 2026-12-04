@@ -29,6 +29,21 @@ mod provider;
 mod scripted_tool;
 pub mod tensorfold_native;
 
+/// A real fingerprint table for isolated inference-router tests.
+pub fn inference_keys(
+    secret: &str,
+) -> std::sync::Arc<capyctl_store::inference_keys::InferenceKeys> {
+    use capyctl_store::inference_keys::{fingerprint, InferenceKeys};
+    std::sync::Arc::new(
+        InferenceKeys::open(
+            &capyctl_store::Store::open_in_memory().unwrap(),
+            fingerprint(secret),
+            0,
+        )
+        .unwrap(),
+    )
+}
+
 pub use fake_engine::{
     EmbeddingFault, FakeEmbeddings, FakeEngine, BUFFER_RESIDUE, FULL_RESIDENT_BYTES,
     LEVEL1_RETAINED_BYTES,

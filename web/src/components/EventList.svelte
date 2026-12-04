@@ -39,12 +39,20 @@
 
 <ol class="events">
   {#each events as event (event.cursor)}
+    {@const keyChange = event.kind === 'inference_key_created' || event.kind === 'inference_key_revoked'}
     <li>
       <time title={when(event.data.recorded_at_ms)} datetime={new Date(Number(event.data.recorded_at_ms)).toISOString()}>{relativeTime ? `${relative(Number(event.data.recorded_at_ms))} ago` : when(event.data.recorded_at_ms)}</time>
       <span class="severity" class:failure={/failed|refused|uncertain|expired|exited/.test(event.kind)} aria-label={/failed|refused|uncertain|expired|exited/.test(event.kind) ? 'warning' : 'activity'}></span>
       <span class="what">{desktopAudit(event.kind) ? desktopAction(event.kind, event.data.payload.action) : eventWord(event.kind)}</span>
-      {#if desktopAudit(event.kind) && typeof event.data.payload.grant_name === 'string' && typeof event.data.payload.grant_id === 'string'}
+      {#if keyChange && typeof event.data.payload.name === 'string'}
+        <span>Key: {event.data.payload.name}</span>
+      {/if}
+      {#if (desktopAudit(event.kind) || (keyChange && event.data.payload.actor === 'desktop_grant')) && typeof event.data.payload.grant_name === 'string' && typeof event.data.payload.grant_id === 'string'}
         <span class="grant">Desktop grant “{event.data.payload.grant_name}” ({event.data.payload.grant_id})</span>
+      {:else if keyChange && event.data.payload.actor === 'administrator'}
+        <span>Actor: administrator</span>
+      {:else if keyChange && event.data.payload.actor === 'browser_session'}
+        <span>Actor: signed-in browser</span>
       {/if}
       {#if event.kind === 'operation_command_accepted' && typeof event.data.payload.principal_id === 'string'}
         <span class="grant">Actor: {event.data.payload.principal_id}</span>

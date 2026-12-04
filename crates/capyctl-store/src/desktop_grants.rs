@@ -11,7 +11,7 @@ pub const DESKTOP_GRANT_NAME_MAX: usize = 128;
 pub enum DesktopScope {
     Read,
     Operate,
-    /// ADR 0046: operate plus deleting an existing deployment, nothing else.
+    /// ADRs 0046 and 0050: operate plus deployment deletion and inference key management.
     Manage,
 }
 

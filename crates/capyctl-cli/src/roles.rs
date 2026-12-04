@@ -193,7 +193,6 @@ pub struct App {
     /// ADR 0040 §12: one shutdown gate for inference and playground work.
     admission: Arc<crate::shutdown::Admission>,
     deps: capyctl_router::RouterDeps,
-    api_key: String,
     /// The embedded role's supervisors: readiness (SPEC §4.3, P3: re-proves
     /// the engines a restart adopted before any request is forwarded to
     /// them), engine exits (SPEC §13.2, W13), checkpoint digests (ADR 0014
@@ -300,7 +299,7 @@ impl App {
 
     /// Design §9: the router to serve on `bind` with `auth` for this run, and
     /// the listener recorded for status. With [`InferenceAuth::None`] the
-    /// router's key check is off (`RouterDeps.api_key: None`); with
+    /// router's key check is off (`RouterDeps.inference_keys: None`); with
     /// [`InferenceAuth::ApiKey`] it is [`App::router`], which requires the
     /// key on every route (SPEC §13.3, T37).
     ///
@@ -317,7 +316,7 @@ impl App {
         match auth {
             InferenceAuth::ApiKey => self.router.clone(),
             InferenceAuth::None => capyctl_router::serve_router(capyctl_router::RouterDeps {
-                api_key: None,
+                inference_keys: None,
                 ..self.deps.clone()
             }),
         }
@@ -325,10 +324,6 @@ impl App {
 
     pub fn deps(&self) -> &capyctl_router::RouterDeps {
         &self.deps
-    }
-
-    pub fn api_key(&self) -> &str {
-        &self.api_key
     }
 
     /// ADR 0008: the first registered installation's status view.
@@ -2210,7 +2205,7 @@ async fn start_standalone_in(
             }
         }
     };
-    let api_key = read_api_key(state_dir)?;
+    let credentials = read_management_credentials(state_dir)?;
 
     // SPEC §8 (amended 2026-10-01): what this host publishes about its engines
     // is what it has. There is no fallback installation: a host with none
@@ -2496,17 +2491,11 @@ async fn start_standalone_in(
         bindings,
         provider.tools_factory(),
     )?;
-    let credentials = std::fs::read_to_string(state_dir.join("identity/credentials"))?;
-    let admin = credentials
-        .lines()
-        .find_map(|line| line.strip_prefix("admin_token: "))
-        .ok_or(StartError::MissingCredentials)?;
     // ADR 0040 §§2, 7: the role's one session verifier, on its own store
     // connection. Opening it deletes the sessions and sign-in links another
     // admin token issued, then loads the session table.
     let session_verifier = capyctl_management::ui_sessions::SessionVerifier::open_owned(
-        capyctl_management::ManagementCredentials::from_trusted_resolver(admin, &api_key)
-            .map_err(|_| StartError::MissingCredentials)?,
+        credentials,
         capyctl_controller::ownership::OwnedStoreConnection::open(owner.clone())?,
     )?;
     // SPEC §4.3 (P3): the Ready engines a previous run left running are adopted
@@ -2739,7 +2728,7 @@ async fn start_standalone_in(
                 as usize,
             max_buffered_bytes_total: 64 * 1024 * 1024,
         },
-        api_key: Some(api_key.clone()),
+        inference_keys: Some(session_verifier.inference_keys.clone()),
         inflight,
         activation_join: Arc::new(capyctl_router::WakeJoin::new()),
         tracing,
@@ -2750,7 +2739,7 @@ async fn start_standalone_in(
     let admission = crate::shutdown::Admission::new();
     let playground = capyctl_management::playground::router(admission.gate(
         capyctl_router::serve_router(capyctl_router::RouterDeps {
-            api_key: None,
+            inference_keys: None,
             ..deps.clone()
         }),
     ));
@@ -2933,7 +2922,6 @@ async fn start_standalone_in(
         management,
         admission,
         deps,
-        api_key,
         supervision,
         installer_recovery: host_admin,
         switcher,
@@ -2945,22 +2933,23 @@ async fn start_standalone_in(
     })
 }
 
-/// Read the generated API key from the protected credentials file (F0's
-/// fail-closed generation; the key is printed never, only used).
-///
-/// Design §9 (T37): there is no constant key. A file that is missing,
-/// unreadable or has no non-empty `api_key` line, including one this boot
-/// just created, is [`StartError::MissingCredentials`].
-fn read_api_key(state_dir: &Path) -> Result<String, StartError> {
-    std::fs::read_to_string(state_dir.join("identity").join("credentials"))
-        .ok()
-        .and_then(|creds| {
-            creds
-                .lines()
-                .find_map(|l| l.strip_prefix("api_key: ").map(str::to_string))
-        })
-        .filter(|key| !key.trim().is_empty())
-        .ok_or(StartError::MissingCredentials)
+/// SPEC §13.3: the protected file is read once at boot. Only digests
+/// survive the read, including the initial inference key's import digest.
+fn read_management_credentials(
+    state_dir: &Path,
+) -> Result<capyctl_management::ManagementCredentials, StartError> {
+    let text = std::fs::read_to_string(credentials_path(state_dir))
+        .map_err(|_| StartError::MissingCredentials)?;
+    let field = |prefix: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(prefix))
+            .ok_or(StartError::MissingCredentials)
+    };
+    capyctl_management::ManagementCredentials::from_trusted_resolver(
+        field("admin_token: ")?,
+        field("api_key: ")?,
+    )
+    .map_err(|_| StartError::MissingCredentials)
 }
 
 fn normalize_standalone_host_policy(
@@ -3213,25 +3202,27 @@ mod tests {
     fn fresh_credentials_must_be_readable() {
         let dir = tempfile::tempdir().unwrap();
         assert!(matches!(
-            read_api_key(dir.path()),
+            read_management_credentials(dir.path()),
             Err(StartError::MissingCredentials)
         ));
         assert!(capyctl_config::defaults::create_standalone_credentials(dir.path()).unwrap());
         let path = dir.path().join("identity/credentials");
-        let key = read_api_key(dir.path()).expect("the generated key");
-        assert!(!key.is_empty());
-        assert_ne!(key, "capyctl-local");
+        read_management_credentials(dir.path()).expect("both generated credentials are valid");
         let text = std::fs::read_to_string(&path).unwrap();
+        let key = text
+            .lines()
+            .find_map(|line| line.strip_prefix("api_key: "))
+            .unwrap();
         for corrupt in [
             text.lines()
                 .filter(|line| !line.starts_with("api_key: "))
                 .map(|line| format!("{line}\n"))
                 .collect::<String>(),
-            text.replace(&key, ""),
+            text.replace(key, ""),
         ] {
             std::fs::write(&path, corrupt).unwrap();
             assert!(matches!(
-                read_api_key(dir.path()),
+                read_management_credentials(dir.path()),
                 Err(StartError::MissingCredentials)
             ));
         }

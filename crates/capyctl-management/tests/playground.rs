@@ -150,7 +150,7 @@ fn deps(
             max_requests_per_deployment: 4,
             max_buffered_bytes_total: 4 << 20,
         },
-        api_key: None,
+        inference_keys: None,
         inflight: Arc::new(capyctl_router::admission::InFlight::default()),
         activation_join: Arc::new(capyctl_router::WakeJoin::new()),
         tracing: capyctl_trace::Tracing::off(),
@@ -288,7 +288,7 @@ async fn both_playground_routes_require_composed_authorization() {
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
     let session = sign_in(&management.router).await;
-    deps.api_key = Some(KEY.into());
+    deps.inference_keys = Some(capyctl_testkit::inference_keys(KEY));
     let response = capyctl_router::serve_router(deps)
         .oneshot(browser(
             "/v1/chat/completions",
@@ -333,7 +333,7 @@ async fn session_chat_streams_actual_inference_chunks_with_only_allowed_headers(
     )
     .await;
     assert_eq!(forwarded, *captured.lock().unwrap());
-    deps.api_key = Some(KEY.into());
+    deps.inference_keys = Some(capyctl_testkit::inference_keys(KEY));
     let direct = chunks(
         api(
             &capyctl_router::serve_router(deps),
@@ -445,7 +445,7 @@ async fn stopped_deployment_envelope_is_unchanged() {
             .unwrap(),
     )
     .await;
-    deps.api_key = Some(KEY.into());
+    deps.inference_keys = Some(capyctl_testkit::inference_keys(KEY));
     let direct = bytes(
         api(
             &capyctl_router::serve_router(deps),
@@ -487,7 +487,7 @@ async fn playground_uses_the_inference_routers_body_limit_and_refusal() {
             .unwrap(),
     )
     .await;
-    deps.api_key = Some(KEY.into());
+    deps.inference_keys = Some(capyctl_testkit::inference_keys(KEY));
     let direct = bytes(
         api(
             &capyctl_router::serve_router(deps),
@@ -738,7 +738,7 @@ async fn decisions_return_probabilities_chat_mismatch_and_never_browser_headers(
             .unwrap(),
     )
     .await;
-    deps.api_key = Some(KEY.into());
+    deps.inference_keys = Some(capyctl_testkit::inference_keys(KEY));
     let direct = bytes(
         api(
             &capyctl_router::serve_router(deps),

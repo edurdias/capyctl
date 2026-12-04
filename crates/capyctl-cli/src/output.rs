@@ -589,6 +589,12 @@ impl StructuredError {
             "invalid_config" | "command_rejected" | "not_found" | "deployment_already_running" => {
                 ExitCode::INVALID_CONFIG
             }
+            "inference_key_name_invalid"
+            | "inference_key_name_in_use"
+            | "inference_key_not_found"
+            | "inference_key_last"
+            | "inference_key_limit"
+            | "inference_key_delivery" => ExitCode::INVALID_CONFIG,
             "unauthorized" => ExitCode::UNAUTHORIZED,
             // ADR 0046: a desktop credential the role does not accept.
             "unauthenticated" => ExitCode::UNAUTHORIZED,

@@ -1294,7 +1294,7 @@ async fn t68_roles_open_old_revisions_and_refuse_only_the_removed_engine() {
     let inference = tokio::spawn(async move { axum::serve(listener, router).await });
     let activation = reqwest::Client::new()
         .post(format!("http://{address}/v1/chat/completions"))
-        .bearer_auth(app.api_key())
+        .bearer_auth(support::default_key(root.path()))
         .json(&json!({"model":"retired","messages":[{"role":"user","content":"hello"}]}))
         .send()
         .await

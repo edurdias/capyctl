@@ -35,6 +35,7 @@ Extraction deployments have LMCache off.
 | LMCache | KV of recent request prefixes, keyed by a digest of the deployment, its revision and the request's salt | Host RAM of the instance's private loopback LMCache server | While the model runs or is parked; gone when it stops | `lmcache: off` on the deployment or the host, or `retention: zero` |
 | Wake canary references | A fixed probe prompt and the engine's answer to it | Server or standalone database | Replaced by the next launch of the same instance, except the original comparable embedding vector is retained across restarts | Cannot be turned off |
 | Web UI sessions and sign-in links | A SHA-256 digest of each session token and sign-in link token; a session's id, browser name (from its user agent), creation and last-use times | Server or standalone database | A sign-in link: works once, within 10 minutes; deleted when the next link is issued after that. A session: until signed out or revoked, or the admin token is replaced and the role restarted | Revoke sessions in the UI's Settings |
+| Inference keys | Stable ID, name, SHA-256 fingerprint, creation and revocation times | Server or standalone database; the original default secret also remains in the protected credentials file | Rows are retained after revocation; only active keys authenticate | Revoke a key to stop new requests. Revoke again after restoring a backup taken before revocation. |
 
 ## Request records
 
@@ -60,6 +61,7 @@ The event log behind `capyctl events` and the management API keeps the last
 7 days, and within that at most 100,000 rows and 64 MiB of payload. Each write
 prunes everything outside those bounds, so the log never grows past them.
 Events describe operations and state changes, not requests.
+Key creation and revocation events record the key ID, name, time and actor (administrator, browser session or desktop grant), never the secret or fingerprint.
 
 Embedding restart checks record a pass or fail verdict, dimensions, distance,
 tolerance and launch identifiers. These events contain neither the reference

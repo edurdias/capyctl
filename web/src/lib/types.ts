@@ -438,6 +438,8 @@ export const EVENT_KINDS = [
   'host_resource_policy_updated',
   'host_resource_policy_migrated',
   'installation_drift_flagged',
+  'inference_key_created',
+  'inference_key_revoked',
   'host_revoked',
   'host_recovery_invited',
   'host_recovered',

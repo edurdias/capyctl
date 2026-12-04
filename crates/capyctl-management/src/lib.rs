@@ -53,6 +53,7 @@ pub mod engine_install_dispatch;
 pub mod host_admin;
 pub mod host_admin_remote;
 pub mod hosts;
+pub mod inference_keys;
 // Design §9: the inference listener's bind and authentication, for status.
 pub mod inference_listener;
 // ADR 0008: the standalone role's embedded installation.
@@ -69,6 +70,7 @@ pub mod ui_sessions;
 /// trusted service's protected resolver, never deployment/HTTP configuration.
 pub struct ManagementCredentials {
     digest: [u8; 32],
+    initial_inference_fingerprint: [u8; 32],
 }
 impl ManagementCredentials {
     pub fn from_trusted_resolver(management: &str, inference: &str) -> Result<Self, &'static str> {
@@ -80,7 +82,10 @@ impl ManagementCredentials {
         if bool::from(digest.ct_eq(&other)) {
             return Err("invalid management credentials");
         }
-        Ok(Self { digest })
+        Ok(Self {
+            digest,
+            initial_inference_fingerprint: other,
+        })
     }
     fn accepts(&self, request: &Request) -> bool {
         let mut headers = request.headers().get_all(header::AUTHORIZATION).iter();
@@ -378,6 +383,11 @@ fn error(status: StatusCode, code: &'static str, retryable: bool) -> Response {
         // ADR 0040 §5: only the admin token issues a sign-in link.
         "admin_required" => "This action needs the admin credential on the box",
         "sign_in_link_refused" => "This sign-in link was already used or has expired",
+        "inference_key_name_invalid" => "Use 1–32 lowercase letters, digits, dots, hyphens or underscores, starting with a letter or digit. The ik_ prefix is reserved.",
+        "inference_key_name_in_use" => "An active key already has this name",
+        "inference_key_limit" => "Revoke a key before creating another (16 active keys maximum)",
+        "inference_key_not_found" => "No active key has that name or ID",
+        "inference_key_last" => "Create a replacement before revoking the last active key",
         "invalid_request" => "Invalid request",
         "desktop_scope_refused" => "This desktop authorization does not allow that action.",
         "desktop_grant_limit" => "Desktop authorization limit reached",

@@ -14,7 +14,9 @@ use capyctl_store::Store;
 use capyctl_testkit::FakeEngine;
 use tower::ServiceExt;
 
-async fn app_streaming() -> (axum::Router, Arc<InFlight>, Arc<Controller>) {
+async fn app_streaming(
+    keys: Arc<capyctl_store::inference_keys::InferenceKeys>,
+) -> (axum::Router, Arc<Controller>) {
     let shared = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
     let fake = Arc::new(FakeEngine::new());
     let controller = Arc::new(Controller::new(
@@ -22,7 +24,6 @@ async fn app_streaming() -> (axum::Router, Arc<InFlight>, Arc<Controller>) {
         fake.clone() as Arc<dyn capyctl_adapters::EngineAdapter>,
         Arc::new(capyctl_testkit::FakeLauncher::new()),
     ));
-    let inflight = Arc::new(InFlight::default());
     let deps = RouterDeps {
         controller: controller.clone(),
         forwards: Arc::new(StaticForwarders(HashMap::from([(
@@ -33,12 +34,12 @@ async fn app_streaming() -> (axum::Router, Arc<InFlight>, Arc<Controller>) {
             max_requests_per_deployment: 8,
             max_buffered_bytes_total: 64 * 1024,
         },
-        api_key: Some("test-key".into()),
+        inference_keys: Some(keys),
         inflight: Arc::new(capyctl_router::admission::InFlight::default()),
         activation_join: Arc::new(capyctl_router::WakeJoin::new()),
         tracing: capyctl_trace::Tracing::off(),
     };
-    (capyctl_router::serve_router(deps), inflight, controller)
+    (capyctl_router::serve_router(deps), controller)
 }
 
 fn req(_id: &str, name: &str) -> capyctl_controller::DeployRequest {
@@ -50,11 +51,24 @@ fn req(_id: &str, name: &str) -> capyctl_controller::DeployRequest {
     }
 }
 
+// T64 T17 T19: revoke after stream acceptance. Its response still ends
+// normally, but the same router refuses a new request with the old key.
 #[tokio::test]
-async fn streaming_chat_returns_sse_events_in_order() {
+async fn streaming_chat_finishes_after_revocation() {
     // (deployed through the switch task's full path in Task 11; here the
     // router dispatches the READY deployment directly)
-    let (router, _inflight, controller) = app_streaming().await;
+    use capyctl_store::inference_keys::{fingerprint, Actor, InferenceKeys};
+    let store = Store::open_in_memory().unwrap();
+    let keys = Arc::new(InferenceKeys::open(&store, fingerprint("test-key"), 10).unwrap());
+    keys.create(
+        &store,
+        "other",
+        fingerprint("other-key"),
+        20,
+        Actor::Administrator,
+    )
+    .unwrap();
+    let (router, controller) = app_streaming(keys.clone()).await;
     let id = controller
         .submit_deploy(req("s1", "stream-m"))
         .await
@@ -66,6 +80,7 @@ async fn streaming_chat_returns_sse_events_in_order() {
     controller.wait_terminal(&op).await.unwrap();
 
     let res = router
+        .clone()
         .oneshot(
             axum::http::Request::builder()
                 .method("POST")
@@ -82,6 +97,21 @@ async fn streaming_chat_returns_sse_events_in_order() {
         .await
         .unwrap();
     assert_eq!(res.status(), 200);
+    keys.revoke(&store, "default", 30, Actor::Administrator)
+        .unwrap();
+    for (token, expected) in [("test-key", 401), ("other-key", 200)] {
+        let response = router
+            .clone()
+            .oneshot(
+                axum::http::Request::get("/v1/models")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+    }
     let body = axum::body::to_bytes(res.into_body(), 64 * 1024)
         .await
         .unwrap();

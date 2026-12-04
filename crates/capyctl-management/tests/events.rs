@@ -416,6 +416,37 @@ async fn hostile_unknown_duplicate_and_oversized_payloads_fail_before_headers() 
     }
 }
 
+// T62: even a damaged journal cannot export a fingerprint or a secret through
+// a public field of a key audit event.
+#[tokio::test]
+async fn inference_key_audit_rejects_private_fields_before_streaming() {
+    let kind = "inference_key_created";
+    for field in ["fingerprint", "key_id", "name", "actor", "action"] {
+        let (mut payload, _, _) = store_shaped(kind);
+        let secret = format!("inference_{}", "a".repeat(64));
+        payload[field] = serde_json::json!(secret);
+        let source = fake(move |_, _| {
+            let mut e = event(1);
+            e.kind = kind.into();
+            e.payload_json = payload.to_string();
+            Ok(page(vec![e], 1))
+        });
+        let response = fake_app(source, options())
+            .oneshot(
+                request("/management/v1/events")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 500);
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert!(!std::str::from_utf8(&body).unwrap().contains(&secret));
+    }
+}
+
 #[tokio::test]
 async fn terminal_expiry_and_corruption_are_explicit_without_advancing_cursor() {
     for expired in [true, false] {
@@ -1214,6 +1245,10 @@ fn store_shaped(kind: &str) -> (serde_json::Value, Option<String>, Option<String
         "installation_drift_flagged" => (
             serde_json::json!({"version":"1","host_id":"host-a",
             "installation":"sglang-main","registered_digest":"sha256:aa","observed_digest":"unmeasured"}),
+            (None, None),
+        ),
+        "inference_key_created" | "inference_key_revoked" => (
+            serde_json::json!({"version":"1","key_id":"ik_01BX5ZZKBKACTAV9WEVGEMMVS2","name":"writer","actor":"administrator","action":if kind == "inference_key_created" {"create"} else {"revoke"}}),
             (None, None),
         ),
         "host_revoked" => (

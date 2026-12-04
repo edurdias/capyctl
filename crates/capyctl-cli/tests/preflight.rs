@@ -101,6 +101,11 @@ fn database(path: &Path, stamp: i64, lineage: bool) {
                 .execute_batch(capyctl_store::migrations::MIGRATIONS[67])
                 .unwrap();
         }
+        if (69..=capyctl_store::migrations::latest_version()).contains(&stamp) {
+            connection
+                .execute_batch(capyctl_store::migrations::MIGRATIONS[68])
+                .unwrap();
+        }
     }
     drop(connection);
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
@@ -324,6 +329,7 @@ fn current_older_newer_and_prerelease_lineage_are_non_writing() {
     for (stamp, lineage, compatibility, expected_exit) in [
         // T33 T37 T58: installer v67 uses the shared released-lineage rule.
         (current, true, "compatible", 0),
+        (68, true, "upgrade_needed", 0),
         (66, true, "upgrade_needed", 0),
         (58, false, "upgrade_needed", 0),
         (current + 1, true, "refused", 5),
@@ -391,7 +397,7 @@ fn current_older_newer_and_prerelease_lineage_are_non_writing() {
                 "lacks the released v59"
             }));
         }
-        if matches!(stamp, 58 | 66) {
+        if compatibility == "upgrade_needed" {
             assert_eq!(value["store"]["pending_migrations"], current - stamp);
             assert!(value["checks"].as_array().unwrap().iter().any(|check| {
                 check["code"] == "store_upgrade_needed"
@@ -411,6 +417,10 @@ fn incompatible_desktop_stores_report_the_startup_refusal_without_writing() {
         (67, "CREATE TABLE desktop_grants(id)"),
         (68, "DROP TABLE desktop_grants"),
         (68, "ALTER TABLE desktop_grants ADD COLUMN preview TEXT"),
+        (68, "CREATE TABLE inference_keys(id)"),
+        (69, "DROP TABLE inference_default_import"),
+        (69, "DROP INDEX inference_keys_active"),
+        (69, "ALTER TABLE inference_keys ADD COLUMN secret TEXT"),
     ] {
         let parent = fixture!();
         let root = parent.path().join("state");

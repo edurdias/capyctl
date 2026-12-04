@@ -102,6 +102,14 @@ pub(crate) enum EventMetadata {
         operation_id: Option<String>,
     },
     #[serde(rename = "1")]
+    InferenceKeyChanged {
+        key_id: String,
+        name: String,
+        action: crate::inference_keys::Action,
+        #[serde(flatten)]
+        actor: crate::inference_keys::Actor,
+    },
+    #[serde(rename = "1")]
     UnarmedStopRecorded {
         transition: UnarmedStopTransition,
         operation_id: EventOperationId,
@@ -481,6 +489,10 @@ impl EventMetadata {
             Self::HostResourcePolicyUpdated { .. } => "host_resource_policy_updated",
             Self::HostResourcePolicyMigrated { .. } => "host_resource_policy_migrated",
             Self::InstallationDriftFlagged { .. } => "installation_drift_flagged",
+            Self::InferenceKeyChanged { action, .. } => match action {
+                crate::inference_keys::Action::Create => "inference_key_created",
+                crate::inference_keys::Action::Revoke => "inference_key_revoked",
+            },
             Self::HostRevoked { .. } => "host_revoked",
             Self::HostRecoveryInvited { .. } => "host_recovery_invited",
             Self::HostRecovered { .. } => "host_recovered",
@@ -552,6 +564,7 @@ impl EventMetadata {
                 (None, Some(operation_id.as_str()))
             }
             Self::InstallationDriftFlagged { .. }
+            | Self::InferenceKeyChanged { .. }
             | Self::HostRevoked { .. }
             | Self::HostRecoveryInvited { .. }
             | Self::HostRecovered { .. }

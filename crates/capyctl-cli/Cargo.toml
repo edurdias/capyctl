@@ -5,6 +5,7 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
+time = "0.3"
 serde_json = "1"
 rusqlite = { workspace = true, features = ["hooks", "load_extension"] }
 capyctl-domain = { workspace = true }

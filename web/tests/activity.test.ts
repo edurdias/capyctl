@@ -69,6 +69,25 @@ describe('Activity', () => {
     },
   );
 
+  // T63: identify both the affected key and the named desktop that changed it.
+  it('attributes a key revocation to its desktop grant', async () => {
+    const id = '01M5E0PW0GTNAZM76H039K3YFY';
+    const component = mount(EventList, { target: document.body, props: { events: [{
+      cursor: cursor(1), kind: 'inference_key_revoked',
+      data: { api_version: '1', recorded_at_ms: '1793150000000', deployment_id: null, operation_id: null,
+        payload: { actor: 'desktop_grant', grant_id: id, grant_name: 'Panel', name: 'notebook' } },
+    }] } });
+    try {
+      flushSync();
+      const row = document.querySelector('.events li')!;
+      expect(row.textContent).toContain('Inference key revoked');
+      expect(row.textContent).toContain('Key: notebook');
+      expect(row.textContent).toContain(`Desktop grant “Panel” (${id})`);
+    } finally {
+      await unmount(component);
+    }
+  });
+
   // T61 / ADR 0046: the normal operation receipt remains attributable when
   // the separate desktop outcome event could not be written.
   it('shows the operation and actor without a desktop outcome event', async () => {

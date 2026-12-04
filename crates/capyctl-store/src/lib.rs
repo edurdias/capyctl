@@ -20,6 +20,7 @@ pub mod groups;
 pub mod host_drain;
 pub mod host_publication;
 pub mod host_versions;
+pub mod inference_keys;
 // ADR 0013 §5: deployment instances.
 pub mod instances;
 pub mod lifecycle;

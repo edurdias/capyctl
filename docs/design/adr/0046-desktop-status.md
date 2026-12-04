@@ -356,6 +356,7 @@ refusal of an existing deployment is recorded as for admin.
 | read, operate, manage | `GET /management/v1/events?view=desktop[&after=<cursor>]` | Filtered invalidations only. |
 | operate, manage | `POST /management/v1/deployments/{id}/actions` | `start`, `park`, `stop`; manage alone also permits `delete`; no `evict: true`. |
 | operate, manage | `POST /management/v1/deployments/{id}/instances/{index}/actions` | Only `start`, `stop`; instance park and delete unsupported; no `evict: true`. |
+| manage | `GET` or `POST /management/v1/inference/keys`; `POST /management/v1/inference/keys/{name-or-id}/revoke` | List metadata, create with one-time secret delivery, or revoke (ADR 0050). |
 
 Every other path/method, including unknown routes, is refused with the same
 typed `403 desktop_scope_refused`: no route-existence leak. Unfiltered events
@@ -363,7 +364,7 @@ are refused with that code; unknown view selectors remain `400 invalid_request`.
 No deploy, replace/update, preinitialize, configuration, engines/custom programs,
 enrollment/hosts, registries/bundles, sign-in links, sessions, grants, playground,
 inference or service startup. Delete is refused under read and operate; manage
-adds only deletion of an existing deployment. Existing handlers retain revision,
+adds deletion of an existing deployment and key management. Existing lifecycle handlers retain revision,
 idempotency, admission, cleanup and receipt semantics. A grant MUST omit
 `deadline_ms`; an explicit value is refused, not clamped. The server privately
 derives the normal action window from the deployment's configuration.
@@ -606,9 +607,9 @@ or native-engine qualification.
 configuration or engine execution authority. Delete stays outside operate.
 
 The scopes are ordered `read` < `operate` < `manage`, each including the one
-before it. Manage is exactly operate plus `delete` on an existing deployment,
-and nothing else. Issuance accepts `--scope read|operate|manage` and warns on
-stderr that a manage grant can delete deployments. Listing shows its scope.
+before it. Manage adds `delete` on an existing deployment and, under ADR 0050,
+create, list and revoke on named inference keys. Issuance warns that a manage
+grant can delete deployments and create or revoke inference keys.
 Scope is immutable: widening or narrowing means revoke and reissue. Manage is
 never a default. Any later power requires its own amendment and review.
 

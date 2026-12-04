@@ -255,7 +255,11 @@ async fn lifecycle_scope_preflight_and_revocation_without_role_state() {
         );
         success(&issued);
         if scope == "manage" {
-            assert!(String::from_utf8_lossy(&issued.stderr).contains("can delete deployments"));
+            let warning = String::from_utf8_lossy(&issued.stderr);
+            assert!(
+                warning.contains("can delete deployments")
+                    && warning.contains("create or revoke inference keys")
+            );
         }
         for revoked in [false, true] {
             if revoked {

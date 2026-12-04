@@ -55,11 +55,19 @@ pub fn notice(level: Level, message: &str) {
 }
 
 pub fn render_event(value: &Value) -> String {
-    render_event_in(mode(), FORMATTER.get().copied(), value)
+    let rendered = render_event_in(mode(), FORMATTER.get().copied(), value);
+    match crate::redact::redact_inference_keys(&rendered) {
+        std::borrow::Cow::Borrowed(_) => rendered,
+        std::borrow::Cow::Owned(clean) => clean,
+    }
 }
 
 pub fn render_notice(level: Level, message: &str) -> String {
-    render_notice_in(mode(), level, message)
+    render_notice_in(
+        mode(),
+        level,
+        &crate::redact::redact_inference_keys(message),
+    )
 }
 
 fn render_event_in(mode: Mode, formatter: Option<Formatter>, value: &Value) -> String {

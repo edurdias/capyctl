@@ -477,7 +477,7 @@ fn fixture(delay_ms: u64) -> Fixture {
             max_requests_per_deployment: 256,
             max_buffered_bytes_total: 64 * 1024,
         },
-        api_key: None,
+        inference_keys: None,
         inflight: Arc::new(capyctl_router::admission::InFlight::default()),
         activation_join: Arc::new(capyctl_router::WakeJoin::new()),
         tracing: capyctl_trace::Tracing::off(),

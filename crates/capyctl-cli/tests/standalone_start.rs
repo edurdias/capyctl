@@ -205,7 +205,12 @@ async fn standalone_binds_inference_on_every_interface_by_default() {
     let dir = safe_state_dir();
     let app = boot(dir.path()).await;
     assert_eq!(app.inference_bind().to_string(), "0.0.0.0:8443");
-    assert!(!app.api_key().is_empty());
+    assert!(app
+        .deps()
+        .inference_keys
+        .as_ref()
+        .unwrap()
+        .accepts(&support::default_key(dir.path())));
 }
 
 /// Serve `router` on a free loopback port and return `GET /v1/models`'s
@@ -227,7 +232,7 @@ async fn models_status(router: axum::Router, headers: &[Option<String>]) -> Vec<
     statuses
 }
 
-/// T37 (design §9): a fresh installation serves only its generated
+/// T62 T02 T37 (ADR 0050): a fresh installation serves only its generated
 /// per-install key; the constant `capyctl-local` key is never accepted.
 #[tokio::test]
 async fn a_fresh_installation_accepts_no_constant_key() {
@@ -241,7 +246,13 @@ async fn a_fresh_installation_accepts_no_constant_key() {
         .find_map(|line| line.strip_prefix("api_key: "))
         .unwrap()
         .to_owned();
-    assert_eq!(app.api_key(), generated);
+    assert!(generated
+        .strip_prefix("inference_")
+        .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())));
+    assert_eq!(
+        app.deps().inference_keys.as_ref().unwrap().list().unwrap()[0].name,
+        "default"
+    );
     let router = app.inference_router("0.0.0.0:8443".parse().unwrap(), InferenceAuth::ApiKey);
     let statuses = models_status(
         router,
@@ -496,7 +507,8 @@ async fn standalone_honours_a_valid_explicit_document() {
             & 0o777,
         0o600
     );
-    assert!(!app.api_key().is_empty() && app.api_key() != "capyctl-local");
+    let key = support::default_key(dir.path());
+    assert!(!key.is_empty() && key != "capyctl-local");
 }
 
 /// T03 T33 (SPEC §15.2): a state root that has served and lost its

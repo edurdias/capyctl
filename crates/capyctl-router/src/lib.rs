@@ -56,10 +56,10 @@ pub struct RouterDeps {
     /// longer exist.
     pub forwards: Arc<dyn forwarders::ForwarderSource>,
     pub limits: QueueLimits,
-    /// Shared inference API key (F1: single-owner lab; per-client keys later).
+    /// SPEC §§10, 13.3: the role's live, fingerprint-only inference keys.
     /// `None` when inference authentication is off (design §9), or for the
     /// management-authorized playground instance (ADR 0040 §12).
-    pub api_key: Option<String>,
+    pub inference_keys: Option<Arc<capyctl_store::inference_keys::InferenceKeys>>,
     /// Conservative in-flight accounting (released only on confirmed end).
     pub inflight: Arc<admission::InFlight>,
     /// Activation join (T15 at the router tier): concurrent requests waking
@@ -92,8 +92,7 @@ pub fn serve_router(deps: RouterDeps) -> axum::Router {
 /// SPEC §13.3, T37: the inference key is compared in constant time, and the
 /// `Bearer` scheme is matched case-insensitively (RFC 9110 §11.1).
 fn authorized(headers: &HeaderMap, deps: &RouterDeps) -> bool {
-    use subtle::ConstantTimeEq;
-    match &deps.api_key {
+    match &deps.inference_keys {
         // Design §9: the operator may disable the inference listener's key
         // check. ADR 0040 §12: management also uses a separate keyless
         // instance, reachable only through its session authorization.
@@ -103,7 +102,7 @@ fn authorized(headers: &HeaderMap, deps: &RouterDeps) -> bool {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.split_once(' '))
             .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
-            .map(|(_, key)| bool::from(key.trim_start().as_bytes().ct_eq(expected.as_bytes())))
+            .map(|(_, key)| expected.accepts(key.trim_start()))
             .unwrap_or(false),
     }
 }

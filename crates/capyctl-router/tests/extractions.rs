@@ -286,7 +286,7 @@ fn stack(api: DeploymentApi, endpoint: &str) -> (Arc<Authority>, RouterDeps, axu
             max_requests_per_deployment: 4,
             max_buffered_bytes_total: 1 << 20,
         },
-        api_key: None,
+        inference_keys: None,
         inflight: Arc::new(capyctl_router::admission::InFlight::default()),
         activation_join: Arc::new(capyctl_router::WakeJoin::new()),
         tracing: capyctl_trace::Tracing::off(),

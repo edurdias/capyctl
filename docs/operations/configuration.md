@@ -837,7 +837,8 @@ CapyCTL writes or reads, or environment variables.
 
 | Secret | File | Variable | Notes |
 |---|---|---|---|
-| Inference API key and management admin token | standalone: `<state root>/identity/credentials` (owner-only, `api_key:` and `admin_token:` lines), generated on first start; server: `<identity_dir>/server-credentials.json` (owner-only JSON), created by `init server` | (none) | Generated, never typed or printed; read the file to use them ([network access](network-access.md#default)). |
+| Initial `default` inference key and separate management admin token | standalone: `<state root>/identity/credentials` (owner-only, `api_key:` and `admin_token:` lines), generated on first start; server: `<identity_dir>/server-credentials.json` (owner-only JSON), created by `init server` | (none) | Upgrade imports the existing key once. Revoking it does not rewrite the file. |
+| Named inference keys | SHA-256 fingerprints in the server or standalone database | (none) | Manage up to 16 keys with `capyctl inference keys` or the signed-in UI. Only creation shows the secret ([named keys](network-access.md#named-keys)). |
 | Server enrollment and host identity | `identity_dir` (`<state dir>/identity`) | (none) | Created by `init server` and `join host`. |
 | Web UI sessions and sign-in links | the server or standalone database (SHA-256 digests only; the browser holds the session in its `capyctl_session` cookie) | (none) | Issued by `capyctl open ui` and the sign-in page; replacing the admin token and restarting the role ends them all ([data retention](data-retention.md#web-ui-sessions-and-sign-in-links)). |
 | Per-launch engine keys | written by CapyCTL for each launch | (none) | Never an operator setting. |

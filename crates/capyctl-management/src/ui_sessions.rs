@@ -61,6 +61,12 @@ pub struct SessionPrincipal {
     verifier: Arc<SessionVerifier>,
 }
 
+impl SessionPrincipal {
+    pub(crate) fn is_active(&self) -> bool {
+        self.verifier.holds(&self.id)
+    }
+}
+
 impl Principal {
     pub fn desktop_scope(&self) -> Option<capyctl_store::desktop_grants::DesktopScope> {
         match self {
@@ -90,7 +96,7 @@ impl Principal {
         // two is still seen.
         let mut revocations = session.verifier.revocations.subscribe();
         loop {
-            if !session.verifier.holds(&session.id) {
+            if !session.is_active() {
                 return;
             }
             match revocations.recv().await {
@@ -131,7 +137,8 @@ pub struct SessionVerifier {
     admin: ManagementCredentials,
     /// ADR 0040 §7: the fingerprint of the admin token's digest.
     fingerprint: Digest,
-    store: Arc<Mutex<SessionStore>>,
+    pub(crate) store: Arc<Mutex<SessionStore>>,
+    pub inference_keys: Arc<capyctl_store::inference_keys::InferenceKeys>,
     table: RwLock<HashMap<Digest, UiSession>>,
     revocations: broadcast::Sender<Revocation>,
     exchanges: Arc<Semaphore>,
@@ -166,6 +173,15 @@ impl SessionVerifier {
         admin: ManagementCredentials,
         store: SessionStore,
     ) -> Result<Arc<Self>, StoreError> {
+        let inference_keys = Arc::new(capyctl_store::inference_keys::InferenceKeys::open(
+            &store,
+            admin.initial_inference_fingerprint,
+            now_ms(),
+        )?);
+        // A replacement administrator token must not be an active client key.
+        if inference_keys.contains_fingerprint(&admin.digest) {
+            return Err(StoreError::Conflict);
+        }
         let fingerprint: Digest = sha256(&admin.digest);
         store.sweep_ui_credentials(&fingerprint)?;
         let table = store.ui_session_digests()?.into_iter().collect();
@@ -175,6 +191,7 @@ impl SessionVerifier {
             admin,
             fingerprint,
             store,
+            inference_keys,
             table: RwLock::new(table),
             revocations: broadcast::channel(64).0,
             exchanges: Arc::new(Semaphore::new(4)),
@@ -590,7 +607,7 @@ fn principal(request: &Request) -> Option<&Principal> {
     request.extensions().get::<Principal>()
 }
 
-async fn body(request: Request) -> Result<axum::body::Bytes, ()> {
+pub(crate) async fn body(request: Request) -> Result<axum::body::Bytes, ()> {
     let body: Body = request.into_body();
     match tokio::time::timeout(BODY_TIMEOUT, to_bytes(body, BODY_LIMIT)).await {
         Ok(Ok(bytes)) => Ok(bytes),
@@ -616,7 +633,7 @@ fn label(headers: &HeaderMap) -> String {
 
 /// ADR 0040 §4: a 256-bit token from the operating system's generator, as 64
 /// hex characters.
-fn random_token() -> Result<String, ()> {
+pub(crate) fn random_token() -> Result<String, ()> {
     let mut bytes = [0_u8; 32];
     OsRng.try_fill_bytes(&mut bytes).map_err(|_| ())?;
     Ok(hex::encode(bytes))

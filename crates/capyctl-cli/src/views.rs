@@ -48,6 +48,7 @@ pub fn render(command: &Command, value: &Value, context: &Context) -> String {
         Command::DesktopAuthorize { .. }
         | Command::DesktopGrants
         | Command::DesktopRevoke { .. } => crate::desktop_grants::text(command, value),
+        Command::InferenceKeys(action) => crate::inference_keys::render(action, value),
         Command::Join { .. } => Detail::new("Joined the server")
             .row("Host ID", s(&value["host_id"]))
             .render(),

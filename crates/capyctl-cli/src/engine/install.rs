@@ -45,7 +45,7 @@ pub(super) async fn execute(
             }
             let confirm = confirm.as_deref().map(validate_digest).transpose()?;
             let inputs = inputs(file)?;
-            let api = crate::client::EngineInstallClient::new(state_dir, config)?;
+            let api = crate::client::RoleClient::new(state_dir, config)?;
             let path = host_path(host.as_deref())?;
             if let Some(digest) = confirm {
                 let name = serde_json::to_value(inputs.engine)
@@ -87,7 +87,7 @@ pub(super) async fn execute(
         }
         Command::EngineInstallStatus { operation, host }
         | Command::EngineInstallCancel { operation, host } => {
-            let api = crate::client::EngineInstallClient::new(state_dir, config)?;
+            let api = crate::client::RoleClient::new(state_dir, config)?;
             let cancel = matches!(command, Command::EngineInstallCancel { .. });
             let host = segment(host.as_deref().unwrap_or("standalone"))?;
             let operation = segment(operation)?;
@@ -100,7 +100,7 @@ pub(super) async fn execute(
             .await
         }
         Command::EngineInstalls { host } => {
-            let api = crate::client::EngineInstallClient::new(state_dir, config)?;
+            let api = crate::client::RoleClient::new(state_dir, config)?;
             let path = host_path(host.as_deref())?;
             let mut installations = Vec::new();
             let mut cursor = None;
@@ -160,7 +160,7 @@ pub(super) async fn execute(
                     "--yes requires --confirm DIGEST",
                 ));
             }
-            let api = crate::client::EngineInstallClient::new(state_dir, config)?;
+            let api = crate::client::RoleClient::new(state_dir, config)?;
             let path = format!(
                 "{}/{}/uninstall",
                 host_path(host.as_deref())?,
@@ -332,7 +332,7 @@ fn inputs(file: &Path) -> Result<Inputs, StructuredError> {
 }
 
 async fn upload(
-    api: &crate::client::EngineInstallClient,
+    api: &crate::client::RoleClient,
     path: &str,
     bytes: &[u8],
 ) -> Result<String, StructuredError> {

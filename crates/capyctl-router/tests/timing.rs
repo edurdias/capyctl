@@ -88,7 +88,7 @@ async fn app(header: bool) -> (axum::Router, Arc<InFlight>, String) {
             max_requests_per_deployment: 8,
             max_buffered_bytes_total: 64 * 1024,
         },
-        api_key: Some("test-key".into()),
+        inference_keys: Some(capyctl_testkit::inference_keys("test-key")),
         inflight: inflight.clone(),
         activation_join: Arc::new(capyctl_router::WakeJoin::new()),
         tracing: capyctl_trace::Tracing::off(),

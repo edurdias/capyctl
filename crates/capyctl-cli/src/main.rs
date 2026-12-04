@@ -247,6 +247,26 @@ fn main() -> ExitCode {
             }
         };
     }
+    if let Command::InferenceKeys(action) = &invocation.command {
+        let Ok(runtime) = tokio::runtime::Runtime::new() else {
+            return ExitCode::from(output::ExitCode::INTERNAL.0 as u8);
+        };
+        let stdout = std::io::stdout();
+        return match runtime.block_on(capyctl_cli::inference_keys::execute(
+            action,
+            &state_root,
+            invocation.config.as_deref(),
+            format,
+            std::io::IsTerminal::is_terminal(&stdout),
+            &mut stdout.lock(),
+        )) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                output::print_error(&err, format);
+                ExitCode::from(err.exit_code().0 as u8)
+            }
+        };
+    }
     // ADR 0040 §5: the admin credential stays on this machine; only the
     // one-time sign-in link is printed for the browser.
     if let Command::OpenUi { address } = &invocation.command {

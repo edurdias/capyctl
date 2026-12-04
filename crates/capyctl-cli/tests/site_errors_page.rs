@@ -62,6 +62,12 @@ fn every_operation_error_is_documented_with_its_exit_code() {
 #[test]
 fn other_structured_codes_are_documented_with_their_exit_code() {
     for code in [
+        "inference_key_name_invalid",
+        "inference_key_name_in_use",
+        "inference_key_limit",
+        "inference_key_last",
+        "inference_key_not_found",
+        "inference_key_delivery",
         "internal",
         "not_found",
         "unauthenticated",

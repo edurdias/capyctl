@@ -96,7 +96,7 @@ async fn standalone_deploys_starts_and_serves_one_inference() {
     let served = tokio::spawn(async move { axum::serve(listener, router).await });
 
     let client = reqwest::Client::new();
-    let key = app.api_key();
+    let key = support::default_key(dir.path());
 
     // The inference surface is authenticated. An unauthenticated caller reaching
     // the engine would make every gate below meaningless.

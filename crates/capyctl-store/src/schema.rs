@@ -1542,6 +1542,19 @@ CREATE TABLE engine_install_uninstall_claims(
 );
 "#;
 
+/// SPEC §§10, 13.3 / ADR 0050: only fingerprints enter the durable store.
+pub const SCHEMA_INFERENCE_KEYS: &str = r#"
+CREATE TABLE inference_keys(
+  id TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL,
+  fingerprint BLOB NOT NULL CHECK(length(fingerprint)=32),
+  created_at_ms INTEGER NOT NULL,
+  revoked_at_ms INTEGER
+);
+CREATE UNIQUE INDEX inference_keys_active ON inference_keys(name) WHERE revoked_at_ms IS NULL;
+CREATE TABLE inference_default_import(singleton INTEGER PRIMARY KEY CHECK(singleton=1));
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;

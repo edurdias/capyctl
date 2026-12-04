@@ -528,7 +528,7 @@ fn initialize(
         let credentials = Credentials {
             version: 1,
             admin_token: token(),
-            api_key: token(),
+            api_key: format!("inference_{}", token()),
         };
         storage
             .create_bundle(
@@ -789,7 +789,7 @@ async fn serve_server(
     ownership: capyctl_controller::ownership::CoordinatorStateLock,
     storage: IdentityDirectory,
 ) -> Result<Value, StructuredError> {
-    let credentials = load_credentials(&config)?;
+    let credentials = management_credentials(&load_credentials(&config)?)?;
     // ADR 0037 §§1, 8: the server's tracing, from its own settings only; off
     // unless the document names an endpoint.
     let tracing = crate::role_tracing::start(
@@ -975,6 +975,15 @@ async fn serve_server(
             }
         }))
     };
+    // ADR 0040 §§2, 7: the role's one session verifier, on its own
+    // connection to the store the owner holds. Opening it deletes the
+    // sessions and sign-in links another admin token issued.
+    let session_verifier = capyctl_management::ui_sessions::SessionVerifier::open_owned(
+        credentials,
+        capyctl_controller::ownership::OwnedStoreConnection::open(owner.clone())
+            .map_err(|_| unavailable())?,
+    )
+    .map_err(|_| unavailable())?;
     let deps = capyctl_router::RouterDeps {
         controller: controller.clone(),
         forwards: Arc::new(capyctl_router::forwarders::LiveForwarders::new(controller)),
@@ -988,8 +997,8 @@ async fn serve_server(
         },
         // Design §9: the key check is off only when the operator chose
         // `none` for this run (document, flag or variable).
-        api_key: match config.inference_auth {
-            crate::exposure::InferenceAuth::ApiKey => Some(credentials.api_key.clone()),
+        inference_keys: match config.inference_auth {
+            crate::exposure::InferenceAuth::ApiKey => Some(session_verifier.inference_keys.clone()),
             crate::exposure::InferenceAuth::None => None,
         },
         inflight,
@@ -1002,7 +1011,7 @@ async fn serve_server(
     let inference = admission.gate(capyctl_router::serve_router(deps.clone()));
     let playground = capyctl_management::playground::router(admission.gate(
         capyctl_router::serve_router(capyctl_router::RouterDeps {
-            api_key: None,
+            inference_keys: None,
             ..deps
         }),
     ));
@@ -1025,15 +1034,6 @@ async fn serve_server(
         inference_listener_view
             .set_tracing(Arc::new(move || crate::role_tracing::status(&tracing)));
     }
-    // ADR 0040 §§2, 7: the role's one session verifier, on its own
-    // connection to the store the owner holds. Opening it deletes the
-    // sessions and sign-in links another admin token issued.
-    let session_verifier = capyctl_management::ui_sessions::SessionVerifier::open_owned(
-        management_credentials(&credentials)?,
-        capyctl_controller::ownership::OwnedStoreConnection::open(owner.clone())
-            .map_err(|_| unavailable())?,
-    )
-    .map_err(|_| unavailable())?;
     let host_admin = capyctl_management::host_admin_remote::RemoteHostAdmin::new(
         owner.clone(),
         sessions.clone(),

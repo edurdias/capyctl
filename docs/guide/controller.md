@@ -156,8 +156,8 @@ I use a named desktop grant rather than share the admin credential. The
 [desktop integrations guide](desktop.md) covers the three scopes (`read`,
 `operate`, `manage`), administrator issuance/list/revocation, private token-file
 and inherited-descriptor examples, lifecycle commands without admin state,
-cleanup waits and what a stolen token can do. `manage` adds only deletion of an
-existing deployment to `operate`; it is never a default.
+cleanup waits and what a stolen token can do. `manage` adds deletion of existing
+deployments and the ability to create, list and revoke inference keys. It is never a default.
 
 
 ## The loop

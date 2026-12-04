@@ -239,7 +239,7 @@ fn write_credentials_from(state_dir: &Path, entropy: &str) -> Result<bool, Confi
             use std::io::Write as _;
             let result = (|| {
                 writeln!(file, "admin_token: {token}")?;
-                writeln!(file, "api_key: {key}")?;
+                writeln!(file, "api_key: inference_{key}")?;
                 file.flush()?;
                 file.set_permissions(fs::Permissions::from_mode(0o600))?;
                 Ok(())

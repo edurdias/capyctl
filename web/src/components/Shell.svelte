@@ -10,6 +10,7 @@
   import Overview from '../routes/overview/Overview.svelte';
   import Playground from '../routes/playground/Playground.svelte';
   import Settings from '../routes/settings/Settings.svelte';
+  import InferenceKeys from '../routes/keys/InferenceKeys.svelte';
   import Brand from './Brand.svelte';
   import ReconnectingIndicator from './ReconnectingIndicator.svelte';
   import Sidebar from './Sidebar.svelte';
@@ -22,6 +23,7 @@
     playground: Playground,
     activity: Activity,
     settings: Settings,
+    'inference-keys': InferenceKeys,
   };
 
   // The first path segment picks the screen; screens read the rest.

@@ -14,6 +14,7 @@
     { path: '/engines', label: 'Engines', icon: 'M7 7h10v10H7zM9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4' },
     { path: '/playground', label: 'Playground', icon: 'm8 4 12 8-12 8z' },
     { path: '/activity', label: 'Activity', icon: 'M2 12h5l3-8 4 16 3-8h5' },
+    { path: '/inference-keys', label: 'Inference keys', icon: 'M14 4a5 5 0 0 0-6 7L3 16v5h5v-3h3v-3l2-2a5 5 0 1 0 1-9zM15 7h.01' },
     { path: '/settings', label: 'Settings', icon: 'M4 6h16M4 12h16M4 18h16M8 3v6M16 9v6M10 15v6' },
   ];
   let online = $state<number | null>(null);
