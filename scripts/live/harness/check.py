@@ -2,8 +2,8 @@
 """Qualify one installed harness on an already-running, keyed local role.
 
 Point --request-log at the role's JSON-lines output (router_selection events).
-Supply the expected deployment ID, model route and installed engine version
-from the running role. Run once for Pi and once for omp. Installs nothing.
+Supply the model route and installed engine version from the running role
+(the deployment ID is checked against the role's own snapshot). Installs nothing.
 """
 import argparse
 import json
@@ -74,7 +74,9 @@ def check(args):
         require(plan['endpoint'] == endpoint and plan['key_action'] == 'create', 'Selected role does not match this keyed inference endpoint.')
         may_have_key = True
         receipt = json.loads(run([*cmd, '--yes', '--json'], env, work))
-        require(args.model in [m['id'] for m in receipt['models']], 'The named key cannot see this chat route.')
+        model = next((m for m in receipt['models'] if m['id'] == args.model), {})
+        deployment = model.get('deployment_id')
+        require(deployment, 'The role must resolve this visible chat route to exactly one deployment.')
         secret = Path(receipt['key_file']).read_text().strip()
         probe = urllib.request.Request(endpoint+'/models', headers={'Authorization':'Bearer '+secret})
         with opener.open(probe, timeout=15) as response:
@@ -103,7 +105,7 @@ def check(args):
             except (UnicodeError, ValueError):
                 continue
             if isinstance(event, dict) and event.get('event') == 'router_selection' and event.get('caller_request_id') == nonce:
-                require(event.get('deployment') == args.deployment_id and event.get('chosen') is not None, 'CapyCTL did not select the expected deployment.')
+                require(event.get('deployment') == deployment and event.get('chosen') is not None, 'CapyCTL did not select the registered route’s deployment.')
                 matched = event.get('capyctl_request_id')
         require(isinstance(matched,str) and matched, 'No matching request in the role log. Enable JSON router-selection logging.')
     finally:
@@ -127,7 +129,7 @@ def check(args):
     except urllib.error.HTTPError as err:
         require(err.code == 401, 'The original role did not reject the old key with 401.')
     print(json.dumps({'harness':args.harness,'harness_version':version,'engine_version':args.engine_version,
-                      'model':args.model,'deployment_id':args.deployment_id,'capyctl_request_id':matched,
+                      'model':args.model,'deployment_id':deployment,'capyctl_request_id':matched,
                       'revoked_key_refused':True,'unrelated_settings_restored':True}))
 
 
@@ -137,7 +139,7 @@ if __name__ == '__main__':
     for name in ('binary','capyctl','state-dir','request-log'):
         p.add_argument('--'+name, required=True, type=Path)
     p.add_argument('--config', type=Path)
-    for name in ('endpoint','model','deployment-id','engine-version'):
+    for name in ('endpoint','model','engine-version'):
         p.add_argument('--'+name, required=True)
     try:
         check(p.parse_args())
