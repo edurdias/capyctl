@@ -1,6 +1,7 @@
 # ADR 0048 — An advance answer for start admission
 
 **Status:** Accepted (owner decision, 2026-12-03: independent one-deployment admission answers, not a jointly resident set; show estimates and use declared resources, without importing another machine's measurements).
+Owner decision 2026-12-04: scheduled for 0.4.0.
 **Amends if accepted:** SPEC §§6.4, 7.3, 14, 15.3 and 17 (read-only live admission explanation).
 **Related:** [Issue 363](https://github.com/edurdias/capyctl/issues/363), [ADR 0007](0007-phase-aware-resource-admission.md), [ADR 0014](0014-deployment-engine-configuration.md), [ADR 0017](0017-version-skew-and-capability-gating.md), [ADR 0040](0040-web-ui.md), [ADR 0047](0047-held-standalone-start.md).
 
@@ -138,7 +139,7 @@ embeddings    fits        —
 
 The answer is for this instant, with no reservation. A concurrent Start, inference wake, policy change, stale observation, hold or resource use outside CapyCTL can change it immediately. Estimates can miss first-start peaks and compilation overhead; a passed query is neither successful initialization nor model qualification. Real Start remains authoritative and must recheck. Existing draft fit checks and offline validation retain their distinct meanings.
 
-New routes and additive status fields ship in the **next minor release** under ADR 0017 §2, not a patch. The evaluator uses existing controller facts for standalone and server-plus-hosts; no new host request is necessary. Older peers with absent/stale data yield unknown, or their existing capability/upgrade refusal, never a guessed yes. Clients must detect route/field support; 404/absent fields from an older role mean unsupported, not refusal-free admission. No schema change or host command encoding change is required by this query; the shared evaluator must preserve existing journal digests and absence encoding.
+New routes and additive status fields ship in a minor release under ADR 0017 §2, not a patch. The evaluator uses existing controller facts for standalone and server-plus-hosts; no new host request is necessary. Older peers with absent/stale data yield unknown, or their existing capability/upgrade refusal, never a guessed yes. Clients must detect route/field support; 404/absent fields from an older role mean unsupported, not refusal-free admission. No schema change or host command encoding change is required by this query; the shared evaluator must preserve existing journal digests and absence encoding.
 
 Implementation acceptance must tag parity tests T14/T16/T30: identical pure inputs produce the same query and Start admission/eviction plan for declared, measured, default and whole-host budgets, separate host/device domains, parked/uncertain/cache owners and nonreleasable victims. Tag T08/T24 for existing lifecycle/cleanup refusals; T18/T23 for version/auth boundaries; T01/T03 for unknown offline inputs. Assert zero changes to reservations, request/operation/audit journals, epochs, generations and dispatch, and zero source/provider/host/engine invocations. Include multi-candidate reasons, stale evidence, simultaneous-start invalidation, no-measurement estimates and the independent-not-joint all-deployments form. CPU and Fake-engine tests are not qualification. This design PR changes no admission code and qualifies no engine.
 
