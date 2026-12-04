@@ -16,7 +16,9 @@ older-glibc build yet. Check yours with `ldd --version` or
 
 The installer checks before it places anything. On a glibc below 2.39 it
 refuses when the binary cannot start there, and otherwise warns that the
-setup is unsupported ([the installer's C library check](installer.md#the-c-library-check)).
+setup is unsupported. Releases before the check existed (0.2.1 and earlier)
+give no such warning: they install, and the binary then starts or does not
+([the installer's C library check](installer.md#the-c-library-check)).
 
 ## Install
 

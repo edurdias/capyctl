@@ -208,7 +208,9 @@ An archive whose `BUILDINFO` has no such field (0.2.1 and earlier) is not
 checked against a guessed number, because no single number is right for both
 architectures; the installer runs the downloaded binary once before placing
 anything, and when that fails it says so and names the C library it found. A
-`glibc_required` that is not a version stops the install.
+`glibc_required` that is not a version stops the install, and so does an archive
+whose `BUILDINFO` is missing, unreadable or not listed in the archive's
+`SHA256SUMS`: every release has one, so its absence is never read as "no field".
 
 ### Building a release
 

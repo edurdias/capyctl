@@ -161,16 +161,21 @@ detect_libc() {
   out=$(ldd --version 2>&1 | head -n 1) || out=
   case $out in
     *musl*) libc_kind=musl ;;
-    *GLIBC* | *"GNU libc"*)
-      # "ldd (Ubuntu GLIBC 2.39-0ubuntu8.3) 2.39": the version ends the line.
-      if is_version "${out##* }"; then libc_kind=glibc; libc_version=${out##* }; fi ;;
+    *)
+      # GNU's ldd script prints "ldd (<package banner>) <version>": Ubuntu's
+      # banner is "Ubuntu GLIBC 2.39-0ubuntu8.3", a source build's is "GNU libc",
+      # Gentoo's "Gentoo 2.38-r13 p14". The version ends the line.
+      if printf '%s\n' "$out" | grep -Eq '^ldd \(.+\) [0-9]+(\.[0-9]+)+$'; then
+        libc_kind=glibc
+        libc_version=${out##* }
+      fi ;;
   esac
 }
 
 # Whether version $1 is older than $2, comparing numeric fields from the left.
 version_lt() {
   awk -v a="$1" -v b="$2" 'BEGIN {
-    na = split(a, x, "."); nb = split(b, y, "."); n = na > nb ? na : nb
+    na = split(a, x, /[.]/); nb = split(b, y, /[.]/); n = na > nb ? na : nb
     for (i = 1; i <= n; i++) {
       if (x[i] + 0 < y[i] + 0) exit 0
       if (x[i] + 0 > y[i] + 0) exit 1
@@ -279,8 +284,13 @@ done <"$pkg/SHA256SUMS"
 detect_libc
 libc_desc=$libc_kind
 if [ "$libc_kind" = glibc ]; then libc_desc="glibc $libc_version"; fi
-glibc_required=$(sed -n 's/^glibc_required: *//p' "$pkg/BUILDINFO" | head -n 1)
-glibc_warns_below=$(sed -n 's/^glibc_warns_below: *//p' "$pkg/BUILDINFO" | head -n 1)
+# A missing or unreadable BUILDINFO is an error, never an archive without the
+# fields: it must be listed in the manifest checked above and be readable.
+awk '$2 == "BUILDINFO" || $2 == "*BUILDINFO" { found = 1 } END { exit !found }' "$pkg/SHA256SUMS" ||
+  die "$tarball does not list BUILDINFO in its SHA256SUMS; refusing to install"
+buildinfo=$(cat "$pkg/BUILDINFO") || die "cannot read BUILDINFO in $tarball; refusing to install"
+glibc_required=$(printf '%s\n' "$buildinfo" | sed -n 's/^glibc_required: *//p' | head -n 1)
+glibc_warns_below=$(printf '%s\n' "$buildinfo" | sed -n 's/^glibc_warns_below: *//p' | head -n 1)
 if [ -n "$glibc_required" ]; then
   is_version "$glibc_required" || die "$tarball records glibc_required '$glibc_required', not a version; refusing to install"
   : "${glibc_warns_below:=$glibc_required}"

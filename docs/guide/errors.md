@@ -670,8 +670,8 @@ another range with `--engine-ports`.
 binary needs, or is not glibc. Use a system with glibc 2.39 or newer, such as
 Ubuntu 24.04 or Debian 13 ([Install](install.md#requirements)); there is no
 static or older-glibc build yet. A line ``weak version `GLIBC_2.39' not found``
-on every run means the binary starts on your glibc 2.35 to 2.38 but is not
-supported there.
+on every run means the x86-64 binary starts on your glibc 2.34 to 2.38 but is
+not supported there; the ARM64 binary does not start below 2.39.
 
 **SGLang: a permissions warning in the engine log.** CapyCTL checks that the SGLang
 library it uses to park and wake is not writable by other users. When the
