@@ -113,8 +113,10 @@ distinct test total excludes that duplicate.
 
 A test may signal only a process or process group it started. Before sending
 any signal, validate that the PID or group ID is an integer greater than 1 and
-still belongs to that test. Run tests with process fixtures in a PID namespace
-with its own `/proc` (`bwrap --unshare-pid --proc /proc`).
+still belongs to that test. On a shared workstation, run process fixtures
+only in a private PID namespace with its own `/proc`
+(`bwrap --unshare-pid --proc /proc`). If that isolation is unavailable there,
+skip those fixtures.
 
 **CPU and Fake-engine tests are not qualification.** Passing tests never establish
 that a native engine recipe works. Say so explicitly in any status claim.
@@ -254,8 +256,14 @@ branch and tag the tested commit on that branch. Never push directly to
     SGLang 0.5.23 environments. The owner accepted that metadata as-is on
     2026-12-04. Model downloads and qualification use a private directory
     separate from the serving node's store. Build, version, import and file
-    integrity checks are not live qualification. Existing installations,
-    system packages and the serving node remain unchanged;
+    integrity checks are not live qualification. Those builds left the
+    existing installations, system packages and serving node unchanged.
+    The first live llama.cpp check later that day did not qualify the recipe:
+    with and without the draft head, the model refused to echo literal control
+    markers supplied as user data. The test state was removed; the private
+    CapyCTL 0.2.1 installation prefix and the evidence directory were kept.
+    Across three stops the node was unavailable for about 34 minutes in total.
+    The node and both original models were back in service after the session;
   - host A, approved 2026-12-01, not yet made: ~/clairic-venv, a fresh
     environment for certifying Clairic extraction models as custom engines.
     Runtime dependencies may be adjusted as needed to load the runtime, with
@@ -351,7 +359,8 @@ branch and tag the tested commit on that branch. Never push directly to
     (~/llmcompressor-venv), a builder only, never registered or run as an engine;
   - maintainers' local machines with a 16 GB GPU, approved 2026-11-21: SGLang 0.5.22
     in a home-directory venv (~/sglang-0.5.22-venv), for qualifying 16 GB recipes,
-    with other GPU work paused but without stopping the laptop's serving node;
+    with other GPU work paused. Never stop the laptop's serving node. If it
+    has a model resident, use another idle host for measurements;
   - earlier, still allowed: SGLang 0.5.20 on both hosts and vLLM 0.29 on host B;
   - historical H100 PCIe 80 GB rentals, 2026-12-03 to 2026-12-04 (UTC):
     the reboot checks for #302 used CapyCTL 0.1.12 and 0.2.1, a fresh x86_64

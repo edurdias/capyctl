@@ -1,7 +1,7 @@
 # ADR 0048 — An advance answer for start admission
 
 **Status:** Accepted (owner decision, 2026-12-03: independent one-deployment admission answers, not a jointly resident set; show estimates and use declared resources, without importing another machine's measurements).
-Owner decision 2026-12-04: scheduled for 0.4.0.
+Owner decision 2026-12-04: scheduled for 0.4.0 (accepted earlier that day for 0.3.0).
 **Amends if accepted:** SPEC §§6.4, 7.3, 14, 15.3 and 17 (read-only live admission explanation).
 **Related:** [Issue 363](https://github.com/edurdias/capyctl/issues/363), [ADR 0007](0007-phase-aware-resource-admission.md), [ADR 0014](0014-deployment-engine-configuration.md), [ADR 0017](0017-version-skew-and-capability-gating.md), [ADR 0040](0040-web-ui.md), [ADR 0047](0047-held-standalone-start.md).
 
