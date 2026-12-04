@@ -37,6 +37,10 @@ pub enum Error {
     /// Unlike Refused, this may follow an unlink. Keep the host intent/fence.
     #[error("uninstall_inventory_limit: {0}; removal may be partial")]
     RemovalLimit(std::io::Error),
+    #[error("{0}; removal may be partial")]
+    RemovalMount(std::io::Error),
+    #[error("uninstall_interrupted: {0}; preview the remaining files before confirming again")]
+    RemovalInterrupted(std::io::Error),
     #[error("installation document: {0}")]
     Spec(#[from] spec::InstallError),
     #[error("installation journal: {0}")]
@@ -1186,26 +1190,22 @@ impl Worker {
     }
 
     pub fn inspect(&self, operation: &str) -> Result<Job> {
-        self.inspect_with(operation, read_complete)
+        token(operation)?;
+        let dir = match safe_fs::Directory::open(&job_directory(&self.host, operation)) {
+            Ok(dir) => dir,
+            Err(error) => return self.uncertain_directory(operation, error.into()),
+        };
+        self.inspect_with(&dir, operation, read_complete)
             .map(|(job, _)| job)
     }
 
     fn inspect_with<T>(
         &self,
+        dir: &safe_fs::Directory,
         operation: &str,
         complete: impl FnOnce(&safe_fs::Directory, &Job) -> Result<T>,
     ) -> Result<(Job, Option<T>)> {
-        token(operation)?;
-        let path = self.host.install_root.join(operation);
-        let dir = match safe_fs::Directory::open(&path) {
-            Ok(dir) => dir,
-            Err(error) => {
-                return self
-                    .uncertain_directory(operation, error.into())
-                    .map(|job| (job, None))
-            }
-        };
-        let mut job = match read_job(&dir) {
+        let mut job = match read_job(dir) {
             Ok(job) => job,
             Err(error) => {
                 return self
@@ -1219,7 +1219,7 @@ impl Worker {
                 .map(|job| (job, None));
         }
         if job.state == State::Installed {
-            if let Ok(receipt) = complete(&dir, &job) {
+            if let Ok(receipt) = complete(dir, &job) {
                 return Ok((job, Some(receipt)));
             }
             job.state = State::OutcomeUnknown;
@@ -1454,39 +1454,86 @@ impl Worker {
         read_complete(&dir, &job)
     }
     pub fn uninstall_preview(&self, operation: &str, usage: &Usage) -> Result<UninstallPlan> {
-        self.uninstall_plan(operation, usage, None)
+        self.preview_removal(operation, usage, None)
+    }
+
+    fn preview_removal(
+        &self,
+        operation: &str,
+        usage: &Usage,
+        resume: Option<&RemovalOwner>,
+    ) -> Result<UninstallPlan> {
+        token(operation)?;
+        let root = safe_fs::Directory::open(&self.host.install_root)?;
+        let dir = root.open_directory(Path::new(operation))?;
+        self.uninstall_plan(operation, (&root, &dir), usage, resume, None)
     }
 
     fn uninstall_plan(
         &self,
         operation: &str,
+        directories: (&safe_fs::Directory, &safe_fs::Directory),
         usage: &Usage,
+        resume: Option<&RemovalOwner>,
         confirmed: Option<&str>,
     ) -> Result<UninstallPlan> {
-        let (job, recorded) = self.inspect_with(operation, |dir, job| {
-            let bytes = dir.read(Path::new("receipt.complete.json"), MAX_RECEIPT)?;
-            let receipt = validate_complete(serde_json::from_slice(&bytes)?, job)?;
-            Ok((digest(&bytes), receipt.manifest))
-        })?;
-        refuse_in_use(&job, usage)?;
-        let dir = safe_fs::Directory::open(&job.directory)?;
+        usage.refuse_if_used()?;
+        let (parent, dir) = directories;
+        let parent_id = parent.identity()?;
+        let root_id = dir.identity()?;
+        if parent_id.device != root_id.device {
+            return Err(Error::refuse(safe_fs::MountBoundary.to_string()));
+        }
+        let (owner, manifest) = if let Some(owner) = resume {
+            // Only a verified deletion can checkpoint this identity outside
+            // the tree. The job, receipt and lock inside it may already be gone.
+            if root_id != owner.root || parent_id != owner.parent {
+                return Err(Error::refuse("uninstall_root_changed"));
+            }
+            (owner.clone(), None)
+        } else {
+            let (job, recorded) = self.inspect_with(dir, operation, |dir, job| {
+                let bytes = dir.read(Path::new("receipt.complete.json"), MAX_RECEIPT)?;
+                let receipt = validate_complete(serde_json::from_slice(&bytes)?, job)?;
+                Ok((digest(&bytes), receipt.manifest))
+            })?;
+            if job.charged
+                || !process::terminal(job.state)
+                || job.process.as_ref().is_some_and(tracked_process_present)
+            {
+                return Err(Error::refuse("installation_in_use"));
+            }
+            let (receipt_sha256, manifest) = recorded.unzip();
+            (
+                RemovalOwner {
+                    root: root_id,
+                    parent: parent_id,
+                    plan_digest: job.plan_digest,
+                    receipt_sha256,
+                    recorded: manifest.as_ref().map_or(0, Vec::len),
+                },
+                manifest,
+            )
+        };
         // SPEC §15.3 / ADR 0044 §5: consent describes paths, sizes and
         // symlink targets, not file contents. Never re-hash multi-GB engines.
-        let count = recorded.as_ref().map_or(0, |(_, manifest)| manifest.len());
-        let files = dir.metadata_entries(count).map_err(|e| {
+        let files = dir.metadata_entries(owner.recorded).map_err(|e| {
             if is_traversal_limit(&e) {
                 Error::refuse(format!("uninstall_inventory_limit: {e}"))
+            } else if e
+                .get_ref()
+                .is_some_and(|e| e.is::<safe_fs::MountBoundary>())
+            {
+                Error::refuse(e.to_string())
             } else {
                 e.into()
             }
         })?;
         let inventory_sha256 = manifest_digest(&files, &|| Ok(()))?;
-        let (receipt_sha256, manifest) = recorded.unzip();
         let bound = digest(&serde_json::to_vec(&(
-            "capyctl.engine-uninstall.v2",
+            "capyctl.engine-uninstall.v3",
             operation,
-            &job.plan_digest,
-            &receipt_sha256,
+            &owner,
             &inventory_sha256,
         ))?);
         if confirmed.is_some_and(|digest| digest != bound) {
@@ -1519,37 +1566,60 @@ impl Worker {
         }
         Ok(UninstallPlan {
             files,
-            receipt_sha256,
+            owner,
             inventory_sha256,
             digest: bound,
         })
     }
     pub fn uninstall(&self, operation: &str, confirmed: &str, usage: &Usage) -> Result<()> {
+        self.remove_confirmed(operation, confirmed, usage, None, |_| Ok(()))
+    }
+
+    fn remove_confirmed(
+        &self,
+        operation: &str,
+        confirmed: &str,
+        usage: &Usage,
+        resume: Option<&RemovalOwner>,
+        begin: impl FnOnce(&RemovalOwner) -> Result<()>,
+    ) -> Result<()> {
         token(operation)?;
-        let root = root(&self.host)
+        let root = safe_fs::Directory::open(&self.host.install_root)
             .map_err(|e| Error::refuse(format!("uninstall_preflight_failed: {e}")))?;
         let _root_lock = Lock::acquire(&root, Path::new(".lock"), true)
             .map_err(|e| Error::refuse(format!("uninstall_preflight_failed: {e}")))?
             .ok_or_else(|| Error::refuse("install_root_busy"))?;
-        let dir = safe_fs::Directory::open(&self.host.install_root.join(operation))
+        let dir = root
+            .open_directory(Path::new(operation))
             .map_err(|e| Error::refuse(format!("uninstall_preflight_failed: {e}")))?;
-        let _lock = Lock::acquire(&dir, Path::new(".lock"), true)
-            .map_err(|e| Error::refuse(format!("uninstall_preflight_failed: {e}")))?
-            .ok_or_else(|| Error::refuse("installation_in_use"))?;
+        let _lock = if resume.is_none() {
+            Some(
+                Lock::acquire(&dir, Path::new(".lock"), true)
+                    .map_err(|e| Error::refuse(format!("uninstall_preflight_failed: {e}")))?
+                    .ok_or_else(|| Error::refuse("installation_in_use"))?,
+            )
+        } else {
+            None
+        };
         let plan = self
-            .uninstall_plan(operation, usage, Some(confirmed))
+            .uninstall_plan(operation, (&root, &dir), usage, resume, Some(confirmed))
             .map_err(|error| match error {
                 Error::Refused(_) => error,
                 _ => Error::refuse(format!("uninstall_preflight_failed: {error}")),
             })?;
-        let count = plan.files.len();
+        begin(&plan.owner)?;
         drop(plan);
-        root.remove_bounded(Path::new(operation), count)
+        root.remove_installation(Path::new(operation), &dir)
             .map_err(|e| {
                 if is_traversal_limit(&e) {
                     Error::RemovalLimit(e)
+                } else if e
+                    .get_ref()
+                    .is_some_and(|e| e.is::<safe_fs::MountBoundary>())
+                {
+                    Error::RemovalMount(e)
                 } else {
-                    e.into()
+                    Error::RemovalInterrupted(e)
                 }
             })?;
         Ok(())
@@ -1568,9 +1638,18 @@ pub struct Usage {
 #[derive(Debug)]
 pub struct UninstallPlan {
     files: Vec<ManifestEntry>,
-    receipt_sha256: Option<String>,
+    owner: RemovalOwner,
     inventory_sha256: String,
     pub digest: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RemovalOwner {
+    root: safe_fs::DirectoryId,
+    parent: safe_fs::DirectoryId,
+    plan_digest: String,
+    receipt_sha256: Option<String>,
+    recorded: usize,
 }
 fn is_traversal_limit(error: &std::io::Error) -> bool {
     error
@@ -1578,17 +1657,16 @@ fn is_traversal_limit(error: &std::io::Error) -> bool {
         .is_some_and(|e| e.is::<safe_fs::TraversalLimit>())
 }
 
-fn refuse_in_use(job: &Job, usage: &Usage) -> Result<()> {
-    if !usage.registered_profiles.is_empty()
-        || !usage.running_or_uncertain_processes.is_empty()
-        || !usage.retained_deployment_bindings.is_empty()
-        || job.charged
-        || !process::terminal(job.state)
-        || job.process.as_ref().is_some_and(tracked_process_present)
-    {
-        return Err(Error::refuse("installation_in_use"));
+impl Usage {
+    fn refuse_if_used(&self) -> Result<()> {
+        if !self.registered_profiles.is_empty()
+            || !self.running_or_uncertain_processes.is_empty()
+            || !self.retained_deployment_bindings.is_empty()
+        {
+            return Err(Error::refuse("installation_in_use"));
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 fn tracked_process_present(identity: &process::Identity) -> bool {
