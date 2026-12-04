@@ -1854,31 +1854,53 @@ async fn an_unread_gpu_never_replaces_a_stored_discrete_policy() {
 }
 
 /// Issue 384: a refused start writes nothing but what the lock needs. The tree
-/// of a prepared root holding a stored discrete policy, a store with one
-/// migration still pending and a generated configuration that has to be
-/// written again is identical, byte for byte and in modification time, after
-/// the refusal; the same start with a card then does the pending work.
+/// of a prepared root holding a stored discrete policy, pending released and
+/// installer migrations, retained installer staging and a generated configuration
+/// that has to be written again is identical, byte for byte and in modification
+/// time, after the refusal; the same start with a card then does the pending work.
 // T26 T04
 #[tokio::test]
 async fn a_refused_gpu_start_leaves_a_prepared_state_tree_untouched() {
+    use std::io::Write as _;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let dir = safe_state_dir();
     let store = store_with_checkpoint(2 << 30);
     stored_discrete(dir.path(), store.path()).await;
-    // (The test crate has no SQLite binding; Python's does the one edit.) The
-    // newest migration only creates a table: forget it, as an older binary
-    // left the store.
-    let pending = std::process::Command::new("python3")
-        .args([
-            "-c",
-            "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); \
-             c.execute('DROP TABLE raw_host_publications'); \
-             c.execute('DELETE FROM schema_migrations WHERE version=\
-                        (SELECT MAX(version) FROM schema_migrations)'); c.commit()",
-        ])
-        .arg(dir.path().join("server/srv.sqlite3"))
-        .status()
+    let database = dir.path().join("server/srv.sqlite3");
+    let connection = rusqlite::Connection::open(&database).unwrap();
+    // Restore the released v65 shape, including owner constraints, before
+    // removing the stamps for the released and installer migrations.
+    connection
+        .execute_batch(include_str!(
+            "../../capyctl-store/tests/fixtures/without-installer-v67.sql"
+        ))
         .unwrap();
-    assert!(pending.success());
+    connection
+        .execute_batch(
+            "DROP TABLE raw_host_publications;
+             DELETE FROM schema_migrations WHERE version>=66;",
+        )
+        .unwrap();
+    drop(connection);
+    let engines = dir.path().join("engines");
+    std::fs::remove_dir(&engines).unwrap();
+    let staging = dir
+        .path()
+        .join("engine-install-service/uploads/interrupted-upload");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&staging)
+        .unwrap();
+    let staged_input = staging.join("input.part");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&staged_input)
+        .unwrap()
+        .write_all(b"retained installer input\n")
+        .unwrap();
     let configuration = dir.path().join("config/standalone.yaml");
     std::fs::remove_file(&configuration).unwrap();
 
@@ -1893,21 +1915,32 @@ async fn a_refused_gpu_start_leaves_a_prepared_state_tree_untouched() {
         "a refused start changed the state tree"
     );
     assert!(!configuration.exists(), "no configuration was generated");
+    assert!(!engines.exists(), "no engine directory was created");
 
     let (started, _) = boot_observed(dir.path(), &[Reading::Card], store.path()).await;
     let app = started.expect("the start with a card does the pending work");
     assert!(configuration.exists(), "the configuration is generated now");
     let _ = app.shutdown().await;
-    let applied = std::process::Command::new("python3")
-        .args([
-            "-c",
-            "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); \
-             c.execute('SELECT 1 FROM raw_host_publications')",
-        ])
-        .arg(dir.path().join("server/srv.sqlite3"))
-        .status()
-        .unwrap();
-    assert!(applied.success(), "the pending migration ran on this start");
+    assert!(engines.exists(), "the engine directory is created now");
+    assert_eq!(
+        std::fs::read(staged_input).unwrap(),
+        b"retained installer input\n"
+    );
+    let connection = rusqlite::Connection::open(database).unwrap();
+    connection
+        .execute_batch(
+            "SELECT 1 FROM raw_host_publications;
+             SELECT 1 FROM engine_install_charges;",
+        )
+        .expect("the pending released and installer migrations ran on this start");
+    assert_eq!(
+        connection
+            .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap(),
+        capyctl_store::migrations::latest_version()
+    );
 }
 
 /// Issue 384: where nothing requires a card, a reading that never came does not

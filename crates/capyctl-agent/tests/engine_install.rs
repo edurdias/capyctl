@@ -532,7 +532,6 @@ fn crash_then_reconcile_retains_uncertain_charges() {
             fixture.home.path().join("engine.yaml"),
         )
         .env("CAPYCTL_CRASH_BUNDLE", &bundle)
-        .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(8);
@@ -548,7 +547,10 @@ fn crash_then_reconcile_retains_uncertain_charges() {
         std::thread::sleep(Duration::from_millis(20));
     }
     let before = worker.inspect("crash").unwrap();
-    let process = before.process.unwrap();
+    assert_eq!(before.state, State::Building);
+    assert!(before.charged);
+    // This unreaped Child handle owns the target, not a PID from the journal.
+    assert!(child.id() > 1);
     child.kill().unwrap();
     child.wait().unwrap();
     let job = worker.reconcile("crash").unwrap();
@@ -568,19 +570,16 @@ fn crash_then_reconcile_retains_uncertain_charges() {
     assert!(worker
         .uninstall_preview("crash", &Usage::default())
         .is_err());
-    // Test fault injection is limited to the process group captured while this
-    // test's worker still owned its unreaped leader.
-    unsafe {
-        libc::kill(-(process.pid as i32), libc::SIGKILL);
-    }
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    // The leader can already be gone. Never signal a group through its
+    // journaled PID; let the fixture's bounded ten-second helper finish.
+    let deadline = std::time::Instant::now() + Duration::from_secs(12);
     let reconciled = loop {
         let job = worker.reconcile("crash").unwrap();
         if job.state == State::Failed {
             break job;
         }
         assert!(std::time::Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(100));
     };
     assert!(!reconciled.charged);
     assert!(!reconciled.directory.join("source").exists());
@@ -602,10 +601,14 @@ async fn crash_worker_child() {
     );
     let worker = Worker::new(host, Arc::new(inputs), 0, 0);
     let plan = measured_plan(&worker, &verified, "crash").await;
-    worker
+    let job = worker
         .install("crash", &verified, &plan.digest, Cancellation::default())
         .await
         .unwrap();
+    panic!(
+        "crash worker completed before fault injection: {:?}, {:?}, {:?}",
+        job.state, job.error, job.command
+    );
 }
 
 #[tokio::test] // T57
