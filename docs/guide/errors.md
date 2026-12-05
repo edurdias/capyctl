@@ -802,7 +802,7 @@ Installation, registration and deployment each require separate confirmation.
 | `operation_not_found`, `invalid_operation_id` | Check the selected host and use the exact operation ID from its preview. |
 | `install_root_unavailable` | Supply a protected writable installation directory under the executing user's home. Do not use sudo or another identity. |
 | `python_unavailable` | Make the exact declared interpreter available outside CapyCTL, then preview again. |
-| `installation_busy` | Check the current operation. Wait for the host to finish model initialization, another installation or recovery before trying again. |
+| `installation_busy` | Another operation holds the installation lock, or the host is busy with model initialization or recovery. Wait for the current operation to finish and retry. This refusal does not mean a deployment is using the installation. |
 | `input_staging_full`, `input_staging_busy` | Inspect existing operations and wait for active transfers or unused-input expiry before uploading again. |
 | `input_limit`, `invalid_list_limit` | Use the size, file count or page-size bounds named in the details. |
 | `upload_digest_mismatch`, `upload_offset_mismatch` | Check the unchanged input file and upload it from the beginning before previewing again. |

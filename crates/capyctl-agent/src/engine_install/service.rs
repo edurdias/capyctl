@@ -394,7 +394,7 @@ fn admin_error(error: Error) -> HostAdminError {
         "invalid_operation_id" => "invalid_operation_id",
         "insufficient_memory_headroom" => "insufficient_memory_headroom",
         "insufficient_disk_headroom" => "insufficient_disk_headroom",
-        "install_root_busy" => "installation_busy",
+        "install_root_busy" | "operation_busy" => "installation_busy",
         _ if matches!(&error, Error::Io(_) | Error::Json(_)) => "outcome_unknown",
         _ => "invalid_engine_install",
     };
@@ -479,6 +479,10 @@ fn state(target: &Target) -> super::Result<Directory> {
 fn staging_lock(dir: &Directory) -> super::Result<Lock> {
     Lock::acquire(dir, Path::new(".staging.lock"), true)?
         .ok_or_else(|| Error::refuse("input_staging_busy"))
+}
+fn admission_lock(snapshot: &Directory) -> super::Result<Lock> {
+    Lock::acquire(snapshot, Path::new(".start.lock"), true)?
+        .ok_or_else(|| Error::refuse("operation_busy"))
 }
 fn staging_budget(dir: &Directory, added_bytes: u64, added_entries: usize) -> super::Result<()> {
     // ADR 0044 §4: transfer scratch expires, but operation consent, admission
@@ -1172,8 +1176,7 @@ async fn start(
         return Err(Error::refuse("confirmation_required"));
     }
     let snapshot = Directory::open(&snapshot_path(target, &preview.operation_id))?;
-    let _admission = Lock::acquire(&snapshot, Path::new(".start.lock"), true)?
-        .ok_or_else(|| Error::refuse("installation_in_use"))?;
+    let _admission = admission_lock(&snapshot)?;
     if removal_intent(&snapshot)?.is_some() {
         return Err(Error::refuse("operation_not_found"));
     }
@@ -1541,8 +1544,7 @@ async fn handle(
             }
             let preview = load_preview(target, &dir, host_id, Some(&operation_id), None)?;
             let snapshot = Directory::open(&snapshot_path(target, &operation_id))?;
-            let _admission = Lock::acquire(&snapshot, Path::new(".start.lock"), true)?
-                .ok_or_else(|| Error::refuse("installation_in_use"))?;
+            let _admission = admission_lock(&snapshot)?;
             let worker = worker(preview.plan.host.clone(), observation)?;
             // SPEC §15.3 / ADR 0044 §4: only a host-verified end releases a
             // charge. Close admission durably before reporting never-started,
@@ -1662,8 +1664,7 @@ async fn handle(
             let host_id = host_id.to_owned();
             tokio::task::spawn_blocking(move || -> super::Result<Value> {
                 let snapshot = Directory::open(&snapshot_path(&target, &operation_id))?;
-                let _admission = Lock::acquire(&snapshot, Path::new(".start.lock"), true)?
-                    .ok_or_else(|| Error::refuse("installation_in_use"))?;
+                let _admission = admission_lock(&snapshot)?;
                 let intent = removal_intent(&snapshot)?;
                 let stored = read_preview(&snapshot, &host_id, &operation_id, None)?;
                 let executor = worker(stored.plan.host, observation)?;
@@ -1755,8 +1756,7 @@ async fn handle(
                     return with_staging(tombstone.value(), &dir);
                 }
                 let snapshot = Directory::open(&snapshot_path(&target, &operation_id))?;
-                let _admission = Lock::acquire(&snapshot, Path::new(".start.lock"), true)?
-                    .ok_or_else(|| Error::refuse("installation_in_use"))?;
+                let _admission = admission_lock(&snapshot)?;
                 let stored = read_preview(&snapshot, &host_id, &operation_id, None)?;
                 let worker = worker(stored.plan.host, observation)?;
                 let directory = super::job_directory(&worker.host, &operation_id);

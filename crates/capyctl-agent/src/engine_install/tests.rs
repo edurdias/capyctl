@@ -409,7 +409,7 @@ fn installer_reports_are_reconciled_in_numeric_operation_order() {
 }
 
 #[test] // T57
-fn uncertain_and_charged_installations_refuse_uninstall() {
+fn uninstall_distinguishes_usage_from_a_contended_worker_lock() {
     let home = tempfile::tempdir().unwrap();
     let worker = worker(home.path());
     let root = root(&worker.host).unwrap();
@@ -427,6 +427,19 @@ fn uncertain_and_charged_installations_refuse_uninstall() {
             .to_string()
             .contains("installation_in_use"));
     }
+    record.state = State::Failed;
+    record.charged = false;
+    persist(&dir, &record).unwrap();
+    let lock_path = Path::new(".lock");
+    dir.write(lock_path, b"").unwrap();
+    let usage = Usage::default();
+    let plan = worker.uninstall_preview("test", &usage).unwrap();
+    let held = Lock::acquire(&dir, lock_path, true).unwrap().unwrap();
+    let error = worker.uninstall("test", &plan.digest, &usage).unwrap_err();
+    assert_eq!(error.to_string(), "operation_busy");
+    drop(held);
+    worker.uninstall("test", &plan.digest, &usage).unwrap();
+    assert!(root.absent(Path::new("test")).unwrap());
 }
 
 #[test] // T57: a receipt above the former uninstall ceiling remains removable.

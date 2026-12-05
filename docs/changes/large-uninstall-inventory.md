@@ -10,3 +10,4 @@ I also kept the verified directory identity outside the installation. The host c
 
 - **Large engine installations can be removed.** Uninstall previews now report the entry count, bytes, top-level directories and the location and checksum of the full host inventory. If the inventory changes, confirmation stops before deleting anything.
 - **Interrupted removals can be resumed.** Preview the same installation again and confirm the new digest. CapyCTL refuses to remove a replacement directory or cross into a mounted filesystem.
+- **A busy installation lock no longer looks like an active deployment.** If another operation holds the lock, CapyCTL reports `installation_busy`. Wait and retry; there is no need to unregister an engine.
