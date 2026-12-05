@@ -908,6 +908,14 @@ pub async fn execute(
         if pending.is_some() && job["uninstall_pending"] != true {
             return Err(recovering());
         }
+        if job["state"] == "cancelled" && job["error"] == "never_started" {
+            return Err(Failure {
+                code: "operation_not_found".into(),
+                message:
+                    "The preview was cancelled before installation; there is nothing to remove."
+                        .into(),
+            });
+        }
         // ADR 0044 §5: public status omits host paths; only the trusted
         // control-only resolver supplies the authoritative uninstall location.
         let resolved = transport(

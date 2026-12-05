@@ -199,7 +199,8 @@ impl Tombstone {
             self.directory
                 .parent()
                 .ok_or_else(|| Error::refuse("invalid_receipt_ownership"))?,
-        )?;
+        )
+        .map_err(Error::missing("uninstall_root_changed"))?;
         let intent = removal_intent(snapshot)?.ok_or_else(|| Error::refuse("outcome_unknown"))?;
         if let Some(owner) = intent.owner {
             let current = parent.identity()?;
@@ -361,6 +362,14 @@ fn directory_destination(path: &Path) -> super::Result<PathBuf> {
     }
 }
 fn admin_error(error: Error) -> HostAdminError {
+    // A file that vanished after validation is not proof an operation never
+    // ran. Keep the fence and do not expose an unclassified ENOENT as advice.
+    if matches!(&error, Error::Io(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        return host_admin::error(
+            "outcome_unknown",
+            "Installation evidence is unavailable; inspect the same operation on its host.",
+        );
+    }
     let message = error.to_string();
     let detail = match &error {
         Error::Spec(error) => error.0.as_str(),
@@ -377,6 +386,8 @@ fn admin_error(error: Error) -> HostAdminError {
         "git_version_unsupported" => "git_version_unsupported",
         "installation_in_use" => "installation_in_use",
         "usage_unavailable" => "usage_unavailable",
+        "uninstall_preflight_failed" => "uninstall_preflight_failed",
+        "invalid_complete_receipt" | "invalid_install_receipt" => "invalid_install_receipt",
         "uninstall_inventory_limit" => "uninstall_inventory_limit",
         "uninstall_mount_boundary" => "uninstall_mount_boundary",
         "uninstall_root_changed" => "uninstall_root_changed",
@@ -761,6 +772,12 @@ fn snapshot_path(target: &Target, operation: &str) -> PathBuf {
         .join("engine-install-service/previews")
         .join(operation)
 }
+fn open_snapshot(target: &Target, operation: &str) -> super::Result<Directory> {
+    super::token(operation)?;
+    Directory::open(&snapshot_path(target, operation))
+        .map_err(Error::missing("operation_not_found"))
+}
+
 fn load_preview(
     target: &Target,
     dir: &Directory,
@@ -782,25 +799,12 @@ fn load_preview(
         let hash = sha(digest.ok_or_else(|| Error::refuse("confirmation_required"))?)?;
         indexed = String::from_utf8(
             dir.read(&PathBuf::from(format!("digests/{hash}")), 128)
-                .map_err(|error| {
-                    if error.kind() == std::io::ErrorKind::NotFound {
-                        Error::refuse("confirmation_stale")
-                    } else {
-                        Error::Io(error)
-                    }
-                })?,
+                .map_err(Error::missing("confirmation_stale"))?,
         )
         .map_err(|_| Error::refuse("invalid_preview"))?;
         &indexed
     };
-    super::token(operation)?;
-    let snapshot = Directory::open(&snapshot_path(target, operation)).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            Error::refuse("operation_not_found")
-        } else {
-            Error::Io(error)
-        }
-    })?;
+    let snapshot = open_snapshot(target, operation)?;
     read_preview(&snapshot, host_id, operation, digest)
 }
 
@@ -810,8 +814,11 @@ fn read_preview(
     operation: &str,
     digest: Option<&str>,
 ) -> super::Result<Preview> {
-    let preview: Preview =
-        serde_json::from_slice(&snapshot.read(Path::new("preview.json"), MAX_PLAN)?)?;
+    let preview: Preview = serde_json::from_slice(
+        &snapshot
+            .read(Path::new("preview.json"), MAX_PLAN)
+            .map_err(Error::missing("confirmation_stale"))?,
+    )?;
     if preview.operation_id != operation
         || preview.host_id != host_id
         || external_digest(&preview) != preview.digest
@@ -848,13 +855,19 @@ fn check_submitted_inputs(
 
 fn verified_snapshot(target: &Target, preview: &Preview) -> super::Result<spec::VerifiedSpec> {
     let path = snapshot_path(target, &preview.operation_id).join("inputs");
-    let dir = Directory::open(&path)?;
-    let spec_bytes = dir.read(Path::new("engine.yaml"), MAX_BLOB)?;
+    let dir = Directory::open(&path).map_err(Error::missing("confirmation_stale"))?;
+    let spec_bytes = dir
+        .read(Path::new("engine.yaml"), MAX_BLOB)
+        .map_err(Error::missing("confirmation_stale"))?;
     if super::digest(&spec_bytes) != preview.spec_digest {
         return Err(Error::refuse("confirmation_stale"));
     }
     for file in &preview.files {
-        if super::digest(&dir.read(Path::new(&file.path), MAX_BLOB)?) != file.digest {
+        if super::digest(
+            &dir.read(Path::new(&file.path), MAX_BLOB)
+                .map_err(Error::missing("confirmation_stale"))?,
+        ) != file.digest
+        {
             return Err(Error::refuse("confirmation_stale"));
         }
     }
@@ -1175,7 +1188,7 @@ async fn start(
     if expected_name.as_str() != Some(name) {
         return Err(Error::refuse("confirmation_required"));
     }
-    let snapshot = Directory::open(&snapshot_path(target, &preview.operation_id))?;
+    let snapshot = open_snapshot(target, &preview.operation_id)?;
     let _admission = admission_lock(&snapshot)?;
     if removal_intent(&snapshot)?.is_some() {
         return Err(Error::refuse("operation_not_found"));
@@ -1321,8 +1334,11 @@ fn job_value(
     preview: Option<&Preview>,
 ) -> super::Result<Value> {
     let receipt = if job.state == State::Installed {
-        let directory = Directory::open(&worker.host.install_root.join(&job.operation_id))?;
-        let bytes = directory.read(Path::new("receipt.complete.json"), super::MAX_RECEIPT)?;
+        let directory = Directory::open(&worker.host.install_root.join(&job.operation_id))
+            .map_err(Error::missing("outcome_unknown"))?;
+        let bytes = directory
+            .read(Path::new("receipt.complete.json"), super::MAX_RECEIPT)
+            .map_err(Error::missing("invalid_install_receipt"))?;
         Some((
             super::validate_complete(serde_json::from_slice(&bytes)?, &job)?,
             super::digest(&bytes),
@@ -1501,10 +1517,7 @@ async fn handle(
             let mut value = plan_value(&preview)?;
             // Trusted control transport only; HTTP never exposes resolve.
             value["directory"] = json!(preview.plan.destination);
-            if let Some(intent) = removal_intent(&Directory::open(&snapshot_path(
-                target,
-                &preview.operation_id,
-            ))?)? {
+            if let Some(intent) = removal_intent(&open_snapshot(target, &preview.operation_id)?)? {
                 value["uninstall_claim"] = json!(intent.digest);
             }
             Ok(value)
@@ -1542,8 +1555,8 @@ async fn handle(
             if let Some(tombstone) = tombstone(&dir, host_id, &operation_id)? {
                 return with_staging(tombstone.value(), &dir);
             }
-            let preview = load_preview(target, &dir, host_id, Some(&operation_id), None)?;
-            let snapshot = Directory::open(&snapshot_path(target, &operation_id))?;
+            let snapshot = open_snapshot(target, &operation_id)?;
+            let preview = read_preview(&snapshot, host_id, &operation_id, None)?;
             let _admission = admission_lock(&snapshot)?;
             let worker = worker(preview.plan.host.clone(), observation)?;
             // SPEC §15.3 / ADR 0044 §4: only a host-verified end releases a
@@ -1656,14 +1669,13 @@ async fn handle(
             digest,
         } => reconcile_uninstall(target, &dir, host_id, &operation_id, &digest),
         Request::UninstallPreview { operation_id } => {
-            super::token(&operation_id)?;
             let usage = usage
                 .ok_or_else(|| Error::refuse("usage_unavailable"))?
                 .clone();
             let target = target.clone();
             let host_id = host_id.to_owned();
             tokio::task::spawn_blocking(move || -> super::Result<Value> {
-                let snapshot = Directory::open(&snapshot_path(&target, &operation_id))?;
+                let snapshot = open_snapshot(&target, &operation_id)?;
                 let _admission = admission_lock(&snapshot)?;
                 let intent = removal_intent(&snapshot)?;
                 let stored = read_preview(&snapshot, &host_id, &operation_id, None)?;
@@ -1755,7 +1767,7 @@ async fn handle(
                     }
                     return with_staging(tombstone.value(), &dir);
                 }
-                let snapshot = Directory::open(&snapshot_path(&target, &operation_id))?;
+                let snapshot = open_snapshot(&target, &operation_id)?;
                 let _admission = admission_lock(&snapshot)?;
                 let stored = read_preview(&snapshot, &host_id, &operation_id, None)?;
                 let worker = worker(stored.plan.host, observation)?;
@@ -1836,8 +1848,8 @@ fn reconcile_uninstall(
 ) -> super::Result<Value> {
     let digest = spec::normalize_confirmation_digest(digest)
         .ok_or_else(|| Error::refuse("confirmation_stale"))?;
-    let preview = load_preview(target, dir, host_id, Some(operation), None)?;
-    let snapshot = Directory::open(&snapshot_path(target, operation))?;
+    let snapshot = open_snapshot(target, operation)?;
+    let preview = read_preview(&snapshot, host_id, operation, None)?;
     let Some(_admission) = Lock::acquire(&snapshot, Path::new(".start.lock"), true)? else {
         // A controller timeout cannot cancel a dispatched host operation.
         // Return its administration slot now; the inspector owns retries.
