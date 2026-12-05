@@ -179,7 +179,7 @@ def audit(binary, python, exercise_jobs=False, audit_memory=None):
                 exact, exact_value = invoke("stale-returned-digest", changed_args + [digest, "--yes", "--format", "json"])
                 bare, bare_value = invoke("stale-bare-digest", changed_args + [digest.removeprefix("sha256:"), "--yes", "--format", "json"])
                 invoke("malformed-digest", common + ["--confirm", "wrong", "--yes", "--format", "json"])
-                missing, missing_value = invoke("unknown-digest", common + ["--confirm", "0" * 64, "--yes", "--format", "json"])
+                unindexed, unindexed_value = invoke("unknown-digest", common + ["--confirm", "0" * 64, "--yes", "--format", "json"])
                 invoke("cancel-preview", ["engine", "install", "cancel", operation, "--format", "json"])
                 invoke("status-cancelled", ["engine", "install", "status", operation, "--format", "json"])
                 invoke("cancel-again", ["engine", "install", "cancel", operation, "--format", "json"])
@@ -260,7 +260,9 @@ def audit(binary, python, exercise_jobs=False, audit_memory=None):
                 compatible = all(result.returncode == 2 and isinstance(value, dict) and value.get("code") == "confirmation_stale"
                                  for result, value in ((exact, exact_value), (bare, bare_value), (precedence, precedence_value)))
                 compatible &= shortage.returncode == 4 and isinstance(shortage_value, dict) and shortage_value.get("code") == "insufficient_memory_headroom"
-                compatible &= missing.returncode == 2 and isinstance(missing_value, dict) and missing_value.get("code") == "operation_not_found"
+                # Unknown digest-index entries are stale; a named missing operation
+                # is separately operation_not_found, not this lookup failure.
+                compatible &= unindexed.returncode == 2 and isinstance(unindexed_value, dict) and unindexed_value.get("code") == "confirmation_stale"
                 ready = compatible and jobs_ok
                 report.update(ready=ready, reason="preview digest compatibility checks passed" if ready else
                               "installer compatibility or admitted-job cancellation failed; do not rent for this build")

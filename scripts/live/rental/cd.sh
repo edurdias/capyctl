@@ -751,7 +751,7 @@ stage_d() (
     local bare_digest=${digest#sha256:}
     cd_d_negative d-stale-digest confirmation_stale 2 cli engine install --file "$ROOT/changed-description.json" --confirm "$bare_digest" --yes --format json
     cd_d_negative d-malformed-digest confirmation_required 2 cli engine install --file "$spec" --confirm wrong --yes --format json
-    cd_d_negative d-unknown-digest operation_not_found 2 cli engine install --file "$spec" --confirm 0000000000000000000000000000000000000000000000000000000000000000 --yes --format json
+    cd_d_negative d-unknown-digest confirmation_stale 2 cli engine install --file "$spec" --confirm 0000000000000000000000000000000000000000000000000000000000000000 --yes --format json
     cd_d_negative d-status-unknown operation_not_found 2 cli engine install status 01ARZ3NDEKTSV4RRFFQ69G5FAV --format json
     cd_d_negative d-cancel-unknown operation_not_found 2 cli engine install cancel 01ARZ3NDEKTSV4RRFFQ69G5FAV --format json
     cd_d_negative d-uninstall-unknown operation_not_found 2 cli engine uninstall 01ARZ3NDEKTSV4RRFFQ69G5FAV --format json
