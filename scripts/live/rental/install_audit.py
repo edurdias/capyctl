@@ -177,9 +177,9 @@ def audit(binary, python, exercise_jobs=False, audit_memory=None):
                 # Changed bytes can only refuse; never confirm an unchanged plan
                 # in this audit, even if a future binary fixes the digest protocol.
                 exact, exact_value = invoke("stale-returned-digest", changed_args + [digest, "--yes", "--format", "json"])
-                invoke("stale-bare-digest", changed_args + [digest.removeprefix("sha256:"), "--yes", "--format", "json"])
+                bare, bare_value = invoke("stale-bare-digest", changed_args + [digest.removeprefix("sha256:"), "--yes", "--format", "json"])
                 invoke("malformed-digest", common + ["--confirm", "wrong", "--yes", "--format", "json"])
-                invoke("unknown-digest", common + ["--confirm", "0" * 64, "--yes", "--format", "json"])
+                missing, missing_value = invoke("unknown-digest", common + ["--confirm", "0" * 64, "--yes", "--format", "json"])
                 invoke("cancel-preview", ["engine", "install", "cancel", operation, "--format", "json"])
                 invoke("status-cancelled", ["engine", "install", "status", operation, "--format", "json"])
                 invoke("cancel-again", ["engine", "install", "cancel", operation, "--format", "json"])
@@ -224,7 +224,43 @@ def audit(binary, python, exercise_jobs=False, audit_memory=None):
                             jobs_ok &= removed.returncode == 0 and isinstance(result, dict) and result.get("state") == "uninstalled" and not Path(trial["destination"]).exists()
                         else:
                             jobs_ok = False
-                compatible = exact.returncode == 2 and isinstance(exact_value, dict) and exact_value.get("code") == "confirmation_stale"
+                # Limits are upper bounds capped by host policy. A separate
+                # real role reserving 99% of system memory guarantees shortage.
+                stop_role_members(child, start)
+                stop_child(child, start)
+                capacity_config = root / "capacity-role.yaml"
+                capacity_config.write_text("schema_version: 1\nkind: standalone\nname: rental-capacity\nhost:\n  lmcache: auto\n  resource_policy:\n    memory:\n      system:\n        managed_limit: 1%\n        free_reserve: 99%\n")
+                base = [str(binary), "--config", str(capacity_config), "--state-dir", str(root / "capacity-state")]
+                child = subprocess.Popen(base + ["start", "standalone", "--listen", f"127.0.0.1:{free_port()}",
+                                                 "--management-listen", f"127.0.0.1:{free_port()}"],
+                                         env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                start = process_start(child.pid)[19]
+                deadline = time.monotonic() + 60
+                while child.poll() is None and time.monotonic() < deadline:
+                    if subprocess.run(base + ["list", "hosts", "--format", "json"], env=env, capture_output=True, timeout=5).returncode == 0:
+                        break
+                    time.sleep(.2)
+                else:
+                    raise RuntimeError("capacity role did not start: " + clean((root / "role.log").read_text()[-4000:]))
+                report["capacity_probe_policy"] = "separate role: system.managed_limit=1%, free_reserve=99%"
+                capacity_spec = json.loads(description.read_text())
+                capacity_path = root / "capacity.json"
+                capacity_path.write_text(json.dumps(capacity_spec))
+                _, capacity_plan = invoke("capacity-preview", ["engine", "install", "--file", str(capacity_path), "--format", "json"])
+                if not isinstance(capacity_plan, dict) or "digest" not in capacity_plan:
+                    raise RuntimeError("capacity preview failed")
+                capacity_spec["build"]["env"]["OMP_NUM_THREADS"] = "3"
+                stale_capacity = root / "stale-capacity.json"
+                stale_capacity.write_text(json.dumps(capacity_spec))
+                precedence, precedence_value = invoke("stale-before-capacity", ["engine", "install", "--file", str(stale_capacity),
+                    "--confirm", capacity_plan["digest"], "--yes", "--format", "json"])
+                shortage, shortage_value = invoke("capacity-shortage", ["engine", "install", "--file", str(capacity_path),
+                    "--confirm", capacity_plan["digest"], "--yes", "--format", "json"])
+                invoke("cancel-capacity-preview", ["engine", "install", "cancel", capacity_plan["operation_id"], "--format", "json"])
+                compatible = all(result.returncode == 2 and isinstance(value, dict) and value.get("code") == "confirmation_stale"
+                                 for result, value in ((exact, exact_value), (bare, bare_value), (precedence, precedence_value)))
+                compatible &= shortage.returncode == 4 and isinstance(shortage_value, dict) and shortage_value.get("code") == "insufficient_memory_headroom"
+                compatible &= missing.returncode == 2 and isinstance(missing_value, dict) and missing_value.get("code") == "operation_not_found"
                 ready = compatible and jobs_ok
                 report.update(ready=ready, reason="preview digest compatibility checks passed" if ready else
                               "installer compatibility or admitted-job cancellation failed; do not rent for this build")

@@ -236,6 +236,20 @@ class SessionTests(unittest.TestCase):
         module.export(self.root)
         self.assertEqual(target.read_text(), "placement_digest_mismatch\n")
 
+    def test_export_retains_redacted_harness_streams_after_client_cleanup(self):
+        evidence = self.root / "results/capyctl-omp-evidence-example"
+        evidence.mkdir(parents=True)
+        (evidence / "prompt.stdout").write_text("challenge-answer\n")
+        (evidence / "prompt.stderr").write_text("api_key=private-value\nHTTP 400: unsupported store\n")
+        (evidence / "prompt.exit").write_text("1\n")
+        module.export(self.root)
+        saved = self.root / "export/capyctl-omp-evidence-example"
+        self.assertEqual((saved / "prompt.stdout").read_text(), "challenge-answer\n")
+        diagnostic = (saved / "prompt.stderr").read_text()
+        self.assertIn("HTTP 400: unsupported store", diagnostic)
+        self.assertNotIn("private-value", diagnostic)
+        self.assertEqual((saved / "prompt.exit").read_text(), "1\n")
+
     def test_masked_reboot_trial_is_invalid_not_observed(self):
         (self.root / "results").mkdir()
         (self.root / "session.json").write_text(json.dumps(self.state))

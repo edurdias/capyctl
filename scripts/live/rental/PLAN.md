@@ -553,12 +553,23 @@ under test is still built by D. Optional sandbox checks that require an already
 installed SGLang environment are recorded as blocked rather than preparing one.
 Results identify a separate session and do not import A, B or C evidence.
 
-The current D-only target is the known-good **Vultr A40 in
-`losangeles-usa-1`**, with **Ubuntu 24.04 / glibc 2.39**, a working CUDA
-13-capable driver and the existing idle-image preflight. The **Scaleway H100**
-is the alternative, not an automatic substitution. This continuation never
-reboots, so the earlier full-session A/B reboot-preservation comparison does
-not decide its provider. Provisioning remains outside the runner.
+Add `--with-harness-checks` to exercise Pi and omp against that same installed
+engine while it is Ready, before stop and uninstall. Versions and the private
+Node runtime are pinned in `harness-runtime.json`; the feature binary directory
+must also supply the matching upstream `harness-check.py` and Node archive.
+No system packages are changed. Each result waits for workstation export
+acknowledgement before the next row proceeds; `row-exports.log` records copies.
+Redacted client stdout/stderr and a per-harness role request-log snapshot are
+exported before either success or failure advances to stop/uninstall.
+For this harness session the cap is **$4**, provider trigger **$3.50**, and
+deadline **90 minutes**. Older creation examples below do not raise that cap.
+
+The D/harness target is **Vultr A100 80 GB in `newark-usa-1`**, with
+**Ubuntu 24.04 / glibc 2.39**, an idle GPU and a driver supporting CUDA 13.0.
+Read-only image preflight must pass before setup; the image toolkit label is
+not proof of its driver version. No alternative GPU or image is silently
+substituted. D-only continuation does not reboot. Provisioning remains outside
+the runner.
 
 The session spend trigger must be **at most $12**, and lower if necessary to
 stay within the reconciled campaign budget. The creation example below retains

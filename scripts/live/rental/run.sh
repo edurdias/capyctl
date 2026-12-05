@@ -5,10 +5,10 @@ umask 077
 HERE=$(cd "$(dirname "$0")" && pwd)
 TARGET='' OUT='' SSH_PORT=22 RELEASE_VERSION=0.2.1 MAX_SECONDS=13800
 LOCAL_ASSETS='' SSH_KEY='' REBOOT_MODE=guest INSTANCE=''
-WITH_INSTALL=0 WITH_ADOPT=0 FEATURE='' CONFIRMED=0 REBOOT_OK=0 DRY=0 PURGE=0 RESUME_STAGE=0 PROBE_ONLY=0
+WITH_INSTALL=0 WITH_ADOPT=0 WITH_HARNESS=0 FEATURE='' CONFIRMED=0 REBOOT_OK=0 DRY=0 PURGE=0 RESUME_STAGE=0 PROBE_ONLY=0
 SESSION_MODE=full MAX_SECONDS_SET=0 RELEASE_VERSION_SET=0
 usage() {
-  echo 'run.sh --ssh SSH_ALIAS --out DIR --owner-confirmed [--probe-only | --only-cd | --only-d | --only-e | --only-de | --persistent-reboot] [--release-version 0.2.1] [--local-assets DIR] [--ssh-key FILE] [--reboot-mode guest|shade] [--instance UUID] [--max-seconds N] [--adopt] [--install-binary FILE] [--purge-only] [--resume-stage] [--dry-run]' >&2
+  echo 'run.sh --ssh SSH_ALIAS --out DIR --owner-confirmed [--probe-only | --only-cd | --only-d | --only-e | --only-de | --persistent-reboot] [--release-version 0.2.1] [--local-assets DIR] [--ssh-key FILE] [--reboot-mode guest|shade] [--instance UUID] [--max-seconds N] [--adopt] [--install-binary FILE] [--with-harness-checks] [--purge-only] [--resume-stage] [--dry-run]' >&2
   exit 2
 }
 while [ $# -gt 0 ]; do
@@ -26,6 +26,7 @@ while [ $# -gt 0 ]; do
     --persistent-reboot) REBOOT_OK=1; shift ;;
     --adopt) WITH_ADOPT=1; shift ;;
     --install-binary) FEATURE=${2:?}; WITH_INSTALL=1; shift 2 ;;
+    --with-harness-checks) WITH_HARNESS=1; shift ;;
     --purge-only) PURGE=1; shift ;;
     --resume-stage) RESUME_STAGE=1; shift ;;
     --probe-only) PROBE_ONLY=1; shift ;;
@@ -71,6 +72,7 @@ if [ "$SESSION_MODE" = continuation-d ]; then
   [ "$WITH_INSTALL" = 1 ] || { echo '--only-d requires --install-binary' >&2; exit 2; }
   [ "$MAX_SECONDS" -le 5400 ] || { echo 'D-only continuation is bounded to 5400 seconds, plus supervised cleanup' >&2; exit 2; }
 fi
+[ "$WITH_HARNESS" = 0 ] || [ "$WITH_INSTALL" = 1 ] || { echo 'Harness checks require --install-binary' >&2; exit 2; }
 if [[ $SESSION_MODE = continuation-e || $SESSION_MODE = continuation-de ]]; then
   [ "$MAX_SECONDS" -le 4800 ] || { echo 'E and E/D are bounded to 4800 seconds, reserving cleanup within a 90-minute deadline' >&2; exit 2; }
 fi
@@ -155,7 +157,22 @@ export RENTAL_REDACT_HOME=$HOME RENTAL_REDACT_TARGET=$TARGET
 exec > >(trap '' INT TERM HUP; python3 -u "$HERE/session.py" redact /unused) 2>&1
 remote() { timeout --kill-after=2 "${REMOTE_TIMEOUT:-30}" "${SSH[@]}" "bash \"\$HOME/$REMOTE/live/remote.sh\" $*"; }
 collect() {
-  remote export && timeout --kill-after=2 45 rsync -qrlt --timeout=25 -e "$RSYNC_SSH" "$TARGET:$REMOTE/export/" "$OUT/results/"
+  remote export || return
+  timeout --kill-after=2 45 rsync -qrlt --timeout=25 -e "$RSYNC_SSH" "$TARGET:$REMOTE/export/" "$OUT/results/" || return
+  if [ "$WITH_HARNESS" = 1 ]; then
+    local rows
+    rows=$(python3 - "$OUT/results/ledger.jsonl" <<'PY'
+import json, pathlib, sys
+path = pathlib.Path(sys.argv[1])
+rows = path.read_text().splitlines() if path.exists() else []
+for row in rows:
+    json.loads(row)
+print(len(rows))
+PY
+    ) || return
+    timeout 30 "${SSH[@]}" "umask 077; printf '%s\n' '$rows' > \"\$HOME/$REMOTE/exported-rows.partial\"; mv \"\$HOME/$REMOTE/exported-rows.partial\" \"\$HOME/$REMOTE/exported-rows\"" || return
+    printf '%s rows=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rows" >>"$OUT/row-exports.log"
+  fi
 }
 ROOT_OWNED=0 INITIALIZED=0
 # shellcheck disable=SC2329 # Called by the EXIT trap handler.
@@ -229,6 +246,14 @@ if [ "$WITH_INSTALL" = 1 ]; then
   python3 "$HERE/install_audit.py" --binary "$FEATURE" --audit-memory 512MiB --out "$OUT/installer-local-audit.json" || {
     echo 'Local installer protocol audit failed; no remote work will be launched' >&2; exit 1;
   }
+  if [ "$WITH_HARNESS" = 1 ]; then
+    local_node=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["node"]["archive"])' "$HERE/harness-runtime.json")
+    for asset in harness-check.py "$local_node"; do
+      [ -f "$(dirname "$FEATURE")/$asset" ] || { echo 'Pinned harness check and private Node asset required before SSH' >&2; exit 1; }
+      cp "$(dirname "$FEATURE")/$asset" "$OUT/assets/$asset"
+    done
+    (cd "$(dirname "$FEATURE")"; sha256sum --check --status capyctl.sha256)
+  fi
 fi
 fi
 # Refuse a busy or unsuitable machine before installing anything. No package changes.
@@ -276,14 +301,13 @@ if [ "$EXISTING" = 0 ]; then image_preflight; fi
 if [ "$EXISTING" = 0 ]; then ROOT_OWNED=1; fi
 timeout --kill-after=2 30 "${SSH[@]}" "umask 077; mkdir -m 700 -p \"\$HOME/$REMOTE/live\" \"\$HOME/$REMOTE/assets\""
 # A stable settings file is part of resume identity; never silently switch versions/options.
-HARNESS=(remote.sh session.py probe.py reboot.py ab.sh cd.sh e.sh e.py e-release.json install-description.json feature-source-commit)
+HARNESS=(remote.sh session.py probe.py reboot.py ab.sh cd.sh d.py harness-runtime.json e.sh e.py e-release.json install-description.json feature-source-commit)
 HARNESS_SHA=$(cd "$HERE" && sha256sum run.sh install_audit.py "${HARNESS[@]}" | sha256sum | cut -d' ' -f1)
 ASSETS_SHA=$(cd "$OUT/assets" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
 INSTANCE_SHA=$(printf %s "$INSTANCE" | sha256sum | cut -d' ' -f1)
 TRANSPORT_SHA=$(printf '%s\n' "$TARGET" "$SSH_PORT" "$SSH_KEY" | sha256sum | cut -d' ' -f1)
 printf 'RELEASE_VERSION=%q\nUPGRADE_VERSION=%q\nWITH_INSTALL=%q\nWITH_ADOPT=%q\nMAX_SECONDS=%q\nHARNESS_SHA=%q\nASSETS_SHA=%q\nREBOOT_MODE=%q\nINSTANCE_SHA=%q\n' "$RELEASE_VERSION" "$RELEASE_VERSION" "$WITH_INSTALL" "$WITH_ADOPT" "$MAX_SECONDS" "$HARNESS_SHA" "$ASSETS_SHA" "$REBOOT_MODE" "$INSTANCE_SHA" >"$OUT/settings.env"
-printf 'TRANSPORT_SHA=%q\n' "$TRANSPORT_SHA" >>"$OUT/settings.env"
-printf 'SESSION_MODE=%q\n' "$SESSION_MODE" >>"$OUT/settings.env"
+printf 'TRANSPORT_SHA=%q\nSESSION_MODE=%q\nWITH_HARNESS=%q\nREQUIRE_ROW_EXPORT_ACK=%q\n' "$TRANSPORT_SHA" "$SESSION_MODE" "$WITH_HARNESS" "$WITH_HARNESS" >>"$OUT/settings.env"
 timeout 30 rsync -qz --timeout=20 -e "$RSYNC_SSH" "$OUT/settings.env" "$TARGET:$REMOTE/settings.candidate"
 timeout 30 "${SSH[@]}" "set -eu; cd \"\$HOME/$REMOTE\"; if test -f settings.env; then cmp settings.env settings.candidate; else mv settings.candidate settings.env; fi"
 timeout 30 rsync -qrlt --timeout=20 -e "$RSYNC_SSH" "${HARNESS[@]/#/$HERE/}" "$TARGET:$REMOTE/live/"
@@ -368,7 +392,7 @@ while [ $((SECONDS - start)) -lt "$MAX_SECONDS" ]; do
           collect || true
           exit 1
         fi
-        sleep 15
+        sleep "$((WITH_HARNESS == 1 ? 3 : 15))"
       done
       if [ "$status" != 0 ]; then
         if [ "$status" = 125 ]; then

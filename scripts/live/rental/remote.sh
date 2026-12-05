@@ -49,7 +49,20 @@ session() {
   fi
 }
 cli() { "$BIN" --config "$ROOT/config/standalone.yaml" --state-dir "$ROOT/state" "$@"; }
-record() { session record "$@"; }
+record() {
+  session record "$@" || return
+  if [ "${REQUIRE_ROW_EXPORT_ACK:-0}" = 1 ]; then
+    local rows acknowledged=0 n
+    rows=$(wc -l <"$EVIDENCE/ledger.jsonl")
+    for n in {1..180}; do
+      if read -r acknowledged 2>/dev/null <"$SESSION_ROOT/exported-rows" &&
+          [[ $acknowledged =~ ^[0-9]+$ ]] && [ "$acknowledged" -ge "$rows" ]; then return 0; fi
+      sleep 1
+    done
+    echo 'Workstation did not acknowledge copying this result within three minutes' >&2
+    return 1
+  fi
+}
 manifest_namespace() { session manifest-namespace "$1"; }
 capture() {
   local label=$1 prior rc
@@ -153,13 +166,13 @@ chat() {
 }
 state_snapshot() { python3 "$SESSION_ROOT/live/session.py" snapshot "$ROOT/state" >"$1"; }
 write_deployment() {
-  local file=$1 name=$2 engine=$3 model=$4
-  python3 - "$file" "$name" "$engine" "$model" <<'PY'
+  local file=$1 name=$2 engine=$3 model=$4 context=${5:-4096}
+  python3 - "$file" "$name" "$engine" "$model" "$context" <<'PY'
 import json, sys
 json.dump(dict(name=sys.argv[2], engine=sys.argv[3], model=sys.argv[4],
                residency='restart_only', lifecycle=dict(activation='explicit'),
                timeouts=dict(initialize='600s', wake='600s'),
-               engine_config=dict(context_length=4096, max_concurrent_requests=1)), open(sys.argv[1], 'w'), indent=2)
+               engine_config=dict(context_length=int(sys.argv[5]), max_concurrent_requests=1)), open(sys.argv[1], 'w'), indent=2)
 PY
 }
 fingerprint() {

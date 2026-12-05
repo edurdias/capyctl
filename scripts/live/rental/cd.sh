@@ -626,6 +626,63 @@ cd_d_cleanup() {
     exit "$rc"
 }
 
+cd_d_capacity() (
+    cd_scope "$SESSION_ROOT/d-capacity"
+    printf 'schema_version: 1\nkind: standalone\nname: rental-capacity\nhost:\n  lmcache: auto\n  resource_policy:\n    memory:\n      system:\n        managed_limit: 1%%\n        free_reserve: 99%%\n' >"$ROOT/config/standalone.yaml"
+    trap 'role_down' EXIT
+    role_up
+    cp "$1" "$ROOT/capacity-description.json"
+    cd_capture d-capacity-preview cli engine install --file "$ROOT/capacity-description.json" --format json
+    local capacity_digest
+    capacity_digest=$(cd_json "$EVIDENCE/d-capacity-preview.out" digest)
+    jq '.build.env.OMP_NUM_THREADS = "3"' "$ROOT/capacity-description.json" >"$ROOT/stale-capacity-description.json"
+    cd_d_negative d-stale-before-capacity confirmation_stale 2 cli engine install --file "$ROOT/stale-capacity-description.json" --confirm "$capacity_digest" --yes --format json
+    cd_d_negative d-capacity-shortage insufficient_memory_headroom 4 cli engine install --file "$ROOT/capacity-description.json" --confirm "$capacity_digest" --yes --format json
+    local operation
+    operation=$(cd_json "$EVIDENCE/d-capacity-preview.out" operation_id)
+    cd_capture d-capacity-cancel cli engine install cancel "$operation" --format json
+)
+
+cd_d_harnesses() {
+    local node_dir="$SESSION_ROOT/tools/harness-node" npm_dir="$SESSION_ROOT/tools/harness-npm" archive expected log harness rc
+    archive=$(jq -r '.node.archive' "$HERE/harness-runtime.json") || return
+    expected=$(jq -r '.node.sha256' "$HERE/harness-runtime.json") || return
+    printf '%s  %s\n' "$expected" "$SESSION_ROOT/assets/$archive" | sha256sum --check --status || return
+    mkdir -p "$node_dir" "$npm_dir" || return
+    cd_capture d-harness-node tar -xJf "$SESSION_ROOT/assets/$archive" --strip-components=1 -C "$node_dir" || return
+    printf '{"private":true}\n' >"$npm_dir/package.json" || return
+    export PATH="$node_dir/bin:$npm_dir/node_modules/.bin:$PATH"
+    export npm_config_cache="$ROOT/home/cache/npm" npm_config_userconfig=/dev/null
+    local -a packages
+    mapfile -t packages < <(jq -r '.packages[]' "$HERE/harness-runtime.json")
+    if ! cd_capture d-harness-npm timeout --kill-after=5 900 "$node_dir/bin/npm" install --prefix "$npm_dir" --save-exact --no-audit --no-fund --registry=https://registry.npmjs.org "${packages[@]}"; then
+        record D harness-dependencies fail 'Pinned session-private npm installation failed; see full d-harness-npm.out'
+        return 1
+    fi
+    cd_capture d-harness-packages "$node_dir/bin/npm" ls --prefix "$npm_dir" --json --all || return
+    cd_capture d-harness-lock sha256sum "$npm_dir/package-lock.json" || return
+    cd_capture d-harness-check-sha sha256sum "$SESSION_ROOT/assets/harness-check.py" || return
+    log=$(python3 - "$EVIDENCE" <<'PY'
+from pathlib import Path
+import sys
+print(max(Path(sys.argv[1]).glob('role-*.log'), key=lambda path: path.stat().st_mtime))
+PY
+    ) || return
+    for harness in pi omp; do
+        rc=0
+        cd_capture "d-harness-$harness" /usr/bin/python3 "$SESSION_ROOT/assets/harness-check.py" "$harness" \
+            --binary "$npm_dir/node_modules/.bin/$harness" --capyctl "$INSTALL_BIN" --config "$ROOT/config/standalone.yaml" \
+            --state-dir "$ROOT/state" --request-log "$log" --evidence-dir "$EVIDENCE" \
+            --endpoint http://127.0.0.1:18643/v1 --model install-canary || rc=$?
+        cp "$log" "$EVIDENCE/d-harness-$harness-request.log" || return
+        if [ "$rc" = 0 ]; then
+            record D "harness-$harness" pass "Real harness challenge, correlated routing, key revocation and unrelated settings preservation passed; full result: d-harness-$harness.out" || return
+        else
+            record D "harness-$harness" fail "Harness check exited $rc; full result: d-harness-$harness.out; no retry or fabricated answer" || return
+        fi
+    done
+}
+
 stage_d() (
     set -Eeuo pipefail
     if [[ ! -x ${INSTALL_BIN:-} ]]; then
@@ -669,6 +726,7 @@ stage_d() (
         record D strict-namespaces blocked "Anonymous namespaces unavailable: probe exit=$ns_rc; no host changes attempted"
     fi
     cd_d_sandbox_probe
+    cd_d_capacity "$spec"
     role_up
     # A real closed strict description with no lock must refuse; no pretend
     # lock or no-op strict build is substituted for full strict qualification.
@@ -693,7 +751,7 @@ stage_d() (
     local bare_digest=${digest#sha256:}
     cd_d_negative d-stale-digest confirmation_stale 2 cli engine install --file "$ROOT/changed-description.json" --confirm "$bare_digest" --yes --format json
     cd_d_negative d-malformed-digest confirmation_required 2 cli engine install --file "$spec" --confirm wrong --yes --format json
-    cd_d_negative d-unknown-digest confirmation_stale 2 cli engine install --file "$spec" --confirm 0000000000000000000000000000000000000000000000000000000000000000 --yes --format json
+    cd_d_negative d-unknown-digest operation_not_found 2 cli engine install --file "$spec" --confirm 0000000000000000000000000000000000000000000000000000000000000000 --yes --format json
     cd_d_negative d-status-unknown operation_not_found 2 cli engine install status 01ARZ3NDEKTSV4RRFFQ69G5FAV --format json
     cd_d_negative d-cancel-unknown operation_not_found 2 cli engine install cancel 01ARZ3NDEKTSV4RRFFQ69G5FAV --format json
     cd_d_negative d-uninstall-unknown operation_not_found 2 cli engine uninstall 01ARZ3NDEKTSV4RRFFQ69G5FAV --format json
@@ -746,13 +804,17 @@ PY
     # Same inherited-toolkit registration as the already exercised A/B path.
     cd_capture d-register cli engine add "$path" --name "$name" --format json
     cd_capture d-profile cli engine list --format json
-    write_deployment "$ROOT/deployment.json" install-canary "$name" "$MODEL_PATH"
+    write_deployment "$ROOT/deployment.json" install-canary "$name" "$MODEL_PATH" 16384
     cd_capture d-deploy cli deploy model --file "$ROOT/deployment.json"
     cd_capture d-start cli start deployment install-canary --wait
     ready install-canary d-ready
     evidence d-install-canary install-canary
     chat install-canary d-chat
     record D installation pass 'Pinned standard installation completed; explicitly registered, deployed, Ready and authenticated canary answered'
+    if [ "${WITH_HARNESS:-0}" = 1 ] && ! cd_d_harnesses; then
+        record D harness-pi fail 'Harness prerequisites failed; check d-harness-* artifacts; no successful live check claimed'
+        record D harness-omp fail 'Harness prerequisites failed; independent uninstall rows continue'
+    fi
     cd_d_negative d-uninstall-in-use installation_in_use 20 cli engine uninstall "$operation" --format json
     cd_capture d-stop cli stop deployment install-canary
     ready install-canary d-stopped stopped
@@ -761,9 +823,22 @@ PY
     if ! cd_d_cancel "$spec"; then
         record D cancel-mid-install fail 'Cancellation experiment failed; independent uninstall rows continue'
     fi
-    cd_capture d-uninstall-preview cli engine uninstall "$operation" --format json
+    if ! cd_capture d-uninstall-preview cli engine uninstall "$operation" --format json; then
+        record D uninstall fail 'Fresh preview refused; inspect d-uninstall-preview.out'
+        return 1
+    fi
+    cd_capture d-uninstall-summary /usr/bin/python3 "$HERE/d.py" "$EVIDENCE/d-uninstall-preview.out"
     digest=$(cd_json "$EVIDENCE/d-uninstall-preview.out" digest)
-    cd_capture d-uninstall-confirm cli engine uninstall "$operation" --confirm "$digest" --yes --format json
+    printf 'session-owned consent mutation\n' >"$destination/uninstall-consent-canary"
+    cd_d_negative d-uninstall-stale-inventory confirmation_stale 2 cli engine uninstall "$operation" --confirm "$digest" --yes --format json
+    cd_capture d-uninstall-fresh-preview cli engine uninstall "$operation" --format json
+    cd_capture d-uninstall-fresh-summary /usr/bin/python3 "$HERE/d.py" "$EVIDENCE/d-uninstall-fresh-preview.out"
+    digest=$(cd_json "$EVIDENCE/d-uninstall-fresh-preview.out" digest)
+    record D interrupted-removal observed 'Client-only cancellation cannot interrupt the started spawn_blocking removal; no server/worker signals attempted, and interrupted/resumed removal is not qualified'
+    if ! cd_capture d-uninstall-confirm cli engine uninstall "$operation" --confirm "$digest" --yes --format json; then
+        record D uninstall fail 'Fresh summary-bound confirmation refused; inspect d-uninstall-confirm.out'
+        return 1
+    fi
     cd_capture d-uninstall-absent test ! -e "$destination"
-    record D uninstall pass 'Fresh receipt-owned preview confirmed after deployment deletion/profile removal; destination absent'
+    record D uninstall pass 'Fresh compact inventory-bound preview confirmed after deployment/profile removal; changed inventory was refused; destination absent'
 )

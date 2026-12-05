@@ -282,7 +282,7 @@ def export(root):
     dest.mkdir(mode=0o700, exist_ok=True)
     hosts = [socket.gethostname()]
     homes = [os.environ.get("ORIGINAL_HOME", ""), str(root)]
-    allowed = (".json", ".jsonl", ".tsv", ".txt", ".log", ".out", ".exit", ".sha256")
+    allowed = (".json", ".jsonl", ".tsv", ".txt", ".log", ".out", ".exit", ".sha256", ".stdout", ".stderr")
     sources = {}
     # Only deliberately generated text evidence. Never raw state, credentials, databases or argv.
     for path in (root / "results").rglob("*"):

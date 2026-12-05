@@ -1,0 +1,12 @@
+{
+  "node": {
+    "version": "22.22.0",
+    "archive": "node-v22.22.0-linux-x64.tar.xz",
+    "sha256": "9aa8e9d2298ab68c600bd6fb86a6c13bce11a4eca1ba9b39d79fa021755d7c37"
+  },
+  "packages": [
+    "bun@1.4.5",
+    "@earendil-works/pi-coding-agent@0.84.4",
+    "@oh-my-pi/pi-coding-agent@19.4.3"
+  ]
+}
