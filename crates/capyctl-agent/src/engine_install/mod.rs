@@ -1596,7 +1596,7 @@ impl Worker {
             Some(
                 Lock::acquire(&dir, Path::new(".lock"), true)
                     .map_err(|e| Error::refuse(format!("uninstall_preflight_failed: {e}")))?
-                    .ok_or_else(|| Error::refuse("installation_in_use"))?,
+                    .ok_or_else(|| Error::refuse("operation_busy"))?,
             )
         } else {
             None

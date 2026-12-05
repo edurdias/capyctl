@@ -2232,7 +2232,7 @@ async fn failed_status_stays_inline_when_staging_is_busy_or_full() {
     }
 }
 
-#[tokio::test]
+#[tokio::test] // T58: contention is retryable; it is not evidence of a consumer.
 async fn contended_admission_refuses_controls_and_leaves_reconciliation_pending() {
     let fixture = Fixture::new().await;
     let dir = state(&fixture.target).unwrap();
@@ -2254,6 +2254,14 @@ async fn contended_admission_refuses_controls_and_leaves_reconciliation_pending(
         Request::Cancel {
             operation_id: fixture.operation().into(),
         },
+        Request::UninstallPreview {
+            operation_id: fixture.operation().into(),
+        },
+        Request::Uninstall {
+            operation_id: fixture.operation().into(),
+            digest: fixture.digest().into(),
+            confirm_name: fixture.operation().into(),
+        },
     ] {
         let refusal = tokio::time::timeout(
             Duration::from_millis(100),
@@ -2262,14 +2270,14 @@ async fn contended_admission_refuses_controls_and_leaves_reconciliation_pending(
                 "host-a",
                 fixture.host.clone(),
                 request,
-                None,
+                Some(&Usage::default()),
                 Some(OBSERVATION),
             ),
         )
         .await
         .expect("a busy lock must not retain an administration slot")
         .unwrap_err();
-        assert_eq!(admin_error(refusal).code, "installation_in_use");
+        assert_eq!(admin_error(refusal).code, "installation_busy");
     }
     let pending = reconcile_uninstall(
         &fixture.target,
