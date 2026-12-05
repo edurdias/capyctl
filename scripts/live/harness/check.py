@@ -29,23 +29,79 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def run(argv, env, cwd, timeout=30):
-    # A harness may include provider diagnostics in stderr. Never reproduce its
-    # raw output, credentials, environment, or prompt history in the receipt.
+def first_diagnostic(stderr, stdout):
+    for text in (stderr, stdout):
+        for line in text.splitlines():
+            if line.strip() and line.strip() != 'Working...':
+                return ''.join(c for c in line.strip() if c.isprintable())[:500]
+    return 'no diagnostic output'
+
+
+def run(argv, env, cwd, timeout=30, evidence=None, secret=''):
     with subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
+                          stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE if evidence else subprocess.DEVNULL) as child:
         try:
-            output, _ = child.communicate(timeout=timeout)
+            output, errors = child.communicate(timeout=timeout)
         except BaseException as error:
             # Only this unreaped Popen child, never its process group.
             if isinstance(child.pid, int) and child.pid > 1 and child.poll() is None:
                 child.kill()
                 child.wait(timeout=5)
-            if isinstance(error, subprocess.TimeoutExpired):
-                raise RuntimeError(f'{Path(argv[0]).name} timed out after {timeout}s') from None
-            raise
-        require(child.returncode == 0, f'{Path(argv[0]).name} exited {child.returncode}')
+            if not isinstance(error, subprocess.TimeoutExpired):
+                raise
+            output, errors = error.stdout or b'', error.stderr or b''
+            failure = f'{Path(argv[0]).name} timed out after {timeout}s'
+        else:
+            failure = f'{Path(argv[0]).name} exited {child.returncode}' if child.returncode else ''
+        if evidence is not None:
+            # Redact the exact credential *before* writing or summarizing either
+            # stream. The private evidence directory survives credential cleanup.
+            if secret:
+                output = output.replace(secret.encode(), b'[REDACTED]')
+                errors = errors.replace(secret.encode(), b'[REDACTED]')
+            for name, data in [('stdout',output), ('stderr',errors), ('exit',f'{child.returncode}\n'.encode())]:
+                with os.fdopen(os.open(f'{evidence}.{name}', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as f:
+                    f.write(data)
+            text = output.decode(errors='replace')
+            if failure:
+                diagnostic = first_diagnostic(errors.decode(errors='replace'), text)
+                raise RuntimeError(f'{failure}: {diagnostic} (evidence: {evidence.parent})')
+            return text
+        require(not failure, failure)
         return output.decode()
+
+
+def pi_reply(output):
+    # The released agent documents message_end as the authoritative message:
+    # https://unpkg.com/@earendil-works/pi-coding-agent@0.84.4/docs/json.md
+    final = None
+    for line in output.splitlines():
+        event = json.loads(line)
+        if event.get('type') == 'message_end' and event['message'].get('role') == 'assistant':
+            final = event['message']
+    if final is None or final.get('stopReason') != 'stop':
+        reason = (final or {}).get('errorMessage') or 'no completed assistant message'
+        raise ValueError(first_diagnostic(reason, ''))
+    return ''.join(part['text'] for part in final['content'] if part['type'] == 'text').strip()
+
+
+def prompt(harness, binary, model, nonce, env, work, evidence, secret):
+    # In text mode Pi 0.84.4 can exit zero with empty stdout/stderr on HTTP
+    # errors. Its documented JSON message_end contains the authoritative reply.
+    selector = (['--mode', 'json', '--provider', 'capyctl', '--model', model]
+                if harness == 'pi' else ['--model', 'capyctl/'+model])
+    output = run([binary, '-p', *selector, '--offline', '--no-session', '--no-tools',
+                  '--no-context-files', '--thinking', 'off', '--system-prompt',
+                  'Answer the user in plain text.', 'Reply with exactly this token and nothing else: '+nonce],
+                 env, work, timeout=180, evidence=evidence/'prompt', secret=secret)
+    try:
+        answer = pi_reply(output) if harness == 'pi' else output.strip()
+    except (ValueError, KeyError, TypeError) as error:
+        raise RuntimeError(f'Pi: {error} (evidence: {evidence})') from None
+    if answer != nonce:
+        diagnostic = first_diagnostic((evidence/'prompt.stderr').read_text(errors='replace'), answer)
+        raise RuntimeError(f'The harness did not return the challenge answer: {diagnostic} (evidence: {evidence})')
 
 
 def fixture_provider(endpoint):
@@ -91,6 +147,9 @@ def check(args):
     log = args.request_log.open('rb')
     log.seek(0, 2)
     original_home = Path.home()
+    evidence = Path(tempfile.mkdtemp(prefix=f'capyctl-{args.harness}-evidence-',
+                                     dir=args.evidence_dir or args.request_log.absolute().parent))
+    print(f'Private harness evidence: {evidence}', file=sys.stderr)
     work = Path(tempfile.mkdtemp(prefix='.capyctl-harness-check-', dir=original_home))
     env = {k:v for k,v in os.environ.items() if k in ('PATH', 'LANG', 'LC_ALL', 'TERM', 'CAPYCTL_MANAGEMENT_ADDR', 'SSL_CERT_FILE', 'SSL_CERT_DIR')}
     env.update(HOME=str(work), XDG_CONFIG_HOME=str(work/'config'), XDG_STATE_HOME=str(work/'state'),
@@ -111,10 +170,10 @@ def check(args):
     saved = None
     may_have_key = False
     try:
-        version = run([binary, '--version'], env, work).strip()
+        version = run([binary, '--version'], env, work, evidence=evidence/'version').strip()
         require(version and len(version.splitlines()) == 1, 'Cannot identify the installed harness version.')
         listing = ['--offline', '--list-models', 'unrelated-fixture-model'] if args.harness == 'pi' else ['models', 'other', '--json']
-        require('unrelated-fixture-model' in run([binary, *listing], env, work), 'The harness did not load the unrelated provider.')
+        require('unrelated-fixture-model' in run([binary, *listing], env, work, evidence=evidence/'models'), 'The harness did not load the unrelated provider.')
         plan = json.loads(run([*cmd, '--dry-run', '--json'], env, work))
         require(plan['endpoint'] == endpoint and plan['key_action'] == 'create', 'Selected role does not match this keyed inference endpoint.')
         may_have_key = True
@@ -138,9 +197,7 @@ def check(args):
         config = json.loads(saved)
         config['providers']['capyctl']['headers'] = {'X-Request-Id':nonce}
         models.write_text(json.dumps(config))
-        selector = ['--provider', 'capyctl', '--model', args.model] if args.harness == 'pi' else ['--model', 'capyctl/'+args.model]
-        answer = run([binary, '-p', *selector, 'Reply with exactly this token and nothing else: '+nonce], env, work, timeout=180)
-        require(answer.strip() == nonce, 'The harness did not return the challenge answer.')
+        prompt(args.harness, binary, args.model, nonce, env, work, evidence, secret)
         matched = None
         deadline = time.monotonic()+10
         while time.monotonic() < deadline and matched is None:
@@ -190,6 +247,7 @@ if __name__ == '__main__':
     for name in ('binary','capyctl','state-dir','request-log'):
         p.add_argument('--'+name, required=True, type=Path)
     p.add_argument('--config', type=Path)
+    p.add_argument('--evidence-dir', type=Path, help='Parent for a fresh 0700 directory of redacted harness stdout, stderr and exit statuses (default: beside the request log).')
     for name in ('endpoint','model'):
         p.add_argument('--'+name, required=True)
     try:

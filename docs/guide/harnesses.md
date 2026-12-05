@@ -18,6 +18,8 @@ When inference authentication is on, CapyCTL creates a named key such as `pi-3f9
 
 Select `capyctl/<route>` in the agent. To set it as the startup default, add `--make-default <route>` during set-up. Otherwise set-up leaves the default alone.
 
+If an earlier registration gets HTTP 400 because the `store` field is not accepted, run `capyctl pi --refresh` or `capyctl omp --refresh`. The updated provider tells the agent to omit that field. CapyCTL does not serve stored completions.
+
 ## Files and conflicts
 
 | Agent | Default provider file | Optional default setting |
@@ -58,3 +60,5 @@ Removal deletes the local key copy. If CapyCTL cannot revoke the key, the comman
 Neither adapter has a recorded live qualification here. For each one, record the exact harness and engine versions and model, select a discovered `capyctl/<route>` and send a short prompt from the harness itself. Verify the answer came through CapyCTL from that real model. Then remove the provider, check that other settings survived and the old key is refused on a new request. A model list or a written configuration file is not sufficient. Claims about tool use or parked-model wake need a real tool-call round trip or a real parked wake and answer, respectively.
 
 The repository includes `scripts/live/harness/check.py`. Run its `--help` for the inputs. It uses a temporary agent directory, the installed harness binary, a running keyed standalone role, and that role's JSON request log. It checks the deployment's pinned engine against the role's measured installation and published engine version. Run it separately for `pi` and `omp` and retain both successful receipts before merge. It installs nothing and does not start a model.
+
+The check creates a private run directory beside the request log. If that location is read-only or you collect artifacts elsewhere, pass `--evidence-dir DIR`. The directory contains the agent's stdout, stderr and exit status for the version check, model listing and prompt. The delivered key is redacted before the prompt output is written. Keep the directory private; it is independent of the temporary agent home.
