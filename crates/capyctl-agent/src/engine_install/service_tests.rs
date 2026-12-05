@@ -299,6 +299,8 @@ async fn inert_preview_retains_operation_inputs_and_resolves_by_host_bound_diges
         Request::Resolve {
             digest: Some(fixture.digest().into()),
             operation_id: None,
+            spec_digest: None,
+            files: None,
         },
         None,
         Some(OBSERVATION),
@@ -802,10 +804,15 @@ fn capacity_and_explicit_host_facts_are_read_only() {
     assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
 }
 
-#[tokio::test] // T58
+#[tokio::test] // T57/T58
 async fn cli_current_input_refs_and_typed_name_are_checked_before_admission() {
     let fixture = Fixture::new().await;
     let dir = state(&fixture.target).unwrap();
+    let no_headroom = Some(ResourceObservation {
+        memory_available: 0,
+        disk_available: 0,
+        ..OBSERVATION
+    });
     let error = start(
         &fixture.target,
         &dir,
@@ -830,7 +837,23 @@ async fn cli_current_input_refs_and_typed_name_are_checked_before_admission() {
             files: Some(Vec::new()),
         },
         None,
-        Some(OBSERVATION),
+        no_headroom,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.to_string(), "confirmation_stale");
+    let error = handle(
+        &fixture.target,
+        "host-a",
+        fixture.host.clone(),
+        Request::Resolve {
+            operation_id: None,
+            digest: Some(fixture.digest().into()),
+            spec_digest: Some("0".repeat(64)),
+            files: None,
+        },
+        None,
+        no_headroom,
     )
     .await
     .unwrap_err();
@@ -858,7 +881,7 @@ async fn cli_current_input_refs_and_typed_name_are_checked_before_admission() {
             }]),
         },
         None,
-        Some(OBSERVATION),
+        no_headroom,
     )
     .await
     .unwrap_err();
@@ -1271,13 +1294,6 @@ async fn stale_uninstall_clears_intent_and_removed_reply_recovers_after_restart(
     let recovered = fixture.status().await;
     assert_eq!(recovered["state"], "uninstalled");
     assert_eq!(recovered["charged"], false);
-}
-
-#[test] // T58
-fn measured_headroom_refusals_are_busy() {
-    for reason in ["insufficient_memory_headroom", "insufficient_disk_headroom"] {
-        assert_eq!(admin_error(Error::refuse(reason)).code, "installation_busy");
-    }
 }
 
 #[tokio::test] // T58
@@ -1734,6 +1750,8 @@ async fn reconciled_job_cannot_publish_completion_and_resolve_keeps_private_usag
         Request::Resolve {
             digest: None,
             operation_id: Some(fixture.operation().into()),
+            spec_digest: None,
+            files: None,
         },
         None,
         Some(OBSERVATION),
@@ -2020,7 +2038,7 @@ async fn contended_install_root_refuses_start_and_uninstall_without_waiting() {
     assert_eq!(admin_error(refused).code, "installation_busy");
 }
 
-#[tokio::test]
+#[tokio::test] // T57/T58
 async fn injected_low_memory_and_disk_refuse_before_admission_then_roomy_sample_succeeds() {
     for (observation, code) in [
         (
@@ -2050,10 +2068,18 @@ async fn injected_low_memory_and_disk_refuse_before_admission_then_roomy_sample_
         )
         .await
         .unwrap_err();
-        match error {
-            Error::Refused(actual) => assert_eq!(actual, code),
-            other => panic!("expected a resource refusal, got {other:?}"),
-        }
+        let refusal = admin_error(error);
+        assert_eq!(refusal.code, code);
+        let resource = if code == "insufficient_memory_headroom" {
+            "memory"
+        } else {
+            "disk"
+        };
+        let requested = fixture.plan["limits"][resource].as_u64().unwrap();
+        assert!(refusal
+            .message
+            .contains(&format!("requested {requested} bytes")));
+        assert!(refusal.message.contains("available 0 bytes"));
         assert!(!Path::new(fixture.plan["destination"].as_str().unwrap()).exists());
     }
     let fixture = Fixture::new().await;

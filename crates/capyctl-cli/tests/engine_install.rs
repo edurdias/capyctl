@@ -908,17 +908,8 @@ async fn printed_preview_digest_can_confirm_through_the_real_management_path() {
             "confirmation_stale",
         );
         std::fs::write(&file, &original).unwrap();
-        // A refused start registers reconciliation, which may abandon that
-        // never-started operation. Successful confirmation uses fresh consent,
-        // never a race with the watchdog's first poll of the stale preview.
-        let fresh = success(run(&[
-            &install[..],
-            if format == "json" { &["--json"] } else { &[] },
-        ]
-        .concat()));
-        let digest = preview_field(&fresh, format, "digest");
-        let fresh_operation = preview_field(&fresh, format, "operation_id");
-        assert_ne!(fresh_operation, preview_operation);
+        // The stale submission neither started nor abandoned the operation.
+        // Restoring the exact previewed bytes permits the original consent.
         let admitted: Value = serde_json::from_str(&success(run(&[
             &install[..],
             &["--confirm", &digest, "--yes", "--json"],
@@ -926,7 +917,7 @@ async fn printed_preview_digest_can_confirm_through_the_real_management_path() {
         .concat())))
         .unwrap();
         let operation = admitted["operation_id"].as_str().unwrap();
-        assert_eq!(operation, fresh_operation);
+        assert_eq!(operation, preview_operation);
         // A bare digest is an unambiguous alias, not different consent.
         let replay: Value = serde_json::from_str(&success(run(&[
             &install[..],
