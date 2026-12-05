@@ -1062,6 +1062,14 @@ pub(crate) struct RoleClient {
 
 impl RoleClient {
     pub(crate) fn new(state_dir: &Path, config: Option<&Path>) -> Result<Self, StructuredError> {
+        Self::with_timeout(state_dir, config, Duration::from_secs(30))
+    }
+
+    pub(crate) fn with_timeout(
+        state_dir: &Path,
+        config: Option<&Path>,
+        timeout: Duration,
+    ) -> Result<Self, StructuredError> {
         let (endpoint, token, _) = management_context(state_dir, config)?;
         Self::at_with_timeout(endpoint, token, timeout)
     }
@@ -1076,7 +1084,7 @@ impl RoleClient {
         timeout: Duration,
     ) -> Result<Self, StructuredError> {
         let client = Client::builder()
-            .timeout(Duration::from_secs(30))
+            .timeout(timeout)
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .build()
