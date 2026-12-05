@@ -222,7 +222,13 @@ fn subreaper_fixture() {
             .observe_group(&api)
             .unwrap()
             .into_iter()
-            .find(|member| member.pid != api.pid);
+            // The launch gate also spawns a short-lived `dd`. Killing the
+            // leader then leaves no worker for the pinned leader to protect.
+            .find(|member| {
+                member.pid != api.pid
+                    && std::fs::read_to_string(format!("/proc/{}/comm", member.pid))
+                        .is_ok_and(|comm| comm.trim_end() == "sleep")
+            });
         worker.is_some()
     });
     let worker = worker.unwrap();
