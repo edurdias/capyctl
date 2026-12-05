@@ -633,7 +633,37 @@ async fn admission_returns_before_artifact_and_reconnect_never_duplicates_or_reg
     .unwrap();
     let uncertain = fixture.status().await;
     assert_eq!(uncertain["state"], "outcome_unknown");
+    let free_usage = Usage::default();
     assert!(uncertain.get("registration_command").is_none());
+    assert_eq!(uncertain["charged"], true);
+    assert_eq!(uncertain["error"], "invalid_install_receipt");
+    let uninstall = || {
+        handle(
+            &fixture.target,
+            "host-a",
+            fixture.host.clone(),
+            Request::UninstallPreview {
+                operation_id: fixture.operation().into(),
+            },
+            Some(&free_usage),
+            Some(OBSERVATION),
+        )
+    };
+    assert_eq!(
+        admin_error(uninstall().await.unwrap_err()).code,
+        "invalid_install_receipt"
+    );
+    let installation = fixture.host.install_root.join(fixture.operation());
+    std::fs::remove_file(installation.join("job.json")).unwrap();
+    let uncertain = fixture.status().await;
+    assert_eq!(uncertain["state"], "outcome_unknown");
+    assert_eq!(uncertain["charged"], true);
+    assert_eq!(uncertain["error"], "installation_record_unknown");
+    assert_eq!(
+        admin_error(uninstall().await.unwrap_err()).code,
+        "uninstall_preflight_failed"
+    );
+    assert!(installation.exists());
 }
 
 #[tokio::test] // T58
@@ -2095,6 +2125,45 @@ async fn invalid_uninstall_operation_is_refused_before_snapshot_access() {
     .await
     .unwrap_err();
     assert_eq!(admin_error(error).code, "invalid_operation_id");
+}
+
+#[tokio::test] // T58: a missing operation is distinct from a lost retained preview.
+async fn absent_operation_and_missing_preview_keep_their_named_refusals() {
+    let fixture = Fixture::new().await;
+    let usage = Usage::default();
+    std::fs::remove_file(snapshot_path(&fixture.target, fixture.operation()).join("preview.json"))
+        .unwrap();
+    for (operation, reason) in [
+        ("no-such-operation", "operation_not_found"),
+        (fixture.operation(), "confirmation_stale"),
+    ] {
+        for request in [
+            Request::Status {
+                operation_id: operation.into(),
+            },
+            Request::UninstallPreview {
+                operation_id: operation.into(),
+            },
+            Request::Uninstall {
+                operation_id: operation.into(),
+                confirm_name: operation.into(),
+                digest: fixture.digest().into(),
+            },
+        ] {
+            let error = handle(
+                &fixture.target,
+                "host-a",
+                fixture.host.clone(),
+                request,
+                Some(&usage),
+                Some(OBSERVATION),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(admin_error(error).code, reason);
+        }
+    }
+    assert!(!fixture.host.install_root.exists());
 }
 
 #[test] // T58: preserve the worker's Git refusal and measured version detail.

@@ -391,6 +391,17 @@ const GROUP_CODES: &[(&str, Named, Option<ExitCode>)] = &[
         Named::Bare,
         Some(ExitCode::UNRECONCILED),
     ),
+    ("outcome_unknown", Named::Bare, Some(ExitCode::UNRECONCILED)),
+    (
+        "uninstall_preflight_failed",
+        Named::Bare,
+        Some(ExitCode::UNRECONCILED),
+    ),
+    (
+        "invalid_install_receipt",
+        Named::Bare,
+        Some(ExitCode::INVALID_CONFIG),
+    ),
     (
         "uninstall_interrupted",
         Named::Bare,
@@ -1029,6 +1040,9 @@ mod installer_errors {
             ("uninstall_mount_boundary", ExitCode::INVALID_CONFIG),
             ("uninstall_root_changed", ExitCode::UNRECONCILED),
             ("uninstall_interrupted", ExitCode::UNRECONCILED),
+            ("outcome_unknown", ExitCode::UNRECONCILED),
+            ("uninstall_preflight_failed", ExitCode::UNRECONCILED),
+            ("invalid_install_receipt", ExitCode::INVALID_CONFIG),
             ("confirmation_stale", ExitCode::INVALID_CONFIG),
             ("confirmation_required", ExitCode::INVALID_CONFIG),
             ("operation_not_found", ExitCode::INVALID_CONFIG),

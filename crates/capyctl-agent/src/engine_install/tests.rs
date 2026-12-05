@@ -620,7 +620,19 @@ fn patches_with_overlapping_suffixes_are_checked_by_declared_index() {
 fn a_crash_before_any_job_record_is_inspectable_and_never_adopted() {
     let home = tempfile::tempdir().unwrap();
     let worker = worker(home.path());
+    let assert_absent = || {
+        let usage = Usage::default();
+        let preview = worker.uninstall_preview("test", &usage).unwrap_err();
+        assert_eq!(preview.to_string(), "operation_not_found");
+        let confirm = worker
+            .uninstall("test", &"b".repeat(64), &usage)
+            .unwrap_err();
+        assert_eq!(confirm.to_string(), "operation_not_found");
+    };
+    assert_absent();
+    assert!(!worker.host.install_root.exists());
     let root = root(&worker.host).unwrap();
+    assert_absent();
     root.create_dir(Path::new("test")).unwrap();
     let path = worker.host.install_root.join("test");
     let record = worker.reconcile("test").unwrap();

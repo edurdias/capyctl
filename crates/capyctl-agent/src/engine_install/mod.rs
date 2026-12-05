@@ -50,6 +50,23 @@ impl Error {
     fn refuse(message: impl Into<String>) -> Self {
         Self::Refused(message.into())
     }
+
+    fn missing(reason: &'static str) -> impl FnOnce(std::io::Error) -> Self {
+        move |error| match error.kind() {
+            std::io::ErrorKind::NotFound => Self::refuse(reason),
+            _ => Self::Io(error),
+        }
+    }
+
+    fn uninstall_preflight(self) -> Self {
+        match self {
+            Self::Refused(_) => self,
+            Self::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Self::refuse("uninstall_preflight_failed")
+            }
+            _ => Self::refuse(format!("uninstall_preflight_failed: {self}")),
+        }
+    }
 }
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -1224,6 +1241,7 @@ impl Worker {
             }
             job.state = State::OutcomeUnknown;
             job.charged = true;
+            job.error = Some("invalid_install_receipt".into());
         }
         Ok((job, None))
     }
@@ -1377,7 +1395,8 @@ impl Worker {
     pub async fn cancel(&self, operation: &str) -> Result<Job> {
         token(operation)?;
         let directory = job_directory(&self.host, operation);
-        let dir = safe_fs::Directory::open(&directory)?;
+        let dir =
+            safe_fs::Directory::open(&directory).map_err(Error::missing("operation_not_found"))?;
         let job = self.inspect(operation)?;
         if process::terminal(job.state) {
             return Ok(job);
@@ -1444,7 +1463,8 @@ impl Worker {
     pub fn receipt(&self, operation: &str) -> Result<Receipt> {
         token(operation)?;
         let directory = job_directory(&self.host, operation);
-        let dir = safe_fs::Directory::open(&directory)?;
+        let dir =
+            safe_fs::Directory::open(&directory).map_err(Error::missing("operation_not_found"))?;
         let job = read_job(&dir)?;
         validate_job(&directory, operation, &job)?;
         if job.state != State::Installed {
@@ -1463,9 +1483,21 @@ impl Worker {
         resume: Option<&RemovalOwner>,
     ) -> Result<UninstallPlan> {
         token(operation)?;
-        let root = safe_fs::Directory::open(&self.host.install_root)?;
-        let dir = root.open_directory(Path::new(operation))?;
+        let root = self.removal_root(resume)?;
+        let dir = root
+            .open_directory(Path::new(operation))
+            .map_err(Error::missing("operation_not_found"))?;
         self.uninstall_plan(operation, (&root, &dir), usage, resume, None)
+    }
+
+    fn removal_root(&self, resume: Option<&RemovalOwner>) -> Result<safe_fs::Directory> {
+        safe_fs::Directory::open(&self.host.install_root).map_err(Error::missing(
+            if resume.is_some() {
+                "uninstall_root_changed"
+            } else {
+                "operation_not_found"
+            },
+        ))
     }
 
     fn uninstall_plan(
@@ -1496,6 +1528,15 @@ impl Worker {
                 let receipt = validate_complete(serde_json::from_slice(&bytes)?, job)?;
                 Ok((digest(&bytes), receipt.manifest))
             })?;
+            match job.error.as_deref() {
+                Some("installation_record_unknown") => {
+                    return Err(Error::refuse("uninstall_preflight_failed"))
+                }
+                Some("invalid_install_receipt") => {
+                    return Err(Error::refuse("invalid_install_receipt"))
+                }
+                _ => {}
+            }
             if job.charged
                 || !process::terminal(job.state)
                 || job.process.as_ref().is_some_and(tracked_process_present)
@@ -1525,7 +1566,7 @@ impl Worker {
             {
                 Error::refuse(e.to_string())
             } else {
-                e.into()
+                Error::missing("confirmation_stale")(e)
             }
         })?;
         let inventory_sha256 = manifest_digest(&files, &|| Ok(()))?;
@@ -1583,18 +1624,17 @@ impl Worker {
         begin: impl FnOnce(&RemovalOwner, &safe_fs::Directory) -> Result<()>,
     ) -> Result<()> {
         token(operation)?;
-        let root = safe_fs::Directory::open(&self.host.install_root)
-            .map_err(|e| Error::refuse(format!("uninstall_preflight_failed: {e}")))?;
+        let root = self.removal_root(resume)?;
         let _root_lock = Lock::acquire(&root, Path::new(".lock"), true)
-            .map_err(|e| Error::refuse(format!("uninstall_preflight_failed: {e}")))?
+            .map_err(Error::uninstall_preflight)?
             .ok_or_else(|| Error::refuse("install_root_busy"))?;
         let dir = root
             .open_directory(Path::new(operation))
-            .map_err(|e| Error::refuse(format!("uninstall_preflight_failed: {e}")))?;
+            .map_err(Error::missing("operation_not_found"))?;
         let _lock = if resume.is_none() {
             Some(
                 Lock::acquire(&dir, Path::new(".lock"), true)
-                    .map_err(|e| Error::refuse(format!("uninstall_preflight_failed: {e}")))?
+                    .map_err(Error::uninstall_preflight)?
                     .ok_or_else(|| Error::refuse("operation_busy"))?,
             )
         } else {
@@ -1602,10 +1642,7 @@ impl Worker {
         };
         let plan = self
             .uninstall_plan(operation, (&root, &dir), usage, resume, Some(confirmed))
-            .map_err(|error| match error {
-                Error::Refused(_) => error,
-                _ => Error::refuse(format!("uninstall_preflight_failed: {error}")),
-            })?;
+            .map_err(Error::uninstall_preflight)?;
         begin(&plan.owner, &root)?;
         drop(plan);
         root.remove_installation(Path::new(operation), &dir)
@@ -1724,7 +1761,10 @@ fn persist(dir: &safe_fs::Directory, job: &Job) -> Result<()> {
     Ok(())
 }
 fn read_job(dir: &safe_fs::Directory) -> Result<Job> {
-    let job: Job = serde_json::from_slice(&dir.read(Path::new("job.json"), 1 << 20)?)?;
+    let job: Job = serde_json::from_slice(
+        &dir.read(Path::new("job.json"), 1 << 20)
+            .map_err(Error::missing("outcome_unknown"))?,
+    )?;
     if job.schema_version != 1 {
         return Err(Error::refuse("invalid_job_record"));
     }
@@ -2361,7 +2401,9 @@ fn validate_wheel(dir: &safe_fs::Directory, document: &spec::EngineInstall) -> R
 
 const MAX_RECEIPT: u64 = 128 << 20;
 fn read_complete(dir: &safe_fs::Directory, job: &Job) -> Result<Receipt> {
-    let file = dir.open_file(Path::new("receipt.complete.json"))?;
+    let file = dir
+        .open_file(Path::new("receipt.complete.json"))
+        .map_err(Error::missing("invalid_install_receipt"))?;
     if file.metadata()?.len() > MAX_RECEIPT {
         return Err(Error::refuse("receipt_limit"));
     }
