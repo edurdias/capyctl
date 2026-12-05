@@ -282,6 +282,7 @@ async fn configure_both_harnesses_and_remove() {
         let config = capyctl_config::parse_document(&bytes).unwrap();
         let p = &config["providers"]["capyctl"];
         assert!(p["apiKey"].as_str().unwrap().starts_with("!cat -- '"));
+        assert_eq!(p["compat"]["supportsStore"], false);
         let models = p["models"].as_array().unwrap();
         assert_eq!(models.len(), 2);
         assert_eq!(models[0], json!({"id":"older"}));
@@ -389,6 +390,15 @@ async fn refresh_keeps_unmanaged_fields_through_removal() {
     let mut edited: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     edited["providers"]["other"] = json!({"keep":true});
     edited["providers"]["capyctl"]["models"][0]["name"] = json!("My model");
+    edited["providers"]["capyctl"]["compat"]["maxTokensField"] = json!("max_tokens");
+    edited["providers"]["capyctl"]["compat"]["supportsStore"] = true.into();
+    fs::write(&path, serde_json::to_vec(&edited).unwrap()).unwrap();
+    f.fail(
+        &["pi", "--refresh", "--yes", "--json"],
+        2,
+        "harness_config_conflict",
+    );
+    edited["providers"]["capyctl"]["compat"]["supportsStore"] = false.into();
     fs::write(&path, serde_json::to_vec_pretty(&edited).unwrap()).unwrap();
     f.wire.extra.store(true, Ordering::Relaxed);
     assert_eq!(
@@ -396,6 +406,10 @@ async fn refresh_keeps_unmanaged_fields_through_removal() {
         json!(["new-route"])
     );
     let actual: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        actual["providers"]["capyctl"]["compat"],
+        json!({"supportsStore":false,"maxTokensField":"max_tokens"})
+    );
     assert!(actual["providers"]["capyctl"]["models"]
         .as_array()
         .unwrap()

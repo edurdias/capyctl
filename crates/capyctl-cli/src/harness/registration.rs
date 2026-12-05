@@ -200,8 +200,13 @@ pub fn provider(adapter: Adapter, r: &Record, state: &Path, models: Vec<Value>) 
     } else {
         "no-key".into()
     };
-    let mut p =
-        json!({"baseUrl":r.endpoint,"api":"openai-completions","apiKey":reference,"models":models});
+    // Both clients otherwise send `store: false`. CapyCTL offers inference,
+    // not OpenAI stored completions; this is a transport setting, not a
+    // capability inferred from a model name.
+    // https://unpkg.com/@earendil-works/pi-coding-agent@0.84.4/docs/models.md
+    // https://github.com/can1357/oh-my-pi/blob/v19.4.3/docs/models.md
+    let mut p = json!({"baseUrl":r.endpoint,"api":"openai-completions","apiKey":reference,
+                       "compat":{"supportsStore":false},"models":models});
     if adapter == Adapter::Pi {
         p["name"] = "CapyCTL".into();
         p["x-capyctl-managed"] = r.registration.clone().into();
@@ -218,11 +223,22 @@ pub fn edited(current: Option<&Value>, last: Option<&Value>) -> bool {
     if !cur.is_object() || !cur["models"].is_array() {
         return true;
     }
+    // Earlier registrations did not manage `compat`. Extend them without
+    // replacing an explicit user choice, or claiming unrelated switches.
+    if cur.get("compat").is_some_and(|v| {
+        !v.is_object()
+            || v.get("supportsStore")
+                .is_some_and(|setting| setting != false)
+    }) || old.pointer("/compat/supportsStore").is_some()
+        && cur.pointer("/compat/supportsStore").is_none()
+    {
+        return true;
+    }
     if old
         .as_object()
         .into_iter()
         .flatten()
-        .any(|(k, v)| k != "models" && cur.get(k) != Some(v))
+        .any(|(k, v)| !matches!(k.as_str(), "models" | "compat") && cur.get(k) != Some(v))
     {
         return true;
     }
@@ -242,6 +258,13 @@ pub fn merge(current: Option<&Value>, old: &Value, planned: &mut Value) -> Value
         for (k, v) in cur.as_object().into_iter().flatten() {
             if old.is_object() && old.get(k).is_none() && out.get(k).is_none() {
                 out[k] = v.clone();
+            }
+        }
+        if old.is_object() {
+            for (key, value) in cur["compat"].as_object().into_iter().flatten() {
+                if planned["compat"].get(key).is_none() {
+                    out["compat"][key] = value.clone();
+                }
             }
         }
         let by_id: BTreeMap<_, _> = models(cur)
