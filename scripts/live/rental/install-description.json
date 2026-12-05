@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "kind": "engine_install",
+  "engine": "sglang",
+  "platform": {"os": "linux", "arch": "x86_64"},
+  "python": {"version": "3.12.12"},
+  "package": {"name": "sglang", "version": "0.5.21", "index": "primary"},
+  "package_indexes": [{"id": "primary", "url": "https://pypi.org/simple"}],
+  "install": {"mode": "standard", "only_binary": true},
+  "build": {
+    "backend": "python_wheel",
+    "env": {"MAX_JOBS": "2", "NVCC_THREADS": "1", "OMP_NUM_THREADS": "2"},
+    "limits": {"memory": "12GiB", "swap": "0GiB", "cpus": 2, "timeout": "60m", "disk": "30GiB", "processes": 256},
+    "tools": [],
+    "packages": [
+      {
+        "name": "cuda-tile",
+        "version": "1.6.0rc5",
+        "index": "primary",
+        "artifact": {
+          "url": "https://pypi.nvidia.com/cuda-tile/cuda_tile-1.6.0rc5-cp312-cp312-manylinux2014_x86_64.whl",
+          "bytes": 353300,
+          "sha256": "b74c20348210d2182cd998a0ecb60c518989a79b28592d72eb8294b38ddb93d7"
+        }
+      }
+    ]
+  }
+}
