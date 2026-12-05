@@ -18,10 +18,10 @@
 //!
 //! - a child in CapyCTL's own process group: every `Command` that does not move
 //!   its child into another group;
-//! - a child started through [`spawn_direct`]: every spawn that does, which is
-//!   every engine launch. An engine leader its launcher holds unreaped until
-//!   its group ends (`pinned_leader`, ADR 0028 §11) is one of these, so this
-//!   reaper never takes it, however long it stays a zombie.
+//! - a child started through [`spawn_direct`] or [`spawn_direct_with`]: engine
+//!   and installer leaders leave our group. Their spawners hold them unreaped
+//!   until their groups end, so this reaper never takes them, however long
+//!   they stay zombies.
 //!
 //! An exited child is a zombie, and only its parent can reap it, so its pid
 //! cannot be reused before the wait below: the identity read from its `stat` is
@@ -102,13 +102,25 @@ pub fn active() -> bool {
 /// Spawn a child that leaves CapyCTL's process group, registered so the reaper
 /// never waits for it: its spawner does.
 pub fn spawn_direct(command: &mut Command) -> std::io::Result<Child> {
+    spawn_direct_with(|| {
+        let child = command.spawn()?;
+        Ok((child.id(), child))
+    })
+}
+
+/// Register a direct child created by a different process API. The closure
+/// must spawn the child and return its PID and handle; executing it under the
+/// gate protects even a child that exits before the spawn call returns.
+pub fn spawn_direct_with<C>(
+    spawn: impl FnOnce() -> std::io::Result<(u32, C)>,
+) -> std::io::Result<C> {
     let _gate = GATE.read().unwrap_or_else(PoisonError::into_inner);
-    let child = command.spawn()?;
-    let start_ticks = proc_stat(child.id()).map(|stat| stat.start_ticks);
+    let (pid, child) = spawn()?;
+    let start_ticks = proc_stat(pid).map(|stat| stat.start_ticks);
     DIRECT
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .push((child.id(), start_ticks));
+        .push((pid, start_ticks));
     Ok(child)
 }
 
