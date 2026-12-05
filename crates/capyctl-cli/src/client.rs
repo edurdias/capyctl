@@ -1063,10 +1063,18 @@ pub(crate) struct RoleClient {
 impl RoleClient {
     pub(crate) fn new(state_dir: &Path, config: Option<&Path>) -> Result<Self, StructuredError> {
         let (endpoint, token, _) = management_context(state_dir, config)?;
-        Self::at(endpoint, token)
+        Self::at_with_timeout(endpoint, token, timeout)
     }
 
     pub(crate) fn at(endpoint: String, token: String) -> Result<Self, StructuredError> {
+        Self::at_with_timeout(endpoint, token, Duration::from_secs(30))
+    }
+
+    fn at_with_timeout(
+        endpoint: String,
+        token: String,
+        timeout: Duration,
+    ) -> Result<Self, StructuredError> {
         let client = Client::builder()
             .timeout(Duration::from_secs(30))
             .redirect(reqwest::redirect::Policy::none())
