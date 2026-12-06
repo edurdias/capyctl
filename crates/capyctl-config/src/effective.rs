@@ -2532,6 +2532,18 @@ pub fn check_runtime_profile(profile: &serde_json::Value) -> Result<(), ConfigEr
     Ok(())
 }
 
+/// SPEC §§4.2, 8.1, 12: validate a host document's runtime profiles with the
+/// same typed decoding that `normalize_host_policy` applies, whether or not a
+/// `resource_policy` is present.
+pub fn validate_host_runtime_profiles(host: &serde_json::Value) -> Result<(), ConfigError> {
+    engine_config::refuse_moved_profile_fields(host)?;
+    let Some(profiles) = host.get("runtime_profiles") else {
+        return Ok(());
+    };
+    let _: BTreeMap<String, RawProfile> = decode(profiles, "host.runtime_profiles")?;
+    Ok(())
+}
+
 /// SPEC §7: normalize a declared host policy without selecting or launching a model.
 pub fn normalize_host_policy(host: &serde_json::Value) -> Result<HostPolicy, ConfigError> {
     core::normalize_host(decode_host(host)?)

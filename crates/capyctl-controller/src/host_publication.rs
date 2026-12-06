@@ -93,10 +93,16 @@ pub fn publish(
         received_at_ms: now,
     };
     let state = state.lock().map_err(|_| PublicationError::default())?;
+    let local = capyctl_config::remote_resources::local_host_document(&config.document)
+        .map_err(|_| PublicationError::default())?;
+    capyctl_config::effective::validate_host_runtime_profiles(&local).map_err(|error| {
+        PublicationError {
+            // SPEC §4.2 / T03: name the invalid typed field, never its value.
+            reason: Some(format!("{} at {}", error.code, error.path)),
+        }
+    })?;
     let mut warnings = Vec::new();
     if config.document.get("resource_policy").is_some() {
-        let local = capyctl_config::remote_resources::local_host_document(&config.document)
-            .map_err(|_| PublicationError::default())?;
         let policy = capyctl_config::effective::normalize_host_policy(&local).map_err(|error| {
             PublicationError {
                 // SPEC §4.2 / T03: name the invalid typed field, never its value.
@@ -456,12 +462,12 @@ mod tests {
         }
     }
 
-    // T03 T34: SPEC §§4.2, 8.1, 12. Characterization, not the desired
-    // validation contract: missing revision is accepted without policy but
-    // refused with policy. Neither historical builder emits this shape.
-    // Also retain the four-field omission from the original main-branch repro.
+    // T03 T34: SPEC §§4.2, 8.1, 12. Incomplete runtime profiles are refused
+    // identically whether or not the publication carries a `resource_policy`,
+    // naming the same error code and field path and leaving prior publications
+    // untouched.
     #[test]
-    fn incomplete_profile_publication_depends_on_resource_policy() {
+    fn incomplete_available_profile_publication_is_independent_of_resource_policy() {
         let lab = Hosts::new();
         for omitted in [
             &["revision"][..],
@@ -478,20 +484,28 @@ mod tests {
                 .unwrap()
                 .remove("resource_policy")
                 .unwrap();
+
+            let before_without = lab
+                .state
+                .lock()
+                .unwrap()
+                .store()
+                .host_publication(&lab.hosts[0])
+                .unwrap()
+                .unwrap();
             let without_policy = historical_profile_inventory(&source);
-            assert!(publish(&lab.state, &lab.hosts[0], &without_policy).is_ok());
-            {
-                let owner = lab.state.lock().unwrap();
-                let saved = owner
-                    .store()
-                    .host_publication(&lab.hosts[0])
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(
-                    serde_json::from_str::<Value>(&saved.config_json).unwrap(),
-                    source
-                );
-            }
+            let err_without = publish(&lab.state, &lab.hosts[0], &without_policy).unwrap_err();
+            let after_without = lab
+                .state
+                .lock()
+                .unwrap()
+                .store()
+                .host_publication(&lab.hosts[0])
+                .unwrap()
+                .unwrap();
+            assert_eq!(after_without.config_json, before_without.config_json);
+            assert_eq!(after_without.fingerprint, before_without.fingerprint);
+
             let profiles = source["runtime_profiles"].clone();
             source["resource_policy"] = policy;
             assert_eq!(source["runtime_profiles"], profiles);
@@ -499,7 +513,9 @@ mod tests {
             let error = capyctl_config::effective::normalize_host_policy(&local).unwrap_err();
             assert_eq!(error.code, capyctl_config::ConfigErrorCode::MissingRequired);
             assert_eq!(error.path, "host.runtime_profiles.available-vllm.revision");
-            let before = lab
+            let expected_reason = Some(format!("{} at {}", error.code, error.path));
+
+            let before_with = lab
                 .state
                 .lock()
                 .unwrap()
@@ -508,15 +524,21 @@ mod tests {
                 .unwrap()
                 .unwrap();
             let with_policy = historical_profile_inventory(&source);
-            assert!(publish(&lab.state, &lab.hosts[1], &with_policy).is_err());
-            let owner = lab.state.lock().unwrap();
-            let after = owner
+            let err_with = publish(&lab.state, &lab.hosts[1], &with_policy).unwrap_err();
+            let after_with = lab
+                .state
+                .lock()
+                .unwrap()
                 .store()
                 .host_publication(&lab.hosts[1])
                 .unwrap()
                 .unwrap();
-            assert_eq!(after.config_json, before.config_json);
-            assert_eq!(after.fingerprint, before.fingerprint);
+            assert_eq!(after_with.config_json, before_with.config_json);
+            assert_eq!(after_with.fingerprint, before_with.fingerprint);
+
+            assert_eq!(err_without.reason, expected_reason);
+            assert_eq!(err_with.reason, expected_reason);
+            assert_eq!(err_without.reason, err_with.reason);
         }
     }
 
