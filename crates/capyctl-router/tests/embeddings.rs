@@ -860,6 +860,67 @@ async fn an_engine_rejection_is_relayed_as_engine_rejected() {
     assert_eq!(authority.ends(), vec![Some(LeaseEnd::Uncertain)]);
 }
 
+// Issue #350: managed llama.cpp rejects oversized embedding inputs with HTTP
+// 500 `server_error` naming the token count and physical batch size. The
+// router maps that recognized refusal to HTTP 400 `engine_rejected` (completed
+// lease), while preserving unrelated 500 `server_error` as HTTP 502
+// `engine_error` and malformed/non-JSON 500 as HTTP 500 `engine_error`.
+#[tokio::test]
+async fn llamacpp_oversized_embedding_500_maps_to_client_error_while_other_500s_stay_server_errors()
+{
+    for (tokens, batch) in [(513, 512), (8193, 8192)] {
+        let msg = format!(
+            "input ({tokens} tokens) is too large to process. increase the physical batch size (current batch size: {batch})"
+        );
+        let body = serde_json::json!({
+            "error": {
+                "code": 500,
+                "message": msg,
+                "type": "server_error",
+            }
+        })
+        .to_string();
+        let (endpoint, _) = engine(Reply::Answer(500, "application/json", body)).await;
+        let (authority, deps, router) = stack(DeploymentApi::Embeddings, &endpoint);
+        let (status, refused) = embed(&router, &embed_body()).await;
+        assert_eq!(status, 400, "{refused}");
+        assert_eq!(refused["code"], "engine_rejected");
+        assert_eq!(refused["message"], msg);
+        assert_eq!(authority.ends(), vec![Some(LeaseEnd::Completed)]);
+        until("the slot is released", || {
+            deps.inflight.current(DEPLOYMENT) == 0
+        })
+        .await;
+    }
+
+    // Unrelated llama.cpp 500 server_error stays HTTP 502 `engine_error`.
+    let unrelated = serde_json::json!({
+        "error": {
+            "code": 500,
+            "message": "failed to decode batch",
+            "type": "server_error",
+        }
+    })
+    .to_string();
+    let (endpoint, _) = engine(Reply::Answer(500, "application/json", unrelated)).await;
+    let (_authority, _deps, router) = stack(DeploymentApi::Embeddings, &endpoint);
+    let (status, answer) = embed(&router, &embed_body()).await;
+    assert_eq!(status, 502, "{answer}");
+    assert_eq!(answer["code"], "engine_error");
+    assert_eq!(answer["retryable"], false);
+    assert_eq!(answer["message"], "failed to decode batch");
+
+    // Non-JSON or malformed 500 stays server error (HTTP 500 `engine_error`, uncertain).
+    for raw in ["Internal Server Error", "{truncated"] {
+        let (endpoint, _) = engine(Reply::Answer(500, "text/plain", raw.into())).await;
+        let (authority, _deps, router) = stack(DeploymentApi::Embeddings, &endpoint);
+        let (status, answer) = embed(&router, &embed_body()).await;
+        assert_eq!(status, 500, "{answer}");
+        assert_eq!(answer["code"], "engine_error");
+        assert_eq!(authority.ends(), vec![Some(LeaseEnd::Uncertain)]);
+    }
+}
+
 // T47 T17 (ADR 0036 §4, owner decision 2026-10-27, question 7): a client
 // that hangs up mid-answer does not close the engine connection: the lease
 // is cancelling at once, the answer is read and checked to its end, and the
