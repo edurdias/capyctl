@@ -95,7 +95,12 @@ pub fn publish(
     let state = state.lock().map_err(|_| PublicationError::default())?;
     let local = capyctl_config::remote_resources::local_host_document(&config.document)
         .map_err(|_| PublicationError::default())?;
-    capyctl_config::effective::validate_host_runtime_profiles(&local).map_err(|error| {
+    // SPEC R01/T68, ADR 0038 amendment: a profile for an engine this release
+    // does not know is skipped when the publication is stored, so it is not
+    // held to this release's typed profile shape here either.
+    let mut runnable = local.clone();
+    capyctl_config::registration::filter_runtime_profiles(&mut runnable);
+    capyctl_config::effective::validate_host_runtime_profiles(&runnable).map_err(|error| {
         PublicationError {
             // SPEC §4.2 / T03: name the invalid typed field, never its value.
             reason: Some(format!("{} at {}", error.code, error.path)),
@@ -460,6 +465,23 @@ mod tests {
                 assert!(eligible(&inventory));
             }
         }
+    }
+
+    // T03 T68: SPEC R01, ADR 0038 amendment. A profile for an engine this
+    // release does not know is skipped, not refused for lacking this release's
+    // typed fields, when the publication carries no `resource_policy`.
+    #[test]
+    fn an_unknown_engine_profile_does_not_refuse_a_publication_without_resource_policy() {
+        let lab = Hosts::new();
+        let mut source = document(json!({}));
+        source["runtime_profiles"] = json!({
+            "registered": historical_registered_profile(),
+            "later": {"engine": "later-engine", "build_fingerprint": "later-build-1"},
+        });
+        source.as_object_mut().unwrap().remove("resource_policy");
+        let inventory = historical_profile_inventory(&source);
+        let verdict = publish(&lab.state, &lab.hosts[0], &inventory);
+        assert!(verdict.is_ok(), "{verdict:?}");
     }
 
     // T03 T34: SPEC §§4.2, 8.1, 12. Incomplete runtime profiles are refused
