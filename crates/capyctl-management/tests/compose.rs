@@ -2077,15 +2077,19 @@ async fn grant_refusal_and_stream_open_rates_are_independent_and_per_permission(
     }
 }
 
-// T61 / ADR 0046 security follow-up L5: the ninth status read in a second
-// cannot reach the snapshot; other grants and admin retain their own capacity.
+// T61 / ADR 0046 security follow-up L5: a status read past the eighth in a
+// second cannot reach the snapshot; other grants and admin retain their own
+// capacity. Issue #416: nine reads need not land inside one real second on a
+// loaded machine, so the grant polls until refused instead of assuming that
+// the ninth is. The limiter's own tests fix the exact window on a given clock.
 #[tokio::test]
 async fn grant_status_read_rate_is_per_grant_and_does_not_throttle_admin() {
     let roles = roles().await;
     for router in [&roles.standalone, &roles.server] {
         let issued = desktop_grant(router, "read", "poller").await;
         let token = issued["token"].as_str().unwrap();
-        for _ in 0..8 {
+        let mut accepted = 0;
+        let refused = loop {
             let response = from(router, "127.0.0.1:50000")
                 .oneshot(desktop_request(
                     "GET",
@@ -2095,18 +2099,14 @@ async fn grant_status_read_rate_is_per_grant_and_does_not_throttle_admin() {
                 ))
                 .await
                 .unwrap();
-            assert_eq!(response.status(), 200);
-        }
-        let response = from(router, "127.0.0.1:50000")
-            .oneshot(desktop_request(
-                "GET",
-                "/management/v1/desktop/status",
-                token,
-                "",
-            ))
-            .await
-            .unwrap();
-        let (status, body) = value(response).await;
+            if response.status() != 200 {
+                break response;
+            }
+            accepted += 1;
+            assert!(accepted < 400, "a polling grant was never refused");
+        };
+        assert!(accepted >= 8, "refused after {accepted} reads");
+        let (status, body) = value(refused).await;
         assert_eq!(status, 429);
         assert_eq!(body["error"]["code"], "queue_full");
         assert_eq!(body["error"]["retryable"], true);
