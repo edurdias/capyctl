@@ -1473,11 +1473,14 @@ override them.
 These are library settings, not a network sandbox. The local source must
 already contain all files the model needs, including `config.json`, its
 tokenizer and any processor or template. For vLLM and SGLang, CapyCTL checks
-before launch that a local checkpoint directory contains `config.json` and at
-least one tokenizer file (`tokenizer.json`, `tokenizer_config.json`,
-`tokenizer.model`, `spiece.model`, `vocab.json`, `tekken.json` or
-`sentencepiece.bpe.model`) and refuses by name if either is missing—for
-example, in a partial `model.source.huggingface.files` recipe.
+before launch that a local checkpoint directory contains a config file
+(`config.json`, or `params.json` for Mistral-format checkpoints) and at least
+one tokenizer vocabulary file (`tokenizer.json`, `tokenizer.model`,
+`tokenizer.model.v3`, `tekken.json`, `spiece.model`,
+`sentencepiece.bpe.model`, `vocab.json`, `vocab.txt`, `tiktoken.model` or
+`qwen.tiktoken`) and refuses by name if either is missing—for example, in a
+partial `model.source.huggingface.files` recipe. `tokenizer_config.json` alone
+does not count, because it holds no vocabulary.
 
 ## Variables CapyCTL sets for engines
 

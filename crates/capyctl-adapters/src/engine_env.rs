@@ -73,6 +73,10 @@ const TOKENIZER_FILES: &[&str] = &[
     "vocab.json",
     "vocab.txt",
     "tiktoken.model",
+    // Qwen's first-generation checkpoints (for example Qwen/Qwen-7B) ship
+    // their vocabulary under this name, loaded by the repository's own
+    // tokenizer class.
+    "qwen.tiktoken",
 ];
 
 /// Which files [`check_local_hf_source`] requires in a local checkpoint
@@ -815,8 +819,14 @@ mod tests {
         assert!(msg.contains("the source lacks a tokenizer file"), "{msg}");
         std::fs::remove_file(&tok_cfg).unwrap();
 
-        // Adding any recognized tokenizer file (including WordPiece vocab.txt) satisfies the check.
-        for name in ["tokenizer.json", "tokenizer.model", "vocab.txt"] {
+        // Adding any recognized tokenizer file (including WordPiece vocab.txt
+        // and Qwen's `qwen.tiktoken`) satisfies the check.
+        for name in [
+            "tokenizer.json",
+            "tokenizer.model",
+            "vocab.txt",
+            "qwen.tiktoken",
+        ] {
             let file = root.path().join(name);
             std::fs::write(&file, "{}").unwrap();
             check_local_hf_source(path, LocalHfSourceCheck::TARGET).unwrap();
