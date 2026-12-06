@@ -1198,7 +1198,7 @@ fn long_form_device_budgets_get_the_remedy_without_device_claims() {
     let active = json!({
         "allocations": [
             {"domain": "gpu0", "bytes": "7GiB", "host_kv_bytes": "0B"},
-            {"domain": "system", "bytes": "12GiB", "host_kv_bytes": "0B"}
+            {"domain": "system", "bytes": "8GiB", "host_kv_bytes": "0B"}
         ],
         "devices": [],
     });
@@ -1311,8 +1311,8 @@ fn declared_placement_preserves_unified_and_device_accounting() {
     }
 }
 
-// T42 T26 #337: on an 8-GiB card a known 17-GiB model cannot fit the
-// declared 7-GiB GPU allocation. CPU placement changes the remedy, not sizing.
+// T42 T26 #337: on an 8-GiB card a known 17-GiB model cannot fit an
+// impossible total budget or a memory-only declaration without resources.ram.
 // All four existing whole-model failure sites have semantic coverage.
 #[test]
 fn known_device_whole_model_failures_name_the_custom_engine_remedy() {
@@ -1323,7 +1323,7 @@ fn known_device_whole_model_failures_name_the_custom_engine_remedy() {
     host["resource_policy"]["domains"]["gpu0"]["free_reserve"] = json!("1GiB");
     for (budget, path, failure, weights) in [
         (
-            json!({"resources": {"gpu": "7GiB", "ram": "12GiB"}}),
+            json!({"resources": {"gpu": "7GiB", "ram": "8GiB"}}),
             "resources",
             "weights fill the declared Ready allocation",
             17 * GIB,
@@ -1487,6 +1487,7 @@ fn no_cpu_placement_values_keep_the_whole_model_budget_remedy() {
             );
         }
     }
+    deployment["resources"] = json!({"gpu": "7GiB", "ram": "8GiB"});
     deployment["engine_config"]["llamacpp"] = json!({"n_gpu_layers": 999});
     let uncertain = resolve_effective_with_checkpoint(&deployment, &host, facts).unwrap_err();
     assert!(uncertain.detail.contains("Raise the GPU budget"));
@@ -1505,7 +1506,7 @@ fn provisional_measurement_recodes_only_existing_snapshot_sizing_failures() {
         json!({"llamacpp": {"n_gpu_layers": 20}}),
     ] {
         let mut placed = deployment.clone();
-        placed["resources"] = json!({"gpu": "7GiB", "ram": "12GiB"});
+        placed["resources"] = json!({"gpu": "7GiB", "ram": "8GiB"});
         placed["engine_config"]
             .as_object_mut()
             .unwrap()
@@ -1678,4 +1679,164 @@ fn the_host_measures_the_files_the_deployment_names() {
         .unwrap()
         .reason()
         .contains("n_gpu_layers 99"));
+}
+
+// T42 T26 #337: an explicitly declared CPU-offloaded discrete llama.cpp layout
+// (e.g. a 17 GiB GGUF with resources: {gpu: 7GiB, ram: 12GiB} and CPU/tensor
+// offload) is bounded by the combined GPU+RAM Ready allocation rather than
+// asserting all checkpoint weights are GPU-resident, while preserving
+// calculable KV bounds, impossible combined-budget refusals, non-offloaded
+// GPU-only refusals, and checkpoint identity/loader facts.
+#[test]
+fn explicitly_budgeted_cpu_offload_discrete_layout_uses_combined_weight_budget() {
+    use capyctl_config::context_fit::llamacpp::weights_leave_gpu;
+
+    let (deployment, mut host) = fixture();
+    discrete(&mut host);
+    host["resource_policy"]["domains"]["gpu0"]["managed_limit"] = json!("7GiB");
+    host["resource_policy"]["domains"]["gpu0"]["free_reserve"] = json!("1GiB");
+
+    // 1. 17 GiB GGUF with gpu: 7GiB, ram: 12GiB, explicit KV 1GiB, and CPU offload.
+    let unknowable = facts(
+        17 * GIB,
+        17 * GIB,
+        GgufKv::Refused(GgufKvRefusal::SlidingWindow),
+    );
+    for placement in [
+        json!({"extra_args": ["--override-tensor", "exps=CPU"], "accept_extra_args": true}),
+        json!({"extra_args": ["--cpu-moe"], "accept_extra_args": true}),
+        json!({"extra_args": ["--n-cpu-moe", "4"], "accept_extra_args": true}),
+        json!({"extra_args": ["--n-cpu-ffn", "4"], "accept_extra_args": true}),
+        json!({"llamacpp": {"n_gpu_layers": 20}}),
+        json!({"llamacpp": {"n_gpu_layers": 0}}),
+    ] {
+        let mut placed = deployment.clone();
+        placed["resources"] = json!({"gpu": "7GiB", "ram": "12GiB"});
+        placed["engine_config"]["memory"] = json!({"kv_cache": "1GiB"});
+        placed["engine_config"]
+            .as_object_mut()
+            .unwrap()
+            .extend(placement.as_object().unwrap().clone());
+        let effective = resolve_effective_with_checkpoint(&placed, &host, unknowable).unwrap();
+        let mem = memory(&effective);
+        assert_eq!(mem.request_bytes, 7 * GIB);
+        assert_eq!(mem.kv_cache_bytes, GIB);
+        assert_eq!(mem.weights_bytes, Some(17 * GIB));
+        assert_eq!(mem.checkpoint_weights_bytes(), Some(17 * GIB));
+        assert_eq!(phase_bytes(&effective)[1], vec![7 * GIB, 12 * GIB]);
+        let snapshot = serde_json::to_string(&effective).unwrap();
+        assert_eq!(decode_effective_snapshot(&snapshot).unwrap(), effective);
+        assert_eq!(
+            resolve_snapshot_with_checkpoint(&snapshot, unknowable).unwrap(),
+            effective
+        );
+    }
+
+    // 2. Calculable KV bound is still enforced when KV stays on GPU.
+    let mut tensor_offload = deployment.clone();
+    tensor_offload["resources"] = json!({"gpu": "7GiB", "ram": "12GiB"});
+    tensor_offload["engine_config"]["accept_extra_args"] = json!(true);
+    tensor_offload["engine_config"]["extra_args"] = json!(["--override-tensor", "exps=CPU"]);
+    // dense() requires 4 GiB KV; combined 19 GiB - 17 GiB leaves only 2 GiB.
+    let err = resolve_effective_with_checkpoint(
+        &tensor_offload,
+        &host,
+        facts(17 * GIB, 17 * GIB, dense()),
+    )
+    .unwrap_err();
+    assert_eq!(err.path, "resources", "{err}");
+    assert!(err.detail.contains(&KV.to_string()), "{err}");
+    // Explicit 1 GiB KV is also refused against the 4 GiB calculable KV.
+    let mut small_kv = tensor_offload.clone();
+    small_kv["engine_config"]["memory"] = json!({"kv_cache": "1GiB"});
+    let err =
+        resolve_effective_with_checkpoint(&small_kv, &host, facts(17 * GIB, 17 * GIB, dense()))
+            .unwrap_err();
+    assert_eq!(err.path, "engine_config.memory.kv_cache", "{err}");
+    assert!(err.detail.contains(&KV.to_string()), "{err}");
+    // Raising RAM to 14 GiB gives 21 GiB - 17 GiB = 4 GiB == KV, which fits.
+    let mut enough_ram = tensor_offload.clone();
+    enough_ram["resources"] = json!({"gpu": "7GiB", "ram": "14GiB"});
+    let effective =
+        resolve_effective_with_checkpoint(&enough_ram, &host, facts(17 * GIB, 17 * GIB, dense()))
+            .unwrap();
+    assert_eq!(memory(&effective).request_bytes, 7 * GIB);
+    assert_eq!(memory(&effective).kv_cache_bytes, KV);
+
+    // 3. Impossible combined GPU+RAM budgets are still refused.
+    let mut too_small_combined = tensor_offload.clone();
+    too_small_combined["resources"] = json!({"gpu": "7GiB", "ram": "8GiB"});
+    let err =
+        resolve_effective_with_checkpoint(&too_small_combined, &host, unknowable).unwrap_err();
+    assert_eq!(err.code, ConfigErrorCode::LlamacppSplitMemoryUnsupported);
+    assert_eq!(err.path, "resources");
+
+    let mut weights_plus_kv_too_large = tensor_offload.clone();
+    weights_plus_kv_too_large["resources"] = json!({"gpu": "7GiB", "ram": "10GiB"});
+    weights_plus_kv_too_large["engine_config"]["memory"] = json!({"kv_cache": "1GiB"});
+    let err = resolve_effective_with_checkpoint(&weights_plus_kv_too_large, &host, unknowable)
+        .unwrap_err();
+    assert_eq!(err.code, ConfigErrorCode::LlamacppSplitMemoryUnsupported);
+    assert_eq!(err.path, "engine_config.memory");
+
+    // 4. Non-offloaded GPU-only layouts (and --no-kv-offload alone) still refuse
+    //    when weights exceed the GPU allocation.
+    for no_weight_offload in [
+        json!({}),
+        json!({"llamacpp": {"n_gpu_layers": "all"}}),
+        json!({"extra_args": ["--n-cpu-moe", "0"], "accept_extra_args": true}),
+        json!({"extra_args": ["--n-cpu-ffn", "0"], "accept_extra_args": true}),
+        json!({"extra_args": ["--override-tensor", "exps=CUDA0"], "accept_extra_args": true}),
+        json!({"extra_args": ["--no-kv-offload"], "accept_extra_args": true}),
+    ] {
+        let mut gpu_only = deployment.clone();
+        gpu_only["resources"] = json!({"gpu": "7GiB", "ram": "12GiB"});
+        gpu_only["engine_config"]["memory"] = json!({"kv_cache": "1GiB"});
+        gpu_only["engine_config"]
+            .as_object_mut()
+            .unwrap()
+            .extend(no_weight_offload.as_object().unwrap().clone());
+        let err = resolve_effective_with_checkpoint(&gpu_only, &host, unknowable).unwrap_err();
+        assert!(
+            err.detail.contains("weights plus the KV cache exceed"),
+            "{err}"
+        );
+    }
+
+    // 5. context_fit::llamacpp::weights_leave_gpu classification checks.
+    assert!(weights_leave_gpu(LlamacppGpuLayers::Count(0), &[]));
+    assert!(weights_leave_gpu(LlamacppGpuLayers::Count(20), &[]));
+    assert!(weights_leave_gpu(
+        LlamacppGpuLayers::All,
+        &["--cpu-moe".into()]
+    ));
+    assert!(weights_leave_gpu(
+        LlamacppGpuLayers::All,
+        &["--n-cpu-moe".into(), "4".into()]
+    ));
+    assert!(weights_leave_gpu(
+        LlamacppGpuLayers::All,
+        &["--n-cpu-ffn".into(), "4".into()]
+    ));
+    assert!(weights_leave_gpu(
+        LlamacppGpuLayers::All,
+        &["--override-tensor".into(), "exps=CPU".into()]
+    ));
+    assert!(!weights_leave_gpu(LlamacppGpuLayers::All, &[]));
+    assert!(!weights_leave_gpu(
+        LlamacppGpuLayers::All,
+        &["--n-cpu-moe".into(), "0".into()]
+    ));
+    assert!(!weights_leave_gpu(
+        LlamacppGpuLayers::All,
+        &["--n-cpu-ffn".into(), "0".into()]
+    ));
+    assert!(!weights_leave_gpu(
+        LlamacppGpuLayers::All,
+        &["--override-tensor".into(), "exps=CUDA0".into()]
+    ));
+    assert!(!weights_leave_gpu(
+        LlamacppGpuLayers::All,
+        &["--no-kv-offload".into()]
+    ));
 }
