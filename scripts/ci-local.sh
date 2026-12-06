@@ -2,6 +2,8 @@
 # Run CI "CPU checks" locally, plus the state-preflight integration target,
 # in CI's shape (4 cores, 16 GB when systemd-run is usable, pinned fixtures).
 # --deep adds the other integration suites, unlimited by default; --ci-shape limits them too.
+# Its two steps together cover the workspace once: `core` runs the core packages
+# with four test threads, `workspace` runs every other package.
 #
 # Usage: scripts/ci-local.sh [--deep] [--ci-shape] [--no-limits] [--only STEP] [--list]
 set -euo pipefail
@@ -176,7 +178,15 @@ step_unit() {
 step_core() {
   deep_limited cargo test "${CORE_PKGS[@]}" --all-targets --no-fail-fast --locked -- --test-threads=4
 }
-step_workspace() { deep_limited cargo test --workspace --all-targets --no-fail-fast --locked; }
+# The core packages already ran in `core`; running them again here doubled the
+# deep gate's test time without adding coverage.
+step_workspace() {
+  local excluded=() arg
+  for arg in "${CORE_PKGS[@]}"; do
+    [ "$arg" = -p ] || excluded+=(--exclude "$arg")
+  done
+  deep_limited cargo test --workspace "${excluded[@]}" --all-targets --no-fail-fast --locked
+}
 step_runtime() {
   local archive="$cache_dir/torch_memory_saver-0.0.9.post1.tar.gz"
   fetch_verified "$TMS_URL" "$TMS_SHA" "$archive"
