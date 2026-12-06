@@ -66,7 +66,10 @@ fn start(state: &Path) -> Guarded {
 }
 
 fn start_command(mut command: Command) -> Guarded {
-    command.stdout(Stdio::piped()).stderr(Stdio::inherit());
+    command
+        .arg("--json")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
     let mut child = Guarded::spawn(&mut command);
     let output = child.child().stdout.take().unwrap();
     let (sent, received) = mpsc::channel();
@@ -391,7 +394,11 @@ fn legacy_registration_pair_is_copied_only_by_the_owner() {
     let root = support::safe_state_dir();
     let state = root.path().join("state");
     let legacy = state.join("legacy/capyctl");
-    fs::create_dir_all(&legacy).unwrap();
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&legacy)
+        .unwrap();
     let built_in =
         b"# capyctl-document-revision: 7\nschema_version: 1\nkind: engines\nruntime_profiles: {}\n";
     let custom = b"# capyctl-document-revision: 9\nschema_version: 1\nkind: custom_engines\nruntime_profiles: {}\n";
