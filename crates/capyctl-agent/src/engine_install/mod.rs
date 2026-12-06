@@ -1302,10 +1302,23 @@ impl Worker {
                 }
             } else if let Some(identity) = &job.process {
                 if identity.matches() {
-                    process::kill_owned_group(identity)?;
-                    let deadline = Instant::now() + Duration::from_secs(2);
-                    while process::group_present(identity.pid)? && Instant::now() < deadline {
-                        std::thread::sleep(Duration::from_millis(25));
+                    match process::kill_owned_group(identity) {
+                        Ok(()) => {
+                            let deadline = Instant::now() + Duration::from_secs(2);
+                            while process::group_present(identity.pid)? && Instant::now() < deadline
+                            {
+                                std::thread::sleep(Duration::from_millis(25));
+                            }
+                        }
+                        // ADR 0044 §4, issue #417: the leader can exit between
+                        // the check above and the signal, and its group can be
+                        // gone by the time the signal is sent (ESRCH).
+                        // Ownership is then unproven or nothing was signalled;
+                        // whether the group is gone is decided below, which
+                        // keeps the charge while any of it remains.
+                        Err(Error::Refused(code)) if code == "process_ownership_unknown" => {}
+                        Err(Error::Io(error)) if error.raw_os_error() == Some(libc::ESRCH) => {}
+                        Err(error) => return Err(error),
                     }
                 }
             }
