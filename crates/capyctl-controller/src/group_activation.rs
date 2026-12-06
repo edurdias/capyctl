@@ -742,6 +742,15 @@ async fn activate(
                 &measured.other_weight_files_json,
             );
         }
+        if !measured.excluded_weight_files_json.is_empty() {
+            let _ = o.store().note_checkpoint_excluded_weights(
+                o.session(),
+                &fence.deployment_id,
+                fence.revision,
+                &head_host,
+                &measured.excluded_weight_files_json,
+            );
+        }
         Ok(outcome)
     })?;
     match recorded {

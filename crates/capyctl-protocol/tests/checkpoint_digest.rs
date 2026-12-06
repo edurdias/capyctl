@@ -139,6 +139,7 @@ fn evidence(state: &str, digest: &str) -> pb::CheckpointDigestEvidence {
         kv_bytes_per_token: 0,
         pool_context_tokens: 0,
         other_weight_files_json: String::new(),
+        excluded_weight_files_json: String::new(),
     }
 }
 

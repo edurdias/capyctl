@@ -1102,8 +1102,8 @@ impl Store {
             })
         })?;
         let mut deployments = deployments;
-        let digests = budget.read(&tx, "SELECT c.deployment_id,c.state,c.host_id,c.expected,c.digest,c.weights_bytes,c.provisional,c.diagnostic,c.state_slot_bytes,c.provenance FROM checkpoint_digests c JOIN deployments d ON d.id=c.deployment_id AND d.revision=c.revision ORDER BY c.deployment_id", |r| {
-            use crate::checkpoint_digests::{CheckpointDigest, DigestState};
+        let digests = budget.read(&tx, "SELECT c.deployment_id,c.state,c.host_id,c.expected,c.digest,c.weights_bytes,c.provisional,c.diagnostic,c.state_slot_bytes,c.provenance,c.excluded_weight_files_json FROM checkpoint_digests c JOIN deployments d ON d.id=c.deployment_id AND d.revision=c.revision ORDER BY c.deployment_id", |r| {
+            use crate::checkpoint_digests::{parse_excluded_weight_files, CheckpointDigest, DigestState};
             let state = match r.get::<_, String>(1)?.as_str() {
                 "pending" => DigestState::Pending,
                 "recorded" => DigestState::Recorded,
@@ -1124,10 +1124,15 @@ impl Store {
                         .ok_or(SnapshotError::CorruptData)?,
                 ),
             };
+            let excluded_weight_files = r
+                .get::<_, Option<String>>(10)?
+                .as_deref()
+                .and_then(parse_excluded_weight_files)
+                .filter(|files| files.file_count > 0);
             Ok((r.get::<_, String>(0)?, CheckpointDigest {
                 state, host_id: r.get(2)?, expected: r.get(3)?, digest: r.get(4)?, weights_bytes: weights,
                 state_slot_bytes: state_slot, provisional: boolean(r, 6)?, diagnostic: r.get(7)?,
-                provenance,
+                provenance, excluded_weight_files,
             }))
         })?;
         // ADR 0014 amendment A1: read per deployment in this transaction.

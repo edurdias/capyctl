@@ -1256,7 +1256,7 @@ fn indexes_larger_than_one_mib_keep_only_unique_shard_names() {
     assert!(std::fs::metadata(index).unwrap().len() > 1 << 20);
     let opened = open_checkpoint(&store.root, &checkpoint, Confinement::OwnRootOutside).unwrap();
     let walked = walk(&opened).unwrap();
-    assert_eq!(indexed_shards(&walked).unwrap().len(), 1);
+    assert_eq!(parse_root_index(&walked).unwrap().shards.len(), 1);
     assert_eq!(
         CheckpointVerifier::in_memory()
             .size(&store.root, &checkpoint)
@@ -1303,4 +1303,187 @@ fn sizing_notice_labels_the_whole_source_and_deployment() {
     assert_eq!(line, "Checkpoint sizing for example: 90 counted checkpoint/drafter weight bytes; whole source outside root index: 2 files (40 bytes)");
     assert!(!line.contains('\n'));
     assert!(line.len() < 256);
+}
+
+fn fake_safetensors(tensors: &[&str], with_metadata: bool) -> Vec<u8> {
+    let mut header = serde_json::Map::new();
+    if with_metadata {
+        header.insert("__metadata__".into(), serde_json::json!({"format": "pt"}));
+    }
+    let mut offset = 0usize;
+    for name in tensors {
+        header.insert(
+            (*name).into(),
+            serde_json::json!({
+                "dtype": "F16",
+                "shape": [2],
+                "data_offsets": [offset, offset + 4],
+            }),
+        );
+        offset += 4;
+    }
+    let header_bytes = serde_json::to_vec(&header).unwrap();
+    let mut out = Vec::with_capacity(8 + header_bytes.len() + offset);
+    out.extend_from_slice(&(header_bytes.len() as u64).to_le_bytes());
+    out.extend_from_slice(&header_bytes);
+    out.resize(out.len() + offset, 0u8);
+    out
+}
+
+#[test]
+fn narrowing_excludes_proven_copy_and_preserves_digest_and_total_bytes() {
+    let store = Store::new();
+    let checkpoint = store.root.join("proven-copy");
+    std::fs::create_dir_all(checkpoint.join("original")).unwrap();
+    let shard = fake_safetensors(&["model.embed.weight", "model.norm.weight"], true);
+    let copy = fake_safetensors(&["model.embed.weight", "model.norm.weight"], true);
+    let index = serde_json::json!({
+        "weight_map": {
+            "model.embed.weight": "model-00001-of-00001.safetensors",
+            "model.norm.weight": "model-00001-of-00001.safetensors"
+        }
+    })
+    .to_string();
+    std::fs::write(checkpoint.join("model.safetensors.index.json"), &index).unwrap();
+    std::fs::write(checkpoint.join("model-00001-of-00001.safetensors"), &shard).unwrap();
+    std::fs::write(checkpoint.join("original/model.safetensors"), &copy).unwrap();
+
+    let verifier = CheckpointVerifier::in_memory();
+    let (full, _) = verifier
+        .measure_declared_with_narrowing(&store.root, &checkpoint, None, false)
+        .unwrap();
+    let (narrowed, diag) = verifier
+        .measure_declared_with_narrowing(&store.root, &checkpoint, None, true)
+        .unwrap();
+
+    // Digest and total disk accounting are unchanged.
+    assert_eq!(narrowed.manifest.digest, full.manifest.digest);
+    assert_eq!(narrowed.manifest.total_bytes, full.manifest.total_bytes);
+    assert_eq!(narrowed.manifest.entries.len(), full.manifest.entries.len());
+
+    // Proven copy is excluded from loader weight bytes and surfaced in excluded_weight_files.
+    assert_eq!(
+        full.manifest.weights_bytes,
+        (shard.len() + copy.len()) as i64
+    );
+    assert_eq!(narrowed.manifest.weights_bytes, shard.len() as i64);
+    assert_eq!(diag.excluded_weight_files.file_count, 1);
+    assert_eq!(diag.excluded_weight_files.total_bytes, copy.len() as u64);
+    assert_eq!(
+        diag.excluded_weight_files.files,
+        vec![OtherWeightFile {
+            path: "original/model.safetensors".into(),
+            bytes: copy.len() as u64,
+        }]
+    );
+    assert_eq!(diag.other_weight_files.file_count, 0);
+
+    // Size-only path agrees with measure path.
+    let (sized, size_diag) = verifier
+        .size_with_narrowing(&store.root, &checkpoint, true)
+        .unwrap();
+    assert_eq!(sized.weights_bytes, shard.len() as i64);
+    assert_eq!(sized.total_bytes, full.manifest.total_bytes);
+    assert_eq!(size_diag.excluded_weight_files, diag.excluded_weight_files);
+}
+
+#[test]
+fn narrowing_keeps_mtp_and_unprovable_files_counted() {
+    let store = Store::new();
+    let checkpoint = store.root.join("mtp-and-bin");
+    std::fs::create_dir_all(checkpoint.join("metal")).unwrap();
+    let shard = fake_safetensors(&["model.embed.weight"], false);
+    let mtp = fake_safetensors(&["mtp.layers.0.weight"], false);
+    let bin = vec![1u8; 64];
+    let index = serde_json::json!({
+        "weight_map": {
+            "model.embed.weight": "model-00001-of-00001.safetensors"
+        }
+    })
+    .to_string();
+    std::fs::write(checkpoint.join("model.safetensors.index.json"), &index).unwrap();
+    std::fs::write(checkpoint.join("model-00001-of-00001.safetensors"), &shard).unwrap();
+    std::fs::write(checkpoint.join("mtp.safetensors"), &mtp).unwrap();
+    std::fs::write(checkpoint.join("metal/model.bin"), &bin).unwrap();
+
+    let (size, diag) = CheckpointVerifier::in_memory()
+        .size_with_narrowing(&store.root, &checkpoint, true)
+        .unwrap();
+    assert_eq!(
+        size.weights_bytes,
+        (shard.len() + mtp.len() + bin.len()) as i64
+    );
+    assert_eq!(diag.excluded_weight_files.file_count, 0);
+    assert_eq!(diag.other_weight_files.file_count, 2);
+}
+
+#[test]
+fn narrowing_is_disabled_when_consolidated_file_is_present() {
+    let store = Store::new();
+    let checkpoint = store.root.join("consolidated-present");
+    std::fs::create_dir_all(checkpoint.join("original")).unwrap();
+    let shard = fake_safetensors(&["model.embed.weight"], false);
+    let copy = fake_safetensors(&["model.embed.weight"], false);
+    let consolidated = fake_safetensors(&["model.embed.weight"], false);
+    let index = serde_json::json!({
+        "weight_map": {
+            "model.embed.weight": "model-00001-of-00001.safetensors"
+        }
+    })
+    .to_string();
+    std::fs::write(checkpoint.join("model.safetensors.index.json"), &index).unwrap();
+    std::fs::write(checkpoint.join("model-00001-of-00001.safetensors"), &shard).unwrap();
+    std::fs::write(checkpoint.join("original/model.safetensors"), &copy).unwrap();
+    std::fs::write(
+        checkpoint.join("consolidated.00.safetensors"),
+        &consolidated,
+    )
+    .unwrap();
+
+    let (size, diag) = CheckpointVerifier::in_memory()
+        .size_with_narrowing(&store.root, &checkpoint, true)
+        .unwrap();
+    assert_eq!(
+        size.weights_bytes,
+        (shard.len() + copy.len() + consolidated.len()) as i64
+    );
+    assert_eq!(diag.excluded_weight_files.file_count, 0);
+    assert_eq!(diag.other_weight_files.file_count, 2);
+}
+
+#[test]
+fn narrowing_fails_closed_on_corrupt_truncated_and_empty_tensor_headers() {
+    let store = Store::new();
+    let checkpoint = store.root.join("malformed-headers");
+    std::fs::create_dir_all(checkpoint.join("bad")).unwrap();
+    let shard = fake_safetensors(&["model.embed.weight"], false);
+    let empty_tensors = fake_safetensors(&[], true);
+    let truncated = 100u64.to_le_bytes().to_vec(); // claims 100-byte header, has 0
+    let corrupt_json = {
+        let bad = b"{not valid json";
+        let mut v = (bad.len() as u64).to_le_bytes().to_vec();
+        v.extend_from_slice(bad);
+        v
+    };
+    let index = serde_json::json!({
+        "weight_map": {
+            "model.embed.weight": "model-00001-of-00001.safetensors"
+        }
+    })
+    .to_string();
+    std::fs::write(checkpoint.join("model.safetensors.index.json"), &index).unwrap();
+    std::fs::write(checkpoint.join("model-00001-of-00001.safetensors"), &shard).unwrap();
+    std::fs::write(checkpoint.join("bad/empty.safetensors"), &empty_tensors).unwrap();
+    std::fs::write(checkpoint.join("bad/truncated.safetensors"), &truncated).unwrap();
+    std::fs::write(checkpoint.join("bad/corrupt.safetensors"), &corrupt_json).unwrap();
+
+    let (size, diag) = CheckpointVerifier::in_memory()
+        .size_with_narrowing(&store.root, &checkpoint, true)
+        .unwrap();
+    assert_eq!(
+        size.weights_bytes,
+        (shard.len() + empty_tensors.len() + truncated.len() + corrupt_json.len()) as i64
+    );
+    assert_eq!(diag.excluded_weight_files.file_count, 0);
+    assert_eq!(diag.other_weight_files.file_count, 3);
 }

@@ -200,6 +200,53 @@ impl DigestState {
     }
 }
 
+/// #332: proven exact-copy safetensors files excluded from loader weight sizing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExcludedWeightFiles {
+    pub file_count: u64,
+    pub total_bytes: u64,
+    pub files: Vec<ExcludedWeightFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExcludedWeightFile {
+    pub path: String,
+    pub bytes: u64,
+}
+
+pub(crate) fn parse_excluded_weight_files(json: &str) -> Option<ExcludedWeightFiles> {
+    if json.len() > 4096 {
+        return None;
+    }
+    let mut evidence: ExcludedWeightFiles = serde_json::from_str(json).ok()?;
+    evidence
+        .files
+        .sort_unstable_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
+    let listed_bytes = evidence
+        .files
+        .iter()
+        .try_fold(0u64, |sum, file| sum.checked_add(file.bytes))?;
+    (evidence.files.len() <= 16
+        && evidence.file_count >= evidence.files.len() as u64
+        && evidence.total_bytes >= listed_bytes
+        && (evidence.file_count > 0 || evidence.total_bytes == 0)
+        && evidence.files.iter().all(|file| {
+            !file.path.is_empty()
+                && file.path.len() <= 256
+                && file
+                    .path
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-/+=@".contains(&byte))
+                && file
+                    .path
+                    .split('/')
+                    .all(|part| !part.is_empty() && part != "." && part != "..")
+        }))
+    .then_some(evidence)
+}
+
 /// Bounded transient evidence, never an input to checkpoint accounting.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -329,6 +376,10 @@ pub struct CheckpointDigest {
     /// digest is stored. Status shows it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provenance: Option<DigestProvenance>,
+    /// #332: non-indexed safetensors files proven to be exact copies of the
+    /// indexed set and excluded from `weights_bytes`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excluded_weight_files: Option<ExcludedWeightFiles>,
 }
 
 /// A current revision whose digest a host must still measure.
@@ -469,7 +520,7 @@ fn closed_refusal(text: &str) -> bool {
 }
 
 /// One stored row: state, host, expected, digest, weights, provisional,
-/// diagnostic, state slot, provenance.
+/// diagnostic, state slot, provenance, excluded weight files JSON.
 type StoredRow = (
     String,
     String,
@@ -480,14 +531,15 @@ type StoredRow = (
     Option<String>,
     Option<i64>,
     Option<String>,
+    Option<String>,
 );
 
 fn read(tx: &Transaction<'_>, deployment: &str, revision: i64) -> Result<Option<CheckpointDigest>> {
     let row: Option<StoredRow> = tx
         .query_row(
-            "SELECT state,host_id,expected,digest,weights_bytes,provisional,diagnostic,state_slot_bytes,provenance FROM checkpoint_digests WHERE deployment_id=?1 AND revision=?2",
+            "SELECT state,host_id,expected,digest,weights_bytes,provisional,diagnostic,state_slot_bytes,provenance,excluded_weight_files_json FROM checkpoint_digests WHERE deployment_id=?1 AND revision=?2",
             params![deployment, revision],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)),
         )
         .optional()?;
     row.map(
@@ -501,6 +553,7 @@ fn read(tx: &Transaction<'_>, deployment: &str, revision: i64) -> Result<Option<
             diagnostic,
             state_slot_bytes,
             provenance,
+            excluded_weight_files_json,
         )| {
             Ok(CheckpointDigest {
                 state: DigestState::parse(&state)?,
@@ -518,6 +571,10 @@ fn read(tx: &Transaction<'_>, deployment: &str, revision: i64) -> Result<Option<
                             .ok_or(CheckpointDigestError::CorruptStoredData)
                     })
                     .transpose()?,
+                excluded_weight_files: excluded_weight_files_json
+                    .as_deref()
+                    .and_then(parse_excluded_weight_files)
+                    .filter(|files| files.file_count > 0),
             })
         },
     )
@@ -643,6 +700,39 @@ impl crate::Store {
                 params![deployment, revision, host_id, digest, diagnostic],
             )?;
         }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// #332: record proven exact-copy safetensors files excluded from loader
+    /// weight sizing so status surfaces can show them.
+    #[allow(clippy::too_many_arguments)]
+    pub fn note_checkpoint_excluded_weights(
+        &self,
+        session: &CoordinatorSession,
+        deployment: &str,
+        revision: i64,
+        host_id: &str,
+        excluded_weight_files_json: &str,
+    ) -> Result<()> {
+        if excluded_weight_files_json.is_empty() {
+            return Ok(());
+        }
+        let Some(files) = parse_excluded_weight_files(excluded_weight_files_json) else {
+            return Ok(());
+        };
+        if files.file_count == 0 {
+            return Ok(());
+        }
+        let normalized =
+            serde_json::to_string(&files).map_err(|_| CheckpointDigestError::Invalid)?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        check_session(&tx, session).map_err(|_| CheckpointDigestError::StaleSession)?;
+        tx.execute(
+            "UPDATE checkpoint_digests SET excluded_weight_files_json=?4
+             WHERE deployment_id=?1 AND revision=?2 AND host_id=?3",
+            params![deployment, revision, host_id, normalized],
+        )?;
         tx.commit()?;
         Ok(())
     }

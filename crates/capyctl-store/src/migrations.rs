@@ -130,6 +130,9 @@ pub const MIGRATIONS: &[&str] = &[
     crate::desktop_grants::SCHEMA,
     // ADR 0050 / T62: named inference keys and their one-time default import.
     crate::schema::SCHEMA_INFERENCE_KEYS,
+    // #332: proven exact-copy safetensors files excluded from loader weight sizing.
+    "ALTER TABLE checkpoint_digests ADD COLUMN excluded_weight_files_json TEXT;
+     ALTER TABLE checkpoint_sizes ADD COLUMN excluded_weight_files_json TEXT;",
 ];
 
 /// The newest schema version this binary knows how to read and write.

@@ -418,6 +418,41 @@ fn the_raw_load_strategy_is_refused_with_or_without_sleep_mode() {
     }
 }
 
+#[test]
+fn weight_affecting_options_disable_checkpoint_narrowing() {
+    use capyctl_config::engine_policy::has_weight_affecting_option;
+    let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+
+    assert!(!has_weight_affecting_option(&s(&[])));
+    assert!(!has_weight_affecting_option(&s(&[
+        "--max-model-len",
+        "4096",
+        "--gpu-memory-utilization=0.9",
+    ])));
+
+    for affecting in [
+        &["--load-format", "pt"][..],
+        &["--load_format=safetensors"][..],
+        &["--enable-lora"][..],
+        &["--lora-modules", "a=/models/a"][..],
+        &["--lora-paths", "/models/a"][..],
+        &["--speculative-config", r#"{"method":"ngram"}"#][..],
+        &["--speculative-algorithm", "EAGLE"][..],
+        &["--speculative-draft-model-path", "/models/draft"][..],
+        &["--drafter", "/models/draft"][..],
+        &["--model-draft", "/models/draft.gguf"][..],
+        &["--mmproj", "/models/mmproj.gguf"][..],
+        // Unparseable arguments fail closed.
+        &["-f"][..],
+        &["positional"][..],
+    ] {
+        assert!(
+            has_weight_affecting_option(&s(affecting)),
+            "expected weight-affecting: {affecting:?}"
+        );
+    }
+}
+
 /// ADR 0014 §4 (amended 2026-10-07): a vLLM deployment may choose `eager` or
 /// `lazy`; any other loader, and the field under another engine family, is
 /// refused.

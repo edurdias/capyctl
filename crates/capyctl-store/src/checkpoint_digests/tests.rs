@@ -1248,3 +1248,33 @@ fn issue_332_layout_refusal_names_instance_weight_bytes_and_whole_source_files()
     assert!(!reason.contains("https://"));
     assert!(reason.len() <= 2048);
 }
+
+#[test]
+fn excluded_weight_files_are_recorded_and_surfaced_in_status() {
+    let (store, session, config, host) = setup();
+    let receipt = deploy(&store, &session, "excluded-copy", &config, &host);
+    let id = &receipt.deployment_id;
+    assert!(matches!(
+        store
+            .record_checkpoint_digest(&session, id, 1, "lab", DIGEST, 7, 2)
+            .unwrap(),
+        RecordOutcome::Recorded { .. }
+    ));
+    let excluded = json!({
+        "file_count": 1,
+        "total_bytes": 1234,
+        "files": [{"path": "original/model.safetensors", "bytes": 1234}]
+    });
+    store
+        .note_checkpoint_excluded_weights(&session, id, 1, "lab", &excluded.to_string())
+        .unwrap();
+    let record = store.checkpoint_digest(id, 1).unwrap().unwrap();
+    let surfaced = record
+        .excluded_weight_files
+        .expect("excluded files surfaced");
+    assert_eq!(surfaced.file_count, 1);
+    assert_eq!(surfaced.total_bytes, 1234);
+    assert_eq!(surfaced.files.len(), 1);
+    assert_eq!(surfaced.files[0].path, "original/model.safetensors");
+    assert_eq!(surfaced.files[0].bytes, 1234);
+}

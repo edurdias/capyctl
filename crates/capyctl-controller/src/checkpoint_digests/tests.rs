@@ -151,6 +151,7 @@ async fn the_supervisor_records_measurements_and_backs_off_after_refusals() {
         reachable: true,
         answer: Ok(Measured {
             other_weight_files_json: String::new(),
+            excluded_weight_files_json: String::new(),
             digest: digest.clone(),
             weights_bytes: 7,
             state_slot_bytes: None,
@@ -184,6 +185,7 @@ async fn a_recorded_digest_keeps_where_it_came_from() {
         reachable: true,
         answer: Ok(Measured {
             other_weight_files_json: String::new(),
+            excluded_weight_files_json: String::new(),
             digest: digest.clone(),
             weights_bytes: 7,
             state_slot_bytes: None,
@@ -206,6 +208,7 @@ async fn a_recorded_digest_keeps_where_it_came_from() {
         reachable: true,
         answer: Ok(Measured {
             other_weight_files_json: String::new(),
+            excluded_weight_files_json: String::new(),
             digest: digest.clone(),
             weights_bytes: 7,
             state_slot_bytes: None,
@@ -982,6 +985,7 @@ async fn a_legacy_wake_measures_and_records_the_digest_first() {
         async move {
             Ok(Measured {
                 other_weight_files_json: String::new(),
+                excluded_weight_files_json: String::new(),
                 digest,
                 weights_bytes: 7,
                 state_slot_bytes: None,
@@ -1050,6 +1054,7 @@ async fn a_legacy_wake_is_refused_on_mismatch_or_without_a_measurement() {
         || async {
             Ok(Measured {
                 other_weight_files_json: String::new(),
+                excluded_weight_files_json: String::new(),
                 digest: format!("sha256:{}", "2".repeat(64)),
                 weights_bytes: 7,
                 state_slot_bytes: None,
@@ -1087,6 +1092,7 @@ async fn a_first_placement_mismatch_is_refused_as_checkpoint_mismatch() {
         || async {
             Ok(Measured {
                 other_weight_files_json: String::new(),
+                excluded_weight_files_json: String::new(),
                 digest: format!("sha256:{}", "2".repeat(64)),
                 weights_bytes: 7,
                 state_slot_bytes: None,
@@ -1133,6 +1139,7 @@ async fn a_first_placement_mismatch_is_refused_as_checkpoint_mismatch() {
             async move {
                 Ok(Measured {
                     other_weight_files_json: String::new(),
+                    excluded_weight_files_json: String::new(),
                     digest,
                     weights_bytes: 7,
                     state_slot_bytes: None,
@@ -1335,6 +1342,7 @@ fn recording_an_unusable_measurement_preserves_the_source_aware_hint() {
         other_weight_files_json:
             r#"{"file_count":1,"total_bytes":900,"files":[{"path":"original.bin","bytes":900}]}"#
                 .into(),
+        excluded_weight_files_json: String::new(),
     };
     assert_eq!(
         record(

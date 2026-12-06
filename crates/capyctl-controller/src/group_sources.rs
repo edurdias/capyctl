@@ -44,6 +44,7 @@ pub struct Materialized {
     pub tables: Option<capyctl_domain::disk_tables::CheckpointTables>,
 
     pub other_weight_files_json: String,
+    pub excluded_weight_files_json: String,
 }
 
 /// Why one host has no verified copy.
@@ -279,6 +280,7 @@ impl SourceDriver for RemoteGroupSources {
             tables: measured.tables,
 
             other_weight_files_json: measured.other_weight_files_json,
+            excluded_weight_files_json: measured.excluded_weight_files_json,
         })
     }
 }
@@ -345,6 +347,7 @@ mod tests {
             tables: None,
 
             other_weight_files_json: String::new(),
+            excluded_weight_files_json: String::new(),
         }
     }
 

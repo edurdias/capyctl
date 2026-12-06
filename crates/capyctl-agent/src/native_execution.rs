@@ -1099,11 +1099,12 @@ impl NativeHostExecution {
             .map_err(|_| CheckpointError::InvalidRoot)?;
         // ADR 0014 §7 (amendment of 2026-10-08): a local source's declared
         // digest stands in for a full read only as this host's policy allows.
-        let verified = self.checkpoints.verify_declared(
+        let verified = self.checkpoints.verify_declared_with_narrowing(
             effective.checkpoint_store(),
             std::path::Path::new(checkpoint),
             &plan.checkpoint_digest,
             effective.model.trustable_declaration(),
+            allow_weight_narrowing_for_effective(effective),
         )?;
         // The same manifest yields the same weights; a plan naming others was
         // resolved against something else. ADR 0014 §5 amendment A6: the
@@ -1175,14 +1176,28 @@ impl NativeHostExecution {
             Ok((location, documents)) if plan.size_only => {
                 let checkpoints = self.checkpoints.clone();
                 let sized = tokio::task::spawn_blocking(move || {
-                    let (size, report) = checkpoints
-                        .size_with_diagnostics(&location.model_store, &location.checkpoint)?;
+                    let allow_narrowing =
+                        documents.allow_weight_narrowing(location.drafter.is_some());
+                    let (size, diagnostics) = checkpoints.size_with_narrowing(
+                        &location.model_store,
+                        &location.checkpoint,
+                        allow_narrowing,
+                    )?;
                     let weights = with_drafter(&checkpoints, &location, size.weights_bytes)?;
                     crate::checkpoint::log_weight_sizing(
                         documents.deployment["name"].as_str().unwrap_or_default(),
                         weights,
-                        &report,
+                        &diagnostics.other_weight_files,
                     );
+                    let excluded_weight_files_json =
+                        if diagnostics.excluded_weight_files.file_count > 0 {
+                            serde_json::to_string(&diagnostics.excluded_weight_files)
+                                .ok()
+                                .filter(|s| s.len() <= 4096)
+                                .unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
                     // ADR 0033 amendment A12: the model type the server's
                     // LMCache plan compares, known before the digest, and
                     // ADR 0034 §4: B and C, which its automatic pool is
@@ -1191,7 +1206,13 @@ impl NativeHostExecution {
                         weights_bytes: Some(weights),
                         ..Default::default()
                     });
-                    Ok::<_, CheckpointError>((size, weights, location.model_type(), basis))
+                    Ok::<_, CheckpointError>((
+                        size,
+                        weights,
+                        location.model_type(),
+                        basis,
+                        excluded_weight_files_json,
+                    ))
                 })
                 .await
                 .map_err(|_| SessionError)?;
@@ -1201,6 +1222,7 @@ impl NativeHostExecution {
                         weights_bytes,
                         model_type,
                         (kv_bytes_per_token, pool_context_tokens),
+                        excluded_weight_files_json,
                     )) => pb::CheckpointDigestEvidence {
                         state: "sized".into(),
                         weights_bytes,
@@ -1209,6 +1231,7 @@ impl NativeHostExecution {
                         model_type: model_type.unwrap_or_default(),
                         kv_bytes_per_token,
                         pool_context_tokens,
+                        excluded_weight_files_json,
                         ..Default::default()
                     },
                     Err(error) => refused(error.code()),
@@ -1217,20 +1240,32 @@ impl NativeHostExecution {
             Ok((location, documents)) => {
                 let checkpoints = self.checkpoints.clone();
                 let measured = tokio::task::spawn_blocking(move || {
-                    let (verified, report) = checkpoints.measure_declared_with_diagnostics(
+                    let allow_narrowing =
+                        documents.allow_weight_narrowing(location.drafter.is_some());
+                    let (verified, diagnostics) = checkpoints.measure_declared_with_narrowing(
                         &location.model_store,
                         &location.checkpoint,
                         location.trustable_declaration.as_deref(),
+                        allow_narrowing,
                     )?;
                     let weights =
                         with_drafter(&checkpoints, &location, verified.manifest.weights_bytes)?;
                     crate::checkpoint::log_weight_sizing(
                         documents.deployment["name"].as_str().unwrap_or_default(),
                         weights,
-                        &report,
+                        &diagnostics.other_weight_files,
                     );
                     let other_weight_files_json =
-                        serde_json::to_string(&report).unwrap_or_default();
+                        serde_json::to_string(&diagnostics.other_weight_files).unwrap_or_default();
+                    let excluded_weight_files_json =
+                        if diagnostics.excluded_weight_files.file_count > 0 {
+                            serde_json::to_string(&diagnostics.excluded_weight_files)
+                                .ok()
+                                .filter(|s| s.len() <= 4096)
+                                .unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
                     // ADR 0014 amendment A16: the hybrid state slot, beside
                     // the weights, from the checkpoint's configuration. ADR
                     // 0028 §5: the layout a group member's share is taken
@@ -1263,6 +1298,7 @@ impl NativeHostExecution {
                         location.model_type(),
                         basis,
                         other_weight_files_json,
+                        excluded_weight_files_json,
                     ))
                 })
                 .await
@@ -1278,6 +1314,7 @@ impl NativeHostExecution {
                         model_type,
                         (kv_bytes_per_token, pool_context_tokens),
                         other_weight_files_json,
+                        excluded_weight_files_json,
                     )) => {
                         let manifest = verified.manifest;
                         let mismatch = plan
@@ -1305,6 +1342,7 @@ impl NativeHostExecution {
                             kv_bytes_per_token,
                             pool_context_tokens,
                             other_weight_files_json,
+                            excluded_weight_files_json,
                         }
                     }
                     Err(error) => refused(error.code()),
@@ -3768,6 +3806,31 @@ impl DigestDocuments {
             .and_then(|effective| capyctl_config::lmcache::pool_basis_for_effective(&effective)),
         )
     }
+    fn allow_weight_narrowing(&self, has_drafter: bool) -> bool {
+        if has_drafter {
+            return false;
+        }
+        let Ok(effective) = capyctl_config::effective::resolve_effective_with_checkpoint(
+            &self.deployment,
+            &self.host,
+            capyctl_config::effective::CheckpointFacts {
+                accepted_revision: true,
+                ..Default::default()
+            },
+        ) else {
+            return false;
+        };
+        allow_weight_narrowing_for_effective(&effective)
+    }
+}
+
+fn allow_weight_narrowing_for_effective(effective: &EffectiveDeployment) -> bool {
+    if effective.drafter_location().is_some() {
+        return false;
+    }
+    let mut args = effective.profile.args.clone();
+    args.extend(effective.engine_config.extra_args().iter().cloned());
+    !capyctl_config::engine_policy::has_weight_affecting_option(&args)
 }
 
 #[cfg(test)]
