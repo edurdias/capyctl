@@ -94,17 +94,35 @@ impl InferenceRequest {
     /// place, and those the request does not carry appended in order. Fails
     /// only for a body that is not one JSON object with distinct keys.
     pub fn encode(&self, replace: &[(&str, &Value)]) -> Result<Vec<u8>, serde_json::Error> {
+        self.encode_without(replace, &[])
+    }
+
+    /// As [`Self::encode`], also omitting any top-level member named in `omit`.
+    pub fn encode_without(
+        &self,
+        replace: &[(&str, &Value)],
+        omit: &[&str],
+    ) -> Result<Vec<u8>, serde_json::Error> {
         match &self.raw {
-            Some(raw) => splice(raw, replace),
-            None => splice(&serde_json::to_vec(&self.value)?, replace),
+            Some(raw) => splice_without(raw, replace, omit),
+            None => splice_without(&serde_json::to_vec(&self.value)?, replace, omit),
         }
     }
 
     /// Exact transformed length without allocating or copying the body.
     pub fn encoded_len(&self, replace: &[(&str, &Value)]) -> Result<usize, serde_json::Error> {
+        self.encoded_len_without(replace, &[])
+    }
+
+    /// Exact transformed length of [`Self::encode_without`].
+    pub fn encoded_len_without(
+        &self,
+        replace: &[(&str, &Value)],
+        omit: &[&str],
+    ) -> Result<usize, serde_json::Error> {
         let mut out = Count(0);
         match &self.raw {
-            Some(raw) => write_splice(raw, replace, &mut out)?,
+            Some(raw) => write_splice(raw, replace, omit, &mut out)?,
             None => {
                 let object = self.value.as_object().ok_or_else(|| {
                     <serde_json::Error as de::Error>::custom("expected one JSON object")
@@ -112,6 +130,9 @@ impl InferenceRequest {
                 out.0 = 2;
                 let mut first = true;
                 for (key, value) in object {
+                    if omit.contains(&key.as_str()) {
+                        continue;
+                    }
                     if !first {
                         out.0 += 1;
                     }
@@ -125,7 +146,7 @@ impl InferenceRequest {
                     serde_json::to_writer(&mut out, value)?;
                 }
                 for (key, value) in replace {
-                    if object.contains_key(*key) {
+                    if object.contains_key(*key) || omit.contains(key) {
                         continue;
                     }
                     if !first {
@@ -160,26 +181,40 @@ impl std::ops::Deref for InferenceRequest {
 /// order, and replacements it does not carry appended in order. A duplicated
 /// top-level key is refused.
 pub fn splice(raw: &[u8], replace: &[(&str, &Value)]) -> Result<Vec<u8>, serde_json::Error> {
+    splice_without(raw, replace, &[])
+}
+
+fn splice_without(
+    raw: &[u8],
+    replace: &[(&str, &Value)],
+    omit: &[&str],
+) -> Result<Vec<u8>, serde_json::Error> {
     let mut out = Vec::with_capacity(raw.len() + 64);
-    write_splice(raw, replace, &mut out)?;
+    write_splice(raw, replace, omit, &mut out)?;
     Ok(out)
 }
 
 fn write_splice(
     raw: &[u8],
     replace: &[(&str, &Value)],
+    omit: &[&str],
     mut out: impl std::io::Write,
 ) -> Result<(), serde_json::Error> {
     let Members(members) = serde_json::from_slice(raw)?;
     let write_error = serde_json::Error::io;
     out.write_all(b"{").map_err(write_error)?;
+    let mut first = true;
     for (index, (key, value)) in members.iter().enumerate() {
         if members[..index].iter().any(|(earlier, _)| earlier == key) {
             return Err(de::Error::custom(format_args!("duplicate key `{key}`")));
         }
-        if index > 0 {
+        if omit.contains(&key.as_str()) {
+            continue;
+        }
+        if !first {
             out.write_all(b",").map_err(write_error)?;
         }
+        first = false;
         serde_json::to_writer(&mut out, key)?;
         out.write_all(b":").map_err(write_error)?;
         match replace.iter().find(|(name, _)| name == key) {
@@ -187,9 +222,8 @@ fn write_splice(
             None => out.write_all(value.get().as_bytes()).map_err(write_error)?,
         }
     }
-    let mut first = members.is_empty();
     for (name, replacement) in replace {
-        if members.iter().any(|(key, _)| key == name) {
+        if members.iter().any(|(key, _)| key == name) || omit.contains(name) {
             continue;
         }
         if !first {
@@ -346,5 +380,34 @@ mod tests {
             splice(b"{}", &[("model", &json!("m"))]).unwrap(),
             br#"{"model":"m"}"#
         );
+    }
+
+    #[test]
+    fn encode_without_omits_named_fields_and_matches_encoded_len() {
+        let model = json!("served");
+        let stream = json!(true);
+        let replace = [("model", &model), ("stream", &stream)];
+        for raw in [
+            r#"{"store":false,"model":"public","messages":[]}"#,
+            r#"{"model":"public","store":false,"messages":[]}"#,
+            r#"{"model":"public","messages":[],"store":false}"#,
+            r#"{"store":false}"#,
+        ] {
+            let parsed_req = parsed(raw);
+            let built_req = InferenceRequest::from(serde_json::from_str::<Value>(raw).unwrap());
+            for req in [parsed_req, built_req] {
+                let encoded = req.encode_without(&replace, &["store"]).unwrap();
+                assert_eq!(
+                    req.encoded_len_without(&replace, &["store"]).unwrap(),
+                    encoded.len(),
+                    "{raw}"
+                );
+                let decoded: Value = serde_json::from_slice(&encoded).unwrap();
+                assert!(decoded.get("store").is_none(), "{raw}: {decoded}");
+                assert_eq!(decoded["model"], "served");
+                assert_eq!(decoded["stream"], true);
+            }
+        }
+        assert!(splice_without(br#"{"store":false,"store":false}"#, &[], &["store"]).is_err());
     }
 }

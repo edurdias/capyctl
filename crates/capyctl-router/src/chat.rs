@@ -1241,4 +1241,43 @@ mod tests {
             capyctl_controller::LeaseEnd::NotAccepted
         );
     }
+
+    // Issue #405: `store: false` and `store: null` pass router validation,
+    // `store: true` is refused 400 `unsupported_parameter` with a named
+    // message, and non-boolean `store` is refused 400 `invalid_request`.
+    #[test]
+    fn store_field_validation_maps_to_expected_http_responses() {
+        assert!(super::validate_request(&serde_json::json!({
+            "model": "m",
+            "messages": [],
+            "store": false
+        }))
+        .is_ok());
+        assert!(super::validate_request(&serde_json::json!({
+            "model": "m",
+            "messages": [],
+            "store": null
+        }))
+        .is_ok());
+
+        let (status, axum::Json(body)) = super::validate_request(&serde_json::json!({
+            "model": "m",
+            "messages": [],
+            "store": true
+        }))
+        .unwrap_err();
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], "unsupported_parameter");
+        assert!(body["message"].as_str().unwrap().contains("store"));
+
+        let (status, axum::Json(body)) = super::validate_request(&serde_json::json!({
+            "model": "m",
+            "messages": [],
+            "store": "false"
+        }))
+        .unwrap_err();
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], "invalid_request");
+        assert!(body["message"].as_str().unwrap().contains("store"));
+    }
 }
