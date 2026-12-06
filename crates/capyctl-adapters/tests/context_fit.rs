@@ -92,17 +92,18 @@ fn sglang_context(effective: &EffectiveDeployment) -> Option<u32> {
     frozen.settings().common.context_length
 }
 
-// T14: the fitted value reaches vLLM's `--max-model-len`, one 16-token
-// block short of the grant (vLLM keeps a null block).
+// T14: the fitted value reaches vLLM's `--max-model-len`, leaving
+// `VLLM_RESERVED_BLOCKS` 16-token blocks for vLLM's null block and usable-cache
+// rounding (#406).
 #[test]
 fn vllm_renders_the_context_fitted_to_the_grant() {
     let (_store, effective) = resolved("vllm", Some(&dense()), |_, _| {});
-    assert_eq!(max_model_len(&vllm_argv(&effective)), Some("8176"));
+    assert_eq!(max_model_len(&vllm_argv(&effective)), Some("8128"));
     // An fp8 KV cache holds twice the tokens.
     let (_store, effective) = resolved("vllm", Some(&dense()), |d, _| {
         d["engine_config"]["kv_cache_dtype"] = json!("fp8");
     });
-    assert_eq!(max_model_len(&vllm_argv(&effective)), Some("16368"));
+    assert_eq!(max_model_len(&vllm_argv(&effective)), Some("16320"));
 }
 
 // T14: the fitted value reaches SGLang's `context_length` setting, which the
@@ -199,10 +200,14 @@ fn a_draft_models_kv_layers_shorten_the_fitted_context() {
             };
         });
         match engine {
-            // vLLM keeps one 16-token block.
+            // vLLM keeps `VLLM_RESERVED_BLOCKS` 16-token blocks.
             "vllm" => assert_eq!(
                 max_model_len(&vllm_argv(&effective)),
-                Some((fitted - 16).to_string().as_str())
+                Some(
+                    (fitted - u64::from(capyctl_config::context_fit::VLLM_RESERVED_BLOCKS) * 16)
+                        .to_string()
+                        .as_str()
+                )
             ),
             _ => assert_eq!(sglang_context(&effective), Some(fitted as u32)),
         }
@@ -243,7 +248,11 @@ fn a_declared_drafters_kv_layers_shorten_the_fitted_context() {
         match engine {
             "vllm" => assert_eq!(
                 max_model_len(&vllm_argv(&effective)),
-                Some((fitted - 16).to_string().as_str())
+                Some(
+                    (fitted - u64::from(capyctl_config::context_fit::VLLM_RESERVED_BLOCKS) * 16)
+                        .to_string()
+                        .as_str()
+                )
             ),
             _ => assert_eq!(sglang_context(&effective), Some(fitted as u32)),
         }

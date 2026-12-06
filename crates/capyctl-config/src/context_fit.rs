@@ -58,10 +58,13 @@ pub const FALLBACK_CONTEXT: u32 = 4096;
 pub const DEFAULT_BLOCK_TOKENS: u32 = 16;
 
 /// The KV blocks a vLLM fit leaves to the engine. vLLM keeps a null block out
-/// of its pool, so a context that uses every whole block of the grant is
-/// refused at start. Found live on a 16 GB discrete GPU: vLLM 0.29 held one
-/// block fewer than the grant divided by the block size.
-pub const VLLM_RESERVED_BLOCKS: u32 = 1;
+/// of its pool and its usable allocation can be slightly below the requested
+/// grant after engine-side rounding, so a context that uses every whole block
+/// (or all but one) of the grant is refused at start. Found live on a 16 GB
+/// discrete GPU (vLLM 0.29: one block fewer) and on an A40 with vLLM 0.34.0
+/// (Qwen3-4B at 4 GiB: 3.99 GiB usable, 29,056 tokens vs 29,104 fitted with
+/// one reserved block — four blocks below the raw grant).
+pub const VLLM_RESERVED_BLOCKS: u32 = 4;
 
 /// The largest `config.json` read. A model configuration is a few kilobytes.
 const MAX_CONFIG_BYTES: u64 = 4 << 20;

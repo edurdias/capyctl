@@ -192,6 +192,10 @@ fn the_configuration_is_read_from_the_checkpoint() {
 // Found live on the discrete-GPU laptop host: Qwen3-4B (36 layers, 8 KV heads
 // of 128, bfloat16) with a 3949440534-byte grant was fitted to 26768 tokens,
 // and vLLM 0.29 refused it ("estimated maximum model length is 26752").
+// Found live again on an A40 with vLLM 0.34.0 (#406): Qwen3-4B with a 4 GiB
+// grant was fitted to 29104 tokens (1 reserved block), and vLLM exited before
+// Ready because its usable allocation was 3.99 GiB (at most 29056 tokens,
+// 4 blocks below the raw 1820-block grant).
 #[test]
 fn a_vllm_fit_leaves_the_engines_reserved_blocks() {
     let qwen3_4b = json!({
@@ -203,19 +207,64 @@ fn a_vllm_fit_leaves_the_engines_reserved_blocks() {
     assert_eq!(fit_context(vllm, Ok(&qwen3_4b)).tokens, Some(26768));
     vllm.reserved_blocks = VLLM_RESERVED_BLOCKS;
     let fit = fit_context(vllm, Ok(&qwen3_4b));
-    assert_eq!(fit.tokens, Some(26752));
+    assert_eq!(fit.tokens, Some(26704));
+    assert!(fit.tokens.unwrap() <= 26752);
     assert_eq!(fit.source, ContextSource::Fitted);
+
+    // Issue #406: Qwen3-4B at 4 GiB KV cache on vLLM 0.34.0 (usable 3.99 GiB,
+    // 29,056 tokens max vs 29,104 fitted with 1 reserved block).
+    let mut a40_4gib = inputs(4 * GIB);
+    assert_eq!(fit_context(a40_4gib, Ok(&qwen3_4b)).tokens, Some(29120));
+    a40_4gib.reserved_blocks = VLLM_RESERVED_BLOCKS;
+    let fit = fit_context(a40_4gib, Ok(&qwen3_4b));
+    assert_eq!(fit.tokens, Some(29056));
+    assert_eq!(fit.source, ContextSource::Fitted);
+
+    // A declared 29,104-token context on the same 4 GiB grant warns with the
+    // 29,056-token boundary; 29,056 itself fits without warning.
+    let mut declared_over = a40_4gib;
+    declared_over.declared = Some(29104);
+    let over_fit = fit_context(declared_over, Ok(&qwen3_4b));
+    assert_eq!(over_fit.tokens, Some(29104));
+    assert_eq!(over_fit.source, ContextSource::Declared);
+    assert!(
+        over_fit
+            .warning
+            .as_deref()
+            .is_some_and(|w| w.contains("29056")),
+        "expected warning naming 29056 boundary, got {:?}",
+        over_fit.warning
+    );
+    let mut declared_exact = a40_4gib;
+    declared_exact.declared = Some(29056);
+    assert_eq!(fit_context(declared_exact, Ok(&qwen3_4b)).warning, None);
+
+    // Non-default block size (32 tokens) also reserves VLLM_RESERVED_BLOCKS
+    // whole blocks.
+    let mut block32 = a40_4gib;
+    block32.block_tokens = Some(32);
+    // 4 GiB / 147,456 / 32 = 910 raw blocks; 910 - 4 = 906 blocks = 28,992 tokens.
+    assert_eq!(fit_context(block32, Ok(&qwen3_4b)).tokens, Some(28992));
+
     // The model's own maximum still caps a large grant unchanged.
     let mut large = inputs(64 * GIB);
     large.reserved_blocks = VLLM_RESERVED_BLOCKS;
     assert_eq!(fit_context(large, Ok(&dense())).tokens, Some(32768));
-    // A grant of no more than the reserved blocks cannot be fitted.
-    let mut tiny = inputs(16 * 512 * 1024 + 1000);
+
+    // A grant of no more than the reserved blocks cannot be fitted, while one
+    // extra block fits a single block.
+    let block_bytes = 16 * 512 * 1024;
+    let mut tiny = inputs(i64::from(VLLM_RESERVED_BLOCKS) * block_bytes + 1000);
     tiny.reserved_blocks = VLLM_RESERVED_BLOCKS;
     assert_eq!(
         fit_context(tiny, Ok(&dense())).source,
         ContextSource::Fallback
     );
+    let mut one_usable = inputs((i64::from(VLLM_RESERVED_BLOCKS) + 1) * block_bytes);
+    one_usable.reserved_blocks = VLLM_RESERVED_BLOCKS;
+    let one_fit = fit_context(one_usable, Ok(&dense()));
+    assert_eq!(one_fit.source, ContextSource::Fitted);
+    assert_eq!(one_fit.tokens, Some(16));
 }
 
 /// The DFlash2 draft model of Qwen3.8-27B as its `config.json` states it:
