@@ -92,7 +92,6 @@ fn engine_environment(
             env.insert((*name).to_string(), value);
         }
     }
-    crate::engine_env::forward_offline_switches(&mut env, inherited);
     // ADR 0028 §2.1: the resolved engine env and the toolchain come before
     // everything CapyCTL renders, so a rendered or fixed value is never replaced.
     env.extend(toolchain.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -116,9 +115,11 @@ fn engine_environment(
     );
     env.insert("PATH".into(), path);
     // ADR 0012 / T21: no vLLM plugin loads; SPEC §9.1: no bytecode is
-    // written beside capyctl's checked runtime source.
+    // written beside capyctl's checked runtime source; SPEC §13.3 / T67:
+    // vLLM launches with Hub offline switches pinned.
     env.insert("VLLM_PLUGINS".into(), String::new());
     env.insert("PYTHONDONTWRITEBYTECODE".into(), "1".into());
+    crate::engine_env::pin_offline_switches(&mut env);
     if let Some(log) = &plan.engine_log {
         env.insert("CAPYCTL_ENGINE_LOG".into(), log.clone());
     }
@@ -224,6 +225,16 @@ async fn launch(
     spawn: Spawn,
 ) -> Result<EffectObservation, RuntimeError> {
     let context = &command.context;
+    // Issue #371: refuse an incomplete local checkpoint before spawning vLLM.
+    crate::engine_env::check_local_hf_source(
+        &plan.model_path,
+        crate::engine_env::LocalHfSourceCheck::from_vllm_args(
+            plan.engine_args
+                .iter()
+                .chain(&plan.extra_args)
+                .map(String::as_str),
+        ),
+    )?;
     // ADR 0033 §3 "Order": the server first, proven up and on loopback, then
     // the engine with the connector. Under `required` a server that did not
     // start ends the step here, before any engine exists.
@@ -574,15 +585,16 @@ mod tests {
         )
     }
 
-    // T67: each switch follows the role independently, including explicit 0.
+    // T67 / issue #371: vLLM always pins both offline switches to 1,
+    // regardless of the launching role's environment.
     #[test]
-    fn t67_offline_switches_follow_the_role() {
+    fn t67_offline_switches_are_always_pinned() {
         let plan = input(None);
         for (hub, transformers) in [
             (None, None),
             (Some("1"), None),
             (None, Some("0")),
-            (Some("0"), Some("1")),
+            (Some("0"), Some("0")),
         ] {
             let env = engine_environment(
                 &render_command(&plan).unwrap().env,
@@ -597,10 +609,10 @@ mod tests {
                 &BTreeMap::new(),
                 crate::engine_telemetry::EngineTelemetry::Off,
             );
-            assert_eq!(env.get("HF_HUB_OFFLINE").map(String::as_str), hub);
+            assert_eq!(env.get("HF_HUB_OFFLINE").map(String::as_str), Some("1"));
             assert_eq!(
                 env.get("TRANSFORMERS_OFFLINE").map(String::as_str),
-                transformers
+                Some("1")
             );
         }
     }

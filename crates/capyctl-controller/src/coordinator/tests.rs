@@ -4176,6 +4176,7 @@ mod native {
         let models = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(models.path().join("toy")).unwrap();
         std::fs::write(models.path().join("toy/config.json"), "{}").unwrap();
+        std::fs::write(models.path().join("toy/tokenizer.json"), "{}").unwrap();
         host["model_store"]["path"] = json!(models.path());
         deployment["model"]["path"] = json!(models.path().join("toy"));
         // The store probe-binds a free port of the host's range at lease time,
@@ -4463,6 +4464,7 @@ mod native {
         let models = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(models.path().join("toy")).unwrap();
         std::fs::write(models.path().join("toy/config.json"), "{}").unwrap();
+        std::fs::write(models.path().join("toy/tokenizer.json"), "{}").unwrap();
         host["model_store"]["path"] = json!(models.path());
         deployment["model"]["path"] = json!(models.path().join("toy"));
         let ports = capyctl_testkit::ports::free_ports(100, true);

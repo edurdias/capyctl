@@ -673,6 +673,7 @@ async fn inkling_readiness_probe_disables_reasoning_effort() {
     ] {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("config.json"), config.to_string()).unwrap();
+        std::fs::write(root.path().join("tokenizer.json"), "{}").unwrap();
         let log = root.path().join("engine.log");
         std::fs::write(&log, "").unwrap();
         let (stub, port) = serve_stub(MODEL, 0, INFERENCE, 0).await;

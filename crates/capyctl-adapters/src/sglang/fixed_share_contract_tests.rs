@@ -108,6 +108,7 @@ fn resolved(
         .to_string()
     };
     std::fs::write(checkpoint.join("config.json"), config).unwrap();
+    std::fs::write(checkpoint.join("tokenizer.json"), "{}").unwrap();
     host["model_store"]["path"] = json!(root.path());
     deployment["model"]["path"] = json!(checkpoint);
     deployment["residency"] = json!("restart_only");

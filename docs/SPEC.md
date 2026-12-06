@@ -962,10 +962,14 @@ Controller command generations are not a substitute for physical fencing. Initia
 
 ### 13.3 Local authority and security
 
-When launching vLLM or SGLang, the role MUST forward `HF_HUB_OFFLINE` and
-`TRANSFORMERS_OFFLINE` independently and unchanged when set, and omit each
-when unset. Profiles and deployments MUST NOT override these names. This is
-a library offline mode for already complete sources, not a network boundary.
+Every engine CapyCTL launches starts with its model-hub offline switches set:
+`HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` for vLLM, SGLang, TensorFold
+0.6 (Python) and custom engines; `HF_HUB_OFFLINE=1` for native TensorFold; and
+`--offline` for llama.cpp. Profiles and deployments MUST NOT override these
+names. Before launching vLLM or SGLang against a local checkpoint directory,
+CapyCTL checks that `config.json` and at least one tokenizer file are present
+and refuses by name if either is missing. This is a library offline mode for
+already complete sources, not a network boundary.
 
 Run agents with the least privilege needed for their approved processes. Arbitrary privileged shell execution, automatic container-socket exposure, or unrestricted path access is not part of the management API. Host profiles authorize execution; deployment operators may only select them and use permitted overrides. Inference clients have neither permission.
 
@@ -1814,7 +1818,7 @@ Every requirement below needs an automated test where feasible; real-engine and 
 | T62 | Default inference key (T02; ADR 0050 §§1, 4) | Fresh credentials work. Upgrading the released store imports its key atomically without changing the file; restart never resurrects a revoked key. |
 | T63 | Named keys and management authority (T03, T37; ADR 0050 §§2–5) | Stable IDs, reusable names, 1–16 active keys, hash-only storage, bounded audit and private one-time delivery. Only administrator, signed-in browser and desktop `manage` may manage keys. |
 | T64 | Per-request revocation (T17, T19; ADR 0050 §4) | A new request using a revoked key is refused while an accepted stream finishes. No-auth mode remains keyless. |
-| T67 | Role-controlled offline model loading (§13.3) | vLLM and SGLang render each role switch independently without supplying defaults. Custom and Python TensorFold keep both pins; native TensorFold keeps the Hub pin only. |
+| T67 | Offline model loading (§13.3) | vLLM, SGLang, custom engines and Python TensorFold always pin `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1`; native TensorFold keeps the Hub pin only; llama.cpp passes `--offline`. vLLM and SGLang refuse a local source lacking `config.json` or a tokenizer file before launch. |
 | T68 | Removed engine | Open and list a store containing a saved TensorRT-LLM deployment. Refuse its start before reservation or launch, keep other deployments runnable, and list and remove its saved profile without inspecting its executable. |
 
 T44 also pins custom-manifest versions as printable ASCII, including `+` and

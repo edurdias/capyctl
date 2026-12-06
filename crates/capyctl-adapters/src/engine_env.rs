@@ -46,17 +46,104 @@ use capyctl_config::effective::{DomainMemory, DomainPolicy};
 /// the toolchain check, which looks tools up on the same PATH.
 pub use capyctl_config::toolchain::SYSTEM_PATH;
 
-/// SPEC §13.3 / T67: only the two Hub offline switches follow the launch
-/// role's environment. Absence leaves the library default intact.
-pub(crate) fn forward_offline_switches(
-    env: &mut BTreeMap<String, String>,
-    inherited: &dyn Fn(&str) -> Option<String>,
-) {
-    for name in ["HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"] {
-        if let Some(value) = inherited(name) {
-            env.insert(name.into(), value);
+/// SPEC §13.3 / T67: every engine CapyCTL launches starts with the Hub offline
+/// switches pinned so libraries inside the engine do not contact the model hub
+/// behind CapyCTL's back.
+pub(crate) fn pin_offline_switches(env: &mut BTreeMap<String, String>) {
+    env.insert("HF_HUB_OFFLINE".into(), "1".into());
+    env.insert("TRANSFORMERS_OFFLINE".into(), "1".into());
+}
+
+/// Config files that satisfy a local checkpoint for vLLM and SGLang loaders
+/// (`config.json` for standard Hugging Face checkpoints; `params.json` for
+/// Mistral-format checkpoints loaded by `mistral_common` / vLLM).
+const CONFIG_FILES: &[&str] = &["config.json", "params.json"];
+
+/// Tokenizer vocabulary/model files accepted by `transformers`, vLLM, SGLang,
+/// and `mistral_common` loaders (at least one must be present alongside a
+/// config file unless overridden). Metadata-only `tokenizer_config.json` is
+/// deliberately excluded because it carries no vocabulary on its own.
+const TOKENIZER_FILES: &[&str] = &[
+    "tokenizer.json",
+    "tokenizer.model",
+    "tokenizer.model.v3",
+    "tekken.json",
+    "spiece.model",
+    "sentencepiece.bpe.model",
+    "vocab.json",
+    "vocab.txt",
+    "tiktoken.model",
+];
+
+/// Which files [`check_local_hf_source`] requires in a local checkpoint
+/// directory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LocalHfSourceCheck {
+    pub(crate) require_config: bool,
+    pub(crate) require_tokenizer: bool,
+}
+
+impl LocalHfSourceCheck {
+    /// Standard target model: requires both a config file and a tokenizer file.
+    pub(crate) const TARGET: Self = Self {
+        require_config: true,
+        require_tokenizer: true,
+    };
+
+    /// Speculative draft model (e.g. EAGLE/MTP heads): consumes target token
+    /// IDs rather than raw text, so a config file is required but a separate
+    /// tokenizer is not.
+    pub(crate) const DRAFT: Self = Self {
+        require_config: true,
+        require_tokenizer: false,
+    };
+
+    /// Derive the check for a vLLM launch, honouring admitted pass-through
+    /// overrides (`--tokenizer` skips the tokenizer check; `--hf-config-path`
+    /// skips the config check).
+    pub(crate) fn from_vllm_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut check = Self::TARGET;
+        for arg in args {
+            if arg == "--tokenizer" || arg.starts_with("--tokenizer=") {
+                check.require_tokenizer = false;
+            } else if arg == "--hf-config-path" || arg.starts_with("--hf-config-path=") {
+                check.require_config = false;
+            }
         }
+        check
     }
+}
+
+/// Pre-launch check for local Hugging Face checkpoints used by vLLM and SGLang
+/// (issue #371). Because both engines launch with `HF_HUB_OFFLINE=1` and
+/// `TRANSFORMERS_OFFLINE=1`, a local directory or partial
+/// `model.source.huggingface.files` snapshot that lacks a required config or
+/// tokenizer file is refused by name before the engine starts instead of
+/// failing late or attempting a hub fetch.
+///
+/// Only runs when `model_path` is an existing directory on disk so unit tests
+/// that pass synthetic paths to a fake launcher are unaffected.
+pub(crate) fn check_local_hf_source(
+    model_path: &str,
+    check: LocalHfSourceCheck,
+) -> Result<(), crate::traits::RuntimeError> {
+    let root = std::path::Path::new(model_path);
+    if !root.is_dir() {
+        return Ok(());
+    }
+    if check.require_config && !CONFIG_FILES.iter().any(|name| root.join(name).is_file()) {
+        return Err(crate::traits::RuntimeError::LaunchFailed(format!(
+            "the source lacks a config file (expected one of {}): {model_path} (vLLM and SGLang launch offline; include config.json or params.json in the local source or model.source.huggingface.files)",
+            CONFIG_FILES.join(", ")
+        )));
+    }
+    if check.require_tokenizer && !TOKENIZER_FILES.iter().any(|name| root.join(name).is_file()) {
+        return Err(crate::traits::RuntimeError::LaunchFailed(format!(
+            "the source lacks a tokenizer file (expected one of {}): {model_path} (vLLM and SGLang launch offline; include the tokenizer files in the local source or model.source.huggingface.files)",
+            TOKENIZER_FILES.join(", ")
+        )));
+    }
+    Ok(())
 }
 
 /// Memory one JIT compile job is budgeted. Each fused-MoE `nvcc`/`cicc` job
@@ -690,5 +777,95 @@ mod tests {
             assert!(!env.contains_key("CUDA_HOME"));
             assert!(line.contains("MAX_JOBS=6 (engine env)"), "{line}");
         }
+    }
+
+    #[test]
+    fn pin_offline_switches_sets_both_to_one() {
+        let mut env = BTreeMap::from([
+            ("HF_HUB_OFFLINE".into(), "0".into()),
+            ("TRANSFORMERS_OFFLINE".into(), "0".into()),
+        ]);
+        pin_offline_switches(&mut env);
+        assert_eq!(env["HF_HUB_OFFLINE"], "1");
+        assert_eq!(env["TRANSFORMERS_OFFLINE"], "1");
+    }
+
+    #[test]
+    fn check_local_hf_source_refuses_missing_config_or_tokenizer() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().to_str().unwrap();
+
+        // Empty directory: missing config file.
+        let err = check_local_hf_source(path, LocalHfSourceCheck::TARGET).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("the source lacks a config file"), "{msg}");
+
+        // Has config.json but no tokenizer file (e.g. partial files recipe).
+        std::fs::write(root.path().join("config.json"), "{}").unwrap();
+        let err = check_local_hf_source(path, LocalHfSourceCheck::TARGET).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("the source lacks a tokenizer file"), "{msg}");
+
+        // Metadata-only tokenizer_config.json without a vocabulary file (e.g. a
+        // partial WordPiece/BERT snapshot missing vocab.txt) must still be refused.
+        let tok_cfg = root.path().join("tokenizer_config.json");
+        std::fs::write(&tok_cfg, "{}").unwrap();
+        let err = check_local_hf_source(path, LocalHfSourceCheck::TARGET).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("the source lacks a tokenizer file"), "{msg}");
+        std::fs::remove_file(&tok_cfg).unwrap();
+
+        // Adding any recognized tokenizer file (including WordPiece vocab.txt) satisfies the check.
+        for name in ["tokenizer.json", "tokenizer.model", "vocab.txt"] {
+            let file = root.path().join(name);
+            std::fs::write(&file, "{}").unwrap();
+            check_local_hf_source(path, LocalHfSourceCheck::TARGET).unwrap();
+            std::fs::remove_file(&file).unwrap();
+        }
+
+        // Draft model: config.json without a tokenizer is valid (EAGLE/MTP heads).
+        check_local_hf_source(path, LocalHfSourceCheck::DRAFT).unwrap();
+
+        // Mistral-format directory: params.json + tokenizer.model.v3 or tekken.json.
+        std::fs::remove_file(root.path().join("config.json")).unwrap();
+        std::fs::write(root.path().join("params.json"), "{}").unwrap();
+        for name in ["tokenizer.model.v3", "tekken.json"] {
+            let file = root.path().join(name);
+            std::fs::write(&file, "").unwrap();
+            check_local_hf_source(path, LocalHfSourceCheck::TARGET).unwrap();
+            std::fs::remove_file(&file).unwrap();
+        }
+
+        // vLLM pass-through overrides skip the corresponding local check.
+        let tok_override = LocalHfSourceCheck::from_vllm_args(["--tokenizer", "/other/tok"]);
+        assert_eq!(
+            tok_override,
+            LocalHfSourceCheck {
+                require_config: true,
+                require_tokenizer: false,
+            }
+        );
+        check_local_hf_source(path, tok_override).unwrap();
+
+        std::fs::remove_file(root.path().join("params.json")).unwrap();
+        let cfg_and_tok_override = LocalHfSourceCheck::from_vllm_args([
+            "--hf-config-path=/other/cfg",
+            "--tokenizer=/other/tok",
+        ]);
+        assert_eq!(
+            cfg_and_tok_override,
+            LocalHfSourceCheck {
+                require_config: false,
+                require_tokenizer: false,
+            }
+        );
+        check_local_hf_source(path, cfg_and_tok_override).unwrap();
+
+        // Non-existent synthetic paths (used by fake-launcher unit tests) are skipped.
+        check_local_hf_source(
+            "/nonexistent/synthetic/model/path",
+            LocalHfSourceCheck::TARGET,
+        )
+        .unwrap();
     }
 }
