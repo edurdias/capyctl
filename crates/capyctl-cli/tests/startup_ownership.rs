@@ -242,10 +242,13 @@ fn refused_same_binary_start_preserves_the_prepared_state_tree() {
             .arg("--config")
             .arg(state.join("config/standalone.yaml"))
             .env("CAPYCTL_VLLM_BIN", executable),
-        13,
-        "internal",
+        6,
+        "controller_owned",
     );
-    assert!(message.contains("controller ownership"), "{message}");
+    assert!(
+        message.contains("use the existing role or choose a different state directory"),
+        "{message}"
+    );
     assert_eq!((tree(&state), tree(&install_root)), before);
     assert_eq!(fs::metadata(lock).unwrap().ino(), inode);
     first.signal(libc::SIGCONT);
@@ -266,7 +269,8 @@ fn fresh_state_refusal_and_pre_store_crash_recover_without_unlinking() {
     let server = state.join("server");
     let ownership = CoordinatorStateLock::bootstrap(&server).unwrap();
     let before = tree(&state);
-    assert!(refuse_owned(&mut standalone(&state), 13, "internal").contains("controller ownership"));
+    assert!(refuse_owned(&mut standalone(&state), 6, "controller_owned")
+        .contains("use the existing role or choose a different state directory"));
     assert_eq!(tree(&state), before);
     assert!(!state.join("identity").exists());
     assert!(!server.join("srv.sqlite3").exists());
@@ -365,7 +369,8 @@ fn pending_migration_waits_for_controller_ownership() {
     drop(db);
     let owner = CoordinatorStateLock::bootstrap(&state.join("server")).unwrap();
     let before = tree(&state);
-    assert!(refuse_owned(&mut standalone(&state), 13, "internal").contains("controller ownership"));
+    assert!(refuse_owned(&mut standalone(&state), 6, "controller_owned")
+        .contains("use the existing role or choose a different state directory"));
     assert_eq!(tree(&state), before);
     drop(owner);
     let mut next = start(&state);
@@ -738,4 +743,59 @@ fn ordinary_starts_repair_permissions_and_first_open_crash_leaves() {
         }
         stop(&mut running);
     }
+}
+
+// Issue #407 / SPEC §13.2: starting a second standalone role on an already-owned
+// state directory returns a named ownership-conflict refusal (`controller_owned`,
+// exit 6) in both text and JSON with an actionable hint, without disturbing the
+// running role or mutating its state. Unsafe state paths remain `invalid_config`
+// (exit 2).
+#[test]
+fn second_standalone_start_on_owned_state_reports_controller_owned_in_text_and_json() {
+    let root = support::safe_state_dir();
+    let state = root.path().join("state");
+    let mut first = start(&state);
+
+    let lock = state.join("server/controller.lock");
+    let inode = fs::metadata(&lock).unwrap().ino();
+
+    // Text mode
+    let text_out = output_within(
+        standalone(&state).args(["--format", "text"]),
+        Duration::from_secs(5),
+    );
+    let text_stderr = String::from_utf8(text_out.stderr).unwrap();
+    assert_eq!(text_out.status.code(), Some(6), "{text_stderr}");
+    assert!(
+        text_stderr.contains("error [controller_owned]:"),
+        "{text_stderr}"
+    );
+    assert!(
+        text_stderr.contains("use the existing role or choose a different state directory"),
+        "{text_stderr}"
+    );
+
+    // JSON mode
+    let json_message = refuse_owned(&mut standalone(&state), 6, "controller_owned");
+    assert!(
+        json_message.contains("use the existing role or choose a different state directory"),
+        "{json_message}"
+    );
+
+    // Running role is still alive and owns the same lock inode.
+    assert!(
+        first.child().try_wait().unwrap().is_none(),
+        "running standalone role should not exit on conflicting start"
+    );
+    assert_eq!(fs::metadata(&lock).unwrap().ino(), inode);
+
+    stop(&mut first);
+
+    // Separately, an unsafe state path still reports invalid_config (exit 2).
+    let unsafe_root = root.path().join("unsafe-parent");
+    fs::create_dir(&unsafe_root).unwrap();
+    fs::set_permissions(&unsafe_root, fs::Permissions::from_mode(0o770)).unwrap();
+    let unsafe_state = unsafe_root.join("state");
+    let unsafe_msg = refuse_owned(&mut standalone(&unsafe_state), 2, "invalid_config");
+    assert!(unsafe_msg.contains("unsafe"), "{unsafe_msg}");
 }
