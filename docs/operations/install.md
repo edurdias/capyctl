@@ -319,8 +319,11 @@ sudo install -m 0755 capyctl-$V-linux-$A/bin/capyctl /usr/local/bin/capyctl
 The state directory and every directory above it must be owned by root or the
 user the role runs as, and must not be group- or world-writable. A role refuses
 any other location with `unsafe controller lock path`, by design: another user
-who can write there could replace the lock. That rules out `/tmp`; for a test
-run, use a directory under your home, such as `mkdir -m 700 ~/capyctl-test` with
+who can write there could replace the lock. Group-write refuses just like
+world-write, the sticky bit is not an exemption, and nesting a private `0700`
+child under `/tmp` or `/var/tmp` does not cure its writable ancestor. For a
+temporary or test run, use a private directory under your home or service state
+tree instead, such as `mkdir -m 700 ~/capyctl-test` with
 `--state-dir ~/capyctl-test/state`.
 
 ### Startup ownership and duplicate starts
@@ -526,7 +529,10 @@ CAPYCTL_MODELS_ROOT=/srv/models
 systemctl enable --now capyctl-standalone
 ```
 
-The unit sets `CAPYCTL_STATE_DIR=/var/lib/capyctl/standalone`. Operator commands must
+The unit sets `CAPYCTL_STATE_DIR=/var/lib/capyctl/standalone` (any custom or
+temporary state directory must also satisfy the ancestor safety rule in
+[Layout](#layout); use a private home or service directory rather than `/tmp`
+or `/var/tmp`). Operator commands must
 use the same state directory (and the same `CAPYCTL_MANAGEMENT_ADDR`, if the unit
 moves the management listener with the variable rather than the document): `sudo -u capyctl env CAPYCTL_STATE_DIR=/var/lib/capyctl/standalone capyctl status deployment <id>`.
 `CAPYCTL_RUNTIME_DIR` (development) makes standalone run from that directory

@@ -52,6 +52,14 @@ to the credentials file. The endpoint listens on port 8443 of every interface
 and answers only requests that carry the key. Leave CapyCTL running and open a
 second terminal.
 
+If you choose a separate or temporary state directory with `--state-dir` or
+`CAPYCTL_STATE_DIR`, the directory and every ancestor above it must be owned by
+you or root with no group- or world-write bits (see
+[Layout](../operations/install.md#layout)). The sticky bit is not an exemption
+and a `0700` child under `/tmp` or `/var/tmp` is still refused; use a private
+directory under your home instead, such as `mkdir -m 700 ~/capyctl-test` with
+`--state-dir ~/capyctl-test/state`.
+
 ## 3. Deploy a model
 
 Save this as `my-model.yaml`:
