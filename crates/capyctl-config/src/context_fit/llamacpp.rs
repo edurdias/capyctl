@@ -552,3 +552,30 @@ pub fn kv_leaves_gpu(n_gpu_layers: LlamacppGpuLayers, args: &[String]) -> bool {
                 .any(|option| option.name == "--no-kv-offload")
         })
 }
+
+/// Issue #337: whether the layer count or the arguments offload model weights
+/// off the GPU (`n_gpu_layers` other than `all`, `--cpu-moe`, non-zero
+/// `--n-cpu-moe` / `--n-cpu-ffn`, or `--override-tensor` with a non-CUDA
+/// target). `--no-kv-offload` alone moves only the KV cache, not weights.
+pub fn weights_leave_gpu(n_gpu_layers: LlamacppGpuLayers, args: &[String]) -> bool {
+    if matches!(n_gpu_layers, LlamacppGpuLayers::Count(_)) {
+        return true;
+    }
+    let Ok(options) = parse_options(args) else {
+        return false;
+    };
+    options.iter().any(
+        |option| match (option.name.as_str(), option.value.as_deref()) {
+            ("--cpu-moe", _) => true,
+            ("--n-cpu-moe" | "--n-cpu-ffn", Some(value)) => value.parse::<u32>() != Ok(0),
+            ("--override-tensor", Some(value)) => value.split(',').any(|assignment| {
+                assignment.rsplit_once('=').is_none_or(|(_, target)| {
+                    !target.strip_prefix("CUDA").is_some_and(|device| {
+                        !device.is_empty() && device.bytes().all(|byte| byte.is_ascii_digit())
+                    })
+                })
+            }),
+            _ => false,
+        },
+    )
+}

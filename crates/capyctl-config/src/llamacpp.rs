@@ -544,6 +544,25 @@ pub const SPLIT_MEMORY_REMEDY: &str =
      then declare both `resources.gpu` and `resources.ram`; see \
      docs/guide/engines.md#example-llamacpp-cpu-offload";
 
+pub(crate) fn offloads_weights(
+    document: &serde_json::Value,
+    engine: crate::engine_policy::Engine,
+    profile_args: &[String],
+) -> bool {
+    use crate::context_fit::llamacpp::weights_leave_gpu;
+    if engine != crate::engine_policy::Engine::Llamacpp {
+        return false;
+    }
+    let layers = document
+        .pointer("/engine_config/llamacpp/n_gpu_layers")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|count| u32::try_from(count).ok())
+        .map(LlamacppGpuLayers::Count)
+        .unwrap_or_default();
+    weights_leave_gpu(layers, profile_args)
+        || weights_leave_gpu(LlamacppGpuLayers::All, &document_args(document))
+}
+
 pub(crate) fn placement_reason(
     document: &serde_json::Value,
     engine: crate::engine_policy::Engine,
