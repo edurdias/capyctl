@@ -855,6 +855,13 @@ pub enum StartError {
     ProfileExists(String),
     #[error("controller ownership: {0}")]
     Ownership(capyctl_controller::OwnedStateError),
+    /// Issue #407 / SPEC §13.2: another role already holds the exclusive
+    /// controller lock on this state directory (`controller_owned`).
+    #[error(
+        "state directory is already owned by another running role ({0}); \
+         use the existing role or choose a different state directory"
+    )]
+    StateAlreadyOwned(std::io::Error),
     #[error("coordinator: {0}")]
     Coordinator(#[from] capyctl_controller::coordinator::CoordinatorError),
     #[error("deploy: {0}")]
@@ -965,6 +972,11 @@ impl From<capyctl_controller::OwnedStateError> for StartError {
     fn from(error: capyctl_controller::OwnedStateError) -> Self {
         match error {
             capyctl_controller::OwnedStateError::Store(error) => Self::Store(error),
+            capyctl_controller::OwnedStateError::Ownership(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock =>
+            {
+                Self::StateAlreadyOwned(error)
+            }
             error => Self::Ownership(error),
         }
     }
@@ -999,6 +1011,7 @@ impl From<StartError> for StructuredError {
                 StartError::Ownership(capyctl_controller::OwnedStateError::Ownership(
                     ref error,
                 )) if error.kind() == std::io::ErrorKind::PermissionDenied => "invalid_config",
+                StartError::StateAlreadyOwned(_) => crate::output::CONTROLLER_OWNED,
                 StartError::NoEngineInstallation(_) => "invalid_config",
                 StartError::ProfileExists(_) => "profile_exists",
                 StartError::Setting(_) => "invalid_config",
@@ -3228,8 +3241,10 @@ mod tests {
         }
     }
 
-    // SPEC §15.2 / T03 T37: fresh-root preparation I/O failures keep the
-    // generation refusal class, while lock contention remains an internal fault.
+    // SPEC §§13.2, 15.2 / T03 T37: fresh-root preparation I/O failures keep the
+    // generation refusal class, lock contention is a named ownership conflict
+    // (exit 6), unsafe paths are invalid_config (exit 2), and genuine lock I/O
+    // failures on prepared state remain internal (exit 13).
     #[test]
     fn startup_io_keeps_the_existing_fresh_and_prepared_exit_classes() {
         for errno in [libc::EROFS, libc::ENOSPC, libc::EIO] {
@@ -3245,14 +3260,32 @@ mod tests {
                 assert_eq!(structured.exit_code().0, exit);
             }
         }
-        let busy = StructuredError::from(startup_ownership_error(
-            capyctl_controller::OwnedStateError::Ownership(std::io::Error::from(
-                std::io::ErrorKind::WouldBlock,
+        let unsafe_path = StructuredError::from(startup_ownership_error(
+            capyctl_controller::OwnedStateError::Ownership(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "unsafe controller lock directory",
             )),
-            true,
+            false,
         ));
-        assert_eq!(busy.code, "internal");
-        assert_eq!(busy.exit_code().0, 13);
+        assert_eq!(unsafe_path.code, "invalid_config");
+        assert_eq!(unsafe_path.exit_code().0, 2);
+
+        for fresh in [true, false] {
+            let busy = StructuredError::from(startup_ownership_error(
+                capyctl_controller::OwnedStateError::Ownership(std::io::Error::from(
+                    std::io::ErrorKind::WouldBlock,
+                )),
+                fresh,
+            ));
+            assert_eq!(busy.code, "controller_owned");
+            assert_eq!(busy.exit_code().0, 6);
+            assert!(
+                busy.message
+                    .contains("use the existing role or choose a different state directory"),
+                "{}",
+                busy.message
+            );
+        }
     }
 }
 

@@ -2122,7 +2122,7 @@ async fn a_card_that_answers_at_boot_but_not_when_the_policy_is_checked_is_refus
         .await
         .0;
     for _ in 0..100 {
-        if !matches!(next, Err(StartError::Ownership(_))) {
+        if !matches!(next, Err(StartError::StateAlreadyOwned(_))) {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -2192,7 +2192,7 @@ async fn a_reading_older_than_the_policy_accepts_is_unobserved_not_internal() {
         .await
         .0;
     for _ in 0..100 {
-        if !matches!(next, Err(StartError::Ownership(_))) {
+        if !matches!(next, Err(StartError::StateAlreadyOwned(_))) {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -2436,7 +2436,7 @@ async fn a_refusal_at_publication_preserves_pending_removal_and_reports_migratio
         .await
         .0;
     for _ in 0..100 {
-        if !matches!(next, Err(StartError::Ownership(_))) {
+        if !matches!(next, Err(StartError::StateAlreadyOwned(_))) {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
