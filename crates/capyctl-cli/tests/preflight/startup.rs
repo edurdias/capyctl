@@ -114,13 +114,18 @@ pub(super) fn run(command: &mut Command, role: &str, expected: i32, error_code: 
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if role == "server" {
-        command.args([
-            "--set",
-            &format!(
-                "listeners.control.bind={}",
-                support::process::free_address()
-            ),
-        ]);
+        // Issue #423: the server template binds its bootstrap listener to a
+        // fixed address as well, so a second server started at the same
+        // moment anywhere on the machine made this start fail to listen.
+        for listener in ["bootstrap", "control"] {
+            command.args([
+                "--set",
+                &format!(
+                    "listeners.{listener}.bind={}",
+                    support::process::free_address()
+                ),
+            ]);
+        }
     }
     let mut child = support::process::Guarded::spawn(command);
     let (send, lines) = mpsc::channel();
