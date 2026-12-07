@@ -225,16 +225,6 @@ async fn launch(
     spawn: Spawn,
 ) -> Result<EffectObservation, RuntimeError> {
     let context = &command.context;
-    // Issue #371: refuse an incomplete local checkpoint before spawning vLLM.
-    crate::engine_env::check_local_hf_source(
-        &plan.model_path,
-        crate::engine_env::LocalHfSourceCheck::from_vllm_args(
-            plan.engine_args
-                .iter()
-                .chain(&plan.extra_args)
-                .map(String::as_str),
-        ),
-    )?;
     // ADR 0033 §3 "Order": the server first, proven up and on loopback, then
     // the engine with the connector. Under `required` a server that did not
     // start ends the step here, before any engine exists.

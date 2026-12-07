@@ -94,8 +94,6 @@ async fn a_kept_sglang_deployments_first_launch_uses_the_current_boot_inventory(
     let models = root.path().join("models");
     let checkpoint = models.join("kept");
     std::fs::create_dir_all(&checkpoint).unwrap();
-    std::fs::write(checkpoint.join("config.json"), "{}").unwrap();
-    std::fs::write(checkpoint.join("tokenizer.json"), "{}").unwrap();
     let mut installation = capyctl_testkit::fake_installation();
     installation.engine = Engine::Sglang;
     installation.build_fingerprint = "0.5.20".into();

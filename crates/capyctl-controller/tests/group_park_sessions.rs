@@ -799,7 +799,6 @@ fn member_host(
     let models = private(&path.join("models"));
     std::fs::create_dir_all(models.join("toy")).unwrap();
     std::fs::write(models.join("toy/config.json"), "{}").unwrap();
-    std::fs::write(models.join("toy/tokenizer.json"), "{}").unwrap();
 
     let source = golden(engine);
     let mut host = source["input"]["host"].clone();

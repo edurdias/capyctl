@@ -152,19 +152,6 @@ async fn launch(
     let context = &command.context;
     let wrapper = adapter.wrapper_path()?.to_path_buf();
     let session = adapter.session()?;
-    // Issue #371: refuse an incomplete local checkpoint before spawning SGLang.
-    // Draft models (EAGLE/MTP heads) consume target token IDs and do not need a
-    // separate tokenizer.
-    crate::engine_env::check_local_hf_source(
-        launch.frozen.checkpoint_root(),
-        crate::engine_env::LocalHfSourceCheck::TARGET,
-    )?;
-    if let Some(draft) = launch.frozen.draft_model_path() {
-        crate::engine_env::check_local_hf_source(
-            draft,
-            crate::engine_env::LocalHfSourceCheck::DRAFT,
-        )?;
-    }
 
     // ADR 0033 §3 "Order": the server first, proven up and on loopback, then
     // the engine with the connector. Under `required` a server that did not
