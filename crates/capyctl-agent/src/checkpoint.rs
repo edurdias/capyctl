@@ -1739,37 +1739,37 @@ fn is_consolidated_safetensors(path: &str) -> bool {
     name.starts_with("consolidated") && name.ends_with(".safetensors")
 }
 
-/// #332: prove a non-indexed `.safetensors` file is a copy of the indexed set
-/// by verifying its safetensors JSON header has at least one tensor and every
-/// tensor key (excluding `__metadata__`) is present in `indexed_tensors`.
-/// Fails closed on any I/O error, TOCTOU change, oversized/truncated header,
-/// malformed JSON, empty tensor set, or unknown tensor name.
-fn is_proven_safetensors_copy(
+/// A tensor as a safetensors header describes it, without its byte offsets.
+#[derive(PartialEq, Eq, Deserialize)]
+struct TensorDescriptor {
+    dtype: String,
+    shape: Vec<u64>,
+}
+
+/// The tensors a safetensors file's JSON header names (excluding
+/// `__metadata__`), each with its dtype and shape. `None` on any I/O error,
+/// change under the read, oversized or truncated header, malformed JSON, a
+/// tensor entry without a dtype and shape, or more than `MAX_INDEX_TENSORS`.
+fn safetensors_header(
     file: &Walked,
-    indexed_tensors: &std::collections::HashSet<String>,
-) -> bool {
+) -> Option<std::collections::HashMap<String, TensorDescriptor>> {
     if file.identity.size < 8 {
-        return false;
+        return None;
     }
-    let Ok(fd) = open_at(
+    let fd = open_at(
         file.parent.as_raw_fd(),
         &file.name,
         libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
-    ) else {
-        return false;
-    };
-    let Ok(before) = fstat(fd.as_raw_fd()) else {
-        return false;
-    };
+    )
+    .ok()?;
+    let before = fstat(fd.as_raw_fd()).ok()?;
     if before.st_mode & libc::S_IFMT != libc::S_IFREG || FileIdentity::of(&before) != file.identity
     {
-        return false;
+        return None;
     }
     let mut reader = std::fs::File::from(fd);
     let mut len_buf = [0u8; 8];
-    if reader.read_exact(&mut len_buf).is_err() {
-        return false;
-    }
+    reader.read_exact(&mut len_buf).ok()?;
     let header_len = u64::from_le_bytes(len_buf);
     if header_len == 0
         || header_len > MAX_SAFETENSORS_HEADER_BYTES
@@ -1777,61 +1777,91 @@ fn is_proven_safetensors_copy(
             .checked_add(header_len)
             .is_none_or(|end| end > file.identity.size)
     {
-        return false;
+        return None;
     }
-    let Ok(cap) = usize::try_from(header_len) else {
-        return false;
-    };
-    let mut header = vec![0u8; cap];
-    if reader.read_exact(&mut header).is_err() {
-        return false;
-    }
-    let Ok(after) = fstat(reader.as_raw_fd()) else {
-        return false;
-    };
-    if FileIdentity::of(&after) != file.identity {
-        return false;
+    let mut header = vec![0u8; usize::try_from(header_len).ok()?];
+    reader.read_exact(&mut header).ok()?;
+    if FileIdentity::of(&fstat(reader.as_raw_fd()).ok()?) != file.identity {
+        return None;
     }
 
-    struct HeaderSeed<'a>(&'a std::collections::HashSet<String>);
-    struct HeaderVisitor<'a>(&'a std::collections::HashSet<String>);
-    impl<'de> serde::de::DeserializeSeed<'de> for HeaderSeed<'_> {
-        type Value = bool;
-        fn deserialize<D: serde::Deserializer<'de>>(
-            self,
-            deserializer: D,
-        ) -> Result<Self::Value, D::Error> {
-            deserializer.deserialize_map(HeaderVisitor(self.0))
-        }
-    }
-    impl<'de> serde::de::Visitor<'de> for HeaderVisitor<'_> {
-        type Value = bool;
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("a safetensors JSON header object")
-        }
-        fn visit_map<M: serde::de::MapAccess<'de>>(
-            self,
-            mut map: M,
-        ) -> Result<Self::Value, M::Error> {
-            let mut tensor_count: usize = 0;
-            while let Some(key) = map.next_key::<String>()? {
-                if key != "__metadata__" {
-                    if !self.0.contains(&key) {
-                        return Err(serde::de::Error::custom("unindexed tensor"));
-                    }
-                    tensor_count = tensor_count.saturating_add(1);
+    struct Tensors(std::collections::HashMap<String, TensorDescriptor>);
+    impl<'de> Deserialize<'de> for Tensors {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct Visitor;
+            impl<'de> serde::de::Visitor<'de> for Visitor {
+                type Value = Tensors;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a safetensors JSON header object")
                 }
-                let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                fn visit_map<M: serde::de::MapAccess<'de>>(
+                    self,
+                    mut map: M,
+                ) -> Result<Self::Value, M::Error> {
+                    let mut tensors = std::collections::HashMap::new();
+                    while let Some(key) = map.next_key::<String>()? {
+                        if key == "__metadata__" {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                            continue;
+                        }
+                        if tensors.len() >= MAX_INDEX_TENSORS {
+                            return Err(serde::de::Error::custom("too many tensors"));
+                        }
+                        let descriptor = map.next_value::<TensorDescriptor>()?;
+                        if tensors.insert(key, descriptor).is_some() {
+                            return Err(serde::de::Error::custom("repeated tensor"));
+                        }
+                    }
+                    Ok(Tensors(tensors))
+                }
             }
-            Ok(tensor_count > 0)
+            deserializer.deserialize_map(Visitor)
         }
     }
+    serde_json::from_slice::<Tensors>(&header)
+        .ok()
+        .map(|tensors| tensors.0)
+}
 
-    let mut de = serde_json::Deserializer::from_slice(&header);
-    match serde::de::DeserializeSeed::deserialize(HeaderSeed(indexed_tensors), &mut de) {
-        Ok(true) => de.end().is_ok(),
-        _ => false,
+/// The dtype and shape of every tensor the root index names, read from the
+/// headers of the shards it names. A tensor whose shard cannot be read, that
+/// no shard holds, or that two shards describe is left out, so nothing can be
+/// proven a copy of it.
+fn indexed_descriptors(
+    files: &[Walked],
+    index: &RootIndex,
+) -> std::collections::HashMap<String, TensorDescriptor> {
+    let mut descriptors = std::collections::HashMap::new();
+    let mut repeated = std::collections::HashSet::new();
+    for shard in files.iter().filter(|f| index.shards.contains(&f.path)) {
+        for (name, descriptor) in safetensors_header(shard).unwrap_or_default() {
+            if !index.tensors.contains(&name) {
+                continue;
+            }
+            if descriptors.insert(name.clone(), descriptor).is_some() {
+                repeated.insert(name);
+            }
+        }
     }
+    descriptors.retain(|name, _| !repeated.contains(name));
+    descriptors
+}
+
+/// #332 (owner decision 2026-12-07): a `.safetensors` file the index does not
+/// name is a proven copy of the indexed set when its header holds at least
+/// one tensor and every tensor in it is named by the index with the same
+/// dtype and shape in the indexed shard's header. Payload bytes are not read.
+/// Anything else, including any header that cannot be read, is not proven.
+fn is_proven_safetensors_copy(
+    file: &Walked,
+    indexed: &std::collections::HashMap<String, TensorDescriptor>,
+) -> bool {
+    safetensors_header(file).is_some_and(|tensors| {
+        !tensors.is_empty()
+            && tensors
+                .iter()
+                .all(|(name, descriptor)| indexed.get(name) == Some(descriptor))
+    })
 }
 
 fn push_diagnostic_file(
@@ -1871,13 +1901,18 @@ fn narrow_and_diagnose(files: &[Walked], allow_narrowing: bool) -> (i64, SizingD
             .any(|file| is_consolidated_safetensors(&file.path));
     let mut excluded_bytes: i64 = 0;
     let mut diag = SizingDiagnostics::default();
+    // Read the indexed shards' headers only when a file could be a copy.
+    let mut indexed = None;
     for file in files {
         if !is_weight(&file.path) || index.shards.contains(&file.path) {
             continue;
         }
         if can_narrow
             && is_safetensors(&file.path)
-            && is_proven_safetensors_copy(file, &index.tensors)
+            && is_proven_safetensors_copy(
+                file,
+                indexed.get_or_insert_with(|| indexed_descriptors(files, &index)),
+            )
         {
             if let Some(next) = i64::try_from(file.identity.size)
                 .ok()

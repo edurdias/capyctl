@@ -3,15 +3,18 @@
 Implements the exact-copy checkpoint weight sizing rule for issue #332 (owner
 review decision on #332):
 
-- **Safetensors copy proof** (`capyctl-agent::checkpoint`): parses
-  `model.safetensors.index.json` `weight_map` keys and values; for any
-  non-indexed `.safetensors` file, reads its bounded safetensors JSON header
-  (ignoring `__metadata__`) and excludes its bytes from loader `weights_bytes`
-  only when it contains at least one tensor and every tensor name is a key in
-  the root index's `weight_map`. Unprovable files (such as `mtp.safetensors`
-  whose tensors are not in `weight_map`, non-safetensors files like
-  `metal/model.bin`, and corrupted, truncated, oversized, or empty-tensor
-  safetensors headers) fail closed and remain counted.
+- **Safetensors copy proof** (`capyctl-agent::checkpoint`; owner decision
+  2026-12-07 adds dtype and shape): parses `model.safetensors.index.json`
+  `weight_map` keys and values, and reads the bounded JSON header of each
+  shard the index names. A non-indexed `.safetensors` file is left out of
+  loader `weights_bytes` only when its own header (ignoring `__metadata__`)
+  holds at least one tensor and every tensor in it is named by the index with
+  the same dtype and shape in the indexed shard's header. Payload bytes are
+  not compared. Unprovable files stay counted: `mtp.safetensors`, whose
+  tensors are not in `weight_map`; non-safetensors files like
+  `metal/model.bin`; a file whose tensor differs in dtype or shape; any file
+  when the indexed shard's header cannot be read; and corrupted, truncated,
+  oversized, or empty-tensor safetensors headers.
 - **Safeguards** (`capyctl-config::engine_policy`, `capyctl-agent`,
   `capyctl-controller`): narrowing is disabled completely whenever any
   `consolidated*.safetensors` file is present in the checkpoint, whenever a

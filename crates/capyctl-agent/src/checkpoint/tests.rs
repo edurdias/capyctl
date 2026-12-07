@@ -1387,10 +1387,11 @@ fn narrowing_excludes_proven_copy_and_preserves_digest_and_total_bytes() {
     assert_eq!(size_diag.excluded_weight_files, diag.excluded_weight_files);
 }
 
-// Issue #332: the proof is by tensor name, not by bytes. A file outside the
-// index whose tensors are all named by the index is excluded even when its
-// payload differs from the indexed shard's: the loader follows the index, so
-// the file is not loaded either way. This pins that limit of the rule.
+// Issue #332: the proof is by tensor name, dtype and shape, not by bytes. A
+// file outside the index whose tensors the index names with the same dtype
+// and shape is excluded even when its payload differs from the indexed
+// shard's: the loader follows the index, so the file is not loaded either
+// way. This pins that limit of the rule.
 #[test]
 fn narrowing_excludes_a_file_with_indexed_names_and_a_different_payload() {
     let store = Store::new();
@@ -1418,6 +1419,74 @@ fn narrowing_excludes_a_file_with_indexed_names_and_a_different_payload() {
     assert_eq!(size.weights_bytes, shard.len() as i64);
     assert_eq!(diag.excluded_weight_files.file_count, 1);
     assert_eq!(diag.excluded_weight_files.total_bytes, other.len() as u64);
+}
+
+/// A safetensors file with one tensor of the given dtype and shape.
+fn one_tensor_safetensors(name: &str, dtype: &str, shape: &[u64]) -> Vec<u8> {
+    let header = serde_json::to_vec(&serde_json::json!({
+        name: {"dtype": dtype, "shape": shape, "data_offsets": [0, 4]}
+    }))
+    .unwrap();
+    let mut out = (header.len() as u64).to_le_bytes().to_vec();
+    out.extend_from_slice(&header);
+    out.extend_from_slice(&[0u8; 4]);
+    out
+}
+
+// Issue #332 (owner decision 2026-12-07): a file whose tensor has the indexed
+// name and another dtype or shape is not a proven copy, and neither is any
+// file when the indexed shard's own header cannot be read.
+#[test]
+fn narrowing_counts_a_file_whose_dtype_or_shape_differs_from_the_indexed_shard() {
+    let name = "model.embed.weight";
+    let index = serde_json::json!({
+        "weight_map": {name: "model-00001-of-00001.safetensors"}
+    })
+    .to_string();
+    let shard = one_tensor_safetensors(name, "F16", &[2]);
+    for (case, shard, other, excluded) in [
+        (
+            "same",
+            shard.clone(),
+            one_tensor_safetensors(name, "F16", &[2]),
+            1,
+        ),
+        (
+            "dtype",
+            shard.clone(),
+            one_tensor_safetensors(name, "F32", &[2]),
+            0,
+        ),
+        (
+            "shape",
+            shard.clone(),
+            one_tensor_safetensors(name, "F16", &[1, 2]),
+            0,
+        ),
+        (
+            "unreadable-shard",
+            vec![7u8; 64],
+            one_tensor_safetensors(name, "F16", &[2]),
+            0,
+        ),
+    ] {
+        let store = Store::new();
+        let checkpoint = store.root.join(case);
+        std::fs::create_dir_all(checkpoint.join("original")).unwrap();
+        std::fs::write(checkpoint.join("model.safetensors.index.json"), &index).unwrap();
+        std::fs::write(checkpoint.join("model-00001-of-00001.safetensors"), &shard).unwrap();
+        std::fs::write(checkpoint.join("original/model.safetensors"), &other).unwrap();
+        let (size, diag) = CheckpointVerifier::in_memory()
+            .size_with_narrowing(&store.root, &checkpoint, true)
+            .unwrap();
+        assert_eq!(diag.excluded_weight_files.file_count, excluded, "{case}");
+        let counted = if excluded == 1 {
+            shard.len()
+        } else {
+            shard.len() + other.len()
+        };
+        assert_eq!(size.weights_bytes, counted as i64, "{case}");
+    }
 }
 
 #[test]
