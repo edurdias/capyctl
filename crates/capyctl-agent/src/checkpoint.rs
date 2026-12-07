@@ -494,7 +494,8 @@ impl CheckpointVerifier {
     }
 
     /// [`Self::verify_declared`] with exact-copy safetensors narrowing (#332)
-    /// when `allow_narrowing` is true.
+    /// when `allow_narrowing` is true. Also returns the bytes narrowing left
+    /// out, so a caller can recognize a count recorded before narrowing.
     pub fn verify_declared_with_narrowing(
         &self,
         model_store: &Path,
@@ -502,11 +503,11 @@ impl CheckpointVerifier {
         expected: &str,
         declared: Option<&str>,
         allow_narrowing: bool,
-    ) -> Result<Verification, CheckpointError> {
+    ) -> Result<(Verification, u64), CheckpointError> {
         if !capyctl_config::effective::is_checkpoint_digest(expected) {
             return Err(CheckpointError::Mismatch);
         }
-        let (verification, _) = self.measure_declared_with_narrowing(
+        let (verification, diagnostics) = self.measure_declared_with_narrowing(
             model_store,
             checkpoint,
             declared,
@@ -515,7 +516,7 @@ impl CheckpointVerifier {
         if verification.manifest.digest != expected {
             return Err(CheckpointError::Mismatch);
         }
-        Ok(verification)
+        Ok((verification, diagnostics.excluded_weight_files.total_bytes))
     }
 
     /// Owner decision 2026-09-23 (solo first start): size the checkpoint with

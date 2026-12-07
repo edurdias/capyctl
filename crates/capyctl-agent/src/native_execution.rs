@@ -1099,7 +1099,7 @@ impl NativeHostExecution {
             .map_err(|_| CheckpointError::InvalidRoot)?;
         // ADR 0014 §7 (amendment of 2026-10-08): a local source's declared
         // digest stands in for a full read only as this host's policy allows.
-        let verified = self.checkpoints.verify_declared_with_narrowing(
+        let (verified, excluded) = self.checkpoints.verify_declared_with_narrowing(
             effective.checkpoint_store(),
             std::path::Path::new(checkpoint),
             &plan.checkpoint_digest,
@@ -1113,11 +1113,9 @@ impl NativeHostExecution {
         let drafter = self
             .checkpoints
             .drafter_weights(effective.drafter_location().as_ref())?;
-        let target = verified.manifest.weights_bytes;
-        if plan
-            .checkpoint_weights_bytes
-            .is_some_and(|bytes| bytes != target && Some(bytes) != target.checked_add(drafter))
-        {
+        if plan.checkpoint_weights_bytes.is_some_and(|recorded| {
+            !recorded_weights_match(recorded, verified.manifest.weights_bytes, excluded, drafter)
+        }) {
             return Err(CheckpointError::Mismatch);
         }
         // ADR 0014 amendment A16: likewise the hybrid state slot it reads.
@@ -3833,10 +3831,44 @@ fn allow_weight_narrowing_for_effective(effective: &EffectiveDeployment) -> bool
     !capyctl_config::engine_policy::has_weight_affecting_option(&args)
 }
 
+/// Whether the weights a plan recorded are the ones this host measures now.
+/// ADR 0014 §5 amendment A6: with or without the draft model's weights. #332:
+/// a revision recorded before proven copies were left out of sizing names
+/// every weight file, which is the measured count plus what narrowing
+/// excludes; it was sized with the larger count and still launches.
+fn recorded_weights_match(recorded: i64, measured: i64, excluded: u64, drafter: i64) -> bool {
+    let before_narrowing = i64::try_from(excluded)
+        .ok()
+        .and_then(|excluded| measured.checked_add(excluded));
+    [Some(measured), before_narrowing]
+        .into_iter()
+        .flatten()
+        .any(|count| recorded == count || Some(recorded) == count.checked_add(drafter))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    // #332, ADR 0014 §5 amendment A6: a launch accepts the weights recorded
+    // before proven copies were left out of sizing, with or without the draft
+    // model's, and nothing else.
+    #[test]
+    fn recorded_weights_match_the_measured_count_or_the_one_before_narrowing() {
+        // measured 100, narrowing left out 40, draft model 7.
+        for recorded in [100, 107, 140, 147] {
+            assert!(recorded_weights_match(recorded, 100, 40, 7), "{recorded}");
+        }
+        for recorded in [99, 101, 114, 139, 141, 154] {
+            assert!(!recorded_weights_match(recorded, 100, 40, 7), "{recorded}");
+        }
+        // Nothing left out: only the measured count, with or without the draft.
+        assert!(recorded_weights_match(100, 100, 0, 0));
+        assert!(!recorded_weights_match(140, 100, 0, 0));
+        // Sums that overflow match nothing.
+        assert!(!recorded_weights_match(i64::MAX, i64::MAX - 1, u64::MAX, 0));
+    }
     fn directory() -> tempfile::TempDir {
         let directory = tempfile::tempdir_in(std::env::var_os("HOME").unwrap()).unwrap();
         std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
