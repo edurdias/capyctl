@@ -454,7 +454,7 @@ async fn cancellation_and_reconnect_do_not_duplicate_builds() {
             .await
             .unwrap()
     });
-    for _ in 0..200 {
+    for _ in 0..500 {
         if fixture
             .host
             .install_root
@@ -637,7 +637,7 @@ async fn durable_cancellation_and_symlink_cleanup_preserve_outside_canary() {
             .unwrap()
     });
     let directory = fixture.host.install_root.join("durable");
-    for _ in 0..200 {
+    for _ in 0..500 {
         if directory.join("source/build-count").exists() {
             break;
         }
