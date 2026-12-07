@@ -63,7 +63,7 @@ engine wrote them, and only `model` is set to the name you sent.
 
 CapyCTL validates top-level chat request fields before routing or waking a model:
 
-- **Forwarded:** standard OpenAI chat fields (`model`, `messages`, `stream`, `stream_options`, `temperature`, `top_p`, `max_tokens`, `max_completion_tokens`, `stop`, `presence_penalty`, `frequency_penalty`, `logit_bias`, `logprobs`, `top_logprobs`, `user`, `seed`, `tools`, `tool_choice`, `parallel_tool_calls`, `response_format`, `reasoning_effort`, `modalities`, `metadata`, `n: 1`), common sampling/templating/structured-output/reasoning extensions, and `cache_salt` (see [Prefix-cache isolation](#prefix-cache-isolation)).
+- **Forwarded:** standard OpenAI chat fields (`model`, `messages`, `stream`, `stream_options`, `temperature`, `top_p`, `max_tokens`, `max_completion_tokens`, `stop`, `presence_penalty`, `frequency_penalty`, `logit_bias`, `logprobs`, `top_logprobs`, `user`, `seed`, `tools`, `tool_choice`, `parallel_tool_calls`, `response_format`, `reasoning_effort`, `modalities`, `metadata`, `n: 1`), common sampling/templating/structured-output/reasoning extensions, and `cache_salt` (see [Keep tenants' prompt caches apart](#keep-tenants-prompt-caches-apart)).
 - **Accepted as a no-op:** `store: false` and `store: null`. CapyCTL stores nothing server-side for retrieval and strips `store` before forwarding to the engine.
 - **Refused (`400 unsupported_parameter`):** `store: true`, `n` other than `1`, and the deprecated `functions` / `function_call` parameters (use `tools`).
 - **Refused (`400 invalid_request`):** unknown or engine-internal fields (such as `rid`), malformed values (such as a non-boolean `store`), or duplicated JSON keys at any depth.
