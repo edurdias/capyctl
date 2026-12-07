@@ -30,6 +30,8 @@ fn fixture_on(edit: impl FnOnce(&mut Value, &mut Value, &Path)) -> Fixture {
     let models = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(models.path().join("toy")).unwrap();
     std::fs::write(models.path().join("toy/config.json"), "{}").unwrap();
+    // SPEC §13.3 / T67: a complete local source holds a tokenizer file.
+    std::fs::write(models.path().join("toy/tokenizer.json"), "{}").unwrap();
     std::fs::write(models.path().join("toy/model.safetensors"), "weights").unwrap();
     let mut host = source["host"].clone();
     host["model_store"]["path"] = json!(models.path());
@@ -238,6 +240,7 @@ async fn the_embedded_host_trusts_a_declared_digest_only_by_policy() {
             let models = tempfile::tempdir().unwrap();
             std::fs::create_dir_all(models.path().join("toy")).unwrap();
             std::fs::write(models.path().join("toy/config.json"), "{}").unwrap();
+            std::fs::write(models.path().join("toy/tokenizer.json"), "{}").unwrap();
             std::fs::write(models.path().join("toy/model.safetensors"), "weights").unwrap();
             CheckpointVerifier::in_memory()
                 .measure(models.path(), &models.path().join("toy"))
@@ -261,10 +264,14 @@ async fn the_embedded_host_trusts_a_declared_digest_only_by_policy() {
         assert_eq!(record.digest.as_deref(), Some(declared.as_str()));
         if trusted {
             assert_eq!(record.provenance, Some(DigestProvenance::DeclaredTrusted));
-            assert_eq!(checkpoints.bytes_hashed(), 2, "only config.json was read");
+            assert_eq!(
+                checkpoints.bytes_hashed(),
+                4,
+                "only the small files were read"
+            );
         } else {
             assert_eq!(record.provenance, Some(DigestProvenance::Measured));
-            assert_eq!(checkpoints.bytes_hashed(), 2 + 7);
+            assert_eq!(checkpoints.bytes_hashed(), 4 + 7);
         }
     }
 }
@@ -617,6 +624,69 @@ async fn the_embedded_gate_verifies_before_initialize_and_restore() {
     );
 }
 
+// T67 T34 (SPEC §13.3, issue #371): the standalone role's embedded host
+// refuses a vLLM or SGLang launch whose local source lacks a tokenizer or a
+// config file, with the closed code a host agent refuses it with, before the
+// engine is asked anything. The reason classifies to its operator hint and
+// names no path. vLLM's `--tokenizer` and `--hf-config-path` pass-throughs
+// launch (a complete source launches in the test above).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_embedded_gate_refuses_an_incomplete_local_source_by_name() {
+    for (missing, code, passthrough) in [
+        (
+            "tokenizer.json",
+            "source_incomplete:tokenizer",
+            "--tokenizer",
+        ),
+        (
+            "config.json",
+            "source_incomplete:config",
+            "--hf-config-path",
+        ),
+    ] {
+        for overridden in [false, true] {
+            let f = fixture_on(|_, host, models| {
+                std::fs::remove_file(models.join("toy").join(missing)).unwrap();
+                if overridden {
+                    host["runtime_profiles"]["local"]["args"] =
+                        json!(["--max-model-len", "4096", passthrough, "/elsewhere"]);
+                }
+            });
+            let work = {
+                let o = f.owner.lock().unwrap();
+                o.store()
+                    .accept_start(o.session(), &f.fence, 100, 100_100)
+                    .unwrap();
+                o.store().next_initialize(o.session()).unwrap().unwrap()
+            };
+            let inner = Arc::new(Counting::default());
+            let gate = CheckpointGate::new(
+                inner.clone(),
+                f.owner.clone(),
+                Arc::new(CheckpointVerifier::in_memory()),
+                &work,
+            );
+            let launched = gate
+                .execute_persisted(&step(&f, RuntimeAction::Initialize))
+                .await;
+            if overridden {
+                assert_eq!(inner.0.load(Ordering::SeqCst), 1, "{passthrough}");
+                continue;
+            }
+            let refused = launched.unwrap_err();
+            assert_eq!(refused, RuntimeError::Refused(code.into()));
+            assert_eq!(inner.0.load(Ordering::SeqCst), 0, "nothing was started");
+            let text = refused.to_string();
+            assert_eq!(
+                capyctl_domain::diagnostics::classify(Some("launch_failed"), &text),
+                Some(code),
+                "{text}"
+            );
+            assert!(!text.contains(f.models.path().to_str().unwrap()), "{text}");
+        }
+    }
+}
+
 // T34 T22 (ADR 0014 amendment A6, ADR 0029 §8, §9; found by review): a
 // llama.cpp draft model lies outside the checkpoint and its digest, so the
 // embedded gate compares the GGUF facts it measures with those the revision
@@ -749,7 +819,12 @@ async fn the_embedded_gate_drops_the_checkpoint_page_cache_before_an_engine_star
             .execute_persisted(&step(&f, RuntimeAction::Initialize))
             .await;
         assert_eq!(inner.0.load(Ordering::SeqCst), 1, "{case}");
-        let files = ["config.json", "model.safetensors", "nested/vocab.txt"];
+        let files = [
+            "config.json",
+            "model.safetensors",
+            "nested/vocab.txt",
+            "tokenizer.json",
+        ];
         assert_eq!(*advised.files.lock().unwrap(), files, "{case}");
         let _ = gate
             .execute_persisted(&step(&f, RuntimeAction::Restore))

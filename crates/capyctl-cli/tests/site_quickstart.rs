@@ -24,6 +24,8 @@ async fn the_quickstart_deployment_places_on_a_fresh_standalone() {
     let checkpoint = std::path::Path::new(&store).join("Qwen3-4B");
     std::fs::create_dir_all(&checkpoint).unwrap();
     std::fs::write(checkpoint.join("config.json"), "{}").unwrap();
+    // SPEC §13.3 / T67: a complete local source holds a config and a tokenizer file.
+    std::fs::write(checkpoint.join("tokenizer.json"), "{}").unwrap();
     std::fs::write(checkpoint.join("model.safetensors"), [0u8; 64]).unwrap();
     let config = capyctl_config::parse_strict(capyctl_config::ConfigKind::Deployment, EXAMPLE)
         .expect("the example parses");

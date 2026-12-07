@@ -143,6 +143,7 @@ reports. Every feature added since is named in `mllm_protocol::capabilities::CAT
 | `process_residency` | host to server | `DomainObservation.residents` |
 | `outside_gpu_processes` | host to server | Optional `DomainObservation.outside_processes` and `outside_processes_remainder`; read-only diagnostics, never required for placement (ADR 0035 §8, owner decision 2026-11-13) |
 | `installation_fingerprint` | host to server | the installation fields of `RuntimeProfileStatus` |
+| `source_incomplete` | host to server | The `source_incomplete:config`, `source_incomplete:tokenizer` and `source_incomplete:draft_config` values of `MemberExecutionResult.refused` and `IngressProvisioned.refused` (SPEC §13.3, T67). A server lists the name in `SessionReady.capabilities` when it accepts them; a host sends them only then and otherwise refuses with the baseline `unauthorized`, since a server's refusal set is closed and an unknown code ends the session. |
 | `host_admin` | server to host | HostAdminRequest and its HostAdminReply (added by [ADR 0040](0040-web-ui.md) §10, owner decisions 2026-10-27) |
 | `engine_install_v1` | server to host | Bounded digest-verified installer inputs, preview and short durable-operation control acknowledgements; never a synchronous build. Missing support refuses only installation controls, not ordinary older-host work ([ADR 0044](0044-engine-installation.md) §4). |
 

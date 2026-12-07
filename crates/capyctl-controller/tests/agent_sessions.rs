@@ -1204,6 +1204,8 @@ async fn a_checkpoint_mismatch_is_answered_and_the_session_stays_up() {
     let models = root.path().join("models");
     std::fs::create_dir_all(models.join("toy")).unwrap();
     std::fs::write(models.join("toy/config.json"), "{}").unwrap();
+    // SPEC §13.3 / T67: a complete local source holds a config and a tokenizer file.
+    std::fs::write(models.join("toy").join("tokenizer.json"), "{}").unwrap();
     std::fs::write(models.join("toy/model.safetensors"), "weights").unwrap();
     std::fs::create_dir_all(root.path().join("runtime")).unwrap();
     std::fs::write(root.path().join("runtime/capyctl_vllm_guard.py"), "").unwrap();

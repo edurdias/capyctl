@@ -706,6 +706,8 @@ impl FakeHost {
         let models = private(&path.join("models"));
         std::fs::create_dir_all(models.join("toy")).unwrap();
         std::fs::write(models.join("toy/config.json"), "{}").unwrap();
+        // SPEC §13.3 / T67: a complete local source holds a config and a tokenizer file.
+        std::fs::write(models.join("toy").join("tokenizer.json"), "{}").unwrap();
 
         let source = golden(if self.engine == GroupEngine::Sglang {
             "sglang"

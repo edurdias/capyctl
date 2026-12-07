@@ -400,6 +400,8 @@ async fn an_existing_download_in_the_models_directory_is_reused() {
     let copy = models.join(&key);
     std::fs::create_dir_all(&copy).unwrap();
     std::fs::write(copy.join("config.json"), b"{}").unwrap();
+    // SPEC §13.3 / T67: a complete local source holds a config and a tokenizer file.
+    std::fs::write(copy.join("tokenizer.json"), "{}").unwrap();
     std::fs::write(copy.join("model.safetensors"), vec![1_u8; 64]).unwrap();
     // The store's verified marker, as the earlier release committed it.
     let id: String = sha2::Sha256::digest(key.as_bytes())[..12]

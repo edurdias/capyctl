@@ -639,6 +639,8 @@ fn store_with_checkpoint(weights: u64) -> tempfile::TempDir {
     let checkpoint = store.path().join("m");
     std::fs::create_dir(&checkpoint).unwrap();
     std::fs::write(checkpoint.join("config.json"), "{}").unwrap();
+    // SPEC §13.3 / T67: a complete local source holds a config and a tokenizer file.
+    std::fs::write(checkpoint.join("tokenizer.json"), "{}").unwrap();
     std::fs::File::create(checkpoint.join("model.safetensors"))
         .unwrap()
         .set_len(weights)

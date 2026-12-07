@@ -127,6 +127,20 @@ const HINTS: &[(&str, &str)] = &[
         "checkpoint_mismatch",
         "the checkpoint's digest is not the one declared or recorded for this revision. A declared model.content_fingerprint of the form sha256:<64 hex> is CapyCTL's checkpoint digest over every file under the model directory, not a file hash: `capyctl status deployment <name>` shows the measured one; set the field to it, or leave it out and CapyCTL measures it. Otherwise the checkpoint changed on the host: restore it, or deploy a new revision so it is measured again",
     ),
+    // SPEC §13.3 / T67: vLLM and SGLang start offline (HF_HUB_OFFLINE=1,
+    // TRANSFORMERS_OFFLINE=1), so nothing a local source lacks is fetched.
+    (
+        "source_incomplete:draft_config",
+        "the draft model's directory on the host has no config file (config.json or params.json), and vLLM and SGLang start offline, so it cannot be fetched; add the file to the draft model's directory (or to its source's files list), then deploy the model again and start it",
+    ),
+    (
+        "source_incomplete:config",
+        "the model's directory on the host has no config file (config.json or params.json), and vLLM and SGLang start offline, so it cannot be fetched; add the file to the directory, or to model.source.huggingface.files, then deploy the model again so its files are measured again, and start it (vLLM: an --hf-config-path argument also satisfies this)",
+    ),
+    (
+        "source_incomplete:tokenizer",
+        "the model's directory on the host has no tokenizer file (tokenizer.json, tokenizer.model, tokenizer.model.v3, tekken.json, spiece.model, sentencepiece.bpe.model, vocab.json, vocab.txt, tiktoken.model or qwen.tiktoken; tokenizer_config.json alone does not count), and vLLM and SGLang start offline, so it cannot be fetched; add the file to the directory, or to model.source.huggingface.files, then deploy the model again so its files are measured again, and start it (vLLM: a --tokenizer argument also satisfies this)",
+    ),
     (
         "checkpoint_unverified",
         "the host could not measure the checkpoint; check that it exists and the host agent can read it",
@@ -495,6 +509,17 @@ mod tests {
         assert!(operator_hint("installation_unsupported:editable")
             .unwrap()
             .contains("without -e"));
+        // T67: an incomplete local source is named, with what to add.
+        for (code, names) in [
+            ("source_incomplete:config", "config.json"),
+            ("source_incomplete:tokenizer", "qwen.tiktoken"),
+            ("source_incomplete:draft_config", "draft model"),
+        ] {
+            let refused = format!("host policy refused the launch before any effect: {code}");
+            assert_eq!(classify(Some("launch_failed"), &refused), Some(code));
+            assert!(operator_hint(code).unwrap().contains(names), "{code}");
+            assert!(is_closed_code(code));
+        }
         assert_eq!(
             classify(Some("launch_failed"), "engine launch failed: the engine exited before readiness; engine_import_failed: SGLang could not be imported"),
             Some("engine_import_failed")

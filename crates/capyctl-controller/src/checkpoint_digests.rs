@@ -815,7 +815,9 @@ impl CheckpointDigests {
 /// around the embedded engine adapter. Before Initialize and before Restore the
 /// binding's checkpoint must measure to the recorded digest; a digest not yet
 /// recorded is measured and recorded first (first placement). A refusal
-/// happens before the engine is asked anything. #226: once verified, a step
+/// happens before the engine is asked anything. SPEC §13.3 / T67: before
+/// Initialize a vLLM or SGLang model directory must also hold a config and a
+/// tokenizer file (`source_incomplete:*`). #226: once verified, a step
 /// that starts an engine on unified memory first gives back the checkpoint's
 /// page cache, as a remote host does.
 pub struct CheckpointGate {
@@ -876,6 +878,19 @@ impl CheckpointGate {
             capyctl_agent::page_cache::before_launch(&effective, advice.as_ref(), &deployment)
         })
         .await;
+    }
+
+    /// SPEC §13.3 / T67, embedded path: the check a host agent's admission
+    /// runs (`capyctl_config::local_source::check_effective`), on the
+    /// checkpoint just verified. A refusal is evidence that nothing started.
+    async fn source_complete(&self) -> Result<(), RuntimeError> {
+        let effective = self.effective.clone();
+        tokio::task::spawn_blocking(move || {
+            capyctl_config::local_source::check_effective(&effective)
+        })
+        .await
+        .map_err(|_| RuntimeError::Uncertain("the model source could not be checked".into()))?
+        .map_err(|code| RuntimeError::Refused(code.into()))
     }
 
     /// ADR 0014 §7: before Initialize a failure to verify is uncertain; the
@@ -1003,6 +1018,11 @@ impl EngineAdapter for CheckpointGate {
         match command.action {
             RuntimeAction::Initialize => {
                 self.verified().await?;
+                // SPEC §13.3 / T67: vLLM and SGLang start offline; a model
+                // directory without a config or tokenizer file is refused
+                // by name before the engine is asked anything, with the
+                // closed code a host agent refuses it with.
+                self.source_complete().await?;
                 self.drop_page_cache().await;
             }
             // Owner decision 5: a launch parked before digests existed is

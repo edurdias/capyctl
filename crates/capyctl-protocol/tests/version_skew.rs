@@ -593,6 +593,7 @@ fn live_profile_update_is_declared_both_ways() {
             LMCACHE.to_owned(),
             INSTALLATION_UNSUPPORTED.to_owned(),
             FIXED_SHARE_MEMORY_TOTAL_CHANGED.to_owned(),
+            SOURCE_INCOMPLETE.to_owned(),
             STOP_DURING_INITIALIZE.to_owned(),
             INFERENCE_BODY_LIMITS.to_owned(),
         ]
@@ -1262,6 +1263,7 @@ fn installation_unsupported_reaches_only_a_server_that_takes_it() {
         for reason in POLICY_REFUSALS
             .iter()
             .filter(|reason| **reason != EDITABLE && **reason != FIXED_SHARE_MEMORY_TOTAL_CHANGED)
+            .filter(|reason| !reason.starts_with("source_incomplete:"))
         {
             assert!(server_takes_refusal(&server, reason), "{reason}");
         }
@@ -1292,6 +1294,40 @@ fn fixed_share_capacity_refusal_is_a_policy_refusal() {
             capabilities::server_takes_refusal(&[], reason),
             reason != capabilities::FIXED_SHARE_MEMORY_TOTAL_CHANGED
         );
+    }
+}
+
+// T67 — SPEC §13.3 / ADR 0017: a server that does not advertise
+// `source_incomplete` has a closed decoder without these codes and would end
+// the session on one; the host withholds them from it and from no other.
+#[test]
+fn source_incomplete_reaches_only_a_server_that_takes_it() {
+    use capabilities::*;
+    assert_eq!(SOURCE_INCOMPLETE, "source_incomplete");
+    assert!(CATALOGUE.contains(&(SOURCE_INCOMPLETE, Direction::HostToServer)));
+    assert!(agent_capabilities().contains(&SOURCE_INCOMPLETE.to_owned()));
+    assert!(!PLACEMENT_REQUIRED.contains(&SOURCE_INCOMPLETE));
+    assert!(agent_capabilities().len() <= MAX_DECLARED);
+    let older = vec![
+        LIVE_PROFILE_UPDATE.to_owned(),
+        LMCACHE.to_owned(),
+        INSTALLATION_UNSUPPORTED.to_owned(),
+        FIXED_SHARE_MEMORY_TOTAL_CHANGED.to_owned(),
+    ];
+    for reason in [
+        "source_incomplete:config",
+        "source_incomplete:tokenizer",
+        "source_incomplete:draft_config",
+    ] {
+        assert!(capyctl_protocol::execution::is_policy_refusal(reason));
+        assert!(capyctl_config::local_source::CODES.contains(&reason));
+        assert!(server_takes_refusal(&server_capabilities(), reason));
+        assert!(!server_takes_refusal(&older, reason));
+        assert!(!server_takes_refusal(&[], reason));
+    }
+    // The set is closed: no other suffix, and never a path.
+    for reason in ["source_incomplete", "source_incomplete:/srv/models/toy"] {
+        assert!(!capyctl_protocol::execution::is_policy_refusal(reason));
     }
 }
 

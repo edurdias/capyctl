@@ -1474,6 +1474,35 @@ These are library settings, not a network sandbox. The local source must
 already contain all files the model needs, including its tokenizer and any
 processor or template. Setting a switch cannot supply a missing file.
 
+### What a vLLM or SGLang source must hold
+
+Before it accepts a vLLM or SGLang launch, the host checks the model's
+directory and refuses the launch by name when a file the engine cannot start
+without is missing. Nothing is started, and `capyctl start` and
+`capyctl status deployment <name>` show the code with what to add. The usual
+cause is a `model.source.huggingface.files` list that leaves the file out.
+
+| Refusal | The model directory must hold at least one of |
+|---|---|
+| `source_incomplete:config` | `config.json`, or `params.json` (Mistral-format checkpoints) |
+| `source_incomplete:tokenizer` | `tokenizer.json`, `tokenizer.model`, `tokenizer.model.v3`, `tekken.json`, `spiece.model`, `sentencepiece.bpe.model`, `vocab.json`, `vocab.txt`, `tiktoken.model`, `qwen.tiktoken` |
+| `source_incomplete:draft_config` | In the draft model's directory: `config.json` or `params.json` |
+
+- The files are looked for at the top of the directory, as regular files.
+  `tokenizer_config.json` alone does not count: it holds no vocabulary.
+- A draft model needs a config file and no tokenizer.
+- On vLLM, a `--tokenizer` argument (the engine's own or the deployment's)
+  skips the tokenizer requirement and `--hf-config-path` skips the config
+  requirement: the engine reads them from where the argument points.
+- Only a model path that is a directory on the host is checked. Templates and
+  processor files are not checked; other engines are not checked.
+- The checkpoint digest covers every file in the directory, so after adding a
+  file, deploy the model again so its files are measured again, then start it.
+- The codes travel between a host and a server that both have this check. A
+  host connected to an older server still refuses the launch at once, and the
+  server shows `unauthorized`; the host's role log names the missing part. An
+  older host does not check, and the engine fails as it starts.
+
 ## Variables CapyCTL sets for engines
 
 CapyCTL starts each engine with a closed environment. `CAPYCTL_ENGINE_LOG`,
