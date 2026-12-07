@@ -1615,6 +1615,14 @@ fn hash_files(files: &[&Walked], hashed: &AtomicU64) -> Result<Vec<[u8; 32]>, Ch
 const MAX_INDEX_BYTES: u64 = 32 << 20;
 const MAX_INDEX_TENSORS: usize = 500_000;
 const MAX_SAFETENSORS_HEADER_BYTES: u64 = 32 << 20;
+/// All the safetensors headers one sizing may read to prove copies, the
+/// indexed shards' and the candidates' together. Each header is bounded, but
+/// an index may name tens of thousands of shards and their descriptors are
+/// held together; past this budget nothing is proven and every file counts.
+#[cfg(not(test))]
+const MAX_NARROWING_HEADER_BYTES: u64 = 256 << 20;
+#[cfg(test)]
+const MAX_NARROWING_HEADER_BYTES: u64 = 64 << 10;
 const MAX_DIAGNOSTIC_PATH_BYTES: usize = 256;
 const MAX_DIAGNOSTIC_FILES: usize = 3;
 const MAX_EXCLUDED_DIAGNOSTIC_FILES: usize = 16;
@@ -1760,10 +1768,13 @@ struct TensorDescriptor {
 /// `__metadata__`), each with its dtype and shape. `None` on any I/O error,
 /// change under the read, oversized or truncated header, malformed JSON, a
 /// tensor entry without a dtype and shape, or more than `MAX_INDEX_TENSORS`.
+/// The header's length is taken from `budget`; a header the budget cannot
+/// cover spends it all (`None`), and every later read then yields `None`.
 fn safetensors_header(
     file: &Walked,
+    budget: &mut Option<u64>,
 ) -> Option<std::collections::HashMap<String, TensorDescriptor>> {
-    if file.identity.size < 8 {
+    if file.identity.size < 8 || budget.is_none() {
         return None;
     }
     let fd = open_at(
@@ -1787,6 +1798,10 @@ fn safetensors_header(
             .checked_add(header_len)
             .is_none_or(|end| end > file.identity.size)
     {
+        return None;
+    }
+    *budget = budget.and_then(|left| left.checked_sub(header_len));
+    if budget.is_none() {
         return None;
     }
     let mut header = vec![0u8; usize::try_from(header_len).ok()?];
@@ -1837,18 +1852,23 @@ fn safetensors_header(
 /// header of the shard `weight_map` assigns it to and from no other. A tensor
 /// whose assigned shard is missing, cannot be read or does not hold it, or
 /// that the index assigns to two shards, is left out, so nothing can be
-/// proven a copy of it.
+/// proven a copy of it. When the shards' headers exceed `budget`, no tensor
+/// is described at all.
 fn indexed_descriptors(
     files: &[Walked],
     index: &RootIndex,
+    budget: &mut Option<u64>,
 ) -> std::collections::HashMap<String, TensorDescriptor> {
     let mut descriptors = std::collections::HashMap::new();
     for shard in files.iter().filter(|f| index.shards.contains(&f.path)) {
-        for (name, descriptor) in safetensors_header(shard).unwrap_or_default() {
+        for (name, descriptor) in safetensors_header(shard, budget).unwrap_or_default() {
             if index.tensors.get(&name).and_then(Option::as_deref) == Some(shard.path.as_str()) {
                 descriptors.insert(name, descriptor);
             }
         }
+    }
+    if budget.is_none() {
+        descriptors.clear();
     }
     descriptors
 }
@@ -1861,8 +1881,9 @@ fn indexed_descriptors(
 fn is_proven_safetensors_copy(
     file: &Walked,
     indexed: &std::collections::HashMap<String, TensorDescriptor>,
+    budget: &mut Option<u64>,
 ) -> bool {
-    safetensors_header(file).is_some_and(|tensors| {
+    safetensors_header(file, budget).is_some_and(|tensors| {
         !tensors.is_empty()
             && tensors
                 .iter()
@@ -1909,17 +1930,17 @@ fn narrow_and_diagnose(files: &[Walked], allow_narrowing: bool) -> (i64, SizingD
     let mut diag = SizingDiagnostics::default();
     // Read the indexed shards' headers only when a file could be a copy.
     let mut indexed = None;
+    let mut budget = Some(MAX_NARROWING_HEADER_BYTES);
     for file in files {
         if !is_weight(&file.path) || index.shards.contains(&file.path) {
             continue;
         }
-        if can_narrow
-            && is_safetensors(&file.path)
-            && is_proven_safetensors_copy(
-                file,
-                indexed.get_or_insert_with(|| indexed_descriptors(files, &index)),
-            )
-        {
+        let proven = can_narrow && is_safetensors(&file.path) && {
+            let indexed =
+                indexed.get_or_insert_with(|| indexed_descriptors(files, &index, &mut budget));
+            is_proven_safetensors_copy(file, indexed, &mut budget)
+        };
+        if proven {
             if let Some(next) = i64::try_from(file.identity.size)
                 .ok()
                 .and_then(|bytes| excluded_bytes.checked_add(bytes))

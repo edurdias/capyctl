@@ -1518,6 +1518,50 @@ fn narrowing_takes_a_tensors_descriptor_from_its_assigned_shard_only() {
     assert_eq!(size.weights_bytes, (second.len() + other.len()) as i64);
 }
 
+// Issue #332: the headers one sizing reads to prove copies share a byte
+// budget (64 KiB under test). Two indexed shards whose headers together
+// exceed it describe nothing, so a file that would otherwise be a proven
+// copy stays counted; with headers inside the budget it is excluded.
+#[test]
+fn narrowing_proves_nothing_once_the_header_budget_is_spent() {
+    let padded = |name: &str, padding: usize| {
+        let header = serde_json::to_vec(&serde_json::json!({
+            "__metadata__": {"padding": "p".repeat(padding)},
+            name: {"dtype": "F16", "shape": [2], "data_offsets": [0, 4]}
+        }))
+        .unwrap();
+        let mut out = (header.len() as u64).to_le_bytes().to_vec();
+        out.extend_from_slice(&header);
+        out.extend_from_slice(&[0u8; 4]);
+        out
+    };
+    let index = serde_json::json!({
+        "weight_map": {
+            "x": "model-00001-of-00002.safetensors",
+            "y": "model-00002-of-00002.safetensors"
+        }
+    })
+    .to_string();
+    for (case, padding, excluded) in [("within", 1 << 10, 1), ("spent", 40 << 10, 0)] {
+        let store = Store::new();
+        let checkpoint = store.root.join(case);
+        std::fs::create_dir_all(checkpoint.join("original")).unwrap();
+        let first = padded("x", padding);
+        let second = padded("y", padding);
+        let other = one_tensor_safetensors("x", "F16", &[2]);
+        std::fs::write(checkpoint.join("model.safetensors.index.json"), &index).unwrap();
+        std::fs::write(checkpoint.join("model-00001-of-00002.safetensors"), &first).unwrap();
+        std::fs::write(checkpoint.join("model-00002-of-00002.safetensors"), &second).unwrap();
+        std::fs::write(checkpoint.join("original/model.safetensors"), &other).unwrap();
+        let (size, diag) = CheckpointVerifier::in_memory()
+            .size_with_narrowing(&store.root, &checkpoint, true)
+            .unwrap();
+        assert_eq!(diag.excluded_weight_files.file_count, excluded, "{case}");
+        let counted = first.len() + second.len() + if excluded == 1 { 0 } else { other.len() };
+        assert_eq!(size.weights_bytes, counted as i64, "{case}");
+    }
+}
+
 #[test]
 fn narrowing_keeps_mtp_and_unprovable_files_counted() {
     let store = Store::new();
