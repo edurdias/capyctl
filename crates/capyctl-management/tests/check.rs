@@ -359,7 +359,10 @@ async fn llama_check_accepts_declared_budgets_on_unified_memory() {
 #[tokio::test]
 async fn aggregate_llama_checkpoint_bytes_do_not_prove_a_launch_refusal() {
     // A directory total may include other quantizations: a selected 5 GiB
-    // GGUF still fits this 7 GiB grant even when the directory totals 17 GiB.
+    // GGUF still fits this grant even when the directory totals 17 GiB.
+    // Issue #337: with weights offloaded to the CPU the bound is the GPU and
+    // RAM budget together, so the directory must exceed that (7 + 8 GiB) for
+    // its total to look like a refusal.
     let hub = mirror(Some(17 << 30), None).await;
     let p = Preview::new(true, |host| {
         host["model_sources"]["huggingface_endpoint"] = json!(hub.endpoint());
@@ -379,7 +382,7 @@ async fn aggregate_llama_checkpoint_bytes_do_not_prove_a_launch_refusal() {
     });
     let config = json!({"name":"preview","engine":"llamacpp",
         "model":{"hf":"org/model"},"residency":"restart_only",
-        "resources":{"gpu":"7GiB","ram":"12GiB"},
+        "resources":{"gpu":"7GiB","ram":"8GiB"},
         "engine_config":{"context_length":1024,"llamacpp":{"n_gpu_layers":0}}});
     let (status, value) = p.request(json!({"config":config})).await;
     assert_eq!(status, 200, "{value}");
@@ -389,6 +392,17 @@ async fn aggregate_llama_checkpoint_bytes_do_not_prove_a_launch_refusal() {
         value["reason"], "llamacpp_launch_weights_unknown",
         "{value}"
     );
+    assert_eq!(value["estimated"], true, "{value}");
+    // Issue #337: a GPU and RAM budget that together hold the whole directory
+    // hold whichever file is selected from it, so the preview answers `fits`.
+    let config = json!({"name":"preview","engine":"llamacpp",
+        "model":{"hf":"org/model"},"residency":"restart_only",
+        "resources":{"gpu":"7GiB","ram":"12GiB"},
+        "engine_config":{"context_length":1024,"llamacpp":{"n_gpu_layers":0}}});
+    let (status, value) = p.request(json!({"config":config})).await;
+    assert_eq!(status, 200, "{value}");
+    assert!(value["error"].is_null(), "{value}");
+    assert_eq!(value["verdict"], "fits", "{value}");
     assert_eq!(value["estimated"], true, "{value}");
     // A request above the card's limit is definite even without GGUF facts.
     let config = json!({"name":"preview","engine":"llamacpp",

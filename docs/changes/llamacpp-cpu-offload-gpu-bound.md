@@ -9,6 +9,8 @@ Changed `crates/capyctl-config` so that only explicitly budgeted, CPU-weight-off
 - Preserved genuine calculable KV cache bounds (`--fit off`), GPU-only KV upper bounds, impossible combined GPU + RAM refusals, non-offloaded GPU-only refusals, automatic derivation refusals for unknown placement, and complete checkpoint identity/loader facts. No tensor bytes are estimated from layer counts or percentages.
 - Updated existing split-memory tests and added regression coverage in `crates/capyctl-config/tests/llamacpp_sizing.rs`.
 
+`capyctl check` follows the same bound: for a CPU-offloaded layout whose source directory fits the GPU and RAM budget together it now answers `fits` (estimated) where it answered `unknown`, and still answers `unknown` when the directory total exceeds that budget, because a directory may hold other quantizations.
+
 CPU and Fake-engine tests are not native GPU qualification; live discrete-GPU verification of an actual offloaded llama.cpp run remains needed before calling CPU offload qualified on hardware.
 
 # Release note: Fixes
