@@ -423,7 +423,7 @@ impl NativeHostExecution {
         capyctl_domain::role_log::notice(
             capyctl_domain::role_log::Level::Warning,
             &format!(
-                "{code}: the model's local source lacks a file vLLM and SGLang cannot start offline without; add it to the source and start again; upgrade the server to report this reason; server_capability_missing:source_incomplete"
+                "{code}: the model's local source lacks a file vLLM and SGLang cannot start offline without; add it to the source, then deploy the model again so its files are measured again, and start it; upgrade the server to report this reason; server_capability_missing:source_incomplete"
             ),
         );
         "unauthorized"
