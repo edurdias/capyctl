@@ -95,11 +95,13 @@ integration suites are too heavy for that runner and run locally.
 - `scripts/ci-local.sh --deep` adds the authoritative core suite
   (`cargo test -p capyctl-adapters -p capyctl-store -p capyctl-controller
   -p capyctl-management -p harness --all-targets --no-fail-fast --locked --
-  --test-threads=4`) and the full workspace suite (`cargo test --workspace
-  --all-targets --no-fail-fast --locked`). It is required before every merge
-  and in every final review, and its result goes in the PR body. Deep steps run
-  without limits in the normal `target` dir; `--ci-shape` applies the CI limits
-  to them too.
+  --test-threads=4`) and then the rest of the workspace (`cargo test
+  --workspace --exclude` each of those five packages `--all-targets
+  --no-fail-fast --locked`), so every package's tests run once. It is required
+  before every merge and in every final review, and its result goes in the PR
+  body. Deep steps run without limits in the normal `target` dir; `--ci-shape`
+  applies the CI limits to them too. `--only workspace` alone is therefore not
+  the whole workspace; run `--only core` as well.
 - Other flags: `--list`, `--only <step>`, `--no-limits`.
 
 Installer changes also run `scripts/test-install.sh`; packaging changes run
