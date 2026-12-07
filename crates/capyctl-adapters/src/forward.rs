@@ -59,6 +59,10 @@ pub const CHAT_REQUEST_FIELDS: &[&str] = &[
     "reasoning_effort",
     "modalities",
     "metadata",
+    // OpenAI completion-storage flag: `false` (and `null`) are accepted as a
+    // no-op and stripped before forwarding; `true` is refused because CapyCTL
+    // stores nothing server-side for retrieval (issue #405).
+    "store",
     // Sampling extensions.
     "top_k",
     "min_p",
@@ -193,6 +197,17 @@ pub fn validate_chat_request(body: &Value) -> Result<(), ChatRequestRefusal> {
         return Err(ChatRequestRefusal::Unsupported(
             "the deprecated functions/function_call parameters; use tools",
         ));
+    }
+    match fields.get("store") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => {}
+        Some(Value::Bool(true)) => {
+            return Err(ChatRequestRefusal::Unsupported(
+                "store: true (CapyCTL does not store completions for retrieval)",
+            ));
+        }
+        Some(_) => {
+            return Err(ChatRequestRefusal::Malformed("store must be a boolean"));
+        }
     }
     Ok(())
 }
@@ -1385,8 +1400,9 @@ impl ChatHttp {
             ) => Some(id.as_str()),
             _ => None,
         };
-        let request =
-            self.with_chat_replacements(body, usage, rid.as_ref(), |replace| body.encode(replace))?;
+        let request = self.with_chat_replacements(body, usage, rid.as_ref(), |replace| {
+            body.encode_without(replace, &["store"])
+        })?;
         let (response, _) = self
             .post(
                 &self.endpoint,
@@ -1859,7 +1875,7 @@ impl crate::traits::ChatForward for EngineForward {
                 };
                 self.0
                     .with_chat_replacements(body, usage, None, |replace| {
-                        body.encoded_len(replace)
+                        body.encoded_len_without(replace, &["store"])
                     })?
             }
             _ => body
@@ -3453,6 +3469,7 @@ pub(crate) mod tests {
             ("n", serde_json::json!(2)),
             ("functions", serde_json::json!([])),
             ("function_call", serde_json::json!("auto")),
+            ("store", serde_json::json!(true)),
         ] {
             let mut body = base.clone();
             body[field] = value;
@@ -3492,6 +3509,63 @@ pub(crate) mod tests {
             validate_chat_request(&serde_json::json!({"messages":[]})),
             Err(ChatRequestRefusal::Malformed(_))
         ));
+    }
+
+    // Issue #405: `store: false` (and `null`) are accepted as a no-op and
+    // stripped before forwarding; `store: true` is refused with a named
+    // message; non-boolean values are refused as malformed.
+    #[tokio::test]
+    async fn store_false_is_accepted_as_noop_and_store_true_is_refused() {
+        use super::{validate_chat_request, ChatRequestRefusal};
+        let with = |store: Value| serde_json::json!({"model":"p","messages":[],"store":store});
+        assert_eq!(
+            validate_chat_request(&with(serde_json::json!(false))),
+            Ok(())
+        );
+        assert_eq!(validate_chat_request(&with(Value::Null)), Ok(()));
+        let err = validate_chat_request(&with(serde_json::json!(true))).unwrap_err();
+        assert!(matches!(err, ChatRequestRefusal::Unsupported(_)), "{err:?}");
+        assert!(err.to_string().contains("store"), "{err}");
+        for bad in [
+            serde_json::json!("false"),
+            serde_json::json!(0),
+            serde_json::json!({}),
+        ] {
+            assert!(
+                matches!(
+                    validate_chat_request(&with(bad.clone())),
+                    Err(ChatRequestRefusal::Malformed(_))
+                ),
+                "{bad}"
+            );
+        }
+        let sse = [
+            r#"data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"},"finish_reason":null}]}"#,
+            "\n\n",
+            r#"data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
+            "\n\n",
+            "data: [DONE]\n\n",
+        ]
+        .concat();
+        let (url, seen) = recording(sse).await;
+        let forward = crate::forward::engine_forwarder(
+            url,
+            "m".into(),
+            None,
+            crate::forward::CacheSalt::for_launch(Some("vllm"), "dep-1", 1),
+        );
+        let reply = forward
+            .forward_chat(&with(serde_json::json!(false)).into())
+            .await
+            .expect("store: false should succeed");
+        assert_eq!(reply["choices"][0]["message"]["content"], "hi");
+        let sent = seen.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert!(
+            sent[0].get("store").is_none(),
+            "store must be stripped before reaching the engine: {}",
+            sent[0]
+        );
     }
 
     /// SPEC §10: an engine forwarder relays inference and nothing else. The paths
