@@ -1621,11 +1621,13 @@ const MAX_EXCLUDED_DIAGNOSTIC_FILES: usize = 16;
 
 struct RootIndex {
     shards: std::collections::BTreeSet<String>,
-    tensors: std::collections::HashSet<String>,
+    /// Each indexed tensor and the shard `weight_map` assigns it to; `None`
+    /// for a tensor the index names more than once with different shards.
+    tensors: std::collections::HashMap<String, Option<String>>,
 }
 
-/// Keep unique shard values and tensor keys from `weight_map`, bounded by
-/// `MAX_FILES` and `MAX_INDEX_TENSORS`.
+/// Keep unique shard values and the tensor-to-shard assignment from
+/// `weight_map`, bounded by `MAX_FILES` and `MAX_INDEX_TENSORS`.
 struct WeightMap(RootIndex);
 
 impl<'de> Deserialize<'de> for WeightMap {
@@ -1634,11 +1636,11 @@ impl<'de> Deserialize<'de> for WeightMap {
         struct NameSeed<'a>(&'a mut std::collections::BTreeSet<String>);
         struct NameVisitor<'a>(&'a mut std::collections::BTreeSet<String>);
         impl<'de> serde::de::Visitor<'de> for NameVisitor<'_> {
-            type Value = ();
+            type Value = String;
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 f.write_str("a relative safetensors shard name")
             }
-            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<(), E> {
+            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<String, E> {
                 if !encodable(name) || name.contains('\\') || !name.ends_with(".safetensors") {
                     return Err(E::custom("unsafe shard name"));
                 }
@@ -1648,15 +1650,15 @@ impl<'de> Deserialize<'de> for WeightMap {
                     }
                     self.0.insert(name.to_owned());
                 }
-                Ok(())
+                Ok(name.to_owned())
             }
         }
         impl<'de> serde::de::DeserializeSeed<'de> for NameSeed<'_> {
-            type Value = ();
+            type Value = String;
             fn deserialize<D: serde::Deserializer<'de>>(
                 self,
                 deserializer: D,
-            ) -> Result<(), D::Error> {
+            ) -> Result<String, D::Error> {
                 deserializer.deserialize_str(NameVisitor(self.0))
             }
         }
@@ -1670,15 +1672,23 @@ impl<'de> Deserialize<'de> for WeightMap {
                 mut map: M,
             ) -> Result<WeightMap, M::Error> {
                 let mut shards = std::collections::BTreeSet::new();
-                let mut tensors = std::collections::HashSet::new();
+                let mut tensors: std::collections::HashMap<String, Option<String>> =
+                    std::collections::HashMap::new();
                 while let Some(tensor) = map.next_key::<String>()? {
-                    if !tensors.contains(&tensor) {
-                        if tensors.len() >= MAX_INDEX_TENSORS {
-                            return Err(serde::de::Error::custom("too many indexed tensors"));
+                    let shard = map.next_value_seed(NameSeed(&mut shards))?;
+                    match tensors.get_mut(&tensor) {
+                        Some(assigned) => {
+                            if assigned.as_deref() != Some(shard.as_str()) {
+                                *assigned = None;
+                            }
                         }
-                        tensors.insert(tensor);
+                        None => {
+                            if tensors.len() >= MAX_INDEX_TENSORS {
+                                return Err(serde::de::Error::custom("too many indexed tensors"));
+                            }
+                            tensors.insert(tensor, Some(shard));
+                        }
                     }
-                    map.next_value_seed(NameSeed(&mut shards))?;
                 }
                 Ok(WeightMap(RootIndex { shards, tensors }))
             }
@@ -1824,26 +1834,22 @@ fn safetensors_header(
 }
 
 /// The dtype and shape of every tensor the root index names, read from the
-/// headers of the shards it names. A tensor whose shard cannot be read, that
-/// no shard holds, or that two shards describe is left out, so nothing can be
+/// header of the shard `weight_map` assigns it to and from no other. A tensor
+/// whose assigned shard is missing, cannot be read or does not hold it, or
+/// that the index assigns to two shards, is left out, so nothing can be
 /// proven a copy of it.
 fn indexed_descriptors(
     files: &[Walked],
     index: &RootIndex,
 ) -> std::collections::HashMap<String, TensorDescriptor> {
     let mut descriptors = std::collections::HashMap::new();
-    let mut repeated = std::collections::HashSet::new();
     for shard in files.iter().filter(|f| index.shards.contains(&f.path)) {
         for (name, descriptor) in safetensors_header(shard).unwrap_or_default() {
-            if !index.tensors.contains(&name) {
-                continue;
-            }
-            if descriptors.insert(name.clone(), descriptor).is_some() {
-                repeated.insert(name);
+            if index.tensors.get(&name).and_then(Option::as_deref) == Some(shard.path.as_str()) {
+                descriptors.insert(name, descriptor);
             }
         }
     }
-    descriptors.retain(|name, _| !repeated.contains(name));
     descriptors
 }
 

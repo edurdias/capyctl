@@ -1489,6 +1489,35 @@ fn narrowing_counts_a_file_whose_dtype_or_shape_differs_from_the_indexed_shard()
     }
 }
 
+// Issue #332: a tensor's descriptor comes from the shard the index assigns it
+// to. When that shard is absent, another indexed shard holding a tensor of
+// the same name does not stand in for it.
+#[test]
+fn narrowing_takes_a_tensors_descriptor_from_its_assigned_shard_only() {
+    let store = Store::new();
+    let checkpoint = store.root.join("assigned-shard-missing");
+    std::fs::create_dir_all(checkpoint.join("original")).unwrap();
+    let index = serde_json::json!({
+        "weight_map": {
+            "x": "model-00001-of-00002.safetensors",
+            "y": "model-00002-of-00002.safetensors"
+        }
+    })
+    .to_string();
+    // The second shard also holds a tensor named `x`; the first is missing.
+    let second = fake_safetensors(&["x", "y"], false);
+    let other = fake_safetensors(&["x"], false);
+    std::fs::write(checkpoint.join("model.safetensors.index.json"), &index).unwrap();
+    std::fs::write(checkpoint.join("model-00002-of-00002.safetensors"), &second).unwrap();
+    std::fs::write(checkpoint.join("original/model.safetensors"), &other).unwrap();
+
+    let (size, diag) = CheckpointVerifier::in_memory()
+        .size_with_narrowing(&store.root, &checkpoint, true)
+        .unwrap();
+    assert_eq!(diag.excluded_weight_files.file_count, 0);
+    assert_eq!(size.weights_bytes, (second.len() + other.len()) as i64);
+}
+
 #[test]
 fn narrowing_keeps_mtp_and_unprovable_files_counted() {
     let store = Store::new();
