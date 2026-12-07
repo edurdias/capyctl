@@ -46,17 +46,12 @@ use capyctl_config::effective::{DomainMemory, DomainPolicy};
 /// the toolchain check, which looks tools up on the same PATH.
 pub use capyctl_config::toolchain::SYSTEM_PATH;
 
-/// SPEC §13.3 / T67: only the two Hub offline switches follow the launch
-/// role's environment. Absence leaves the library default intact.
-pub(crate) fn forward_offline_switches(
-    env: &mut BTreeMap<String, String>,
-    inherited: &dyn Fn(&str) -> Option<String>,
-) {
-    for name in ["HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"] {
-        if let Some(value) = inherited(name) {
-            env.insert(name.into(), value);
-        }
-    }
+/// SPEC §13.3 / T67: every engine CapyCTL launches starts with the Hub offline
+/// switches pinned so libraries inside the engine do not contact the model hub
+/// behind CapyCTL's back.
+pub(crate) fn pin_offline_switches(env: &mut BTreeMap<String, String>) {
+    env.insert("HF_HUB_OFFLINE".into(), "1".into());
+    env.insert("TRANSFORMERS_OFFLINE".into(), "1".into());
 }
 
 /// Memory one JIT compile job is budgeted. Each fused-MoE `nvcc`/`cicc` job
@@ -690,5 +685,16 @@ mod tests {
             assert!(!env.contains_key("CUDA_HOME"));
             assert!(line.contains("MAX_JOBS=6 (engine env)"), "{line}");
         }
+    }
+
+    #[test]
+    fn pin_offline_switches_sets_both_to_one() {
+        let mut env = BTreeMap::from([
+            ("HF_HUB_OFFLINE".into(), "0".into()),
+            ("TRANSFORMERS_OFFLINE".into(), "0".into()),
+        ]);
+        pin_offline_switches(&mut env);
+        assert_eq!(env["HF_HUB_OFFLINE"], "1");
+        assert_eq!(env["TRANSFORMERS_OFFLINE"], "1");
     }
 }

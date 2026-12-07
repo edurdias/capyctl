@@ -442,14 +442,19 @@ fn native_launch_handoff_is_single_use_secret_free_and_ordinary_dispatch_stays_c
     .unwrap()
     .unwrap();
     let command = handoff.command();
-    // T21, ADR 0008 amendment 2026-10-17: the only rendered variable is the
-    // plugin selection that loads no SGLang plugin.
+    // T21, ADR 0008 amendment 2026-10-17, SPEC §13.3: the only rendered
+    // variables are the plugin selection that loads no SGLang plugin and the
+    // pinned offline switches.
     assert_eq!(
         command.env,
-        [(
-            "SGLANG_PLUGINS".to_owned(),
-            "capyctl-loads-no-plugins".to_owned()
-        )]
+        [
+            ("HF_HUB_OFFLINE".to_owned(), "1".to_owned()),
+            (
+                "SGLANG_PLUGINS".to_owned(),
+                "capyctl-loads-no-plugins".to_owned()
+            ),
+            ("TRANSFORMERS_OFFLINE".to_owned(), "1".to_owned()),
+        ]
         .into()
     );
     assert_eq!(

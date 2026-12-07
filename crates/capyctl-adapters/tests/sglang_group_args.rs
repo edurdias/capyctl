@@ -226,18 +226,13 @@ fn only_the_worker_command_carries_no_credentials() {
     let worker = SglangLaunch::from_frozen(&frozen_sglang_group(1)).unwrap();
     let command = worker
         .render_for_launcher(
-            &|name| match name {
-                "HF_HUB_OFFLINE" => Some("1".into()),
-                "TRANSFORMERS_OFFLINE" => Some("0".into()),
-                _ => None,
-            },
             ProtectedDescriptorFds::for_worker(3, Some(4)).unwrap(),
             wrapper(),
         )
         .unwrap();
-    // T67: workers inherit the switches from the role spawning that rank.
+    // T67 / issue #371: every rank pins both Hub offline switches to 1.
     assert_eq!(command.env["HF_HUB_OFFLINE"], "1");
-    assert_eq!(command.env["TRANSFORMERS_OFFLINE"], "0");
+    assert_eq!(command.env["TRANSFORMERS_OFFLINE"], "1");
     assert_eq!(
         &command.argv[5..],
         [
@@ -259,9 +254,7 @@ fn only_the_worker_command_carries_no_credentials() {
         ProtectedDescriptorFds::for_launcher(3, 4, 5).unwrap(),
         ProtectedDescriptorFds::for_worker(3, None).unwrap(),
     ] {
-        assert!(worker
-            .render_for_launcher(&|_| None, fds, wrapper())
-            .is_err());
+        assert!(worker.render_for_launcher(fds, wrapper()).is_err());
     }
     // A worker that is not deep is handed no observation credential.
     let mut settings = capyctl_testkit::sglang_launch_settings();
@@ -278,14 +271,12 @@ fn only_the_worker_command_carries_no_credentials() {
     let shallow = SglangLaunch::from_frozen(&shallow).unwrap();
     assert!(shallow
         .render_for_launcher(
-            &|_| None,
             ProtectedDescriptorFds::for_worker(3, Some(4)).unwrap(),
             wrapper()
         )
         .is_err());
     let command = shallow
         .render_for_launcher(
-            &|_| None,
             ProtectedDescriptorFds::for_worker(3, None).unwrap(),
             wrapper(),
         )
@@ -296,7 +287,6 @@ fn only_the_worker_command_carries_no_credentials() {
         for fds in [None, Some(4)] {
             assert!(rendered
                 .render_for_launcher(
-                    &|_| None,
                     ProtectedDescriptorFds::for_worker(3, fds).unwrap(),
                     wrapper()
                 )
@@ -304,7 +294,6 @@ fn only_the_worker_command_carries_no_credentials() {
         }
         let command = rendered
             .render_for_launcher(
-                &|_| None,
                 ProtectedDescriptorFds::for_launcher(3, 4, 5).unwrap(),
                 wrapper(),
             )

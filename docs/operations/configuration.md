@@ -1458,16 +1458,15 @@ overrides that either way.
 
 ## Offline model loading
 
-Set `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` in the service environment
-of the standalone role or the host role that launches the engine. Restart the
-role before the next launch. Setting them on the CLI client or a remote
-controller does not change the host. Both names are reserved for CapyCTL:
-`engine add --env` and deployment `engine_config.env` cannot override them.
+CapyCTL fetches and verifies model files itself and gives every engine a local
+path, so every engine CapyCTL launches starts with its model-hub offline
+switches enabled. Both `HF_HUB_OFFLINE` and `TRANSFORMERS_OFFLINE` are reserved
+for CapyCTL: `engine add --env` and deployment `engine_config.env` cannot
+override them.
 
 | Engine | Launch behavior |
 |---|---|
-| vLLM and SGLang | Each switch follows the launching role independently. An unset switch stays absent; a set value is passed unchanged. |
-| TensorFold 0.6 (Python) and custom engines | Both switches are always set to `1`. |
+| vLLM, SGLang, TensorFold 0.6 (Python) and custom engines | Both `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` are always set. |
 | TensorFold native | `HF_HUB_OFFLINE=1`; no Transformers switch. |
 | llama.cpp | The engine uses its own `--offline` option. |
 
@@ -1494,8 +1493,8 @@ On a launch with engine tracing ([Tracing](#tracing)) it writes
 `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf` for vLLM and SGLang,
 `OTEL_SERVICE_NAME=vllm` and `OTEL_RESOURCE_ATTRIBUTES` (the deployment and
 instance) for vLLM, and `SGLANG_TRACE_LEVEL=1` for SGLang.
-Engines do not inherit the role's environment wholesale. vLLM and SGLang
-receive `HF_HUB_OFFLINE` and `TRANSFORMERS_OFFLINE` when set on the role
+Engines do not inherit the role's environment wholesale. Every built-in and
+custom engine starts with its offline switches pinned
 ([Offline model loading](#offline-model-loading)). The CUDA toolkit is also
 available through a profile's `cuda_home`: whether set for the role's own
 installation, detected by `capyctl engine add`, or written in `runtime_profiles`,

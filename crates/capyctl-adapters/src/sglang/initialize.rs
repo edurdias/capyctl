@@ -226,10 +226,7 @@ async fn launch(
         }
         _ => return Err(RuntimeError::Unsupported),
     };
-    let mut cmd =
-        launch
-            .rendered
-            .render_for_launcher(&|name| std::env::var(name).ok(), fds, &wrapper)?;
+    let mut cmd = launch.rendered.render_for_launcher(fds, &wrapper)?;
     // SPEC §13.3: tools come from the selected installation and fixed system
     // directories, never the caller's shell PATH. FlashInfer needs venv ninja.
     let engine_bin = std::path::Path::new(launch.frozen.executable())

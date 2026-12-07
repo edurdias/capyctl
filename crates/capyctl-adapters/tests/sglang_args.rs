@@ -62,7 +62,6 @@ fn frozen(meta: NativeLaunchMetadata, config: SglangLaunchSettings) -> NativeLau
 fn public_args(launch: &SglangLaunch) -> Value {
     let command = launch
         .render_for_launcher(
-            &|_| None,
             ProtectedDescriptorFds::for_launcher(3, 4, 5).unwrap(),
             wrapper(),
         )
@@ -88,50 +87,45 @@ fn public_args(launch: &SglangLaunch) -> Value {
             "5"
         ]
     );
-    // T21, ADR 0008 amendment 2026-10-17: the only rendered variable is the
-    // plugin selection that loads no SGLang plugin.
+    // T21, ADR 0008 amendment 2026-10-17, T67 / issue #371: the rendered
+    // variables are the plugin selection (no SGLang plugins) and the pinned
+    // Hub offline switches.
     assert_eq!(
         command.env,
-        [(
-            "SGLANG_PLUGINS".to_owned(),
-            "capyctl-loads-no-plugins".to_owned()
-        )]
+        [
+            ("HF_HUB_OFFLINE".to_owned(), "1".to_owned()),
+            (
+                "SGLANG_PLUGINS".to_owned(),
+                "capyctl-loads-no-plugins".to_owned()
+            ),
+            ("TRANSFORMERS_OFFLINE".to_owned(), "1".to_owned()),
+        ]
         .into()
     );
     serde_json::from_str(&command.argv[4]).unwrap()
 }
 
-// T67 / SPEC §13.3: a switch is not a request to inherit the role's Hub
-// credentials or proxy settings. Single-switch cases also catch swapped names.
+// T67 / SPEC §13.3 / issue #371: SGLang always pins both Hub offline switches
+// to 1 without inheriting the role's Hub credentials or proxy settings.
 #[test]
-fn t67_offline_switches_follow_the_role() {
+fn t67_offline_switches_are_always_pinned() {
     let launch = SglangLaunch::from_frozen(&frozen(metadata(1), settings())).unwrap();
-    for (hub, transformers) in [
-        (None, None),
-        (Some("1"), None),
-        (None, Some("0")),
-        (Some("0"), Some("1")),
-    ] {
-        let command = launch
-            .render_for_launcher(
-                &|name| match name {
-                    "HF_HUB_OFFLINE" => hub.map(str::to_owned),
-                    "TRANSFORMERS_OFFLINE" => transformers.map(str::to_owned),
-                    "HF_TOKEN" | "HTTPS_PROXY" => Some("not-forwarded".into()),
-                    _ => None,
-                },
-                ProtectedDescriptorFds::for_launcher(3, 4, 5).unwrap(),
-                wrapper(),
-            )
-            .unwrap();
-        assert_eq!(command.env.get("HF_HUB_OFFLINE").map(String::as_str), hub);
-        assert_eq!(
-            command.env.get("TRANSFORMERS_OFFLINE").map(String::as_str),
-            transformers
-        );
-        assert!(!command.env.contains_key("HF_TOKEN"));
-        assert!(!command.env.contains_key("HTTPS_PROXY"));
-    }
+    let command = launch
+        .render_for_launcher(
+            ProtectedDescriptorFds::for_launcher(3, 4, 5).unwrap(),
+            wrapper(),
+        )
+        .unwrap();
+    assert_eq!(
+        command.env.get("HF_HUB_OFFLINE").map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        command.env.get("TRANSFORMERS_OFFLINE").map(String::as_str),
+        Some("1")
+    );
+    assert!(!command.env.contains_key("HF_TOKEN"));
+    assert!(!command.env.contains_key("HTTPS_PROXY"));
 }
 
 #[test]
@@ -139,7 +133,6 @@ fn wrapper_command_cannot_resolve_through_daemon_working_directory() {
     let launch = SglangLaunch::from_frozen(&frozen(metadata(1), settings())).unwrap();
     let command = launch
         .render_for_launcher(
-            &|_| None,
             ProtectedDescriptorFds::for_launcher(3, 4, 5).unwrap(),
             wrapper(),
         )
@@ -162,7 +155,6 @@ fn a_launch_with_lmcache_renders_its_telemetry_off() {
     let env = |launch: &SglangLaunch| {
         launch
             .render_for_launcher(
-                &|_| None,
                 ProtectedDescriptorFds::for_launcher(3, 4, 5).unwrap(),
                 wrapper(),
             )
@@ -178,11 +170,13 @@ fn a_launch_with_lmcache_renders_its_telemetry_off() {
     assert_eq!(
         env(&launch),
         [
+            ("HF_HUB_OFFLINE".to_owned(), "1".to_owned()),
             ("LMCACHE_TRACK_USAGE".to_owned(), "false".to_owned()),
             (
                 "SGLANG_PLUGINS".to_owned(),
                 "capyctl-loads-no-plugins".to_owned()
             ),
+            ("TRANSFORMERS_OFFLINE".to_owned(), "1".to_owned()),
         ]
         .into()
     );
@@ -218,7 +212,6 @@ fn a_traced_launch_names_its_collector_and_renders_protocol_and_level() {
     let render = |launch: &SglangLaunch| {
         launch
             .render_for_launcher(
-                &|_| None,
                 ProtectedDescriptorFds::for_launcher(3, 4, 5).unwrap(),
                 wrapper(),
             )
@@ -240,6 +233,7 @@ fn a_traced_launch_names_its_collector_and_renders_protocol_and_level() {
     assert_eq!(
         traced.env,
         [
+            ("HF_HUB_OFFLINE".to_owned(), "1".to_owned()),
             (
                 "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL".to_owned(),
                 "http/protobuf".to_owned()
@@ -249,6 +243,7 @@ fn a_traced_launch_names_its_collector_and_renders_protocol_and_level() {
                 "capyctl-loads-no-plugins".to_owned()
             ),
             ("SGLANG_TRACE_LEVEL".to_owned(), "1".to_owned()),
+            ("TRANSFORMERS_OFFLINE".to_owned(), "1".to_owned()),
         ]
         .into()
     );
@@ -296,11 +291,7 @@ fn wrapper_rejects_relative_symlink_nonregular_and_untrusted_writes() {
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     let launch = SglangLaunch::from_frozen(&frozen(metadata(1), settings())).unwrap();
     let render = |path: &std::path::Path| {
-        launch.render_for_launcher(
-            &|_| None,
-            ProtectedDescriptorFds::for_launcher(3, 4, 5).unwrap(),
-            path,
-        )
+        launch.render_for_launcher(ProtectedDescriptorFds::for_launcher(3, 4, 5).unwrap(), path)
     };
     assert!(render(&file).is_ok());
     let link = directory.0.join("symlink.py");
@@ -583,7 +574,6 @@ fn private_paths_references_and_errors_never_enter_public_command_data() {
     let launch = SglangLaunch::from_frozen(&frozen(metadata(1), settings())).unwrap();
     let command = launch
         .render_for_launcher(
-            &|_| None,
             ProtectedDescriptorFds::for_launcher(7, 8, 9).unwrap(),
             wrapper(),
         )
@@ -674,7 +664,6 @@ fn launcher_descriptors_must_be_distinct_nonstandard_and_exact_native_integers()
     let launch = SglangLaunch::from_frozen(&frozen(metadata(1), settings())).unwrap();
     let command = launch
         .render_for_launcher(
-            &|_| None,
             ProtectedDescriptorFds::for_launcher(i64::from(i32::MAX), 4, 5).unwrap(),
             wrapper(),
         )
