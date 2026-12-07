@@ -117,8 +117,11 @@ use axum::response::IntoResponse as _;
 /// neither can hold controller state. The home directory is the usual root that
 /// satisfies the rule.
 pub fn safe_state_dir() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
     let home = std::env::var("HOME").expect("HOME is set");
-    tempfile::TempDir::new_in(home).expect("a state directory under an owner-only root")
+    let dir = tempfile::TempDir::new_in(home).expect("a state directory under an owner-only root");
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    dir
 }
 
 /// A client reads the initial key from its protected file, not the router.
