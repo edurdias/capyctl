@@ -1489,9 +1489,13 @@ fn accepted_llamacpp_placements_pending_without_a_budget_keep_migration_and_stop
     }
 }
 
-// T42 T14 T26: SPEC §7.2 and ADR 0029 §9 keep the whole-model discrete
-// bound. First measurement keeps closed capacity codes leading, with both
-// the whole-model budget and custom-engine remedies in the stored message.
+// T42 T14 T26: SPEC §7.2 and ADR 0029 §9. A layout that keeps its weights on
+// the card keeps the whole-model discrete bound, with both the whole-model
+// budget and custom-engine remedies in the stored message. Issue #337: a
+// declared GPU and RAM budget with CPU weight offload holds the 17 GiB
+// checkpoint in the two together. First measurement then records it, unless
+// the KV cache is calculable and the remaining budget cannot hold it, which
+// is refused by name.
 #[test]
 fn accepted_llamacpp_placements_with_declared_budget_keep_measurement_refusal_code() {
     const GIB: i64 = 1 << 30;
@@ -1564,25 +1568,39 @@ fn accepted_llamacpp_placements_with_declared_budget_keep_measurement_refusal_co
         assert!(store.checkpoint_digest(id, 1).unwrap().unwrap().provisional);
         let mut gguf = llamacpp_stored_gguf();
         gguf.weights_bytes = 17 * GIB;
+        let outcome = store
+            .record_checkpoint_measurement(
+                &session,
+                id,
+                1,
+                "lab",
+                &format!("sha256:{}", "a".repeat(64)),
+                17 * GIB,
+                None,
+                None,
+                capyctl_config::effective::DigestProvenance::Measured,
+                None,
+                Some(gguf),
+                None,
+                None,
+                101,
+            )
+            .unwrap();
+        if name == "gpu-layers-positive" {
+            // Issue #337: 17 GiB of weights fit the declared 7 GiB of GPU and
+            // 12 GiB of RAM together, and no KV cache bound is calculable.
+            assert!(
+                matches!(
+                    outcome,
+                    crate::checkpoint_digests::RecordOutcome::Recorded { weights_bytes, .. }
+                        if weights_bytes == 17 * GIB
+                ),
+                "{name}: {outcome:?}"
+            );
+            continue;
+        }
         assert_eq!(
-            store
-                .record_checkpoint_measurement(
-                    &session,
-                    id,
-                    1,
-                    "lab",
-                    &format!("sha256:{}", "a".repeat(64)),
-                    17 * GIB,
-                    None,
-                    None,
-                    capyctl_config::effective::DigestProvenance::Measured,
-                    None,
-                    Some(gguf),
-                    None,
-                    None,
-                    101,
-                )
-                .unwrap(),
+            outcome,
             crate::checkpoint_digests::RecordOutcome::Unusable,
             "{name}"
         );
@@ -1592,13 +1610,22 @@ fn accepted_llamacpp_placements_with_declared_budget_keep_measurement_refusal_co
             crate::checkpoint_digests::DigestState::Unusable
         );
         let diagnostic = record.diagnostic.unwrap();
-        for expected in [
-            "Raise the GPU budget so it holds the whole model",
-            "whole model",
-            "capyctl engine add --custom",
-            "resources.gpu",
-            "resources.ram",
-        ] {
+        let expected: &[&str] = if kv_only {
+            &[
+                "Raise the GPU budget so it holds the whole model",
+                "whole model",
+                "capyctl engine add --custom",
+                "resources.gpu",
+                "resources.ram",
+            ]
+        } else {
+            &[
+                "unsupported combination at `resources`",
+                "4294967296-byte KV cache",
+                "the declared budget leaves 2147483648 bytes for it",
+            ]
+        };
+        for expected in expected {
             assert!(diagnostic.contains(expected), "{name}: {diagnostic}");
         }
         if kv_only {
