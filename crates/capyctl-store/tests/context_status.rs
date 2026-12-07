@@ -64,7 +64,7 @@ fn shown(store: &Store) -> Value {
 }
 
 /// A dense model at 512 KiB of KV per token: the 4 GiB grant holds 8192, of
-/// which vLLM keeps one 16-token block for itself (8176).
+/// which vLLM keeps `VLLM_RESERVED_BLOCKS` 16-token blocks for itself (8128).
 fn checkpoint() -> tempfile::TempDir {
     let models = tempfile::tempdir().unwrap();
     std::fs::create_dir(models.path().join("toy")).unwrap();
@@ -85,13 +85,13 @@ fn checkpoint() -> tempfile::TempDir {
 fn status_shows_the_context_fitted_to_the_grant() {
     let models = checkpoint();
     let (_dir, store) = store_with(&effective(models.path(), None), false);
-    assert_eq!(shown(&store), json!({"tokens": 8176, "source": "fitted"}));
+    assert_eq!(shown(&store), json!({"tokens": 8128, "source": "fitted"}));
     // A declared context wins, and one the grant cannot hold is flagged.
     let (_dir, store) = store_with(&effective(models.path(), Some(16384)), false);
     let context = shown(&store);
     assert_eq!(context["tokens"], 16384);
     assert_eq!(context["source"], "declared");
-    assert!(context["warning"].as_str().unwrap().contains("8176"));
+    assert!(context["warning"].as_str().unwrap().contains("8128"));
     // No configuration: the fallback and its reason.
     std::fs::remove_file(models.path().join("toy/config.json")).unwrap();
     let (_dir, store) = store_with(&effective(models.path(), None), false);
