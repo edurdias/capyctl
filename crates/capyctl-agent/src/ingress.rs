@@ -780,12 +780,15 @@ async fn read_body(body: Body, limit: usize) -> Result<Bytes, BodyReadError> {
 /// Relay an engine's complete answer, read in full within bounds, as `code`
 /// with the engine's status and its message as `message_of` reads it: an
 /// invalid-request answer as `engine_rejected`, an error answer as
-/// `engine_error`. Any body that cannot be read or is not a JSON object stays
-/// a 502.
+/// `engine_error`. When `remap_oversized_embedding` is true and the engine
+/// returned llama.cpp's oversized-input embedding HTTP 500 refusal (issue
+/// #350), relay it as HTTP 400 `engine_rejected` instead. Any body that cannot
+/// be read or is not a JSON object stays a 502.
 async fn engine_answer(
     response: reqwest::Response,
     code: &'static str,
     message_of: fn(&[u8]) -> Option<String>,
+    remap_oversized_embedding: bool,
 ) -> Response {
     let status = response.status();
     let limit = capyctl_adapters::forward::REJECTION_BODY_LIMIT;
@@ -808,11 +811,27 @@ async fn engine_answer(
         Ok(())
     })
     .await;
-    let message = match read {
-        Ok(Ok(())) => message_of(&body),
-        _ => None,
+    if !matches!(read, Ok(Ok(()))) {
+        return failure(StatusCode::BAD_GATEWAY);
+    }
+    let (status, code, message) = if remap_oversized_embedding {
+        if let Some(message) =
+            capyctl_adapters::forward::oversized_embedding_rejection(status.as_u16(), &body)
+        {
+            (StatusCode::BAD_REQUEST, "engine_rejected", Some(message))
+        } else {
+            let Ok(status) = StatusCode::from_u16(status.as_u16()) else {
+                return failure(StatusCode::BAD_GATEWAY);
+            };
+            (status, code, message_of(&body))
+        }
+    } else {
+        let Ok(status) = StatusCode::from_u16(status.as_u16()) else {
+            return failure(StatusCode::BAD_GATEWAY);
+        };
+        (status, code, message_of(&body))
     };
-    let (Some(message), Ok(status)) = (message, StatusCode::from_u16(status.as_u16())) else {
+    let Some(message) = message else {
         return failure(StatusCode::BAD_GATEWAY);
     };
     let mut response = (
@@ -1151,12 +1170,15 @@ async fn relay(
                 response,
                 "engine_rejected",
                 capyctl_adapters::forward::rejection_message,
+                false,
             )
             .await;
         }
         // SPEC §10 (amended 2026-10-17, found live): the engine's complete
         // error answer is relayed as `engine_error` with its status and bounded
         // message, so the router can tell it from a failure of this ingress.
+        // Issue #350: llama.cpp's oversized-input embedding HTTP 500 refusal is
+        // remapped to HTTP 400 `engine_rejected`.
         Ok(Ok(response))
             if capyctl_adapters::forward::engine_error_status(response.status().as_u16()) =>
         {
@@ -1164,6 +1186,7 @@ async fn relay(
                 response,
                 "engine_error",
                 capyctl_adapters::forward::engine_error_message,
+                matches!(kind, Kind::Embedding),
             )
             .await;
         }

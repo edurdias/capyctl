@@ -1107,7 +1107,7 @@ impl ChatHttp {
         // error answer is relayed with its message; the request is cancelling
         // rather than uncertain, so the engine's quiescence settles it.
         if engine_error_status(status) {
-            return Err(failed_by_engine(response, unverified).await);
+            return Err(failed_by_engine(response, unverified, url == &self.embeddings).await);
         }
         Ok((response, diagnostic))
     }
@@ -1566,6 +1566,63 @@ pub fn engine_error_message(body: &[u8]) -> Option<String> {
     Some(answer_message(&object, "the engine answered with an error"))
 }
 
+/// Issue #350: llama.cpp answers an oversized embedding input (over its
+/// physical batch size `n_ubatch`) with HTTP 500 and a JSON `server_error`
+/// naming the token count and current batch size:
+/// `{"error":{"code":500,"message":"input (513 tokens) is too large to process. increase the physical batch size (current batch size: 512)","type":"server_error"}}`.
+/// Also recognizes the same message when relayed as `engine_error` by an older
+/// host ingress. Returns the bounded message only when the status is 500 and
+/// the body matches this exact refusal; every other 500 stays a server error.
+pub fn oversized_embedding_rejection(status: u16, body: &[u8]) -> Option<String> {
+    if status != 500 {
+        return None;
+    }
+    let object = json_object(body)?;
+    let error = object.get("error")?.as_object()?;
+    let native_llamacpp = error.get("code").and_then(Value::as_u64) == Some(500)
+        && error.get("type").and_then(Value::as_str) == Some("server_error");
+    let relayed_engine_error = error.get("code").and_then(Value::as_str) == Some("engine_error")
+        && error.get("type").is_none();
+    if !native_llamacpp && !relayed_engine_error {
+        return None;
+    }
+    let message = error.get("message").and_then(Value::as_str)?;
+    if !is_llamacpp_oversized_embedding_message(message) {
+        return None;
+    }
+    Some(bound_message(message))
+}
+
+/// Whether `message` is llama.cpp's exact oversized physical-batch refusal for
+/// an embedding input:
+/// `input (<N> tokens) is too large to process. increase the physical batch size (current batch size: <M>)`.
+fn is_llamacpp_oversized_embedding_message(message: &str) -> bool {
+    let Some(rest) = message.strip_prefix("input (") else {
+        return false;
+    };
+    let Some((tokens, rest)) = rest.split_once(
+        " tokens) is too large to process. increase the physical batch size (current batch size: ",
+    ) else {
+        return false;
+    };
+    let Some(batch) = rest.strip_suffix(')') else {
+        return false;
+    };
+    !tokens.is_empty()
+        && tokens.bytes().all(|b| b.is_ascii_digit())
+        && !batch.is_empty()
+        && batch.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Cut `message` to [`REJECTION_MESSAGE_LIMIT`] bytes on a character boundary.
+fn bound_message(message: &str) -> String {
+    let mut end = message.len().min(REJECTION_MESSAGE_LIMIT);
+    while !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    message[..end].to_owned()
+}
+
 /// `body` parsed as one JSON object, or `None`.
 fn json_object(body: &[u8]) -> Option<serde_json::Map<String, Value>> {
     match serde_json::from_slice(body).ok()? {
@@ -1589,11 +1646,7 @@ fn answer_message(object: &serde_json::Map<String, Value>, fallback: &str) -> St
                 .or_else(|| detail.get(0)?.get("msg")?.as_str())
         })
         .unwrap_or(fallback);
-    let mut end = message.len().min(REJECTION_MESSAGE_LIMIT);
-    while !message.is_char_boundary(end) {
-        end -= 1;
-    }
-    message[..end].to_owned()
+    bound_message(message)
 }
 
 /// A response body read whole, or `None` when it is longer than `limit` (by
@@ -1679,13 +1732,21 @@ async fn rejected_by_engine(
 async fn failed_by_engine(
     response: reqwest::Response,
     unverified: fn() -> AdapterError,
+    is_embedding: bool,
 ) -> AdapterError {
     let status = response.status().as_u16();
-    match read_answer(response)
-        .await
-        .as_deref()
-        .and_then(engine_error_message)
-    {
+    let Some(body) = read_answer(response).await else {
+        return unverified();
+    };
+    if is_embedding {
+        if let Some(message) = oversized_embedding_rejection(status, &body) {
+            return AdapterError::Rejected {
+                status: 400,
+                message,
+            };
+        }
+    }
+    match engine_error_message(&body) {
         Some(message) => AdapterError::EngineError { status, message },
         None => unverified(),
     }
@@ -4832,5 +4893,124 @@ pub(crate) mod tests {
             .head
             .starts_with(br#"{"object":"list","model":"public","data":[{"#));
         assert!(sink.tail.ends_with(br#""total_tokens":4096}"#));
+    }
+
+    // Issue #350: llama.cpp's oversized-input embedding HTTP 500 refusal maps
+    // tightly to a client rejection (`AdapterError::Rejected { status: 400 }`),
+    // while unrelated 500 server_error and malformed/non-JSON 500 responses
+    // remain server errors.
+    #[test]
+    fn oversized_embedding_rejection_matches_llamacpp_refusal_tightly() {
+        use crate::forward::oversized_embedding_rejection;
+        let e5 = br#"{"error":{"code":500,"message":"input (513 tokens) is too large to process. increase the physical batch size (current batch size: 512)","type":"server_error"}}"#;
+        assert_eq!(
+            oversized_embedding_rejection(500, e5).as_deref(),
+            Some("input (513 tokens) is too large to process. increase the physical batch size (current batch size: 512)")
+        );
+
+        let bge = br#"{"error":{"code":500,"message":"input (8193 tokens) is too large to process. increase the physical batch size (current batch size: 8192)","type":"server_error"}}"#;
+        assert_eq!(
+            oversized_embedding_rejection(500, bge).as_deref(),
+            Some("input (8193 tokens) is too large to process. increase the physical batch size (current batch size: 8192)")
+        );
+
+        let relayed = br#"{"error":{"code":"engine_error","message":"input (513 tokens) is too large to process. increase the physical batch size (current batch size: 512)"}}"#;
+        assert_eq!(
+            oversized_embedding_rejection(500, relayed).as_deref(),
+            Some("input (513 tokens) is too large to process. increase the physical batch size (current batch size: 512)")
+        );
+
+        // Wrong HTTP status never remaps.
+        assert_eq!(oversized_embedding_rejection(502, e5), None);
+
+        // Unrelated llama.cpp 500 server_error never remaps.
+        let unrelated =
+            br#"{"error":{"code":500,"message":"CUDA out of memory","type":"server_error"}}"#;
+        assert_eq!(oversized_embedding_rejection(500, unrelated), None);
+
+        // Missing batch size suffix or non-numeric counts never remap.
+        let missing_batch = br#"{"error":{"code":500,"message":"input (513 tokens) is too large to process. increase the physical batch size","type":"server_error"}}"#;
+        assert_eq!(oversized_embedding_rejection(500, missing_batch), None);
+        let non_numeric = br#"{"error":{"code":500,"message":"input (many tokens) is too large to process. increase the physical batch size (current batch size: 512)","type":"server_error"}}"#;
+        assert_eq!(oversized_embedding_rejection(500, non_numeric), None);
+
+        // Non-JSON or malformed 500 never remaps.
+        assert_eq!(
+            oversized_embedding_rejection(500, b"Internal Server Error"),
+            None
+        );
+        assert_eq!(oversized_embedding_rejection(500, b"{malformed"), None);
+    }
+
+    #[tokio::test]
+    async fn embedding_forward_maps_llamacpp_oversized_500_to_rejected_and_preserves_other_500s() {
+        let request: InferenceRequest = json!({"model": "public", "input": "hello"}).into();
+
+        // 513/512 and 8193/8192 oversized-input 500 -> Rejected(400)
+        for (tokens, batch) in [(513, 512), (8193, 8192)] {
+            let msg = format!(
+                "input ({tokens} tokens) is too large to process. increase the physical batch size (current batch size: {batch})"
+            );
+            let body = serde_json::json!({
+                "error": {
+                    "code": 500,
+                    "message": msg,
+                    "type": "server_error",
+                }
+            })
+            .to_string();
+            let (url, _seen) = embedding_engine(500, "application/json", vec![Some(body)]).await;
+            let mut sink = Relayed::default();
+            let err = embedding_forwarder(url)
+                .forward_embedding(&request, &mut sink)
+                .await
+                .unwrap_err();
+            match err {
+                AdapterError::Rejected { status, message } => {
+                    assert_eq!(status, 400);
+                    assert_eq!(message, msg);
+                }
+                other => panic!("expected Rejected(400), got {other:?}"),
+            }
+        }
+
+        // Unrelated llama.cpp 500 server_error -> EngineError(500)
+        let unrelated = serde_json::json!({
+            "error": {
+                "code": 500,
+                "message": "CUDA error: device-side assert triggered",
+                "type": "server_error",
+            }
+        })
+        .to_string();
+        let (url, _seen) = embedding_engine(500, "application/json", vec![Some(unrelated)]).await;
+        let mut sink = Relayed::default();
+        let err = embedding_forwarder(url)
+            .forward_embedding(&request, &mut sink)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                AdapterError::EngineError { status: 500, ref message }
+                    if message == "CUDA error: device-side assert triggered"
+            ),
+            "expected EngineError(500), got {err:?}"
+        );
+
+        // Non-JSON / malformed 500 -> Uncertain
+        for raw in ["Internal Server Error", "{not-json"] {
+            let (url, _seen) =
+                embedding_engine(500, "text/plain", vec![Some(raw.to_owned())]).await;
+            let mut sink = Relayed::default();
+            let err = embedding_forwarder(url)
+                .forward_embedding(&request, &mut sink)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, AdapterError::Uncertain(_)),
+                "expected Uncertain for {raw:?}, got {err:?}"
+            );
+        }
     }
 }

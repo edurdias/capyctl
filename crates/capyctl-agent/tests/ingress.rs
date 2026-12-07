@@ -1068,6 +1068,103 @@ async fn embedding_requests_pass_only_on_their_own_path_and_contract() {
     native_task.abort();
 }
 
+// Issue #350: host ingress remaps llama.cpp's oversized-input embedding HTTP
+// 500 refusal to HTTP 400 `engine_rejected` while preserving unrelated 500
+// `server_error` as 500 `engine_error` and malformed 500 as 502.
+#[tokio::test]
+async fn embedding_ingress_remaps_llamacpp_oversized_500_to_400_engine_rejected() {
+    use axum::response::IntoResponse;
+
+    let native = axum::Router::new().route(
+        "/v1/embeddings",
+        axum::routing::post(|axum::Json(body): axum::Json<serde_json::Value>| async move {
+            match body["input"].as_str().unwrap_or("") {
+                "oversized-e5" => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    axum::Json(serde_json::json!({
+                        "error": {
+                            "code": 500,
+                            "message": "input (513 tokens) is too large to process. increase the physical batch size (current batch size: 512)",
+                            "type": "server_error",
+                        }
+                    })),
+                )
+                    .into_response(),
+                "oversized-bge" => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    axum::Json(serde_json::json!({
+                        "error": {
+                            "code": 500,
+                            "message": "input (8193 tokens) is too large to process. increase the physical batch size (current batch size: 8192)",
+                            "type": "server_error",
+                        }
+                    })),
+                )
+                    .into_response(),
+                "unrelated-500" => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    axum::Json(serde_json::json!({
+                        "error": {
+                            "code": 500,
+                            "message": "backend crash",
+                            "type": "server_error",
+                        }
+                    })),
+                )
+                    .into_response(),
+                _ => (StatusCode::INTERNAL_SERVER_ERROR, "not json").into_response(),
+            }
+        }),
+    );
+    let (native_addr, native_task) = serve(native).await;
+    let ingress = Ingress::new().unwrap();
+    let live = scope(1);
+    ingress
+        .register(live.clone(), native_addr, "model".into(), [1; 32], [2; 32])
+        .unwrap();
+    ingress.open(&live).unwrap();
+    let (address, task) = serve(ingress.clone().router()).await;
+    let post = |input: &str| {
+        let body =
+            serde_json::json!({"model": "model", "input": input, "encoding_format": "float"});
+        async move {
+            reqwest::Client::new()
+                .post(format!("http://{address}/v1/embeddings"))
+                .bearer_auth(hex::encode([1; 32]))
+                .json(&body)
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+
+    for (input, expected_fragment) in [
+        ("oversized-e5", "513 tokens"),
+        ("oversized-bge", "8193 tokens"),
+    ] {
+        let response = post(input).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let answer: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(answer["error"]["code"], "engine_rejected", "{answer}");
+        assert!(answer["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(expected_fragment));
+    }
+
+    let response = post("unrelated-500").await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let answer: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(answer["error"]["code"], "engine_error", "{answer}");
+    assert_eq!(answer["error"]["message"], "backend crash");
+
+    let response = post("malformed-500").await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+
+    task.abort();
+    native_task.abort();
+}
+
 // T47 (ADR 0036 §4, §10): an embeddings answer is relayed unchanged as its
 // bytes arrive, never read whole and never capped. The engine sends the
 // answer's opening and then holds the rest; the caller reads that opening
