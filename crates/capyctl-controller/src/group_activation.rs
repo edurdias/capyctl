@@ -742,7 +742,13 @@ async fn activate(
                 &measured.other_weight_files_json,
             );
         }
-        if !measured.excluded_weight_files_json.is_empty() {
+        // #332: a mismatching measurement (another digest, or the same digest
+        // with other sizes) describes a checkpoint the record does not hold.
+        if !matches!(
+            &outcome,
+            capyctl_store::checkpoint_digests::RecordOutcome::Mismatch
+        ) && !measured.excluded_weight_files_json.is_empty()
+        {
             let _ = o.store().note_checkpoint_excluded_weights(
                 o.session(),
                 &fence.deployment_id,

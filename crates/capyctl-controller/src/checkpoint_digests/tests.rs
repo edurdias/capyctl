@@ -1374,3 +1374,46 @@ fn recording_an_unusable_measurement_preserves_the_source_aware_hint() {
         "{reason}"
     );
 }
+
+// #332: a later measurement with the recorded digest and another weight size
+// is a mismatch, and must not replace the excluded files of the record.
+#[test]
+fn a_mismatching_measurement_keeps_the_recorded_excluded_files() {
+    let f = fixture(|_| {});
+    let measured = |weights_bytes: i64, path: &str| Measured {
+        digest: format!("sha256:{}", "1".repeat(64)),
+        weights_bytes,
+        state_slot_bytes: None,
+        layout: None,
+        provenance: DigestProvenance::Measured,
+        tables: None,
+        gguf: None,
+        model_type: None,
+        pool_basis: None,
+        other_weight_files_json: String::new(),
+        excluded_weight_files_json: format!(
+            r#"{{"file_count":1,"total_bytes":900,"files":[{{"path":"{path}","bytes":900}}]}}"#
+        ),
+    };
+    let record_one = |measured: &Measured| {
+        record(
+            &f.owner,
+            &f.fence.deployment_id,
+            f.fence.revision,
+            "lab",
+            measured,
+        )
+        .unwrap()
+    };
+    assert!(matches!(
+        record_one(&measured(7, "original/model.safetensors")),
+        RecordOutcome::Recorded { .. }
+    ));
+    assert_eq!(
+        record_one(&measured(8, "elsewhere/other.safetensors")),
+        RecordOutcome::Mismatch
+    );
+    let excluded = record_of(&f).excluded_weight_files.unwrap();
+    assert_eq!(excluded.files.len(), 1);
+    assert_eq!(excluded.files[0].path, "original/model.safetensors");
+}
