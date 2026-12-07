@@ -1387,6 +1387,39 @@ fn narrowing_excludes_proven_copy_and_preserves_digest_and_total_bytes() {
     assert_eq!(size_diag.excluded_weight_files, diag.excluded_weight_files);
 }
 
+// Issue #332: the proof is by tensor name, not by bytes. A file outside the
+// index whose tensors are all named by the index is excluded even when its
+// payload differs from the indexed shard's: the loader follows the index, so
+// the file is not loaded either way. This pins that limit of the rule.
+#[test]
+fn narrowing_excludes_a_file_with_indexed_names_and_a_different_payload() {
+    let store = Store::new();
+    let checkpoint = store.root.join("same-names-other-bytes");
+    std::fs::create_dir_all(checkpoint.join("original")).unwrap();
+    let shard = fake_safetensors(&["model.embed.weight", "model.norm.weight"], false);
+    let mut other = shard.clone();
+    let payload = other.len() - 8;
+    other[payload..].fill(0xff);
+    assert_ne!(other, shard);
+    let index = serde_json::json!({
+        "weight_map": {
+            "model.embed.weight": "model-00001-of-00001.safetensors",
+            "model.norm.weight": "model-00001-of-00001.safetensors"
+        }
+    })
+    .to_string();
+    std::fs::write(checkpoint.join("model.safetensors.index.json"), &index).unwrap();
+    std::fs::write(checkpoint.join("model-00001-of-00001.safetensors"), &shard).unwrap();
+    std::fs::write(checkpoint.join("original/model.safetensors"), &other).unwrap();
+
+    let (size, diag) = CheckpointVerifier::in_memory()
+        .size_with_narrowing(&store.root, &checkpoint, true)
+        .unwrap();
+    assert_eq!(size.weights_bytes, shard.len() as i64);
+    assert_eq!(diag.excluded_weight_files.file_count, 1);
+    assert_eq!(diag.excluded_weight_files.total_bytes, other.len() as u64);
+}
+
 #[test]
 fn narrowing_keeps_mtp_and_unprovable_files_counted() {
     let store = Store::new();
