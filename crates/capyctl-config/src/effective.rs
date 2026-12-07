@@ -2247,12 +2247,17 @@ fn resolve_with(
     // device allocation alone: the request sizes the engine on the card (vLLM's
     // utilization, SGLang's static fraction), and the system allocation beside
     // it is the engine process's host RAM, which the card does not hold.
-    let (declared_ready_total, on_device) = match &declared_resources {
+    let (declared_ready_total, declared_ready_combined, on_device) = match &declared_resources {
         Some(resources) => {
             let on_device = |domain: &str| {
                 host.domains
                     .get(domain)
                     .is_some_and(|policy| policy.memory == DomainMemory::Device)
+            };
+            let on_host = |domain: &str| {
+                host.domains
+                    .get(domain)
+                    .is_some_and(|policy| policy.memory == DomainMemory::Distinct)
             };
             let ready = &resources.ready.allocations;
             let discrete = ready.iter().any(|a| on_device(&a.domain));
@@ -2260,9 +2265,14 @@ fn resolve_with(
                 .iter()
                 .filter(|a| !discrete || on_device(&a.domain))
                 .fold(0_i64, |total, a| total.saturating_add(a.bytes));
-            (Some(total), discrete)
+            let host_total = ready
+                .iter()
+                .filter(|a| on_host(&a.domain))
+                .fold(0_i64, |sum, a| sum.saturating_add(a.bytes));
+            let combined = (discrete && host_total > 0).then(|| total.saturating_add(host_total));
+            (Some(total), combined, discrete)
         }
-        None => (None, device_sizing.is_some()),
+        None => (None, None, device_sizing.is_some()),
     };
     // ADR 0033 §9, §14: `lmcache: required` is refused here when the
     // deployment and its profile alone keep LMCache off; what the host
@@ -2350,6 +2360,8 @@ fn resolve_with(
     } else {
         None
     };
+    let declared_ready_weight_budget = declared_ready_combined
+        .filter(|_| crate::llamacpp::offloads_weights(deployment, profile.engine, &profile.args));
     let mut engine_config = engine_config::normalize_engine_config(
         d.engine_config,
         engine_config::EngineInputs {
@@ -2361,6 +2373,7 @@ fn resolve_with(
             profile_args: &profile.args,
             checkpoint_root: model.resolved_path.as_deref().map(Path::new),
             declared_ready_total,
+            declared_ready_weight_budget,
             facts: sizing,
             device: match &declared_resources {
                 Some(_) => None,

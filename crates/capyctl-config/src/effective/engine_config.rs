@@ -804,6 +804,10 @@ pub(super) struct EngineInputs<'a> {
     pub(super) checkpoint_root: Option<&'a Path>,
     /// The Ready phase total of an explicit `resources:` block, if declared.
     pub(super) declared_ready_total: Option<i64>,
+    /// Issue #337: combined GPU + host-RAM Ready budget for explicitly declared
+    /// CPU-offloaded discrete llama.cpp layouts, so checkpoint weights are
+    /// bounded by GPU + RAM rather than GPU alone.
+    pub(super) declared_ready_weight_budget: Option<i64>,
     pub(super) facts: CheckpointFacts,
     /// The device domain the phases derive on, when it is a discrete GPU's.
     pub(super) device: Option<DeviceSizing>,
@@ -843,12 +847,13 @@ pub type ResolvedMemory = (MemoryRequest, Vec<(&'static str, SettingSource)>);
 /// required: an engine's own default takes all free memory (SPEC §7.1).
 /// Returns the request and which fields were derived.
 pub fn resolve_memory(inputs: MemoryInputs) -> Result<ResolvedMemory, ConfigError> {
-    resolve_memory_with_placement(inputs, None)
+    resolve_memory_with_placement(inputs, None, None)
 }
 
 fn resolve_memory_with_placement(
     inputs: MemoryInputs,
     placement: Option<&str>,
+    weight_budget: Option<i64>,
 ) -> Result<ResolvedMemory, ConfigError> {
     const PATH: &str = "engine_config.memory";
     let overflow = || invalid(PATH, "memory arithmetic overflows");
@@ -953,7 +958,8 @@ fn resolve_memory_with_placement(
         ));
     }
     if let Some(weights) = inputs.weights {
-        if weights.checked_add(kv_cache).ok_or_else(overflow)? > request {
+        let budget = weight_budget.unwrap_or(request);
+        if weights.checked_add(kv_cache).ok_or_else(overflow)? > budget {
             return Err(crate::llamacpp::whole_model_refusal(
                 PATH,
                 "the checkpoint's weights plus the KV cache exceed the memory request",
@@ -2202,14 +2208,18 @@ pub(super) fn normalize_engine_config(
     let kv_cache = match (declared_kv_bound, engine) {
         (true, Engine::Llamacpp) => match (inputs.declared_ready_total, inputs.facts.weights_bytes)
         {
-            (Some(total), Some(weights)) if weights >= total => {
-                return Err(crate::llamacpp::whole_model_refusal(
-                    "resources",
-                    "the checkpoint's weights fill the declared Ready allocation; raise it",
-                    inputs.llamacpp_placement,
-                ));
+            (Some(total), Some(weights)) => {
+                let weight_budget = inputs.declared_ready_weight_budget.unwrap_or(total);
+                if weights >= weight_budget {
+                    return Err(crate::llamacpp::whole_model_refusal(
+                        "resources",
+                        "the checkpoint's weights fill the declared Ready allocation; raise it",
+                        inputs.llamacpp_placement,
+                    ));
+                }
+                Some((weight_budget - weights).min(total))
             }
-            (Some(total), weights) => Some(total - weights.unwrap_or(0)),
+            (Some(total), None) => Some(total),
             (None, _) => None,
         },
         (true, _) => inputs.declared_ready_total,
@@ -2298,6 +2308,7 @@ pub(super) fn normalize_engine_config(
                 margin,
             },
             inputs.llamacpp_placement,
+            inputs.declared_ready_weight_budget,
         )?
     };
     memory.weights_bytes = inputs.facts.weights_bytes;
