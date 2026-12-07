@@ -748,6 +748,7 @@ async fn activate(
                 &fence.deployment_id,
                 fence.revision,
                 &head_host,
+                &digest,
                 &measured.excluded_weight_files_json,
             );
         }

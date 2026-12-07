@@ -1265,8 +1265,33 @@ fn excluded_weight_files_are_recorded_and_surfaced_in_status() {
         "total_bytes": 1234,
         "files": [{"path": "original/model.safetensors", "bytes": 1234}]
     });
+    // A measurement of another checkpoint (same host, different digest) must
+    // not attach its file names to the recorded one.
+    let other_digest = format!("sha256:{}", "b".repeat(64));
+    assert_ne!(other_digest, DIGEST);
     store
-        .note_checkpoint_excluded_weights(&session, id, 1, "lab", &excluded.to_string())
+        .note_checkpoint_excluded_weights(
+            &session,
+            id,
+            1,
+            "lab",
+            &other_digest,
+            &json!({
+                "file_count": 1,
+                "total_bytes": 9,
+                "files": [{"path": "elsewhere/other.safetensors", "bytes": 9}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+    assert!(store
+        .checkpoint_digest(id, 1)
+        .unwrap()
+        .unwrap()
+        .excluded_weight_files
+        .is_none());
+    store
+        .note_checkpoint_excluded_weights(&session, id, 1, "lab", DIGEST, &excluded.to_string())
         .unwrap();
     let record = store.checkpoint_digest(id, 1).unwrap().unwrap();
     let surfaced = record

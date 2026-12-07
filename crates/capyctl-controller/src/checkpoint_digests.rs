@@ -225,6 +225,7 @@ pub fn record(
             deployment,
             revision,
             host,
+            &measured.digest,
             &measured.excluded_weight_files_json,
         );
     }

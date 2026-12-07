@@ -705,7 +705,9 @@ impl crate::Store {
     }
 
     /// #332: record proven exact-copy safetensors files excluded from loader
-    /// weight sizing so status surfaces can show them.
+    /// weight sizing so status surfaces can show them. Only the record that
+    /// holds the measured `digest` is updated: a measurement that does not
+    /// match the recorded checkpoint must not attach its file names to it.
     #[allow(clippy::too_many_arguments)]
     pub fn note_checkpoint_excluded_weights(
         &self,
@@ -713,6 +715,7 @@ impl crate::Store {
         deployment: &str,
         revision: i64,
         host_id: &str,
+        digest: &str,
         excluded_weight_files_json: &str,
     ) -> Result<()> {
         if excluded_weight_files_json.is_empty() {
@@ -729,9 +732,9 @@ impl crate::Store {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         check_session(&tx, session).map_err(|_| CheckpointDigestError::StaleSession)?;
         tx.execute(
-            "UPDATE checkpoint_digests SET excluded_weight_files_json=?4
-             WHERE deployment_id=?1 AND revision=?2 AND host_id=?3",
-            params![deployment, revision, host_id, normalized],
+            "UPDATE checkpoint_digests SET excluded_weight_files_json=?5
+             WHERE deployment_id=?1 AND revision=?2 AND host_id=?3 AND digest=?4",
+            params![deployment, revision, host_id, digest, normalized],
         )?;
         tx.commit()?;
         Ok(())
