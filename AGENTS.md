@@ -4,7 +4,7 @@ Rust controller for managing inference-engine deployments on hardware that canno
 keep all model weights resident. The primary audience is home users and prosumers
 running models on GPU machines they own.
 
-Current phase: 0.2.2 is the latest release, cut from `release/0.2`. Work on
+Current phase: 0.2.3 is the latest release, cut from `release/0.2`. Work on
 `main` is for 0.3.0 and need not match what a release binary supports.
 The core 0.2 features remain: web UI, embeddings, typed extraction, tracing,
 LMCache sleep support and fixed memory shares. Live qualification is still
