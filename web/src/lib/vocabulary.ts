@@ -604,6 +604,10 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     reason: 'An input failed content, identity, path or inspection checks.',
     action: 'Check the declared source, archive or patch against the private host diagnostics; do not bypass the check, and review a new preview after correcting it.',
   },
+  archive_compression_ratio: {
+    reason: 'A compressed archive expanded past the allowed decompression ratio.',
+    action: 'Check the declared archive against the private host diagnostics and review a new preview after replacing it.',
+  },
   archive_depth_limit: {
     reason: 'An input failed content, identity, path or inspection checks.',
     action: 'Check the declared source, archive or patch against the private host diagnostics; do not bypass the check, and review a new preview after correcting it.',
@@ -652,6 +656,10 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     reason: 'An input failed content, identity, path or inspection checks.',
     action: 'Check the declared source, archive or patch against the private host diagnostics; do not bypass the check, and review a new preview after correcting it.',
   },
+  corrupt_compressed_archive: {
+    reason: 'A compressed archive failed integrity checks during decompression.',
+    action: 'Verify the archive source and checksum, then review a new preview before trying again.',
+  },
   truncated_archive: {
     reason: 'An input failed content, identity, path or inspection checks.',
     action: 'Check the declared source, archive or patch against the private host diagnostics; do not bypass the check, and review a new preview after correcting it.',
@@ -659,6 +667,10 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
   unsafe_archive: {
     reason: 'An input failed content, identity, path or inspection checks.',
     action: 'Check the declared source, archive or patch against the private host diagnostics; do not bypass the check, and review a new preview after correcting it.',
+  },
+  unsupported_archive_compression: {
+    reason: 'An archive uses a compression format CapyCTL does not unpack.',
+    action: 'Supply an uncompressed POSIX tar archive or a gzip-compressed .tar.gz archive, then review a new preview.',
   },
   unverified_patch: {
     reason: 'An input failed content, identity, path or inspection checks.',
