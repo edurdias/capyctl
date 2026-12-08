@@ -1829,6 +1829,62 @@ pub fn radix_cache_disabled(engine: Engine, args: &[String]) -> bool {
         })
 }
 
+/// Closed list of engine options that can change which weight files an engine
+/// loads (load format, adapters/LoRA, speculative/draft models, custom weight
+/// loaders, or multimodal projectors). When any of these is present — or when
+/// the argument vector cannot be parsed — checkpoint weight sizing never
+/// narrows and counts every weight file (#332).
+pub const WEIGHT_AFFECTING_OPTIONS: &[&str] = &[
+    // Load format & custom weight loaders
+    "--load-format",
+    "--custom-weight-loader",
+    "--kt-weight-path",
+    "--weight-transfer-config",
+    "--remote-instance-weight-loader-seed-instance-ip",
+    "--remote-instance-weight-loader-seed-instance-service-port",
+    "--remote-instance-weight-loader-send-weights-group-ports",
+    // Adapters / LoRA
+    "--enable-lora",
+    "--lora-modules",
+    "--lora-paths",
+    "--uno-lora-path",
+    "--lora-adapter",
+    "--lora",
+    "--lora-scaled",
+    "--qlora-adapter-name-or-path",
+    // Speculative decoding / draft models
+    "--speculative-config",
+    "--speculative-algorithm",
+    "--speculative-draft-model-path",
+    "--speculative-dspark-sps-table-path",
+    "--speculative-dspark-confidence-sts-path",
+    "--speculative-adaptive-config",
+    "--speculative-ngram-external-corpus-path",
+    "--decrypted-draft-config-file",
+    "--drafter",
+    "--enable-drafts",
+    "--model-draft",
+    "--spec-draft-model",
+    "--spec-draft-hf",
+    "--hf-repo-draft",
+    // Multimodal projectors
+    "--mmproj",
+];
+
+/// Returns `true` when `args` contains any option in [`WEIGHT_AFFECTING_OPTIONS`]
+/// (matched through [`parse_options`] and [`matches_name`]), or when `args`
+/// cannot be parsed (fail-closed).
+pub fn has_weight_affecting_option(args: &[String]) -> bool {
+    let Ok(parsed) = parse_options(args) else {
+        return true;
+    };
+    parsed.iter().any(|opt| {
+        WEIGHT_AFFECTING_OPTIONS
+            .iter()
+            .any(|canonical| matches_name(&opt.name, canonical))
+    })
+}
+
 /// ADR 0028 §2.1: the profile half of engine environment resolution. The
 /// error is the closed reason code or the detail naming the entry.
 pub fn validate_profile_env(env: &BTreeMap<String, String>) -> Result<(), String> {

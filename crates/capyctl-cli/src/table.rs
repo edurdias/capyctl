@@ -655,6 +655,37 @@ fn status(value: &Value, names: &HostNames) -> String {
             ));
         }
     }
+    if let Some(excluded) = digest["excluded_weight_files"].as_object() {
+        let count = excluded
+            .get("file_count")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        if count > 0 {
+            let total_bytes = excluded
+                .get("total_bytes")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let names: Vec<String> = excluded
+                .get("files")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|f| {
+                    let path = f.get("path")?.as_str()?;
+                    let bytes = f.get("bytes")?.as_u64()?;
+                    Some(format!("{} ({} bytes)", clean(path), bytes))
+                })
+                .collect();
+            let suffix = if names.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", names.join(", "))
+            };
+            notes.push(format!(
+                "Checkpoint  excluded {count} proven exact-copy weight file(s) ({total_bytes} bytes) from sizing{suffix}"
+            ));
+        }
+    }
     // ADR 0014 amendment A19: a launch whose parked charge grew past its
     // host's `parked_growth_limit` says so, and that its park is a stop.
     for growth in d["parked"]["growth"].as_array().into_iter().flatten() {

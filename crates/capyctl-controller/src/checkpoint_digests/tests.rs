@@ -151,6 +151,8 @@ async fn the_supervisor_records_measurements_and_backs_off_after_refusals() {
         reachable: true,
         answer: Ok(Measured {
             other_weight_files_json: String::new(),
+            excluded_weight_files_json: String::new(),
+            excluded_weight_bytes: 0,
             digest: digest.clone(),
             weights_bytes: 7,
             state_slot_bytes: None,
@@ -184,6 +186,8 @@ async fn a_recorded_digest_keeps_where_it_came_from() {
         reachable: true,
         answer: Ok(Measured {
             other_weight_files_json: String::new(),
+            excluded_weight_files_json: String::new(),
+            excluded_weight_bytes: 0,
             digest: digest.clone(),
             weights_bytes: 7,
             state_slot_bytes: None,
@@ -206,6 +210,8 @@ async fn a_recorded_digest_keeps_where_it_came_from() {
         reachable: true,
         answer: Ok(Measured {
             other_weight_files_json: String::new(),
+            excluded_weight_files_json: String::new(),
+            excluded_weight_bytes: 0,
             digest: digest.clone(),
             weights_bytes: 7,
             state_slot_bytes: None,
@@ -326,7 +332,7 @@ async fn embedded_measurement_preserves_other_weight_file_evidence() {
     .unwrap();
     assert_eq!(raw.1, 16);
     assert!(
-        raw.7.is_empty(),
+        raw.8.is_empty(),
         "the launch gate does not request diagnostics"
     );
     let measured = local.measure(pending).await.unwrap();
@@ -982,6 +988,8 @@ async fn a_legacy_wake_measures_and_records_the_digest_first() {
         async move {
             Ok(Measured {
                 other_weight_files_json: String::new(),
+                excluded_weight_files_json: String::new(),
+                excluded_weight_bytes: 0,
                 digest,
                 weights_bytes: 7,
                 state_slot_bytes: None,
@@ -1050,6 +1058,8 @@ async fn a_legacy_wake_is_refused_on_mismatch_or_without_a_measurement() {
         || async {
             Ok(Measured {
                 other_weight_files_json: String::new(),
+                excluded_weight_files_json: String::new(),
+                excluded_weight_bytes: 0,
                 digest: format!("sha256:{}", "2".repeat(64)),
                 weights_bytes: 7,
                 state_slot_bytes: None,
@@ -1087,6 +1097,8 @@ async fn a_first_placement_mismatch_is_refused_as_checkpoint_mismatch() {
         || async {
             Ok(Measured {
                 other_weight_files_json: String::new(),
+                excluded_weight_files_json: String::new(),
+                excluded_weight_bytes: 0,
                 digest: format!("sha256:{}", "2".repeat(64)),
                 weights_bytes: 7,
                 state_slot_bytes: None,
@@ -1133,6 +1145,8 @@ async fn a_first_placement_mismatch_is_refused_as_checkpoint_mismatch() {
             async move {
                 Ok(Measured {
                     other_weight_files_json: String::new(),
+                    excluded_weight_files_json: String::new(),
+                    excluded_weight_bytes: 0,
                     digest,
                     weights_bytes: 7,
                     state_slot_bytes: None,
@@ -1335,6 +1349,8 @@ fn recording_an_unusable_measurement_preserves_the_source_aware_hint() {
         other_weight_files_json:
             r#"{"file_count":1,"total_bytes":900,"files":[{"path":"original.bin","bytes":900}]}"#
                 .into(),
+        excluded_weight_files_json: String::new(),
+        excluded_weight_bytes: 0,
     };
     assert_eq!(
         record(
@@ -1364,5 +1380,218 @@ fn recording_an_unusable_measurement_preserves_the_source_aware_hint() {
     assert!(
         !reason.contains("model.source.huggingface.files"),
         "{reason}"
+    );
+}
+
+// #332: a later measurement with the recorded digest and another weight size
+// is a mismatch, and must not replace the excluded files of the record.
+#[test]
+fn a_mismatching_measurement_keeps_the_recorded_excluded_files() {
+    let f = fixture(|_| {});
+    let measured = |weights_bytes: i64, path: &str| Measured {
+        digest: format!("sha256:{}", "1".repeat(64)),
+        weights_bytes,
+        state_slot_bytes: None,
+        layout: None,
+        provenance: DigestProvenance::Measured,
+        tables: None,
+        gguf: None,
+        model_type: None,
+        pool_basis: None,
+        other_weight_files_json: String::new(),
+        excluded_weight_files_json: format!(
+            r#"{{"file_count":1,"total_bytes":900,"files":[{{"path":"{path}","bytes":900}}]}}"#
+        ),
+        excluded_weight_bytes: 0,
+    };
+    let record_one = |measured: &Measured| {
+        record(
+            &f.owner,
+            &f.fence.deployment_id,
+            f.fence.revision,
+            "lab",
+            measured,
+        )
+        .unwrap()
+    };
+    assert!(matches!(
+        record_one(&measured(7, "original/model.safetensors")),
+        RecordOutcome::Recorded { .. }
+    ));
+    assert_eq!(
+        record_one(&measured(8, "elsewhere/other.safetensors")),
+        RecordOutcome::Mismatch
+    );
+    let excluded = record_of(&f).excluded_weight_files.unwrap();
+    assert_eq!(excluded.files.len(), 1);
+    assert_eq!(excluded.files[0].path, "original/model.safetensors");
+}
+
+fn minimal_safetensors(tensor: &str, dtype: &str, shape: &[usize], payload: &[u8]) -> Vec<u8> {
+    let header = json!({
+        tensor: {
+            "dtype": dtype,
+            "shape": shape,
+            "data_offsets": [0, payload.len()],
+        }
+    })
+    .to_string();
+    let mut out = Vec::with_capacity(8 + header.len() + payload.len());
+    out.extend_from_slice(&(header.len() as u64).to_le_bytes());
+    out.extend_from_slice(header.as_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+// #332: when a checkpoint holds enough long-named proven copies that the
+// optional excluded_weight_files_json diagnostic exceeds 4096 bytes and is
+// dropped, re-measuring a revision recorded before narrowing still succeeds
+// via the explicit excluded_weight_bytes count (both locally and over the
+// wire), and the embedded launch gate still admits it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pre_narrowing_record_survives_remeasurement_when_excluded_json_exceeds_4096_bytes() {
+    let shard = minimal_safetensors("w", "F16", &[2], &[1, 2, 3, 4]);
+    let copy_count = 25_usize;
+    let f = fixture_on(|_, _, models| {
+        let dir = models.join("toy");
+        std::fs::remove_file(dir.join("model.safetensors")).unwrap();
+        std::fs::write(dir.join("model-00001-of-00001.safetensors"), &shard).unwrap();
+        std::fs::write(
+            dir.join("model.safetensors.index.json"),
+            json!({
+                "metadata": {"total_size": shard.len()},
+                "weight_map": {"w": "model-00001-of-00001.safetensors"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let copies_dir =
+            dir.join("alt_copies_with_a_very_long_subdirectory_name_for_overflow_check");
+        std::fs::create_dir_all(&copies_dir).unwrap();
+        for i in 0..copy_count {
+            let name = format!(
+                "proven_duplicate_weight_shard_with_long_name_exceeding_four_kilobytes_listing_cap_{i:02}_{}.safetensors",
+                "x".repeat(90)
+            );
+            std::fs::write(copies_dir.join(name), &shard).unwrap();
+        }
+    });
+    let pending = {
+        let o = f.owner.lock().unwrap();
+        o.store()
+            .pending_checkpoint_digests()
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap()
+    };
+    let local = LocalDigests::new(Arc::new(CheckpointVerifier::in_memory()));
+    let measured = local.measure(pending).await.unwrap();
+    let expected_excluded = (copy_count * shard.len()) as u64;
+    assert_eq!(measured.weights_bytes, shard.len() as i64);
+    assert_eq!(measured.excluded_weight_bytes, expected_excluded);
+    assert!(
+        measured.excluded_weight_files_json.is_empty(),
+        "expected JSON over 4096 bytes to be omitted"
+    );
+
+    // Record the pre-narrowing full weight count (indexed shard + all copies).
+    let pre_narrowing_total = shard.len() as i64 + expected_excluded as i64;
+    {
+        let o = f.owner.lock().unwrap();
+        assert_eq!(
+            o.store()
+                .record_checkpoint_measurement(
+                    o.session(),
+                    &f.fence.deployment_id,
+                    f.fence.revision,
+                    "lab",
+                    &measured.digest,
+                    pre_narrowing_total,
+                    None,
+                    None,
+                    DigestProvenance::Measured,
+                    None,
+                    None,
+                    None,
+                    None,
+                    1,
+                )
+                .unwrap(),
+            RecordOutcome::Recorded {
+                digest: measured.digest.clone(),
+                weights_bytes: pre_narrowing_total,
+            }
+        );
+    }
+
+    // Re-measuring with the narrowed result + excluded_weight_bytes matches
+    // the pre-narrowing record even though excluded_weight_files_json is empty.
+    assert_eq!(
+        record(
+            &f.owner,
+            &f.fence.deployment_id,
+            f.fence.revision,
+            "lab",
+            &measured,
+        )
+        .unwrap(),
+        RecordOutcome::Recorded {
+            digest: measured.digest.clone(),
+            weights_bytes: pre_narrowing_total,
+        }
+    );
+    assert!(record_of(&f).excluded_weight_files.is_none());
+
+    // The same measurement over the wire (measured_from) carries excluded_weight_bytes.
+    let wire = pb::MemberExecutionResult {
+        checkpoint: Some(pb::CheckpointDigestEvidence {
+            state: "computed".into(),
+            digest: measured.digest.clone(),
+            weights_bytes: measured.weights_bytes,
+            file_count: (copy_count + 3) as u64,
+            total_bytes: pre_narrowing_total as u64 + 1024,
+            provenance: "measured".into(),
+            excluded_weight_files_json: String::new(),
+            excluded_weight_bytes: expected_excluded,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let from_wire = measured_from(&wire).unwrap();
+    assert_eq!(from_wire.excluded_weight_bytes, expected_excluded);
+    assert_eq!(
+        record(
+            &f.owner,
+            &f.fence.deployment_id,
+            f.fence.revision,
+            "lab",
+            &from_wire,
+        )
+        .unwrap(),
+        RecordOutcome::Recorded {
+            digest: measured.digest.clone(),
+            weights_bytes: pre_narrowing_total,
+        }
+    );
+
+    // And the embedded launch gate still admits the pre-narrowing revision.
+    let work = {
+        let o = f.owner.lock().unwrap();
+        o.store()
+            .accept_start(o.session(), &f.fence, 100, 100_100)
+            .unwrap();
+        o.store().next_initialize(o.session()).unwrap().unwrap()
+    };
+    let inner = Arc::new(Counting::default());
+    let gate = CheckpointGate::new(
+        inner,
+        f.owner.clone(),
+        Arc::new(CheckpointVerifier::in_memory()),
+        &work,
+    );
+    assert!(
+        gate.check().await.is_ok(),
+        "pre-narrowing revision admitted"
     );
 }

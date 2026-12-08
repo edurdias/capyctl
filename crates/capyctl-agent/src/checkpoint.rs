@@ -298,14 +298,29 @@ pub(crate) fn is_weight(path: &str) -> bool {
 }
 
 /// SPEC §8.2 (#332): bounded, optional diagnostics; never an admission input.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OtherWeightFiles {
     pub file_count: u64,
     pub total_bytes: u64,
     pub files: Vec<OtherWeightFile>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// #332: proven exact-copy safetensors files excluded from loader weight sizing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExcludedWeightFiles {
+    pub file_count: u64,
+    pub total_bytes: u64,
+    pub files: Vec<OtherWeightFile>,
+}
+
+/// Combined sizing diagnostics for a checkpoint (#332).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SizingDiagnostics {
+    pub other_weight_files: OtherWeightFiles,
+    pub excluded_weight_files: ExcludedWeightFiles,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OtherWeightFile {
     pub path: String,
     pub bytes: u64,
@@ -478,6 +493,32 @@ impl CheckpointVerifier {
         Ok(verification)
     }
 
+    /// [`Self::verify_declared`] with exact-copy safetensors narrowing (#332)
+    /// when `allow_narrowing` is true. Also returns the bytes narrowing left
+    /// out, so a caller can recognize a count recorded before narrowing.
+    pub fn verify_declared_with_narrowing(
+        &self,
+        model_store: &Path,
+        checkpoint: &Path,
+        expected: &str,
+        declared: Option<&str>,
+        allow_narrowing: bool,
+    ) -> Result<(Verification, u64), CheckpointError> {
+        if !capyctl_config::effective::is_checkpoint_digest(expected) {
+            return Err(CheckpointError::Mismatch);
+        }
+        let (verification, diagnostics) = self.measure_declared_with_narrowing(
+            model_store,
+            checkpoint,
+            declared,
+            allow_narrowing,
+        )?;
+        if verification.manifest.digest != expected {
+            return Err(CheckpointError::Mismatch);
+        }
+        Ok((verification, diagnostics.excluded_weight_files.total_bytes))
+    }
+
     /// Owner decision 2026-09-23 (solo first start): size the checkpoint with
     /// the same bounded, confined walk `measure` uses, hashing nothing. Cheap
     /// (a stat per file), so the startup estimate a placement uses is known
@@ -501,6 +542,24 @@ impl CheckpointVerifier {
         let (size, walked) =
             self.size_within(model_store, checkpoint, Confinement::OwnRootOutside)?;
         Ok((size, weight_diagnostics(&walked)))
+    }
+
+    /// #332: size the checkpoint, excluding non-indexed `.safetensors` files
+    /// proven to be exact tensor-name subsets of `model.safetensors.index.json`
+    /// when `allow_narrowing` is true and no `consolidated*.safetensors` file
+    /// is present. `total_bytes` and `file_count` always cover the full
+    /// checkpoint.
+    pub fn size_with_narrowing(
+        &self,
+        model_store: &Path,
+        checkpoint: &Path,
+        allow_narrowing: bool,
+    ) -> Result<(CheckpointSize, SizingDiagnostics), CheckpointError> {
+        let (mut size, walked) =
+            self.size_within(model_store, checkpoint, Confinement::OwnRootOutside)?;
+        let (excluded_bytes, diagnostics) = narrow_and_diagnose(&walked, allow_narrowing);
+        size.weights_bytes = size.weights_bytes.saturating_sub(excluded_bytes).max(0);
+        Ok((size, diagnostics))
     }
 
     fn size_within(
@@ -602,6 +661,27 @@ impl CheckpointVerifier {
     ) -> Result<(Verification, OtherWeightFiles), CheckpointError> {
         let (verified, walked) = self.measure_all(model_store, checkpoint, declared)?;
         Ok((verified, weight_diagnostics(&walked)))
+    }
+
+    /// #332: measure the checkpoint and apply exact-copy safetensors narrowing
+    /// to `manifest.weights_bytes` when `allow_narrowing` is true and no
+    /// `consolidated*.safetensors` file is present. The canonical `digest`,
+    /// `entries`, and `total_bytes` always cover the full checkpoint.
+    pub fn measure_declared_with_narrowing(
+        &self,
+        model_store: &Path,
+        checkpoint: &Path,
+        declared: Option<&str>,
+        allow_narrowing: bool,
+    ) -> Result<(Verification, SizingDiagnostics), CheckpointError> {
+        let (mut verified, walked) = self.measure_all(model_store, checkpoint, declared)?;
+        let (excluded_bytes, diagnostics) = narrow_and_diagnose(&walked, allow_narrowing);
+        verified.manifest.weights_bytes = verified
+            .manifest
+            .weights_bytes
+            .saturating_sub(excluded_bytes)
+            .max(0);
+        Ok((verified, diagnostics))
     }
 
     fn measure_all(
@@ -1533,24 +1613,42 @@ fn hash_files(files: &[&Walked], hashed: &AtomicU64) -> Result<Vec<[u8; 32]>, Ch
 /// Diagnostic reads are confined like hashing, bounded and best-effort. An
 /// unreadable, malformed or unsafe index cannot fail checkpoint measurement.
 const MAX_INDEX_BYTES: u64 = 32 << 20;
+const MAX_INDEX_TENSORS: usize = 500_000;
+const MAX_SAFETENSORS_HEADER_BYTES: u64 = 32 << 20;
+/// All the safetensors headers one sizing may read to prove copies, the
+/// indexed shards' and the candidates' together. Each header is bounded, but
+/// an index may name tens of thousands of shards and their descriptors are
+/// held together; past this budget nothing is proven and every file counts.
+#[cfg(not(test))]
+const MAX_NARROWING_HEADER_BYTES: u64 = 256 << 20;
+#[cfg(test)]
+const MAX_NARROWING_HEADER_BYTES: u64 = 64 << 10;
 const MAX_DIAGNOSTIC_PATH_BYTES: usize = 256;
 const MAX_DIAGNOSTIC_FILES: usize = 3;
+const MAX_EXCLUDED_DIAGNOSTIC_FILES: usize = 16;
 
-/// Keep only unique shard values: tensor keys and repeated shard strings must
-/// not add allocations proportional to the index's tensor count.
-struct ShardNames(std::collections::BTreeSet<String>);
+struct RootIndex {
+    shards: std::collections::BTreeSet<String>,
+    /// Each indexed tensor and the shard `weight_map` assigns it to; `None`
+    /// for a tensor the index names more than once with different shards.
+    tensors: std::collections::HashMap<String, Option<String>>,
+}
 
-impl<'de> Deserialize<'de> for ShardNames {
+/// Keep unique shard values and the tensor-to-shard assignment from
+/// `weight_map`, bounded by `MAX_FILES` and `MAX_INDEX_TENSORS`.
+struct WeightMap(RootIndex);
+
+impl<'de> Deserialize<'de> for WeightMap {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct NamesVisitor;
+        struct MapVisitor;
         struct NameSeed<'a>(&'a mut std::collections::BTreeSet<String>);
         struct NameVisitor<'a>(&'a mut std::collections::BTreeSet<String>);
         impl<'de> serde::de::Visitor<'de> for NameVisitor<'_> {
-            type Value = ();
+            type Value = String;
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 f.write_str("a relative safetensors shard name")
             }
-            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<(), E> {
+            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<String, E> {
                 if !encodable(name) || name.contains('\\') || !name.ends_with(".safetensors") {
                     return Err(E::custom("unsafe shard name"));
                 }
@@ -1560,41 +1658,57 @@ impl<'de> Deserialize<'de> for ShardNames {
                     }
                     self.0.insert(name.to_owned());
                 }
-                Ok(())
+                Ok(name.to_owned())
             }
         }
         impl<'de> serde::de::DeserializeSeed<'de> for NameSeed<'_> {
-            type Value = ();
+            type Value = String;
             fn deserialize<D: serde::Deserializer<'de>>(
                 self,
                 deserializer: D,
-            ) -> Result<(), D::Error> {
+            ) -> Result<String, D::Error> {
                 deserializer.deserialize_str(NameVisitor(self.0))
             }
         }
-        impl<'de> serde::de::Visitor<'de> for NamesVisitor {
-            type Value = ShardNames;
+        impl<'de> serde::de::Visitor<'de> for MapVisitor {
+            type Value = WeightMap;
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 f.write_str("a tensor-to-shard map")
             }
             fn visit_map<M: serde::de::MapAccess<'de>>(
                 self,
                 mut map: M,
-            ) -> Result<ShardNames, M::Error> {
-                let mut names = std::collections::BTreeSet::new();
-                while map.next_key::<serde::de::IgnoredAny>()?.is_some() {
-                    map.next_value_seed(NameSeed(&mut names))?;
+            ) -> Result<WeightMap, M::Error> {
+                let mut shards = std::collections::BTreeSet::new();
+                let mut tensors: std::collections::HashMap<String, Option<String>> =
+                    std::collections::HashMap::new();
+                while let Some(tensor) = map.next_key::<String>()? {
+                    let shard = map.next_value_seed(NameSeed(&mut shards))?;
+                    match tensors.get_mut(&tensor) {
+                        Some(assigned) => {
+                            if assigned.as_deref() != Some(shard.as_str()) {
+                                *assigned = None;
+                            }
+                        }
+                        None => {
+                            if tensors.len() >= MAX_INDEX_TENSORS {
+                                return Err(serde::de::Error::custom("too many indexed tensors"));
+                            }
+                            tensors.insert(tensor, Some(shard));
+                        }
+                    }
                 }
-                Ok(ShardNames(names))
+                Ok(WeightMap(RootIndex { shards, tensors }))
             }
         }
-        deserializer.deserialize_map(NamesVisitor)
+        deserializer.deserialize_map(MapVisitor)
     }
 }
-fn indexed_shards(files: &[Walked]) -> Option<std::collections::BTreeSet<String>> {
+
+fn parse_root_index(files: &[Walked]) -> Option<RootIndex> {
     #[derive(Deserialize)]
     struct Index {
-        weight_map: ShardNames,
+        weight_map: WeightMap,
     }
     let index = files
         .iter()
@@ -1623,52 +1737,247 @@ fn indexed_shards(files: &[Walked]) -> Option<std::collections::BTreeSet<String>
         return None;
     }
     let index: Index = serde_json::from_slice(&bytes).ok()?;
-    let names = index.weight_map.0;
-    if names.is_empty() {
+    let root = index.weight_map.0;
+    if root.shards.is_empty() || root.tensors.is_empty() {
         return None;
     }
-    Some(names)
+    Some(root)
+}
+
+fn is_safetensors(path: &str) -> bool {
+    path.rsplit('/')
+        .next()
+        .unwrap_or(path)
+        .to_ascii_lowercase()
+        .ends_with(".safetensors")
+}
+
+fn is_consolidated_safetensors(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    name.starts_with("consolidated") && name.ends_with(".safetensors")
+}
+
+/// A tensor as a safetensors header describes it, without its byte offsets.
+#[derive(PartialEq, Eq, Deserialize)]
+struct TensorDescriptor {
+    dtype: String,
+    shape: Vec<u64>,
+}
+
+/// The tensors a safetensors file's JSON header names (excluding
+/// `__metadata__`), each with its dtype and shape. `None` on any I/O error,
+/// change under the read, oversized or truncated header, malformed JSON, a
+/// tensor entry without a dtype and shape, or more than `MAX_INDEX_TENSORS`.
+/// The header's length is taken from `budget`; a header the budget cannot
+/// cover spends it all (`None`), and every later read then yields `None`.
+fn safetensors_header(
+    file: &Walked,
+    budget: &mut Option<u64>,
+) -> Option<std::collections::HashMap<String, TensorDescriptor>> {
+    if file.identity.size < 8 || budget.is_none() {
+        return None;
+    }
+    let fd = open_at(
+        file.parent.as_raw_fd(),
+        &file.name,
+        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+    )
+    .ok()?;
+    let before = fstat(fd.as_raw_fd()).ok()?;
+    if before.st_mode & libc::S_IFMT != libc::S_IFREG || FileIdentity::of(&before) != file.identity
+    {
+        return None;
+    }
+    let mut reader = std::fs::File::from(fd);
+    let mut len_buf = [0u8; 8];
+    reader.read_exact(&mut len_buf).ok()?;
+    let header_len = u64::from_le_bytes(len_buf);
+    if header_len == 0
+        || header_len > MAX_SAFETENSORS_HEADER_BYTES
+        || 8u64
+            .checked_add(header_len)
+            .is_none_or(|end| end > file.identity.size)
+    {
+        return None;
+    }
+    *budget = budget.and_then(|left| left.checked_sub(header_len));
+    if budget.is_none() {
+        return None;
+    }
+    let mut header = vec![0u8; usize::try_from(header_len).ok()?];
+    reader.read_exact(&mut header).ok()?;
+    if FileIdentity::of(&fstat(reader.as_raw_fd()).ok()?) != file.identity {
+        return None;
+    }
+
+    struct Tensors(std::collections::HashMap<String, TensorDescriptor>);
+    impl<'de> Deserialize<'de> for Tensors {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct Visitor;
+            impl<'de> serde::de::Visitor<'de> for Visitor {
+                type Value = Tensors;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a safetensors JSON header object")
+                }
+                fn visit_map<M: serde::de::MapAccess<'de>>(
+                    self,
+                    mut map: M,
+                ) -> Result<Self::Value, M::Error> {
+                    let mut tensors = std::collections::HashMap::new();
+                    while let Some(key) = map.next_key::<String>()? {
+                        if key == "__metadata__" {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                            continue;
+                        }
+                        if tensors.len() >= MAX_INDEX_TENSORS {
+                            return Err(serde::de::Error::custom("too many tensors"));
+                        }
+                        let descriptor = map.next_value::<TensorDescriptor>()?;
+                        if tensors.insert(key, descriptor).is_some() {
+                            return Err(serde::de::Error::custom("repeated tensor"));
+                        }
+                    }
+                    Ok(Tensors(tensors))
+                }
+            }
+            deserializer.deserialize_map(Visitor)
+        }
+    }
+    serde_json::from_slice::<Tensors>(&header)
+        .ok()
+        .map(|tensors| tensors.0)
+}
+
+/// The dtype and shape of every tensor the root index names, read from the
+/// header of the shard `weight_map` assigns it to and from no other. A tensor
+/// whose assigned shard is missing, cannot be read or does not hold it, or
+/// that the index assigns to two shards, is left out, so nothing can be
+/// proven a copy of it. When the shards' headers exceed `budget`, no tensor
+/// is described at all.
+fn indexed_descriptors(
+    files: &[Walked],
+    index: &RootIndex,
+    budget: &mut Option<u64>,
+) -> std::collections::HashMap<String, TensorDescriptor> {
+    let mut descriptors = std::collections::HashMap::new();
+    for shard in files.iter().filter(|f| index.shards.contains(&f.path)) {
+        for (name, descriptor) in safetensors_header(shard, budget).unwrap_or_default() {
+            if index.tensors.get(&name).and_then(Option::as_deref) == Some(shard.path.as_str()) {
+                descriptors.insert(name, descriptor);
+            }
+        }
+    }
+    if budget.is_none() {
+        descriptors.clear();
+    }
+    descriptors
+}
+
+/// #332 (owner decision 2026-12-07): a `.safetensors` file the index does not
+/// name is a proven copy of the indexed set when its header holds at least
+/// one tensor and every tensor in it is named by the index with the same
+/// dtype and shape in the indexed shard's header. Payload bytes are not read.
+/// Anything else, including any header that cannot be read, is not proven.
+fn is_proven_safetensors_copy(
+    file: &Walked,
+    indexed: &std::collections::HashMap<String, TensorDescriptor>,
+    budget: &mut Option<u64>,
+) -> bool {
+    safetensors_header(file, budget).is_some_and(|tensors| {
+        !tensors.is_empty()
+            && tensors
+                .iter()
+                .all(|(name, descriptor)| indexed.get(name) == Some(descriptor))
+    })
+}
+
+fn push_diagnostic_file(
+    files: &mut Vec<OtherWeightFile>,
+    max_files: usize,
+    path: &str,
+    bytes: u64,
+) {
+    if path.len() > MAX_DIAGNOSTIC_PATH_BYTES
+        || !path
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-/+=@".contains(&byte))
+        || (files.len() == max_files && files.last().is_some_and(|last| last.bytes >= bytes))
+    {
+        return;
+    }
+    let position = files.partition_point(|entry| entry.bytes >= bytes);
+    if files.len() == max_files {
+        files.pop();
+    }
+    files.insert(
+        position,
+        OtherWeightFile {
+            path: path.to_owned(),
+            bytes,
+        },
+    );
+}
+
+fn narrow_and_diagnose(files: &[Walked], allow_narrowing: bool) -> (i64, SizingDiagnostics) {
+    let Some(index) = parse_root_index(files) else {
+        return (0, SizingDiagnostics::default());
+    };
+    let can_narrow = allow_narrowing
+        && !files
+            .iter()
+            .any(|file| is_consolidated_safetensors(&file.path));
+    let mut excluded_bytes: i64 = 0;
+    let mut diag = SizingDiagnostics::default();
+    // Read the indexed shards' headers only when a file could be a copy.
+    let mut indexed = None;
+    let mut budget = Some(MAX_NARROWING_HEADER_BYTES);
+    for file in files {
+        if !is_weight(&file.path) || index.shards.contains(&file.path) {
+            continue;
+        }
+        let proven = can_narrow && is_safetensors(&file.path) && {
+            let indexed =
+                indexed.get_or_insert_with(|| indexed_descriptors(files, &index, &mut budget));
+            is_proven_safetensors_copy(file, indexed, &mut budget)
+        };
+        if proven {
+            if let Some(next) = i64::try_from(file.identity.size)
+                .ok()
+                .and_then(|bytes| excluded_bytes.checked_add(bytes))
+            {
+                excluded_bytes = next;
+                diag.excluded_weight_files.file_count =
+                    diag.excluded_weight_files.file_count.saturating_add(1);
+                diag.excluded_weight_files.total_bytes = diag
+                    .excluded_weight_files
+                    .total_bytes
+                    .saturating_add(file.identity.size);
+                push_diagnostic_file(
+                    &mut diag.excluded_weight_files.files,
+                    MAX_EXCLUDED_DIAGNOSTIC_FILES,
+                    &file.path,
+                    file.identity.size,
+                );
+                continue;
+            }
+        }
+        diag.other_weight_files.file_count = diag.other_weight_files.file_count.saturating_add(1);
+        diag.other_weight_files.total_bytes = diag
+            .other_weight_files
+            .total_bytes
+            .saturating_add(file.identity.size);
+        push_diagnostic_file(
+            &mut diag.other_weight_files.files,
+            MAX_DIAGNOSTIC_FILES,
+            &file.path,
+            file.identity.size,
+        );
+    }
+    (excluded_bytes, diag)
 }
 
 fn weight_diagnostics(files: &[Walked]) -> OtherWeightFiles {
-    let Some(named) = indexed_shards(files) else {
-        return OtherWeightFiles::default();
-    };
-    let mut report = OtherWeightFiles::default();
-    for file in files {
-        if !is_weight(&file.path) || named.contains(&file.path) {
-            continue;
-        }
-        report.file_count = report.file_count.saturating_add(1);
-        report.total_bytes = report.total_bytes.saturating_add(file.identity.size);
-        if file.path.len() > MAX_DIAGNOSTIC_PATH_BYTES
-            || !file
-                .path
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"._-/+=@".contains(&byte))
-            || (report.files.len() == MAX_DIAGNOSTIC_FILES
-                && report
-                    .files
-                    .last()
-                    .is_some_and(|last| last.bytes >= file.identity.size))
-        {
-            continue;
-        }
-        let position = report
-            .files
-            .partition_point(|entry| entry.bytes >= file.identity.size);
-        if report.files.len() == MAX_DIAGNOSTIC_FILES {
-            report.files.pop();
-        }
-        report.files.insert(
-            position,
-            OtherWeightFile {
-                path: file.path.clone(),
-                bytes: file.identity.size,
-            },
-        );
-    }
-    report
+    narrow_and_diagnose(files, false).1.other_weight_files
 }
 
 fn hash_one(file: &Walked, hashed: &AtomicU64) -> Result<[u8; 32], CheckpointError> {

@@ -139,6 +139,8 @@ fn evidence(state: &str, digest: &str) -> pb::CheckpointDigestEvidence {
         kv_bytes_per_token: 0,
         pool_context_tokens: 0,
         other_weight_files_json: String::new(),
+        excluded_weight_files_json: String::new(),
+        excluded_weight_bytes: 0,
     }
 }
 
@@ -941,4 +943,47 @@ fn gguf_facts_ride_the_launch_plan_beside_the_weights() {
         }
     ))
     .is_err());
+}
+
+// #332: excluded_weight_bytes is bounded by total_bytes - weights_bytes on
+// computed/mismatch/sized evidence and must be zero on a refusal.
+#[test]
+fn checkpoint_evidence_bounds_excluded_weight_bytes() {
+    let command = digest_command("");
+    let ok = pb::CheckpointDigestEvidence {
+        weights_bytes: 10,
+        total_bytes: 12,
+        excluded_weight_bytes: 2,
+        ..evidence("computed", DIGEST)
+    };
+    assert!(validate_result(&command, &result(&command, ok)).is_ok());
+
+    let too_large = pb::CheckpointDigestEvidence {
+        weights_bytes: 10,
+        total_bytes: 12,
+        excluded_weight_bytes: 3,
+        ..evidence("computed", DIGEST)
+    };
+    assert!(validate_result(&command, &result(&command, too_large)).is_err());
+
+    let overflow = pb::CheckpointDigestEvidence {
+        weights_bytes: 10,
+        total_bytes: u64::MAX,
+        excluded_weight_bytes: u64::MAX,
+        ..evidence("computed", DIGEST)
+    };
+    assert!(validate_result(&command, &result(&command, overflow)).is_err());
+
+    let refusal = pb::CheckpointDigestEvidence {
+        state: "refused".into(),
+        digest: String::new(),
+        weights_bytes: 0,
+        file_count: 0,
+        total_bytes: 0,
+        reason: "checkpoint_unusable".into(),
+        full_rehash: false,
+        excluded_weight_bytes: 1,
+        ..evidence("computed", "")
+    };
+    assert!(validate_result(&command, &result(&command, refusal)).is_err());
 }

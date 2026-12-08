@@ -2168,7 +2168,14 @@ fn validate_checkpoint(
         || (evidence.kv_bytes_per_token == 0 && evidence.pool_context_tokens == 0);
     let measured = capyctl_config::effective::is_checkpoint_digest(&evidence.digest)
         && evidence.weights_bytes >= 0
-        && u64::try_from(evidence.weights_bytes).is_ok_and(|w| w <= evidence.total_bytes)
+        && i64::try_from(evidence.excluded_weight_bytes)
+            .ok()
+            .and_then(|e| evidence.weights_bytes.checked_add(e))
+            .is_some()
+        && u64::try_from(evidence.weights_bytes)
+            .ok()
+            .and_then(|w| w.checked_add(evidence.excluded_weight_bytes))
+            .is_some_and(|w| w <= evidence.total_bytes)
         && evidence.file_count <= 65_536
         && evidence.reason.is_empty()
         && model_type
@@ -2202,7 +2209,14 @@ fn validate_checkpoint(
             plan.size_only
                 && evidence.digest.is_empty()
                 && evidence.weights_bytes >= 0
-                && u64::try_from(evidence.weights_bytes).is_ok_and(|w| w <= evidence.total_bytes)
+                && i64::try_from(evidence.excluded_weight_bytes)
+                    .ok()
+                    .and_then(|e| evidence.weights_bytes.checked_add(e))
+                    .is_some()
+                && u64::try_from(evidence.weights_bytes)
+                    .ok()
+                    .and_then(|w| w.checked_add(evidence.excluded_weight_bytes))
+                    .is_some_and(|w| w <= evidence.total_bytes)
                 && evidence.file_count <= 65_536
                 && evidence.reason.is_empty()
                 && model_type
@@ -2242,6 +2256,7 @@ fn validate_checkpoint(
                 && evidence.model_type.is_empty()
                 && evidence.kv_bytes_per_token == 0
                 && evidence.pool_context_tokens == 0
+                && evidence.excluded_weight_bytes == 0
                 && CHECKPOINT_REFUSALS.contains(&evidence.reason.as_str())
         }
         _ => false,

@@ -1,5 +1,9 @@
 -- T58 T61 T62: restore the pre-installer schema, not merely the migration stamps.
--- Preserve all deployment and member owners while undoing migrations 69, 68 and 67.
+-- Preserve all deployment and member owners while undoing migrations 70, 69,
+-- 68 and 67. Migration 70 (#332) added a column to two tables; drop it so the
+-- migration can add it again.
+ALTER TABLE checkpoint_digests DROP COLUMN excluded_weight_files_json;
+ALTER TABLE checkpoint_sizes DROP COLUMN excluded_weight_files_json;
 DROP TABLE inference_default_import;
 DROP TABLE inference_keys;
 DROP TABLE desktop_grants;

@@ -1099,11 +1099,12 @@ impl NativeHostExecution {
             .map_err(|_| CheckpointError::InvalidRoot)?;
         // ADR 0014 §7 (amendment of 2026-10-08): a local source's declared
         // digest stands in for a full read only as this host's policy allows.
-        let verified = self.checkpoints.verify_declared(
+        let (verified, excluded) = self.checkpoints.verify_declared_with_narrowing(
             effective.checkpoint_store(),
             std::path::Path::new(checkpoint),
             &plan.checkpoint_digest,
             effective.model.trustable_declaration(),
+            effective.allows_weight_narrowing(),
         )?;
         // The same manifest yields the same weights; a plan naming others was
         // resolved against something else. ADR 0014 §5 amendment A6: the
@@ -1112,11 +1113,9 @@ impl NativeHostExecution {
         let drafter = self
             .checkpoints
             .drafter_weights(effective.drafter_location().as_ref())?;
-        let target = verified.manifest.weights_bytes;
-        if plan
-            .checkpoint_weights_bytes
-            .is_some_and(|bytes| bytes != target && Some(bytes) != target.checked_add(drafter))
-        {
+        if plan.checkpoint_weights_bytes.is_some_and(|recorded| {
+            !recorded_weights_match(recorded, verified.manifest.weights_bytes, excluded, drafter)
+        }) {
             return Err(CheckpointError::Mismatch);
         }
         // ADR 0014 amendment A16: likewise the hybrid state slot it reads.
@@ -1175,14 +1174,27 @@ impl NativeHostExecution {
             Ok((location, documents)) if plan.size_only => {
                 let checkpoints = self.checkpoints.clone();
                 let sized = tokio::task::spawn_blocking(move || {
-                    let (size, report) = checkpoints
-                        .size_with_diagnostics(&location.model_store, &location.checkpoint)?;
+                    let (size, diagnostics) = checkpoints.size_with_narrowing(
+                        &location.model_store,
+                        &location.checkpoint,
+                        location.allows_weight_narrowing,
+                    )?;
                     let weights = with_drafter(&checkpoints, &location, size.weights_bytes)?;
                     crate::checkpoint::log_weight_sizing(
                         documents.deployment["name"].as_str().unwrap_or_default(),
                         weights,
-                        &report,
+                        &diagnostics.other_weight_files,
                     );
+                    let excluded_weight_bytes = diagnostics.excluded_weight_files.total_bytes;
+                    let excluded_weight_files_json =
+                        if diagnostics.excluded_weight_files.file_count > 0 {
+                            serde_json::to_string(&diagnostics.excluded_weight_files)
+                                .ok()
+                                .filter(|s| s.len() <= 4096)
+                                .unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
                     // ADR 0033 amendment A12: the model type the server's
                     // LMCache plan compares, known before the digest, and
                     // ADR 0034 §4: B and C, which its automatic pool is
@@ -1191,7 +1203,14 @@ impl NativeHostExecution {
                         weights_bytes: Some(weights),
                         ..Default::default()
                     });
-                    Ok::<_, CheckpointError>((size, weights, location.model_type(), basis))
+                    Ok::<_, CheckpointError>((
+                        size,
+                        weights,
+                        location.model_type(),
+                        basis,
+                        excluded_weight_files_json,
+                        excluded_weight_bytes,
+                    ))
                 })
                 .await
                 .map_err(|_| SessionError)?;
@@ -1201,6 +1220,8 @@ impl NativeHostExecution {
                         weights_bytes,
                         model_type,
                         (kv_bytes_per_token, pool_context_tokens),
+                        excluded_weight_files_json,
+                        excluded_weight_bytes,
                     )) => pb::CheckpointDigestEvidence {
                         state: "sized".into(),
                         weights_bytes,
@@ -1209,6 +1230,8 @@ impl NativeHostExecution {
                         model_type: model_type.unwrap_or_default(),
                         kv_bytes_per_token,
                         pool_context_tokens,
+                        excluded_weight_files_json,
+                        excluded_weight_bytes,
                         ..Default::default()
                     },
                     Err(error) => refused(error.code()),
@@ -1217,20 +1240,31 @@ impl NativeHostExecution {
             Ok((location, documents)) => {
                 let checkpoints = self.checkpoints.clone();
                 let measured = tokio::task::spawn_blocking(move || {
-                    let (verified, report) = checkpoints.measure_declared_with_diagnostics(
+                    let (verified, diagnostics) = checkpoints.measure_declared_with_narrowing(
                         &location.model_store,
                         &location.checkpoint,
                         location.trustable_declaration.as_deref(),
+                        location.allows_weight_narrowing,
                     )?;
                     let weights =
                         with_drafter(&checkpoints, &location, verified.manifest.weights_bytes)?;
                     crate::checkpoint::log_weight_sizing(
                         documents.deployment["name"].as_str().unwrap_or_default(),
                         weights,
-                        &report,
+                        &diagnostics.other_weight_files,
                     );
                     let other_weight_files_json =
-                        serde_json::to_string(&report).unwrap_or_default();
+                        serde_json::to_string(&diagnostics.other_weight_files).unwrap_or_default();
+                    let excluded_weight_bytes = diagnostics.excluded_weight_files.total_bytes;
+                    let excluded_weight_files_json =
+                        if diagnostics.excluded_weight_files.file_count > 0 {
+                            serde_json::to_string(&diagnostics.excluded_weight_files)
+                                .ok()
+                                .filter(|s| s.len() <= 4096)
+                                .unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
                     // ADR 0014 amendment A16: the hybrid state slot, beside
                     // the weights, from the checkpoint's configuration. ADR
                     // 0028 §5: the layout a group member's share is taken
@@ -1263,6 +1297,8 @@ impl NativeHostExecution {
                         location.model_type(),
                         basis,
                         other_weight_files_json,
+                        excluded_weight_files_json,
+                        excluded_weight_bytes,
                     ))
                 })
                 .await
@@ -1278,6 +1314,8 @@ impl NativeHostExecution {
                         model_type,
                         (kv_bytes_per_token, pool_context_tokens),
                         other_weight_files_json,
+                        excluded_weight_files_json,
+                        excluded_weight_bytes,
                     )) => {
                         let manifest = verified.manifest;
                         let mismatch = plan
@@ -1305,6 +1343,8 @@ impl NativeHostExecution {
                             kv_bytes_per_token,
                             pool_context_tokens,
                             other_weight_files_json,
+                            excluded_weight_files_json,
+                            excluded_weight_bytes,
                         }
                     }
                     Err(error) => refused(error.code()),
@@ -3770,10 +3810,44 @@ impl DigestDocuments {
     }
 }
 
+/// Whether the weights a plan recorded are the ones this host measures now.
+/// ADR 0014 §5 amendment A6: with or without the draft model's weights. #332:
+/// a revision recorded before proven copies were left out of sizing names
+/// every weight file, which is the measured count plus what narrowing
+/// excludes; it was sized with the larger count and still launches.
+fn recorded_weights_match(recorded: i64, measured: i64, excluded: u64, drafter: i64) -> bool {
+    let before_narrowing = i64::try_from(excluded)
+        .ok()
+        .and_then(|excluded| measured.checked_add(excluded));
+    [Some(measured), before_narrowing]
+        .into_iter()
+        .flatten()
+        .any(|count| recorded == count || Some(recorded) == count.checked_add(drafter))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    // #332, ADR 0014 §5 amendment A6: a launch accepts the weights recorded
+    // before proven copies were left out of sizing, with or without the draft
+    // model's, and nothing else.
+    #[test]
+    fn recorded_weights_match_the_measured_count_or_the_one_before_narrowing() {
+        // measured 100, narrowing left out 40, draft model 7.
+        for recorded in [100, 107, 140, 147] {
+            assert!(recorded_weights_match(recorded, 100, 40, 7), "{recorded}");
+        }
+        for recorded in [99, 101, 114, 139, 141, 154] {
+            assert!(!recorded_weights_match(recorded, 100, 40, 7), "{recorded}");
+        }
+        // Nothing left out: only the measured count, with or without the draft.
+        assert!(recorded_weights_match(100, 100, 0, 0));
+        assert!(!recorded_weights_match(140, 100, 0, 0));
+        // Sums that overflow match nothing.
+        assert!(!recorded_weights_match(i64::MAX, i64::MAX - 1, u64::MAX, 0));
+    }
     fn directory() -> tempfile::TempDir {
         let directory = tempfile::tempdir_in(std::env::var_os("HOME").unwrap()).unwrap();
         std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();

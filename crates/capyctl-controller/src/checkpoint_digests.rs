@@ -71,6 +71,10 @@ pub struct Measured {
     pub pool_basis: Option<capyctl_config::lmcache::PoolBasis>,
 
     pub other_weight_files_json: String,
+    pub excluded_weight_files_json: String,
+    /// #332: verified byte count of proven copies excluded from `weights_bytes`,
+    /// independent of the 4096-byte cap on `excluded_weight_files_json`.
+    pub excluded_weight_bytes: u64,
 }
 
 /// Why a measurement produced no digest.
@@ -145,6 +149,12 @@ pub fn measured_from(result: &pb::MemberExecutionResult) -> Result<Measured, Mea
             } else {
                 String::new()
             },
+            excluded_weight_files_json: if evidence.excluded_weight_files_json.len() <= 4096 {
+                evidence.excluded_weight_files_json.clone()
+            } else {
+                String::new()
+            },
+            excluded_weight_bytes: evidence.excluded_weight_bytes,
         }),
         "refused" => Err(MeasureError::Refused(evidence.reason.clone())),
         _ => Err(MeasureError::Unavailable),
@@ -186,13 +196,14 @@ pub fn record(
     let owner = owner.lock().map_err(|_| MeasureError::Unavailable)?;
     let outcome = owner
         .store()
-        .record_checkpoint_measurement(
+        .record_checkpoint_measurement_with_excluded(
             owner.session(),
             deployment,
             revision,
             host,
             &measured.digest,
             measured.weights_bytes,
+            measured.excluded_weight_bytes,
             measured.state_slot_bytes,
             measured.layout,
             measured.provenance,
@@ -211,6 +222,24 @@ pub fn record(
             host,
             &measured.digest,
             &measured.other_weight_files_json,
+        );
+    }
+    // #332: a mismatching measurement (another digest, or the same digest
+    // with other sizes) describes a checkpoint the record does not hold, and a
+    // pre-narrowing record kept its full weight count rather than excluding
+    // these files.
+    let narrowed_recorded = matches!(
+        &outcome,
+        RecordOutcome::Recorded { weights_bytes, .. } if *weights_bytes == measured.weights_bytes
+    ) || matches!(&outcome, RecordOutcome::Unusable);
+    if narrowed_recorded && !measured.excluded_weight_files_json.is_empty() {
+        let _ = owner.store().note_checkpoint_excluded_weights(
+            owner.session(),
+            deployment,
+            revision,
+            host,
+            &measured.digest,
+            &measured.excluded_weight_files_json,
         );
     }
     Ok(outcome)
@@ -494,11 +523,13 @@ impl LocalDigests {
 type LocalMeasurement = (
     capyctl_agent::checkpoint::Verification,
     i64,
+    u64,
     Option<i64>,
     Option<capyctl_domain::member_weights::CheckpointLayout>,
     Option<capyctl_domain::disk_tables::CheckpointTables>,
     Option<capyctl_domain::gguf::GgufFacts>,
     Option<String>,
+    String,
     String,
 );
 
@@ -528,40 +559,46 @@ async fn measure_locally_with_diagnostics(
         .map_err(|_| MeasureError::Refused("not_materializable".into()))?
         .to_owned();
     let drafter = effective.drafter_location();
+    let allow_narrowing = effective.allows_weight_narrowing();
     let effective = effective.clone();
     tokio::task::spawn_blocking(move || {
-        let (verified, report) = if diagnostics {
-            let (verified, report) = checkpoints.measure_declared_with_diagnostics(
-                &store,
-                Path::new(&checkpoint),
-                effective.model.trustable_declaration(),
-            )?;
-            (verified, Some(report))
-        } else {
-            (
-                checkpoints.measure_declared(
-                    &store,
-                    Path::new(&checkpoint),
-                    effective.model.trustable_declaration(),
-                )?,
-                None,
-            )
-        };
+        let (verified, diag) = checkpoints.measure_declared_with_narrowing(
+            &store,
+            Path::new(&checkpoint),
+            effective.model.trustable_declaration(),
+            allow_narrowing,
+        )?;
+        let excluded_weight_bytes = diag.excluded_weight_files.total_bytes;
+        let report = diagnostics.then_some(diag);
         let weights = checkpoints
             .drafter_weights(drafter.as_ref())?
             .checked_add(verified.manifest.weights_bytes)
             .ok_or(capyctl_agent::checkpoint::CheckpointError::TooLarge)?;
-        let other_weight_files_json = match report {
-            Some(report) => {
-                capyctl_agent::checkpoint::log_weight_sizing(&effective.name, weights, &report);
-                serde_json::to_string(&report).unwrap_or_default()
+        let (other_weight_files_json, excluded_weight_files_json) = match report {
+            Some(diag) => {
+                capyctl_agent::checkpoint::log_weight_sizing(
+                    &effective.name,
+                    weights,
+                    &diag.other_weight_files,
+                );
+                let other = serde_json::to_string(&diag.other_weight_files).unwrap_or_default();
+                let excluded = if diag.excluded_weight_files.file_count > 0 {
+                    serde_json::to_string(&diag.excluded_weight_files)
+                        .ok()
+                        .filter(|s| s.len() <= 4096)
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                (other, excluded)
             }
-            None => String::new(),
+            None => (String::new(), String::new()),
         };
         let (layout, tables) = effective.checkpoint_header_facts();
         Ok((
             verified,
             weights,
+            excluded_weight_bytes,
             effective.state_slot_bytes(),
             layout,
             tables.filter(|tables| tables.bytes <= weights),
@@ -570,6 +607,7 @@ async fn measure_locally_with_diagnostics(
             // ADR 0033 amendment A12: the checkpoint's model type.
             capyctl_config::lmcache::launch_model_type(&effective),
             other_weight_files_json,
+            excluded_weight_files_json,
         ))
     })
     .await
@@ -589,12 +627,14 @@ impl DigestSource for LocalDigests {
             let (
                 verified,
                 weights_bytes,
+                excluded_weight_bytes,
                 state_slot_bytes,
                 layout,
                 tables,
                 gguf,
                 model_type,
                 other_weight_files_json,
+                excluded_weight_files_json,
             ) = measure_locally_with_diagnostics(checkpoints, &pending.effective, true).await?;
             Ok(Measured {
                 digest: verified.manifest.digest,
@@ -611,6 +651,8 @@ impl DigestSource for LocalDigests {
                 pool_basis: None,
 
                 other_weight_files_json,
+                excluded_weight_files_json,
+                excluded_weight_bytes,
             })
         })
     }
@@ -626,9 +668,13 @@ impl DigestSource for LocalDigests {
                 .to_owned();
             let drafter = pending.effective.drafter_location();
             let model_type = capyctl_config::lmcache::launch_model_type(&pending.effective);
+            let allow_narrowing = pending.effective.allows_weight_narrowing();
             let weights_bytes = tokio::task::spawn_blocking(move || {
-                let (size, report) =
-                    checkpoints.size_with_diagnostics(&store, Path::new(&checkpoint))?;
+                let (size, diag) = checkpoints.size_with_narrowing(
+                    &store,
+                    Path::new(&checkpoint),
+                    allow_narrowing,
+                )?;
                 let weights = checkpoints
                     .drafter_weights(drafter.as_ref())?
                     .checked_add(size.weights_bytes)
@@ -636,7 +682,7 @@ impl DigestSource for LocalDigests {
                 capyctl_agent::checkpoint::log_weight_sizing(
                     &pending.effective.name,
                     weights,
-                    &report,
+                    &diag.other_weight_files,
                 );
                 Ok::<_, capyctl_agent::checkpoint::CheckpointError>(weights)
             })
@@ -936,12 +982,14 @@ impl CheckpointGate {
         let (
             measured,
             weights_bytes,
+            excluded_weight_bytes,
             state_slot_bytes,
             layout,
             tables,
             gguf,
             model_type,
             other_weight_files_json,
+            excluded_weight_files_json,
         ) = measure_locally(self.checkpoints.clone(), &self.effective)
             .await
             .map_err(|error| match error {
@@ -952,12 +1000,22 @@ impl CheckpointGate {
         // the checkpoint and its digest, so a grown or replaced draft leaves
         // the digest unchanged; the weights and GGUF facts measured now must
         // be the ones the revision's reservation was derived from, exactly
-        // as `verify_checkpoint` refuses them on a remote host. Nothing
-        // launches against a reservation sized for other weights.
+        // as `verify_checkpoint` refuses them on a remote host. #332: a
+        // revision recorded before narrowing excluded proven copies carries
+        // the un-narrowed weight count (measured + excluded) and still launches.
         let frozen = self.effective.engine_config.memory();
+        let before_narrowing = i64::try_from(excluded_weight_bytes).ok();
+        let weights_match = |recorded: i64| {
+            [measured.manifest.weights_bytes, weights_bytes]
+                .into_iter()
+                .any(|base| {
+                    recorded == base
+                        || before_narrowing.and_then(|e| base.checked_add(e)) == Some(recorded)
+                })
+        };
         if frozen
             .checkpoint_weights_bytes()
-            .is_some_and(|bytes| bytes != measured.manifest.weights_bytes && bytes != weights_bytes)
+            .is_some_and(|bytes| !weights_match(bytes))
             || frozen
                 .gguf
                 .is_some_and(|recorded| Some(recorded.facts) != gguf)
@@ -985,6 +1043,8 @@ impl CheckpointGate {
                         pool_basis: None,
 
                         other_weight_files_json,
+                        excluded_weight_files_json,
+                        excluded_weight_bytes,
                     },
                 )
                 .map_err(|_| unrecorded())?;

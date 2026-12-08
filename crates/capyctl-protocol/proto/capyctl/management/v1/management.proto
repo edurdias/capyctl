@@ -1048,6 +1048,16 @@ message CheckpointDigestEvidence {
   // At most three largest files; relative paths <=256 bytes, ASCII letters,
   // digits and ._-/+=@ only. Malformed diagnostics never refuse a measurement.
   string other_weight_files_json = 16;
+  // #332 (additive): non-indexed safetensors files whose tensors the root index
+  // names with the same dtype and shape, excluded from weights_bytes. Computed, mismatch
+  // and sized; empty when no files were excluded or from an older host.
+  // JSON <=4096 bytes: {file_count:uint64,total_bytes:uint64,files:[{path,bytes}]}.
+  string excluded_weight_files_json = 17;
+  // #332 (additive): exact byte sum of proven copies excluded from weights_bytes.
+  // Always set when narrowing excluded bytes, even if excluded_weight_files_json
+  // was omitted for exceeding 4096 bytes. Computed, mismatch and sized; 0 when
+  // nothing was excluded or from an older host.
+  uint64 excluded_weight_bytes = 18;
 }
 message ResidencyEvidence {
   string state = 1;                      // parked | restored | unchanged | unknown
