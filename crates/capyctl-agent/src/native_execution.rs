@@ -1174,12 +1174,10 @@ impl NativeHostExecution {
             Ok((location, documents)) if plan.size_only => {
                 let checkpoints = self.checkpoints.clone();
                 let sized = tokio::task::spawn_blocking(move || {
-                    let allow_narrowing =
-                        documents.allow_weight_narrowing(location.drafter.is_some());
                     let (size, diagnostics) = checkpoints.size_with_narrowing(
                         &location.model_store,
                         &location.checkpoint,
-                        allow_narrowing,
+                        location.allows_weight_narrowing,
                     )?;
                     let weights = with_drafter(&checkpoints, &location, size.weights_bytes)?;
                     crate::checkpoint::log_weight_sizing(
@@ -1187,6 +1185,7 @@ impl NativeHostExecution {
                         weights,
                         &diagnostics.other_weight_files,
                     );
+                    let excluded_weight_bytes = diagnostics.excluded_weight_files.total_bytes;
                     let excluded_weight_files_json =
                         if diagnostics.excluded_weight_files.file_count > 0 {
                             serde_json::to_string(&diagnostics.excluded_weight_files)
@@ -1210,6 +1209,7 @@ impl NativeHostExecution {
                         location.model_type(),
                         basis,
                         excluded_weight_files_json,
+                        excluded_weight_bytes,
                     ))
                 })
                 .await
@@ -1221,6 +1221,7 @@ impl NativeHostExecution {
                         model_type,
                         (kv_bytes_per_token, pool_context_tokens),
                         excluded_weight_files_json,
+                        excluded_weight_bytes,
                     )) => pb::CheckpointDigestEvidence {
                         state: "sized".into(),
                         weights_bytes,
@@ -1230,6 +1231,7 @@ impl NativeHostExecution {
                         kv_bytes_per_token,
                         pool_context_tokens,
                         excluded_weight_files_json,
+                        excluded_weight_bytes,
                         ..Default::default()
                     },
                     Err(error) => refused(error.code()),
@@ -1238,13 +1240,11 @@ impl NativeHostExecution {
             Ok((location, documents)) => {
                 let checkpoints = self.checkpoints.clone();
                 let measured = tokio::task::spawn_blocking(move || {
-                    let allow_narrowing =
-                        documents.allow_weight_narrowing(location.drafter.is_some());
                     let (verified, diagnostics) = checkpoints.measure_declared_with_narrowing(
                         &location.model_store,
                         &location.checkpoint,
                         location.trustable_declaration.as_deref(),
-                        allow_narrowing,
+                        location.allows_weight_narrowing,
                     )?;
                     let weights =
                         with_drafter(&checkpoints, &location, verified.manifest.weights_bytes)?;
@@ -1255,6 +1255,7 @@ impl NativeHostExecution {
                     );
                     let other_weight_files_json =
                         serde_json::to_string(&diagnostics.other_weight_files).unwrap_or_default();
+                    let excluded_weight_bytes = diagnostics.excluded_weight_files.total_bytes;
                     let excluded_weight_files_json =
                         if diagnostics.excluded_weight_files.file_count > 0 {
                             serde_json::to_string(&diagnostics.excluded_weight_files)
@@ -1297,6 +1298,7 @@ impl NativeHostExecution {
                         basis,
                         other_weight_files_json,
                         excluded_weight_files_json,
+                        excluded_weight_bytes,
                     ))
                 })
                 .await
@@ -1313,6 +1315,7 @@ impl NativeHostExecution {
                         (kv_bytes_per_token, pool_context_tokens),
                         other_weight_files_json,
                         excluded_weight_files_json,
+                        excluded_weight_bytes,
                     )) => {
                         let manifest = verified.manifest;
                         let mismatch = plan
@@ -1341,6 +1344,7 @@ impl NativeHostExecution {
                             pool_context_tokens,
                             other_weight_files_json,
                             excluded_weight_files_json,
+                            excluded_weight_bytes,
                         }
                     }
                     Err(error) => refused(error.code()),
@@ -3803,22 +3807,6 @@ impl DigestDocuments {
             .map_err(|error| error.to_string())
             .and_then(|effective| capyctl_config::lmcache::pool_basis_for_effective(&effective)),
         )
-    }
-    fn allow_weight_narrowing(&self, has_drafter: bool) -> bool {
-        if has_drafter {
-            return false;
-        }
-        let Ok(effective) = capyctl_config::effective::resolve_effective_with_checkpoint(
-            &self.deployment,
-            &self.host,
-            capyctl_config::effective::CheckpointFacts {
-                accepted_revision: true,
-                ..Default::default()
-            },
-        ) else {
-            return false;
-        };
-        effective.allows_weight_narrowing()
     }
 }
 

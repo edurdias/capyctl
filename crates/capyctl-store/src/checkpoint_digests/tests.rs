@@ -1303,3 +1303,119 @@ fn excluded_weight_files_are_recorded_and_surfaced_in_status() {
     assert_eq!(surfaced.files[0].path, "original/model.safetensors");
     assert_eq!(surfaced.files[0].bytes, 1234);
 }
+
+// #332: re-measuring a revision that was recorded before narrowing existed
+// holds the full pre-narrowing weight total (narrowed + excluded_weight_bytes).
+// Accept that count via the explicit byte field without relying on the optional
+// JSON list, preserve the recorded weight count, and still refuse other counts.
+#[test]
+fn record_checkpoint_measurement_accepts_pre_narrowing_total_and_rejects_other_totals() {
+    let (store, session, config, host) = setup();
+    let created = deploy(&store, &session, "legacy", &config, &host);
+    let id = &created.deployment_id;
+    let narrowed = 100_i64;
+    let excluded = 40_u64;
+    let pre_narrowing = narrowed + excluded as i64;
+    // Simulate a revision recorded before narrowing existed (full weight count).
+    assert_eq!(
+        store
+            .record_checkpoint_measurement(
+                &session,
+                id,
+                1,
+                "lab",
+                DIGEST,
+                pre_narrowing,
+                None,
+                None,
+                DigestProvenance::Measured,
+                None,
+                None,
+                None,
+                None,
+                1,
+            )
+            .unwrap(),
+        RecordOutcome::Recorded {
+            digest: DIGEST.into(),
+            weights_bytes: pre_narrowing,
+        }
+    );
+    // Re-measurement after upgrade reports narrowed weights + excluded_weight_bytes.
+    assert_eq!(
+        store
+            .record_checkpoint_measurement_with_excluded(
+                &session,
+                id,
+                1,
+                "lab",
+                DIGEST,
+                narrowed,
+                excluded,
+                None,
+                None,
+                DigestProvenance::Measured,
+                None,
+                None,
+                None,
+                None,
+                2,
+            )
+            .unwrap(),
+        RecordOutcome::Recorded {
+            digest: DIGEST.into(),
+            weights_bytes: pre_narrowing,
+        }
+    );
+    // Any other weight total or missing excluded byte count is still a mismatch.
+    for (w, ex) in [
+        (narrowed, 0),
+        (narrowed, excluded + 1),
+        (narrowed + 1, excluded),
+    ] {
+        assert_eq!(
+            store
+                .record_checkpoint_measurement_with_excluded(
+                    &session,
+                    id,
+                    1,
+                    "lab",
+                    DIGEST,
+                    w,
+                    ex,
+                    None,
+                    None,
+                    DigestProvenance::Measured,
+                    None,
+                    None,
+                    None,
+                    None,
+                    3,
+                )
+                .unwrap(),
+            RecordOutcome::Mismatch,
+            "w={w} ex={ex}"
+        );
+    }
+    // Overflowing excluded_weight_bytes is rejected as invalid.
+    assert!(matches!(
+        store.record_checkpoint_measurement_with_excluded(
+            &session,
+            id,
+            1,
+            "lab",
+            DIGEST,
+            narrowed,
+            u64::MAX,
+            None,
+            None,
+            DigestProvenance::Measured,
+            None,
+            None,
+            None,
+            None,
+            4,
+        ),
+        Err(CheckpointDigestError::Invalid)
+    ));
+}

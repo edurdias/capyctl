@@ -40,6 +40,10 @@ pub struct CheckpointLocation {
     /// GGUF and projector it names, its draft model), whose sizes and header
     /// are measured beside the weights; `None` for another engine.
     pub llamacpp: Option<crate::context_fit::llamacpp::LlamacppFiles>,
+    /// #332: whether this deployment's loader lets sizing exclude proven
+    /// alternative-format copies outside the root safetensors index. Uses the
+    /// same rule as `EffectiveDeployment::allows_weight_narrowing`.
+    pub allows_weight_narrowing: bool,
 }
 
 impl CheckpointLocation {
@@ -135,14 +139,28 @@ fn declared_drafter(
     })
 }
 
+fn allows_weight_narrowing_for(
+    engine: Engine,
+    has_drafter: bool,
+    profile_args: &[String],
+    extra_args: &[String],
+) -> bool {
+    matches!(engine, Engine::Vllm | Engine::Sglang)
+        && !has_drafter
+        && !crate::engine_policy::has_weight_affecting_option(profile_args)
+        && !crate::engine_policy::has_weight_affecting_option(extra_args)
+}
+
 impl EffectiveDeployment {
     /// #332: only the default vLLM and SGLang loaders use the index as
     /// evidence of which weights they load. Unknown loaders count every file.
     pub fn allows_weight_narrowing(&self) -> bool {
-        matches!(self.profile.engine, Engine::Vllm | Engine::Sglang)
-            && self.drafter_location().is_none()
-            && !crate::engine_policy::has_weight_affecting_option(&self.profile.args)
-            && !crate::engine_policy::has_weight_affecting_option(self.engine_config.extra_args())
+        allows_weight_narrowing_for(
+            self.profile.engine,
+            self.drafter_location().is_some(),
+            &self.profile.args,
+            self.engine_config.extra_args(),
+        )
     }
 
     /// ADR 0014 §5 amendment A6: the draft model this launch loads, if any:
@@ -293,6 +311,9 @@ pub fn checkpoint_location(
             )
         }),
     };
+    let allows_weight_narrowing = profile.is_some_and(|profile| {
+        allows_weight_narrowing_for(profile.engine, drafter.is_some(), &profile.args, &extra)
+    });
     let checkpoint = PathBuf::from(model.require_resolved_path()?);
     let root = match model.source {
         ModelSource::Local { .. } => store,
@@ -306,6 +327,7 @@ pub fn checkpoint_location(
         drafter,
         sglang_args,
         llamacpp,
+        allows_weight_narrowing,
     })
 }
 

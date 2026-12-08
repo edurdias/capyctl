@@ -72,6 +72,9 @@ pub struct Measured {
 
     pub other_weight_files_json: String,
     pub excluded_weight_files_json: String,
+    /// #332: verified byte count of proven copies excluded from `weights_bytes`,
+    /// independent of the 4096-byte cap on `excluded_weight_files_json`.
+    pub excluded_weight_bytes: u64,
 }
 
 /// Why a measurement produced no digest.
@@ -151,6 +154,7 @@ pub fn measured_from(result: &pb::MemberExecutionResult) -> Result<Measured, Mea
             } else {
                 String::new()
             },
+            excluded_weight_bytes: evidence.excluded_weight_bytes,
         }),
         "refused" => Err(MeasureError::Refused(evidence.reason.clone())),
         _ => Err(MeasureError::Unavailable),
@@ -192,13 +196,14 @@ pub fn record(
     let owner = owner.lock().map_err(|_| MeasureError::Unavailable)?;
     let outcome = owner
         .store()
-        .record_checkpoint_measurement(
+        .record_checkpoint_measurement_with_excluded(
             owner.session(),
             deployment,
             revision,
             host,
             &measured.digest,
             measured.weights_bytes,
+            measured.excluded_weight_bytes,
             measured.state_slot_bytes,
             measured.layout,
             measured.provenance,
@@ -220,10 +225,14 @@ pub fn record(
         );
     }
     // #332: a mismatching measurement (another digest, or the same digest
-    // with other sizes) describes a checkpoint the record does not hold.
-    if !matches!(&outcome, RecordOutcome::Mismatch)
-        && !measured.excluded_weight_files_json.is_empty()
-    {
+    // with other sizes) describes a checkpoint the record does not hold, and a
+    // pre-narrowing record kept its full weight count rather than excluding
+    // these files.
+    let narrowed_recorded = matches!(
+        &outcome,
+        RecordOutcome::Recorded { weights_bytes, .. } if *weights_bytes == measured.weights_bytes
+    ) || matches!(&outcome, RecordOutcome::Unusable);
+    if narrowed_recorded && !measured.excluded_weight_files_json.is_empty() {
         let _ = owner.store().note_checkpoint_excluded_weights(
             owner.session(),
             deployment,
@@ -514,6 +523,7 @@ impl LocalDigests {
 type LocalMeasurement = (
     capyctl_agent::checkpoint::Verification,
     i64,
+    u64,
     Option<i64>,
     Option<capyctl_domain::member_weights::CheckpointLayout>,
     Option<capyctl_domain::disk_tables::CheckpointTables>,
@@ -552,23 +562,14 @@ async fn measure_locally_with_diagnostics(
     let allow_narrowing = effective.allows_weight_narrowing();
     let effective = effective.clone();
     tokio::task::spawn_blocking(move || {
-        let (verified, report) = if diagnostics {
-            let (verified, diag) = checkpoints.measure_declared_with_narrowing(
-                &store,
-                Path::new(&checkpoint),
-                effective.model.trustable_declaration(),
-                allow_narrowing,
-            )?;
-            (verified, Some(diag))
-        } else {
-            let (verified, _) = checkpoints.measure_declared_with_narrowing(
-                &store,
-                Path::new(&checkpoint),
-                effective.model.trustable_declaration(),
-                allow_narrowing,
-            )?;
-            (verified, None)
-        };
+        let (verified, diag) = checkpoints.measure_declared_with_narrowing(
+            &store,
+            Path::new(&checkpoint),
+            effective.model.trustable_declaration(),
+            allow_narrowing,
+        )?;
+        let excluded_weight_bytes = diag.excluded_weight_files.total_bytes;
+        let report = diagnostics.then_some(diag);
         let weights = checkpoints
             .drafter_weights(drafter.as_ref())?
             .checked_add(verified.manifest.weights_bytes)
@@ -597,6 +598,7 @@ async fn measure_locally_with_diagnostics(
         Ok((
             verified,
             weights,
+            excluded_weight_bytes,
             effective.state_slot_bytes(),
             layout,
             tables.filter(|tables| tables.bytes <= weights),
@@ -625,6 +627,7 @@ impl DigestSource for LocalDigests {
             let (
                 verified,
                 weights_bytes,
+                excluded_weight_bytes,
                 state_slot_bytes,
                 layout,
                 tables,
@@ -649,6 +652,7 @@ impl DigestSource for LocalDigests {
 
                 other_weight_files_json,
                 excluded_weight_files_json,
+                excluded_weight_bytes,
             })
         })
     }
@@ -978,6 +982,7 @@ impl CheckpointGate {
         let (
             measured,
             weights_bytes,
+            excluded_weight_bytes,
             state_slot_bytes,
             layout,
             tables,
@@ -995,12 +1000,22 @@ impl CheckpointGate {
         // the checkpoint and its digest, so a grown or replaced draft leaves
         // the digest unchanged; the weights and GGUF facts measured now must
         // be the ones the revision's reservation was derived from, exactly
-        // as `verify_checkpoint` refuses them on a remote host. Nothing
-        // launches against a reservation sized for other weights.
+        // as `verify_checkpoint` refuses them on a remote host. #332: a
+        // revision recorded before narrowing excluded proven copies carries
+        // the un-narrowed weight count (measured + excluded) and still launches.
         let frozen = self.effective.engine_config.memory();
+        let before_narrowing = i64::try_from(excluded_weight_bytes).ok();
+        let weights_match = |recorded: i64| {
+            [measured.manifest.weights_bytes, weights_bytes]
+                .into_iter()
+                .any(|base| {
+                    recorded == base
+                        || before_narrowing.and_then(|e| base.checked_add(e)) == Some(recorded)
+                })
+        };
         if frozen
             .checkpoint_weights_bytes()
-            .is_some_and(|bytes| bytes != measured.manifest.weights_bytes && bytes != weights_bytes)
+            .is_some_and(|bytes| !weights_match(bytes))
             || frozen
                 .gguf
                 .is_some_and(|recorded| Some(recorded.facts) != gguf)
@@ -1029,6 +1044,7 @@ impl CheckpointGate {
 
                         other_weight_files_json,
                         excluded_weight_files_json,
+                        excluded_weight_bytes,
                     },
                 )
                 .map_err(|_| unrecorded())?;

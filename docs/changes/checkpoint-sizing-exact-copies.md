@@ -29,12 +29,21 @@ review decision on #332):
   in `CheckpointDigestEvidence.excluded_weight_files_json`, stored on
   `checkpoint_digests`, exposed as `checkpoint_digest.excluded_weight_files` in
   status JSON, and rendered in `capyctl status deployment` text output.
+- **Upgrade compatibility and shared gate rule** (`capyctl-config`,
+  `capyctl-protocol`, `capyctl-agent`, `capyctl-controller`, `capyctl-store`):
+  sizing, measurement, and launch gates share the same narrowing decision on
+  `CheckpointLocation` and `EffectiveDeployment`. `CheckpointDigestEvidence`
+  carries the verified `excluded_weight_bytes` count independently of the
+  4096-byte cap on `excluded_weight_files_json`. Revisions recorded before
+  narrowing existed (holding the un-narrowed total) continue to match on
+  re-measurement and at both remote and embedded launch gates.
 - **Verification**: unit and integration tests cover proven copies,
   `mtp.safetensors`, non-safetensors files, `consolidated*.safetensors`,
   weight-affecting options, malformed/empty headers, digest/total-byte
-  invariance, and status persistence. CPU and Fake-engine tests are not live
-  qualification; live qualification with a multi-copy checkpoint on a GPU host
-  remains pending.
+  invariance, status persistence, and pre-narrowing re-measurement/launch even
+  when `excluded_weight_files_json` overflows 4096 bytes. CPU and Fake-engine
+  tests are not live qualification; live qualification with a multi-copy
+  checkpoint on a GPU host remains pending.
 
 # Release note: Memory
 

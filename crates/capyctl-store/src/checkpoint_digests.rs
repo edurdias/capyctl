@@ -986,7 +986,57 @@ impl crate::Store {
         pool_basis: Option<capyctl_config::lmcache::PoolBasis>,
         now_ms: i64,
     ) -> Result<RecordOutcome> {
+        self.record_checkpoint_measurement_with_excluded(
+            session,
+            deployment,
+            revision,
+            host_id,
+            digest,
+            weights_bytes,
+            0,
+            state_slot_bytes,
+            layout,
+            provenance,
+            tables,
+            gguf,
+            model_type,
+            pool_basis,
+            now_ms,
+        )
+    }
+
+    /// [`Self::record_checkpoint_measurement`] with the verified byte count of
+    /// proven alternative-format copies excluded by weight narrowing (#332).
+    /// When re-measuring a revision already recorded before narrowing existed,
+    /// its stored weight count matches `weights_bytes + excluded_weight_bytes`
+    /// even if the optional file-list diagnostic was omitted for exceeding
+    /// 4096 bytes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_checkpoint_measurement_with_excluded(
+        &self,
+        session: &CoordinatorSession,
+        deployment: &str,
+        revision: i64,
+        host_id: &str,
+        digest: &str,
+        weights_bytes: i64,
+        excluded_weight_bytes: u64,
+        state_slot_bytes: Option<i64>,
+        layout: Option<capyctl_domain::member_weights::CheckpointLayout>,
+        provenance: DigestProvenance,
+        tables: Option<capyctl_domain::disk_tables::CheckpointTables>,
+        gguf: Option<capyctl_domain::gguf::GgufFacts>,
+        model_type: Option<&str>,
+        pool_basis: Option<capyctl_config::lmcache::PoolBasis>,
+        now_ms: i64,
+    ) -> Result<RecordOutcome> {
         let Some((bytes_per_token, context_tokens)) = pool_basis_columns(pool_basis) else {
+            return Err(CheckpointDigestError::Invalid);
+        };
+        let Some(before_narrowing) = i64::try_from(excluded_weight_bytes)
+            .ok()
+            .and_then(|excluded| weights_bytes.checked_add(excluded))
+        else {
             return Err(CheckpointDigestError::Invalid);
         };
         if !is_checkpoint_digest(digest)
@@ -1026,8 +1076,15 @@ impl crate::Store {
         }
         match existing.state {
             DigestState::Recorded => {
+                // #332: a revision recorded before proven copies were excluded
+                // holds the un-narrowed weight count (weights_bytes +
+                // excluded_weight_bytes). Accept that legacy count and return
+                // the stored count it was sized with.
+                let weights_match = existing.weights_bytes == Some(weights_bytes)
+                    || (excluded_weight_bytes > 0
+                        && existing.weights_bytes == Some(before_narrowing));
                 let same = existing.digest.as_deref() == Some(digest)
-                    && existing.weights_bytes == Some(weights_bytes)
+                    && weights_match
                     && (existing.state_slot_bytes.is_none()
                         || state_slot_bytes.is_none()
                         || existing.state_slot_bytes == state_slot_bytes);
@@ -1051,7 +1108,7 @@ impl crate::Store {
                 return Ok(if same {
                     RecordOutcome::Recorded {
                         digest: digest.into(),
-                        weights_bytes,
+                        weights_bytes: existing.weights_bytes.unwrap_or(weights_bytes),
                     }
                 } else {
                     RecordOutcome::Mismatch
