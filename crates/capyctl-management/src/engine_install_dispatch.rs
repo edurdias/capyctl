@@ -3,10 +3,10 @@ use crate::host_admin::Failure;
 use capyctl_config::effective::DomainMemory;
 use capyctl_controller::ownership::{OwnedCoordinatorState, SharedCoordinatorState};
 use capyctl_domain::resources::MemoryObservation;
-use capyctl_store::engine_install::EngineInstallUsage;
+use capyctl_store::engine_install::{EngineInstallStoreError, EngineInstallUsage};
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     future::Future,
     path::PathBuf,
     pin::Pin,
@@ -141,11 +141,14 @@ async fn removal_reconciled(
         Ok(())
     }
 }
+type HostAdmissions = Arc<Mutex<BTreeMap<String, Weak<tokio::sync::Mutex<()>>>>>;
+
 /// SPEC §4.3 / ADR 0044 §4: role-owned inspection tasks, not installation
 /// workers. Shutdown retains durable charges and only stops their inspectors.
 pub struct InspectionTasks {
     tasks: Arc<Mutex<tokio::task::JoinSet<()>>>,
     cancel: tokio::sync::watch::Sender<bool>,
+    admissions: HostAdmissions,
 }
 
 impl Default for InspectionTasks {
@@ -153,6 +156,7 @@ impl Default for InspectionTasks {
         Self {
             tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             cancel: tokio::sync::watch::channel(false).0,
+            admissions: Default::default(),
         }
     }
 }
@@ -166,6 +170,7 @@ impl InspectionTasks {
         InspectionSpawner {
             tasks: Arc::downgrade(&self.tasks),
             cancel: self.cancel.subscribe(),
+            admissions: self.admissions.clone(),
         }
     }
 
@@ -202,9 +207,30 @@ impl InspectionTasks {
 pub struct InspectionSpawner {
     tasks: Weak<Mutex<tokio::task::JoinSet<()>>>,
     cancel: tokio::sync::watch::Receiver<bool>,
+    admissions: HostAdmissions,
 }
 
 impl InspectionSpawner {
+    // A same-host retry or recovery must not inspect (and durably abandon) a
+    // preview between reserving it and receiving the host's admission decision.
+    async fn host_admission(&self, host: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let gate = {
+            let mut gates = self
+                .admissions
+                .lock()
+                .expect("installation admission gates");
+            if let Some(gate) = gates.get(host).and_then(Weak::upgrade) {
+                gate
+            } else {
+                gates.retain(|_, gate| gate.strong_count() != 0);
+                let gate = Arc::new(tokio::sync::Mutex::new(()));
+                gates.insert(host.to_owned(), Arc::downgrade(&gate));
+                gate
+            }
+        };
+        gate.lock_owned().await
+    }
+
     fn register(&self, spawn: impl FnOnce(&mut tokio::task::JoinSet<()>)) {
         let Some(tasks) = self.tasks.upgrade() else {
             return;
@@ -349,7 +375,7 @@ async fn admit(
     plan: Value,
     capacity: Value,
     inspections: &InspectionSpawner,
-) -> Result<(), Failure> {
+) -> Result<bool, Failure> {
     // ADR 0044 §4: age is measured on receipt, independently of host clocks.
     let sampled_at_ms = capyctl_protocol::now_unix_ms();
     inspections.blocking(owner, move |owner| {
@@ -392,9 +418,21 @@ async fn admit(
                 bytes(&plan["limits"], "disk")?,
             )
             .map_err(|error| match error {
-                capyctl_store::engine_install::EngineInstallStoreError::Initializing => Failure {
+                EngineInstallStoreError::Initializing => Failure {
                     code: "installation_busy".into(),
                     message: "A deployment is initializing on this host; wait for it to finish before installing an engine".into(),
+                },
+                EngineInstallStoreError::Busy => Failure {
+                    code: "installation_busy".into(),
+                    message: error.to_string(),
+                },
+                EngineInstallStoreError::InsufficientMemory { .. } => Failure {
+                    code: "insufficient_memory_headroom".into(),
+                    message: error.to_string(),
+                },
+                EngineInstallStoreError::InsufficientDisk { .. } => Failure {
+                    code: "insufficient_disk_headroom".into(),
+                    message: error.to_string(),
                 },
                 error => failure(error),
             })
@@ -642,6 +680,7 @@ pub async fn resume(
     transport: Transport,
     inspections: &InspectionSpawner,
 ) -> Result<(), Failure> {
+    let admission = inspections.host_admission(&host).await;
     let read_owner = owner.clone();
     let read_host = host.clone();
     let (charges, removals) = inspections
@@ -668,6 +707,7 @@ pub async fn resume(
             inspections,
         );
     }
+    drop(admission);
     for id in removals {
         let reconciled = matches!(
             tokio::time::timeout(
@@ -716,11 +756,15 @@ pub async fn execute(
     }
     if action == "start" {
         let digest = text(&request, "digest")?;
-        let plan = transport(
-            json!({"action":"resolve","digest":digest}),
-            EngineInstallUsage::default(),
-        )
-        .await?;
+        // ADR 0044 §3: ask the host to verify any supplied input identities
+        // against its immutable snapshot before status, capacity or admission.
+        let mut resolve = json!({"action":"resolve","digest":digest});
+        for key in ["spec_digest", "files"] {
+            if let Some(value) = request.get(key) {
+                resolve[key] = value.clone();
+            }
+        }
+        let plan = transport(resolve, EngineInstallUsage::default()).await?;
         let id = text(&plan, "operation_id")?.to_owned();
         if request
             .get("operation_id")
@@ -739,6 +783,7 @@ pub async fn execute(
                 message: "Type the engine name from the installation preview".into(),
             });
         }
+        let _admission = inspections.host_admission(&host).await;
         removal_reconciled(owner.clone(), host.clone(), id.clone(), inspections).await?;
         let ended_owner = owner.clone();
         let ended_host = host.clone();
@@ -783,10 +828,38 @@ pub async fn execute(
         }
         let capacity =
             transport(json!({"action":"capacity"}), EngineInstallUsage::default()).await?;
-        admit(owner.clone(), host.clone(), plan, capacity, inspections).await?;
-        // Inspect only after start resolves, never while it is in flight.
-        let result = transport(request, EngineInstallUsage::default()).await;
-        // ADR 0044 §4: only host-verified terminal outcomes release owners.
+        let fresh = admit(owner.clone(), host.clone(), plan, capacity, inspections).await?;
+        // One dispatch per durable owner. An earlier attempt may still be on
+        // the wire; only the host's fenced status can resolve that uncertainty.
+        let result = if fresh {
+            let result = transport(request, EngineInstallUsage::default()).await;
+            if result.as_ref().is_err_and(|error| {
+                matches!(
+                    error.code.as_str(),
+                    "insufficient_memory_headroom" | "insufficient_disk_headroom"
+                )
+            }) {
+                // Both host checks precede job creation. There is no worker to
+                // watch: polling this preview would permanently abandon it.
+                inspections
+                    .blocking(owner, move |owner| {
+                        owner
+                            .store()
+                            .withdraw_refused_engine_install(&host, &id)
+                            .map_err(failure)
+                    })
+                    .await??;
+                return result;
+            }
+            result
+        } else {
+            transport(
+                json!({"action":"status","operation_id":id}),
+                EngineInstallUsage::default(),
+            )
+            .await
+        };
+        // All other failures may have followed admission; retain the charge.
         watch(
             owner.clone(),
             host.clone(),

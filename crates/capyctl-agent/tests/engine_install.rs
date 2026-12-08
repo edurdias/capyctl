@@ -178,7 +178,7 @@ impl Fixture {
         }
         if delay {
             cmake += &format!(
-                "execute_process(COMMAND \"{}\" -I -c \"import time; time.sleep(10)\")\n",
+                "execute_process(COMMAND \"{}\" -I -c [=[import sys,time\nfrom pathlib import Path\np=Path(sys.argv[1]); (p/'helper-ready').touch()\nfor _ in range(200):\n if (p/'helper-release').exists(): break\n time.sleep(0.05)]=] \"${{CMAKE_CURRENT_SOURCE_DIR}}\")\n",
                 self.host.python.as_ref().unwrap().executable.display()
             );
         }
@@ -545,7 +545,8 @@ fn crash_then_reconcile_retains_uncertain_charges() {
         .spawn()
         .unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(8);
-    while !host.install_root.join("crash/source/build-count").exists() {
+    let source = host.install_root.join("crash/source");
+    while !source.join("helper-ready").exists() {
         assert!(
             std::time::Instant::now() < deadline,
             "crash fixture did not enter build"
@@ -563,26 +564,28 @@ fn crash_then_reconcile_retains_uncertain_charges() {
     assert!(child.id() > 1);
     child.kill().unwrap();
     child.wait().unwrap();
-    let job = worker.reconcile("crash").unwrap();
-    // ADR 0044 §4: a still-matching leader now permits verified crash cleanup.
-    // If the leader vanished first, the surviving group remains uncertain.
-    if job.state == State::Failed {
-        assert!(!job.charged);
-        assert_eq!(job.error.as_deref(), Some("worker_exit_reconciled"));
-        assert!(job.process.is_none());
-        assert!(!job.directory.join("source").exists());
-        fixture.canary();
-        return;
+    // The direct child has a parent-death signal. Wait for its exit while
+    // its live helper demonstrably still owns the build group.
+    let leader = before.process.as_ref().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !leader.exited() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "build leader did not exit"
+        );
+        std::thread::sleep(Duration::from_millis(10));
     }
+    let job = worker.reconcile("crash").unwrap();
     assert_eq!(job.state, State::OutcomeUnknown);
     assert!(job.charged);
     assert!(job.directory.join("source").exists());
     assert!(worker
         .uninstall_preview("crash", &Usage::default())
         .is_err());
-    // The leader can already be gone. Never signal a group through its
-    // journaled PID; let the fixture's bounded ten-second helper finish.
-    let deadline = std::time::Instant::now() + Duration::from_secs(12);
+    // Only this fixture releases the helper. A reaped or zombie leader
+    // no longer keeps the charge once the final live group member exits.
+    std::fs::write(source.join("helper-release"), b"exit").unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
     let reconciled = loop {
         let job = worker.reconcile("crash").unwrap();
         if job.state == State::Failed {
@@ -592,6 +595,8 @@ fn crash_then_reconcile_retains_uncertain_charges() {
         std::thread::sleep(Duration::from_millis(100));
     };
     assert!(!reconciled.charged);
+    assert_eq!(reconciled.error.as_deref(), Some("worker_exit_reconciled"));
+    assert!(reconciled.process.is_none());
     assert!(!reconciled.directory.join("source").exists());
     fixture.canary();
     assert_eq!(verified.document.source.unwrap().commit.len(), 40);
