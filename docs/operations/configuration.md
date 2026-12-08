@@ -45,6 +45,15 @@ For engines files, standalone uses its state root, not the embedded host's
 role document, or in `~/.config/capyctl`) into the state directory once and
 leaves the old file unchanged; from then on only the state-directory copy is read.
 
+Every state directory and every ancestor above it must be owned by root or the
+service user with no group- or world-write bits (see
+[Layout](install.md#layout)). Group-write refuses just like world-write, the
+sticky bit is not an exemption, and nesting a private `0700` child under `/tmp`
+or `/var/tmp` does not cure its writable ancestor. For a temporary or test
+standalone run, use a private directory under your home or service state tree
+instead, such as `mkdir -m 700 ~/capyctl-test` with
+`--state-dir ~/capyctl-test/state`.
+
 The role document cannot name itself, so it has no YAML form. The state root
 is where CapyCTL looks for the implicit role document, so its YAML form is read
 only from a standalone document named with `--config` or `CAPYCTL_CONFIG` (a

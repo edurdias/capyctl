@@ -88,6 +88,30 @@ its abbreviations, `_` spellings, `--no-` negations and `=value` forms) or
 compared upper-cased, so `dumper_enable` is refused like `DUMPER_ENABLE`, with
 `engine_env_reserved:<name>`.
 
+### Saving and comparing the JSON table
+
+`capyctl engine flags <family> [--version V] --format json` reads only the
+compiled policy tables; it does not read state, start a runtime or use the
+network. For a fixed binary and arguments, the output is deterministic and
+contains no timestamps or random fields.
+
+On a terminal, `--format json` prints two-space indented JSON. When stdout is
+redirected or piped, it prints one compact JSON value followed by a single
+newline:
+
+```sh
+capyctl engine flags sglang --version 0.5.22 --format json > sglang-flags.json
+```
+
+That redirected compact form is the supported saved-table form for byte
+comparison. It is CapyCTL's deterministic compact serialization, not RFC 8785
+canonical JSON, and tables from different binaries or `--version` values are not
+expected to compare equal. To normalize two saved files before comparing them
+(for example, one captured from a terminal and one redirected), pipe both
+through `jq -cS .`, which sorts object keys while keeping array order. Do not
+sort arrays: array order is part of the policy table, and sorting it would hide
+real policy-order differences.
+
 Every `LMCACHE_*` variable is reserved on every engine: LMCache's
 vLLM helper reads its configuration from the environment after any file, and
 CapyCTL renders LMCache's settings itself.
