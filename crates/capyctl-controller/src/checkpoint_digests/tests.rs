@@ -628,8 +628,7 @@ async fn the_embedded_gate_verifies_before_initialize_and_restore() {
 // refuses a vLLM or SGLang launch whose local source lacks a tokenizer or a
 // config file, with the closed code a host agent refuses it with, before the
 // engine is asked anything. The reason classifies to its operator hint and
-// names no path. vLLM's `--tokenizer` and `--hf-config-path` pass-throughs
-// launch (a complete source launches in the test above).
+// names no path. A local vLLM override must supply the missing file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_embedded_gate_refuses_an_incomplete_local_source_by_name() {
     for (missing, code, passthrough) in [
@@ -644,12 +643,17 @@ async fn the_embedded_gate_refuses_an_incomplete_local_source_by_name() {
             "--hf-config-path",
         ),
     ] {
-        for overridden in [false, true] {
+        for override_has_file in [None, Some(false), Some(true)] {
             let f = fixture_on(|_, host, models| {
                 std::fs::remove_file(models.join("toy").join(missing)).unwrap();
-                if overridden {
+                if let Some(has_file) = override_has_file {
+                    let alternate = models.join("alternate");
+                    if has_file {
+                        std::fs::create_dir(&alternate).unwrap();
+                        std::fs::write(alternate.join(missing), "{}").unwrap();
+                    }
                     host["runtime_profiles"]["local"]["args"] =
-                        json!(["--max-model-len", "4096", passthrough, "/elsewhere"]);
+                        json!(["--max-model-len", "4096", passthrough, alternate]);
                 }
             });
             let work = {
@@ -669,7 +673,7 @@ async fn the_embedded_gate_refuses_an_incomplete_local_source_by_name() {
             let launched = gate
                 .execute_persisted(&step(&f, RuntimeAction::Initialize))
                 .await;
-            if overridden {
+            if override_has_file == Some(true) {
                 assert_eq!(inner.0.load(Ordering::SeqCst), 1, "{passthrough}");
                 continue;
             }
