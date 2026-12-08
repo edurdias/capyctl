@@ -1413,34 +1413,39 @@ own fails its first start with LMCache and starts again without it (below).
 capyctl engine add ~/vllm-0.32.0-venv --name vllm032
 ```
 
-**LMCache 0.5.8 is source-audited, not qualified.** Register it again after
-installation so the profile records its exact version and package digest.
-The audit retains the RAM-only configuration, salt isolation and sleep guards;
-it does not add a certified parking combination. CPU and Fake-engine tests are
-not qualification. See the
-[0.5.8 audit and outstanding LC13–LC17 evidence](../design/adr/0034-lmcache-by-default.md#amendment-a4-of-2026-12-01-lmcache-058-source-audit).
+**LMCache 0.5.8 and 0.6.0rc1 are source-audited, not qualified.** Register the
+engine again after installation so the profile records LMCache's exact version
+and package digest. The audit retains the RAM-only configuration, salt isolation
+and sleep guards; it does not add a certified parking combination. CPU and
+Fake-engine tests are not qualification. See the
+[0.5.8 audit](../design/adr/0034-lmcache-by-default.md#amendment-a4-of-2026-12-01-lmcache-058-source-audit)
+and [0.6.0rc1 audit](../design/adr/0034-lmcache-by-default.md#amendment-a5-of-2026-12-08-lmcache-060rc1-source-audit).
 
-LMCache 0.5.8 requires Python 3.10–3.14.
+LMCache 0.5.8 and 0.6.0rc1 require Python 3.10–3.14.
 
 Do not reuse a wheel built for another torch ABI or replace an engine's torch.
-The 0.5.8 tag builds stock CUDA wheels against torch 2.14.0 and CUDA 13.0;
-SGLang 0.5.23 uses torch 2.14.1, so build the tag separately against that
-environment's installed torch, without build isolation and with engine
-dependency constraints. First supply the matching CUDA toolkit and C++ compiler,
-`ninja`, `packaging>=24.2`, `setuptools>=77.0.3,<81.0.0`,
-`setuptools_scm>=8`, `grpcio==1.78.0`, `grpcio-tools==1.78.0` and `wheel`;
-preserve the engine's torch and dependency fingerprint throughout.
+Both 0.5.8 and 0.6.0rc1 build stock CUDA wheels against torch 2.14.0 and CUDA
+13.0; SGLang 0.5.23 uses torch 2.14.1, and vLLM 0.35.0 defaults to CUDA 13.2,
+so build from source against the environment's installed torch (without build
+isolation and with engine dependency constraints) whenever the ABI differs.
+First supply the matching CUDA toolkit and C++ compiler, `ninja`,
+`packaging>=24.2`, `setuptools>=77.0.3,<81.0.0`, `setuptools_scm>=8`,
+`grpcio==1.78.0`, `grpcio-tools==1.78.0` and `wheel`; preserve the engine's
+torch and dependency fingerprint throughout.
 
-There is **no normal dependency-resolved vLLM 0.34.0 or 0.35.0 / LMCache 0.5.8 recipe**:
-LMCache still caps `opentelemetry-api` at 1.40.0, while vLLM needs at least
-1.45.1. Qualify vLLM 0.34.0 and 0.35.0 without LMCache; LMCache 0.5.8 is paired
-only with vLLM 0.33.0 and SGLang 0.5.23. No test-only dependency exception applies. LMCache also
-declares `opentelemetry-exporter-prometheus>=0.50b0,<=0.61b0` and
-`prometheus_client>=0.18.0,<=0.24.1`. Do not silently alter either package's
-declared bounds to make installation succeed.
+There is **no normal dependency-resolved vLLM 0.34.0 or 0.35.0 / LMCache 0.5.x
+recipe**: LMCache 0.5.8 caps `opentelemetry-api` at 1.40.0, while vLLM needs at
+least 1.45.1. **LMCache 0.6.0rc1** lifts that cap (`opentelemetry-api>=1.20.0`)
+and resolves cleanly alongside vLLM 0.34.0 and 0.35.0 (install with
+`--prerelease=allow` in `uv` or `--pre` in `pip`, and verify the CUDA 13.0 wheel
+live on vLLM 0.35.0's CUDA 13.2 environment or build from source against vLLM's
+installed torch). LMCache 0.5.8 remains paired with vLLM 0.33.0 and SGLang
+0.5.23. Do not silently alter either package's declared bounds to make
+installation succeed.
 
 LMCache 0.5.6 is the oldest release CapyCTL accepts (it fixes
-CVE-2026-105192); a later 0.5.x is accepted. `engine add` records LMCache's
+CVE-2026-105192); later 0.5.x and 0.6.x releases (including `0.6.0rc1`) are
+accepted. `engine add` records LMCache's
 version and a digest of its files on the profile, and every launch measures it
 again: a changed digest is drift, flagged and handled like the engine's
 (`security.installation_drift`). An LMCache installed after `engine add` is
@@ -1448,7 +1453,7 @@ not used ("LMCache was installed after the engine was registered; register
 the engine again").
 
 **The launch-time check** reads files of the registered environment and runs
-nothing. It passes when LMCache is 0.5.6 or a later 0.5.x; its package holds
+nothing. It passes when LMCache is 0.5.6 or a later 0.5.x or 0.6.x release; its package holds
 the connector the engine needs, the `lmcache server` entry point and the
 server options CapyCTL renders (the eviction watermark and ratio included);
 vLLM's KV transfer configuration accepts a connector module path; and SGLang

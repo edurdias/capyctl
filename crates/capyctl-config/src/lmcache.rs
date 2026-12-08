@@ -100,7 +100,7 @@ pub enum LmcacheOffReason {
     NotInstalled,
     /// LMCache is in the environment but was installed after `engine add`.
     NotRegistered,
-    /// LMCache below 0.5.6, or not 0.5.x.
+    /// LMCache below 0.5.6, or outside 0.5.x and 0.6.x.
     VersionUnsupported,
     /// The launch-time check by shape failed.
     CheckFailed,
@@ -224,7 +224,7 @@ impl LmcacheOffReason {
             Self::NotRegistered => {
                 "LMCache was installed after the engine was registered; register the engine again"
             }
-            Self::VersionUnsupported => "LMCache 0.5.6 or a later 0.5.x release is needed",
+            Self::VersionUnsupported => "LMCache 0.5.6 or a later 0.5.x or 0.6.x release is needed",
             Self::CheckFailed => "the launch-time check of the LMCache installation failed",
             Self::SleepClearsCache => {
                 "the engine clears the external LMCache cache or its sleep-preservation path is unrecognized"
@@ -489,10 +489,13 @@ pub fn release(version: &str) -> Option<(u64, u64, u64)> {
     Some((major, minor, patch))
 }
 
-/// ADR 0033 §1: LMCache 0.5.6 or a later 0.5.x release.
+/// ADR 0033 §1 / ADR 0034 amendment A5: LMCache 0.5.6 or a later 0.5.x or 0.6.x
+/// release (including 0.6.0rc1, which lifts the OpenTelemetry API cap for vLLM
+/// 0.34.0 and 0.35.0).
 pub fn lmcache_version_supported(version: &str) -> bool {
     release(version).is_some_and(|(major, minor, patch)| {
-        (major, minor) == (LMCACHE_FLOOR.0, LMCACHE_FLOOR.1) && patch >= LMCACHE_FLOOR.2
+        major == LMCACHE_FLOOR.0
+            && ((minor == LMCACHE_FLOOR.1 && patch >= LMCACHE_FLOOR.2) || minor == 6)
     })
 }
 
@@ -1679,7 +1682,7 @@ fn decide(
         return Err(LmcacheOff::with_detail(
             R::VersionUnsupported,
             format!(
-                "LMCache {} is registered; LMCache 0.5.6 or a later 0.5.x release is needed",
+                "LMCache {} is registered; LMCache 0.5.6 or a later 0.5.x or 0.6.x release is needed",
                 registration.version
             ),
         ));
@@ -1897,8 +1900,8 @@ mod tests {
         );
     }
 
-    // T45 (ADR 0033 §1): 0.5.6 and a later 0.5.x pass; below 0.5.6 and another
-    // minor line do not.
+    // T45 (ADR 0033 §1, ADR 0034 amendment A5): 0.5.6+, 0.5.x and 0.6.x pass;
+    // below 0.5.6 and another minor line do not.
     #[test]
     fn lmcache_versions() {
         assert!(lmcache_version_supported("0.5.6"));
@@ -1907,11 +1910,17 @@ mod tests {
         assert!(lmcache_version_supported("0.5.8"));
         assert!(lmcache_version_supported("0.5.8+cu130"));
         assert!(lmcache_version_supported("0.5.10.post1"));
+        // T45 (ADR 0034 amendment A5, 2026-12-08): 0.6.0rc1 lifts the OTel cap.
+        assert!(lmcache_version_supported("0.6.0rc1"));
+        assert!(lmcache_version_supported("0.6.0"));
+        assert!(lmcache_version_supported("0.6.1+cu130"));
         assert!(!lmcache_version_supported("0.5.5"));
-        assert!(!lmcache_version_supported("0.6.0"));
+        assert!(!lmcache_version_supported("0.7.0"));
         assert!(!lmcache_version_supported("1.5.6"));
         assert!(!lmcache_version_supported("0.5"));
+        assert!(!lmcache_version_supported("0.6"));
         assert_eq!(release("0.32.0rc1"), Some((0, 32, 0)));
+        assert_eq!(release("0.6.0rc1"), Some((0, 6, 0)));
     }
 
     const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -2118,7 +2127,7 @@ mod tests {
     fn every_planned_reason() {
         let registration = registered();
         let old = LmcacheRegistration::new("0.5.5", DIGEST);
-        let other_line = LmcacheRegistration::new("0.6.0", DIGEST);
+        let other_line = LmcacheRegistration::new("0.7.0", DIGEST);
         let base = on(&registration);
         let cases: Vec<(PlanInputs<'_>, LmcacheOffReason, &str)> = vec![
             (
@@ -2191,7 +2200,7 @@ mod tests {
                     ..base
                 },
                 LmcacheOffReason::VersionUnsupported,
-                "LMCache 0.5.5 is registered; LMCache 0.5.6 or a later 0.5.x release is needed",
+                "LMCache 0.5.5 is registered; LMCache 0.5.6 or a later 0.5.x or 0.6.x release is needed",
             ),
             (
                 PlanInputs {
@@ -2199,7 +2208,7 @@ mod tests {
                     ..base
                 },
                 LmcacheOffReason::VersionUnsupported,
-                "LMCache 0.6.0 is registered; LMCache 0.5.6 or a later 0.5.x release is needed",
+                "LMCache 0.7.0 is registered; LMCache 0.5.6 or a later 0.5.x or 0.6.x release is needed",
             ),
             (
                 PlanInputs {
