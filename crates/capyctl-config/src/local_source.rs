@@ -110,20 +110,64 @@ pub fn check_local_hf_source(root: &Path, check: LocalHfSourceCheck) -> Result<(
     Ok(())
 }
 
+/// The value of the last `--flag value` or `--flag=value` among `args`.
+fn pass_through<'a>(args: impl IntoIterator<Item = &'a str>, flag: &str) -> Option<&'a str> {
+    let mut value = None;
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        if arg == flag {
+            value = args.next();
+        } else if let Some(stated) = arg
+            .strip_prefix(flag)
+            .and_then(|rest| rest.strip_prefix('='))
+        {
+            value = Some(stated);
+        }
+    }
+    value
+}
+
+/// Whether a vLLM pass-through that names an absolute local path names
+/// something that can stand in for the model directory's own file: the path
+/// must exist and, when it is a directory, hold one of `names`. Any other
+/// value (a name the engine resolves itself) is not checked.
+fn pass_through_holds(target: Option<&str>, names: &[&str]) -> bool {
+    let Some(path) = target.map(Path::new).filter(|path| path.is_absolute()) else {
+        return true;
+    };
+    if path.is_dir() {
+        names.iter().any(|name| path.join(name).is_file())
+    } else {
+        path.exists()
+    }
+}
+
 /// SPEC §13.3 / T67: the closed code a launch of `effective` is refused with
 /// on this machine when its model directory, or its draft model's, lacks a
 /// file the engine cannot start offline without. Only vLLM and SGLang are
-/// checked. A draft model needs a config file and no tokenizer.
+/// checked. A draft model needs a config file and no tokenizer. A vLLM
+/// `--tokenizer` or `--hf-config-path` pass-through stands in for the model
+/// directory's file, and is itself refused when it names an absolute local
+/// path that is missing or holds no such file.
 pub fn check_effective(effective: &EffectiveDeployment) -> Result<(), &'static str> {
     let check = match effective.profile.engine {
-        Engine::Vllm => LocalHfSourceCheck::from_vllm_args(
-            effective
-                .profile
-                .args
-                .iter()
-                .chain(effective.engine_config.extra_args())
-                .map(String::as_str),
-        ),
+        Engine::Vllm => {
+            let args = || {
+                effective
+                    .profile
+                    .args
+                    .iter()
+                    .chain(effective.engine_config.extra_args())
+                    .map(String::as_str)
+            };
+            if !pass_through_holds(pass_through(args(), "--hf-config-path"), CONFIG_FILES) {
+                return Err(MISSING_CONFIG);
+            }
+            if !pass_through_holds(pass_through(args(), "--tokenizer"), TOKENIZER_FILES) {
+                return Err(MISSING_TOKENIZER);
+            }
+            LocalHfSourceCheck::from_vllm_args(args())
+        }
         Engine::Sglang => LocalHfSourceCheck::TARGET,
         _ => return Ok(()),
     };
@@ -261,15 +305,35 @@ mod tests {
                 "{engine:?}"
             );
             // Only vLLM takes the pass-through that names another tokenizer.
+            // A name the engine resolves itself is not checked.
             let args = std::mem::replace(
                 &mut resolved.profile.args,
-                vec!["--tokenizer".into(), "/elsewhere".into()],
+                vec!["--tokenizer".into(), "org/tokenizer".into()],
             );
             assert_eq!(
                 check_effective(&resolved).is_ok(),
                 engine == Engine::Vllm,
                 "{engine:?}"
             );
+            if engine == Engine::Vllm {
+                // An absolute local path must exist and, as a directory, hold
+                // the file it stands in for.
+                let elsewhere = store.path().join("elsewhere");
+                let named = |flag: &str| vec![format!("{flag}={}", elsewhere.display())];
+                resolved.profile.args = named("--tokenizer");
+                assert_eq!(check_effective(&resolved), Err(MISSING_TOKENIZER));
+                std::fs::create_dir(&elsewhere).unwrap();
+                assert_eq!(check_effective(&resolved), Err(MISSING_TOKENIZER));
+                std::fs::write(elsewhere.join("tokenizer.json"), "{}").unwrap();
+                assert_eq!(check_effective(&resolved), Ok(()));
+                resolved.profile.args = named("--hf-config-path");
+                assert_eq!(check_effective(&resolved), Err(MISSING_CONFIG));
+                std::fs::write(elsewhere.join("config.json"), "{}").unwrap();
+                // The config comes from elsewhere; the model directory still
+                // has to hold a tokenizer.
+                assert_eq!(check_effective(&resolved), Err(MISSING_TOKENIZER));
+                std::fs::remove_dir_all(&elsewhere).unwrap();
+            }
             resolved.profile.args = args;
             std::fs::write(model.join("tokenizer.json"), "{}").unwrap();
             assert_eq!(check_effective(&resolved), Ok(()), "{engine:?}");

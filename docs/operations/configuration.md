@@ -1493,7 +1493,11 @@ cause is a `model.source.huggingface.files` list that leaves the file out.
 - A draft model needs a config file and no tokenizer.
 - On vLLM, a `--tokenizer` argument (the engine's own or the deployment's)
   skips the tokenizer requirement and `--hf-config-path` skips the config
-  requirement: the engine reads them from where the argument points.
+  requirement: the engine reads them from where the argument points. When the
+  argument names an absolute path on the host, that path is checked instead:
+  it must exist and, if it is a directory, hold the file. A missing path or a
+  directory without the file is refused with the same code. Any other value
+  (a name the engine resolves itself) is not checked.
 - Only a model path that is a directory on the host is checked. Templates and
   processor files are not checked; other engines are not checked.
 - The checkpoint digest covers every file in the directory, so after adding a

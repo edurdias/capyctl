@@ -980,7 +980,10 @@ unresolved effect. It carries one closed code that names what is missing and
 never a path or a value: `source_incomplete:config`,
 `source_incomplete:tokenizer` or `source_incomplete:draft_config`. vLLM's
 `--tokenizer` and `--hf-config-path` arguments lift the corresponding
-requirement. Only a model path that is an existing directory is checked. A
+requirement; an argument that names an absolute path on the host is checked
+in its place, and is refused with the same code when the path is missing or
+is a directory without the file. Only a model path that is an existing
+directory is checked. A
 host MUST NOT send these codes to a server that has not advertised
 `source_incomplete` (ADR 0017); it refuses with the baseline category instead
 and names the missing part in its own log.
