@@ -285,7 +285,10 @@ def require_sglang(settings, arguments, launch, importer=importlib.import_module
 
 
 def vllm_core(destinations, reserved):
-    return tuple("destination:" + name for name in reserved if name not in destinations)
+    missing = ["destination:" + name for name in reserved if name not in destinations]
+    if "log_config_file" not in destinations and "logging_config" not in destinations:
+        missing.append("destination:logging_config")
+    return tuple(missing)
 
 
 def vllm_deep_park(destinations, importer):

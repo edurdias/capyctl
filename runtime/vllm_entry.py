@@ -58,7 +58,7 @@ RESERVED = (
     # SPEC §17 (owner decision 2026-10-09): always rendered on (per-request
     # `metrics` on each response; FrontendArgs in 0.29.0 and 0.30.0).
     "enable_per_request_metrics",
-    "log_config_file", "uvicorn_log_level", "disable_uvicorn_access_log",
+    "uvicorn_log_level", "disable_uvicorn_access_log",
     "distributed_executor_backend", "headless", "api_server_count", "revision",
     "code_revision", "enable_ssl_refresh", "config", "grpc",
     # ADR 0036 §2: capyctl renders `--runner pooling` on an embeddings
@@ -86,7 +86,10 @@ RESERVED_IF_PRESENT = ("nnodes", "node_rank", "master_addr", "master_port",
                        "sleep_mode_backend", "watchdog_config",
                        # ADR 0018 amendment A5 / T21: vLLM 0.34.0 controls.
                        "headless_client_handshake_address",
-                       "enable_extensible_kv_cache", "checkpoint_prepare_on_startup")
+                       "enable_extensible_kv_cache", "checkpoint_prepare_on_startup",
+                       # ADR 0018 amendment A6 / T21: vLLM 0.35.0 controls.
+                       "tokens_only", "mm_tensor_refs_config",
+                       "mm_shm_cache_buffer_name")
 # ADR 0017 §2 (version skew): vLLM 0.31.0 moved logging into the nested
 # `--logging-config` dotted config (vllm/config/logging.py, `LoggingConfig`:
 # log_level, configure_logging, pylogging_config_file). The serve parser
@@ -94,12 +97,12 @@ RESERVED_IF_PRESENT = ("nnodes", "node_rank", "master_addr", "master_port",
 # `--logging-config` JSON and every `--logging-config.<field>` resolve to
 # it — beside legacy flat `--log-level` and `--log-config-file` overrides,
 # each an argparse SUPPRESS destination: absent from a namespace until a
-# token sets it. Each name is reserved where the installed parser defines
-# it (raw vllm-0310-apiserver-help.txt, engine-qual 2026-10-10; 0.29.0 and
-# 0.30.0 define none of them), so a user cannot double-set the logging
-# configuration on any build; a build without them reserves nothing, since
-# no argument can then reach them.
-RESERVED_IF_DEFINED = ("logging_config", "log_level")
+# token sets it. vLLM 0.35.0 removes `--log-config-file` (#67679; ADR 0018
+# amendment A6), keeping `logging_config` and `log_level`. Each name is
+# reserved where the installed parser defines it; `LOGGING_DESTINATIONS`
+# still requires at least one of the old or nested logging config surfaces.
+RESERVED_IF_DEFINED = ("log_config_file", "logging_config", "log_level")
+LOGGING_DESTINATIONS = ("log_config_file", "logging_config")
 # ADR 0014 §2: destinations the typed fields render (engine_policy.rs
 # VLLM_TYPED_OPTIONS); an extra argument may not restate or reverse them.
 TYPED = ("dtype", "quantization", "kv_cache_dtype", "max_model_len", "max_num_seqs",
@@ -238,6 +241,28 @@ def reserved_destinations(defined, sleep_mode):
     return sorted(names)
 
 
+def _scale_out_disable_option(parser):
+    """The serve parser's negative switch for `--enable-scale-out`, if defined.
+
+    ADR 0018 amendment A6 / T21: vLLM 0.35.0 defaults `enable_scale_out` to
+    `VLLM_SERVER_DEV_MODE` (#66478). Parking launches set that variable to 1,
+    so the entry turns scale-out off explicitly on any parser that defines it.
+    """
+    stack = [parser]
+    while stack:
+        current = stack.pop()
+        option_actions = getattr(current, "_option_string_actions", {})
+        for flag in ("--disable-scale-out", "--no-enable-scale-out"):
+            action = option_actions.get(flag)
+            if action is not None and getattr(action, "dest", None) == "enable_scale_out":
+                return flag
+        for action in getattr(current, "_actions", ()):
+            choices = getattr(action, "choices", None)
+            if isinstance(choices, dict):
+                stack.extend(value for value in choices.values() if hasattr(value, "_actions"))
+    return None
+
+
 def check_reserved(expected, actual, defined):
     """Every reserved destination keeps the value capyctl rendered, exactly.
 
@@ -250,6 +275,8 @@ def check_reserved(expected, actual, defined):
     sleep_mode = getattr(expected, "enable_sleep_mode", None)
     if type(sleep_mode) is not bool:
         raise LaunchError("effective_args_mismatch")
+    if not any(name in defined for name in LOGGING_DESTINATIONS):
+        raise LaunchError("effective_args_mismatch")
     missing = object()
     for name in reserved_destinations(defined, sleep_mode):
         if name in RESERVED and name not in defined:
@@ -260,6 +287,8 @@ def check_reserved(expected, actual, defined):
             raise LaunchError("effective_args_mismatch")
         if want is not missing and (type(want) is not type(have) or want != have):
             raise LaunchError("effective_args_mismatch")
+    if "enable_scale_out" in defined and getattr(actual, "enable_scale_out", False) is not False:
+        raise LaunchError("effective_args_mismatch")
 
 
 def _policy():
@@ -349,9 +378,14 @@ def resolve(argv, parser, approvals=None):
     check_user_tokens(fixed)
     check_user_tokens(extra)
     defined = _parser_destinations(parser)
-    expected = _parse(parser, reserved)
-    base = _parse(parser, reserved + fixed)
-    actual = _parse(parser, reserved + fixed + extra)
+    effective_reserved = list(reserved)
+    if "enable_scale_out" in defined:
+        disable_scale_out = _scale_out_disable_option(parser)
+        if disable_scale_out is not None:
+            effective_reserved.append(disable_scale_out)
+    expected = _parse(parser, effective_reserved)
+    base = _parse(parser, effective_reserved + fixed)
+    actual = _parse(parser, effective_reserved + fixed + extra)
     check_reserved(expected, base, defined)
     check_reserved(expected, actual, defined)
     check_extra(base, actual, approvals, argv[1])

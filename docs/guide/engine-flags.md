@@ -111,7 +111,7 @@ of every request). CapyCTL renders engine tracing from the host's
 | Context length | `--max-model-len` | typed | `engine_config.context_length` |
 | Max running requests | `--max-num-seqs` | typed | `engine_config.max_concurrent_requests` |
 | Batched tokens per step | `--max-num-batched-tokens` | typed | `engine_config.vllm.max_num_batched_tokens` |
-| Mamba / state cache | `--mamba-cache-dtype`, `--mamba-ssm-cache-dtype`, `--mamba-cache-mode`, `--mamba-block-size` | extra | vLLM has no state slot count; it takes the state from the KV cache budget (`memory.kv_cache`). |
+| Mamba / state cache | `--mamba-cache-dtype`, `--mamba-ssm-cache-dtype`, `--mamba-block-size` | extra | vLLM has no state slot count; it takes the state from the KV cache budget (`memory.kv_cache`). Upstream removed `--mamba-cache-mode` in 0.35.0. |
 | GPU memory fraction | `--gpu-memory-utilization` | typed | `engine_config.memory.share` fixes it exactly; otherwise CapyCTL derives it from the byte grant. |
 | KV cache size | `--kv-cache-memory-bytes` | reserved | `engine_config.memory.kv_cache` |
 | Parallel sizes, executor | `--tensor-parallel-size`, `--pipeline-parallel-size`, `--data-parallel-size`, `--distributed-executor-backend` | reserved | `topology`. On one machine CapyCTL renders `--tensor-parallel-size N --distributed-executor-backend mp` ([One model on several GPUs](deploy.md#one-model-on-several-gpus)); across machines, the group's settings. |
@@ -127,7 +127,7 @@ of every request). CapyCTL renders engine tracing from the host's
 | Weight loading | `--safetensors-load-strategy` | typed | `engine_config.vllm.safetensors_load_strategy` (`eager` or `lazy`; `eager` while parking when not set) |
 | Text only | `--language-model-only` | typed | `engine_config.language_model_only` |
 | Remote code | `--trust-remote-code` | typed | `engine_config.trust_remote_code` (the installation must allow it: `capyctl engine add --allow-remote-code`) |
-| Log level | `--uvicorn-log-level`, `--log-level`, `--log-config-file`, `--logging-config` | reserved | CapyCTL owns the server's logging. vLLM's own level is the `VLLM_LOGGING_LEVEL` variable: set it in `engine_config.env` once the installation lists it in `security.approved_env`. 0.31 moved its logging options under `--logging-config`; every spelling is reserved. |
+| Log level | `--uvicorn-log-level`, `--log-level`, `--log-config-file`, `--logging-config` | reserved | CapyCTL owns the server's logging. vLLM's own level is the `VLLM_LOGGING_LEVEL` variable: set it in `engine_config.env` once the installation lists it in `security.approved_env`. 0.31 moved its logging options under `--logging-config` and 0.35 removed `--log-config-file`; every spelling stays reserved. |
 | Request and stats logging | `--enable-log-requests`, `--disable-log-requests`, `--enable-log-outputs`, `--disable-log-stats` | reserved | CapyCTL starts vLLM with request and output logging off (`--no-enable-log-requests`, `--no-enable-log-outputs`), so prompts and completions never reach the engine log. It logs requests itself and reads the engine's stats for load reports. |
 | Per-request metrics | `--enable-per-request-metrics` | reserved | Always on: each answer carries vLLM's timings for the request, which CapyCTL adds to its [per-request metrics](requests.md#per-request-metrics). |
 | Cached-token count | `--enable-prompt-tokens-details` | extra | Off unless you pass it. With it, usage reports `prompt_tokens_details.cached_tokens` and the per-request metrics show `cached_tokens`. |

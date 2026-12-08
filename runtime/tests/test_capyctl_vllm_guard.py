@@ -154,11 +154,13 @@ class RequireEngineKeyTests(unittest.TestCase):
         inference = {"Authorization": "Bearer infer"}
         admin = {"Authorization": "Bearer admin"}
         for path in ("/sleep", "/wake_up", "/collective_rpc", "/reset_prefix_cache",
+                     "/inference/v1/abort_requests", "/inference/v1/abort_requests/req1",
                      "/v1/../sleep", "/v1x", "/tokenize"):
             with self.subTest(path=path):
                 self.assertEqual(client.post(path, headers=inference).status_code, 401)
         self.assertEqual(client.get("/is_sleeping", headers=inference).status_code, 401)
-        for path in ("/sleep", "/wake_up", "/collective_rpc", "/reset_prefix_cache"):
+        for path in ("/sleep", "/wake_up", "/collective_rpc", "/reset_prefix_cache",
+                     "/inference/v1/abort_requests"):
             with self.subTest(path=path):
                 self.assertEqual(client.post(path, headers=admin).status_code, 200)
         self.assertEqual(client.get("/is_sleeping", headers=admin).status_code, 200)

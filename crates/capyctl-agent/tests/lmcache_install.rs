@@ -1,6 +1,6 @@
 //! T45 (ADR 0033 §1): LMCache measured for `engine add` and checked by shape
 //! at launch, against fake environments built from excerpts of the real
-//! LMCache 0.5.6/0.5.7/0.5.8, vLLM 0.32.0/0.33.0/0.34.0rc1/0.34.0 and SGLang 0.5.22/0.5.23 sources
+//! LMCache 0.5.6/0.5.7/0.5.8, vLLM 0.32.0/0.33.0/0.34.0rc1/0.34.0/0.35.0 and SGLang 0.5.22/0.5.23 sources
 //! (`tests/fixtures/lmcache`). CPU tests only; they are not qualification.
 
 use capyctl_agent::installation::InstallationMeasurer;
@@ -1337,4 +1337,45 @@ fn the_registry_checks_the_transfer_mode_the_launch_renders() {
         "{failure}"
     );
     env.assert_nothing_ran();
+}
+
+// T45 (ADR 0034 / ADR 0018 amendment A6): vLLM 0.35.0 adds `reset_mm_cache`
+// to `_finish_pause` and `_reset_caches` while retaining the full
+// `reset_connector=false` drain-and-preserve chain. Mutating the chain still
+// fails closed as `sleep_clears_cache`. CPU fixture only; not qualification.
+#[test]
+fn vllm_0350_sleep_chain_preserves_lmcache_and_mutations_fail_closed() {
+    let env = Env::with_lmcache(Engine::Vllm, "0.5.8");
+    copy_tree(&Path::new(FIXTURES).join("vllm-0.35.0"), &env.site);
+    let pass = env
+        .check_registered_as(TransferMode::EngineDriven)
+        .expect("vLLM 0.35.0 sleep chain preserves LMCache");
+    assert!(pass.vllm_preserves_lmcache);
+    env.assert_nothing_ran();
+
+    for (from, to) in [
+        (
+            "self._finish_pause(clear_cache, reset_connector, reset_mm_cache)",
+            "self._finish_pause(clear_cache, True, reset_mm_cache)",
+        ),
+        (
+            "engine._finish_pause(clear_cache, reset_connector, reset_mm_cache)",
+            "engine._finish_pause(clear_cache, True, reset_mm_cache)",
+        ),
+        (
+            "reset_connector=reset_connector, reset_mm_cache=reset_mm_cache",
+            "reset_connector=True, reset_mm_cache=reset_mm_cache",
+        ),
+    ] {
+        let env = Env::with_lmcache(Engine::Vllm, "0.5.8");
+        copy_tree(&Path::new(FIXTURES).join("vllm-0.35.0"), &env.site);
+        env.edit("vllm/v1/engine/core.py", from, to);
+        assert_eq!(
+            env.check_registered_as(TransferMode::EngineDriven)
+                .unwrap_err()
+                .reason,
+            LmcacheOffReason::SleepClearsCache,
+            "mutation should fail closed: {from}",
+        );
+    }
 }

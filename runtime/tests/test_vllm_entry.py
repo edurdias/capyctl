@@ -194,6 +194,33 @@ def fake_parser_0340(drop=()):
     return parser
 
 
+def fake_parser_0350(drop=(), dev_mode=False):
+    """Source-only fixture of 0.35.0's serve parser (ADR 0018 amendment A6):
+    `--log-config-file` is removed (#67679), `--enable-scale-out` defaults to
+    `VLLM_SERVER_DEV_MODE` (#66478), and new scale-out, S3 tensor-ref, SHM
+    buffer-name, EC-events and tuning flags appear."""
+    parser = fake_parser_0340((*drop, "log_config_file", "enable_scale_out"))
+    serve = next(action for action in parser._actions
+                 if isinstance(action, argparse._SubParsersAction)).choices["serve"]
+    if "enable_scale_out" not in drop:
+        serve.add_argument("--enable-scale-out",
+                           action=argparse.BooleanOptionalAction,
+                           default=dev_mode)
+        serve.add_argument("--disable-scale-out",
+                           dest="enable_scale_out", action="store_false",
+                           default=argparse.SUPPRESS)
+    serve.add_argument("--tokens-only",
+                       action=argparse.BooleanOptionalAction, default=False)
+    serve.add_argument("--mm-tensor-refs-config", type=json.loads, default=None)
+    serve.add_argument("--mm-shm-cache-buffer-name", default="vllm_mm_fixture")
+    serve.add_argument("--ec-events-config", type=json.loads, default=None)
+    serve.add_argument("--async-scheduling-depth", type=int, default=1)
+    serve.add_argument("--encoder-cache-size", type=int, default=None)
+    serve.add_argument("--max-expert-lora-rank", type=int, default=None)
+    serve.add_argument("--max-tokenize-tokens", type=int, default=None)
+    return parser
+
+
 RESERVED = ["serve", "/models/qwen", "--host", "127.0.0.1", "--served-model-name", "route",
             "--enable-per-request-metrics",
             "--no-enable-log-requests", "--no-enable-log-outputs",
@@ -624,6 +651,52 @@ class VersionSkewTests(unittest.TestCase):
             with self.subTest(user=user):
                 self.refused(user, fake_parser_0340())
                 self.refused([entry.EXTRA_MARKER, *user], fake_parser_0340())
+
+    # T14 T21 / ADR 0018 amendment A6: vLLM 0.35.0 removes `--log-config-file`
+    # (#67679), defaults `--enable-scale-out` to VLLM_SERVER_DEV_MODE (#66478),
+    # and adds tokens-only/S3 tensor-ref/SHM-buffer-name/EC-events options.
+    def test_the_0350_parser_launches_and_closes_scale_out_and_new_controls(self):
+        args = self.resolve(parser=fake_parser_0350(dev_mode=True))
+        self.assertIs(args.enable_scale_out, False)
+        self.assertIs(args.tokens_only, False)
+        self.assertIsNone(args.mm_tensor_refs_config)
+        # Ordinary 0.35.0 tuning passes through.
+        tuned = self.resolve(
+            user=[entry.EXTRA_MARKER, "--async-scheduling-depth", "2",
+                  "--encoder-cache-size", "256", "--max-expert-lora-rank", "16",
+                  "--max-tokenize-tokens", "65536"],
+            parser=fake_parser_0350(dev_mode=True))
+        self.assertEqual(tuned.async_scheduling_depth, 2)
+        self.assertEqual(tuned.encoder_cache_size, 256)
+        self.assertEqual(tuned.max_expert_lora_rank, 16)
+        self.assertEqual(tuned.max_tokenize_tokens, 65536)
+        self.assertIs(tuned.enable_scale_out, False)
+        # Owned 0.35.0 destinations and logging surface stay closed.
+        for user in (
+                ["--enable-scale-out"],
+                ["--tokens-only"],
+                ["--mm-tensor-refs-config", '{"s3_allowed_uri_prefix":"s3://b/p"}'],
+                ["--mm-shm-cache-buffer-name", "shared_buf"],
+                ["--logging-config", '{"log_level":"DEBUG"}'],
+                ["--logging-config.pylogging_config_file", "l.json"],
+                ["--log-level", "DEBUG"]):
+            with self.subTest(user=user):
+                self.refused(user, fake_parser_0350(dev_mode=True))
+                self.refused([entry.EXTRA_MARKER, *user], fake_parser_0350(dev_mode=True))
+        # `--ec-events-config` needs explicit named approval, like `--kv-events-config`.
+        with self.assertRaises(entry.LaunchError) as caught:
+            self.resolve(
+                user=[entry.EXTRA_MARKER, "--ec-events-config", '{"enable_ec_cache_events":true}'],
+                parser=fake_parser_0350(dev_mode=True))
+        self.assertEqual(caught.exception.code, "sensitive_option_refused")
+        # Dropping BOTH logging surfaces still fails closed.
+        self.refused([], fake_parser_0350(drop=("logging_config",)))
+        # A parser whose `enable_scale_out` defaults True with no disable switch fails closed.
+        broken = fake_parser_0350(drop=("enable_scale_out",))
+        serve = next(action for action in broken._actions
+                     if isinstance(action, argparse._SubParsersAction)).choices["serve"]
+        serve.add_argument("--enable-scale-out", action="store_true", default=True)
+        self.refused([], broken)
 
     # T21 / SPEC §13.3 (amended 2026-10-08; owner decision 2026-10-20): the
     # rendered block turns request and output logging off on every supported
