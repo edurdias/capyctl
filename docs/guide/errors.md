@@ -220,6 +220,16 @@ A deployment on one machine can show these codes the same way:
   fallback is suppressed; the host's role log (`journalctl -u capyctl-host -o cat`
   for the system service) says the start was building kernels. See
   [first-start estimates and observation limits](../operations/configuration.md#first-start-kernel-builds).
+- `source_incomplete:config`, `source_incomplete:tokenizer`,
+  `source_incomplete:draft_config` (vLLM, SGLang): the model's directory on
+  the host (or its draft model's) has no config file, or no tokenizer file.
+  Both engines start offline, so the missing file cannot be fetched; nothing
+  starts. Add the file to the directory or to `model.source.huggingface.files`,
+  deploy the model again and start it. The config and tokenizer codes are
+  also given when a vLLM `--hf-config-path` or `--tokenizer` argument names a
+  path on the host that is missing or holds no such file; correct that path.
+  [What the source must hold](../operations/configuration.md#what-a-vllm-or-sglang-source-must-hold)
+  lists the accepted file names.
 - `engine_config_file` (llama.cpp): `/etc/llama.cpp/config.ini` exists on the
   machine, so llama-server would read options CapyCTL cannot check. Nothing
   starts until the file is removed.

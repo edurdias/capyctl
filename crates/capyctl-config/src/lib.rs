@@ -38,6 +38,8 @@ pub mod inference_limits;
 pub mod instances;
 // ADR 0029: llama.cpp's registration constants and its `--version` line.
 pub mod llamacpp;
+// SPEC §13.3 / T67: what a local model directory must hold for vLLM and SGLang.
+pub mod local_source;
 // ADR 0033: LMCache, a private KV cache server per deployment instance.
 pub mod lmcache;
 // ADR 0019, design §9: the one-time move of the old loopback inference bind.

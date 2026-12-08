@@ -2161,6 +2161,28 @@ mod tests {
             }
         }
     }
+    // T67 (SPEC §13.3): a start refused for an incomplete local source names
+    // the closed code and says what to add, from the recorded reason alone
+    // (an older snapshot without a hint) or from the server's hint.
+    #[test]
+    fn an_incomplete_source_refusal_is_named_with_its_hint() {
+        for code in [
+            "source_incomplete:config",
+            "source_incomplete:tokenizer",
+            "source_incomplete:draft_config",
+        ] {
+            let reason = format!("host policy refused the launch before any effect: {code}");
+            let snapshot = json!({
+                "deployments": [{"latest_operation": {"id": "op", "reason": reason}}],
+                "operations": [{"id": "op", "error_code": "launch_failed"}]
+            });
+            let message = failure_message(&snapshot, "op");
+            assert!(message.contains(code), "{message}");
+            assert!(message.contains(capyctl_domain::diagnostics::operator_hint(code).unwrap()));
+            assert_eq!(failure_code(&message), "operation_failed");
+        }
+    }
+
     // T08 T55: a terminal build timeout retains the ordinary failed-wait
     // exit class, while its typed operation code selects actionable guidance.
     #[test]

@@ -209,6 +209,9 @@ impl Cluster {
         std::fs::write(&server_config, serde_json::to_vec(&server).unwrap()).unwrap();
         let models = path.join("models");
         std::fs::create_dir_all(models.join("toy")).unwrap();
+        // SPEC §13.3 / T67: a complete local source holds a config and a tokenizer file.
+        std::fs::write(models.join("toy").join("config.json"), "{}").unwrap();
+        std::fs::write(models.join("toy").join("tokenizer.json"), "{}").unwrap();
         std::fs::set_permissions(&models, std::fs::Permissions::from_mode(0o700)).unwrap();
         let golden: Value = serde_json::from_str(include_str!(
             "../../capyctl-config/tests/fixtures/effective-vllm-golden.json"

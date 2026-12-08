@@ -1777,6 +1777,10 @@ pub const CHECKPOINT_REFUSALS: &[&str] = &[
 /// every option the command leaves unset from it).
 /// ADR 0017 / #235: `installation_unsupported:editable` is sent only toward
 /// a server whose SessionReady advertises `installation_unsupported`.
+/// SPEC §13.3 / T67: `source_incomplete:config`, `source_incomplete:tokenizer`,
+/// `source_incomplete:draft_config`: a vLLM or SGLang launch whose local model
+/// directory (or draft model directory) lacks a file the engine cannot start
+/// offline without; sent only toward a server advertising `source_incomplete`.
 pub const POLICY_REFUSALS: &[&str] = &[
     "checkpoint_mismatch",
     "checkpoint_unverified",
@@ -1798,6 +1802,9 @@ pub const POLICY_REFUSALS: &[&str] = &[
     "capability_missing:core",
     "engine_config_file",
     "installation_unsupported:editable",
+    capyctl_config::local_source::MISSING_CONFIG,
+    capyctl_config::local_source::MISSING_TOKENIZER,
+    capyctl_config::local_source::MISSING_DRAFT_CONFIG,
     // T68: older hosts can still return the saved-profile refusal.
     capyctl_config::registration::RETIRED_ENGINE_CODE,
 ];

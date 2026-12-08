@@ -192,6 +192,9 @@ fn engine_files(root: &Path, runtime_mode: u32) -> (PathBuf, PathBuf) {
     }
     std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(runtime_mode)).unwrap();
     std::fs::create_dir_all(root.join("models/toy")).unwrap();
+    // SPEC §13.3 / T67: a complete local source holds a config and a tokenizer file.
+    std::fs::write(root.join("models/toy").join("config.json"), "{}").unwrap();
+    std::fs::write(root.join("models/toy").join("tokenizer.json"), "{}").unwrap();
     (engine, runtime)
 }
 

@@ -317,6 +317,9 @@ impl Fixture {
         }
         let models = private(&path.join("models"));
         std::fs::create_dir_all(models.join("toy")).unwrap();
+        // SPEC §13.3 / T67: a complete local source holds a config and a tokenizer file.
+        std::fs::write(models.join("toy").join("config.json"), "{}").unwrap();
+        std::fs::write(models.join("toy").join("tokenizer.json"), "{}").unwrap();
 
         let source: Value = serde_json::from_str(include_str!(
             "../../capyctl-config/tests/fixtures/effective-vllm-golden.json"
@@ -1854,7 +1857,10 @@ fn checkpoint_files(fixture: &Fixture) -> Vec<(String, PathBuf)> {
     let toy = toy.canonicalize().unwrap();
     vec![
         ("alias.dat".into(), toy.join("weights.dat")),
+        // The fixture's own config and tokenizer files (SPEC §13.3 / T67).
+        ("config.json".into(), toy.join("config.json")),
         ("nested/vocab.txt".into(), toy.join("nested/vocab.txt")),
+        ("tokenizer.json".into(), toy.join("tokenizer.json")),
         ("weights.dat".into(), toy.join("weights.dat")),
     ]
 }

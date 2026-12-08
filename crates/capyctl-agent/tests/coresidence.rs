@@ -215,6 +215,9 @@ impl Fixture {
         let models = private(&path.join("models"));
         for name in ["tv", "ts", "big"] {
             std::fs::create_dir_all(models.join(name)).unwrap();
+            // SPEC §13.3 / T67: a complete local source holds a config and a tokenizer file.
+            std::fs::write(models.join(name).join("config.json"), "{}").unwrap();
+            std::fs::write(models.join(name).join("tokenizer.json"), "{}").unwrap();
         }
 
         let golden = |engine: &str| -> Value {

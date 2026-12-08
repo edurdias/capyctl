@@ -969,6 +969,25 @@ Every engine CapyCTL launches starts with its model-hub offline switches set:
 names. This is a library offline mode for already complete sources, not a
 network boundary.
 
+Because vLLM and SGLang cannot fetch what a local source lacks, the owning
+host MUST refuse a vLLM or SGLang launch whose model directory holds no config
+file or no tokenizer vocabulary file, and one whose draft model directory
+holds no config file. The refusal MUST come before the launch is accepted,
+journaled or started, on every path that starts these engines (a host agent's
+single launch, each member of a group, and the standalone role's embedded
+host), and MUST be terminal evidence that nothing happened, never an
+unresolved effect. It carries one closed code that names what is missing and
+never a path or a value: `source_incomplete:config`,
+`source_incomplete:tokenizer` or `source_incomplete:draft_config`. vLLM's
+`--tokenizer` and `--hf-config-path` arguments lift the corresponding
+requirement; an argument that names an absolute path on the host is checked
+in its place, and is refused with the same code when the path is missing or
+is a directory without the file. Only a model path that is an existing
+directory is checked. A
+host MUST NOT send these codes to a server that has not advertised
+`source_incomplete` (ADR 0017); it refuses with the baseline category instead
+and names the missing part in its own log.
+
 Run agents with the least privilege needed for their approved processes. Arbitrary privileged shell execution, automatic container-socket exposure, or unrestricted path access is not part of the management API. Host profiles authorize execution; deployment operators may only select them and use permitted overrides. Inference clients have neither permission.
 
 Allowlist normalized methods and paths, strip/replace internal routing headers, verify trusted upstream destinations, bound resource-amplifying requests, and prevent public access to administrative RPCs. Remote control and ingress use distinct authenticated identities/roles; do not pass end-user API secrets to unrelated upstream services. Local-only does not mean unauthenticated by default.
@@ -1816,7 +1835,7 @@ Every requirement below needs an automated test where feasible; real-engine and 
 | T62 | Default inference key (T02; ADR 0050 §§1, 4) | Fresh credentials work. Upgrading the released store imports its key atomically without changing the file; restart never resurrects a revoked key. |
 | T63 | Named keys and management authority (T03, T37; ADR 0050 §§2–5) | Stable IDs, reusable names, 1–16 active keys, hash-only storage, bounded audit and private one-time delivery. Only administrator, signed-in browser and desktop `manage` may manage keys. |
 | T64 | Per-request revocation (T17, T19; ADR 0050 §4) | A new request using a revoked key is refused while an accepted stream finishes. No-auth mode remains keyless. |
-| T67 | Offline model loading (§13.3) | vLLM, SGLang, custom engines and Python TensorFold always pin `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1`; native TensorFold keeps the Hub pin only; llama.cpp passes `--offline`. |
+| T67 | Offline model loading (§13.3) | vLLM, SGLang, custom engines and Python TensorFold always pin `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1`; native TensorFold keeps the Hub pin only; llama.cpp passes `--offline`. A vLLM or SGLang launch from a local directory without a config or tokenizer file (a draft model: without a config file) is refused `source_incomplete:config`, `source_incomplete:tokenizer` or `source_incomplete:draft_config` before it is accepted or journaled, by a host agent (single launch and group member) and by the embedded host; the agent stores no key and registers no ingress entry, a group launch is answered at once, and status shows the code with its hint. A server without the `source_incomplete` capability is sent the baseline refusal. |
 | T68 | Removed engine | Open and list a store containing a saved TensorRT-LLM deployment. Refuse its start before reservation or launch, keep other deployments runnable, and list and remove its saved profile without inspecting its executable. |
 
 T44 also pins custom-manifest versions as printable ASCII, including `+` and

@@ -404,7 +404,29 @@ impl NativeHostExecution {
         // placement or any change).
         self.verify_checkpoint(&effective, plan)
             .map_err(|error| refused(checkpoint_refusal(error)))?;
+        // SPEC §13.3 / T67: vLLM and SGLang start offline, so a model
+        // directory without a config or tokenizer file is refused by name
+        // here, before the launch is accepted, journaled or started.
+        capyctl_config::local_source::check_effective(&effective)
+            .map_err(|code| refused(self.source_refusal(code)))?;
         self.admit_memory(&effective, command, reading)
+    }
+
+    /// SPEC §13.3 / T67, ADR 0017: the wire category of an incomplete local
+    /// source. A server that does not advertise `source_incomplete` cannot
+    /// decode the code and would end the session on it; it gets the baseline
+    /// refusal, with the missing part named in this host's log.
+    fn source_refusal(&self, code: &'static str) -> &'static str {
+        if self.server_takes_refusal(code) {
+            return code;
+        }
+        capyctl_domain::role_log::notice(
+            capyctl_domain::role_log::Level::Warning,
+            &format!(
+                "{code}: the model's local source lacks a file vLLM and SGLang cannot start offline without, or a vLLM --tokenizer or --hf-config-path argument names a path on this host that is missing or holds none; add the file to the source, then deploy the model again so its files are measured again, and start it, or correct the argument's path; upgrade the server to report this reason; server_capability_missing:source_incomplete"
+            ),
+        );
+        "unauthorized"
     }
 
     /// The memory half of admission: every allocation of the launch's starting

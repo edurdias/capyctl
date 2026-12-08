@@ -584,6 +584,31 @@ impl World {
     /// provisioned, and each host launches its own member of `plan`, as the
     /// activation sends them. The replies, in rank order.
     async fn launch(&self, plan: &GroupPlan) -> Vec<pb::MemberExecutionResult> {
+        let launches = self.launches(plan).await;
+        // ADR 0012: the head's private ingress, before its Launch.
+        assert_eq!(
+            self.sessions
+                .provision_ingress(&launches[0], GATE)
+                .await
+                .unwrap(),
+            ProvisionOutcome::Provisioned
+        );
+        let mut replies = Vec::new();
+        for launch in launches {
+            replies.push(self.send(launch).await);
+        }
+        for (host, reply) in self.hosts.iter().zip(&replies) {
+            assert!(reply.claim_retained, "{reply:?}");
+            assert!(!reply.processes.is_empty(), "{reply:?}");
+            let _ = host.leader.set(reply.processes[0].pid);
+        }
+        assert!(replies[0].model_usable, "{:?}", replies[0]);
+        replies
+    }
+
+    /// Each host measures its checkpoint; its member's Launch of `plan`, in
+    /// rank order, not yet sent.
+    async fn launches(&self, plan: &GroupPlan) -> Vec<MemberCommand> {
         let mut launches = Vec::new();
         for (rank, host) in (0..).zip(&self.hosts) {
             let effective = host.effective();
@@ -634,29 +659,9 @@ impl World {
                 },
             };
             launch.identity.payload_digest = launch.canonical_digest();
-            if rank == 0 {
-                // ADR 0012: the head's private ingress, before its Launch.
-                assert_eq!(
-                    self.sessions
-                        .provision_ingress(&launch, GATE)
-                        .await
-                        .unwrap(),
-                    ProvisionOutcome::Provisioned
-                );
-            }
             launches.push(launch);
         }
-        let mut replies = Vec::new();
-        for launch in launches {
-            replies.push(self.send(launch).await);
-        }
-        for (host, reply) in self.hosts.iter().zip(&replies) {
-            assert!(reply.claim_retained, "{reply:?}");
-            assert!(!reply.processes.is_empty(), "{reply:?}");
-            let _ = host.leader.set(reply.processes[0].pid);
-        }
-        assert!(replies[0].model_usable, "{:?}", replies[0]);
-        replies
+        launches
     }
 
     /// The group's armed park or wake as the store hands it to the
@@ -799,6 +804,8 @@ fn member_host(
     let models = private(&path.join("models"));
     std::fs::create_dir_all(models.join("toy")).unwrap();
     std::fs::write(models.join("toy/config.json"), "{}").unwrap();
+    // SPEC §13.3 / T67: a complete local source holds a tokenizer file.
+    std::fs::write(models.join("toy/tokenizer.json"), "{}").unwrap();
 
     let source = golden(engine);
     let mut host = source["input"]["host"].clone();
@@ -1009,5 +1016,52 @@ async fn deep_groups_park_and_wake_through_the_head_on_per_member_evidence() {
         assert!(worker.controls().is_empty(), "{engine}");
         assert_eq!(head.journal.residency_of(handles[0]).unwrap(), None);
         world.stop(&replies).await;
+    }
+}
+
+// T67 T34 (SPEC §13.3, issue #371): a group whose members' local sources lack
+// a tokenizer file is refused by name on every member, at once. The head's
+// provisioning and each member's Launch are answered with the closed code
+// over the real sessions, which the controller validates as terminal
+// evidence; no member keeps a claim or a process and nothing is journaled, so
+// the group never waits out its deadline on an unresolved host effect.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_group_whose_source_lacks_a_tokenizer_is_refused_at_once_by_name() {
+    const CODE: &str = "source_incomplete:tokenizer";
+    for engine in ["vllm", "sglang"] {
+        let world = World::new(engine).await;
+        for host in &world.hosts {
+            std::fs::remove_file(host.root.path().join("models/toy/tokenizer.json")).unwrap();
+        }
+        let plan = world.plan();
+        let launches = world.launches(&plan).await;
+        let started = std::time::Instant::now();
+        assert_eq!(
+            world
+                .sessions
+                .provision_ingress(&launches[0], GATE)
+                .await
+                .unwrap(),
+            ProvisionOutcome::Refused(CODE.into()),
+            "{engine}"
+        );
+        for launch in &launches {
+            let reply = world.send(launch.clone()).await;
+            assert_eq!(reply.refused, CODE, "{engine}: {reply:?}");
+            assert_eq!(reply.state, "completed", "{engine}");
+            assert!(!reply.claim_retained && !reply.model_usable, "{reply:?}");
+            assert!(reply.processes.is_empty(), "{reply:?}");
+            capyctl_protocol::execution::validate_result(launch, &reply).unwrap();
+        }
+        // Far inside the commands' 60 s deadline: nothing was waited out.
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{engine}: {:?}",
+            started.elapsed()
+        );
+        for host in &world.hosts {
+            assert!(host.journal.claimed_launches("").unwrap().is_empty());
+            assert!(host.journal.history(0, 100).unwrap().is_empty());
+        }
     }
 }

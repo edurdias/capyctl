@@ -1151,7 +1151,11 @@ settle each way, `requests.settle_when_idle` and `requests.settle_at_stop`.
 
 CapyCTL turns off request logging for its built-in engines and starts every
 engine with [offline model loading](../operations/configuration.md#offline-model-loading)
-enabled. For a custom
+enabled. A vLLM or SGLang launch whose model directory has no config file or
+no tokenizer file is refused by name before anything starts
+(`source_incomplete:config`, `source_incomplete:tokenizer`,
+[what the source must hold](../operations/configuration.md#what-a-vllm-or-sglang-source-must-hold)).
+For a custom
 engine, check its manifest and what the program does. basal's `--log-decisions <file>`
 would write every request's answer to a file, and its `--mcp on` adds a route
 with no authentication on the engine's port. `HF_HUB_OFFLINE` and

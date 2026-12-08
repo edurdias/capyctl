@@ -4183,6 +4183,8 @@ mod tests {
     ) -> (Arc<NativeHostExecution>, serde_json::Value, String) {
         std::fs::create_dir_all(root.join("models/toy")).unwrap();
         std::fs::write(root.join("models/toy/config.json"), "{}").unwrap();
+        // SPEC §13.3 / T67: a complete local source holds a tokenizer file.
+        std::fs::write(root.join("models/toy/tokenizer.json"), "{}").unwrap();
         std::fs::write(root.join("models/toy/model.safetensors"), "weights").unwrap();
         std::fs::create_dir_all(root.join("runtime")).unwrap();
         std::fs::write(root.join("runtime/capyctl_vllm_guard.py"), "").unwrap();
@@ -4882,7 +4884,7 @@ mod tests {
         let computed = run(digest(&deployment, &policy, None)).await;
         assert_eq!(computed.state, "computed");
         assert_eq!(computed.weights_bytes, 7);
-        assert_eq!(computed.file_count, 2);
+        assert_eq!(computed.file_count, 3);
         assert!(computed.full_rehash);
         // ADR 0014 §7 (amendment of 2026-10-08): a local checkpoint with no
         // trusted declaration is measured, and says so.
@@ -4900,7 +4902,7 @@ mod tests {
         sizing.identity.payload_digest = sizing.canonical_digest();
         let sized = run(sizing).await;
         assert_eq!(sized.state, "sized");
-        assert_eq!((sized.weights_bytes, sized.file_count), (7, 2));
+        assert_eq!((sized.weights_bytes, sized.file_count), (7, 3));
         assert!(sized.digest.is_empty() && !sized.full_rehash);
         assert!(sized.provenance.is_empty());
         let again = run(digest(&deployment, &policy, Some(&computed.digest))).await;
@@ -5293,6 +5295,86 @@ mod tests {
         assert!(executor.journal.history(0, 100).unwrap().is_empty());
     }
 
+    /// SPEC §13.3 / T67 (issue #371): a launch whose local source has a config
+    /// but no tokenizer file is answered at once with the closed code, at
+    /// provisioning and at delivery, before anything is accepted: no key is
+    /// stored, no ingress entry is registered and nothing is journaled, so the
+    /// controller holds terminal evidence instead of an unresolved effect. A
+    /// server that does not advertise the code gets the baseline refusal.
+    // T67 T34 T37
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_source_without_a_tokenizer_is_refused_by_name_before_any_effect() {
+        const CODE: &str = "source_incomplete:tokenizer";
+        let root = directory();
+        let identity_dir = directory();
+        let (executor, deployment, policy) = checkpoint_fixture(root.path(), identity_dir.path());
+        let toy = root.path().join("models/toy");
+        std::fs::remove_file(toy.join("tokenizer.json")).unwrap();
+        // Metadata alone carries no vocabulary.
+        std::fs::write(toy.join("tokenizer_config.json"), "{}").unwrap();
+        let measure = || {
+            crate::checkpoint::CheckpointVerifier::in_memory()
+                .measure(&root.path().join("models"), &toy)
+                .unwrap()
+                .manifest
+                .digest
+        };
+        let (mut launch, plan) = launch_with(&deployment, &policy, &measure());
+        launch.identity.payload_digest = launch.canonical_digest();
+
+        // ADR 0017: toward a server without `source_incomplete` the refusal
+        // is still terminal, under the baseline category it can decode.
+        assert_eq!(
+            executor.admit_launch(&launch, &plan, GpuReading::Now),
+            Err(LaunchVerdict::Refused("unauthorized"))
+        );
+
+        executor.server_ready(&capyctl_protocol::capabilities::server_capabilities());
+        assert_eq!(
+            executor.provision(launch.clone(), [7; 32]).await.unwrap(),
+            Provisioned::Refused(CODE)
+        );
+        let scope = executor.scope(&launch).unwrap();
+        assert!(
+            executor
+                .identities
+                .load(&scope, launch.identity.payload_digest)
+                .is_err(),
+            "a refused provision stores no key"
+        );
+        let session = executor.journal.connect().unwrap();
+        executor.connected(session).unwrap();
+        for _ in 0..2 {
+            let started = std::time::Instant::now();
+            let result = executor.execute(session, launch.clone()).await.unwrap();
+            assert!(started.elapsed() < std::time::Duration::from_secs(10));
+            capyctl_protocol::execution::validate_result(&launch, &result).unwrap();
+            assert_eq!(result.refused, CODE);
+            assert_eq!(result.state, "completed");
+            assert!(!result.claim_retained && !result.model_usable);
+            assert!(result.processes.is_empty());
+        }
+        assert!(executor.journal.history(0, 100).unwrap().is_empty());
+        assert!(executor.journal.claimed_launches("").unwrap().is_empty());
+        assert!(executor.ingress.load_targets().unwrap().is_empty());
+        assert!(executor
+            .identities
+            .load(&scope, launch.identity.payload_digest)
+            .is_err());
+
+        // vLLM's `--tokenizer` pass-through names another tokenizer, and a
+        // tokenizer file in the source satisfies the check: either way this
+        // gate no longer refuses.
+        std::fs::write(toy.join("qwen.tiktoken"), "").unwrap();
+        let (mut complete, plan) = launch_with(&deployment, &policy, &measure());
+        complete.identity.payload_digest = complete.canonical_digest();
+        let verdict = executor.admit_launch(&complete, &plan, GpuReading::Now);
+        assert!(
+            !matches!(verdict, Err(LaunchVerdict::Refused(reason)) if reason.starts_with("source_incomplete")),
+            "{verdict:?}"
+        );
+    }
+
     /// An SGLang host document from the same lab fixture, with the deployment
     /// declaring `residency`.
     fn sglang_fixture(
@@ -5313,6 +5395,7 @@ mod tests {
     ) -> (Arc<NativeHostExecution>, serde_json::Value, String) {
         std::fs::create_dir_all(root.join("models/toy")).unwrap();
         std::fs::write(root.join("models/toy/config.json"), "{}").unwrap();
+        std::fs::write(root.join("models/toy/tokenizer.json"), "{}").unwrap();
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
             "../../capyctl-config/tests/fixtures/f2-deployment.json"
         ))
