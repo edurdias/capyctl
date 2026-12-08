@@ -192,13 +192,17 @@ cut from its release branch. The rules:
   stand in for one on the release branch: run
   `scripts/ci-local.sh --deep --ci-shape` on the backport's exact tree before
   merging it, and again on the preparation commit, as for any release (step 1
-  and `CONTRIBUTING.md`). Hosted Rust and web CI runs only for pull requests
-  and pushes that target `main` (`.github/workflows/ci.yml` lists
-  `branches: [main]`), so a pull request into a release branch has no hosted
-  CI checks: the local runs are the only ones. `.github/workflows/site.yml`
-  runs on pull requests targeting `release/*` once backported to that branch;
-  run the site check (`cd site && npm run check`) locally too when the patch
-  touches documentation.
+  and `CONTRIBUTING.md`). Hosted Rust and web CI is configured on `main` for
+  pull requests and pushes that target `main` or `release/**`
+  (`.github/workflows/ci.yml`), but a pull request runs the workflow file as
+  it is on its own branch, and a backport branch is cut from the release
+  branch. So a release branch has hosted CI checks only once that workflow
+  change is backported to it. Until then a pull request into it has none,
+  and the local runs are the only ones.
+  `.github/workflows/site.yml` likewise runs on pull requests targeting
+  `release/*` once backported to that branch; run the site check
+  (`cd site && npm run check`) locally too when the patch touches
+  documentation.
 - **No store-schema change in a patch.** The store's migrations are
   forward-only and a binary refuses a store stamped newer than it knows. A
   patch must not add a migration, change a stamp or alter any stored or wire
