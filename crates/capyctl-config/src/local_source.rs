@@ -129,17 +129,16 @@ fn pass_through<'a>(args: impl IntoIterator<Item = &'a str>, flag: &str) -> Opti
 
 /// Whether a vLLM pass-through that names an absolute local path names
 /// something that can stand in for the model directory's own file: the path
-/// must exist and, when it is a directory, hold one of `names`. Any other
+/// must be a regular file or a directory holding one of `names`. Any other
 /// value (a name the engine resolves itself) is not checked.
 fn pass_through_holds(target: Option<&str>, names: &[&str]) -> bool {
     let Some(path) = target.map(Path::new).filter(|path| path.is_absolute()) else {
         return true;
     };
-    if path.is_dir() {
-        names.iter().any(|name| path.join(name).is_file())
-    } else {
-        path.exists()
-    }
+    let Ok(metadata) = path.metadata() else {
+        return false;
+    };
+    metadata.is_file() || (metadata.is_dir() && names.iter().any(|name| path.join(name).is_file()))
 }
 
 /// SPEC §13.3 / T67: the closed code a launch of `effective` is refused with
@@ -322,6 +321,13 @@ mod tests {
                 let named = |flag: &str| vec![format!("{flag}={}", elsewhere.display())];
                 resolved.profile.args = named("--tokenizer");
                 assert_eq!(check_effective(&resolved), Err(MISSING_TOKENIZER));
+                let socket = std::os::unix::net::UnixListener::bind(&elsewhere).unwrap();
+                assert_eq!(check_effective(&resolved), Err(MISSING_TOKENIZER));
+                drop(socket);
+                std::fs::remove_file(&elsewhere).unwrap();
+                std::fs::write(&elsewhere, "{}").unwrap();
+                assert_eq!(check_effective(&resolved), Ok(()));
+                std::fs::remove_file(&elsewhere).unwrap();
                 std::fs::create_dir(&elsewhere).unwrap();
                 assert_eq!(check_effective(&resolved), Err(MISSING_TOKENIZER));
                 std::fs::write(elsewhere.join("tokenizer.json"), "{}").unwrap();
