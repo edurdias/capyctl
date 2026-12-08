@@ -7,19 +7,19 @@ You need Linux on x86-64 or ARM64, an NVIDIA GPU with its driver
 or another inference server you run as a [custom engine](engines.md#custom-engines).
 The GPU can be a discrete card or a unified-memory machine; the steps are the same.
 
-The release binaries link the C library dynamically and are built for
-**glibc 2.39 or newer**. Ubuntu 24.04 ships glibc 2.39 and Debian 13 ships
-2.41. Ubuntu 22.04 (glibc 2.35) and Debian 12 (2.36) are older, and musl-based
-systems such as Alpine cannot run the binaries. There is no static or
-older-glibc build yet. Check yours with `ldd --version` or
-`getconf GNU_LIBC_VERSION`.
+The release binaries link the C library dynamically and, from 0.3.0 on, are
+built on Ubuntu 22.04 for **glibc 2.35 or newer**. Ubuntu 22.04 (glibc 2.35),
+Debian 12 (2.36), Ubuntu 24.04 (2.39) and Debian 13 (2.41) are supported;
+musl-based systems such as Alpine cannot run the binaries, and there is no
+static build. Earlier 0.2.x archives were built on Ubuntu 24.04 for glibc 2.39
+or newer. Check yours with `ldd --version` or `getconf GNU_LIBC_VERSION`.
 
-The installer checks before it places anything. On a glibc below 2.39 it
-refuses when the binary cannot start there, and otherwise warns that the
-setup is unsupported. Releases before the check existed (0.2.1 and earlier)
-give no such warning, but the installer still runs the downloaded binary's
-version check before placing anything and refuses if that fails
-([the installer's C library check](installer.md#the-c-library-check)).
+The installer checks before it places anything. On a glibc older than the
+archive requires it refuses when the binary cannot start there, and otherwise
+warns if a weak symbol needs a newer glibc. Releases before the check existed
+(0.2.1 and earlier) give no such warning, but the installer still runs the
+downloaded binary's version check before placing anything and refuses if that
+fails ([the installer's C library check](installer.md#the-c-library-check)).
 
 ## Install
 
