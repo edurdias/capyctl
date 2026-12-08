@@ -633,7 +633,37 @@ async fn admission_returns_before_artifact_and_reconnect_never_duplicates_or_reg
     .unwrap();
     let uncertain = fixture.status().await;
     assert_eq!(uncertain["state"], "outcome_unknown");
+    let free_usage = Usage::default();
     assert!(uncertain.get("registration_command").is_none());
+    assert_eq!(uncertain["charged"], true);
+    assert_eq!(uncertain["error"], "invalid_install_receipt");
+    let uninstall = || {
+        handle(
+            &fixture.target,
+            "host-a",
+            fixture.host.clone(),
+            Request::UninstallPreview {
+                operation_id: fixture.operation().into(),
+            },
+            Some(&free_usage),
+            Some(OBSERVATION),
+        )
+    };
+    assert_eq!(
+        admin_error(uninstall().await.unwrap_err()).code,
+        "invalid_install_receipt"
+    );
+    let installation = fixture.host.install_root.join(fixture.operation());
+    std::fs::remove_file(installation.join("job.json")).unwrap();
+    let uncertain = fixture.status().await;
+    assert_eq!(uncertain["state"], "outcome_unknown");
+    assert_eq!(uncertain["charged"], true);
+    assert_eq!(uncertain["error"], "installation_record_unknown");
+    assert_eq!(
+        admin_error(uninstall().await.unwrap_err()).code,
+        "uninstall_preflight_failed"
+    );
+    assert!(installation.exists());
 }
 
 #[tokio::test] // T58
@@ -1254,6 +1284,15 @@ async fn stale_uninstall_clears_intent_and_removed_reply_recovers_after_restart(
     .unwrap_err();
     assert_eq!(error.to_string(), "confirmation_stale");
     assert_eq!(fixture.status().await["uninstall_pending"], false);
+    // Even a wide installation returns bounded names, not a path list.
+    let installation = fixture.host.install_root.join(fixture.operation());
+    for i in 0..20 {
+        std::fs::create_dir(installation.join(format!("extra-{i}"))).unwrap();
+    }
+    let long = "x".repeat(200);
+    for i in 0..256 {
+        std::fs::File::create(installation.join("extra-0").join(format!("{long}-{i}"))).unwrap();
+    }
     let plan = handle(
         &fixture.target,
         "host-a",
@@ -1266,25 +1305,67 @@ async fn stale_uninstall_clears_intent_and_removed_reply_recovers_after_restart(
     )
     .await
     .unwrap();
-    assert!(plan["files"]
-        .as_array()
-        .unwrap()
+    assert!(plan.get("files").is_none());
+    let inventory_path = Path::new(plan["inventory_path"].as_str().unwrap());
+    let bytes = std::fs::read(inventory_path).unwrap();
+    assert!(bytes.len() > INLINE_RESULT_BYTES);
+    assert!(serde_json::to_vec(&plan).unwrap().len() < INLINE_RESULT_BYTES);
+    let entries: Vec<super::super::safe_fs::Entry> = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(plan["entry_count"], entries.len());
+    assert_eq!(
+        plan["total_bytes"],
+        entries.iter().map(|e| e.bytes).sum::<u64>()
+    );
+    assert!(entries.iter().all(|e| e.sha256.is_none()));
+    assert_eq!(plan["inventory_sha256"], super::super::digest(&bytes));
+    let receipt = fixture
+        .host
+        .install_root
+        .join(fixture.operation())
+        .join("receipt.complete.json");
+    assert_eq!(
+        plan["receipt_sha256"],
+        super::super::digest(&std::fs::read(receipt).unwrap())
+    );
+    let directories: Vec<_> = entries
         .iter()
-        .all(|entry| entry["sha256"].is_null()));
-    handle(
-        &fixture.target,
-        "host-a",
-        fixture.host.clone(),
-        Request::Uninstall {
-            operation_id: fixture.operation().into(),
-            digest: plan["digest"].as_str().unwrap().into(),
-            confirm_name: fixture.operation().into(),
-        },
-        Some(&usage),
-        Some(OBSERVATION),
-    )
-    .await
-    .unwrap();
+        .filter_map(|entry| {
+            entry
+                .path
+                .strip_suffix('/')
+                .filter(|name| !name.contains('/'))
+        })
+        .collect();
+    assert_eq!(plan["top_level_directory_count"], directories.len());
+    assert_eq!(plan["top_level_directories"], json!(&directories[..16]));
+    let remove = || {
+        handle(
+            &fixture.target,
+            "host-a",
+            fixture.host.clone(),
+            Request::Uninstall {
+                operation_id: fixture.operation().into(),
+                digest: plan["digest"].as_str().unwrap().into(),
+                confirm_name: fixture.operation().into(),
+            },
+            Some(&usage),
+            Some(OBSERVATION),
+        )
+    };
+    // A genuine over-limit tree is a measured preflight refusal, not a
+    // partial removal. No deletion intent survives this failed confirmation.
+    let excess = installation.join("too-deep");
+    std::fs::create_dir_all((0..64).fold(excess.clone(), |p, _| p.join("d"))).unwrap();
+    let refusal = admin_error(remove().await.unwrap_err());
+    assert_eq!(refusal.code, "uninstall_inventory_limit");
+    assert!(refusal.message.contains("depth: observed 65, limit 64"));
+    assert!(installation.join("prefix/bin/fixture").is_file());
+    assert!(!snapshot_path(&fixture.target, fixture.operation())
+        .join("uninstall-intent")
+        .exists());
+    std::fs::remove_dir_all(excess).unwrap();
+    remove().await.unwrap();
+    assert!(!inventory_path.exists());
     // Model a crash after deletion but before the tombstone was published.
     dir.remove(&PathBuf::from(format!(
         "tombstones/{}.json",
@@ -1477,6 +1558,21 @@ async fn uninstall_inventory_checks_recorded_size_without_rehashing_payload() {
     let before = worker
         .uninstall_preview(fixture.operation(), &Usage::default())
         .unwrap();
+    // Empty directories are removal targets too. Changing one revokes consent.
+    let empty = fixture
+        .host
+        .install_root
+        .join(fixture.operation())
+        .join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    assert_eq!(
+        worker
+            .uninstall(fixture.operation(), &before.digest, &Usage::default())
+            .unwrap_err()
+            .to_string(),
+        "confirmation_stale"
+    );
+    std::fs::remove_dir(&empty).unwrap();
     let executable = fixture
         .host
         .install_root
@@ -1488,6 +1584,14 @@ async fn uninstall_inventory_checks_recorded_size_without_rehashing_payload() {
         .unwrap();
     assert_eq!(before.digest, same_size.digest);
     std::fs::write(&executable, b"larger").unwrap();
+    assert_eq!(
+        worker
+            .uninstall(fixture.operation(), &before.digest, &Usage::default())
+            .unwrap_err()
+            .to_string(),
+        "confirmation_stale"
+    );
+    assert!(executable.is_file());
     assert_eq!(
         worker
             .uninstall_preview(fixture.operation(), &Usage::default())
@@ -1600,8 +1704,77 @@ async fn uninstall_reconciliation_revokes_queued_consent_but_allows_fresh_previe
     assert_eq!(done["state"], "uninstalled");
 }
 
+#[tokio::test] // T58: a new device number cannot authorize deletion or hide a missing mount.
+async fn uninstall_after_device_renumbering_reconciles_only_verified_absence() {
+    let fixture = Fixture::new().await;
+    let operation = fixture.operation();
+    let parent = crate::engine_install::root(&fixture.host).unwrap();
+    let installation = fixture.host.install_root.join(operation);
+    let root = Directory::create(&installation).unwrap();
+    let mut parent_id = parent.identity().unwrap();
+    let mut root_id = root.identity().unwrap();
+    parent_id.device ^= 1;
+    root_id.device ^= 1;
+    let marker = removal_parent_marker(&parent).unwrap();
+    let snapshot = Directory::open(&snapshot_path(&fixture.target, operation)).unwrap();
+    let intent = RemovalIntent {
+        digest: fixture.digest().into(),
+        owner: Some(crate::engine_install::RemovalOwner {
+            root: root_id,
+            parent: parent_id,
+            plan_digest: fixture.digest().into(),
+            receipt_sha256: None,
+            recorded: 0,
+        }),
+        parent_marker: Some(marker),
+    };
+    snapshot
+        .write_json(Path::new("uninstall-intent"), &intent)
+        .unwrap();
+    let refusal = handle(
+        &fixture.target,
+        "host-a",
+        fixture.host.clone(),
+        Request::UninstallPreview {
+            operation_id: operation.into(),
+        },
+        Some(&Usage::default()),
+        Some(OBSERVATION),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refusal.to_string(), "uninstall_root_changed");
+    assert_eq!(fixture.status().await["charged"], true);
+
+    // The administrator removes only the original installation. Absence on an
+    // empty or replacement mount is not evidence for releasing the charge.
+    std::fs::remove_dir(installation).unwrap();
+    let state = state(&fixture.target).unwrap();
+    let reconcile = || {
+        reconcile_uninstall(
+            &fixture.target,
+            &state,
+            "host-a",
+            operation,
+            fixture.digest(),
+        )
+    };
+    parent
+        .remove_file_if_present(Path::new(PARENT_MARKER))
+        .unwrap();
+    assert_eq!(
+        reconcile().unwrap_err().to_string(),
+        "uninstall_root_changed"
+    );
+    assert!(tombstone(&state, "host-a", operation).unwrap().is_none());
+    parent.write(Path::new(PARENT_MARKER), &marker).unwrap();
+    let result = reconcile().unwrap();
+    assert_eq!(result["state"], "uninstalled");
+    assert_eq!(result["charged"], false);
+}
+
 #[tokio::test] // T58
-async fn uncertain_removal_retains_intent_and_does_not_allow_a_second_delete() {
+async fn interrupted_uninstall_requires_fresh_consent_and_finishes_without_the_job_journal() {
     let fixture = Fixture::new().await;
     let dir = state(&fixture.target).unwrap();
     start(
@@ -1617,6 +1790,13 @@ async fn uncertain_removal_retains_intent_and_does_not_allow_a_second_delete() {
     .unwrap();
     assert_eq!(fixture.terminal().await["state"], "installed");
     let usage = Usage::default();
+    let installation = fixture.host.install_root.join(fixture.operation());
+    let blocked = installation.join("read-only");
+    let inside = blocked.join("editable");
+    std::fs::create_dir_all(&inside).unwrap();
+    std::fs::write(inside.join("payload"), b"remove first").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o555)).unwrap();
     let plan = handle(
         &fixture.target,
         "host-a",
@@ -1631,9 +1811,62 @@ async fn uncertain_removal_retains_intent_and_does_not_allow_a_second_delete() {
     .unwrap();
     let digest = plan["digest"].as_str().unwrap();
     let snapshot = Directory::open(&snapshot_path(&fixture.target, fixture.operation())).unwrap();
-    snapshot
-        .write(Path::new("uninstall-intent"), digest.as_bytes())
-        .unwrap();
+    // A writable child of a read-only directory guarantees one successful
+    // unlink before EACCES, independent of readdir order.
+    if let Err(e) = std::fs::File::create(blocked.join("probe")) {
+        assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
+        let error = handle(
+            &fixture.target,
+            "host-a",
+            fixture.host.clone(),
+            Request::Uninstall {
+                operation_id: fixture.operation().into(),
+                digest: digest.into(),
+                confirm_name: fixture.operation().into(),
+            },
+            Some(&usage),
+            Some(OBSERVATION),
+        )
+        .await
+        .unwrap_err();
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(admin_error(error).code, "uninstall_interrupted");
+        assert!(!inside.join("payload").exists());
+    } else {
+        // A privileged test process can bypass DAC. Model a crash at the
+        // same checkpoint rather than weakening the recovery assertions.
+        std::fs::remove_file(blocked.join("probe")).unwrap();
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let owner = fixture
+            .worker()
+            .uninstall_preview(fixture.operation(), &usage)
+            .unwrap()
+            .owner;
+        snapshot
+            .write_json(
+                Path::new("uninstall-intent"),
+                &RemovalIntent {
+                    digest: digest.into(),
+                    owner: Some(owner),
+                    parent_marker: Some(
+                        removal_parent_marker(
+                            &Directory::open(&fixture.host.install_root).unwrap(),
+                        )
+                        .unwrap(),
+                    ),
+                },
+            )
+            .unwrap();
+        std::fs::remove_file(inside.join("payload")).unwrap();
+    }
+    // The filesystem chooses unlink order. Exercise the worst remaining
+    // tree: neither the job record, receipt nor original worker lock survives.
+    let remaining_dir = Directory::open(&installation).unwrap();
+    for name in ["job.json", "receipt.complete.json", ".lock"] {
+        remaining_dir
+            .remove_file_if_present(Path::new(name))
+            .unwrap();
+    }
     let value = handle(
         &fixture.target,
         "host-a",
@@ -1662,8 +1895,90 @@ async fn uncertain_removal_retains_intent_and_does_not_allow_a_second_delete() {
     )
     .await
     .unwrap_err();
-    assert_eq!(error.to_string(), "outcome_unknown");
+    assert_eq!(error.to_string(), "confirmation_stale");
     assert!(snapshot.open_file(Path::new("uninstall-intent")).is_ok());
+    assert_eq!(fixture.status().await["charged"], true);
+    let preview = || {
+        handle(
+            &fixture.target,
+            "host-a",
+            fixture.host.clone(),
+            Request::UninstallPreview {
+                operation_id: fixture.operation().into(),
+            },
+            Some(&usage),
+            Some(OBSERVATION),
+        )
+    };
+    // A freed inode can be reused. Model a prior birth time with the very
+    // same device and inode; reusing an old consent must not touch this tree.
+    let intent_path = Path::new("uninstall-intent");
+    let original = snapshot.read(intent_path, 4096).unwrap();
+    let mut recycled: Value = serde_json::from_slice(&original).unwrap();
+    assert!(recycled["owner"]["root"].get("birth_time").is_some());
+    if let Ok(created) = std::fs::metadata(&installation).unwrap().created() {
+        let t = created.duration_since(std::time::UNIX_EPOCH).unwrap();
+        assert_eq!(
+            recycled["owner"]["root"]["birth_time"],
+            json!({"seconds": t.as_secs(), "nanoseconds": t.subsec_nanos()})
+        );
+    }
+    recycled["owner"]["root"]["birth_time"] = json!({"seconds": -1, "nanoseconds": 123});
+    snapshot.write_json(intent_path, &recycled).unwrap();
+    assert_eq!(
+        preview().await.unwrap_err().to_string(),
+        "uninstall_root_changed"
+    );
+    assert!(installation.is_dir());
+    // If the filesystem did not supply a birth time at the checkpoint,
+    // a fresh preview can still use the recorded device and inode.
+    recycled["owner"]["root"]["birth_time"] = Value::Null;
+    snapshot.write_json(intent_path, &recycled).unwrap();
+    assert_eq!(
+        preview().await.unwrap()["receipt_sha256"],
+        plan["receipt_sha256"]
+    );
+    snapshot.write(intent_path, &original).unwrap();
+    // The interrupted operation must not adopt a replacement directory.
+    let saved = fixture._home.path().join("original");
+    std::fs::rename(&installation, &saved).unwrap();
+    let replacement = Directory::create(&installation).unwrap();
+    replacement.write(Path::new("keep"), b"not mine").unwrap();
+    assert_eq!(
+        preview().await.unwrap_err().to_string(),
+        "uninstall_root_changed"
+    );
+    assert_eq!(replacement.read(Path::new("keep"), 8).unwrap(), b"not mine");
+    std::fs::rename(&installation, fixture._home.path().join("replacement")).unwrap();
+    std::fs::rename(saved, &installation).unwrap();
+    let remaining = preview().await.unwrap();
+    assert_eq!(remaining["receipt_sha256"], plan["receipt_sha256"]);
+    assert_ne!(remaining["inventory_sha256"], plan["inventory_sha256"]);
+    assert!(remaining["entry_count"].as_u64().unwrap() < plan["entry_count"].as_u64().unwrap());
+    let confirm = |plan: &Value| {
+        handle(
+            &fixture.target,
+            "host-a",
+            fixture.host.clone(),
+            Request::Uninstall {
+                operation_id: fixture.operation().into(),
+                confirm_name: fixture.operation().into(),
+                digest: plan["digest"].as_str().unwrap().into(),
+            },
+            Some(&usage),
+            Some(OBSERVATION),
+        )
+    };
+    std::fs::write(installation.join("late"), b"late").unwrap();
+    assert_eq!(
+        confirm(&remaining).await.unwrap_err().to_string(),
+        "confirmation_stale"
+    );
+    assert_eq!(fixture.status().await["uninstall_pending"], true);
+    let fresh = preview().await.unwrap();
+    assert_eq!(confirm(&fresh).await.unwrap()["state"], "uninstalled");
+    assert!(!installation.exists());
+    assert_eq!(fixture.status().await["charged"], false);
 }
 
 #[tokio::test] // T58 / ADR 0044 §5: restart/status/list never mint completion evidence.
@@ -1812,6 +2127,45 @@ async fn invalid_uninstall_operation_is_refused_before_snapshot_access() {
     assert_eq!(admin_error(error).code, "invalid_operation_id");
 }
 
+#[tokio::test] // T58: a missing operation is distinct from a lost retained preview.
+async fn absent_operation_and_missing_preview_keep_their_named_refusals() {
+    let fixture = Fixture::new().await;
+    let usage = Usage::default();
+    std::fs::remove_file(snapshot_path(&fixture.target, fixture.operation()).join("preview.json"))
+        .unwrap();
+    for (operation, reason) in [
+        ("no-such-operation", "operation_not_found"),
+        (fixture.operation(), "confirmation_stale"),
+    ] {
+        for request in [
+            Request::Status {
+                operation_id: operation.into(),
+            },
+            Request::UninstallPreview {
+                operation_id: operation.into(),
+            },
+            Request::Uninstall {
+                operation_id: operation.into(),
+                confirm_name: operation.into(),
+                digest: fixture.digest().into(),
+            },
+        ] {
+            let error = handle(
+                &fixture.target,
+                "host-a",
+                fixture.host.clone(),
+                request,
+                Some(&usage),
+                Some(OBSERVATION),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(admin_error(error).code, reason);
+        }
+    }
+    assert!(!fixture.host.install_root.exists());
+}
+
 #[test] // T58: preserve the worker's Git refusal and measured version detail.
 fn git_version_refusal_keeps_typed_code_and_detail() {
     let error = admin_error(Error::refuse(
@@ -1947,7 +2301,7 @@ async fn failed_status_stays_inline_when_staging_is_busy_or_full() {
     }
 }
 
-#[tokio::test]
+#[tokio::test] // T58: contention is retryable; it is not evidence of a consumer.
 async fn contended_admission_refuses_controls_and_leaves_reconciliation_pending() {
     let fixture = Fixture::new().await;
     let dir = state(&fixture.target).unwrap();
@@ -1969,6 +2323,14 @@ async fn contended_admission_refuses_controls_and_leaves_reconciliation_pending(
         Request::Cancel {
             operation_id: fixture.operation().into(),
         },
+        Request::UninstallPreview {
+            operation_id: fixture.operation().into(),
+        },
+        Request::Uninstall {
+            operation_id: fixture.operation().into(),
+            digest: fixture.digest().into(),
+            confirm_name: fixture.operation().into(),
+        },
     ] {
         let refusal = tokio::time::timeout(
             Duration::from_millis(100),
@@ -1977,14 +2339,14 @@ async fn contended_admission_refuses_controls_and_leaves_reconciliation_pending(
                 "host-a",
                 fixture.host.clone(),
                 request,
-                None,
+                Some(&Usage::default()),
                 Some(OBSERVATION),
             ),
         )
         .await
         .expect("a busy lock must not retain an administration slot")
         .unwrap_err();
-        assert_eq!(admin_error(refusal).code, "installation_in_use");
+        assert_eq!(admin_error(refusal).code, "installation_busy");
     }
     let pending = reconcile_uninstall(
         &fixture.target,

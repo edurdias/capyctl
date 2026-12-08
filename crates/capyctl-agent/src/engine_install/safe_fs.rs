@@ -27,6 +27,35 @@ static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug)]
 pub(crate) struct Directory(File);
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub(super) struct DirectoryId {
+    pub(super) device: libc::dev_t,
+    inode: libc::ino_t,
+    /// Null means no birth time was available; older hosts omitted the field.
+    birth_time: Option<BirthTime>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+struct BirthTime {
+    seconds: i64,
+    nanoseconds: u32,
+}
+
+impl DirectoryId {
+    pub(super) fn matches(self, current: Self) -> bool {
+        self.device == current.device && self.same_inode_and_birth(current)
+    }
+
+    pub(super) fn same_inode_and_birth(self, current: Self) -> bool {
+        self.inode == current.inode
+            && (self.birth_time.is_none() || self.birth_time == current.birth_time)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("uninstall_mount_boundary: a mounted filesystem is not part of this installation")]
+pub(super) struct MountBoundary;
+
 /// SPEC §4.2 / ADR 0044 §4: blocking work retains the operation lock and
 /// observes the same cancellation marker and wall-clock deadline as processes.
 pub(super) struct Control {
@@ -73,6 +102,49 @@ pub struct Entry {
 }
 
 impl Directory {
+    pub(super) fn identity(&self) -> io::Result<DirectoryId> {
+        let st = stat_file(&self.0)?;
+        // SAFETY: statx accepts zero-initialized output. The descriptor and
+        // the terminated empty path stay live across the call.
+        let mut extended: libc::statx = unsafe { std::mem::zeroed() };
+        let result = unsafe {
+            libc::statx(
+                self.0.as_raw_fd(),
+                c"".as_ptr(),
+                libc::AT_EMPTY_PATH,
+                libc::STATX_BTIME,
+                &mut extended,
+            )
+        };
+        let birth_time = if result == 0 {
+            let t = extended.stx_btime;
+            (extended.stx_mask & libc::STATX_BTIME != 0).then_some(BirthTime {
+                seconds: t.tv_sec,
+                nanoseconds: t.tv_nsec,
+            })
+        } else {
+            let e = io::Error::last_os_error();
+            match e.raw_os_error() {
+                Some(libc::ENOSYS | libc::EOPNOTSUPP) => None,
+                _ => return Err(e),
+            }
+        };
+        Ok(DirectoryId {
+            device: st.st_dev,
+            inode: st.st_ino,
+            birth_time,
+        })
+    }
+
+    pub(super) fn absent(&self, relative: &Path) -> io::Result<bool> {
+        let (parent, name) = self.parent(relative)?;
+        match stat_at(&parent, &name) {
+            Ok(_) => Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+            Err(e) => Err(e),
+        }
+    }
+
     pub(super) fn try_clone(&self) -> io::Result<Self> {
         self.0.try_clone().map(Self)
     }
@@ -169,6 +241,45 @@ impl Directory {
         check: &dyn Fn() -> io::Result<()>,
     ) -> io::Result<u64> {
         check()?;
+        self.write_atomic(relative, |file| {
+            let mut buffer = [0_u8; 64 * 1024];
+            let mut bytes = 0_u64;
+            loop {
+                check()?;
+                let length = match reader.read(&mut buffer) {
+                    Ok(length) => length,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => return Err(error),
+                };
+                if length == 0 {
+                    break;
+                }
+                bytes = bytes
+                    .checked_add(length as u64)
+                    .ok_or_else(|| invalid("receipt stream exceeds write limit"))?;
+                if bytes > limit {
+                    return Err(invalid("receipt stream exceeds write limit"));
+                }
+                file.write_all(&buffer[..length])?;
+            }
+            check()?;
+            Ok(bytes)
+        })
+    }
+
+    pub(super) fn write_json(&self, relative: &Path, value: &impl Serialize) -> io::Result<()> {
+        self.write_atomic(relative, |file| {
+            let mut writer = io::BufWriter::new(file);
+            serde_json::to_writer(&mut writer, value)?;
+            writer.flush()
+        })
+    }
+
+    fn write_atomic<T>(
+        &self,
+        relative: &Path,
+        write: impl FnOnce(&mut File) -> io::Result<T>,
+    ) -> io::Result<T> {
         let (parent, name) = self.parent(relative)?;
         match stat_at(&parent, &name) {
             Ok(stat) if kind(&stat) == libc::S_IFREG => {}
@@ -203,27 +314,7 @@ impl Directory {
         })?;
         let result = (|| {
             file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-            let mut buffer = [0_u8; 64 * 1024];
-            let mut bytes = 0_u64;
-            loop {
-                check()?;
-                let length = match reader.read(&mut buffer) {
-                    Ok(length) => length,
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(error) => return Err(error),
-                };
-                if length == 0 {
-                    break;
-                }
-                bytes = bytes
-                    .checked_add(length as u64)
-                    .ok_or_else(|| invalid("receipt stream exceeds write limit"))?;
-                if bytes > limit {
-                    return Err(invalid("receipt stream exceeds write limit"));
-                }
-                file.write_all(&buffer[..length])?;
-            }
-            check()?;
+            let value = write(&mut file)?;
             file.sync_all()?;
             // SAFETY: both names are terminated and parent remains open.
             if unsafe {
@@ -238,7 +329,7 @@ impl Directory {
                 return Err(io::Error::last_os_error());
             }
             parent.sync_all()?;
-            Ok(bytes)
+            Ok(value)
         })();
         // On failure before rename, discard only our descriptor-relative name.
         if result.is_err() {
@@ -329,9 +420,29 @@ impl Directory {
         parent.sync_all()
     }
 
-    pub(super) fn remove_bounded(&self, relative: &Path) -> io::Result<()> {
+    pub(super) fn remove_file_if_present(&self, relative: &Path) -> io::Result<()> {
         let (parent, name) = self.parent(relative)?;
-        remove_at(&parent, &name, 1, &mut Budget::bounded())?;
+        match unlink(&parent, &name, false) {
+            Ok(()) => parent.sync_all(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(super) fn remove_installation(
+        &self,
+        relative: &Path,
+        installed: &Directory,
+    ) -> io::Result<()> {
+        let (parent, name) = self.parent(relative)?;
+        let id = stat_file(&installed.0)?;
+        let mut budget = Budget {
+            device: Some(id.st_dev),
+            ..Budget::default()
+        };
+        // Keep the verified root descriptor through unlink, even when the job's
+        // own lock and receipt are among the first entries to be removed.
+        remove_directory(&parent, &name, &installed.0, &id, 0, &mut budget)?;
         parent.sync_all()
     }
 
@@ -344,7 +455,7 @@ impl Directory {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let mut budget = Budget::bounded();
+        let mut budget = Budget::staging();
         visit(&directory, |name| {
             budget.entry(name.to_bytes().len(), 1)?;
             let stat = stat_at(&directory, name)?;
@@ -360,13 +471,16 @@ impl Directory {
     }
 
     /// Uninstall consent is a bounded size/path inventory, never a content hash.
-    pub(super) fn metadata_entries(&self) -> io::Result<Vec<Entry>> {
+    pub(super) fn metadata_entries(&self, recorded: usize) -> io::Result<Vec<Entry>> {
         let mut entries = Vec::new();
         manifest(
             &self.0,
             "",
             0,
-            &mut Budget::bounded(),
+            &mut Budget {
+                device: Some(stat_file(&self.0)?.st_dev),
+                ..Budget::inventory(recorded)
+            },
             &mut entries,
             false,
             false,
@@ -587,13 +701,30 @@ fn size(stat: &libc::stat) -> io::Result<u64> {
         .map_err(|_| invalid("receipt entry has negative size"))
 }
 
+// While the original descriptor is held open its inode cannot be recycled.
+fn same_inode(before: &libc::stat, after: &libc::stat) -> bool {
+    before.st_dev == after.st_dev && before.st_ino == after.st_ino
+}
+
 fn unchanged(before: &libc::stat, after: &libc::stat) -> bool {
-    before.st_dev == after.st_dev
-        && before.st_ino == after.st_ino
+    same_inode(before, after)
         && before.st_mode == after.st_mode
         && before.st_size == after.st_size
         && before.st_mtime == after.st_mtime
         && before.st_ctime == after.st_ctime
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{resource}: observed {observed}, limit {limit}")]
+pub(super) struct TraversalLimit {
+    resource: &'static str,
+    observed: u64,
+    limit: u64,
+}
+
+enum TimedWalk {
+    Staging(Instant),
+    Uninstall { start: Instant, recorded: usize },
 }
 
 #[derive(Default)]
@@ -601,51 +732,91 @@ struct Budget<'a> {
     entries: usize,
     metadata: usize,
     bytes: u64,
-    deadline: Option<Instant>,
+    device: Option<libc::dev_t>,
+    timed: Option<TimedWalk>,
     control: Option<&'a dyn Fn() -> io::Result<()>>,
 }
 
 impl Budget<'_> {
-    fn bounded() -> Self {
+    fn staging() -> Self {
         Self {
-            deadline: Some(Instant::now() + Duration::from_secs(5)),
+            timed: Some(TimedWalk::Staging(Instant::now() + Duration::from_secs(5))),
             ..Self::default()
+        }
+    }
+
+    fn inventory(recorded: usize) -> Self {
+        Self {
+            timed: Some(TimedWalk::Uninstall {
+                start: Instant::now(),
+                recorded: recorded.min(MAX_ENTRIES),
+            }),
+            ..Self::default()
+        }
+    }
+
+    fn limit(resource: &'static str, observed: u64, limit: u64) -> io::Result<()> {
+        if observed > limit {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                TraversalLimit {
+                    resource,
+                    observed,
+                    limit,
+                },
+            ))
+        } else {
+            Ok(())
         }
     }
 
     fn entry(&mut self, name_bytes: usize, depth: usize) -> io::Result<()> {
         self.check()?;
-        if self
-            .deadline
-            .is_some_and(|deadline| Instant::now() >= deadline)
-            || self.deadline.is_some() && self.entries >= 100_000
-        {
-            return Err(invalid("uninstall traversal exceeds time or entry limit"));
-        }
         self.entries += 1;
+        match self.timed {
+            Some(TimedWalk::Staging(deadline)) => {
+                if Instant::now() >= deadline || self.entries > 100_000 {
+                    return Err(invalid("staging traversal exceeds time or entry limit"));
+                }
+            }
+            Some(TimedWalk::Uninstall { start, recorded }) => {
+                // A receipt describes output files, not its directories or build
+                // scratch. Grant time for the larger of recorded and visited counts.
+                let count = recorded.max(self.entries).min(MAX_ENTRIES);
+                let allowance = 5_000 + (count as u64).div_ceil(4);
+                Self::limit(
+                    "elapsed milliseconds",
+                    start.elapsed().as_millis() as u64,
+                    allowance,
+                )?;
+            }
+            None => {}
+        };
+        Self::limit("entries", self.entries as u64, MAX_ENTRIES as u64)?;
+        Self::limit("depth", depth as u64, MAX_DEPTH as u64)?;
         self.metadata(name_bytes)?;
-        if depth > MAX_DEPTH || self.entries > MAX_ENTRIES {
-            return Err(invalid(
-                "receipt traversal exceeds depth, entry or metadata limit",
-            ));
+        Ok(())
+    }
+
+    fn same_filesystem(&self, device: libc::dev_t) -> io::Result<()> {
+        if self.device.is_some_and(|root| root != device) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, MountBoundary));
         }
         Ok(())
     }
 
     fn metadata(&mut self, bytes: usize) -> io::Result<()> {
         self.metadata = self.metadata.saturating_add(bytes);
-        if self.metadata > MAX_METADATA_BYTES {
-            return Err(invalid("receipt traversal exceeds metadata limit"));
-        }
-        Ok(())
+        Self::limit(
+            "metadata bytes",
+            self.metadata as u64,
+            MAX_METADATA_BYTES as u64,
+        )
     }
 
     fn bytes(&mut self, bytes: u64) -> io::Result<()> {
         self.bytes = self.bytes.saturating_add(bytes);
-        if self.bytes > MAX_FILE_BYTES {
-            return Err(invalid("receipt traversal exceeds byte limit"));
-        }
-        Ok(())
+        Self::limit("apparent bytes", self.bytes, MAX_FILE_BYTES)
     }
 
     fn check(&self) -> io::Result<()> {
@@ -723,27 +894,54 @@ fn unlink(parent: &File, name: &CStr, directory: bool) -> io::Result<()> {
 }
 
 fn remove_at(parent: &File, name: &CStr, depth: usize, budget: &mut Budget<'_>) -> io::Result<()> {
-    budget.entry(name.to_bytes().len(), depth)?;
+    if depth != 0 {
+        budget.entry(name.to_bytes().len(), depth)?;
+    }
     let before = stat_at(parent, name)?;
+    budget.same_filesystem(before.st_dev)?;
     match kind(&before) {
         libc::S_IFDIR => {
             let directory = open_dir(parent, name)?;
             let opened = stat_file(&directory)?;
-            if before.st_dev != opened.st_dev || before.st_ino != opened.st_ino {
+            if !same_inode(&before, &opened) {
                 return Err(invalid("receipt directory changed while opening"));
             }
-            visit(&directory, |child| {
-                remove_at(&directory, child, depth + 1, budget)
-            })?;
-            let current = stat_at(parent, name)?;
-            if current.st_dev != opened.st_dev || current.st_ino != opened.st_ino {
-                return Err(invalid("receipt directory changed while removing"));
-            }
-            unlink(parent, name, true)
+            remove_directory(parent, name, &directory, &opened, depth, budget)
         }
         // unlinkat removes only this inode; opening a FIFO/device would be
         // unsafe, but deleting its receipt-relative directory entry is not.
         _ => unlink(parent, name, false),
+    }
+}
+
+fn remove_directory(
+    parent: &File,
+    name: &CStr,
+    directory: &File,
+    id: &libc::stat,
+    depth: usize,
+    budget: &mut Budget<'_>,
+) -> io::Result<()> {
+    loop {
+        if !same_inode(id, &stat_at(parent, name)?) {
+            return Err(invalid("receipt directory changed while removing"));
+        }
+        visit(directory, |child| {
+            remove_at(directory, child, depth + 1, budget)
+        })?;
+        if !same_inode(id, &stat_at(parent, name)?) {
+            return Err(invalid("receipt directory changed while removing"));
+        }
+        match unlink(parent, name, true) {
+            // Catch files created since readdir. All passes share the same
+            // budget, including retries when competing writers remove files.
+            Err(error)
+                if budget.device.is_some() && error.kind() == io::ErrorKind::DirectoryNotEmpty =>
+            {
+                budget.entry(name.to_bytes().len(), depth)?
+            }
+            result => return result,
+        }
     }
 }
 
@@ -809,6 +1007,7 @@ fn manifest(
         };
         budget.entry(path.len(), depth + 1)?;
         let before = stat_at(directory, name)?;
+        budget.same_filesystem(before.st_dev)?;
         match kind(&before) {
             libc::S_IFDIR => {
                 let child = open_dir(directory, name)?;
@@ -825,6 +1024,18 @@ fn manifest(
                     ignore_git,
                     hash_files,
                 )?;
+                if matches!(budget.timed, Some(TimedWalk::Uninstall { .. })) {
+                    // A trailing slash distinguishes even an empty directory
+                    // from a zero-byte regular file in deletion consent.
+                    let mut path = path;
+                    path.push('/');
+                    entries.push(Entry {
+                        path,
+                        bytes: 0,
+                        sha256: None,
+                        symlink: None,
+                    });
+                }
             }
             libc::S_IFREG => {
                 let bytes = size(&before)?;
@@ -843,9 +1054,7 @@ fn manifest(
             }
             libc::S_IFLNK => {
                 let expected = size(&before)?;
-                if expected > MAX_LINK_BYTES as u64 {
-                    return Err(invalid("receipt symlink target exceeds limit"));
-                }
+                Budget::limit("symlink target bytes", expected, MAX_LINK_BYTES as u64)?;
                 let mut target = vec![0_u8; expected as usize + 1];
                 // SAFETY: parent/name are live and target is writable storage.
                 let length = unsafe {
@@ -924,6 +1133,95 @@ fn hash_file(
 
 #[cfg(test)]
 mod tests {
+    #[test] // T57: consent is checked before unlink, not an exact unlink quota.
+    fn uninstall_removes_an_entry_created_after_the_inventory() {
+        let home = tempfile::tempdir().unwrap();
+        let parent = Directory::create(&home.path().join("installs")).unwrap();
+        parent.create_dir(Path::new("job")).unwrap();
+        let job = parent.open_directory(Path::new("job")).unwrap();
+        job.write(Path::new("original"), b"data").unwrap();
+        assert_eq!(job.metadata_entries(0).unwrap().len(), 1);
+        job.write(Path::new("late"), b"new").unwrap();
+        parent.remove_installation(Path::new("job"), &job).unwrap();
+        assert!(parent.absent(Path::new("job")).unwrap());
+    }
+
+    #[test] // T57: a foreign device is never eligible for descent.
+    fn uninstall_refuses_a_foreign_device() {
+        let budget = Budget {
+            device: Some(7),
+            ..Budget::default()
+        };
+        budget.same_filesystem(7).unwrap();
+        assert!(budget
+            .same_filesystem(8)
+            .unwrap_err()
+            .get_ref()
+            .unwrap()
+            .is::<MountBoundary>());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test] // T57: place a real tmpfs in a private, unprivileged mount namespace.
+    fn uninstall_inventory_refuses_a_mounted_subtree() {
+        const CHILD: &str = "CAPYCTL_T57_MOUNTED_RECEIPT";
+        if let Some(path) = std::env::var_os(CHILD) {
+            let dir = Directory::open(Path::new(&path)).unwrap();
+            let error = dir.metadata_entries(0).unwrap_err();
+            assert!(error.get_ref().unwrap().is::<MountBoundary>(), "{error}");
+            assert_eq!(dir.read(Path::new("keep"), 16).unwrap(), b"untouched");
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("receipt");
+        let dir = Directory::create(&path).unwrap();
+        dir.create_dir(Path::new("mounted")).unwrap();
+        dir.write(Path::new("keep"), b"untouched").unwrap();
+        let result = std::process::Command::new("bwrap")
+            .args([
+                "--unshare-user",
+                "--unshare-pid",
+                "--ro-bind",
+                "/",
+                "/",
+                "--proc",
+                "/proc",
+                "--dev",
+                "/dev",
+                "--tmpfs",
+            ])
+            .arg(path.join("mounted"))
+            .arg("--")
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "engine_install::safe_fs::tests::uninstall_inventory_refuses_a_mounted_subtree",
+            ])
+            .env(CHILD, &path)
+            .output();
+        let output = match result {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                eprintln!("skip live mount: bwrap unavailable");
+                return;
+            }
+            result => result.unwrap(),
+        };
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !output.status.success()
+            && stderr.starts_with("bwrap:")
+            && (stderr.contains("namespace") || stderr.contains("Operation not permitted"))
+        {
+            eprintln!("skip live mount: unprivileged namespaces unavailable");
+            return;
+        }
+        assert!(
+            output.status.success(),
+            "{}\n{stderr}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    }
+
     use super::*;
     use std::fs;
     use std::os::unix::fs::{symlink, MetadataExt};
@@ -1082,7 +1380,7 @@ mod tests {
         assert!(directory.open_file(Path::new("link")).is_err());
         assert!(directory.open_file_write(Path::new("link")).is_err());
         assert!(directory.open_file_write(Path::new("artifact")).is_ok());
-        let entries = directory.metadata_entries().unwrap();
+        let entries = directory.metadata_entries(0).unwrap();
         assert_eq!(
             entries
                 .iter()
@@ -1112,7 +1410,7 @@ mod tests {
         let fifo = CString::new(path.join("fifo").as_os_str().as_bytes()).unwrap();
         // SAFETY: fifo is terminated and belongs to this disposable fixture.
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-        assert!(directory.metadata_entries().is_err());
+        assert!(directory.metadata_entries(0).is_err());
         assert!(directory.read(Path::new("fifo"), 10).is_err());
         directory.remove(Path::new("fifo")).unwrap();
         let mut nested = path;
@@ -1120,7 +1418,10 @@ mod tests {
             nested.push("d");
             fs::create_dir(&nested).unwrap();
         }
-        assert!(directory.metadata_entries().is_err());
+        assert_eq!(
+            directory.metadata_entries(0).unwrap_err().to_string(),
+            "depth: observed 65, limit 64"
+        );
         assert!(directory.remove(Path::new("d")).is_err());
     }
 
@@ -1144,14 +1445,22 @@ mod tests {
         let directory = Directory::create(&temporary.path().join("receipt")).unwrap();
         let sparse = directory.create_new_file(Path::new("large")).unwrap();
         sparse.set_len(8 << 30).unwrap();
-        let entries = directory.metadata_entries().unwrap();
+        let entries = directory.metadata_entries(0).unwrap();
         assert_eq!(entries[0].bytes, 8 << 30);
         assert_eq!(entries[0].sha256, None);
-        let mut budget = Budget {
-            deadline: Some(Instant::now() - Duration::from_secs(1)),
-            ..Budget::default()
+        let mut budget = Budget::inventory(100_000);
+        let Some(TimedWalk::Uninstall { start, .. }) = &mut budget.timed else {
+            unreachable!()
         };
-        assert!(budget.entry(1, 1).is_err());
+        *start -= Duration::from_secs(6);
+        budget.entry(1, 1).unwrap();
+        let Some(TimedWalk::Uninstall { start, .. }) = &mut budget.timed else {
+            unreachable!()
+        };
+        *start -= Duration::from_secs(25);
+        let error = budget.entry(1, 1).unwrap_err().to_string();
+        assert!(error.contains("elapsed milliseconds: observed"));
+        assert!(error.contains("limit 30000"));
     }
 
     #[test] // T57: each file-hash chunk and traversal step cooperatively polls.

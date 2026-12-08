@@ -833,15 +833,17 @@ async fn printed_preview_digest_can_confirm_through_the_real_management_path() {
             .output()
             .unwrap()
     };
-    let success = |output: std::process::Output| {
+    #[track_caller]
+    fn success(output: std::process::Output) -> String {
         assert!(output.status.success(), "{output:?}");
         String::from_utf8(output.stdout).unwrap()
-    };
-    let failure = |output: std::process::Output, code: &str| {
+    }
+    #[track_caller]
+    fn failure(output: std::process::Output, code: &str) {
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         let error: Value = serde_json::from_slice(&output.stderr).unwrap();
         assert_eq!(error["code"], code, "{error}");
-    };
+    }
     let preview_field = |shown: &str, format: &str, key: &str| -> String {
         if format == "json" {
             serde_json::from_str::<Value>(shown).unwrap()[key]
@@ -878,6 +880,19 @@ async fn printed_preview_digest_can_confirm_through_the_real_management_path() {
     assert_eq!(cancelled["state"], "cancelled");
     failure(
         run(&["engine", "uninstall", &unstarted_operation, "--json"]),
+        "operation_not_found",
+    );
+    let old_digest = preview_field(&unstarted, "json", "digest");
+    failure(
+        run(&[
+            "engine",
+            "uninstall",
+            &unstarted_operation,
+            "--confirm",
+            &old_digest,
+            "--yes",
+            "--json",
+        ]),
         "operation_not_found",
     );
     for format in ["json", "text"] {

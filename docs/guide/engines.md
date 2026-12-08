@@ -134,6 +134,16 @@ capyctl engine uninstall INSTALL_ID
 capyctl engine uninstall INSTALL_ID --confirm DIGEST
 ```
 
+The preview shows how many entries will be removed, their total apparent bytes,
+and up to 16 top-level directory names. `inventory_path` points to the complete
+JSON list on the installation host; a trailing slash marks a directory. Its
+SHA-256 is `inventory_sha256`. `receipt_sha256` identifies the completed receipt
+when one exists. Confirmation checks the inventory again, without rehashing
+installed payloads. If the inventory changed, review a new preview.
+The walk stays on the installation's filesystem. If removal stops partway
+through, run the same preview again, review the remaining entries and confirm
+the new digest. CapyCTL keeps the disk charge until it verifies removal.
+
 Uninstall refuses registered profiles, active or uncertain processes and retained
 deployment bindings that use the result. It never removes a manually installed
 environment, model weights or shared caches. Install upgrades side by side,
