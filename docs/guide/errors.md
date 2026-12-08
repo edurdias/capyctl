@@ -831,5 +831,10 @@ Installation, registration and deployment each require separate confirmation.
 | `invalid_install_receipt` | The completed installation's receipt is missing or invalid, the managed output does not match retained role evidence, or registration is using the wrong identity or role records. Check the installation role’s user, home/data environment, configuration and state directory. Status retains the charge if it cannot verify completion. Do not recreate a missing receipt or completion record; if you need a replacement installation, preview it separately. |
 | `outcome_unknown`, `agent_unreachable` | The change may have happened. Restore the connection and inspect the same operation. For an interrupted uninstall, preview the same installation and confirm the new digest; do not start a new build. If an older host recorded only its confirmation and the job record is missing, CapyCTL cannot verify the remaining directory and retains the charge. |
 
+A build tool can print a success message before it exits. If the host loses
+the command's exit status, the installer reports `outcome_unknown`. It keeps
+the build's resources set aside until it can verify what happened. Check
+`engine install status OPERATION` instead of starting another installation.
+
 See [Prepare an engine](engines.md#prepare-an-engine) for the confirmation,
 resource-limit and download warnings.

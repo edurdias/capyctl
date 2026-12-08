@@ -416,6 +416,98 @@ async fn patched_source_builds_and_stale_confirmation_has_no_effects() {
     assert!(receipt.toolchain.contains_key("cmake"));
     fixture.canary();
 }
+
+#[tokio::test] // T57 / SPEC §13.2: the host reaps orphans, never the installer's children.
+async fn installer_keeps_its_child_status_during_host_reconciliation() {
+    const CHILD: &str = "CAPYCTL_TEST_INSTALL_SUBREAPER";
+    // Subreaper supervision changes ownership process-wide. Isolate it from
+    // the other tests and keep the installer and observer on one runtime thread.
+    if std::env::var_os(CHILD).is_none() {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "installer_keeps_its_child_status_during_host_reconciliation",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+    capyctl_launchers::subreaper::start().unwrap();
+    let mut fixture = Fixture::new();
+    fixture.source(true, false);
+    let verified = fixture.verified();
+    let worker = fixture.worker();
+    for (operation, steal_status) in [("sweep", false), ("missing-wait", true)] {
+        let plan = measured_plan(&worker, &verified, operation).await;
+        let directory = fixture.host.install_root.join(operation);
+        let install = worker.install(operation, &verified, &plan.digest, Cancellation::default());
+        tokio::pin!(install);
+        let mut children = std::collections::HashSet::new();
+        let mut released = false;
+        let job = loop {
+            tokio::select! {
+                biased;
+                result = &mut install => break result.unwrap(),
+                () = tokio::time::sleep(Duration::from_millis(2)) => {}
+            }
+            if !directory.join("job.json").exists() {
+                continue;
+            }
+            let status = worker.inspect(operation).unwrap();
+            let reconciled = worker.reconcile(operation).unwrap();
+            assert_eq!(reconciled.state, status.state);
+            assert!(reconciled.charged);
+            if let Some(identity) = status.process {
+                children.insert(identity.pid);
+                if !released && directory.join("source/helper-ready").exists() {
+                    let pid = i32::try_from(identity.pid).unwrap();
+                    assert!(pid > 1);
+                    std::fs::write(directory.join("source/helper-release"), b"exit").unwrap();
+                    // This current-thread runtime cannot poll the installer
+                    // while we hold it here. Force a sweep (or a lost wait)
+                    // in the gap between the configure step's exit and wait.
+                    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                    while !identity.exited() {
+                        assert!(
+                            std::time::Instant::now() < deadline,
+                            "configure did not exit"
+                        );
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    if steal_status {
+                        // Simulate an independent waiter losing the status.
+                        assert_eq!(
+                            unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) },
+                            pid
+                        );
+                    }
+                    released = true;
+                }
+            }
+            capyctl_launchers::subreaper::reap_orphans();
+        };
+        if steal_status {
+            assert_eq!(job.state, State::OutcomeUnknown, "{:?}", job.error);
+            assert!(job.charged);
+            assert!(job.command.unwrap().exit_code.is_none());
+            assert!(directory.join("source").is_dir());
+        } else {
+            assert_eq!(job.state, State::Installed, "{:?}", job.error);
+            assert!(!job.charged);
+            assert_eq!(job.command.unwrap().exit_code, Some(0));
+            assert!(directory.join("prefix/bin/tiny").is_file());
+        }
+        assert!(released && children.len() > 1);
+    }
+}
 #[tokio::test] // T57
 async fn timeout_kills_owned_group_and_removes_partial_output() {
     let mut fixture = Fixture::new();

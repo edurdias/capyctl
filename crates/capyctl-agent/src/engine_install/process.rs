@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    os::unix::process::ExitStatusExt,
     path::{Path, PathBuf},
-    process::Stdio,
+    process::{ExitStatus, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -237,8 +238,7 @@ impl Runner<'_> {
             .env("LANG", "C.UTF-8")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+            .stderr(Stdio::piped());
         // SPEC §15.3: no shell, no inherited credentials/configuration/preloads.
         // Death of the controlling process must not leave its direct child executing.
         let parent = std::process::id();
@@ -275,7 +275,10 @@ impl Runner<'_> {
         // Journal the uncertain spawn window before creating any executable process.
         self.job.spawn_pending = true;
         super::persist(self.dir, self.job)?;
-        let mut child = match command.spawn() {
+        let mut child = match capyctl_launchers::subreaper::spawn_direct_with(|| {
+            let child = command.spawn()?;
+            Ok((child.id().expect("newly spawned child"), child))
+        }) {
             Ok(child) => child,
             Err(error) => {
                 self.job.spawn_pending = false;
@@ -305,14 +308,16 @@ impl Runner<'_> {
                 unsafe {
                     libc::kill(-(pid as i32), libc::SIGKILL);
                 }
-                if tokio::time::timeout(Duration::from_secs(2), child.wait())
+                // A wait can release the PID even if the future is dropped.
+                owned.0 = None;
+                if !tokio::time::timeout(Duration::from_secs(2), child.wait())
                     .await
                     .is_ok_and(|status| status.is_ok())
                 {
-                    owned.0 = None;
-                    self.job.spawn_pending = false;
-                    super::persist(self.dir, self.job)?;
+                    return Err(Error::refuse("outcome_unknown"));
                 }
+                self.job.spawn_pending = false;
+                super::persist(self.dir, self.job)?;
                 return Err(error);
             }
         };
@@ -333,10 +338,18 @@ impl Runner<'_> {
         let mut disk_check: Option<tokio::task::JoinHandle<std::io::Result<u64>>> = None;
         // Observe exit without reaping, so the PID cannot be reused before
         // terminating helpers in the owned group.
-        loop {
-            let exited = observe_exit(pid)?;
-            if exited {
-                break;
+        let observed_status = loop {
+            match observe_exit(pid) {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) => {}
+                Err(e) if e.raw_os_error() == Some(libc::ECHILD) => {
+                    // No status and no longer an unreaped child: the numeric
+                    // group is not ours to signal, even on drop.
+                    owned.0 = None;
+                    disk_stop.store(true, Ordering::Release);
+                    return Err(Error::refuse("outcome_unknown"));
+                }
+                Err(e) => return Err(e.into()),
             }
             if self.cancel.load(Ordering::Acquire)
                 || self.dir.open_file(Path::new("cancel.request")).is_ok()
@@ -375,10 +388,10 @@ impl Runner<'_> {
                 }
             }
             if failure.is_some() {
-                break;
+                break None;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
-        }
+        };
         // A build may fork helpers which outlive its leader. They remain owned.
         unsafe {
             libc::kill(-(pid as i32), libc::SIGKILL);
@@ -410,9 +423,10 @@ impl Runner<'_> {
         }
         // Never signal a numeric group after wait() allows PID reuse.
         owned.0 = None;
-        let status = tokio::time::timeout(Duration::from_secs(2), child.wait())
+        let waited = tokio::time::timeout(Duration::from_secs(2), child.wait())
             .await
-            .map_err(|_| Error::refuse("outcome_unknown"))??;
+            .map_err(|_| Error::refuse("outcome_unknown"))?;
+        let status = waited_status(waited, observed_status)?;
         for mut task in [out, err] {
             match tokio::time::timeout(Duration::from_secs(2), &mut task.0).await {
                 Ok(Ok(bytes)) => {
@@ -453,7 +467,6 @@ impl Runner<'_> {
         }
         self.job.spawn_pending = false;
         if let Some(command) = &mut self.job.command {
-            use std::os::unix::process::ExitStatusExt;
             command.exit_code = status.code();
             command.signal = status.signal();
         }
@@ -573,20 +586,48 @@ pub fn terminal(state: State) -> bool {
     matches!(state, State::Installed | State::Failed | State::Cancelled)
 }
 
-fn observe_exit(pid: u32) -> Result<bool> {
-    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    let observed = unsafe {
-        libc::waitid(
-            libc::P_PID,
-            pid,
-            &mut info,
-            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-        )
-    };
-    if observed != 0 {
-        return Err(std::io::Error::last_os_error().into());
+fn waited_status(
+    waited: std::io::Result<ExitStatus>,
+    observed: Option<ExitStatus>,
+) -> Result<ExitStatus> {
+    match waited {
+        Err(e) if e.raw_os_error() == Some(libc::ECHILD) => {
+            observed.ok_or_else(|| Error::refuse("outcome_unknown"))
+        }
+        result => Ok(result?),
     }
-    Ok(unsafe { info.si_pid() } != 0)
+}
+
+fn observe_exit(pid: u32) -> std::io::Result<Option<ExitStatus>> {
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    loop {
+        if unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        } == 0
+        {
+            break;
+        }
+        let e = std::io::Error::last_os_error();
+        if e.kind() != std::io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+    if unsafe { info.si_pid() } == 0 {
+        return Ok(None);
+    }
+    let code = unsafe { info.si_status() };
+    let raw = match info.si_code {
+        libc::CLD_EXITED => code << 8,
+        libc::CLD_KILLED => code,
+        libc::CLD_DUMPED => code | 0x80,
+        _ => return Err(std::io::Error::other("unexpected waitid exit status")),
+    };
+    Ok(Some(ExitStatus::from_raw(raw)))
 }
 
 #[cfg(test)]
@@ -640,7 +681,7 @@ mod tests {
     #[test] // T57: an unreaped group leader is not a running build.
     fn exited_group_is_absent_before_and_after_reaping() {
         use std::os::unix::process::CommandExt;
-        let mut child = std::process::Command::new("/usr/bin/true")
+        let mut child = std::process::Command::new("/usr/bin/false")
             .process_group(0)
             .spawn()
             .unwrap();
@@ -661,7 +702,19 @@ mod tests {
             0
         );
         let zombie_present = super::super::tracked_process_present(&identity);
-        child.wait().unwrap();
+        let observed = observe_exit(pid).unwrap();
+        // WNOWAIT already recorded this nonzero exit. If another waiter
+        // consumes it, ECHILD at the final wait must not turn it into success.
+        assert_eq!(
+            unsafe { libc::waitpid(pid as i32, std::ptr::null_mut(), libc::WNOHANG) },
+            pid as i32
+        );
+        let waited = child.wait().unwrap_err();
+        assert_eq!(waited.raw_os_error(), Some(libc::ECHILD));
+        assert_eq!(
+            waited_status(Err(waited), observed).unwrap().code(),
+            Some(1)
+        );
         assert!(!kill_owned_group(&identity).unwrap());
         assert!(!zombie_present);
         assert!(!super::super::tracked_process_present(&identity));
