@@ -225,7 +225,9 @@ A deployment on one machine can show these codes the same way:
   the host (or its draft model's) has no config file, or no tokenizer file.
   Both engines start offline, so the missing file cannot be fetched; nothing
   starts. Add the file to the directory or to `model.source.huggingface.files`,
-  deploy the model again and start it.
+  deploy the model again and start it. The config and tokenizer codes are
+  also given when a vLLM `--hf-config-path` or `--tokenizer` argument names a
+  path on the host that is missing or holds no such file; correct that path.
   [What the source must hold](../operations/configuration.md#what-a-vllm-or-sglang-source-must-hold)
   lists the accepted file names.
 - `engine_config_file` (llama.cpp): `/etc/llama.cpp/config.ini` exists on the

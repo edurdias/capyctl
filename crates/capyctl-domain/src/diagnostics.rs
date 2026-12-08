@@ -135,11 +135,11 @@ const HINTS: &[(&str, &str)] = &[
     ),
     (
         "source_incomplete:config",
-        "the model's directory on the host has no config file (config.json or params.json), and vLLM and SGLang start offline, so it cannot be fetched; add the file to the directory, or to model.source.huggingface.files, then deploy the model again so its files are measured again, and start it (vLLM: an --hf-config-path argument also satisfies this)",
+        "the model's directory on the host has no config file (config.json or params.json), or a vLLM --hf-config-path argument names a path on the host that is missing or holds none; vLLM and SGLang start offline, so it cannot be fetched; add the file to the directory, or to model.source.huggingface.files, then deploy the model again so its files are measured again, and start it; if the deployment or its engine profile states --hf-config-path with a path, correct that path instead",
     ),
     (
         "source_incomplete:tokenizer",
-        "the model's directory on the host has no tokenizer file (tokenizer.json, tokenizer.model, tokenizer.model.v3, tekken.json, spiece.model, sentencepiece.bpe.model, vocab.json, vocab.txt, tiktoken.model or qwen.tiktoken; tokenizer_config.json alone does not count), and vLLM and SGLang start offline, so it cannot be fetched; add the file to the directory, or to model.source.huggingface.files, then deploy the model again so its files are measured again, and start it (vLLM: a --tokenizer argument also satisfies this)",
+        "the model's directory on the host has no tokenizer file (tokenizer.json, tokenizer.model, tokenizer.model.v3, tekken.json, spiece.model, sentencepiece.bpe.model, vocab.json, vocab.txt, tiktoken.model or qwen.tiktoken; tokenizer_config.json alone does not count), or a vLLM --tokenizer argument names a path on the host that is missing or holds none; vLLM and SGLang start offline, so it cannot be fetched; add the file to the directory, or to model.source.huggingface.files, then deploy the model again so its files are measured again, and start it; if the deployment or its engine profile states --tokenizer with a path, correct that path instead",
     ),
     (
         "checkpoint_unverified",
@@ -514,6 +514,10 @@ mod tests {
             ("source_incomplete:config", "config.json"),
             ("source_incomplete:tokenizer", "qwen.tiktoken"),
             ("source_incomplete:draft_config", "draft model"),
+            // A vLLM pass-through that names a bad path gets the same code;
+            // the hint has to say so, or following it never clears it.
+            ("source_incomplete:config", "--hf-config-path with a path"),
+            ("source_incomplete:tokenizer", "--tokenizer with a path"),
         ] {
             let refused = format!("host policy refused the launch before any effect: {code}");
             assert_eq!(classify(Some("launch_failed"), &refused), Some(code));
