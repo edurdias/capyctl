@@ -14,7 +14,7 @@ use crate::{
 };
 use discovery::{Models, Role};
 use document::Document;
-use registration::{backup, edited, merge, provider, restore, save, Changes, Record};
+use registration::{backup, edited, merge, model_entry, provider, restore, save, Changes, Record};
 use serde_json::{json, Value};
 use std::{
     io::{IsTerminal, Read, Write},
@@ -70,19 +70,43 @@ impl Diagnostics {
 pub enum Adapter {
     Pi,
     Omp,
+    OpenCode,
 }
 impl Adapter {
     pub fn name(self) -> &'static str {
         match self {
             Self::Pi => "pi",
             Self::Omp => "omp",
+            Self::OpenCode => "opencode",
         }
+    }
+    fn provider_key(self) -> &'static str {
+        match self {
+            Self::Pi | Self::Omp => "providers",
+            Self::OpenCode => "provider",
+        }
+    }
+    fn provider_pointer(self) -> &'static str {
+        match self {
+            Self::Pi | Self::Omp => "/providers/capyctl",
+            Self::OpenCode => "/provider/capyctl",
+        }
+    }
+    fn provider_field(self) -> &'static str {
+        match self {
+            Self::Pi | Self::Omp => "providers.capyctl",
+            Self::OpenCode => "provider.capyctl",
+        }
+    }
+    fn single_file(self) -> bool {
+        self == Self::OpenCode
     }
     // Upstream provider files, credential commands, model IDs and defaults:
     // https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/models.md
     // https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/settings.md
     // https://github.com/can1357/oh-my-pi/blob/main/docs/models.md
     // https://github.com/can1357/oh-my-pi/blob/main/packages/utils/src/dirs.ts
+    // https://opencode.ai/docs/config
     fn files(self, dir: &Path) -> Result<(PathBuf, PathBuf)> {
         Ok(match self {
             Self::Pi => (dir.join("models.json"), dir.join("settings.json")),
@@ -102,6 +126,16 @@ impl Adapter {
                 }
                 (p, settings)
             }
+            Self::OpenCode => {
+                if storage::present(&dir.join("opencode.jsonc"))? {
+                    return Err(error(
+                        "unsupported",
+                        "Convert opencode.jsonc to opencode.json before configuring this provider.",
+                    ));
+                }
+                let config = dir.join("opencode.json");
+                (config.clone(), config)
+            }
         })
     }
     fn defaults(self, model: &str) -> Vec<(&'static [&'static str], Value)> {
@@ -114,6 +148,7 @@ impl Adapter {
                 &["modelRoles", "default"],
                 json!(format!("capyctl/{model}")),
             )],
+            Self::OpenCode => vec![(&["model"], json!(format!("capyctl/{model}")))],
         }
     }
 }
@@ -291,7 +326,7 @@ pub async fn execute(
                     .map(|file| file.display().to_string())
                     .unwrap_or_else(|| format!("the {} provider configuration", adapter.name()));
                 let key = state.join(format!("key-{}", o.registration));
-                report["manual_cleanup"]=json!(format!("The provider file and corrupt registration record are not changed. In {location}, remove providers.capyctl if its apiKey refers to {}. Reset any default that selects that provider. The previous default cannot be recovered from this record.", key.display()));
+                report["manual_cleanup"]=json!(format!("The provider file and corrupt registration record are not changed. In {location}, remove {} if its apiKey refers to {}. Reset any default that selects that provider. The previous default cannot be recovered from this record.", adapter.provider_field(), key.display()));
                 report["configured"] = Value::Null;
             }
         }
@@ -388,26 +423,29 @@ pub async fn execute(
             "A named omp profile is active. Pass its agent directory with --harness-dir.",
         ));
     }
+    let expand_home = |p: PathBuf| match p.strip_prefix("~") {
+        Ok(tail) => home.join(tail),
+        Err(_) => p,
+    };
     let dir = opts
         .harness_dir
         .clone()
         .map(|d| crate::engine::absolute(&d))
         .or_else(|| old.as_ref().map(|r| r.dir.clone()))
-        .or_else(|| {
-            env_path("PI_CODING_AGENT_DIR").map(|p| match p.strip_prefix("~") {
-                Ok(tail) => home.join(tail),
-                Err(_) => p,
-            })
+        .or_else(|| match adapter {
+            Adapter::Pi | Adapter::Omp => env_path("PI_CODING_AGENT_DIR").map(expand_home),
+            Adapter::OpenCode => env_path("OPENCODE_CONFIG_DIR").map(expand_home),
         })
-        .unwrap_or_else(|| {
-            let root = match adapter {
-                Adapter::Pi => home.join(".pi"),
-                Adapter::Omp => {
-                    let name = env_path("PI_CONFIG_DIR").unwrap_or_else(|| ".omp".into());
-                    home.join(name.strip_prefix("/").unwrap_or(&name))
-                }
-            };
-            root.join("agent")
+        .unwrap_or_else(|| match adapter {
+            Adapter::Pi => home.join(".pi").join("agent"),
+            Adapter::Omp => {
+                let name = env_path("PI_CONFIG_DIR").unwrap_or_else(|| ".omp".into());
+                home.join(name.strip_prefix("/").unwrap_or(&name))
+                    .join("agent")
+            }
+            Adapter::OpenCode => env_path("XDG_CONFIG_HOME")
+                .unwrap_or_else(|| home.join(".config"))
+                .join("opencode"),
         });
     if old.as_ref().is_some_and(|r| r.dir != dir) {
         return Err(conflict(
@@ -448,8 +486,8 @@ pub async fn execute(
     }
     let yaml = adapter == Adapter::Omp;
     let mut doc = Document::read(&models_path, yaml)?;
-    let current = doc.value.pointer("/providers/capyctl");
-    let dirty = edited(current, old.as_ref().map(|r| &r.provider));
+    let current = doc.value.pointer(adapter.provider_pointer());
+    let dirty = edited(adapter, current, old.as_ref().map(|r| &r.provider));
     report["file"] = json!(models_path);
     report["configured"] = json!(old.is_some() && current.is_some());
     report["conflict"] = json!(dirty);
@@ -462,7 +500,7 @@ pub async fn execute(
         return Ok(report);
     }
     if dirty && !opts.force {
-        return Err(conflict(&models_path, "providers.capyctl"));
+        return Err(conflict(&models_path, adapter.provider_field()));
     }
     if (opts.remove || opts.refresh) && old.is_none() {
         return Err(missing());
@@ -625,27 +663,37 @@ pub async fn execute(
             "This registration already has a key; refresh without credential options.",
         ));
     }
-    let settings = if let Some(model) = &opts.make_default {
-        let mut doc = Document::read(&settings_path, yaml)?;
-        for (path, v) in adapter.defaults(model) {
-            let ptr = format!("/{}", path.join("/"));
-            let now = doc.value.pointer(&ptr);
-            if let Some(last) = &r.default {
-                if adapter
-                    .defaults(last)
-                    .iter()
-                    .find(|(p, _)| *p == path)
-                    .is_some_and(|(_, x)| Some(x) != now)
-                {
-                    return Err(conflict(&settings_path, &ptr));
+    let apply_defaults =
+        |target: &mut Document, target_path: &Path, r: &mut Record, model: &str| -> Result<()> {
+            for (path, v) in adapter.defaults(model) {
+                let ptr = format!("/{}", path.join("/"));
+                let now = target.value.pointer(&ptr);
+                if let Some(last) = &r.default {
+                    if adapter
+                        .defaults(last)
+                        .iter()
+                        .find(|(p, _)| *p == path)
+                        .is_some_and(|(_, x)| Some(x) != now)
+                    {
+                        return Err(conflict(target_path, &ptr));
+                    }
                 }
+                r.previous.entry(ptr).or_insert_with(|| now.cloned());
+                target.set(path, Some(&v))?;
             }
-            r.previous.entry(ptr).or_insert_with(|| now.cloned());
-            doc.set(path, Some(&v))?;
-        }
+            Ok(())
+        };
+    let settings = if let Some(model) = &opts.make_default {
         report["settings"] = json!(settings_path);
         report["default_model"] = json!(model);
-        Some(doc)
+        if adapter.single_file() {
+            apply_defaults(&mut doc, &models_path, &mut r, model)?;
+            None
+        } else {
+            let mut settings_doc = Document::read(&settings_path, yaml)?;
+            apply_defaults(&mut settings_doc, &settings_path, &mut r, model)?;
+            Some(settings_doc)
+        }
     } else {
         None
     };
@@ -669,7 +717,7 @@ pub async fn execute(
     };
     if let Some(m) = &discovered {
         check_default(m)?;
-        describe_models(&mut report, &r, m);
+        describe_models(adapter, &mut report, &r, m);
     } else {
         report["discovery"] = json!("The new key's chat routes will be read after confirmation.");
     }
@@ -753,15 +801,20 @@ pub async fn execute(
         }
         let m = discovered.unwrap();
         check_default(&m)?;
-        describe_models(&mut report, &r, &m);
+        describe_models(adapter, &mut report, &r, &m);
         let mut planned = provider(adapter, &r, &state, m.entries)?;
         let merged = merge(
-            doc.value.pointer("/providers/capyctl"),
+            adapter,
+            doc.value.pointer(adapter.provider_pointer()),
             &r.provider,
             &mut planned,
         );
         r.provider = planned;
-        doc.set(&["providers", "capyctl"], Some(&merged))?;
+        doc.set(&[adapter.provider_key(), "capyctl"], Some(&merged))?;
+        if adapter.single_file() && opts.make_default.is_some() {
+            r.default.clone_from(&opts.make_default);
+            r.settings_file = r.model_file.clone();
+        }
         let mut changes = Changes::default();
         if corrupt {
             backup(&registration, &state, &mut r.backups, &mut changes)?;
@@ -831,30 +884,44 @@ pub async fn execute(
     report["backups"] = json!(r.backups.iter().map(|n| state.join(n)).collect::<Vec<_>>());
     Ok(report)
 }
-fn describe_models(report: &mut Value, r: &Record, m: &Models) {
-    let old: std::collections::BTreeMap<_, _> = r.provider["models"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|m| Some((m["id"].as_str()?, m)))
-        .collect();
-    let new: std::collections::BTreeMap<_, _> = m
+fn describe_models(adapter: Adapter, report: &mut Value, r: &Record, m: &Models) {
+    let old: std::collections::BTreeMap<String, &Value> = if adapter == Adapter::OpenCode {
+        r.provider["models"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(id, v)| (id.clone(), v))
+            .collect()
+    } else {
+        r.provider["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| Some((m["id"].as_str()?.to_owned(), m)))
+            .collect()
+    };
+    let new: std::collections::BTreeMap<String, Value> = m
         .entries
         .iter()
-        .map(|m| (m["id"].as_str().unwrap(), m))
+        .map(|entry| {
+            (
+                entry["id"].as_str().unwrap().to_owned(),
+                model_entry(adapter, entry),
+            )
+        })
         .collect();
     report["models"] = json!(m.info);
     report["added"] = json!(new
         .keys()
-        .filter(|id| !old.contains_key(**id))
+        .filter(|id| !old.contains_key(*id))
         .collect::<Vec<_>>());
     report["removed"] = json!(old
         .keys()
-        .filter(|id| !new.contains_key(**id))
+        .filter(|id| !new.contains_key(*id))
         .collect::<Vec<_>>());
     report["changed"] = json!(new
         .iter()
-        .filter(|(k, v)| old.get(*k).is_some_and(|o| o != *v))
+        .filter(|(k, v)| old.get(*k).is_some_and(|o| *o != *v))
         .map(|(k, _)| k)
         .collect::<Vec<_>>());
 }
@@ -884,22 +951,41 @@ async fn remove(
     if opts.force && report["conflict"] == true {
         backup(&doc.file, state, &mut r.backups, &mut changes)?;
     }
-    doc.set(&["providers", "capyctl"], None)?;
-    let mut exact = restore(doc, &r.models, state, &mut changes)?;
-    if let Some(model) = &r.default {
-        let mut settings = Document::read(settings_path, adapter == Adapter::Omp)?;
-        let defaults = adapter.defaults(model);
-        if defaults
-            .iter()
-            .all(|(path, v)| settings.value.pointer(&format!("/{}", path.join("/"))) == Some(v))
-        {
-            for (path, _) in defaults {
-                let ptr = format!("/{}", path.join("/"));
-                settings.set(path, r.previous.get(&ptr).and_then(Option::as_ref))?;
+    doc.set(&[adapter.provider_key(), "capyctl"], None)?;
+    let mut exact = true;
+    if adapter.single_file() {
+        if let Some(model) = &r.default {
+            let defaults = adapter.defaults(model);
+            if defaults
+                .iter()
+                .all(|(path, v)| doc.value.pointer(&format!("/{}", path.join("/"))) == Some(v))
+            {
+                for (path, _) in defaults {
+                    let ptr = format!("/{}", path.join("/"));
+                    doc.set(path, r.previous.get(&ptr).and_then(Option::as_ref))?;
+                }
+            } else {
+                exact = false;
             }
-            exact &= restore(settings, &r.settings, state, &mut changes)?;
-        } else {
-            exact = false;
+        }
+        exact &= restore(doc, &r.models, state, &mut changes)?;
+    } else {
+        exact = restore(doc, &r.models, state, &mut changes)?;
+        if let Some(model) = &r.default {
+            let mut settings = Document::read(settings_path, adapter == Adapter::Omp)?;
+            let defaults = adapter.defaults(model);
+            if defaults
+                .iter()
+                .all(|(path, v)| settings.value.pointer(&format!("/{}", path.join("/"))) == Some(v))
+            {
+                for (path, _) in defaults {
+                    let ptr = format!("/{}", path.join("/"));
+                    settings.set(path, r.previous.get(&ptr).and_then(Option::as_ref))?;
+                }
+                exact &= restore(settings, &r.settings, state, &mut changes)?;
+            } else {
+                exact = false;
+            }
         }
     }
     let key = r.key_id.as_deref();
