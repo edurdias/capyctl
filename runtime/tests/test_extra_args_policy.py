@@ -140,6 +140,16 @@ class CheckTests(unittest.TestCase):
                 with self.assertRaises(policy.Refused):
                     policy.check(engine, {dest: "pkg.Thing"}, approvals(), "/srv/models/m")
 
+    # T21 / ADR 0018 amendment A6: vLLM 0.35.0 `--ec-events-config` opens a ZMQ
+    # publisher like `--kv-events-config`, so it is egress and needs named approval.
+    def test_ec_events_config_is_egress_and_needs_approval(self):
+        self.assertEqual(policy.classify("vllm", "ec_events_config"), policy.EGRESS)
+        with self.assertRaises(policy.Refused):
+            policy.check("vllm", {"ec_events_config": {"enable_ec_cache_events": True}},
+                         approvals(), "/srv/models/m")
+        policy.check("vllm", {"ec_events_config": {"enable_ec_cache_events": True}},
+                     approvals(["--ec-events-config"]), "/srv/models/m")
+
     # T21: containment is checked on the resolved path too, so a symlink
     # inside an approved directory cannot lead outside it.
     def test_a_symlink_cannot_escape_an_approved_directory(self):

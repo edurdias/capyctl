@@ -7,7 +7,7 @@ more than one, each in its own environment.
 
 | Engine | Versions this release knows | Environment used below |
 |---|---|---|
-| vLLM | 0.34.0, 0.33.0 (source-audited; `CUSTOM yes` pending live qualification), 0.32.0, 0.31.0, 0.30.0, 0.29.0 | `~/venvs/vllm` |
+| vLLM | 0.35.0, 0.34.0, 0.33.0 (source-audited; `CUSTOM yes` pending live qualification), 0.32.0, 0.31.0, 0.30.0, 0.29.0 | `~/venvs/vllm` |
 | SGLang | verified: 0.5.22, 0.5.21, 0.5.20; recipe below: 0.5.23 (unverified) | `~/venvs/sglang` |
 | TensorFold | 0.6.6, 0.6.5, 0.6.3, 0.6.2, 0.6.1, 0.6.0 | `~/venvs/tensorfold` |
 | TensorFold native | 1.2.6 (compatibility target; not certified) | Complete release archive |
@@ -56,7 +56,7 @@ shown to get one CapyCTL knows.
    as a DGX Spark. vLLM, SGLang's kernels and PyTorch 2.13.0 publish wheels
    for both, and so does the PyTorch CUDA 13.0 index.
 
-## vLLM 0.34.0, 0.33.0, 0.32.0, 0.31.0, 0.30.0 or 0.29.0
+## vLLM 0.35.0, 0.34.0, 0.33.0, 0.32.0, 0.31.0, 0.30.0 or 0.29.0
 
 1. Create the environment:
 
@@ -64,25 +64,32 @@ shown to get one CapyCTL knows.
    uv venv --python 3.12 --seed --managed-python ~/venvs/vllm
    ```
 
-2. Install vLLM with PyTorch built for CUDA 13.0 (for an earlier version,
-   write `vllm==0.33.0`, `vllm==0.32.0`, `vllm==0.31.0`, `vllm==0.30.0` or `vllm==0.29.0`):
+2. Install vLLM (for an earlier version, write `vllm==0.34.0`, `vllm==0.33.0`,
+   `vllm==0.32.0`, `vllm==0.31.0`, `vllm==0.30.0` or `vllm==0.29.0` with
+   `--torch-backend=cu130`):
 
    ```bash
-   uv pip install --python ~/venvs/vllm/bin/python vllm==0.34.0 --torch-backend=cu130
+   uv pip install --python ~/venvs/vllm/bin/python vllm==0.35.0 --torch-backend=auto
    ```
 
-   vLLM 0.34.0 and 0.33.0 use PyTorch 2.14.0; the earlier releases listed here use
-   PyTorch 2.13.0. `--torch-backend=cu130` makes `uv` take PyTorch from its
-   CUDA 13.0 index; `--torch-backend=auto` picks the index from your driver.
-   Version 0.34.0 also requires torchvision 0.29.0, torchaudio 2.11.0,
-   torchcodec >= 0.14, FlashInfer 0.7.3, transformers >= 5.16.1 and < 5.23.0,
-   huggingface-hub >= 2.0.0, tokenizers >= 0.23.3 and filelock >= 4.2.4.
-   Its OpenTelemetry API, SDK and OTLP exporter require >= 1.45.1.
-   LMCache 0.5.8 requires opentelemetry-api <= 1.40.0: the intersection is
-   empty. The owner's 2026-12-01 release decision qualifies vLLM 0.34.0
-   without LMCache and pairs LMCache 0.5.8 only with vLLM 0.33.0 and
-   SGLang 0.5.23. Do not downgrade OpenTelemetry or bypass the resolver;
-   no test-only dependency exception applies to these release targets.
+   vLLM 0.35.0 moves its default CUDA wheels from CUDA 13.0 to CUDA 13.2.1
+   (confirm `nvidia-smi` reports a driver supporting CUDA 13.2 or newer before
+   installing; `--torch-backend=auto` selects the matching PyTorch index).
+   Official vLLM 0.35.0 Docker images default to Python 3.14, while the PyPI
+   and release wheels remain `cp38-abi3` (`>=3.11,<3.15`), so Python 3.12
+   virtual environments still work.
+   vLLM 0.35.0, 0.34.0 and 0.33.0 use PyTorch 2.14.0; the earlier releases
+   listed here use PyTorch 2.13.0. Version 0.35.0 requires torchvision 0.29.2,
+   torchaudio 2.11.1, torchcodec >= 0.16, FlashInfer 0.7.6.post1 and
+   transformers >= 5.16.1 and < 5.26.0 (0.34.0 requires CUDA 13.0,
+   torchvision 0.29.0, torchaudio 2.11.0, torchcodec >= 0.14, FlashInfer 0.7.3
+   and transformers < 5.23.0).
+   Both 0.34.0 and 0.35.0 require OpenTelemetry API, SDK and OTLP exporter
+   >= 1.45.1, while LMCache 0.5.8 caps `opentelemetry-api` at <= 1.40.0: the
+   intersection is empty. Qualify vLLM 0.34.0 and 0.35.0 without LMCache, and
+   pair LMCache 0.5.8 only with vLLM 0.33.0 and SGLang 0.5.23. Do not downgrade
+   OpenTelemetry or bypass the resolver; no test-only dependency exception
+   applies to these release targets.
 
 3. Check it:
 
@@ -90,13 +97,13 @@ shown to get one CapyCTL knows.
    ~/venvs/vllm/bin/vllm --version
    ```
 
-   It prints the version, for example `0.34.0`. This release is source-audited but
+   It prints the version, for example `0.35.0`. This release is source-audited but
    not yet live-qualified; it still shows `CUSTOM yes`. CapyCTL runs vLLM
    for chat, embeddings and decision models; readiness checks the endpoint
    for the deployment's API.
 
 vLLM's own guide:
-[GPU installation](https://docs.vllm.ai/en/v0.34.0/getting_started/installation/gpu/).
+[GPU installation](https://docs.vllm.ai/en/v0.35.0/getting_started/installation/gpu/).
 
 ## SGLang 0.5.23
 

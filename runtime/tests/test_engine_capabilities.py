@@ -242,6 +242,19 @@ class CapabilityProbeTests(unittest.TestCase):
         bare = capabilities.probe_tensorfold(argparse.ArgumentParser(), importer=lambda name: None)
         self.assertIn("destination:context", bare.missing_labels("core"))
 
+    # T21 T22 / ADR 0018 amendment A6: vLLM 0.35.0 removes `--log-config-file`
+    # while keeping `--logging-config`. Core accepts either surface and fails
+    # closed only when both are absent.
+    def test_vllm_core_accepts_0350_logging_config_without_log_config_file(self):
+        from runtime import vllm_entry
+        base = frozenset(vllm_entry.RESERVED)
+        self.assertEqual(capabilities.vllm_core(base | {"log_config_file"}, vllm_entry.RESERVED), ())
+        self.assertEqual(capabilities.vllm_core(base | {"logging_config"}, vllm_entry.RESERVED), ())
+        self.assertEqual(
+            capabilities.vllm_core(base, vllm_entry.RESERVED),
+            ("destination:logging_config",),
+        )
+
     def test_malformed_invocation_is_refused_without_output(self):
         for argv in ([], ["mystery", "/x"], ["sglang", "relative"]):
             with self.subTest(argv=argv):
