@@ -453,6 +453,22 @@ fn weight_affecting_options_disable_checkpoint_narrowing() {
     }
 }
 
+// T34: an index does not describe the weights an arbitrary executable reads.
+#[test]
+fn only_index_aware_engines_can_exclude_weight_copies() {
+    use capyctl_config::engine_policy::Engine;
+    let (deployment, host) = fixture();
+    let mut effective = resolve_effective(&deployment, &host).unwrap();
+    for engine in Engine::ALL {
+        effective.profile.engine = engine;
+        assert_eq!(
+            effective.allows_weight_narrowing(),
+            matches!(engine, Engine::Vllm | Engine::Sglang),
+            "{engine:?}"
+        );
+    }
+}
+
 /// ADR 0014 §4 (amended 2026-10-07): a vLLM deployment may choose `eager` or
 /// `lazy`; any other loader, and the field under another engine family, is
 /// refused.

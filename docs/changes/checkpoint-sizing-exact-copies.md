@@ -16,7 +16,8 @@ review decision on #332):
   when the indexed shard's header cannot be read; and corrupted, truncated,
   oversized, or empty-tensor safetensors headers.
 - **Safeguards** (`capyctl-config::engine_policy`, `capyctl-agent`,
-  `capyctl-controller`): narrowing is disabled completely whenever any
+  `capyctl-controller`): only vLLM and SGLang use this rule. Even for them,
+  narrowing is disabled whenever any
   `consolidated*.safetensors` file is present in the checkpoint, whenever a
   declared draft model is present, or whenever any option in the closed
   `WEIGHT_AFFECTING_OPTIONS` list (matched via `engine_policy::parse_options`
@@ -37,7 +38,7 @@ review decision on #332):
 
 # Release note: Memory
 
-- **Exact-copy safetensors exclusion in checkpoint sizing.** Non-indexed
+- **Checkpoint sizing for vLLM and SGLang.** Non-indexed
   `.safetensors` files proven to contain only tensors already listed in
   `model.safetensors.index.json` are excluded from loader weight sizing (unless
   a `consolidated*.safetensors` file, draft model, or weight-affecting engine

@@ -523,15 +523,6 @@ type LocalMeasurement = (
     String,
 );
 
-fn allow_weight_narrowing(effective: &capyctl_config::effective::EffectiveDeployment) -> bool {
-    if effective.drafter_location().is_some() {
-        return false;
-    }
-    let mut args = effective.profile.args.clone();
-    args.extend(effective.engine_config.extra_args().iter().cloned());
-    !capyctl_config::engine_policy::has_weight_affecting_option(&args)
-}
-
 /// Measure an effective revision's checkpoint on this machine, with the
 /// weight bytes of the draft model it loads beside it (ADR 0014 §5 amendment
 /// A4) and the hybrid state slot (amendment A16). The digest is the
@@ -558,7 +549,7 @@ async fn measure_locally_with_diagnostics(
         .map_err(|_| MeasureError::Refused("not_materializable".into()))?
         .to_owned();
     let drafter = effective.drafter_location();
-    let allow_narrowing = allow_weight_narrowing(effective);
+    let allow_narrowing = effective.allows_weight_narrowing();
     let effective = effective.clone();
     tokio::task::spawn_blocking(move || {
         let (verified, report) = if diagnostics {
@@ -673,7 +664,7 @@ impl DigestSource for LocalDigests {
                 .to_owned();
             let drafter = pending.effective.drafter_location();
             let model_type = capyctl_config::lmcache::launch_model_type(&pending.effective);
-            let allow_narrowing = allow_weight_narrowing(&pending.effective);
+            let allow_narrowing = pending.effective.allows_weight_narrowing();
             let weights_bytes = tokio::task::spawn_blocking(move || {
                 let (size, diag) = checkpoints.size_with_narrowing(
                     &store,

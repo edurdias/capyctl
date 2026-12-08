@@ -136,6 +136,15 @@ fn declared_drafter(
 }
 
 impl EffectiveDeployment {
+    /// #332: only the default vLLM and SGLang loaders use the index as
+    /// evidence of which weights they load. Unknown loaders count every file.
+    pub fn allows_weight_narrowing(&self) -> bool {
+        matches!(self.profile.engine, Engine::Vllm | Engine::Sglang)
+            && self.drafter_location().is_none()
+            && !crate::engine_policy::has_weight_affecting_option(&self.profile.args)
+            && !crate::engine_policy::has_weight_affecting_option(self.engine_config.extra_args())
+    }
+
     /// ADR 0014 §5 amendment A6: the draft model this launch loads, if any:
     /// the declared drafter (ADR 0008 amendment 2026-10-08), else one the
     /// arguments name inside an approved root. Resolution refuses both.

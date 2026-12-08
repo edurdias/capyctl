@@ -1104,7 +1104,7 @@ impl NativeHostExecution {
             std::path::Path::new(checkpoint),
             &plan.checkpoint_digest,
             effective.model.trustable_declaration(),
-            allow_weight_narrowing_for_effective(effective),
+            effective.allows_weight_narrowing(),
         )?;
         // The same manifest yields the same weights; a plan naming others was
         // resolved against something else. ADR 0014 §5 amendment A6: the
@@ -3818,17 +3818,8 @@ impl DigestDocuments {
         ) else {
             return false;
         };
-        allow_weight_narrowing_for_effective(&effective)
+        effective.allows_weight_narrowing()
     }
-}
-
-fn allow_weight_narrowing_for_effective(effective: &EffectiveDeployment) -> bool {
-    if effective.drafter_location().is_some() {
-        return false;
-    }
-    let mut args = effective.profile.args.clone();
-    args.extend(effective.engine_config.extra_args().iter().cloned());
-    !capyctl_config::engine_policy::has_weight_affecting_option(&args)
 }
 
 /// Whether the weights a plan recorded are the ones this host measures now.
