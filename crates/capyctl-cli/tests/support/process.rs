@@ -10,9 +10,9 @@
 //!   (a harness timeout, SIGKILL) runs no `Drop` at all, so each role is also
 //!   started with `PR_SET_PDEATHSIG` and dies with the thread that spawned it.
 //! - **Leaked descendants.** Each role runs in its own process group, and the
-//!   guard kills the whole group, so a helper the role forked into its group
-//!   goes with it. Engines start their own groups and are cleaned up by the
-//!   test fixture that knows their pids.
+//!   guard kills that group while the leader is still owned and running.
+//!   It never signals an old group after the leader is reaped. Engines start
+//!   their own groups and are cleaned up by the fixture that owns them.
 //! - **Port races.** A port taken from `bind("127.0.0.1:0")` and released comes
 //!   from the kernel's ephemeral range, which is exactly where every outbound
 //!   connection in a parallel test (a reqwest client, a gRPC channel, a CLI
@@ -29,10 +29,10 @@ use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
-/// A child process that is killed, with its whole process group, when this
-/// guard drops. Construct it only through [`Guarded::spawn`].
+/// A running child and its group are killed when the guard drops. A
+/// completed child is never signalled. Construct only via [`Guarded::spawn`].
 pub struct Guarded {
-    child: Child,
+    child: std::sync::Mutex<Child>,
 }
 
 impl Guarded {
@@ -61,22 +61,24 @@ impl Guarded {
         }
         command.process_group(0);
         Self {
-            child: command.spawn().expect("the capyctl binary starts"),
+            child: std::sync::Mutex::new(command.spawn().expect("the capyctl binary starts")),
         }
     }
 
     pub fn id(&self) -> u32 {
-        self.child.id()
+        self.child.lock().unwrap_or_else(|e| e.into_inner()).id()
     }
 
     pub fn child(&mut self) -> &mut Child {
-        &mut self.child
+        self.child.get_mut().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Send `signal` to the role process itself (not its group).
     pub fn signal(&self, signal: i32) {
-        unsafe {
-            libc::kill(self.child.id() as i32, signal);
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pid) = live_pid(&mut child) {
+            // SAFETY: no other guard user can reap the checked child here.
+            unsafe { libc::kill(pid, signal) };
         }
     }
 
@@ -85,7 +87,7 @@ impl Guarded {
     pub fn exit_within(&mut self, within: Duration, what: &str) -> ExitStatus {
         let deadline = Instant::now() + within;
         loop {
-            if let Some(status) = self.child.try_wait().unwrap() {
+            if let Some(status) = self.child().try_wait().unwrap() {
                 return status;
             }
             assert!(
@@ -97,16 +99,26 @@ impl Guarded {
     }
 }
 
+/// `Child::id()` still returns the original number after wait/try_wait. The
+/// child handle, not that number or a new occupant of it, is the authority.
+fn live_pid(child: &mut Child) -> Option<libc::pid_t> {
+    let pid = libc::pid_t::try_from(child.id()).ok()?;
+    (pid > 1 && matches!(child.try_wait(), Ok(None))).then_some(pid)
+}
+
 impl Drop for Guarded {
     fn drop(&mut self) {
-        // The group id is the child's pid (process_group(0)). A pid cannot be
-        // reused while a process group of that id still has members, so this
-        // reaches only the role's own group.
-        unsafe {
-            libc::killpg(self.child.id() as i32, libc::SIGKILL);
+        let child = self.child();
+        if let Some(pid) = live_pid(child) {
+            // An exited-but-unreaped child still pins its PID. If the role
+            // changed groups, kill only the owned child, never its new group.
+            if unsafe { libc::getpgid(pid) } == pid {
+                unsafe { libc::killpg(pid, libc::SIGKILL) };
+            } else {
+                let _ = child.kill();
+            }
+            let _ = child.wait();
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 
