@@ -42,6 +42,8 @@ reqwest.workspace = true
 futures.workspace = true
 async-trait = { workspace = true }
 subtle = "2"
+# Bounded streaming gzip decompression for strict interpreter/tool and native archives (ADR 0044).
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [build-dependencies]
 sha2 = { workspace = true }
