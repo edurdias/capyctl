@@ -51,11 +51,32 @@ impl Drop for Scope {
 /// Read-only delegation prerequisites for inert previews. Execution verifies
 /// actual child creation and every limit through `delegated_parent` again.
 pub fn delegation_available() -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    let Some(path) = current_parent() else {
-        return false;
+    delegated_candidates()
+        .into_iter()
+        .any(|path| candidate_delegatable(&path))
+}
+pub fn delegated_parent() -> Option<PathBuf> {
+    let limits = Limits {
+        memory: 64 << 20,
+        swap: 0,
+        cpus: 1,
+        timeout: 1,
+        disk: 1,
+        processes: 16,
     };
-    let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+    for path in delegated_candidates() {
+        if !candidate_delegatable(&path) {
+            continue;
+        }
+        let probe = format!("probe-{}", ulid::Ulid::new());
+        if Scope::create(&path, &probe, &limits).is_ok() {
+            return Some(path);
+        }
+    }
+    None
+}
+fn candidate_delegatable(path: &Path) -> bool {
+    let Ok(name) = CString::new(path.as_os_str().as_bytes()) else {
         return false;
     };
     if unsafe { libc::access(name.as_ptr(), libc::W_OK | libc::X_OK) } != 0 {
@@ -70,18 +91,37 @@ pub fn delegation_available() -> bool {
         && path.join("cgroup.kill").exists()
         && path.join("memory.swap.max").exists()
 }
-pub fn delegated_parent() -> Option<PathBuf> {
-    let path = current_parent()?;
-    let probe = format!("probe-{}", ulid::Ulid::new());
-    let limits = Limits {
-        memory: 64 << 20,
-        swap: 0,
-        cpus: 1,
-        timeout: 1,
-        disk: 1,
-        processes: 16,
+fn delegated_candidates() -> Vec<PathBuf> {
+    let Some(self_cgroup) = current_parent() else {
+        return Vec::new();
     };
-    Scope::create(&path, &probe, &limits).ok().map(|_| path)
+    delegated_candidates_for(&self_cgroup, Path::new("/sys/fs/cgroup"))
+}
+fn is_systemd_unit_name(name: &std::ffi::OsStr) -> bool {
+    let text = name.to_string_lossy();
+    text.ends_with(".service") || text.ends_with(".scope") || text.ends_with(".slice")
+}
+fn delegated_candidates_for(self_cgroup: &Path, root: &Path) -> Vec<PathBuf> {
+    let mut out = vec![self_cgroup.to_path_buf()];
+    // Under Linux cgroup v2's no-internal-process rule, a running process in a
+    // delegated unit lives inside a leaf subgroup (such as systemd's
+    // `Delegate=yes` + `DelegateSubgroup=...`) whose own `cgroup.subtree_control`
+    // is empty; worker scopes are siblings beneath the immediate parent
+    // delegated directory. Never step out of a `.service`/`.scope` into a `.slice`.
+    let self_is_subgroup = self_cgroup
+        .file_name()
+        .is_some_and(|name| !is_systemd_unit_name(name));
+    if self_is_subgroup {
+        if let Some(parent) = self_cgroup.parent() {
+            let parent_is_slice = parent
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().ends_with(".slice"));
+            if parent != root && parent.starts_with(root) && !parent_is_slice {
+                out.push(parent.to_path_buf());
+            }
+        }
+    }
+    out
 }
 pub fn headroom(reserve: u64, charges: u64, requested: u64, observed: Option<u64>) -> Result<()> {
     let available = match observed {
@@ -310,6 +350,27 @@ impl OwnedScope {
         if expected.ino() != observed.ino() || expected.dev() != observed.dev() {
             return Err(Error::refuse("cgroup_ownership_unknown"));
         }
+        // Linux cgroupfs forbids unprivileged cgroup directory renames
+        // (`EINVAL` for RENAME_NOREPLACE, `EPERM` without CAP_SYS_ADMIN).
+        // On real cgroup2, `unlinkat(..., AT_REMOVEDIR)` through the held
+        // delegated parent atomically refuses populated scopes (`EBUSY`).
+        if is_cgroup2(&self.parent) {
+            if self.populated()? {
+                return Err(Error::refuse("cgroup_ownership_unknown"));
+            }
+            // SAFETY: held parent descriptor and NUL-terminated name remain live.
+            if unsafe {
+                libc::unlinkat(
+                    self.parent.as_raw_fd(),
+                    self.name.as_ptr(),
+                    libc::AT_REMOVEDIR,
+                )
+            } != 0
+            {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            return Ok(());
+        }
         // Move to a unique name, then recheck the moved inode: replacing the
         // original name between comparison and rename must never cause us to
         // remove an unverified scope. An unsuccessful attempt restores it.
@@ -363,6 +424,19 @@ impl OwnedScope {
         }
         result
     }
+}
+
+fn is_cgroup2(dir: &File) -> bool {
+    // SAFETY: `statfs` is plain C data; `fstatfs` reads only from the live fd.
+    let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatfs(dir.as_raw_fd(), &mut stat) } != 0 {
+        return false;
+    }
+    #[allow(clippy::unnecessary_cast)]
+    let f_type = stat.f_type as u64;
+    #[allow(clippy::unnecessary_cast)]
+    let magic = libc::CGROUP2_SUPER_MAGIC as u64;
+    f_type == magic
 }
 
 fn scope_file(parent: &File, name: &CStr, flags: libc::c_int) -> Result<File> {
@@ -482,6 +556,34 @@ mod tests {
             .remove_empty()
             .unwrap();
         assert!(!scope.path.exists());
+    }
+
+    #[test] // T57: subgroup sibling lookup never escapes a systemd unit into a slice.
+    fn delegated_candidates_include_parent_only_for_leaf_subgroups() {
+        let root = Path::new("/sys/fs/cgroup");
+        assert_eq!(
+            delegated_candidates_for(
+                Path::new("/sys/fs/cgroup/system.slice/capyctl-standalone.service/agent"),
+                root,
+            ),
+            vec![
+                PathBuf::from("/sys/fs/cgroup/system.slice/capyctl-standalone.service/agent"),
+                PathBuf::from("/sys/fs/cgroup/system.slice/capyctl-standalone.service"),
+            ]
+        );
+        assert_eq!(
+            delegated_candidates_for(
+                Path::new("/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/foo.scope"),
+                root,
+            ),
+            vec![PathBuf::from(
+                "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/foo.scope"
+            )]
+        );
+        assert_eq!(
+            delegated_candidates_for(Path::new("/sys/fs/cgroup/system.slice/agent"), root),
+            vec![PathBuf::from("/sys/fs/cgroup/system.slice/agent")]
+        );
     }
 
     #[test] // T57: ordinary directories cannot impersonate cgroup.kill support.
