@@ -58,7 +58,7 @@ _EXPLICIT = {
         "lora_modules": PATH, "speculative_config": SPECULATIVE, "generation_config": PATH,
         "allowed_local_media_path": PATH, "hf_config_path": PATH,
         "kv_transfer_config": EGRESS,
-        "kv_events_config": EGRESS, "load_format": EGRESS,
+        "kv_events_config": EGRESS, "ec_events_config": EGRESS, "load_format": EGRESS,
         "allowed_media_domains": EGRESS, "hf_token": EGRESS,
     },
     "sglang": {

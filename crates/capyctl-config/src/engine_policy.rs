@@ -140,6 +140,11 @@ pub const VLLM_RESERVED_FLAGS: &[&str] = &[
     "--headless-client-handshake-address",
     "--enable-extensible-kv-cache",
     "--checkpoint-prepare-on-startup",
+    // ADR 0018 amendment A6 / SPEC §8.2: 0.35.0 scale-out/tokens-only, S3
+    // tensor fetches, and cross-process multimodal SHM buffer naming stay owned.
+    "--tokens-only",
+    "--mm-tensor-refs-config",
+    "--mm-shm-cache-buffer-name",
     // ADR 0036 §2: CapyCTL renders `--runner pooling` on an embeddings
     // deployment and nothing on any other, so neither a chat deployment's
     // extra arguments nor an embeddings one's may choose the runner or the
@@ -870,6 +875,7 @@ const VLLM_SENSITIVE: &[(&str, Sensitivity)] = &[
     // ([`VLLM_TRACING_OPTIONS`]), not approval-gated.
     ("--kv-transfer-config", Sensitivity::ListenerOrEgress),
     ("--kv-events-config", Sensitivity::ListenerOrEgress),
+    ("--ec-events-config", Sensitivity::ListenerOrEgress),
     ("--load-format", Sensitivity::ListenerOrEgress),
     ("--allowed-media-domains", Sensitivity::ListenerOrEgress),
     ("--hf-token", Sensitivity::ListenerOrEgress),
@@ -1004,6 +1010,7 @@ const VLLM_SHAPED: &[&str] = &[
     "--compilation-config",
     "--diffusion-config",
     "--download-dir",
+    "--ec-events-config",
     "--ec-transfer-config",
     "--engram-config",
     "--eplb-config",

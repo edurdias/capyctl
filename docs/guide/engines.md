@@ -242,10 +242,10 @@ llama.cpp build shows `yes` for now ([llama.cpp](#llamacpp)). CapyCTL still runs
 not a [custom engine](#custom-engines): CapyCTL still knows its options. Give it its own
 name so it does not replace your main one.
 
-vLLM 0.33.0 and 0.34.0 have source-audited launch interfaces, but still show
-`CUSTOM yes` pending live qualification. The
+vLLM 0.33.0, 0.34.0 and 0.35.0 have source-audited launch interfaces, but still
+show `CUSTOM yes` pending live qualification. The
 `draft_lm_head_quantization` speculative-config key is admitted with named
-approval; upstream 0.33.0 and 0.34.0 accept it, while 0.32.0 does not.
+approval; upstream 0.33.0 to 0.35.0 accept it, while 0.32.0 does not.
 SGLang 0.5.22's recorded chat, deep-parking and decision runs justify its
 verified entry; this does not certify new embeddings combinations.
 CPU and Fake-engine tests are not qualification.
@@ -1498,11 +1498,10 @@ dependency constraints. First supply the matching CUDA toolkit and C++ compiler,
 `setuptools_scm>=8`, `grpcio==1.78.0`, `grpcio-tools==1.78.0` and `wheel`;
 preserve the engine's torch and dependency fingerprint throughout.
 
-There is **no normal dependency-resolved vLLM 0.34.0 / LMCache 0.5.8 recipe**:
+There is **no normal dependency-resolved vLLM 0.34.0 or 0.35.0 / LMCache 0.5.8 recipe**:
 LMCache still caps `opentelemetry-api` at 1.40.0, while vLLM needs at least
-1.45.1. The owner's 2026-12-01 release decision qualifies vLLM 0.34.0
-without LMCache; LMCache 0.5.8 is paired only with vLLM 0.33.0 and SGLang
-0.5.23. No test-only dependency exception applies. LMCache also
+1.45.1. Qualify vLLM 0.34.0 and 0.35.0 without LMCache; LMCache 0.5.8 is paired
+only with vLLM 0.33.0 and SGLang 0.5.23. No test-only dependency exception applies. LMCache also
 declares `opentelemetry-exporter-prometheus>=0.50b0,<=0.61b0` and
 `prometheus_client>=0.18.0,<=0.24.1`. Do not silently alter either package's
 declared bounds to make installation succeed.
@@ -1536,7 +1535,7 @@ the identity-backed salt, and both server key conversions. An old compatibility
 stub or a damaged new salt path cannot make it pass.
 For `deep` and `host_backed` parking it also checks that the engine preserves
 the external store. A recognized vLLM preserving path (introduced in
-0.34.0rc1 and retained in stable 0.34.0) accepts and forwards the sleep query parameter
+0.34.0rc1 and retained in stable 0.34.0 and 0.35.0) accepts and forwards the sleep query parameter
 `reset_connector=false`, drains pending stores and skips the external
 connector reset; CapyCTL sends that parameter only with active LMCache.
 SGLang's recognized non-clearing reset (0.5.23) ends sessions without
