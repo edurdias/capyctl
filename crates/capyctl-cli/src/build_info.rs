@@ -15,8 +15,17 @@
 use serde_json::{json, Value};
 
 /// The result of `capyctl version`: `commit` is null when the build recorded
-/// none.
+/// none, and `prerelease` is true when the version carries a SemVer prerelease
+/// suffix (such as `-dev` or `-rc.N`), distinguishing development and candidate
+/// builds from published releases (#383).
 pub fn json() -> Value {
+    let version = env!("CARGO_PKG_VERSION");
     let commit = option_env!("CAPYCTL_BUILD_COMMIT").filter(|commit| !commit.is_empty());
-    json!({"name": "capyctl", "version": env!("CARGO_PKG_VERSION"), "commit": commit})
+    let prerelease = version.contains('-');
+    json!({
+        "name": "capyctl",
+        "version": version,
+        "commit": commit,
+        "prerelease": prerelease,
+    })
 }

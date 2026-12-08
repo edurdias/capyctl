@@ -124,12 +124,23 @@ fn version_keeps_the_installer_line_and_adds_the_build_commit() {
     if let Some(commit) = recorded {
         assert!(stdout.contains(commit), "{stdout}");
     }
+    let prerelease = env!("CARGO_PKG_VERSION").contains('-');
+    assert_eq!(
+        stdout.contains("build: prerelease (not a published release)"),
+        prerelease,
+        "{stdout}"
+    );
 
     let json = run(dir.path(), &["version", "--json"]);
     assert!(json.status.success(), "{json:?}");
     let value: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
     assert_eq!(value["version"], env!("CARGO_PKG_VERSION"), "{value}");
     assert_eq!(value["commit"], serde_json::json!(recorded), "{value}");
+    assert_eq!(
+        value["prerelease"],
+        serde_json::json!(prerelease),
+        "{value}"
+    );
     // Nothing is created: the command reads no state.
     assert!(!dir.path().join("s").exists());
 }
