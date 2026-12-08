@@ -41,6 +41,9 @@ _ADMIN_ENV = "CAPYCTL_VLLM_ADMIN_KEY"
 # vLLM's own GUARDED_PREFIX set, plus the metrics the host agent scrapes.
 _INFERENCE_PREFIXES = ("/v1", "/v2", "/inference", "/cohere")
 _INFERENCE_EXACT = ("/metrics",)
+# ADR 0018 amendment A6 / T21: request-abort controls under `/inference` never
+# take the inference key when a distinct admin key is configured.
+_ADMIN_ONLY_PREFIXES = ("/inference/v1/abort_requests",)
 
 
 def _inference_path(path):
@@ -50,6 +53,9 @@ def _inference_path(path):
     segments = path.split("/")[1:]
     if any(segment in ("", ".", "..") for segment in segments[:-1]) or \
             (segments and segments[-1] in (".", "..")):
+        return False
+    if any(path == prefix or path.startswith(prefix + "/")
+           for prefix in _ADMIN_ONLY_PREFIXES):
         return False
     if path in _INFERENCE_EXACT:
         return True

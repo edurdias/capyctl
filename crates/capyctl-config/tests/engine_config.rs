@@ -683,6 +683,66 @@ fn vllm_0340_options_keep_owned_controls_closed() {
     }
 }
 
+// T14 T21 / ADR 0018 amendment A6: new 0.35 controls keep scale-out, S3 tensor
+// fetches, cross-process SHM naming and EC event publishing closed; ordinary
+// scheduler, LoRA and tokenizer tuning remain available.
+#[test]
+fn vllm_0350_options_keep_owned_controls_closed() {
+    for option in [
+        "--tokens-only",
+        "--no-tokens-only",
+        "--mm-tensor-refs-config",
+        "--mm-tensor-refs-config.s3_allowed_uri_prefix",
+        "--mm-shm-cache-buffer-name",
+        "--data-parallel-coordinator-startup-timeout-seconds",
+    ] {
+        let args = if option.contains("tokens-only") {
+            json!([option])
+        } else {
+            json!([option, "value"])
+        };
+        let (deployment, mut host) = with_extra_args("vllm", args);
+        host["runtime_profiles"]["local"]["security"]["approved_options"] = json!([option]);
+        let error = resolve_effective(&deployment, &host).unwrap_err();
+        assert!(
+            error.to_string().contains("reserved option"),
+            "{option}: {error}"
+        );
+    }
+    for args in [
+        json!(["--ec-events-config", r#"{"enable_ec_cache_events":true}"#]),
+        json!(["--ec-events", r#"{"enable_ec_cache_events":true}"#]),
+    ] {
+        let text = extra_args_error("vllm", args.clone());
+        assert!(text.contains("approved_options"), "{args}: {text}");
+    }
+    let (deployment, mut host) = with_extra_args(
+        "vllm",
+        json!(["--ec-events-config", r#"{"enable_ec_cache_events":true}"#]),
+    );
+    host["runtime_profiles"]["local"]["security"]["approved_options"] =
+        json!(["--ec-events-config"]);
+    resolve_effective(&deployment, &host).expect("explicitly approved ec-events-config");
+
+    for args in [
+        json!(["--async-scheduling-depth", "2"]),
+        json!(["--dbo-schedule", "balanced"]),
+        json!(["--enable-lora-embedding-modules"]),
+        json!(["--encoder-cache-size", "256"]),
+        json!(["--lora-split-k-reduction", "kernel"]),
+        json!(["--mamba-prefill-backend", "triton"]),
+        json!(["--masked-token-ids", "0"]),
+        json!(["--max-async-kv-loads-per-step", "4"]),
+        json!(["--max-expert-lora-rank", "16"]),
+        json!(["--pp-microbatch-min-tokens", "128"]),
+        json!(["--max-tokenize-tokens", "65536"]),
+        json!(["--mm-shm-cache-max-object-size-mb", "64"]),
+    ] {
+        let (deployment, host) = with_extra_args("vllm", args);
+        resolve_effective(&deployment, &host).expect("ordinary 0.35 engine tuning");
+    }
+}
+
 /// ADR 0037 §7 (owner decision 2026-10-27, question 7): the engines' tracing
 /// options are CapyCTL's; an approval that admitted `--otlp-traces-endpoint`
 /// before no longer does. Messages name the option, never the value.

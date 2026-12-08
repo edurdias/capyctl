@@ -430,3 +430,90 @@ and prefix-cache reuse; embeddings EM1–EM9 for any embeddings claim;
 decision readiness and `/v1/systemone` before any decision certification;
 and LMCache dependency resolution plus private-cache isolation/reuse,
 park/wake and cleanup rows before any new cache-combination claim.
+
+## Amendment A6: vLLM 0.35.0 source audit (2026-12-08)
+
+This is a source audit, not engine qualification (§1, SPEC §8.2, T21).
+The upstream tag examined was v0.35.0 (`4cc0dd4c`), compared against v0.34.0
+(`62d4bc3c`). Source was read without installing, importing or executing the
+engine. CPU and Fake-engine tests are not qualification.
+
+### Parser, guard and policy decisions
+
+Comparing `engine/arg_utils.py`, `entrypoints/common/cli_args.py` and the
+configuration dataclasses between 0.34.0 and 0.35.0:
+
+| Option | Policy | Reason |
+|---|---|---|
+| `--log-config-file` | removed upstream; stays reserved | Removed in 0.35.0 (#67679). Deploy-time validation still refuses it; `vllm_entry.py` moves `log_config_file` from unconditional `RESERVED` into `RESERVED_IF_DEFINED` while requiring at least one of `log_config_file` or `logging_config` to exist on the installed parser (`vllm_core` checks the same pair). |
+| `--enable-scale-out` | reserved; explicitly disabled | 0.35.0 defaults `enable_scale_out` to `VLLM_SERVER_DEV_MODE` (#66478). Parking launches set `VLLM_SERVER_DEV_MODE=1`, so `vllm_entry.py` appends the installed parser's negative switch (`--disable-scale-out` or `--no-enable-scale-out`) to the reserved block and fails closed if `enable_scale_out` resolves `True`. As defense in depth, `capyctl_vllm_guard.py` requires the admin key on `/inference/v1/abort_requests`. |
+| `--tokens-only` | reserved | Unconditionally registers scale-out endpoints (`/inference/v1/generate`, `/inference/v1/abort_requests`, `/render`, `/derender`) and disables OpenAI text detokenization. |
+| `--mm-tensor-refs-config` | reserved | Downloads client-referenced multimodal tensors from S3-compatible stores (`s3_allowed_uri_prefix`) and reserves unbudgeted server memory (#68477); requires scale-out or tokens-only. |
+| `--mm-shm-cache-buffer-name` | reserved | Names a POSIX shared-memory object in `/dev/shm` (#68900); keeping the per-process generated name avoids cross-deployment SHM collision. |
+| `--data-parallel-coordinator-startup-timeout-seconds` | reserved (family) | Already owned by the `--data-parallel-` / `data_parallel_` reserved family. |
+| `--ec-events-config` | sensitive (`ListenerOrEgress`) | Encoder-cache sibling of `--kv-events-config` (`PublisherConfig`, default `tcp://*:6558`, #67030); refused by default at deploy and launch time and requires explicit named host approval. |
+| `--async-scheduling-depth`, `--dbo-schedule`, `--enable-lora-embedding-modules`, `--encoder-cache-size`, `--lora-split-k-reduction`, `--mamba-prefill-backend`, `--masked-token-ids`, `--max-async-kv-loads-per-step`, `--max-expert-lora-rank`, `--pp-microbatch-min-tokens`, `--max-tokenize-tokens`, `--mm-shm-cache-max-object-size-mb` | ordinary | Scheduling, LoRA, kernel backend, tokenizer-cap and per-object size tuning; no listener, path, code-loading or ownership change. |
+
+Removed upstream flags `--mamba-cache-mode` (#63830) and
+`--disable-cascade-attn` (#68789) are not rendered by CapyCTL. The deprecated
+`grpc_server`, `api_server`, `run_batch` entrypoints (#66688) and `torchao`
+backend (#69066) are scheduled for removal in v0.37.0; CapyCTL launches through
+`vllm.entrypoints.cli.serve` (`ServeSubcommand`), not the deprecated entrypoints.
+
+### Speculation, cache, tracing and telemetry
+
+`SpeculativeConfig` adds `draft_enable_eplb`, `prefill_context_kv_only`,
+`resolved_draft_num_redundant_experts` and `subfolder`; CapyCTL's closed
+`SPECULATIVE_CONFIG_KEYS` allowlist stays unchanged (keeping `subfolder` refused).
+
+For LMCache sleep preservation (ADR 0034), 0.35.0 retains the full
+`reset_connector=false` drain-and-preserve chain across
+`entrypoints/serve/dev/sleep/api_router.py`, `v1/engine/async_llm.py`,
+`v1/engine/core_client.py`, `v1/engine/core.py` and
+`v1/core/sched/scheduler.py`, adding a `reset_mm_cache` parameter to
+`EngineCore._finish_pause`, `EngineCore._reset_caches` and
+`EngineCoreProc.pause_scheduler`. The shape check in `lmcache_install.rs`
+accepts both the 0.34 two-argument and 0.35 three-argument forwarding calls and
+continues to fail closed on any missing or mutated `reset_connector` check.
+
+`InstalledVllm` imports (`vllm.entrypoints.cli.serve`,
+`vllm.utils.argparse_utils.FlexibleArgumentParser`,
+`vllm.entrypoints.common.startup.cli_env_setup`), all deep-park dev routes
+(`/sleep`, `/wake_up`, `/is_sleeping`, `/collective_rpc`,
+`/reset_prefix_cache`), load gauges in `vllm/v1/metrics/loggers.py`, tracing
+imports in `vllm/tracing/otel.py`, and usage opt-outs in
+`vllm/usage/usage_lib.py` (`DO_NOT_TRACK`, `VLLM_DO_NOT_TRACK`,
+`VLLM_NO_USAGE_STATS`) are unchanged.
+
+### Changed defaults and installation constraints
+
+Default CUDA release wheels move from CUDA 13.0 to **CUDA 13.2.1** (#55387)
+with `torch==2.14.0`, `torchvision==0.29.2`, `torchaudio==2.11.1`,
+`torchcodec>=0.16`, `flashinfer-python==0.7.6.post1`,
+`nvidia-cutlass-dsl[cu13]==4.8.0`, `nvidia-cudnn-frontend>=1.33.0`, and
+`transformers>=5.16.1,<5.26.0`. Official Docker images switch from Python 3.12
+to Python 3.14 (#68457), while PyPI and GitHub release wheels remain
+`cp38-abi3` (`requires-python = ">=3.11,<3.15"`), so Python 3.12 virtual
+environments remain installable.
+
+`--renderer-num-workers` defaults to 4 for online serving (#69041); measure its
+memory and process overhead live on constrained hosts. Extensible KV cache
+allocator caps now lift and restore cleanly across sleep/wake
+(`release_physical`/`recommit`, #71851), which requires live verification on
+fraction-only parking launches.
+
+Common requirements still pin `opentelemetry-api`, `opentelemetry-sdk` and
+`opentelemetry-exporter-otlp` to `>= 1.45.1`. LMCache 0.5.8 (and 0.5.9 on PyPI)
+still caps `opentelemetry-api` at `<= 1.40.0`, so no normal dependency-resolved
+vLLM 0.35.0 / LMCache pairing exists. Qualify vLLM 0.35.0 without LMCache; do
+not bypass resolver bounds.
+
+### Verified set and remaining live gate
+
+`VERIFIED` stays vLLM 0.29.0–0.32.0; vLLM 0.35.0 remains `CUSTOM yes` until it
+clears the same live qualification checklist recorded in Amendment A5 (native
+startup and routed chat, key enforcement including scale-out disabled and
+`/inference/v1/abort_requests` admin-only, CUDA 13.2 driver/runtime checks on
+target hardware, explicit fraction/KV grants with repeated deep park/wake and
+extensible KV release/recommit, renderer-worker memory footprint, W8/per-request
+metrics and telemetry opt-outs, plus EM1–EM9 and decision probes for those APIs).
