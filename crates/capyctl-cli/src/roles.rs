@@ -2543,8 +2543,32 @@ async fn start_standalone_in(
     // ADR 0019 (upgrade of a generated policy): a machine whose shape changed
     // since the stored policy was generated gets its policy replaced here,
     // before it is published; charged engines are stopped with verified
-    // cleanup first and deployments are re-sized for the new shape.
-    let migration = crate::policy_migration::migrate(
+    // cleanup first, exited engine installations are reconciled through host
+    // exit proof (ADR 0044 §4), and deployments are re-sized for the new shape.
+    let reconcile_installers = engines.as_ref().map(|engines| {
+        let target = capyctl_agent::host_admin::Target {
+            role_document: path.clone(),
+            kind: capyctl_agent::host_admin::RoleKind::Standalone,
+            engines: engines.clone(),
+            state_dir: state_dir.to_path_buf(),
+            socket: state_dir.join(capyctl_agent::control_socket::SOCKET_NAME),
+        };
+        let host_id = declared_host.name.clone();
+        let owner = owner.clone();
+        let inspections = supervision.installer_inspections();
+        move || async move {
+            let transport =
+                crate::standalone_engines::install_transport_for(target, host_id.clone(), None);
+            capyctl_management::engine_install_dispatch::reconcile_charged_once(
+                owner,
+                host_id,
+                transport,
+                &inspections,
+            )
+            .await;
+        }
+    });
+    let migration = crate::policy_migration::migrate_with_installer_reconcile(
         &coordinator.commands(),
         configuration.as_ref(),
         // Issue 384: the migration's observations come from the start's own
@@ -2558,6 +2582,7 @@ async fn start_standalone_in(
         ),
         &declared_host,
         switch_drain_timeout + Duration::from_secs(60),
+        reconcile_installers,
     )
     .await?;
     // SPEC §10, ADR 0013 §8 (W10): one switcher for request-driven switching
