@@ -102,7 +102,7 @@ pub(crate) fn build_value(text: &str) -> Result<Value, ConfigError> {
 
 /// ADR 0044: untrusted install payloads have a depth bound before a Value
 /// (and its recursive destructor/deserializer) can become arbitrarily deep.
-pub(crate) fn build_bounded_value(text: &str, max_depth: usize) -> Result<Value, ConfigError> {
+pub fn build_bounded_value(text: &str, max_depth: usize) -> Result<Value, ConfigError> {
     build_located_depth(text, max_depth).map_err(|(error, _)| error)
 }
 
