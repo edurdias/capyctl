@@ -8,7 +8,7 @@
 //! **The launch-time check** is SPEC §8.1's probe by shape: it reads source
 //! text of the registered environment within bounds and executes nothing (no
 //! interpreter, no import). It passes when LMCache is 0.5.6 or a later 0.5.x
-//! release registered with the profile, its server entry point and the
+//! or 0.6.x release registered with the profile, its server entry point and the
 //! server options CapyCTL renders are declared (the eviction watermark and
 //! ratio included, ADR 0034 §4), the connector the engine needs is there,
 //! and `cache_salt` is threaded from the engine to LMCache's object keys. For

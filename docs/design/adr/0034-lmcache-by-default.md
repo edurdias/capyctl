@@ -1130,3 +1130,75 @@ clears the cache and 0.34.0 has incompatible dependencies. Qualify vLLM
 0.34.0 separately without LMCache. Record exact LMCache/engine/torch/build
 and dependency fingerprints. LC18 remains separately required before the
 restart-only transfer cutover; no audit or CPU test changes that gate.
+
+## Amendment A5 of 2026-12-08: LMCache 0.6.0rc1 source audit
+
+This is a source audit, not a live result. CPU and Fake-engine tests are not
+qualification. No verified or certified row is added. The compared release tags
+are [0.5.8](https://github.com/LMCache/LMCache/tree/v0.5.8)
+(`651617efcd556edf27387b646997869a2805fad2`) and
+[0.6.0rc1](https://github.com/LMCache/LMCache/tree/v0.6.0rc1)
+(`521ac9cd6b92926a92ae84e8b5d4ce5b7a63474e`, owner-approved 2026-12-08 for
+admitting `0.6.x` including `0.6.0rc1`). Source was read as data; no upstream
+package was installed, imported or executed.
+
+### OpenTelemetry dependency fix and wheel ABI
+
+0.6.0rc1 removes the `opentelemetry-api <= 1.40.0` cap from
+`requirements/common.txt`: it now declares `opentelemetry-api >= 1.20.0`,
+`opentelemetry-sdk >= 1.20.0`, `opentelemetry-exporter-otlp >= 1.20.0`, and
+`opentelemetry-exporter-prometheus >= 0.50b0`. Every runtime dependency
+intersects cleanly with both vLLM 0.34.0 and vLLM 0.35.0 (`torch == 2.14.0`,
+`transformers >= 5.16.1, < 5.26.0`, `huggingface_hub >= 2.0.0`,
+`prometheus_client >= 0.18.0, <= 0.24.1`, `protobuf >= 6.33.5, < 7`,
+`numpy <= 2.2.6` below Python 3.14 matching `numba == 0.65.0`'s `< 2.5`,
+`setuptools >= 78.1.1, < 81.0.0`, and `pyzmq >= 25.0.0`).
+
+PyPI and GitHub Releases publish `x86_64` and `aarch64` wheels for Python
+3.10–3.14 built against `torch == 2.14.0` on CUDA 13.0 (`cu130`). That matches
+vLLM 0.34.0 (`cu130`) directly; for vLLM 0.35.0 (whose default wheels moved to
+CUDA 13.2, `cu132`, same `torch == 2.14.0` and CUDA 13 major ABI), confirm
+native ops live or build LMCache from source with `--no-build-isolation`
+against vLLM's installed `torch` if any ABI mismatch appears. Never replace
+the engine's `torch` to fit a wheel.
+
+### Configuration, security, salt and cleanup deltas
+
+- **CLI & config:** `lmcache/v1/distributed/config.py`,
+  `lmcache/v1/mp_observability/config.py`, and `ExtraConfigDefault` in
+  `lmcache/integration/vllm/vllm_multi_process_adapter.py` have no added or
+  removed fields. `lmcache/v1/multiprocess/config.py` adds `--http-access-log`
+  and `--http-log-level` (passed to uvicorn in `http_server.py`) and removes
+  `--rocm-host-event-wait`. CapyCTL's fixed server argument vector and closed
+  engine config files remain unchanged.
+- **HTTP server:** `http_server.py` adds `ReconfigureInstanceMiddleware`
+  (`lmcache/v1/multiprocess/http_reconfigure.py`), scoped strictly to
+  `/reconfigure/*` for worker-incarnation checking. Loopback-only binding,
+  `/healthcheck`, `/metrics` (`lmcache_mp_event_bus_dropped_events`), and
+  `usage_context.py` (`LMCACHE_TRACK_USAGE=false`, `DO_NOT_TRACK=1`) are
+  unchanged.
+- **Salt & connectors:** `v1/common/custom_types.py` (`IPCCacheServerKey`),
+  `v1/distributed/api.py` (`ObjectKeyIdentity`, `ObjectKey`,
+  `ipc_key_to_object_keys`, `ipc_key_to_grouped_object_keys`), vLLM's
+  `LMCacheMPConnector` / `LMCacheMPRequestMetadata` / `ExtraConfigDefault`, and
+  SGLang's `UnifiedLMCacheMPConnector` retain every shape CapyCTL checks.
+- **Cleanup surfaces:** `lmcache/v1/platform/fd_channel.py`
+  (`lmcache_fd_<port>.sock`) and `lmcache/v1/platform/devices/cpu/shm.py`
+  (`lmcache_kv_<pid>_<n>`) keep the exact socket and CPU SHM naming cleaned by
+  `crates/capyctl-launchers/src/launch_shm.rs`.
+
+### Version gate and remaining live evidence
+
+`lmcache_version_supported` in `crates/capyctl-config/src/lmcache.rs` now
+admits `0.5.6+` (`0.5.x`) and `0.6.x` (including `0.6.0rc1`, parsed as
+`(0, 6, 0)`), while continuing to refuse releases below `0.5.6` and untested
+minor lines (`0.7.x`, `1.x`). Tagged `lmcache-0.6.0rc1` fixtures cover both
+vLLM 0.35.0 and SGLang 0.5.23 across `LmcacheDriven` (`restart_only`) and
+`EngineDriven` (`deep` / `host_backed`) modes, plus salt-loss mutations.
+
+The preserving vLLM 0.34.0 / 0.35.0 + LMCache 0.6.0rc1 arms are now
+dependency-unblocked for live qualification (`lmcache: auto` enables
+`restart_only` and reports `park_unqualified` for parking until live LC13–LC17
+rows qualify a tuple; `lmcache: required` runs uncertified with parking on the
+recognized preserving sleep chain). All live evidence listed in Amendment A4
+(LC13–LC18) remains owed before any certified row is added.

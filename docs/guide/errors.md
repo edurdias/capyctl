@@ -518,8 +518,9 @@ or its launch fails with `lmcache_unavailable:<reason>` (exit 5). The reasons:
   LMCache 0.5.6 there and register the engine again with `capyctl engine add`.
 - `not_registered`: LMCache was installed after the engine was registered.
   Register the engine again.
-- `version_unsupported`: LMCache below 0.5.6, or not a 0.5.x release.
-  Install 0.5.6 or a later 0.5.x release and register the engine again.
+- `version_unsupported`: LMCache below 0.5.6, or outside the 0.5.x and 0.6.x
+  lines. Install 0.5.6 or a later 0.5.x or 0.6.x release and register the
+  engine again.
 - `check_failed`: the launch-time check of the LMCache installation found
   something missing; the detail names it. Reinstall LMCache in the engine's
   environment and register the engine again.
