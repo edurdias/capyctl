@@ -6,11 +6,15 @@ running models on GPU machines they own.
 
 Current phase: 0.2.3 is the latest release, cut from `release/0.2`. Work on
 `main` is for 0.3.0 and need not match what a release binary supports.
-The core 0.2 features remain: web UI, embeddings, typed extraction, tracing,
-LMCache sleep support and fixed memory shares. Live qualification is still
-pending; CPU and Fake-engine tests are not qualification. TensorRT-LLM was
-removed for 0.3.0 (owner decision 2026-12-03). Keep its saved profiles
-readable and removable; do not reinstate a launch path. Only the owner publishes releases.
+Engine installation, desktop permissions, named inference keys, harness
+set-up (Pi and omp), the vLLM and SGLang offline switches and pre-launch
+source check, and the removal of TensorRT-LLM have merged there. The kernel
+build phase, held start, files-level engine isolation, the admission check
+and bundles are for 0.4.0.
+Live qualification of the core 0.2 features is still incomplete; CPU and
+Fake-engine tests are not qualification. TensorRT-LLM was removed for 0.3.0
+(owner decision 2026-12-03). Keep its saved profiles readable and removable;
+do not reinstate a launch path. Only the owner publishes releases.
 
 This file is the working agreement for every contributor, human or coding agent.
 
@@ -110,6 +114,13 @@ Installer changes also run `scripts/test-install.sh`; packaging changes run
 One owned-state test spawns a child process that reports a nested summary; the
 distinct test total excludes that duplicate.
 
+A test may signal only a process or process group it started. Before sending
+any signal, validate that the PID or group ID is an integer greater than 1 and
+still belongs to that test. On a shared workstation, run process fixtures
+only in a private PID namespace with its own `/proc`
+(`bwrap --unshare-pid --proc /proc`). If that isolation is unavailable there,
+skip those fixtures.
+
 **CPU and Fake-engine tests are not qualification.** Passing tests never establish
 that a native engine recipe works. Say so explicitly in any status claim.
 
@@ -117,8 +128,10 @@ GitHub Actions runs CPU checks and site checks once the repository is public;
 all workflows skip execution while it is private. Local verification remains
 required when hosted checks have not run. The manual release workflow builds
 and verifies both Linux architectures and uploads artifacts; it never publishes.
-See `docs/operations/releasing.md`. Work on a branch and open a PR against `main`;
-never push to `main` directly. Never publish a GitHub release; the owner publishes.
+See `docs/operations/releasing.md`. Land fixes on `main` by pull request first.
+For a patch, backport the fix by pull request to the corresponding release
+branch and tag the tested commit on that branch. Never push directly to
+`main` or a release branch. Only the owner publishes releases.
 
 ## Hard constraints
 
@@ -132,6 +145,9 @@ never push to `main` directly. Never publish a GitHub release; the owner publish
   above (no new environments beyond the listed exceptions) still apply to the lab
   hosts.
 - Measurements require an idle host; the owner's work takes precedence.
+- Before stopping a lab host's serving software, tell everyone else using the
+  hosts. Stop it only briefly and on only one host at a time. Restore service
+  before stopping the other host. Never stop a maintainer's laptop node.
 - Never touch anything under ~/capyctl-extract* on either host. This standing
   restriction on live qualification work does not revoke the separately approved
   extraction work recorded below.
@@ -142,7 +158,7 @@ never push to `main` directly. Never publish a GitHub release; the owner publish
   may start by itself, so every live run keeps a guard against GPU processes it
   did not start. A live run isolates its model-source store as well as its state.
 - Do not change engine environments, drivers, or reboot hosts. The engine virtual
-  environments and historical approvals (list updated 2026-12-02):
+  environments and historical approvals (list updated 2026-12-04):
   - both hosts: SGLang 0.5.21, SGLang 0.5.22 (approved 2026-10-17, for decision
     models), vLLM 0.30.0, TensorFold 0.6.5 and TensorFold 0.6.6
     (on host B, each TensorFold venv is a byte-identical copy of host A's, made with
@@ -229,6 +245,28 @@ never push to `main` directly. Never publish a GitHub release; the owner publish
     multilingual E5. sentencepiece 0.2.1 is pinned within the allowed range
     because 0.2.3 requires newer protobuf than those requirements allow.
     Conversion only, not an engine;
+  - host A, approved and made 2026-12-04, for qualifying Qwen/Qwen4-35B-A3B
+    recipes: llama.cpp 1.1.0+74e7f44 (commit
+    74e7f44650e264c311e777cd894e24f9847dc050, CUDA architecture 121a-real);
+    SGLang 0.0.0.dev1+gb69214f35 (PR #55182, commit
+    b69214f35e86050e9e7663fefb0836c2b630b323, Python 3.12.3, torch
+    2.14.1+cu130); and vLLM 0.1.dev1+gdae9b505a (PR #71659, commit
+    dae9b505a388eb8ba63e7304ce0dc82ba9e1ed14, Python 3.12.14, torch
+    2.14.0+cu130), with checksum-verified elfutils 0.192 built inside its
+    venv. Both Python environments keep their Rust toolchains and build caches
+    inside the venv. Their upstream torch-pinned cuSPARSELt 0.8.1 wheel has
+    the same invalid platform tag that `pip check` reports in the Inkling and
+    SGLang 0.5.23 environments. The owner accepted that metadata as-is on
+    2026-12-04. Model downloads and qualification use a private directory
+    separate from the serving node's store. Build, version, import and file
+    integrity checks are not live qualification. Those builds left the
+    existing installations, system packages and serving node unchanged.
+    The first live llama.cpp check later that day did not qualify the recipe:
+    with and without the draft head, the model refused to echo literal control
+    markers supplied as user data. The test state was removed; the private
+    CapyCTL 0.2.1 installation prefix and the evidence directory were kept.
+    Across three stops the node was unavailable for about 34 minutes in total.
+    The node and both original models were back in service after the session;
   - host A, approved 2026-12-01, not yet made: ~/clairic-venv, a fresh
     environment for certifying Clairic extraction models as custom engines.
     Runtime dependencies may be adjusted as needed to load the runtime, with
@@ -324,8 +362,29 @@ never push to `main` directly. Never publish a GitHub release; the owner publish
     (~/llmcompressor-venv), a builder only, never registered or run as an engine;
   - maintainers' local machines with a 16 GB GPU, approved 2026-11-21: SGLang 0.5.22
     in a home-directory venv (~/sglang-0.5.22-venv), for qualifying 16 GB recipes,
-    with any other GPU workload on that machine stopped while testing;
+    with other GPU work paused. Never stop the laptop's serving node. If it
+    has a model resident, use another idle host for measurements;
   - earlier, still allowed: SGLang 0.5.20 on both hosts and vLLM 0.29 on host B;
+  - historical H100 PCIe 80 GB rentals, 2026-12-03 to 2026-12-04 (UTC):
+    the reboot checks for #302 used CapyCTL 0.1.12 and 0.2.1, a fresh x86_64
+    SGLang 0.5.21 installation and Qwen3-0.6B. With the accepted revision
+    unchanged across a reboot, two starts failed on 0.1.12; reapplying the
+    document recovered. On 0.2.1 the first start succeeded without reapplying.
+    This checks that setup, not the original laptop or unified-memory recipes.
+    The machines and all session installations were deleted;
+  - historical H100 PCIe rentals, 2026-12-04 (UTC): the offline checks for
+    #371 used CapyCTL 0.2.1, SGLang 0.5.21 and vLLM 0.32.0 with a complete
+    local Qwen3-0.6B snapshot. Both engines served authenticated chat with
+    outbound networking denied. SGLang did not receive the two offline
+    switches, so this did not qualify them. A separate managed installation
+    of SGLang 0.5.21 failed. The dependency check with an explicit cuda-tile
+    1.6.0rc5 wheel did not establish a working SGLang installation. The
+    rental machines and everything installed on them were deleted;
+  - historical rental with one NVIDIA A40 (46,068 MiB reported), 2026-12-04
+    (UTC): the 0.2.2 CLI was installed to check role startup when a discrete
+    GPU reading failed and when it recovered. No model was deployed. The test
+    state and the machine were deleted. None of these December sessions
+    authorizes another rental;
   - historical rented discrete-GPU session (owner approval 2026-11-11),
     scoped to a session that is over; this records history and authorizes
     nothing new: fresh vLLM 0.34.0rc1 and a separate LMCache 0.5.7 copy built
