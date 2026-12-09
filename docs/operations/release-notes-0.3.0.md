@@ -66,15 +66,25 @@ pre-launch source completeness checks for vLLM and SGLang, broader Linux glibc
     discrete-GPU start without pre-waking `nvidia-smi`, and ran strict packaging
     verification (`CAPYCTL_VERIFY_STRICT=1 scripts/verify-packaging.sh`, 120/120
     installer checks, `glibc 2.34` floor) on both `x86_64` and `aarch64` (GB10).
+  - **OpenCode (`opencode 1.19.6`) harness, on the 0.3.0 release binary:** on
+    2026-12-09 the `aarch64` 0.3.0 archive (`75da757c`) was installed with
+    `install.sh` on one GB10 unified-memory host, where it started a registered
+    llama.cpp `0.7.0+620d222` build with Qwen3-4B Q4_K_M (GGUF) at 40,960
+    tokens of context and served an authenticated chat completion. `capyctl
+    opencode` then passed `scripts/live/harness/check.py` end-to-end there: key
+    creation, the exact challenge nonce returned through OpenCode (7,254 input
+    tokens, finish reason `stop`), router-selection log match, key revocation
+    (HTTP 401) and byte-exact restoration of `opencode.json`. This is one
+    prompt on one engine and one model; it is the only live check run on a
+    binary built from the release commit.
 - **What is NOT yet verified live (and must not be treated as qualified).**
   CPU and Fake-engine tests are not native engine qualification:
-  - **`capyctl opencode` (`opencode 1.18.33`):** real streaming turn 1 returned
-    the exact challenge nonce and `--remove` preserves `opencode.json`
-    byte-for-byte once `"$schema"` is present, but OpenCode's ~15,100-token
-    default prompt triggered OpenCode's auto-compaction loop at 16,384 and
-    24,576 context (`limit.output = floor(context/2)`); a full end-to-end
-    `check.py` pass on a deployment with >30,000 context remains owed before
-    claiming OpenCode as live-qualified.
+  - **`capyctl opencode` at small context windows:** with `opencode 1.18.33`,
+    whose default prompt measured about 15,100 tokens, OpenCode entered its
+    auto-compaction loop on deployments with 16,384 and 24,576 tokens of
+    context (`limit.output = floor(context/2)`). Small windows were not
+    retried with `opencode 1.19.6`. A tool-call round trip and a parked-model
+    wake through OpenCode were not checked either.
   - **Further engine-installer qualification rows:** cold source/JIT builds,
     reconnect, cancellation, upgrade/rollback, and non-x86-64 installs remain
     owed.
