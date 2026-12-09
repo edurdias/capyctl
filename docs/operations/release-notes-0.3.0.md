@@ -1,23 +1,19 @@
-# CapyCTL 0.3.0-rc.1
+# CapyCTL 0.3.0
 
-CapyCTL 0.3.0-rc.1 is the first release candidate for the 0.3 line. It adds
-confirmed engine installation jobs, local desktop permissions, named inference
-keys, agent harness setup commands (`capyctl pi`, `capyctl omp`, `capyctl opencode`),
-unconditional offline model-loading switches and pre-launch source completeness
-checks for vLLM and SGLang, broader Linux glibc 2.35 compatibility, and removes
-the built-in TensorRT-LLM launch path.
+CapyCTL 0.3.0 adds confirmed engine installation jobs, local desktop
+permissions, named inference keys, agent harness setup commands (`capyctl pi`,
+`capyctl omp`, `capyctl opencode`), vLLM 0.35.0 / LMCache 0.6.x / SGLang 1.0.0
+launch compatibility audits, unconditional offline model-loading switches and
+pre-launch source completeness checks for vLLM and SGLang, broader Linux glibc
+2.35 compatibility, and removes the built-in TensorRT-LLM launch path.
 
-This is a **prerelease** (`capyctl version` reports `"prerelease": true` and
-`build: prerelease (not a published release)`). The installer does not select
-release candidates unless named explicitly (`--version v0.3.0-rc.1`).
+## Remarks for people upgrading to 0.3.0
 
-## Remarks for people trying 0.3.0-rc.1
-
-- **Back up stopped role state before upgrading.** 0.3.0-rc.1 advances the
-  store schema from stamp 66 (0.2.0–0.2.3) to **stamp 70** (`capyctl preflight
+- **Back up stopped role state before upgrading.** 0.3.0 advances the store
+  schema from stamp 66 (0.2.0–0.2.3) to **stamp 70** (`capyctl preflight
   --state-dir DIRECTORY --role standalone --json` reports `binary.store_max: 70`).
-  Once opened by 0.3.0-rc.1, a store cannot be reopened by any 0.2.x binary;
-  rollback requires the pre-upgrade backup.
+  Once opened by 0.3.0, a store cannot be reopened by any 0.2.x binary; rollback
+  requires the pre-upgrade backup.
 - **TensorRT-LLM is removed.** Saved TensorRT-LLM deployments remain readable
   and removable so existing stores keep opening, but starting, switching to, or
   activating a retired TensorRT-LLM revision is refused with
@@ -30,10 +26,13 @@ release candidates unless named explicitly (`--version v0.3.0-rc.1`).
   hour; memory caps require delegated cgroup-v2 controls (otherwise parallelism
   is capped at two jobs and builds can exhaust host memory). A model start is
   not held back by a running installation job on a small machine.
-- **What was verified live before this release candidate.** On 2026-12-09, a
-  `0.3.0-dev` build (`4161b196`) ran live on one x86-64 discrete-GPU laptop
-  (NVIDIA GeForce RTX 4090 Laptop GPU, 16 GiB VRAM) against real engines with
-  isolated state and model files:
+- **What was verified live before this release.** On 2026-12-09, `0.3.0-dev`
+  (`4161b196`) and the installed `v0.3.0-rc.1` (`c9e1e9e2`) release binary
+  (differing from 0.3.0 only in version string, `sglang-100-audit.md` folding,
+  and these notes) ran live on one x86-64 discrete-GPU laptop (NVIDIA GeForce
+  RTX 4090 Laptop GPU, 16 GiB VRAM) against real engines with isolated state and
+  model files, plus strict packaging verification on both `x86_64` and `aarch64`
+  (GB10):
   - **Engine installation (Stage D):** previewed under delegated cgroup-v2
     limits (`memory_enforcement: cgroup_v2`), confirmed and installed
     `vllm==0.35.0` (201 packages, 98,756 manifest entries, 14.3 GB), verified
@@ -50,41 +49,38 @@ release candidates unless named explicitly (`--version v0.3.0-rc.1`).
     12,289 MiB to 603 MiB), woke it via the grant (restored to 12,217 MiB),
     verified authenticated chat after wake (30.8 ms TTFT, 62.7 tok/s), revoked
     the grant, and verified `desktop status` exited 3 (`unauthenticated`).
-  - **Pi harness (`pi 0.84.4`):** passed `scripts/live/harness/check.py`
-    end-to-end against real `vllm 0.35.0` (`qwen3-4b-vllm`, 16,384 context),
-    including key creation, challenge nonce verification, router-selection log
-    match, key revocation (HTTP 401), and byte-exact settings restoration.
-  - **Offline model loading (`#371`):** both `vllm` and `sglang` refused an
-    incomplete local model directory (missing tokenizer) before launching any
-    engine with `source_incomplete:tokenizer`; complete-source `vllm 0.35.0`
-    started and served authenticated chat inside `bwrap --unshare-net` with
-    outbound IP and DNS denied (`ENETUNREACH` / `EAI_AGAIN`).
+  - **Pi (`pi 0.84.4`) and omp (`omp/19.4.5`) harnesses:** both passed
+    `scripts/live/harness/check.py` end-to-end against real `vllm 0.35.0`
+    (`qwen3-4b-vllm`, 16,384 context), including key creation, challenge nonce
+    verification, router-selection log match, key revocation (HTTP 401), and
+    byte-exact settings restoration (`omp` verified on the installed
+    `v0.3.0-rc.1` release binary).
+  - **Offline model loading (`#371`):** both `vllm 0.35.0` and `sglang 0.5.22`
+    refused an incomplete local model directory (missing tokenizer) before
+    launching any engine with `source_incomplete:tokenizer`, and both started
+    Ready and served authenticated chat inside `bwrap --unshare-net` with
+    outbound IP and DNS denied (`ENETUNREACH` / `EAI_AGAIN`; `vllm 0.35.0` 21.0
+    ms TTFT / 64.6 tok/s; `sglang 0.5.22` 54.2 tok/s on installed `v0.3.0-rc.1`).
+  - **Discrete-GPU idle start (`#447`) and release install (`install.sh`):**
+    installed `v0.3.0-rc.1` from its archive via `install.sh`, confirmed idle
+    discrete-GPU start without pre-waking `nvidia-smi`, and ran strict packaging
+    verification (`CAPYCTL_VERIFY_STRICT=1 scripts/verify-packaging.sh`, 120/120
+    installer checks, `glibc 2.34` floor) on both `x86_64` and `aarch64` (GB10).
 - **What is NOT yet verified live (and must not be treated as qualified).**
-  CPU and Fake-engine tests are not native engine qualification. The following
-  live checks remain before promoting 0.3.0 final:
-  - **`capyctl omp` (`omp/19.4.5`):** live testing caught `omp` sending
-    top-level `preserve_thinking: true` on Qwen-named local models; fixed by
-    pinning `compat.thinkingFormat: "openai"`, verified against `omp`'s
-    captured HTTP payloads and unit/integration tests, but the live end-to-end
-    `check.py` re-check against a real engine is still owed.
+  CPU and Fake-engine tests are not native engine qualification:
   - **`capyctl opencode` (`opencode 1.18.33`):** real streaming turn 1 returned
     the exact challenge nonce and `--remove` preserves `opencode.json`
     byte-for-byte once `"$schema"` is present, but OpenCode's ~15,100-token
     default prompt triggered OpenCode's auto-compaction loop at 16,384 and
     24,576 context (`limit.output = floor(context/2)`); a full end-to-end
-    `check.py` pass on a deployment with >30,000 context remains owed.
-  - **Offline `sglang` complete-source run (`#371`):** pre-launch refusal on an
-    incomplete source passed; complete-source offline `sglang` under
-    `bwrap --unshare-net` remains to be run cleanly on an idle GPU with
-    `runtime/` under an owner-only directory.
-  - **Discrete-GPU idle D3cold start fix:** sampling the GPU before host memory
-    during live admission is unit-tested; a live idle-GPU re-check remains owed.
+    `check.py` pass on a deployment with >30,000 context remains owed before
+    claiming OpenCode as live-qualified.
   - **Further engine-installer qualification rows:** cold source/JIT builds,
     reconnect, cancellation, upgrade/rollback, and non-x86-64 installs remain
-    owed; vLLM 0.35.0 and LMCache 0.6.0rc1 remain pending full live
-    qualification rows (LC13–LC18).
-  - **ARM64 (`aarch64`) release packaging verification on GB10:** run after the
-    release build produces the `v0.3.0-rc.1` archives.
+    owed.
+  - **New engine versions:** vLLM 0.35.0, LMCache 0.6.0rc1 (`LC13–LC18`), and
+    SGLang 1.0.0 remain `CUSTOM yes` pending their full live qualification
+    checklists.
 - **What to report.** File issues with `capyctl version --json`, host OS and
   glibc version, GPU model, and redacted command/log output.
 
@@ -98,6 +94,15 @@ release candidates unless named explicitly (`--version v0.3.0-rc.1`).
 - **Accept gzip-compressed `.tar.gz` archives in strict and native-archive installs.** Locked interpreter/tool payloads and `native_archive` artifacts now accept gzip-compressed POSIX tar archives with regular-file/directory restrictions, expansion limits, trailer verification, and a 64:1 decompression-ratio cap.
 - **vLLM 0.35.0 launch compatibility and policy audit.** CapyCTL now launches vLLM 0.35.0 after upstream removed `--log-config-file`, explicitly disables `--enable-scale-out` when parking launches set `VLLM_SERVER_DEV_MODE=1`, requires the admin key on `/inference/v1/abort_requests`, reserves `--tokens-only`, `--mm-tensor-refs-config` and `--mm-shm-cache-buffer-name`, gates `--ec-events-config` behind explicit host approval, and recognizes 0.35.0's updated sleep-preservation chain.
 - **LMCache 0.6.x (including 0.6.0rc1) support for vLLM 0.34.0 and 0.35.0.** CapyCTL now accepts LMCache 0.6.x releases (including `0.6.0rc1`, which lifts the upstream `opentelemetry-api <= 1.40.0` cap that blocked vLLM 0.34.0 and 0.35.0) alongside 0.5.6+ on the 0.5.x line, retaining all launch-time `cache_salt`, transfer-mode, and sleep-preservation shape checks. Live qualification (LC13–LC18) remains pending before adding certified parking rows.
+- **SGLang 1.0.0 launch compatibility and policy audit.** CapyCTL now launches
+  and observes SGLang 1.0.0 after upstream removed `--tool-call-parser qwen25`
+  (switching Qwen3/Qwen3.5 auto-selection to `qwen`, supported from 0.5.20
+  onward) and `enable_dp_attention` (checking `attn_dp_size == 1` in park
+  observation), pins `allow_local_media_files=False` and `kda_dwdp_size=None`,
+  owns `SGLANG_ADMIN_API_KEY`, gates `--allowed-media-domains`,
+  `--engram-config` and `--moe-ascend-ops-config` behind explicit host
+  approval, and verifies SGLang 1.0.0's LMCache sleep-preservation shape.
+  SGLang 1.0.0 remains `CUSTOM yes` pending live qualification.
 
 ## Controller
 

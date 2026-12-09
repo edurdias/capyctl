@@ -1,8 +1,100 @@
 # Current implementation and launch status
 
+## 0.3.0 preparation and completed v0.3.0-rc.1 live verification — 2026-12-09 (branch `prep/0.3.0`)
+
+- **Version and notes:** Bumped workspace version (`Cargo.toml`, `Cargo.lock`, `web/package.json`, `web/package-lock.json`) from `0.3.0-rc.1` to `0.3.0`, renamed `release-notes-0.3.0-rc.1.md` to [release-notes-0.3.0.md](../operations/release-notes-0.3.0.md), and folded `docs/changes/sglang-100-audit.md` via `scripts/assemble-changes.sh 0.3.0`.
+- **Additional live checks passed on 2026-12-09 (installed `v0.3.0-rc.1` `c9e1e9e2` release tarball on x86-64 RTX 4090 Laptop 16 GiB, isolated prefix/state/models, serving node paused during checks and resumed afterward):**
+  - **Install from draft (`releasing.md` Step 5):** `install.sh --version v0.3.0-rc.1` verified `sha256:c8496d96...` and installed `capyctl 0.3.0-rc.1` (`commit c9e1e9e2`, `prerelease: true`).
+  - **Discrete-GPU idle start (`#447`):** `qwen3-4b-vllm` (`vllm 0.35.0`, 16,384 context) started Ready without pre-waking `nvidia-smi`.
+  - **`capyctl omp` (`#448`, `omp/19.4.5`):** Passed `scripts/live/harness/check.py` end-to-end against real `vllm 0.35.0` (`capyctl_request_id: 01M9DYWAJNT8BZN88S29W9AZKX`, `revoked_key_refused: true`, `unrelated_settings_restored: true`).
+  - **Offline `sglang 0.5.22` (`#371`):** Started Ready inside `bwrap --unshare-net` (outbound `1.1.1.1:443` `ENETUNREACH` and `huggingface.co` `EAI_AGAIN`) and served authenticated chat (`OFFLINE_SGLANG`, 54.2 tok/s). Closed `#371`.
+  - **Dual-arch strict packaging verification (`v0.3.0-rc.1`):** `CAPYCTL_VERIFY_STRICT=1 scripts/verify-packaging.sh` passed with zero skips on both `x86_64` (laptop) and `aarch64` (Host A GB10, CPU-only; 120/120 installer checks, `glibc 2.34` floor).
+- **Still pending live qualification (explicit in `0.3.0` remarks):** `capyctl opencode` full `check.py` pass at >30,000 context, remaining engine-installer rows (cold builds, reconnect, cancellation, upgrade/rollback, non-x86-64 installs), and full vLLM 0.35.0 / LMCache 0.6.0rc1 (`LC13–LC18`) / SGLang 1.0.0 qualification checklists. CPU and Fake-engine tests are not native qualification.
+
+## SGLang 1.0.0 source audit and launch compatibility — 2026-12-09 (branch `audit/sglang-1.0.0`)
+
+Audited upstream SGLang `v1.0.0` (`168f85b3`) against CapyCTL's launch boundary,
+parser auto-selection, park observation, startup guards, option/environment
+policy and LMCache sleep-preservation check (ADR 0018 amendment A7, ADR 0017 §2,
+ADR 0024, ADR 0034, SPEC §8.2, T14/T21/T22/T45), keeping the change
+self-contained and schema-free for backport to `release/0.2`.
+
+- **Removed `--tool-call-parser qwen25` (#51074):** updated Qwen3 and Qwen3.5
+  JSON tool-call auto-selection in `crates/capyctl-config/src/parsers.rs` from
+  `qwen25` to `qwen` (`qwen` aliases `Qwen25Detector` from SGLang 0.5.20
+  onward, while 1.0.0 rejects `qwen25` in both CLI parsing and
+  `ServerArgs.resolve_once()`).
+- **Removed `enable_dp_attention` in park observation (#51074):** updated
+  `runtime/sglang_saver_residency.py` (`topology`) and
+  `runtime/sglang_scheduler_observer.py` (`_topology`) to accept
+  `attn_dp_size == 1` when `enable_dp_attention` is absent and fail closed if
+  neither attention-DP field is declared (and check `kda_dwdp_size is None`
+  when declared). Updated `dp_attention` in
+  `crates/capyctl-agent/src/native_execution.rs` to also recognize
+  `attn_dp_size > 1` and `--attn-dp-size` / `--attention-data-parallel-size`.
+- **New 1.0.0 option and environment policy:** pinned
+  `allow_local_media_files=False` (SGLang 1.0.0 enables local filesystem /
+  `file://` client media reads by default) and `kda_dwdp_size=None` in
+  `runtime/sglang_server_args.py` (`_RESERVED_VERSIONED`), reserved
+  `--allow-local-media-files`, `--no-allow-local-media-files` and
+  `--kda-dwdp-size` in `crates/capyctl-config/src/engine_policy.rs`, classified
+  `--allowed-media-domains` as `ListenerOrEgress` in both Rust and Python
+  (matching vLLM), added `--engram-config` and `--moe-ascend-ops-config` to
+  `SGLANG_SHAPED`, and added `SGLANG_ADMIN_API_KEY` to `OWNED_NAMES` in
+  `crates/capyctl-config/src/engine_env.rs` and the preimport refusal in
+  `runtime/sglang_startup_guards.py`. Verified that admin route auth
+  (`auth_levels.json`), control response shapes, `SGLANG_RUST_SERVER=0`,
+  capability probe shapes and tracing imports remain compatible.
+- **LMCache fixtures and tests:** added verbatim `sglang-1.0.0` LMCache
+  fixtures (`memory.py`, `registry.py`, `lmcache_unified_radix_cache.py`) and
+  regression tests in `crates/capyctl-agent/tests/lmcache_install.rs`, plus
+  Rust and Python tests covering parser selection, 1.0.0 option/env policy,
+  `ServerArgs` pinning, startup guards and park observation topology.
+- **v020 live harness support:** added checksum-pinned `sglang==1.0.0` PyPI
+  `cp312` (`x86_64`/`aarch64`) wheel metadata and `sglang_wheel()` in
+  `scripts/live/v020/release_pins.py`, admitted SGLang `1.0.0` with LMCache
+  `0.5.8` and `0.6.0rc1`, added `P3-sglang100`, `P3-decisions-sglang100`,
+  `SGLANG_100` aliases and `LMCACHE_SGLANG_100` preserving-arm selection, fixed
+  a `/proc/<pid>` `ESRCH` (`ProcessLookupError`) race in
+  `scripts/live/matrix/signal_owned.py` hit during JIT kernel compilation, and
+  added `scripts/live/v020` unit tests.
+- **Initial discrete-GPU live qualification (RTX 4090 Laptop GPU, 16 GiB VRAM,
+  `Qwen3-4B-Instruct`, `~/sglang-1.0.0-venv` without LMCache):**
+  - `P3-sglang100` (`v020.py --only P3-sglang100 run`) **passed**: registered
+    `1.0.0` (`capabilities_missing: []`), resolved `allow_local_media_files=False`,
+    `kda_dwdp_size=None`, `attn_dp_size=1`, `enable_dp_attention=False` and
+    auto-selected Qwen3 tool-call parser `qwen` (`model_family`), startup peak
+    `14.33 GiB` GPU / `2.10 GiB` system, collected and SSE chat HTTP 200, live
+    `attn_dp_size == 1` saver observation (`outcome: observed`), deep park to
+    `1.53 GiB` GPU residue (`~12.80 GiB` freed) with retained PIDs, `3.55 s`
+    deep wake with passing completion canary (`mismatch_operation_id: null`,
+    journal `restored`) and post-wake HTTP 200 chat, verified stop and clean
+    `/dev/shm`.
+  - Additional live checks on `host_backed` startup (`11,522 MiB` GPU awake)
+    verified structured `qwen` tool calling (`get_weather`, HTTP 200),
+    prefix-cache reuse (`cached_tokens: 606 / 613`), `SGLANG_RUST_SERVER=0` on
+    the spawned scheduler, `SGLANG_PLUGINS=capyctl-loads-no-plugins` on the
+    parent process, and absence of `SGLANG_ADMIN_API_KEY` from process
+    environments.
+- **Docs:** added ADR 0018 amendment A7, recorded the laptop `~/sglang-1.0.0-venv`
+  approval in `AGENTS.md`, and updated
+  [engine-flags.md](../guide/engine-flags.md),
+  [engines.md](../guide/engines.md),
+  [install-engines.md](../guide/install-engines.md) and
+  [parking.md](../guide/parking.md).
+
+CPU and Fake-engine tests are not qualification. `VERIFIED` stays SGLang
+0.5.20–0.5.22; SGLang 1.0.0 remains `CUSTOM yes` pending the remaining live
+qualification checklist in ADR 0018 amendment A7 (repeated multi-cycle
+`host_backed` and `deep` park/wake with retried release/resume (#51398),
+unauthenticated route refusal and live `file://` media refusal assertions, W8
+gauges and OTLP tracing OT1–OT11, embeddings EM1–EM9, decision
+`P3-decisions-sglang100`, LMCache `LMCACHE_SGLANG_100` rows, and unified-memory
+`aarch64` qualification).
+
 ## 0.3.0-rc.1 preparation and live qualification session — 2026-12-09 (branch `prep/0.3.0-rc.1`)
 
-- **Version and notes:** Bumped workspace version (`Cargo.toml`, `Cargo.lock`, `web/package.json`, `web/package-lock.json`) from `0.3.0-dev` to `0.3.0-rc.1`, folded 46 pending `docs/changes/` files via `scripts/assemble-changes.sh 0.3.0-rc.1` into this runbook and [release-notes-0.3.0-rc.1.md](../operations/release-notes-0.3.0-rc.1.md), and updated [installer.md](../guide/installer.md) to reflect the Ubuntu 22.04 `glibc 2.35` release floor.
+- **Version and notes:** Bumped workspace version (`Cargo.toml`, `Cargo.lock`, `web/package.json`, `web/package-lock.json`) from `0.3.0-dev` to `0.3.0-rc.1`, folded 46 pending `docs/changes/` files via `scripts/assemble-changes.sh 0.3.0-rc.1` into this runbook and [release-notes-0.3.0.md](../operations/release-notes-0.3.0.md) (later finalized as `0.3.0`), and updated [installer.md](../guide/installer.md) to reflect the Ubuntu 22.04 `glibc 2.35` release floor.
 - **Live checks passed on 2026-12-09 (`0.3.0-dev` `4161b196`, x86-64 RTX 4090 Laptop 16 GiB, isolated state and model files, host serving software paused during checks and resumed afterward):**
   - **Engine installation (Stage D):** Previewed under delegated user cgroup-v2 (`memory_enforcement: cgroup_v2`), confirmed and installed `vllm==0.35.0` (201 packages, 98,756 manifest entries, 14.3 GB), verified receipt via `capyctl engine add` (`vllm-installed`), deployed and served authenticated chat (`qwen3-4b-installed`, 18.4 ms TTFT, 64.6 tok/s), removed profile, previewed uninstall (112,880 entries, 14.0 GB), and confirmed receipt-owned removal (`disk_bytes: 0`, directory deleted).
   - **Desktop permissions:** Authorized `--scope operate` grant, parked `qwen3-4b-vllm` (`vllm 0.35.0`; GPU memory 12,289 MiB → 603 MiB), woke via grant (603 MiB → 12,217 MiB), verified authenticated chat after wake (30.8 ms TTFT, 62.7 tok/s), revoked grant, and confirmed `desktop status` refused with exit 3 (`unauthenticated`).
