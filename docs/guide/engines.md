@@ -225,7 +225,7 @@ such an installation with the same code, including one named
 with `--sglang-bin` or `local_engine`. An enrolled host refuses it too toward
 a 0.2.0 server. Toward an older server the engine starts and fails at once with
 `engine_import_failed`, without ending the control session. Reinstall SGLang without
-`-e` ([Install an engine](install-engines.md#sglang-0523)).
+`-e` ([Install an engine](install-engines.md#sglang-100-or-0523)).
 
 That output is from a first run, before CapyCTL was started: the engine is saved
 and used from the first start. If CapyCTL is running, it uses the engine at once
