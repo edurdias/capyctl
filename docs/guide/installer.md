@@ -16,7 +16,7 @@ curl -fsSL https://edurdias.github.io/capyctl/install.sh | sh -s -- --version v<
 
 ## The C library check
 
-The release binaries are built for glibc 2.39 or newer. After it has verified
+The release binaries are built for glibc 2.35 or newer. After it has verified
 the download and before it places any file, the installer reads your C library
 from `getconf GNU_LIBC_VERSION` (or `ldd --version` when that gives no answer)
 and compares it with the versions the release records. It has three outcomes:
@@ -25,13 +25,13 @@ and compares it with the versions the release records. It has three outcomes:
   system's loader would refuse to start it, or the system is not glibc
   (Alpine and other musl systems). Nothing is installed, and the message names
   both versions, for example `this machine has glibc 2.31, and capyctl <version>
-  needs glibc 2.39 or newer; refusing to install`.
+  needs glibc 2.35 or newer; refusing to install`.
 - **Warning, installed.** Your glibc is older than the release was built for but
-  new enough to start it, for example glibc 2.35 with an x86-64 release whose
-  binary refers to a glibc 2.39 function only weakly. The loader then prints
-  ``weak version `GLIBC_2.39' not found`` each time you run `capyctl`. This
-  is not a supported setup; use glibc 2.39 or newer.
-- **Installed.** Your glibc is 2.39 or newer.
+  new enough to start it, for example an older C library with a release whose
+  binary refers to a newer glibc symbol only weakly. The loader then prints a
+  weak-version warning each time you run `capyctl`. This is not a supported
+  setup; use glibc 2.35 or newer.
+- **Installed.** Your glibc is 2.35 or newer.
 
 If neither `getconf` nor `ldd` answers, the installer says so and goes on.
 Releases before the check existed (0.2.1 and earlier) carry no versions to

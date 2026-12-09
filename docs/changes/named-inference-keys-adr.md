@@ -1,7 +1,0 @@
-# Status: Accepted named inference keys — 2026-12-04 (branch `docs/adr-named-inference-keys`)
-
-The owner accepted a simplified [ADR 0050](../design/adr/0050-named-inference-keys.md) on 2026-12-04, for 0.3.0: named inference keys that can be created and revoked, and a default key that always exists (created automatically on a fresh installation; the existing shared key becomes the default on upgrade and keeps working, with its file left as it is). The same actions are available from the command line, the web UI and the desktop app. There are no per-key quotas, model lists, request kinds or expiry. Revoking stops new requests with that key while accepted requests finish; there is no rotate command; a new key is shown once and stored as a fingerprint; a role has at most 16 keys; the default key can be revoked only while another key exists. The record rewrites the earlier proposal much shorter and keeps the security statements that still apply. ADR 0046's `manage` desktop scope now includes key management, so pull request 329 must follow this record. Nothing here is implemented.
-
-I follow AGENTS.md §Documentation rules: this pull request adds one change file and does not edit the runbook or release notes. The record cites SPEC §§10, 13.3, 14 and 16.5 and the T02/T03/T17/T19/T37 evidence a later implementation owes. This design has no failing-before/passing-after runtime claim. The site does not publish ADRs. CPU and Fake-engine tests are not qualification.
-
-# Release note: none

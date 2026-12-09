@@ -1,5 +1,807 @@
 # Current implementation and launch status
 
+## 0.3.0-rc.1 preparation and live qualification session — 2026-12-09 (branch `prep/0.3.0-rc.1`)
+
+- **Version and notes:** Bumped workspace version (`Cargo.toml`, `Cargo.lock`, `web/package.json`, `web/package-lock.json`) from `0.3.0-dev` to `0.3.0-rc.1`, folded 46 pending `docs/changes/` files via `scripts/assemble-changes.sh 0.3.0-rc.1` into this runbook and [release-notes-0.3.0-rc.1.md](../operations/release-notes-0.3.0-rc.1.md), and updated [installer.md](../guide/installer.md) to reflect the Ubuntu 22.04 `glibc 2.35` release floor.
+- **Live checks passed on 2026-12-09 (`0.3.0-dev` `4161b196`, x86-64 RTX 4090 Laptop 16 GiB, isolated state and model files, host serving software paused during checks and resumed afterward):**
+  - **Engine installation (Stage D):** Previewed under delegated user cgroup-v2 (`memory_enforcement: cgroup_v2`), confirmed and installed `vllm==0.35.0` (201 packages, 98,756 manifest entries, 14.3 GB), verified receipt via `capyctl engine add` (`vllm-installed`), deployed and served authenticated chat (`qwen3-4b-installed`, 18.4 ms TTFT, 64.6 tok/s), removed profile, previewed uninstall (112,880 entries, 14.0 GB), and confirmed receipt-owned removal (`disk_bytes: 0`, directory deleted).
+  - **Desktop permissions:** Authorized `--scope operate` grant, parked `qwen3-4b-vllm` (`vllm 0.35.0`; GPU memory 12,289 MiB → 603 MiB), woke via grant (603 MiB → 12,217 MiB), verified authenticated chat after wake (30.8 ms TTFT, 62.7 tok/s), revoked grant, and confirmed `desktop status` refused with exit 3 (`unauthenticated`).
+  - **Pi harness (`pi 0.84.4`):** Passed `scripts/live/harness/check.py` end-to-end against `vllm 0.35.0` (`qwen3-4b-vllm`, 16,384 context), including challenge nonce, router-selection log match, key revocation (HTTP 401), and byte-exact settings restoration.
+  - **Offline model loading (`#371`):** Both `vllm` and `sglang` refused an incomplete local source (missing tokenizer) before launching any engine with `source_incomplete:tokenizer`; complete-source `vllm 0.35.0` started and served authenticated chat inside `bwrap --unshare-net` with outbound IP and DNS denied (`ENETUNREACH` / `EAI_AGAIN`).
+- **Remaining before 0.3.0 final:** Live re-check of `capyctl omp` (`omp/19.4.5`, #448), `capyctl opencode` (`opencode 1.18.33`) at >30,000 context, offline `sglang` complete-source run inside `bwrap --unshare-net`, discrete-GPU D3cold idle start (#447), and ARM64 (`aarch64`) `verify-packaging.sh` check on a GB10 after the Release build workflow produces the `v0.3.0-rc.1` archives. CPU and Fake-engine tests are not native qualification.
+
+## Set omp compat.thinkingFormat to openai and harden live harness check — 2026-12-09 (branch `fix/omp-thinking-format-and-harness-check`)
+
+Caught live during 0.3.0 harness qualification against `vllm 0.35.0` (`qwen3-4b-vllm`):
+
+- **`capyctl omp` (`omp/19.4.5`):** For any Qwen-named model on a local OpenAI-compatible endpoint, `omp 19.4.5` defaults `compat.thinkingFormat` to `"qwen"` and emits top-level `preserve_thinking: true` (DashScope's non-OpenAI field), which CapyCTL's chat transport refuses with `400 request field 'preserve_thinking' is not accepted`. `capyctl omp` now writes `compat.thinkingFormat: "openai"` alongside `compat.supportsStore: false` (a transport setting, not inferred from model names, consistent with ADR 0052), and `edited()` detects explicit user changes to `thinkingFormat` while allowing older registrations without it to upgrade cleanly.
+- **`scripts/live/harness/check.py`:** Include `"$schema": "https://opencode.ai/config.json"` in the OpenCode fixture so `opencode models other --pure` does not rewrite `opencode.json` before `capyctl opencode` runs, and set `umask 022` / `0600` on isolated fixture files so callers with `umask 0002` do not trigger `harness_storage_unsafe`.
+- **Tests:** Updated `configure_refresh_and_remove` and added `omp_thinking_format_conflict_and_unmanaged_compat_preservation` in `crates/capyctl-cli/tests/harness_setup.rs`; `scripts/ci-local.sh --deep` passes.
+- CPU and Fake-engine tests are not qualification; live `omp` and `opencode` checks through a real engine are required before claiming them.
+
+## Sample discrete GPU before host memory during live admission — 2026-12-09 (branch `fix/observe-gpu-before-host-memory`)
+
+Caught live during 0.3.0 qualification on the discrete-GPU laptop: after the GPU idled into runtime power management (D3cold), the first `nvidia-smi` call took 2,024 ms (subsequent calls took 36 ms). Because `HostMemoryObservation::observe_sampled` read `/proc/meminfo` before calling the GPU sampler, the host memory observation was already older than the 2 s default `observation_ttl` when `nvidia-smi` returned, causing live admission to fail repeatedly with `stale resource observation` across backoff retries.
+
+- **Change:** `HostMemoryObservation::observe_sampled` now reads the GPU sampler before host memory and still collects process residency after both availability readings (preserving ADR 0007's availability-before-residency invariant and matching `observe_for_policy` from #384).
+- **Tests:** Added `observe_sampled_reads_gpu_before_host_memory_and_both_before_residency` in `crates/capyctl-cli/src/host_observation.rs`, failing before the fix and passing after; `scripts/ci-local.sh --deep` passes.
+- CPU and Fake-engine tests are not qualification; live re-check on a discrete-GPU laptop waking from idle remains to confirm the fix on hardware.
+
+## Development version string on main and prerelease marker in capyctl version — 2026-12-08 (branch `feat/dev-version-string`)
+
+Closes the code half of issue #383 (owner decision 2026-12-08; the site half merged in #393).
+
+- Bumped workspace version in `Cargo.toml` (and `Cargo.lock`, `web/package.json`, `web/package-lock.json`) from `0.2.1` to `0.3.0-dev` so builds from `main` never impersonate a published 0.2.x binary while carrying newer store migrations (stamp 67–70). After 0.3.0 cuts, `main` moves to `0.4.0-dev`.
+- Added `"prerelease": bool` to `capyctl version --json` (`build_info::json`) and a third text line `build: prerelease (not a published release)` in `capyctl version` whenever the package version carries a SemVer prerelease suffix, preserving line 1 (`capyctl <version>`, matching `--version`) and line 2 (`commit: <commit>`, verified by `scripts/verify-packaging.sh`).
+- Updated hardcoded N-1 version-skew fixtures in `crates/capyctl-controller/tests/version_skew.rs` and `crates/capyctl-controller/tests/live_profiles.rs` to derive `N-1` from `BINARY_VERSION` so future minor bumps do not stale them.
+
+Verification: `scripts/ci-local.sh --deep`. CPU and Fake-engine tests are not native engine qualification.
+
+## Bounded gzip decompression for strict interpreter, tool, and native archives — 2026-12-08 (branch `feat/strict-compressed-archives`)
+
+`capyctl-agent`'s `engine_install::archive::extract` now accepts gzip-compressed POSIX tar archives (`.tar.gz` / `.tgz`, detected via gzip magic bytes) in addition to uncompressed POSIX tar archives, using pure-Rust `flate2` (`rust_backend` / `miniz_oxide`, no C library dependencies).
+
+All existing ADR 0044 tar invariants remain enforced (regular files and directories only; no symlinks, hard links, special files, or extension headers; bounded entry count, path depth, and regular-file disk limit; no path traversal; cancellation and deadline checks inside streaming). Gzip decompression adds a 64:1 decompression-ratio cap (after a 1 MiB small-archive grace floor) refusing with `archive_compression_ratio`, drains trailing end-of-archive zero padding to EOF so gzip CRC32 and ISIZE trailers are verified (`corrupt_compressed_archive` / `truncated_archive`), and explicitly refuses unsupported compression formats (`xz`, `zstd`, `bzip2`) with `unsupported_archive_compression`.
+
+CPU and Fake-engine tests are not native engine qualification.
+
+## v020 live harness support for vLLM 0.35.0 and LMCache 0.6.0rc1 — 2026-12-08 (branch `live/v020-vllm035-lmcache060rc1`)
+
+Updated `scripts/live/v020/` to support live qualification of vLLM `0.35.0`
+(ADR 0018 amendment A6) and preserving-sleep vLLM `0.34.0`/`0.35.0` + LMCache
+`0.6.0rc1` (ADR 0034 amendment A5), and recorded the 2026-12-08 owner approval
+of the two local discrete-GPU laptop virtual environments (`~/vllm-0.35.0-venv`
+and `~/vllm-0.35.0-lmcache060rc1-venv`) in `AGENTS.md`:
+
+- **Checksum-pinned vLLM 0.35.0 & LMCache 0.6.0rc1 policy:** added PyPI
+  `x86_64` and `aarch64` wheel SHA-256 pins for `vllm==0.35.0` (`4cc0dd4c`) in
+  `scripts/live/v020/release_pins.py` and extended `validate_lmcache_packages`
+  to admit `lmcache==0.6.0rc1` with `vllm` `0.34.0`/`0.35.0` or `sglang`
+  `0.5.23`, while keeping the existing `0.5.8` refusal for `vllm 0.34.0`
+  unchanged.
+- **P3 and LC13–LC16 harness rows:** added `P3-vllm035` in
+  `scripts/live/v020/rows/engines.py` (with `lmcache: off`), added `VLLM_035`
+  aliases in `setup_selection.py` and `v020.py`, and unblocked the preserving
+  vLLM arm in `scripts/live/v020/rows/lmcache.py` whenever `LMCACHE_VLLM_035`
+  or `LMCACHE_VLLM_034` is supplied (retaining the explicit blocked arm when no
+  preserving vLLM environment is mapped).
+- **Discrete-GPU session `host_kv_limit`:** added optional `HOST_KV_LIMIT`
+  engine-file support in `scripts/live/v020/v020.py` (recorded in evidence) so
+  61 GiB discrete-GPU machines can run LC13–LC16's 8 GiB / 12 GiB private pools
+  per ADR 0034.
+- **Unit tests:** updated and ran `python3 -m unittest discover -s scripts/live/v020 -p 'test_*.py' -v`
+  covering the new 0.35.0 pins, 0.6.0rc1 package validation, `P3-vllm035`,
+  preserving `LMCACHE_VLLM_035` execution, and `HOST_KV_LIMIT` propagation.
+
+CPU, Fake-engine, install, import, and `engine add` checks are not
+qualification. Live qualification of vLLM `0.35.0` and LMCache `0.6.0rc1`
+remains owed once the target GPU host is idle.
+
+## Fix and verify cgroup-v2 delegation and strict confinement enforcement — 2026-12-08 (branch `fix/cgroup-v2-delegation-and-cleanup`)
+
+Running the three ignored engine-installation enforcement tests on a Linux host with delegated cgroup-v2 controls and `bwrap` uncovered and resolved three real-kernel bugs:
+
+1. **Leaf-subgroup delegation discovery (`crates/capyctl-agent/src/engine_install/limits.rs`):** Under Linux cgroup v2's no-internal-process rule, a running process's own cgroup (`/proc/self/cgroup`) cannot enable controllers in `cgroup.subtree_control`. `delegation_available()` and `delegated_parent()` now also check the immediate parent when the process runs in a leaf subgroup (such as systemd `Delegate=yes` + `DelegateSubgroup=...`), while refusing to step out of a `.service` or `.scope` unit into a `.slice`.
+2. **Real `cgroupfs` scope removal (`crates/capyctl-agent/src/engine_install/limits.rs`):** Linux `cgroupfs` rejects unprivileged `renameat2(..., RENAME_NOREPLACE)` (`EINVAL`) and `renameat2(..., 0)` (`EPERM`). `OwnedScope::remove_empty()` now checks `fstatfs` for `CGROUP2_SUPER_MAGIC` and removes verified empty cgroups directly through the held parent descriptor with `unlinkat(..., AT_REMOVEDIR)`, keeping the rename-then-recheck path on regular filesystems.
+3. **Read-only root in strict `bwrap` confinement (`crates/capyctl-agent/src/engine_install/inputs.rs`):** `confine()` now passes `--remount-ro /` so the sandbox's ephemeral root `tmpfs` is read-only outside `--tmpfs /tmp` and the explicitly writable build subdirectories, and `strict_scope_denies_network_and_outside_writes` places its fixture outside `/tmp` and checks both outside host paths and read-only journal paths.
+
+All three ignored enforcement tests (`delegated_scope_has_enforced_limits_when_available`, `cgroup_oom_stops_only_the_install_worker`, and `strict_scope_denies_network_and_outside_writes`) ran and passed inside a delegated user cgroup-v2 scope (`cpu memory pids`, `cgroup.kill`, and `bwrap`). CPU, Fake-engine, and confinement tests are not native engine qualification; live GPU engine installation remains owed.
+
+## Set up OpenCode as a coding agent — 2026-12-08 (branch `feat/harness-opencode`)
+
+Under [ADR 0052](../design/adr/0052-harness-setup.md), the CLI now supports `capyctl opencode` alongside `capyctl pi` and `capyctl omp`. It writes `provider.capyctl` (using `@ai-sdk/openai-compatible`, `options.baseURL`, a `{file:...}` reference to the private 0600 named-key file, and discovered chat routes with optional `limit.context` / `limit.output`) and optional top-level `model` in `opencode.json` under `OPENCODE_CONFIG_DIR` or `$XDG_CONFIG_HOME/opencode`. It refuses `opencode.jsonc` so comments are never stripped, preserves user edits, saves private 0600 backups on `--force`, and restores the original file on `--remove`. `scripts/live/harness/check.py` now also supports `opencode`.
+
+T73–T75 integration tests and unit tests for `scripts/live/harness/check.py` cover configure, refresh, conflicts, `--force`, single-file `--make-default` undo, `opencode.jsonc` refusal, and `OPENCODE_CONFIG_DIR`. OpenCode 1.18.33 was exercised locally against an isolated loopback server to confirm `{file:...}` secret resolution, `options.headers`, and `--format json` output; CPU and Fake-engine tests are not native engine qualification, and a live real-engine check via `scripts/live/harness/check.py opencode` is still required before claiming qualification.
+
+## Reconcile exited engine-installation charges before generated-policy migration — 2026-12-08 (branch `fix/policy-migration-install-charge`)
+
+Fixes the standalone startup interaction between generated resource-policy migration (ADR 0019) and retained engine-installation charges (ADR 0044 §4, SPEC §13.2).
+
+Previously, standalone ran `policy_migration::migrate` before `StandaloneAdmin::resume_installations` started. If the machine restarted or rebooted with a changed memory shape while a previous engine installation still held a store charge whose worker had already exited, `policy_migration::migrate` refused startup immediately without reconciling the host's installation record, leaving the operator unable to start the role to inspect or cancel that operation.
+
+- Added `capyctl_management::engine_install_dispatch::reconcile_charged_once`, which queries the host installer service once per memory-charged operation and settles only charges whose worker exit the host proves (`charged: false`); still-running or unverifiable (`outcome_unknown`) workers retain their charges untouched.
+- Extended `policy_migration::migrate_with_installer_reconcile` (wired in `crates/capyctl-cli/src/roles.rs`) to run that verified host reconciliation once when `migrate_generated_resource_policy` reports a retained installer charge, then re-check the store. If any installer charge still remains after reconciliation, startup still refuses policy replacement without releasing any memory.
+- Added regression tests covering both settled exited charges and retained live/uncertain charges (`reconcile_charged_once_settles_exited_build_and_retains_live_build`).
+
+CPU and Fake-engine tests are not native engine or hardware qualification.
+
+## Release binaries built on Ubuntu 22.04 (glibc 2.35 floor) — 2026-12-08 (branch `ci/release-ubuntu-22-04`)
+
+Owner decision 2026-12-08: build the 0.3.0 Linux x86-64 and ARM64 release archives on an older glibc base (Ubuntu 22.04 / glibc 2.35) so Ubuntu 22.04 and Debian 12 run both architectures dynamically without musl trade-offs.
+
+- Updated `.github/workflows/release-build.yml` to build both architectures on `ubuntu-22.04` and `ubuntu-22.04-arm`, and added a `Check glibc floor` step verifying that `BUILDINFO`'s `glibc_required` and `glibc_warns_below` are both at or below `2.35`.
+- Passed `--experimental_allow_proto3_optional` in `crates/capyctl-protocol/build.rs` so Ubuntu 22.04's `protoc 3.12.4` compiles proto3 `optional` fields (newer `protoc` releases accept the flag as a no-op).
+- Updated `README.md`, [Install](../guide/install.md#requirements) and [Operations install](../operations/install.md#the-c-library-the-binary-needs) to state the 0.3.0 glibc 2.35 requirement alongside the historical 0.2.x note.
+
+Verification: `scripts/ci-local.sh --deep` locally; the actual Ubuntu 22.04 / ARM64 runner build and `BUILDINFO` glibc check will be verified when the release workflow runs on GitHub Actions. CPU and Fake-engine tests are not native engine qualification.
+
+## LMCache 0.6.0rc1 source audit and 0.6.x admission — 2026-12-08 (branch `audit/lmcache-0.6.0rc1`)
+
+Audited upstream LMCache `v0.6.0rc1` (`521ac9cd`, owner-approved 2026-12-08)
+against CapyCTL's LMCache integration, source-shape checks, telemetry opt-outs,
+and SHM/FD-socket cleanup (ADR 0033 §1, ADR 0034 amendment A5, T45), keeping
+the change self-contained and schema-free for backport to `release/0.2`.
+
+- **OpenTelemetry conflict lifted upstream:** `v0.6.0rc1` removes the
+  `opentelemetry-api <= 1.40.0` cap (`opentelemetry-api >= 1.20.0`,
+  `opentelemetry-sdk >= 1.20.0`, `opentelemetry-exporter-otlp >= 1.20.0`), so
+  every runtime requirement intersects cleanly with vLLM 0.34.0 and 0.35.0
+  without downgrades or resolver overrides. PyPI wheels target `torch==2.14.0`
+  on CUDA 13.0 (`cu130`), matching vLLM 0.34.0 directly; on vLLM 0.35.0
+  (`cu132`), native ops must be verified live or built from source with
+  `--no-build-isolation` against vLLM's installed `torch`.
+- **Version gate widened to 0.6.x:** updated `lmcache_version_supported` in
+  `crates/capyctl-config/src/lmcache.rs` to admit `0.5.6+` (`0.5.x`) and
+  `0.6.x` (including `0.6.0rc1`, parsed as `(0, 6, 0)`), while continuing to
+  refuse releases below `0.5.6` and untested minor lines (`0.7.x`, `1.x`).
+- **Source-shape and cleanup audit:** verified server options
+  (`--http-access-log` and `--http-log-level` added, `--rocm-host-event-wait`
+  removed; distributed and observability configs unchanged), `usage_context.py`
+  unchanged, `ReconfigureInstanceMiddleware` scoped to `/reconfigure/*`,
+  `fd_channel.py` (`lmcache_fd_<port>.sock`) and `cpu/shm.py`
+  (`lmcache_kv_<pid>_<n>`) cleanup names unchanged, and every salt/connector
+  shape intact.
+- **Fixtures, tests and docs:** added verbatim `lmcache-0.6.0rc1` source
+  fixtures covering vLLM 0.35.0 and SGLang 0.5.23 across `LmcacheDriven` and
+  `EngineDriven` transfer modes plus salt-loss mutations, added ADR 0034
+  amendment A5, and updated the engine and error guides.
+
+CPU and Fake-engine tests are not qualification. No certified parking row is
+added; live LC13–LC18 qualification remains owed (under `lmcache: auto`,
+`restart_only` enables LMCache immediately while parking reports
+`park_unqualified`; `lmcache: required` runs uncertified with parking on the
+recognized preserving sleep chain).
+
+## Checkpoint sizing exact-copy safetensors exclusion — 2026-12-05 (branch `fix/checkpoint-sizing-exact-copies`)
+
+Implements the exact-copy checkpoint weight sizing rule for issue #332 (owner
+review decision on #332):
+
+- **Safetensors copy proof** (`capyctl-agent::checkpoint`; owner decision
+  2026-12-07 adds dtype and shape): parses `model.safetensors.index.json`
+  `weight_map` keys and values, and reads the bounded JSON header of each
+  shard the index names. A non-indexed `.safetensors` file is left out of
+  loader `weights_bytes` only when its own header (ignoring `__metadata__`)
+  holds at least one tensor and every tensor in it is named by the index with
+  the same dtype and shape in the indexed shard's header. Payload bytes are
+  not compared. Unprovable files stay counted: `mtp.safetensors`, whose
+  tensors are not in `weight_map`; non-safetensors files like
+  `metal/model.bin`; a file whose tensor differs in dtype or shape; any file
+  when the indexed shard's header cannot be read; and corrupted, truncated,
+  oversized, or empty-tensor safetensors headers.
+- **Safeguards** (`capyctl-config::engine_policy`, `capyctl-agent`,
+  `capyctl-controller`): only vLLM and SGLang use this rule. Even for them,
+  narrowing is disabled whenever any
+  `consolidated*.safetensors` file is present in the checkpoint, whenever a
+  declared draft model is present, or whenever any option in the closed
+  `WEIGHT_AFFECTING_OPTIONS` list (matched via `engine_policy::parse_options`
+  and `matches_name`, failing closed on unparseable arguments) is present in
+  profile or deployment `extra_args`. Canonical checkpoint digests and total
+  disk accounting (`total_bytes`, `entries`) always cover the full checkpoint.
+- **Status visibility** (`capyctl-protocol`, `capyctl-store`, `capyctl-cli`):
+  proven excluded files (count, total bytes, and bounded file list) are carried
+  in `CheckpointDigestEvidence.excluded_weight_files_json`, stored on
+  `checkpoint_digests`, exposed as `checkpoint_digest.excluded_weight_files` in
+  status JSON, and rendered in `capyctl status deployment` text output.
+- **Upgrade compatibility and shared gate rule** (`capyctl-config`,
+  `capyctl-protocol`, `capyctl-agent`, `capyctl-controller`, `capyctl-store`):
+  sizing, measurement, and launch gates share the same narrowing decision on
+  `CheckpointLocation` and `EffectiveDeployment`. `CheckpointDigestEvidence`
+  carries the verified `excluded_weight_bytes` count independently of the
+  4096-byte cap on `excluded_weight_files_json`. Revisions recorded before
+  narrowing existed (holding the un-narrowed total) continue to match on
+  re-measurement and at both remote and embedded launch gates.
+- **Verification**: unit and integration tests cover proven copies,
+  `mtp.safetensors`, non-safetensors files, `consolidated*.safetensors`,
+  weight-affecting options, malformed/empty headers, digest/total-byte
+  invariance, status persistence, and pre-narrowing re-measurement/launch even
+  when `excluded_weight_files_json` overflows 4096 bytes. CPU and Fake-engine
+  tests are not live qualification; live qualification with a multi-copy
+  checkpoint on a GPU host remains pending.
+
+## Test role process ownership — 2026-12-04 (branch `test/guard-process-signals`)
+
+I changed the CLI test guard to check its child handle before sending a signal. It signals a group only while its own running child still leads that group. Dropping a guard after the child was reaped used to signal the old group number. The T02/T37 regression keeps a second child in that group and checks it can exit normally after the guard drops. This changes only the test harness; no live engine check applies. CPU and Fake-engine tests are not qualification.
+
+## Preserve installer child exit statuses — 2026-12-04 (branch `fix/install-batch`)
+
+A live installation stopped with “No child processes” after pip printed its success message. The host had no recorded exit status for the command but marked the job failed and released its reservation. I registered installer commands with the role's orphan reaper at spawn, so only the installer waits for them (SPEC §13.2; ADR 0044 §4). A missing wait result is not a successful exit. Without an observed status, the worker reports an unknown outcome, retains the reservation and leaves the files for reconciliation.
+
+In an isolated process group, the unregistered child's owner got `ECHILD` after an orphan sweep. With registration, the same command returned its actual exit code of 1. The T57 tests sweep for orphans and repeatedly inspect and reconcile an installation during a multi-step build. They also cover a missing wait with and without a previously observed exit status. CPU and Fake-engine tests are not qualification; the native installation still needs a live rerun.
+
+## vLLM 0.35.0 source audit and launch compatibility — 2026-12-08 (branch `audit/vllm-0.35.0`)
+
+Audited upstream vLLM `v0.35.0` (`4cc0dd4c`) against CapyCTL's launch boundary,
+guard middleware, option policy and LMCache sleep-preservation check (ADR 0018
+amendment A6, ADR 0017 §2, ADR 0034, SPEC §8.2, T14/T21/T22/T45), keeping the
+change self-contained and schema-free for backport to `release/0.2`.
+
+- **Removed `--log-config-file` (#67679):** moved `log_config_file` from
+  unconditional `RESERVED` to `RESERVED_IF_DEFINED` in `runtime/vllm_entry.py`
+  while requiring at least one of `log_config_file` or `logging_config` in both
+  `vllm_entry.check_reserved` and `engine_capabilities.vllm_core`, so vLLM
+  0.35.0 launches and passes `core` probes while builds missing every logging
+  surface still fail closed. `--log-config-file` stays reserved at deploy time.
+- **`--enable-scale-out` default under `VLLM_SERVER_DEV_MODE` (#66478):**
+  `vllm_entry.py` now appends the installed parser's negative switch
+  (`--disable-scale-out` or `--no-enable-scale-out`) to the reserved block and
+  fails closed if `enable_scale_out` resolves `True`, keeping scale-out routes
+  off on parking launches that set `VLLM_SERVER_DEV_MODE=1`. As defense in
+  depth, `runtime/capyctl_vllm_guard.py` requires the admin key on
+  `/inference/v1/abort_requests`.
+- **New 0.35.0 option policy:** reserved `--tokens-only`,
+  `--mm-tensor-refs-config` (S3 multimodal tensor fetches) and
+  `--mm-shm-cache-buffer-name` (cross-process `/dev/shm` naming) in both Rust
+  (`VLLM_RESERVED_FLAGS`) and Python (`RESERVED_IF_PRESENT`); classified
+  `--ec-events-config` (ZMQ encoder-cache event publisher) as
+  `ListenerOrEgress` requiring explicit named host approval in both Rust
+  (`VLLM_SENSITIVE`, `VLLM_SHAPED`) and Python (`extra_args_policy.py`),
+  matching `--kv-events-config`. Kept ordinary 0.35.0 scheduling, LoRA,
+  tokenizer-cap and object-size flags available.
+- **LMCache sleep-preservation check:** updated `vllm_preserves_lmcache` in
+  `crates/capyctl-agent/src/lmcache_install.rs` to recognize vLLM 0.35.0's
+  `reset_mm_cache` argument on `EngineCore._finish_pause`,
+  `EngineCore._reset_caches` and `EngineCoreProc.pause_scheduler` alongside the
+  0.34.0 two-argument chain, backed by verbatim `vllm-0.35.0` fixtures. vLLM
+  0.35.0 still requires `opentelemetry-api >= 1.45.1`, which remains
+  incompatible with LMCache 0.5.8's `<= 1.40.0` cap.
+- **Docs and tests:** added ADR 0018 amendment A6, updated the engine guides
+  (including CUDA 13.2.1 default wheels and Python 3.11–3.14 wheel support),
+  and added Python and Rust regression tests covering 0.35.0 parsing, capability
+  probes, guard separation, option policy and sleep-chain shape checks.
+
+CPU and Fake-engine tests are not qualification. `VERIFIED` stays vLLM
+0.29.0–0.32.0; vLLM 0.35.0 remains `CUSTOM yes` pending the live qualification
+checklist in ADR 0018 amendments A5 and A6 (native startup, routed chat, key
+and scale-out enforcement, CUDA 13.2 runtime checks, deep park/wake with
+extensible KV release/recommit, renderer-worker memory footprint, W8/per-request
+metrics, telemetry opt-outs, and embeddings/decision checks).
+
+## December release scope and live-work rules — 2026-12-04 (branch `docs/agents-december-update`)
+
+I recorded the December release split in the working agreement. ADRs 0047–0049 and 0051 and their pending status entries now schedule held start, the admission check, the kernel build phase and files-level isolation for 0.4.0. The agreement also records the patch-release rule and the limits on stopping a serving node or signaling a process from a test.
+
+The environment list distinguishes the three approved Qwen4 builds from the December H100 and A40 rentals. The first live Qwen4 llama.cpp check did not qualify the recipe: both configurations refused the literal-marker request. The private CapyCTL 0.2.1 installation and the evidence remain on the lab host; the serving node and its original models were restored. The rental machines and their installations were deleted. Those entries authorize no new rental. CPU and Fake-engine tests are not qualification.
+
+## Remove installations with large receipts — 2026-12-04 (branch `fix/install-uninstall-inventory-bound`)
+
+A completed SGLang installation had 101,627 manifest entries. Its uninstall preview stopped at 100,000 and reported an unknown outcome even though it had deleted nothing. I aligned both walks with the receipt's one-million-entry ceiling (SPEC §15.3; ADR 0044 §5). The preview's time allowance scales with the inventory. Confirmed removal has no clock deadline. The host keeps the complete JSON inventory and sends its location and a bounded summary. Confirmation checks the inventory again and does not follow symlinks or cross filesystems.
+
+The T57 regression exercises preview and removal with 100,001 empty files and a link to an unrelated file. Before this fix, the preview failed with the old traversal error. CPU and Fake-engine tests are not qualification; the large native installation still needs a live uninstall check.
+
+I also kept the verified directory identity outside the installation. The host checks the device, inode and, when available, the directory's birth time. After an interruption, a new confirmation can remove the remaining files without releasing the charge or relying on a partly deleted job record.
+
+## Set up a coding agent with its own inference key — 2026-12-04 (branch `feat/harness-setup`)
+
+Under [ADR 0052](../design/adr/0052-harness-setup.md), the CLI can configure Pi and omp for a running role without starting either agent or any model. Each registration gets its own named inference key, or uses the key delivered by the role owner. The provider file contains a reference, not the secret. Set-up refuses conflicting edits unless the user requests a private backup and replacement. Status reads local files; refresh and removal are explicit. [Configure a coding agent](../guide/harnesses.md) covers these commands and their inverse.
+
+T73–T75 exercise both file formats in temporary homes, including discovery, forced replacement, private delivery, rollback and an older role. The first real-engine checks failed. On a standalone Fake role, both installed agents sent the unsupported `store` field and received HTTP 400. The provider now tells them to omit that field. CPU and Fake-engine tests are not qualification: both agents still need a successful real-engine prompt followed by removal and an independent revocation check. OpenCode is not implemented.
+
+## Check installation consent before reserving resources — 2026-12-04 (branch `fix/install-stale-before-accounting`)
+
+I fixed #397 so a changed description, patch or lock file requires a new preview even on a host with no room for the build (SPEC §14; ADR 0044 §§3–4). Before the fix, both a stale confirmation on a low-memory host and a valid confirmation with too little disk returned `engine_install_accounting`. T57/T58 now distinguish those cases: the stale request never reaches a capacity check or starts a job, and a shortage reports the requested bytes and the bytes the installer can use. Uncertain replies still retain their charges until the host confirms the outcome. CPU and Fake-engine tests are not qualification; native engine builds still need live qualification.
+
+If the host's last capacity check refuses the build, the operator can free that resource and confirm the same preview again. I kept the stricter confirmation check for mixed development builds: update the CLI, management role and agents together. Older unreleased agents reject the new input fields, and older unreleased CLIs do not classify the capacity refusal as exit 4. Management does not retry without the input identities.
+
+I also fixed the crash-recovery race exposed by T57. A reaped or zombie build leader no longer prevents cleanup when its group is empty. A surviving group member or unverifiable process identity still keeps the reservation.
+
+## The 0.2.3 llama.cpp CPU offload fix is already released — 2026-12-08 (branch `docs/release-notes-0.2.3-to-main`)
+
+The fix that `main` carried in `docs/changes/llamacpp-cpu-offload-gpu-bound.md` (issue 337, bounding explicitly budgeted discrete-GPU llama.cpp deployments with CPU weight offload by combined GPU and RAM allocation) shipped in 0.2.3 from `release/0.2` (tag `v0.2.3`). Its status entry is already in this runbook below, taken from the release branch, and the 0.2.3 notes are [release-notes-0.2.3.md](../operations/release-notes-0.2.3.md). I removed its change file from `main` so assembling the next minor does not present it as new or repeat its runbook entry, updated `AGENTS.md` to name 0.2.3 as the latest release, and synced the guide transcripts, upgrade command, release-notes link and installer version example to 0.2.3 (superseding the 0.2.2 example sync in pull request 399); this file carries the fix forward as already shipped, matching the 0.2.2 forward-sync and `docs/operations/releasing.md`.
+
+This is documentation only: no code, version, tag or release changes. CPU and Fake-engine tests are not qualification.
+
+## Refuse an incomplete local source for vLLM and SGLang — 2026-12-07 (branch `fix/refuse-incomplete-local-source`)
+
+For issue #371 and SPEC §13.3 (T67). vLLM and SGLang start with the Hub offline switches pinned, so a local model directory without a config or tokenizer file cannot fetch what it lacks. The owning host now refuses such a launch by name before it is accepted, journaled or started.
+
+The check (`capyctl_config::local_source`) runs only when the model path is an existing directory. It requires a config file (`config.json` or `params.json`) and one tokenizer vocabulary file (`tokenizer.json`, `tokenizer.model`, `tokenizer.model.v3`, `tekken.json`, `spiece.model`, `sentencepiece.bpe.model`, `vocab.json`, `vocab.txt`, `tiktoken.model` or `qwen.tiktoken`); `tokenizer_config.json` alone does not count. A draft model needs a config file and no tokenizer. vLLM's `--tokenizer` and `--hf-config-path` arguments lift the corresponding requirement; an argument that names an absolute path on the host is checked in its place and refused with the same code when the path is missing or is a directory without the file. The closed codes are `source_incomplete:config`, `source_incomplete:tokenizer` and `source_incomplete:draft_config`; none carries a path or a value.
+
+Where it runs:
+
+- A host agent's admission (`admit_launch_full`), right after the checkpoint is verified. Provisioning, a single launch and each group member's Launch all pass through it before the journal accepts anything, so the refusal is terminal: no key is stored, no ingress entry is registered and no claim is taken.
+- The standalone role's embedded host, in the checkpoint gate before Initialize, with the same codes.
+
+An earlier attempt checked inside the engine adapters, after the host had journaled the launch; a group Launch then waited out its deadline with `host effect remains unresolved`. That placement is not used.
+
+Version skew (ADR 0017): a server's set of refusal codes is closed, and an unknown code ends the host's session. The server now advertises `source_incomplete` in `SessionReady`; a host sends the new codes only to a server that does. Toward an older server the host still refuses at once, with the baseline `unauthorized`, and names the missing part in its role log; that server treats `unauthorized` as a refusal a retry may clear, so the start uses its retry budget before failing. An older host under a new server does not check, and the engine fails as it starts, as before.
+
+After such a refusal the operator adds the file and deploys again: the checkpoint digest covers every file in the directory, so the changed directory is a new measurement.
+
+Tests: the check's unit tests; an agent test that a launch missing a tokenizer is refused with the code at provisioning and at delivery and leaves no key, ingress entry, claim or journal record; a two-host session test that a vLLM and an SGLang group launch with the tokenizer missing are answered at once on every member; an embedded-gate test; the protocol's version-skew test; the diagnostics and CLI message tests. Fixtures whose local model directory held only `config.json` gained a tokenizer file.
+
+CPU and Fake-engine tests are not qualification. No live run was made: a native vLLM and a native SGLang launch from an incomplete source, and from a complete one with outbound networking denied, remain to be checked on a GPU host.
+
+## Patch releases are cut from release branches — 2026-12-03 (branch `docs/release-branch-workflow`)
+
+Owner decision, after 0.2.1: further 0.2.x patch releases come from the branch `release/0.2`, which was cut at the 0.2.1 release commit, while `main` moves to the next minor release. `docs/operations/releasing.md` now describes that workflow. This change edits documentation only; it does not bump a version, create a tag or release, or change any code or workflow.
+
+What the guide now says: the release line (`main`, or `release/<major>.<minor>`) is where each step happens, and the build is made from the exact tested tip of that line, with the workflow's head commit checked against it. Patch releases are fixed on `main` first and applied to the release branch with `cherry-pick -x`. Each backport and each preparation gets its own full run, because a release branch has hosted CI only once the workflow change that enables it is backported to that branch. A patch changes no migration, stamp or stored or wire format, because the store is forward-only and a binary refuses a store stamped newer than it knows; a `main` build can advance the schema and must not be pointed at a state directory that release binaries still need. Each patch has its own notes file, version and tag on the release branch. A patch for an older minor is published with `--latest=false` so the installer's default does not move. After publishing, the patch's notes go to `main` and the backported change files there are edited to say where they first shipped.
+
+I read `.github/workflows/release-build.yml` and checked it against a release branch. The workflow runs on `workflow_dispatch`, checks out the ref it was dispatched on and runs that ref's copy of the workflow file; `release/0.2` carries it, so `gh workflow run release-build.yml --ref release/0.2 -f rust_version=<pinned>` builds the branch tip. It does not verify that the ref is a release branch, and it prints the commit only in the run summary and `headSha`. Hosted CI on release branches: since this was written, `.github/workflows/ci.yml` on `main` lists `release/**` as well as `main`. A pull request runs the workflow file as it is on its own branch, so pull requests into a release branch still run no hosted Rust or web CI checks until that workflow change is backported to the branch (the guide says so and requires local runs; `.github/workflows/site.yml` likewise runs on `pull_request` for `release/*` once backported).
+
+Validation: `scripts/test-assemble-changes.sh` and `scripts/assemble-changes.sh --dry-run 0.3.0` with this change file. CPU and Fake-engine tests are not qualification; no live check applies to a documentation change.
+
+## Document compact engine policy JSON and cross-link safe state-directory rules — 2026-12-05 (branch `docs/policy-json-and-state-dir-links`)
+
+Resolved documentation issues #364 and #365:
+
+- Documented in [Engine options](../guide/engine-flags.md#saving-and-comparing-the-json-table) that `capyctl engine flags <family> [--version V] --format json` reads only the compiled policy tables without state, runtime or network access, emits deterministic output for fixed inputs, and uses its redirected/piped one-line compact form (not RFC 8785) as the supported saved-table form for byte comparison, with `jq -cS .` noted for key-only normalization without sorting arrays.
+- Clarified the ancestor safety rule in [Layout](../operations/install.md#layout) (group-write refuses, the sticky bit is not an exemption, and a private `0700` child under `/tmp` or `/var/tmp` does not cure its writable ancestor) and cross-linked it from [Files and state](../operations/configuration.md#files-and-state), [Standalone](../operations/install.md#standalone) and [Run on one machine](../guide/one-machine.md#2-start).
+
+Documentation-only change; no runtime behavior, permissions policy or tests changed.
+
+## Run CI on release branch pull requests and pushes — 2026-12-05 (branch `ci/release-branch-prs`)
+
+Updated `.github/workflows/ci.yml` so both `pull_request` and `push` triggers include `release/**` alongside `main`, matching the release-branch workflow, and aligned `.github/workflows/site.yml`'s `pull_request` branch glob from `release/*` to `release/**` (while keeping `push` scoped to `main` for Pages publication). Validated locally with `scripts/check-name.sh`, `scripts/test-assemble-changes.sh`, and `scripts/assemble-changes.sh --dry-run 0.3.0`. CPU and Fake-engine tests are not qualification; this change makes no engine claim.
+
+## Chat endpoint accepts OpenAI `store: false` as a no-op — 2026-12-05 (branch `fix/chat-openai-store-field`)
+
+Resolves issue #405: `POST /v1/chat/completions` now accepts the OpenAI `store`
+field when `false` (or `null`) as a no-op and strips it before forwarding to
+the engine, so common OpenAI-compatible clients that send `store: false` are
+not refused with HTTP 400. Sending `store: true` is refused before routing with
+HTTP 400 `unsupported_parameter` and a message naming `store` (CapyCTL does not
+store completions for retrieval), and non-boolean `store` values are refused
+with HTTP 400 `invalid_request`. Documented accepted, ignored and refused chat
+request fields in [Make a request](../guide/requests.md#request-fields).
+
+Tests added in `capyctl-adapters` (`request.rs`, `forward.rs`) and
+`capyctl-router` (`chat.rs`), and verified with `scripts/ci-local.sh`. CPU and
+Fake-engine tests are not native engine qualification; live verification against
+native engines remains separate.
+
+## Fix capyctl-cli integration tests under umask 002 — 2026-12-05 (branch `fix/cli-tests-umask-002`)
+
+Fixed pre-existing `umask 002` failures in `capyctl-cli` integration tests:
+
+- `crates/capyctl-cli/tests/support/mod.rs`: `safe_state_dir()` now explicitly sets mode `0o700` on the created `TempDir` (matching `isolated_home()`), so the controller lock ancestor check does not reject group-writable (`0o775`) temp directories on Linux hosts with default `umask 0002`.
+- `crates/capyctl-cli/tests/startup_ownership.rs`:
+  - `legacy_registration_pair_is_copied_only_by_the_owner` now creates `state/legacy/capyctl` via `fs::DirBuilder::new().recursive(true).mode(0o700)` instead of `fs::create_dir_all`, keeping `state` owner-only under `umask 002`.
+  - `start_command` now passes `--json` so `capyctl start standalone` emits the `"role":"standalone"` JSON readiness line that the helper waits for (under ADR 0021 default text output, omitting `--json` caused a 10 s timeout).
+
+Verified under explicit `umask 002` with `TMPDIR=/var/tmp`:
+- `cargo test -p capyctl-cli --test startup_ownership --locked -- --test-threads=2`: 11 passed, 0 failed.
+- `cargo test -p capyctl-cli --test site_quickstart --test host_admin_removal --locked -- --test-threads=2`: 2 passed, 0 failed.
+- `cargo clippy -p capyctl-cli --tests --locked -- -D warnings` and `cargo fmt --check`: passed.
+
+CPU and Fake-engine tests are not qualification; no live qualification check is needed for this test-only change.
+
+## Host publication validates runtime profiles without a resource policy — 2026-12-05 (branch `fix/host-publication-profile-validation`)
+
+For issue #303 and SPEC §§4.2, 8.1, 12 (T03, T34), `host_publication::publish` now validates a publication's runtime profiles with `capyctl_config::effective::validate_host_runtime_profiles` whether or not the publication carries a `resource_policy`. Previously, typed runtime profile decoding ran only inside `normalize_host_policy` when `resource_policy` was present, so an incomplete profile missing `revision`, `args`, `env`, or `log_policy` was accepted and stored without a policy but refused with `MissingRequired` at `host.runtime_profiles.<name>.revision` with a policy.
+
+The unit test `host_publication::tests::incomplete_available_profile_publication_is_independent_of_resource_policy` replaces the previous characterization test and verifies that omitting `revision`, `args`, `env`, or `log_policy` is refused with the same error code and field path in both cases and leaves prior publications untouched. A profile for an engine this release does not know (SPEC R01, T68, ADR 0038 amendment) is filtered out before either check, so a publication carrying one is no longer refused when it states a `resource_policy`, and is still accepted when it does not; only the profiles this release can run are approved. `host_publication::tests::an_unknown_engine_profile_is_skipped_with_and_without_resource_policy` covers both shapes.
+
+CPU and Fake-engine tests are not qualification; this change needs no live check.
+
+## Map llama.cpp oversized embedding HTTP 500 refusal to client error (#350) — 2026-12-05 (branch `fix/llamacpp-oversized-embedding-client-error`)
+
+Owner decision on issue #350 (ADR 0036 §4, SPEC §10): managed llama.cpp embeddings previously surfaced HTTP 502 `engine_error` when native llama.cpp rejected an input exceeding its physical batch size with HTTP 500 (`{"error":{"code":500,"message":"input (<N> tokens) is too large to process. increase the physical batch size (current batch size: <M>)","type":"server_error"}}`, observed at 513/512 for E5 and 8,193/8,192 for BGE-M3).
+
+- Added `capyctl_adapters::forward::oversized_embedding_rejection` to match llama.cpp's exact oversized physical-batch embedding HTTP 500 refusal (and its older-ingress relayed `engine_error` form) and map it to `AdapterError::Rejected { status: 400, message }` on embeddings forwards, which the router surfaces as HTTP 400 `engine_rejected` (`retryable: false`) with a completed lease.
+- Updated `capyctl-agent` host ingress (`crates/capyctl-agent/src/ingress.rs`) to remap the same recognized embedding HTTP 500 refusal to HTTP 400 `engine_rejected` on `/v1/embeddings`.
+- Preserved all unrelated HTTP 500 `server_error` responses as HTTP 502 `engine_error` and malformed or non-JSON 500 responses as unverified server errors.
+- Added unit and integration tests in `capyctl-adapters`, `capyctl-agent`, and `capyctl-router` covering 513/512 and 8,193/8,192 refusals, unrelated 500 `server_error` responses, and non-JSON/malformed 500 responses.
+- CPU and Fake-engine tests are not qualification; live verification against managed llama.cpp embeddings on hardware remains pending.
+
+## Pin offline switches for vLLM and SGLang — 2026-12-06 (branch `fix/vllm-sglang-offline-switches`)
+
+For issue #371 and SPEC §13.3 (T67), vLLM and SGLang now always launch with `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` pinned, matching custom engines and Python TensorFold, alongside `HF_HUB_OFFLINE=1` for native TensorFold and `--offline` for llama.cpp. They no longer follow the launching role's environment. This is the libraries' offline mode for sources that are already complete, not a network boundary.
+
+The pre-launch check of a local checkpoint directory for a config and a tokenizer file, which this branch first carried, is held back for a separate change: a launch it refused sent the controller no result on an agent-managed host, and its fixed list of tokenizer file names refused a complete checkpoint.
+
+CPU and Fake-engine tests are not qualification; live verification on native vLLM and SGLang with outbound networking denied remains required.
+
+## Standalone ownership-conflict refusal exit code (#407) — 2026-12-05 (branch `fix/second-standalone-start-exit-code`)
+
+Starting a second standalone role against a state directory already owned by a
+running standalone role now returns a named `controller_owned` refusal with exit
+code 6 (`ExitCode::UNRECONCILED`, matching SPEC §13.2 and preflight's held-lock
+refusal) in both text and JSON output, with a hint to use the existing role or
+choose a different state directory.
+
+- Keeps the early-lock ordering from #361 so the second start never acquires
+  ownership, exits the running role, or mutates state.
+- Distinguishes held-lock contention (`WouldBlock` -> `controller_owned`, exit
+  6) from unsafe state paths (`PermissionDenied` -> `invalid_config`, exit 2)
+  and genuine unexpected lock I/O failures on prepared state (`internal`, exit
+  13).
+- Verified with unit tests in `capyctl-cli` and integration tests in
+  `crates/capyctl-cli/tests/startup_ownership.rs`. CPU and Fake-engine tests are
+  not native engine qualification.
+
+## Align implicit vLLM context sizing with the usable KV-cache boundary — 2026-12-05 (branch `fix/vllm-implicit-context-kv-boundary`)
+
+Fixes #406. On CapyCTL 0.2.2, an unchanged Qwen3-4B / vLLM 0.34.0 recipe on an
+A40 with a 4 GiB KV allocation was launched with an implicit maximum context of
+29,104 tokens (`VLLM_RESERVED_BLOCKS = 1`, 1,819 of 1,820 raw 16-token blocks).
+vLLM exited before Ready because its usable allocation was 3.99 GiB and
+supported at most 29,056 tokens (1,816 usable blocks, 4 blocks below the raw
+grant).
+
+`VLLM_RESERVED_BLOCKS` in `crates/capyctl-config/src/context_fit.rs` is raised
+from `1` to `4` so implicit vLLM context fitting and declared-context boundary
+warnings account for both vLLM's null block and engine-side usable-allocation
+rounding. Unit tests in `crates/capyctl-config/src/context_fit/tests.rs` cover
+the 29,104 vs 29,056 / 4 GiB boundary, declared-context warnings at 29,104 and
+29,056, non-default block sizes, and small-grant fallback; adapter, CLI, and
+store context-fit tests were updated for the new reserved-block margin.
+
+CPU and Fake-engine tests are not qualification. Live qualification of the
+unchanged Qwen3-4B / vLLM 0.34.0 recipe on a discrete GPU (and on GB10) is
+still required.
+
+## The deep local gate runs each package's tests once — 2026-12-06 (branch `ci/local-deep-no-duplicate-core`)
+
+`scripts/ci-local.sh --deep` ran the five core packages (`capyctl-adapters`,
+`capyctl-store`, `capyctl-controller`, `capyctl-management`, `harness`) twice:
+in the `core` step with four test threads, and again in the `workspace` step.
+On a 32-core machine a clean deep run took about 59 minutes, of which `core`
+was 1,067 s and `workspace` 1,801 s; the 116 core test binaries took about
+1,000 s of test time in `core`, and ran again among the `workspace` step's
+303. The `workspace` step now excludes the core packages, so the two
+deep steps together run every package's tests once. `AGENTS.md` states the new
+command. `--only workspace` alone no longer covers the core packages.
+
+The core packages' tests now run only with four test threads. One of them
+failed under the unthrottled `workspace` step on wall-clock timing (issue
+#416) and passed in `core` in the same run.
+
+A package's features are resolved for the packages selected together, so the
+core packages are no longer also tested under whole-workspace feature
+unification; the fast gate's `cargo test --workspace --lib --bins` and
+workspace clippy still build them that way.
+
+CPU and Fake-engine tests are not qualification; this change needs no live
+check.
+
+## Two more intermittent test failures in the deep gate removed — 2026-12-06 (branch `fix/deep-gate-intermittent-tests`)
+
+Both failed `scripts/ci-local.sh --deep` on unrelated changes on 2026-12-06,
+once each, on a loaded 32-core machine. No product code changed.
+
+- Issue #423: the preflight test helper that starts a `server` role moved only
+  the control listener to a free port. The bootstrap listener stayed on the
+  template's `127.0.0.1:7444`, and the start failed to listen when another
+  server held that address. The helper now gives both listeners a free port.
+- `capyctl-agent --test engine_install`: two tests waited four seconds for the
+  fixture build to start (`cancellation_and_reconnect_do_not_duplicate_builds`
+  and the durable-cancel test) and asserted on it. The wait is now ten seconds.
+
+CPU and Fake-engine tests are not qualification; this change needs no live
+check.
+
+## Installation recovery no longer fails when the build leader exits mid-check — 2026-12-06 (branch `fix/install-reconcile-leader-exit-race`)
+
+For issue #417 (ADR 0044 §4, T57). Reconciling an interrupted engine
+installation checks that the recorded build leader is still the same process
+and then signals its process group. The signalling step repeats the check, so
+a leader that exited between the two was reported as
+`process_ownership_unknown` and the whole reconciliation returned that
+refusal, instead of going on to decide from the remaining process group
+whether the work has ended. Reconciliation now treats that refusal as
+"nothing was signalled" and continues: the installation is recorded as
+failed and released only when no process of the group remains, and otherwise
+stays `outcome_unknown` with its charge retained, as ADR 0044 §4 requires
+when the leader is gone. Any other error from the signal still ends the
+reconciliation.
+
+`crash_then_reconcile_retains_uncertain_charges` failed on this race
+intermittently in `scripts/ci-local.sh --deep` (seen twice on unrelated
+branches); the test already accepted both outcomes.
+
+CPU and Fake-engine tests are not qualification; this change needs no live
+check.
+
+## Status read rate test no longer depends on wall-clock time — 2026-12-06 (branch `fix/status-read-rate-test-deterministic`)
+
+For issue #416 (T61, ADR 0046 security follow-up L5). The management
+integration test `grant_status_read_rate_is_per_grant_and_does_not_throttle_admin`
+sent eight status reads for one grant and required the ninth to be refused,
+which holds only when all nine land inside one real second. In the full
+workspace suite on a loaded machine the ninth read was answered, and
+`scripts/ci-local.sh --deep` failed on unrelated changes (three of four runs
+on 2026-12-06). The test now reads until the grant is refused, requires at
+least eight accepted reads first, and checks the same 429 `queue_full`
+retryable refusal; other grants and the admin credential are still checked
+to keep their own capacity. The limiter's exact window stays covered by its
+unit tests on a supplied clock. No product code changed.
+
+CPU and Fake-engine tests are not qualification; this change needs no live
+check.
+
+## Named inference keys — 2026-12-04 (branch `feat/named-inference-keys`)
+
+I implemented [ADR 0050](../design/adr/0050-named-inference-keys.md), SPEC §§10 and 13.3. Migration 69 follows desktop grants. The server and standalone routers import the existing key as `default` without rewriting its file. The CLI, signed-in web UI and desktop `manage` grants create, list and revoke keys. `read` and `operate` grants cannot list or change them. Administrator activity names the issuing or revoking desktop grant. T62–T64 cover import, private delivery, authority and revocation while accepted work finishes. CPU and Fake-engine tests are not qualification; a real installation upgrade and a desktop grant against the integrated role still need checking.
+
+When I sign out of a browser session or revoke a desktop grant, it can no longer create or revoke inference keys, even if a request was already waiting. Keys it already created still work.
+
+## Cached desktop status and scoped controls — 2026-12-02 (branch `feat/desktop-status`)
+
+Owner decisions 2026-12-02, [ADR 0046](../design/adr/0046-desktop-status.md)
+and its accepted manage/lifecycle amendment, SPEC §14 and T59/T60/T61. This work
+is not part of 0.2.0.
+
+I added authenticated cached-only desktop status and CLI text/JSON, plus a
+single-stream watch broker with full-status records, cursor resync, heartbeats,
+bounded reconnects, slow-output handling and cancellation. Status does not
+sample hardware, call an engine, use `/hosts` or raise sampling cadence.
+Missing observations stay unavailable; physical domains stay separate and unified
+memory appears once. Typed summaries include qualified outside-use bytes with
+no process identities, closed engine/API labels, durable operation acceptance
+time, advisory host start eligibility and the existing stable installation ID.
+Configuration, paths, credentials, logs and request content remain excluded.
+Refusals retain real state and use fixed public vocabulary.
+
+I added named local desktop grants ordered read < operate < manage. Read exposes
+only cached status and payload-free change notices. Operate adds existing
+deployment start/park/stop and instance start/stop. Manage adds only deletion of
+an existing deployment, never a default; scopes cannot be edited. Issuance,
+listing and revocation remain local-admin-only. Grants have no expiration:
+revoke explicitly, or invalidate them through admin rotation on role restart
+or reinitialized state. Action audit records identify the grant ID and name.
+Revocation closes streams immediately and refuses the next request.
+
+Grant lifecycle commands take the same explicit loopback address and private
+token file or inherited FD as status/watch. They bypass role/admin state and
+the request journal, read only desktop status for ID/revision and cleanup, and
+omit the action deadline so the server derives the configured normal window.
+Admin requests still require a deadline. Delete --stop submits Stop, waits up
+to a fixed 30 seconds for cached Stopped/no operation, then requests Delete.
+Unconfirmed cleanup, including an offline host, returns cleanup pending and
+keeps the deployment. The server cleanup gate does not change.
+
+I retain the hardened grant contract: valid-first authentication never charges
+valid tokens; failed requests use four delayed slots, bounded per-token monotonic
+windows and Retry-After, not a valid-token lockout. Separate read, stream and
+command budgets leave admin/session capacity untouched; at most 16 grants exist.
+The shared no-forwarding predicate includes all reviewed header families.
+Private exclusive/no-follow token storage, revoke on delivery failure, the
+terminal/stdout warning rule and default-deny route/method coverage remain.
+Only genuine refusals for existing deployments become last_problem.
+Request-side `desktop_scope_refused`, `invalid_request`, `unauthenticated`,
+`queue_full`, `desktop_action_limit`, `not_found`, `method_not_allowed`,
+`unsupported_media_type`, `body_too_large`, `deployment_already_running` and
+`unsupported_capability` never become deployment `last_problem`. Canonical
+grant action refusals preserve `Retry-After`.
+
+I applied the fresh static security review follow-up (ADR 0046, 2026-12-02).
+Status has two concurrency permits/eight reads per rolling second per grant;
+event polling six separate permits; streams four overall/two per grant;
+commands one slot acquired after bounded body reading. Each live grant has
+eight audit attempts per rolling minute and 2,000 per rolling seven days,
+reserving two requested/outcome rows per allowance (4,000 weekly rows).
+A single-receipt accepted attempt also adds an identity link: about three rows
+per accepted attempt, or 6,000 at the weekly cap, plus lifecycle events.
+Multiple instance receipts, such as a deployment-wide Stop, add further links;
+the estimate is not a total upper bound.
+Minute exhaustion is retryable queue_full; weekly exhaustion is retryable
+desktop_action_limit.
+Monotonic bounded budgets reset on role restart/reissue, which grants cannot do.
+Other grants/admin capacity is unaffected. Grants MUST omit deadlines; explicit
+values are refused. Admin/session still require them. CLI instance-host text
+uses the existing control-character cleaner.
+Body readers allow one per grant and four overall, separate from the command slot.
+Grant action bodies are limited to 4 KiB; privileged action bodies retain 1 MiB.
+
+Only structurally valid, scope-authorized existing-target actions with budget
+get a durable requested audit and attempted outcome. Pre-action malformed,
+scope, deadline, queue-full, unknown-target and compose-layer 403 refusals have
+no audit; accepted delete replay adds no intent/audit rows. Accepted operations
+and receipts retain desktop:<id>. An outcome append failure must not mask the
+real success or refusal. Administrator activity durably links the grant ID to
+the accepted operation ID even when the separate action outcome is missing.
+The requested intent retains the grant name and request key without requiring
+a preallocated operation ID.
+Restoring a pre-revocation backup with the same admin credential restores grants:
+I rotate it and restart the role before exposing the management listener.
+Ordinary revocation refuses the unchanged token's next request.
+
+Delete frees names/routes/instance rows and tombstones deployments; revisions,
+operations and journal remain for audit but settings/revisions are unavailable
+through the product. Recovery remains revoke and redeploy; model files,
+engines/registrations and logs stay.
+Desktop widget adoption is being built against the current controller branch;
+its private file/FD grants, capabilities and closed refusal pairs, including
+desktop_action_limit, still need their own end-to-end review.
+
+T61 covers two independent rolling-minute limits: 64 action requests per
+grant, checked before body reads and target lookups, and eight event-stream
+open attempts per grant, even if the client disconnects between requests.
+Both return retryable `429 queue_full` with `Retry-After`. A second grant
+keeps its own capacity.
+
+The engine-installation preview supports stores through **67**. This desktop
+build supports **68**: a released store at 66 needs both migrations; an installer
+store at 67 needs only the grant migration. An older desktop preview stamped
+its grants table 67 and has no upgrade path. Preflight and startup also refuse
+a store at 68 if its grants table is missing or differs from the released schema.
+On startup the controller lock precedes the grant
+store and credential sweep; the store closes before ownership is released.
+Released T55 remains kernel timeout, installer owns T56–T58, and desktop uses
+T59 core, T60 watch and T61 grants/lifecycle.
+
+I corrected the first consumer's grant contract: capability metadata identifies
+grant support and the credential kind/scope; unknown fields and action strings
+remain readable. Grant authentication has permission-specific words, retryable
+CLI errors carry numeric `retry_after_ms`, unsafe/missing token files have a
+storage refusal, duplicate names have a specific conflict, and an
+authentication-ending watch exits nonzero.
+
+A completed grant-mode `delete --stop` uses two independently audited attempts,
+one per command; pending cleanup after Stop uses one. I kept the eight-attempt
+limit rather than adding a new paired-request accounting protocol.
+
+I keep status readable when a later role adds fields or action strings, without
+executing unknown verbs. Starting an already running deployment preserves
+`deployment_already_running` rather than becoming `internal`. Park hints follow
+the actual frozen engine/residency support; an unsupported Park does not become
+a deployment's problem, and Stop remains available.
+
+The deep suite remains owed. A desktop-VM stand-in
+check exercised Start/Stop/Delete and revocation, not Park/Wake, a real native
+engine or GPU. Widget grant adoption still needs its own review. CPU/Fake tests
+and that stand-in check are not native-engine or GPU-power qualification.
+
+The [desktop integrations guide](../guide/desktop.md) covers issuance/list/revoke,
+private file/FD lifecycle examples, immutable scopes, budgets and token theft.
+Old server reports hold back only Start/Wake; a standalone instead refreshes
+memory at action admission, so its old cached figures alone do not disable
+those actions. Missing/invalid memory remains unknown. Park/Stop/Delete remain
+available subject to state, authority and offline/unknown-placement restrictions.
+
+## Role offline switches reach SGLang — 2026-12-04 (branch `fix/sglang-offline-switches`)
+
+For issue #371 and SPEC §13.3, I made SGLang and vLLM pass the two model-hub offline switches from the launching role. Previously SGLang dropped both. T67 covers absent and independently set values at the renderer, with the existing fixed settings for custom engines and TensorFold preserved (ADR 0031 and ADR 0039).
+
+A complete local snapshot previously reached Ready and served a chat with outbound networking denied on one GPU, with SGLang 0.5.21 and vLLM 0.32.0. The SGLang engine did not receive the switches on either arm. That observation does not establish behavior with an incomplete source or effective SGLang switches. CPU and Fake-engine tests are not qualification.
+
+## Removed engine and saved profile recovery — 2026-12-04 (branch `feat/remove-tensorrt-llm`)
+
+For SPEC R01/T68 and the 2026-12-03 amendment to ADR 0038, I removed the built-in TensorRT-LLM engine from 0.3.0. There is no installation, registration, launch or qualification path. I kept the saved profile discriminator so an existing store can open, list other engines, and identify the profile to remove without opening its executable. CPU and Fake-engine tests are not qualification.
+
+## Engine-install preview, worker and management controls — 2026-11-30 (branch `feat/engine-install-spec`)
+
+The owner approved the narrow user-local engine-installation and selected-engine kernel/JIT exception in [ADR 0044](../design/adr/0044-engine-installation.md), amending SPEC §§1.2, 4.2, 14 and 15.1–15.3. Installation, registration-and-approval, and deployment remain separately confirmed. Standard mode is the default; fully locked offline sandboxed strict mode is optional. Persisted registration/launch build settings in ADR 0014 A28 are not implemented and must be reconciled with A27's reserve-aware startup limits first. Custom-engine gates remain unchanged.
+
+S2 adds the closed declarative engine-spec parser and read-only preview: exact declared versions and source commits, verified patch inputs, standard/strict mode distinctions, honest unknown hash/download coverage and explicit network/resource-limit warnings. Parsing and preview do not execute an installer, package import, version check or build metadata hook. S3 adds the separately confirmed host-local worker. S4 exposes durable jobs through the CLI and authenticated management API, negotiates `engine_install_v1`, supplies real store usage to uninstall and attaches receipt provenance during explicit registration. These protocol and durable-state changes target the minor release **0.3.0**, never a 0.2.x patch; patches must come from the 0.2 release branch rather than this feature-bearing main.
+
+T56 covers hostile-input rejection, supplied-hash mismatches versus missing hashes, complete strict locks, preview disclosure and no execution or input mutation. T57 covers tiny offline wheel and patched-source builds, stale confirmation, clean environments, bounded redacted logs, deadlines, cancellation, crash reconciliation, duplicate requests, in-use uninstall and no-follow cleanup. Tests that require unavailable delegated resource controls name their skip reason. CPU and Fake-engine tests are not qualification.
+
+T58 covers host-bound retained previews, stale confirmation, bounded input/result transfer, reconnect without duplicate builds, cancellation, explicit registration handoff, optional receipt provenance, real store usage, durable uninstall fencing, ledger admission/settlement, paged receipts, named capability refusal and text/JSON commands.
+
+Three prerequisite-dependent tests remain ignored: `delegated_scope_has_enforced_limits_when_available`, `cgroup_oom_stops_only_the_install_worker`, and `strict_scope_denies_network_and_outside_writes`. They require delegated cgroup controls and, for strict execution, offline confinement. That enforcement path has never run; ignored entries are not successful tests. CPU and Fake-engine tests are not qualification.
+
+S3 binds confirmation to one operation and its concrete destination, including the private HOME and locale shown in preview. It remeasures host facts before a new installation; reconnect inspects the existing operation before freshness checks and never rebuilds. Final metadata must retain every declared build-package version, and local wheel metadata must match its declaration. Receipts distinguish supplied hashes, observed hashes and unknown provenance, retain head-and-tail diagnostics with explicit truncation, and publish completion only after successful inspection.
+
+Delegated resource controls enforce memory, swap, CPU and process ceilings when available, including owned-scope termination. Standard mode otherwise retains bounded parallelism and warns that memory is not capped and processes escaping the process group cannot be tracked. Strict mode requires its resource controls and offline filesystem/network confinement. Host tool directories must be present and protected from group or other writes, and reachable in strict mode. Orphaned directories remain uncertain, inspectable and untouched without blocking unrelated installs. Uninstall has its own fresh file preview and refuses charged, uncertain, profile, process or retained-deployment use.
+
+Two closed fields make source recipes practical: `source.submodules` explicitly pins every nested source path, and `install.only_binary` controls dependency installer policy without replacing a selected source build. Requirements extraction and tool availability remain author responsibilities; the existing Python field already requires an exact patch version. Tool directories are explicit host facts rather than inherited build configuration. Source-built engines install only the validated local wheel; standard runtime dependencies still resolve through the previewed indexes.
+
+Downloads require successful HTTP status and distinguish redirects from mismatched bytes. Canonical HTTPS origins reject ambiguous characters and default to public addresses, with explicit host mirror exceptions; local Git file transport is limited to staged bundles and fetched objects are checked. Cancellation and owned-process exit waits are bounded, and disk monitoring no longer walks the installation on the asynchronous monitor thread.
+
+S4 commands preview and confirm installation, inspect or cancel the same durable operation, list jobs and receipts, and separately preview and confirm uninstall. Inputs cross the management boundary as bounded digest-verified chunks. A disconnected reply never starts another build. Success prints the exact registration command and existing approval requirements without registering or approving anything. Receipt identity accompanies, never replaces, the measured registration fingerprint; manual registration is unchanged.
+
+Retained installation and removal previews print a complete `sha256:…`
+confirmation digest, accepted verbatim by `--confirm` and the management API.
+The bare 64-character lowercase hash is also accepted. An explicit local
+`--preview` without `--host` is read-only and cannot be confirmed; omit
+`--preview` to retain a confirmable host plan. Missing or malformed confirmation
+reports `confirmation_required`; an unknown or changed plan reports
+`confirmation_stale`. Neither starts a new build.
+A cancelled preview that never created an installation has nothing to uninstall
+and reports `operation_not_found`.
+
+Failed-job status includes the recorded command phase, program name and exit
+code or signal, without arguments or environment values. It names the job's
+log on the executing host and returns a redacted tail of at most 64 KiB in text
+and JSON output. Log reads use the engine-log export's bounds and redaction,
+and refuse replaced links. Missing or unreadable logs are reported separately
+without hiding the job's outcome. Earlier jobs can lack command metadata.
+
+Build admission adds a separate owner to the real host resource ledger, using server-received fresh host observations, the host's selected memory policy and existing deployment commitments. It never evicts models or stacks a second host build charge behind an uncertain operation. A status watchdog reconciles the same operation after disconnect or role restart. A never-started operation is abandoned under the host start lock before its charge is released, so a delayed start cannot run after settlement. A confirmation typo neither consumes consent nor releases another request's reservation. Standard-mode fallback still cannot enforce a memory overrun.
+
+Uninstall checks real retained bindings and process usage, serializes with local registration and fences new store bindings while deletion is outstanding. Definitive host refusals release the fence only after digest-bound host reconciliation prevents a delayed confirmation from deleting the retained installation. Lost replies and partial deletion retain it. A fenced host may reconnect for reconciliation without granting placement authority; publication can retry after the fence is cleared. Preview and confirmation verify the receipt manifest and bounded path/size/symlink metadata on the blocking pool, not a new hash of every installed byte. Traversal and deletion have explicit entry, size and five-second bounds.
+
+The ledger covers build memory and planned/retained receipt-owned disk bytes. Transient staging is bounded to 256 MiB and 8192 entries. Orphan transfers/results and unused preview payloads expire after 24 hours; unused previews are abandoned under the start lock before expiry, and charged or uncertain jobs keep their inputs. Durable consent, abandonment and removal records remain outside the transient quota, with their bytes reported and counted against observed filesystem headroom. Full receipts remain host-local; the API returns identified receipt summaries and transfers large previews as bounded digest-verified result chunks.
+
+Live qualification must still prove real pinned-wheel and patched-source installs, pinned submodules and binary-only dependencies, actual interpreter/tool prerequisites, complete provenance and output inspection, enforced limits and warned fallback, and bounded cold JIT. S4 additionally needs standalone and server-plus-host lost-response/reconnect checks, cancellation with verified charge release, separate registration approval/publication, in-use uninstall, and side-by-side upgrade/rollback. CPU fixtures are not engine qualification.
+
+Under SPEC §15.3 and ADR 0044, same-user standard build code can forge both the
+outside completion record and receipt/preview records. These records establish
+continuity, not authenticity. Existing pip-report, build-writable-input,
+observed-only hash and canonical-path-only uninstall alias limits still apply.
+
+Follow-ups remain: reconcile startup policy migration with an unsettled install
+charge, so recovery does not require a role that cannot start; move remaining
+short synchronous accounting, cleanup, report/metadata/status reads and orphan
+waits off asynchronous workers; qualify real engine probes that may mutate the
+installed tree; add seccomp hardening; and enforce the registry/bundle source,
+unsigned-trust and consent gate before ADR 0045 integration. The live rows owed
+also include registration of a real multi-GB environment and a real engine whose
+version/probe may write caches or lock files into its tree. No timing measurement
+or live qualification is claimed.
+
+The owner permits merging this feature into `main` for 0.3.0 after review and
+tests; publishing 0.3.0 still waits for an actual GPU engine installation.
+Later 0.2.x patches use `release/0.2`. Startup retains 0.2.1's controller
+ownership before installation reconciliation and generated-policy migration.
+Read-only preflight uses the shared store compatibility rule: released schema
+66 needs the append-only installer migration 67, while a 0.2.x binary refuses
+schema 67 as newer.
+The workspace version remains 0.2.1 here to avoid changing fleet version-skew
+admission and publishing install snippets for an unavailable development tag.
+A source build's version text alone therefore does not establish store
+compatibility. Before starting it, run `capyctl preflight --state-dir DIRECTORY
+--role standalone --json` (or `--role server`) and read `binary.store_max`:
+66 for published 0.2.1, 67 with this feature. Back up stopped state first;
+after migration, rollback requires that backup, not just the old binary.
+
+Role shutdown cancels and joins installation resume/watch tasks. Tasks waiting
+for the coordinator lock give up; ledger transactions that have begun finish
+before controller ownership is released. Stopping inspection sends no build-cancel
+request and does not clear an unsettled charge. Stopping the host or standalone
+process can interrupt its local build; restart reconciles the retained charge.
+
+Strict interpreter artifacts currently require an uncompressed tar archive
+without links. Usual compressed standalone-interpreter distributions cannot
+be supplied directly; repacking and hosting a matching artifact is necessary.
+Compressed-archive support with the existing expansion limits and a ratio bound,
+or exact preparation guidance, remains a follow-up before the 0.3.0 release.
+The first live full-install attempt must use standard mode; strict mode's
+confinement probe is not a full interpreter installation.
+
+Registration uses the installation role's user and actual home/data environment,
+configuration and state directory, not an invocation with another user's
+defaults. One complete output read runs under the engines-file lock within the
+180-second total add budget and polls cancellation. Other registration/uninstall
+changes wait for that lock; multi-GB outputs incur proportional full-read cost.
+Status withholds the handoff and reports `completion_record_unavailable` when
+completion evidence is missing or invalid. Timeout and cancellation use
+`registration_verification_timeout` and `registration_verification_cancelled`.
+These outcomes do not authorize reconstructing evidence or automatically rebuilding.
+
+## Documentation follows the installed release — 2026-12-04 (branch `fix/site-follows-latest-release`)
+
+For #383 I separated the published guides from development on `main`. The default site uses GitHub's latest release tag, including its CLI reference, landing page and installer. The Next link opens the unreleased documentation. Both editions name the published tag in install commands. I checked the two site builds separately, using the published 0.2.2 CLI for the release command check. The remaining live check is the Pages deployment after merge. CPU and Fake-engine tests are not qualification; this change makes no engine claim.
+
+## Accepted built-in harness set-up — 2026-12-04 (branch `docs/adr-harness-setup`)
+
+The owner accepted [ADR 0052](../design/adr/0052-harness-setup.md) on 2026-12-04, for 0.3.0. The short form `capyctl <harness>` is kept. Scope is as many coding agents as can be made to work: Pi first, then omp (added by the owner), then OpenCode, others only where the protocol CapyCTL serves is enough, each claimed only after a real request through a real engine. Claude Code and Codex are expected to be impossible today because they need protocols CapyCTL does not serve. Conflicts: the user's edits are never overwritten by default, and `--force` replaces conflicting entries after saving a backup. Each registration has its own named key under the simplified ADR 0050, and plain HTTP is allowed with one "not encrypted" line. The record is rewritten shorter and states what I verified about omp's `models.yml` from its documentation, and what stays unverified. No command exists yet and no harness is qualified.
+
+I ran `scripts/test-assemble-changes.sh` and `scripts/assemble-changes.sh --dry-run 0.3.0` for this change. CPU and Fake-engine tests are not qualification. T62–T66 are provisional acceptance IDs, not reservations in the product specification.
+
+## Accepted files-level engine isolation — 2026-12-04 (branch `docs/adr-engine-isolation`)
+
+The owner accepted [ADR 0051](../design/adr/0051-engine-isolation.md) for 0.3.0 on 2026-12-04 and moved it to 0.4.0 later that day. It covers the **files level only**: Landlock filesystem confinement, opt-in and off by default, with required semantics (a start that cannot be confined is refused with a named reason, never a silent fallback). The kernel cache stays shared even with isolation on, the owner's choice of speed over that protection; the accepted risk is stated in the record. Network isolation, the system-manager backend, the private Unix control transport, the host floor setting and the performance claim gate are removed from the record and listed as later. The record keeps the launcher shim, descriptor discipline, the path allowlist and the residual limits. Nothing here is implemented; no runtime, configuration or protocol behavior changes.
+
+CPU and Fake-engine tests are not qualification. Per-engine discrete and unified-memory qualification and negative access tests from inside the confined process remain required before any claim. This design change has no failing-before/passing-after runtime claim, and the site does not publish ADRs.
+
+## Accepted named inference keys — 2026-12-04 (branch `docs/adr-named-inference-keys`)
+
+The owner accepted a simplified [ADR 0050](../design/adr/0050-named-inference-keys.md) on 2026-12-04, for 0.3.0: named inference keys that can be created and revoked, and a default key that always exists (created automatically on a fresh installation; the existing shared key becomes the default on upgrade and keeps working, with its file left as it is). The same actions are available from the command line, the web UI and the desktop app. There are no per-key quotas, model lists, request kinds or expiry. Revoking stops new requests with that key while accepted requests finish; there is no rotate command; a new key is shown once and stored as a fingerprint; a role has at most 16 keys; the default key can be revoked only while another key exists. The record rewrites the earlier proposal much shorter and keeps the security statements that still apply. ADR 0046's `manage` desktop scope now includes key management, so pull request 329 must follow this record. Nothing here is implemented.
+
+I follow AGENTS.md §Documentation rules: this pull request adds one change file and does not edit the runbook or release notes. The record cites SPEC §§10, 13.3, 14 and 16.5 and the T02/T03/T17/T19/T37 evidence a later implementation owes. This design has no failing-before/passing-after runtime claim. The site does not publish ADRs. CPU and Fake-engine tests are not qualification.
+
+## Accepted kernel-build phase — 2026-12-04 (branch `docs/adr-build-phase`)
+
+The owner accepted [ADR 0049](../design/adr/0049-kernel-build-phase.md) for 0.3.0 on 2026-12-04 and moved it to 0.4.0 later that day. Accepted: the start clock pauses while kernels build; a start gives up after 10 minutes without progress or 8 hours in total, adjustable per host; one first-start build per machine, with other first starts and engine installations waiting and no new automatic parking or retry; older hosts keep legacy behavior and an explicit request for the new contract on an old host is refused. The record's prepare-and-measure action is removed: the owner chose neither that nor a prebuild command, so the first real start does the build; that question is listed as not decided, to revisit later. The record has an "Owner decisions, 2026-12-04" section. Nothing here is implemented; 0.2.x defaults and behavior are unchanged.
+
+I follow AGENTS.md §Documentation rules: one change file, with no runbook or release-note edits. The record cites governing SPEC requirements and acceptance-matrix IDs for a later implementation. This documentation-only change has no failing-before/passing-after runtime claim. ADRs and change files are not published by the site's page map. CPU and Fake-engine tests are not qualification; the record requires real-hardware checks per engine family and memory class before release.
+
+## Accepted held starts across roles and admission query — 2026-12-04 (branch `docs/adr-boot-fence-and-admission-query`)
+
+The owner accepted [ADR 0047](../design/adr/0047-held-standalone-start.md) as written on 2026-12-04: `--hold` on standalone, server and host roles, explicit all-or-nothing `capyctl resume` with an optional snapshot check, administrator or signed-in browser authority, and no desktop-grant or inference authority. During a hold, surviving engines stay loaded and refuse new requests until `capyctl resume`; accepted requests may finish. [ADR 0048](../design/adr/0048-start-admission-query.md) was accepted on 2026-12-03 (independent one-deployment answers, visible estimates, declared resources rather than imported measurements). On 2026-12-04 the owner moved both features from 0.3.0 to 0.4.0. Neither is implemented, and no command here exists in 0.2.x.
+
+I follow the pull-request change-file rule in AGENTS.md §Documentation rules; the runbook and release notes are unchanged. The records name the SPEC requirements and acceptance-matrix IDs that a later implementation must verify. These are design documents, so there is no failing-before/passing-after runtime claim. The site page list does not publish ADRs. CPU and Fake-engine tests are not qualification. No engine or live-host qualification is performed or authorized by these records.
+
+## The five 0.2.2 fixes are already released — 2026-12-04 (branch `docs/release-notes-0.2.2-to-main`)
+
+The five fixes that `main` carried as change files, issue 370 (private creation does not depend on the umask), issue 373 (a graceful server stop closes its state), the TensorRT-LLM wording, issue 382 (the installer checks the C library) and issue 384 (a GPU reading that never came keeps the role's memory shape), shipped in 0.2.2 from `release/0.2` (tag `v0.2.2`). Their status entries are already in this runbook below, taken from the release branch, and the 0.2.2 notes are [release-notes-0.2.2.md](../operations/release-notes-0.2.2.md). I removed their five change files from `main`, so assembling the next minor does not present them as new or repeat their runbook entries; this file is the one note that carries them forward, as already shipped. This follows the patch-release handling in `docs/operations/releasing.md` and its draft update in pull request 385.
+
+This is documentation only: no code, version, tag or release changes. CPU and Fake-engine tests are not qualification.
+
 ## llama.cpp CPU-offloaded discrete layouts bounded by combined GPU and RAM allocation — 2026-12-05 (branch `fix/llamacpp-cpu-offload-gpu-bound`)
 
 Addresses issue #337 ([ADR 0029 §9](../design/adr/0029-llamacpp-engine.md)).
