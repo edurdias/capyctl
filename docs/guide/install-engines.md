@@ -85,11 +85,12 @@ shown to get one CapyCTL knows.
    torchvision 0.29.0, torchaudio 2.11.0, torchcodec >= 0.14, FlashInfer 0.7.3
    and transformers < 5.23.0).
    Both 0.34.0 and 0.35.0 require OpenTelemetry API, SDK and OTLP exporter
-   >= 1.45.1, while LMCache 0.5.8 caps `opentelemetry-api` at <= 1.40.0: the
-   intersection is empty. Qualify vLLM 0.34.0 and 0.35.0 without LMCache, and
-   pair LMCache 0.5.8 only with vLLM 0.33.0 and SGLang 0.5.23. Do not downgrade
-   OpenTelemetry or bypass the resolver; no test-only dependency exception
-   applies to these release targets.
+   >= 1.45.1, while LMCache 0.5.x caps `opentelemetry-api` at <= 1.40.0.
+   LMCache 0.6.0rc1 lifts that cap (`opentelemetry-api >= 1.20.0`) and resolves
+   cleanly with vLLM 0.34.0 and 0.35.0 (`--prerelease=allow`; verify the CUDA
+   13.0 wheel live on vLLM 0.35.0's CUDA 13.2 environment or build from source
+   against vLLM's installed torch). LMCache 0.5.8 stays paired with vLLM 0.33.0
+   and SGLang 0.5.23. Do not downgrade OpenTelemetry or bypass the resolver.
 
 3. Check it:
 

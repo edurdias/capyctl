@@ -1,6 +1,6 @@
 //! T45 (ADR 0033 §1): LMCache measured for `engine add` and checked by shape
 //! at launch, against fake environments built from excerpts of the real
-//! LMCache 0.5.6/0.5.7/0.5.8, vLLM 0.32.0/0.33.0/0.34.0rc1/0.34.0/0.35.0 and SGLang 0.5.22/0.5.23 sources
+//! LMCache 0.5.6/0.5.7/0.5.8/0.6.0rc1, vLLM 0.32.0/0.33.0/0.34.0rc1/0.34.0/0.35.0 and SGLang 0.5.22/0.5.23 sources
 //! (`tests/fixtures/lmcache`). CPU tests only; they are not qualification.
 
 use capyctl_agent::installation::InstallationMeasurer;
@@ -83,10 +83,10 @@ impl Env {
         // versioned sleep/reset shape, rather than inventing a safe reset.
         match engine {
             Engine::Vllm => copy_tree(
-                &Path::new(FIXTURES).join(if version == "0.5.8" {
-                    "vllm-0.34.0"
-                } else {
-                    "vllm-0.34.0rc1"
+                &Path::new(FIXTURES).join(match version {
+                    "0.6.0rc1" => "vllm-0.35.0",
+                    "0.5.8" => "vllm-0.34.0",
+                    _ => "vllm-0.34.0rc1",
                 }),
                 &site,
             ),
@@ -842,11 +842,11 @@ fn lmcache_sglang_legacy_path_fails() {
     assert!(check_failed(&env).contains("does not select lmcache_unified_radix_cache"));
 }
 
-// T45 (ADR 0033 §1): LMCache below 0.5.6 (CVE-2026-105192) and another minor
-// line fail `version_unsupported`, before anything else is read.
+// T45 (ADR 0033 §1, ADR 0034 amendment A5): LMCache below 0.5.6 (CVE-2026-105192)
+// and minor lines outside 0.5.x/0.6.x fail `version_unsupported`, before anything else is read.
 #[test]
 fn lmcache_versions_outside_056_and_later_05_are_unsupported() {
-    for version in ["0.5.5", "0.4.9", "0.6.0", "1.0.0"] {
+    for version in ["0.5.5", "0.4.9", "0.7.0", "1.0.0"] {
         let env = Env::new(Engine::Vllm);
         let registration = env.register();
         env.set_version(version);
@@ -925,7 +925,7 @@ fn lmcache_check_executes_nothing() {
         env.check(None).unwrap_err();
         env.remove("lmcache/v1/distributed/api.py");
         env.check_registered().unwrap_err();
-        env.set_version("0.6.0");
+        env.set_version("0.7.0");
         env.check(None).unwrap_err();
         env.assert_nothing_ran();
     }
@@ -1376,6 +1376,54 @@ fn vllm_0350_sleep_chain_preserves_lmcache_and_mutations_fail_closed() {
                 .reason,
             LmcacheOffReason::SleepClearsCache,
             "mutation should fail closed: {from}",
+        );
+    }
+}
+
+// T45 (ADR 0034 amendment A5): LMCache 0.6.0rc1 lifts the OpenTelemetry API
+// cap and preserves every server, transfer-mode and cache_salt shape with vLLM
+// 0.35.0, vLLM 0.34.0 and SGLang 0.5.23; salt-loss mutations still fail closed.
+// CPU fixture only; not qualification.
+#[test]
+fn lmcache_060rc1_passes_with_vllm_0350_and_sglang_0523_and_refuses_dropped_salt() {
+    for engine in [Engine::Vllm, Engine::Sglang] {
+        let env = Env::with_lmcache(engine, "0.6.0rc1");
+        let restart = env
+            .check_registered_as(TransferMode::LmcacheDriven)
+            .expect("0.6.0rc1 restart_only");
+        assert_eq!(restart.version, "0.6.0rc1");
+        assert!(!restart.vllm_preserves_lmcache);
+        let park = env
+            .check_registered_as(TransferMode::EngineDriven)
+            .expect("0.6.0rc1 parking");
+        assert_eq!(park.version, "0.6.0rc1");
+        assert_eq!(park.vllm_preserves_lmcache, engine == Engine::Vllm);
+        env.assert_nothing_ran();
+    }
+    // Salt loss in 0.6.0rc1's canonical key or either server conversion still fails closed.
+    for (file, from, to) in [
+        (
+            "lmcache/v1/common/custom_types.py",
+            "cache_salt: str = \"\"",
+            "other_tag: str = \"\"",
+        ),
+        (
+            "lmcache/v1/distributed/api.py",
+            "cache_salt = ipc_key.cache_salt",
+            "cache_salt = \"\"",
+        ),
+        (
+            "lmcache/v1/distributed/api.py",
+            "cache_salt=ipc_key.cache_salt,",
+            "cache_salt=\"\",",
+        ),
+    ] {
+        let env = Env::with_lmcache(Engine::Vllm, "0.6.0rc1");
+        env.edit(file, from, to);
+        assert_eq!(
+            env.check_registered().unwrap_err().reason,
+            LmcacheOffReason::CheckFailed,
+            "salt drop should fail closed: {file}: {from}",
         );
     }
 }
