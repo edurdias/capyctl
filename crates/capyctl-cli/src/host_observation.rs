@@ -242,8 +242,8 @@ impl HostMemoryObservation {
     /// (2 s in the generated policy), and host memory, which is cheap, last, so
     /// it is stamped as late as possible. No process residency is queried: a
     /// policy needs no credit for processes, and the query is a further bounded
-    /// wait. Live admission does not use this path; it keeps
-    /// [`Self::observe_sourced`] and its order exactly.
+    /// wait. Live admission uses [`Self::observe_sourced`] /
+    /// [`Self::observe_with_residents`] to include process residency.
     pub fn observe_for_policy(&self) -> ObservationFuture {
         let domains = self.domains.clone();
         let reader = self.reader.clone();
@@ -282,11 +282,11 @@ impl HostMemoryObservation {
         });
         let residency = self.residency.clone();
         Box::pin(async move {
-            // Synchronous and short: `/proc` and cgroup reads, not a syscall
-            // that blocks.
-            let host = reader().map_err(|error| {
-                CoordinatorError::Service(format!("host memory observation failed: {error}"))
-            })?;
+            // Sample the GPU before host memory: waking an idle discrete laptop
+            // GPU from runtime power management can take over 2 s (the default
+            // observation TTL), which otherwise ages a `/proc/meminfo` reading
+            // taken beforehand into `StaleObservation` on every retry. Both
+            // availability readings still precede process residency (ADR 0007).
             // The collector spawns a bounded process, so it runs off the async
             // thread. A failed or panicked sample is no sample: the device
             // domains go unobserved (SPEC §7.2), host domains are unaffected.
@@ -297,6 +297,11 @@ impl HostMemoryObservation {
                     .flatten(),
                 None => None,
             };
+            // Synchronous and short: `/proc` and cgroup reads, not a syscall
+            // that blocks.
+            let host = reader().map_err(|error| {
+                CoordinatorError::Service(format!("host memory observation failed: {error}"))
+            })?;
             // ADR 0035 §8 / SPEC §7.2: collect residents and outside holders
             // together, once per observation, never with a second compute-apps query.
             let (residents, outside) = match residency {
@@ -746,5 +751,63 @@ mod tests {
             .await
             .expect("this host can read its own memory");
         assert!(observed.is_empty(), "no domain declared, none observed");
+    }
+
+    /// Found live on a discrete-GPU laptop: waking an idle GPU from runtime
+    /// power management can take just over the 2 s default observation TTL.
+    /// Sampling the GPU before host memory keeps both availability readings
+    /// fresh while still taking both before process residency (ADR 0007).
+    #[tokio::test]
+    async fn observe_sampled_reads_gpu_before_host_memory_and_both_before_residency() {
+        let order = Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
+        let gpu_order = order.clone();
+        let host_order = order.clone();
+        let res_order = order.clone();
+        let now_ms = || {
+            i64::try_from(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis(),
+            )
+            .unwrap()
+        };
+        let gpu_sampler: Arc<GpuSampler> = Arc::new(move || {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            gpu_order.lock().unwrap().push("gpu");
+            capyctl_agent::gpu_memory::parse_query_gpu(DISCRETE_ROW, now_ms())
+        });
+        let host_reader: MemoryReader = Arc::new(move || {
+            host_order.lock().unwrap().push("host");
+            Ok(host_sample(64 << 30, 48 << 30, now_ms()))
+        });
+        let residency = capyctl_agent::process_residency::ResidencySampler::with_collector(
+            Arc::new(move || {
+                res_order.lock().unwrap().push("residency");
+                Some(Vec::new())
+            }),
+        );
+        let observation = HostMemoryObservation::with_domains(vec![
+            ObservedDomain::Host("system".into()),
+            ObservedDomain::Device {
+                domain: "gpu0".into(),
+                index: 0,
+            },
+        ])
+        .with_memory_reader(host_reader)
+        .with_gpu_sampler(gpu_sampler)
+        .with_process_residency(residency);
+        let (observed, _) = observation
+            .observe_with_residents("host".into())
+            .await
+            .unwrap();
+        assert_eq!(*order.lock().unwrap(), vec!["gpu", "host", "residency"]);
+        assert_eq!(observed.len(), 2);
+        assert!(
+            observed[0].sampled_at_ms >= observed[1].sampled_at_ms,
+            "host memory ({}) must not predate a slow GPU wake ({})",
+            observed[0].sampled_at_ms,
+            observed[1].sampled_at_ms,
+        );
     }
 }
