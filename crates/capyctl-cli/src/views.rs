@@ -103,14 +103,22 @@ pub fn render(command: &Command, value: &Value, context: &Context) -> String {
             record(format!("{kind} {name}").trim_end(), value)
         }
         // The `--version` line first, so a script reading one line reads the
-        // same thing from either.
-        Command::Version => format!(
-            "capyctl {}\ncommit: {}\n",
-            s(&value["version"]),
-            value["commit"]
-                .as_str()
-                .unwrap_or("not recorded in this build")
-        ),
+        // same thing from either; line 2 stays `commit: ...` (checked by
+        // `scripts/verify-packaging.sh`); prerelease/dev builds add a third line
+        // so non-release builds are visibly distinguished (#383).
+        Command::Version => {
+            let mut out = format!(
+                "capyctl {}\ncommit: {}\n",
+                s(&value["version"]),
+                value["commit"]
+                    .as_str()
+                    .unwrap_or("not recorded in this build")
+            );
+            if value["prerelease"].as_bool() == Some(true) {
+                out.push_str("build: prerelease (not a published release)\n");
+            }
+            out
+        }
         Command::EngineFlags { .. } => engine_flags(value),
         Command::Preflight { .. } => crate::preflight::render(value),
     }
@@ -1475,5 +1483,25 @@ mod tests {
         }
         let text = installer_record("operation", &value);
         assert!(text.contains("first\n\\u{1b}]0;title\\u{7}\\rrewritten\\tcell\\u{9b}31m\nlast\n"));
+    }
+
+    #[test]
+    fn version_marks_prerelease_without_altering_the_first_two_lines() {
+        let release = run(
+            Command::Version,
+            json!({"name": "capyctl", "version": "0.3.0", "commit": "abc1234", "prerelease": false}),
+            None,
+        );
+        assert_eq!(release, "capyctl 0.3.0\ncommit: abc1234\n");
+
+        let dev = run(
+            Command::Version,
+            json!({"name": "capyctl", "version": "0.3.0-dev", "commit": null, "prerelease": true}),
+            None,
+        );
+        assert_eq!(
+            dev,
+            "capyctl 0.3.0-dev\ncommit: not recorded in this build\nbuild: prerelease (not a published release)\n"
+        );
     }
 }

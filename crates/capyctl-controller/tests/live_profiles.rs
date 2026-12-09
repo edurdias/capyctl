@@ -372,10 +372,12 @@ async fn custom_build_metadata_survives_registration_and_session_publication() {
         assert_eq!(status.installation_version, version);
         assert_eq!(status.installation_state, "measured");
         assert_eq!(report.profiles.len(), 3);
+        let own = capyctl_protocol::version::Version::parse(BINARY_VERSION).unwrap();
+        let n_minus_1 = format!("{}.{}.12", own.major, own.minor - 1);
         let host_version = if version.is_ascii() {
             BINARY_VERSION
         } else {
-            "0.1.12"
+            n_minus_1.as_str()
         };
         let declared = all()
             .into_iter()

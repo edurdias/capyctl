@@ -680,7 +680,9 @@ async fn new_memory_and_graph_semantics_are_refused_before_any_host_request() {
     declared.retain(|c| {
         c != capabilities::VLLM_DEVICE_REQUEST_NO_FLOOR && c != capabilities::CUDA_GRAPH_PHASES
     });
-    let (_send, mut stream) = h.reconciled("0.1.11", declared).await;
+    let own = Version::parse(BINARY_VERSION).unwrap();
+    let n_minus_1 = format!("{}.{}.11", own.major, own.minor - 1);
+    let (_send, mut stream) = h.reconciled(&n_minus_1, declared).await;
     assert!(h.sessions.inspect(&h.host).unwrap().eligible);
     for missing in [
         capabilities::VLLM_DEVICE_REQUEST_NO_FLOOR,
