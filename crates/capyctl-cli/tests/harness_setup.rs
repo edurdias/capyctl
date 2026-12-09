@@ -206,6 +206,7 @@ impl Fixture {
             .env_remove("PI_CONFIG_DIR")
             .env_remove("PI_PROFILE")
             .env_remove("OMP_PROFILE")
+            .env_remove("OPENCODE_CONFIG_DIR")
             .env("HOME", home)
             .env("XDG_CONFIG_HOME", home.join(".config"))
             .env("CAPYCTL_MANAGEMENT_ADDR", &self.wire.bind)
@@ -318,6 +319,70 @@ async fn configure_both_harnesses_and_remove() {
         assert!(!path.exists() && !key.exists() && !dir.join(settings).exists());
         assert!(f.wire.keys.lock().unwrap().is_empty());
     }
+}
+
+// T73: OpenCode single-file JSON set-up, `{file:...}` secret reference,
+// model context limits, refresh and byte-for-byte inverse.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn configure_opencode_and_remove() {
+    let f = user_fixture!(false, false);
+    let dir = f.home.path().join(".config/opencode");
+    assert_eq!(
+        f.ok(&["opencode", "--status", "--json"])["configured"],
+        false
+    );
+    f.fail(&["opencode"], 23, "not_interactive");
+    let preview = f.ok(&["opencode", "--dry-run", "--json"]);
+    assert_eq!(preview["key_action"], "create");
+    assert!(!dir.exists());
+    let report = f.ok(&["opencode", "--yes", "--make-default", "parked", "--json"]);
+    let key_name = report["key_name"].as_str().unwrap();
+    assert_eq!(key_name.len(), "opencode".len() + 7);
+    assert!(key_name
+        .strip_prefix("opencode-")
+        .unwrap()
+        .bytes()
+        .all(|c| c.is_ascii_hexdigit()));
+    assert_eq!(&*f.wire.keys.lock().unwrap(), &[key_name]);
+    let path = dir.join("opencode.json");
+    let bytes = fs::read_to_string(&path).unwrap();
+    assert!(!bytes.contains(KEY));
+    let config: Value = serde_json::from_str(&bytes).unwrap();
+    let p = &config["provider"]["capyctl"];
+    assert_eq!(p["npm"], "@ai-sdk/openai-compatible");
+    assert_eq!(p["name"], "CapyCTL");
+    assert_eq!(
+        p["options"]["baseURL"],
+        format!("http://{}/v1", f.wire.bind)
+    );
+    let api_key = p["options"]["apiKey"].as_str().unwrap();
+    let key = PathBuf::from(
+        api_key
+            .strip_prefix("{file:")
+            .unwrap()
+            .strip_suffix('}')
+            .unwrap(),
+    );
+    assert_eq!(fs::metadata(&key).unwrap().mode() & 0o777, 0o600);
+    assert_eq!(fs::read_to_string(&key).unwrap().trim(), KEY);
+    assert_eq!(p["models"]["older"], json!({"name": "older"}));
+    assert_eq!(
+        p["models"]["parked"],
+        json!({"name": "parked", "limit": {"context": 8192, "output": 4096}})
+    );
+    assert_eq!(config["model"], "capyctl/parked");
+    f.wire.extra.store(true, Ordering::Relaxed);
+    let refreshed = f.ok(&["opencode", "--refresh", "--yes", "--json"]);
+    assert_eq!(refreshed["added"], json!(["new-route"]));
+    let after: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        after["provider"]["capyctl"]["models"]["new-route"],
+        json!({"name": "new-route"})
+    );
+    assert_eq!(after["model"], "capyctl/parked");
+    f.ok(&["opencode", "--remove", "--yes", "--json"]);
+    assert!(!path.exists() && !key.exists());
+    assert!(f.wire.keys.lock().unwrap().is_empty());
 }
 // T74: refuse a foreign provider or managed edit. Force saves private,
 // exclusive copies; unrelated settings, model fields, comments and order survive.
@@ -493,6 +558,121 @@ async fn no_auth_creates_no_key() {
         f.ok(&["omp", "--remove", "--yes", "--json"])["revocation"],
         "none"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opencode_conflicts_jsonc_and_single_file_default_undo() {
+    let f = user_fixture!(false, false);
+    let dir = f.home.path().join(".config/opencode");
+    fs::create_dir_all(&dir).unwrap();
+    let jsonc = dir.join("opencode.jsonc");
+    fs::write(&jsonc, "// comment\n{}\n").unwrap();
+    f.fail(&["opencode", "--yes", "--json"], 5, "unsupported");
+    assert!(f.wire.keys.lock().unwrap().is_empty());
+    fs::remove_file(&jsonc).unwrap();
+
+    let path = dir.join("opencode.json");
+    let original = "{\n  \"theme\": \"dark\",\n  \"model\": \"other/default\",\n  \"provider\": {\n    \"other\": {},\n    \"capyctl\": {\"models\": {}}\n  }\n}\n";
+    fs::write(&path, original).unwrap();
+    f.fail(
+        &["opencode", "--yes", "--json"],
+        2,
+        "harness_config_conflict",
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    assert!(f.wire.keys.lock().unwrap().is_empty());
+
+    let receipt = f.ok(&[
+        "opencode",
+        "--force",
+        "--make-default",
+        "parked",
+        "--yes",
+        "--json",
+    ]);
+    let backup = PathBuf::from(receipt["backups"][0].as_str().unwrap());
+    assert_eq!(fs::read_to_string(&backup).unwrap(), original);
+    assert_eq!(fs::metadata(&backup).unwrap().mode() & 0o777, 0o600);
+    let configured: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(configured["model"], "capyctl/parked");
+    assert_eq!(configured["theme"], "dark");
+
+    // Managed edit on options.baseURL is a conflict until --force.
+    let rendered = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        rendered.replace(
+            &format!("http://{}/v1", f.wire.bind),
+            "http://127.0.0.1:1/v1",
+        ),
+    )
+    .unwrap();
+    f.fail(
+        &["opencode", "--refresh", "--yes", "--json"],
+        2,
+        "harness_config_conflict",
+    );
+    f.ok(&["opencode", "--force", "--yes", "--json"]);
+    f.ok(&["opencode", "--remove", "--yes", "--json"]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+
+    // User edits outside registration (including changing default model) survive removal.
+    fs::write(
+        &path,
+        "{\"theme\": \"dark\", \"model\": \"other/default\"}\n",
+    )
+    .unwrap();
+    f.ok(&["opencode", "--make-default", "parked", "--yes", "--json"]);
+    let mut user_edited: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    user_edited["theme"] = json!("light");
+    user_edited["model"] = json!("other/custom");
+    user_edited["provider"]["capyctl"]["options"]["timeout"] = json!(60000);
+    user_edited["provider"]["capyctl"]["models"]["older"]["cost"] = json!({"input": 0});
+    fs::write(&path, serde_json::to_vec_pretty(&user_edited).unwrap()).unwrap();
+    f.wire.extra.store(true, Ordering::Relaxed);
+    f.ok(&["opencode", "--refresh", "--yes", "--json"]);
+    let refreshed: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        refreshed["provider"]["capyctl"]["options"]["timeout"],
+        60000
+    );
+    assert_eq!(
+        refreshed["provider"]["capyctl"]["models"]["older"]["cost"],
+        json!({"input": 0})
+    );
+    let removed = f.ok(&["opencode", "--remove", "--yes", "--json"]);
+    assert!(!removed["backups"].as_array().unwrap().is_empty());
+    let final_doc: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(final_doc["theme"], "light");
+    assert_eq!(final_doc["model"], "other/custom");
+    assert!(final_doc["provider"].get("capyctl").is_none());
+
+    // OPENCODE_CONFIG_DIR with tilde expansion works.
+    let custom = f.home.path().join("oc-custom");
+    fs::create_dir(&custom).unwrap();
+    let out = f
+        .command(&["opencode", "--yes", "--json"])
+        .env("OPENCODE_CONFIG_DIR", "~/oc-custom")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["file"], custom.join("opencode.json").to_str().unwrap());
+    let rm = f
+        .command(&["opencode", "--remove", "--yes", "--json"])
+        .env("OPENCODE_CONFIG_DIR", "~/oc-custom")
+        .output()
+        .unwrap();
+    assert!(
+        rm.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rm.stderr)
+    );
+    assert!(!custom.join("opencode.json").exists());
 }
 
 #[path = "harness_setup/cases.rs"]

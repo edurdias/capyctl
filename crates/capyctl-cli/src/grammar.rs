@@ -494,6 +494,8 @@ enum CliCommand {
     Pi(crate::harness::Options),
     /// Configure omp's CapyCTL provider without starting omp.
     Omp(crate::harness::Options),
+    /// Configure OpenCode's CapyCTL provider without starting OpenCode.
+    Opencode(crate::harness::Options),
     /// Inspect state compatibility without writes, ownership, or engine execution.
     Preflight {
         #[arg(long, value_enum)]
@@ -1722,6 +1724,9 @@ impl From<CliCommand> for Command {
             },
             CliCommand::Pi(opts) => Command::Harness(crate::harness::Adapter::Pi, Box::new(opts)),
             CliCommand::Omp(opts) => Command::Harness(crate::harness::Adapter::Omp, Box::new(opts)),
+            CliCommand::Opencode(opts) => {
+                Command::Harness(crate::harness::Adapter::OpenCode, Box::new(opts))
+            }
             CliCommand::Inference {
                 resource: InferenceArgs::Keys { action },
             } => Command::InferenceKeys(action),

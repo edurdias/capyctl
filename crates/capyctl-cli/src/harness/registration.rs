@@ -73,11 +73,11 @@ impl Record {
             && self.dir.is_absolute()
             && matches!(
                 self.model_file.as_str(),
-                "models.json" | "models.yml" | "models.yaml"
+                "models.json" | "models.yml" | "models.yaml" | "opencode.json"
             )
             && matches!(
                 self.settings_file.as_str(),
-                "settings.json" | "config.yml" | "config.yaml"
+                "settings.json" | "config.yml" | "config.yaml" | "opencode.json"
             )
             && super::discovery::endpoint(&self.endpoint).is_ok()
             && self
@@ -190,7 +190,54 @@ pub fn restore(
         Ok(false)
     }
 }
+pub fn model_entry(adapter: Adapter, entry: &Value) -> Value {
+    if adapter == Adapter::OpenCode {
+        let mut obj = json!({"name": entry["id"]});
+        if let (Some(ctx), Some(out)) =
+            (entry["contextWindow"].as_u64(), entry["maxTokens"].as_u64())
+        {
+            obj["limit"] = json!({"context": ctx, "output": out});
+        }
+        return obj;
+    }
+    entry.clone()
+}
 pub fn provider(adapter: Adapter, r: &Record, state: &Path, models: Vec<Value>) -> Result<Value> {
+    if adapter == Adapter::OpenCode {
+        let reference = if r.key_id.is_some() {
+            let path = r.key_path(state);
+            let path = path
+                .to_str()
+                .filter(|s| !s.contains('}') && !s.chars().any(char::is_control))
+                .ok_or_else(|| {
+                    super::error(
+                        "invalid_config",
+                        "The harness key path must be UTF-8 without '}' or control characters.",
+                    )
+                })?;
+            format!("{{file:{path}}}")
+        } else {
+            "no-key".into()
+        };
+        let mut map = serde_json::Map::new();
+        for entry in models {
+            if let Some(id) = entry["id"].as_str() {
+                map.insert(id.to_owned(), model_entry(adapter, &entry));
+            }
+        }
+        // OpenCode custom OpenAI-compatible provider using `{file:...}` secret
+        // substitution so the key never enters opencode.json.
+        // https://opencode.ai/docs/config
+        return Ok(json!({
+            "npm": "@ai-sdk/openai-compatible",
+            "name": "CapyCTL",
+            "options": {
+                "baseURL": r.endpoint,
+                "apiKey": reference,
+            },
+            "models": Value::Object(map),
+        }));
+    }
     let reference = if r.key_id.is_some() {
         let path = r.key_path(state);
         let path = path
@@ -216,10 +263,49 @@ pub fn provider(adapter: Adapter, r: &Record, state: &Path, models: Vec<Value>) 
 fn models(p: &Value) -> impl Iterator<Item = &Value> {
     p["models"].as_array().into_iter().flatten()
 }
-pub fn edited(current: Option<&Value>, last: Option<&Value>) -> bool {
+pub fn edited(adapter: Adapter, current: Option<&Value>, last: Option<&Value>) -> bool {
     let (Some(cur), Some(old)) = (current, last) else {
         return current.is_some() || last.is_some();
     };
+    if adapter == Adapter::OpenCode {
+        if !cur.is_object() || !cur["models"].is_object() || !cur["options"].is_object() {
+            return true;
+        }
+        if old
+            .as_object()
+            .into_iter()
+            .flatten()
+            .any(|(k, v)| !matches!(k.as_str(), "models" | "options") && cur.get(k) != Some(v))
+        {
+            return true;
+        }
+        if old["options"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .any(|(k, v)| cur["options"].get(k) != Some(v))
+        {
+            return true;
+        }
+        let Some(old_models) = old["models"].as_object() else {
+            return true;
+        };
+        let Some(cur_models) = cur["models"].as_object() else {
+            return true;
+        };
+        if old_models.len() != cur_models.len() {
+            return true;
+        }
+        return old_models.iter().any(|(id, a)| {
+            let Some(b) = cur_models.get(id).and_then(Value::as_object) else {
+                return true;
+            };
+            a.as_object()
+                .into_iter()
+                .flatten()
+                .any(|(k, v)| b.get(k) != Some(v))
+        });
+    }
     if !cur.is_object() || !cur["models"].is_array() {
         return true;
     }
@@ -252,13 +338,45 @@ pub fn edited(current: Option<&Value>, last: Option<&Value>) -> bool {
             .any(|(k, v)| b.get(k) != Some(v))
     })
 }
-pub fn merge(current: Option<&Value>, old: &Value, planned: &mut Value) -> Value {
+pub fn merge(adapter: Adapter, current: Option<&Value>, old: &Value, planned: &mut Value) -> Value {
     let mut out = planned.clone();
     if let Some(cur) = current {
         for (k, v) in cur.as_object().into_iter().flatten() {
             if old.is_object() && old.get(k).is_none() && out.get(k).is_none() {
                 out[k] = v.clone();
             }
+        }
+        if adapter == Adapter::OpenCode {
+            if old.is_object() {
+                for (key, value) in cur["options"].as_object().into_iter().flatten() {
+                    if planned["options"].get(key).is_none() {
+                        out["options"][key] = value.clone();
+                    }
+                }
+            }
+            let cur_models = cur["models"].as_object();
+            let old_models = old["models"].as_object();
+            if let (Some(out_models), Some(planned_models)) = (
+                out["models"].as_object_mut(),
+                planned["models"].as_object_mut(),
+            ) {
+                for (id, model) in out_models.iter_mut() {
+                    if let Some(cur_entry) = cur_models.and_then(|m| m.get(id)) {
+                        let last = old_models.and_then(|m| m.get(id));
+                        for (k, v) in cur_entry.as_object().into_iter().flatten() {
+                            if last.is_none_or(|o| o.get(k).is_none()) {
+                                if let Some(managed) =
+                                    planned_models.get_mut(id).and_then(Value::as_object_mut)
+                                {
+                                    managed.remove(k);
+                                }
+                                model[k] = v.clone();
+                            }
+                        }
+                    }
+                }
+            }
+            return out;
         }
         if old.is_object() {
             for (key, value) in cur["compat"].as_object().into_iter().flatten() {

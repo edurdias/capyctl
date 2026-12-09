@@ -42,6 +42,17 @@ class Diagnostics(unittest.TestCase):
         response = event('assistant', stopReason='stop', content=[{'type': 'thinking', 'thinking': 'private'}, *text])
         self.assertEqual(check.pi_reply(prompt+'\n'+response), 'nonce')
 
+    def test_opencode_reply_requires_stop_and_surfaces_errors(self):
+        start = json.dumps({'type': 'step_start', 'part': {'type': 'step-start'}})
+        text = json.dumps({'type': 'text', 'part': {'type': 'text', 'text': 'nonce'}})
+        stop = json.dumps({'type': 'step_finish', 'part': {'type': 'step-finish', 'reason': 'stop'}})
+        with self.assertRaisesRegex(ValueError, 'no completed assistant step'):
+            check.opencode_reply(start + '\n' + text)
+        err = json.dumps({'type': 'error', 'error': {'name': 'APIError', 'data': {'message': '401 refused'}}})
+        with self.assertRaisesRegex(ValueError, '401 refused'):
+            check.opencode_reply(start + '\n' + err)
+        self.assertEqual(check.opencode_reply('\n'.join([start, text, stop])), 'nonce')
+
 
 if __name__ == '__main__':
     unittest.main()

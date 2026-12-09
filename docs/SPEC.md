@@ -1016,7 +1016,7 @@ Canonical grammar: `capyctl <action> <resource> [identifier] [options]`.
 
 `capyctl inference keys create NAME [--key-file PATH]`, `list` and `revoke NAME_OR_ID` manage keys on the running role. The web UI and a desktop permission with `manage` use the same no-store management routes (ADR 0050 §§2–5). `read` and `operate` cannot list keys. A new secret is returned only at creation. The last key cannot be revoked.
 
-The short forms `capyctl pi` and `capyctl omp` are explicit exceptions to action-first grammar ([ADR 0052](design/adr/0052-harness-setup.md)). They configure the calling user's provider, not a role or a model. Set-up MUST use a separate named inference key for each registration when authentication is on. Neither a management token nor a shared inference key may be substituted. Status is local; refresh and removal are explicit. Conflicting edits require consent and a private backup before replacement.
+The short forms `capyctl pi`, `capyctl omp`, and `capyctl opencode` are explicit exceptions to action-first grammar ([ADR 0052](design/adr/0052-harness-setup.md)). They configure the calling user's provider, not a role or a model. Set-up MUST use a separate named inference key for each registration when authentication is on. Neither a management token nor a shared inference key may be substituted. Status is local; refresh and removal are explicit. Conflicting edits require consent and a private backup before replacement.
 
 ```bash
 # Role startup is local and foregrounded.

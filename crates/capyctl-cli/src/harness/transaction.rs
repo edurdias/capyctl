@@ -121,6 +121,7 @@ pub fn recover(state: &Path) -> Result<()> {
                     | "models.yml"
                     | "config.yml"
                     | "config.yaml"
+                    | "opencode.json"
             )
         };
         if !allowed || e.mode & !0o7777 != 0 || e.private && e.mode != 0o600 {

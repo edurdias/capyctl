@@ -86,25 +86,71 @@ def pi_reply(output):
     return ''.join(part['text'] for part in final['content'] if part['type'] == 'text').strip()
 
 
+def opencode_reply(output):
+    # OpenCode `--format json` streams newline-delimited events (`step_start`,
+    # `text`, `step_finish`, `error`). Require a `stop` finish event.
+    texts = []
+    finished = None
+    for line in output.splitlines():
+        if not line.strip():
+            continue
+        event = json.loads(line)
+        kind = event.get('type')
+        if kind == 'error':
+            err = event.get('error') or {}
+            msg = err.get('data', {}).get('message') or err.get('name') or 'OpenCode error event'
+            raise ValueError(first_diagnostic(str(msg), ''))
+        if kind == 'text':
+            part = event.get('part') or {}
+            if isinstance(part.get('text'), str):
+                texts.append(part['text'])
+        elif kind == 'step_finish':
+            finished = (event.get('part') or {}).get('reason')
+    if finished != 'stop':
+        raise ValueError(f'no completed assistant step (finish reason: {finished!r})')
+    return ''.join(texts).strip()
+
+
 def prompt(harness, binary, model, nonce, env, work, evidence, secret):
-    # In text mode Pi 0.84.4 can exit zero with empty stdout/stderr on HTTP
-    # errors. Its documented JSON message_end contains the authoritative reply.
-    selector = (['--mode', 'json', '--provider', 'capyctl', '--model', model]
-                if harness == 'pi' else ['--model', 'capyctl/'+model])
-    output = run([binary, '-p', *selector, '--offline', '--no-session', '--no-tools',
-                  '--no-context-files', '--thinking', 'off', '--system-prompt',
-                  'Answer the user in plain text.', 'Reply with exactly this token and nothing else: '+nonce],
-                 env, work, timeout=180, evidence=evidence/'prompt', secret=secret)
-    try:
-        answer = pi_reply(output) if harness == 'pi' else output.strip()
-    except (ValueError, KeyError, TypeError) as error:
-        raise RuntimeError(f'Pi: {error} (evidence: {evidence})') from None
+    if harness == 'opencode':
+        output = run([binary, 'run', '--pure', '--format', 'json', '-m', 'capyctl/' + model,
+                      'Reply with exactly this token and nothing else: ' + nonce],
+                     env, work, timeout=180, evidence=evidence/'prompt', secret=secret)
+        try:
+            answer = opencode_reply(output)
+        except (ValueError, KeyError, TypeError) as error:
+            raise RuntimeError(f'OpenCode: {error} (evidence: {evidence})') from None
+    else:
+        # In text mode Pi 0.84.4 can exit zero with empty stdout/stderr on HTTP
+        # errors. Its documented JSON message_end contains the authoritative reply.
+        selector = (['--mode', 'json', '--provider', 'capyctl', '--model', model]
+                    if harness == 'pi' else ['--model', 'capyctl/'+model])
+        output = run([binary, '-p', *selector, '--offline', '--no-session', '--no-tools',
+                      '--no-context-files', '--thinking', 'off', '--system-prompt',
+                      'Answer the user in plain text.', 'Reply with exactly this token and nothing else: '+nonce],
+                     env, work, timeout=180, evidence=evidence/'prompt', secret=secret)
+        try:
+            answer = pi_reply(output) if harness == 'pi' else output.strip()
+        except (ValueError, KeyError, TypeError) as error:
+            raise RuntimeError(f'Pi: {error} (evidence: {evidence})') from None
     if answer != nonce:
         diagnostic = first_diagnostic((evidence/'prompt.stderr').read_text(errors='replace'), answer)
         raise RuntimeError(f'The harness did not return the challenge answer: {diagnostic} (evidence: {evidence})')
 
 
-def fixture_provider(endpoint):
+def fixture_provider(harness, endpoint):
+    if harness == 'opencode':
+        return json.dumps({
+            'theme': 'dark',
+            'provider': {
+                'other': {
+                    'npm': '@ai-sdk/openai-compatible',
+                    'name': 'Other',
+                    'options': {'baseURL': endpoint, 'apiKey': 'unused-test-credential'},
+                    'models': {'unrelated-fixture-model': {'name': 'Unrelated fixture model'}},
+                }
+            },
+        }).encode() + b'\n'
     return json.dumps({'providers': {'other': {
         'baseUrl': endpoint, 'apiKey': 'unused-test-credential', 'api': 'openai-completions',
         'models': [{'id': 'unrelated-fixture-model', 'name': 'Unrelated fixture model'}],
@@ -152,19 +198,22 @@ def check(args):
     print(f'Private harness evidence: {evidence}', file=sys.stderr)
     work = Path(tempfile.mkdtemp(prefix='.capyctl-harness-check-', dir=original_home))
     env = {k:v for k,v in os.environ.items() if k in ('PATH', 'LANG', 'LC_ALL', 'TERM', 'CAPYCTL_MANAGEMENT_ADDR', 'SSL_CERT_FILE', 'SSL_CERT_DIR')}
-    env.update(HOME=str(work), XDG_CONFIG_HOME=str(work/'config'), XDG_STATE_HOME=str(work/'state'),
-               XDG_CACHE_HOME=str(work/'cache'), PI_CODING_AGENT_DIR=str(work/'agent'), NO_COLOR='1')
+    env.update(HOME=str(work), XDG_CONFIG_HOME=str(work/'config'), XDG_DATA_HOME=str(work/'data'),
+               XDG_STATE_HOME=str(work/'state'), XDG_CACHE_HOME=str(work/'cache'),
+               PI_CODING_AGENT_DIR=str(work/'agent'), OPENCODE_CONFIG_DIR=str(work/'agent'), NO_COLOR='1')
     role = [capy, '--state-dir', str(args.state_dir.resolve(strict=True))]
     if args.config:
         role.extend(['--config', str(args.config.resolve(strict=True))])
     cmd = [*role, args.harness, '--harness-dir', str(work/'agent')]
-    models = work/'agent'/('models.json' if args.harness == 'pi' else 'models.yml')
-    settings = models.with_name('settings.json' if args.harness == 'pi' else 'config.yml')
-    original = fixture_provider(endpoint)
-    defaults = b'{"theme":"dark"}\n'
+    single_file = args.harness == 'opencode'
+    models = work/'agent'/('opencode.json' if single_file else 'models.json' if args.harness == 'pi' else 'models.yml')
+    settings = models if single_file else models.with_name('settings.json' if args.harness == 'pi' else 'config.yml')
+    original = fixture_provider(args.harness, endpoint)
+    defaults = original if single_file else b'{"theme":"dark"}\n'
     models.parent.mkdir(mode=0o700)
     models.write_bytes(original)
-    settings.write_bytes(defaults)
+    if not single_file:
+        settings.write_bytes(defaults)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     nonce = 'capy' + secrets.token_hex(12)
     saved = None
@@ -172,7 +221,9 @@ def check(args):
     try:
         version = run([binary, '--version'], env, work, evidence=evidence/'version').strip()
         require(version and len(version.splitlines()) == 1, 'Cannot identify the installed harness version.')
-        listing = ['--offline', '--list-models', 'unrelated-fixture-model'] if args.harness == 'pi' else ['models', 'other', '--json']
+        listing = (['--offline', '--list-models', 'unrelated-fixture-model'] if args.harness == 'pi'
+                   else ['models', 'other', '--pure'] if args.harness == 'opencode'
+                   else ['models', 'other', '--json'])
         require('unrelated-fixture-model' in run([binary, *listing], env, work, evidence=evidence/'models'), 'The harness did not load the unrelated provider.')
         plan = json.loads(run([*cmd, '--dry-run', '--json'], env, work))
         require(plan['endpoint'] == endpoint and plan['key_action'] == 'create', 'Selected role does not match this keyed inference endpoint.')
@@ -195,7 +246,10 @@ def check(args):
         # fixture, then restore the exact registered bytes before testing undo.
         saved = models.read_bytes()
         config = json.loads(saved)
-        config['providers']['capyctl']['headers'] = {'X-Request-Id':nonce}
+        if args.harness == 'opencode':
+            config['provider']['capyctl']['options']['headers'] = {'X-Request-Id':nonce}
+        else:
+            config['providers']['capyctl']['headers'] = {'X-Request-Id':nonce}
         models.write_text(json.dumps(config))
         prompt(args.harness, binary, args.model, nonce, env, work, evidence, secret)
         matched = None
@@ -243,7 +297,7 @@ def check(args):
 
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('harness', choices=['pi','omp'])
+    p.add_argument('harness', choices=['pi','omp','opencode'])
     for name in ('binary','capyctl','state-dir','request-log'):
         p.add_argument('--'+name, required=True, type=Path)
     p.add_argument('--config', type=Path)
