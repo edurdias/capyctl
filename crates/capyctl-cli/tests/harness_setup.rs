@@ -284,6 +284,11 @@ async fn configure_both_harnesses_and_remove() {
         let p = &config["providers"]["capyctl"];
         assert!(p["apiKey"].as_str().unwrap().starts_with("!cat -- '"));
         assert_eq!(p["compat"]["supportsStore"], false);
+        if h == "omp" {
+            assert_eq!(p["compat"]["thinkingFormat"], "openai");
+        } else {
+            assert!(p["compat"].get("thinkingFormat").is_none());
+        }
         let models = p["models"].as_array().unwrap();
         assert_eq!(models.len(), 2);
         assert_eq!(models[0], json!({"id":"older"}));
@@ -483,6 +488,46 @@ async fn refresh_keeps_unmanaged_fields_through_removal() {
     f.ok(&["pi", "--remove", "--yes", "--json"]);
     let final_value: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     assert_eq!(final_value, json!({"providers":{"other":{"keep":true}}}));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn omp_thinking_format_conflict_and_unmanaged_compat_preservation() {
+    let f = user_fixture!(false, false);
+    let path = f.home.path().join(".omp/agent/models.yml");
+    f.ok(&["omp", "--yes", "--json"]);
+    let mut edited = capyctl_config::parse_document(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(
+        edited["providers"]["capyctl"]["compat"],
+        json!({"supportsStore": false, "thinkingFormat": "openai"})
+    );
+    edited["providers"]["other"] = json!({"keep": true});
+    edited["providers"]["capyctl"]["compat"]["maxTokensField"] = json!("max_tokens");
+    edited["providers"]["capyctl"]["compat"]["thinkingFormat"] = json!("qwen");
+    fs::write(&path, serde_json::to_string_pretty(&edited).unwrap()).unwrap();
+    f.fail(
+        &["omp", "--refresh", "--yes", "--json"],
+        2,
+        "harness_config_conflict",
+    );
+    edited["providers"]["capyctl"]["compat"]["thinkingFormat"] = json!("openai");
+    fs::write(&path, serde_json::to_string_pretty(&edited).unwrap()).unwrap();
+    f.wire.extra.store(true, Ordering::Relaxed);
+    assert_eq!(
+        f.ok(&["omp", "--refresh", "--yes", "--json"])["added"],
+        json!(["new-route"])
+    );
+    let actual = capyctl_config::parse_document(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(
+        actual["providers"]["capyctl"]["compat"],
+        json!({
+            "supportsStore": false,
+            "thinkingFormat": "openai",
+            "maxTokensField": "max_tokens"
+        })
+    );
+    f.ok(&["omp", "--remove", "--yes", "--json"]);
+    let final_value = capyctl_config::parse_document(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(final_value, json!({"providers": {"other": {"keep": true}}}));
 }
 
 // T75: remote credentials never grant management access. The receipt says

@@ -257,6 +257,13 @@ pub fn provider(adapter: Adapter, r: &Record, state: &Path, models: Vec<Value>) 
     if adapter == Adapter::Pi {
         p["name"] = "CapyCTL".into();
         p["x-capyctl-managed"] = r.registration.clone().into();
+    } else if adapter == Adapter::Omp {
+        // omp 19.4.5 defaults to DashScope's `thinkingFormat: "qwen"` for
+        // Qwen-named models on local endpoints and emits top-level
+        // `preserve_thinking`, which CapyCTL's chat transport refuses. Pin the
+        // OpenAI transport format; this is a transport setting, not inferred
+        // from a model name.
+        p["compat"]["thinkingFormat"] = "openai".into();
     }
     Ok(p)
 }
@@ -309,14 +316,22 @@ pub fn edited(adapter: Adapter, current: Option<&Value>, last: Option<&Value>) -
     if !cur.is_object() || !cur["models"].is_array() {
         return true;
     }
-    // Earlier registrations did not manage `compat`. Extend them without
-    // replacing an explicit user choice, or claiming unrelated switches.
+    // Earlier registrations did not manage `compat` (or omp's `thinkingFormat`).
+    // Extend them without replacing an explicit user choice, or claiming
+    // unrelated switches.
+    let omp_format_edited = adapter == Adapter::Omp
+        && (cur
+            .pointer("/compat/thinkingFormat")
+            .is_some_and(|setting| setting != "openai")
+            || old.pointer("/compat/thinkingFormat").is_some()
+                && cur.pointer("/compat/thinkingFormat").is_none());
     if cur.get("compat").is_some_and(|v| {
         !v.is_object()
             || v.get("supportsStore")
                 .is_some_and(|setting| setting != false)
     }) || old.pointer("/compat/supportsStore").is_some()
         && cur.pointer("/compat/supportsStore").is_none()
+        || omp_format_edited
     {
         return true;
     }
