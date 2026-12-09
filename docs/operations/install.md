@@ -169,10 +169,11 @@ the release and are never installed by it. To install an engine yourself, see
 
 ### The C library the binary needs
 
-The binary links glibc dynamically and is built on Ubuntu 24.04, so it is built
-for **glibc 2.39 or newer**. Ubuntu 24.04 (glibc 2.39) and Debian 13 (2.41)
-have that; Ubuntu 22.04 (2.35), Debian 12 (2.36) and musl systems such as
-Alpine do not. There is no static or older-glibc build.
+The binary links glibc dynamically and, from 0.3.0 on, is built on Ubuntu 22.04,
+so it is built for **glibc 2.35 or newer**. Ubuntu 22.04 (glibc 2.35), Debian 12
+(2.36), Ubuntu 24.04 (2.39) and Debian 13 (2.41) all meet that requirement;
+musl systems such as Alpine do not, and there is no static build. Earlier 0.2.x
+archives were built on Ubuntu 24.04 (glibc 2.39).
 
 The number is not written down anywhere in the scripts. `packaging/release.sh`
 reads it from the binary it built (the `GLIBC_<n>` entries of its version

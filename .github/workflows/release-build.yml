@@ -24,9 +24,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-24.04
+          - runner: ubuntu-22.04
             arch: x86_64
-          - runner: ubuntu-24.04-arm
+          - runner: ubuntu-22.04-arm
             arch: aarch64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -68,6 +68,20 @@ jobs:
         # The maintainer-only privacy inputs are absent on hosted runners.
         # Their explicit SKIP reports must be reviewed separately before publication.
         run: scripts/verify-packaging.sh dist/capyctl-*.tar.gz
+      - name: Check glibc floor
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive=$(echo dist/capyctl-*.tar.gz)
+          buildinfo=$(tar -xOf "$archive" --wildcards '*/BUILDINFO')
+          req=$(printf '%s\n' "$buildinfo" | sed -n 's/^glibc_required: //p')
+          warns=$(printf '%s\n' "$buildinfo" | sed -n 's/^glibc_warns_below: //p')
+          for v in "$req" "$warns"; do
+            [ -n "$v" ] || { echo "missing glibc field in BUILDINFO" >&2; exit 1; }
+            highest=$(printf '%s\n2.35\n' "$v" | sort -V | tail -n 1)
+            [ "$highest" = "2.35" ] || { echo "binary requires glibc $v (> 2.35)" >&2; exit 1; }
+          done
+          printf 'glibc_required: `%s`, glibc_warns_below: `%s`\n' "$req" "$warns" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-${{ matrix.arch }}
