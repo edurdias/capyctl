@@ -80,7 +80,16 @@ export function parseHelp(text) {
     const o = line.match(/^\s+(?:-[A-Za-z], )?(--[a-z][a-z0-9-]*)/);
     if (o && section === 'Options:') options.add(o[1]);
   }
-  return { commands, options };
+  // T56 / ADR 0044: a command may accept flags OR a subcommand. Infer the
+  // requirement from every rendered usage form, not the Commands section.
+  const usageBlock = text.match(/^Usage:[ \t]+([^\n]*(?:\n[ \t]*capyctl\b[^\n]*)*)/m)?.[1] ?? '';
+  const usages = usageBlock.split('\n').map((line) => line.trim())
+    .filter((line) => /^capyctl(?:\s|$)/.test(line));
+  const commandRequired = commands.size > 0
+    && (!usages.length || usages.every((line) => line.includes('<COMMAND>')));
+  const requiredAlternatives = usages.filter((line) => !line.includes('<COMMAND>'))
+    .map((line) => line.replace(/\[[^\]]*\]/g, '').match(/--[a-z][a-z0-9-]*/g) ?? []);
+  return { commands, options, commandRequired, requiredAlternatives };
 }
 
 // Check one invocation with `help(path)`, which returns the `--help` text of
@@ -99,8 +108,14 @@ export function checkInvocation(args, help) {
   const informational = args.some((a) => ['--help', '-h', '--version', '-V'].includes(a));
   if (!path.length && !informational) {
     problems.push(`${shown}: "${args[0]}" is not a command`);
-  } else if (info.commands.size && !informational) {
+  } else if (info.commandRequired && !informational) {
     problems.push(`${shown}: "capyctl ${path.join(' ')}" needs one of ${[...info.commands].join(', ')}`);
+  } else if (info.commands.size && !informational) {
+    const provided = new Set(args.slice(i).map((arg) => arg.split('=')[0]));
+    if (!info.requiredAlternatives.some((flags) => flags.every((flag) => provided.has(flag)))) {
+      const flags = info.requiredAlternatives.map((entry) => entry.join(' ')).join(' or ');
+      problems.push(`${shown}: "capyctl ${path.join(' ')}" needs ${flags} or a subcommand`);
+    }
   }
   for (const a of args.slice(i)) {
     if (!a.startsWith('--')) continue;
