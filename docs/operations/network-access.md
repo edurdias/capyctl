@@ -55,15 +55,81 @@ The address follows the usual settings rule (see the
 
 ## Named keys
 
-On the server or standalone machine, I give each client a separate key:
+On the server or standalone machine, I give each client a separate key. A role
+holds at most 16 active keys, the original one included:
 
 ```bash
 capyctl inference keys create notebook
-capyctl inference keys list
-capyctl inference keys revoke notebook
+```
+
+```text
+Inference key created
+
+  Name               notebook
+  ID                 ik_01M9EAVRY4VT4YJFE8F9H4BXPW
+  Created            2026-12-09 21:20:29 UTC
+  Key (shown once)   <key>
 ```
 
 `create` shows the secret once on a terminal. To script it, pass `--key-file PATH` and `--json`: the file must be new, in a directory I own with mode 0700, with no symlinks. The file is mode 0600; only metadata goes to stdout. Without `--key-file`, a pipe or redirection is refused before the key is created. The **Inference keys** page in the signed-in UI offers the same actions.
+
+The original key stays in the list as `default`:
+
+```bash
+capyctl inference keys list
+```
+
+```text
+NAME       ID                              CREATED
+default    ik_01M9EAMBPHRPJTBKQFB3GMQ8D9   2026-12-09 21:16:26 UTC
+notebook   ik_01M9EAVRY4VT4YJFE8F9H4BXPW   2026-12-09 21:20:29 UTC
+```
+
+A client sends a named key the same way as the original one. This role had no
+deployment, so its model list is empty; the last line is the HTTP status:
+
+```bash
+read -rs KEY
+printf 'Authorization: Bearer %s\n' "$KEY" | curl -s -w '\n%{http_code}\n' -H @- http://127.0.0.1:8443/v1/models
+```
+
+```text
+{"data":[],"object":"list"}
+200
+```
+
+To remove a client's access I revoke its key by name or ID:
+
+```bash
+capyctl inference keys revoke notebook
+```
+
+```text
+Inference key revoked
+
+  Name      notebook
+  ID        ik_01M9EAVRY4VT4YJFE8F9H4BXPW
+  Created   2026-12-09 21:20:29 UTC
+```
+
+The same request with the revoked key is then refused:
+
+```text
+{"code":"unauthorized","message":"missing or invalid api key"}
+401
+```
+
+The scripted form of `create` writes the secret to a new private file and prints
+only metadata:
+
+```bash
+install -d -m 0700 "$HOME/.capyctl-keys"
+capyctl inference keys create laptop --key-file "$HOME/.capyctl-keys/laptop.key" --json
+```
+
+```text
+{"api_version":"1","key":{"created_at_ms":1796851254157,"id":"ik_01M9EAWGWDZ2VNGV3YV9B4K83Q","name":"laptop"}}
+```
 
 A name starts with a lowercase letter or digit and uses 1–32 lowercase letters, digits, hyphens, underscores or dots. The `ik_` prefix is reserved. Do not use secrets or personal data in names. Revoking a key frees its name and one of 16 slots; scripts should revoke by stable ID instead. There is no rename or rotate command. To replace a key, create another, update the client, then revoke the old one. At least one active key must remain. The name `default` can be used again.
 

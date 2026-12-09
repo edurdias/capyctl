@@ -65,7 +65,7 @@ In a change, `{id}` is the deployment ID, a 26-character ULID such as
 
 For a small desktop display, use `capyctl desktop status` (text) or
 `capyctl desktop status --json`, or the authenticated
-`GET /management/v1/desktop/status` route. This addition is not part of 0.2.0.
+`GET /management/v1/desktop/status` route. It is available from 0.3.0.
 Without a token source the CLI selects the same local server/standalone role and
 protected credential as other management commands. A host-only role is not a
 controller. For a desktop user without admin access, issue a scoped grant as

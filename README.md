@@ -29,7 +29,7 @@ The [published guides](https://edurdias.github.io/capyctl/docs/) match the
 core 0.2 features and fixes is still pending. CPU and Fake-engine tests are not
 qualification. Expect breaking changes between minor versions.
 
-Capabilities in the 0.2 release line (CPU and Fake-engine tests are not qualification):
+Capabilities in the latest release (CPU and Fake-engine tests are not qualification):
 
 - vLLM, SGLang, TensorFold and llama.cpp engines, one GPU per model, on unified-memory
   machines and on discrete NVIDIA cards, where CapyCTL counts the card's memory apart from
@@ -65,6 +65,12 @@ Capabilities in the 0.2 release line (CPU and Fake-engine tests are not qualific
   tracing, LMCache sleep support and fixed memory shares. Native qualification
   of the new capabilities remains pending; CPU and Fake-engine tests are not
   qualification.
+- New in 0.3.0: engine installation as confirmed, tracked jobs
+  ([prepare an engine](docs/guide/engines.md#prepare-an-engine)), up to 16
+  [named inference keys](docs/operations/network-access.md#named-keys), local
+  [desktop permissions](docs/guide/desktop.md), and set-up commands for the
+  Pi, omp and OpenCode coding agents
+  ([configure a coding agent](docs/guide/harnesses.md)).
 - Linux on x86-64 and ARM64, NVIDIA GPUs. From 0.3.0 on, the release binaries
   link glibc dynamically and are built on Ubuntu 22.04 for glibc 2.35 or newer
   (Ubuntu 22.04, Debian 12, Ubuntu 24.04 and Debian 13 are supported; musl
@@ -115,7 +121,7 @@ capyctl start standalone          # inference on 0.0.0.0:8443, API key required
 ```
 
 ```text
-capyctl 0.2.3 standalone ready
+capyctl 0.3.0 standalone ready
 
   Inference     0.0.0.0:8443 (API key required)
   Management    127.0.0.1:7443
@@ -240,7 +246,7 @@ capyctl park deployment <name>
 ```text
 $ capyctl list hosts
 NAME      STATE    ELIGIBLE   VERSION   COMPATIBILITY   GPU (FREE / TOTAL)    RAM (FREE / TOTAL)    ENGINES
-gpu-box   online   yes        0.2.3        supported       12.3 GiB / 16.0 GiB   34.2 GiB / 61.2 GiB   vllm
+gpu-box   online   yes        0.3.0        supported       12.3 GiB / 16.0 GiB   34.2 GiB / 61.2 GiB   vllm
 
 $ capyctl list deployments
 NAME           STATE    READY   REVISION   HOSTS

@@ -88,6 +88,7 @@ missing JSON/error line.
 | 5 | `host_capability_missing:lmcache` | A deployment with `lmcache: required` names a machine that runs a CapyCTL too old for LMCache. | Upgrade CapyCTL on that machine, or set `lmcache: auto` (it then runs there without LMCache). |
 | 5 | `host_capability_missing:retention` | A deployment with `retention: zero` names a machine that runs a CapyCTL too old to honour it. | Upgrade CapyCTL on that machine. |
 | 6 | `unreconciled` | CapyCTL cannot yet tell what an engine is doing, so it will not act on it. | Wait for the host to reconnect, then retry. |
+| 6 | `controller_owned` | `capyctl start standalone` found a running role that already owns this state directory. The second role did not start, and a state directory that was already set up is left unchanged. Before 0.3.0 this was an internal error, exit 13. | Use the role that is running, or start the second one with another `--state-dir`. Never delete the lock file. [Preflight](#preflight-results) reports the same code for a state directory a running role holds. |
 | 7 | `device_conflict` | Another deployment holds the GPU exclusively. | Stop that deployment or choose another device. |
 | 8 | `category_limit` | A host limit on how many models of this kind may run was reached. | Stop one, or raise the limit in the host document. |
 | 10 | `activation_timeout` | The engine did not become ready in time. | Check the engine log; for large models raise the deployment's `timeouts.initialize`, or pass `--initialize-timeout` to `capyctl start deployment`. |
@@ -404,11 +405,16 @@ For embedding models:
 - `engine_rejected` (400, 413 or 422): the engine supplied a client rejection;
   its status and message are preserved. The captured SGLang 0.5.23 example
   refused 8193 tokens against an 8192-token context. Shorten over-long input.
-- `engine_error` (502): llama.cpp 1.1.0+1715275 reports input over its physical
-  batch as HTTP 500, for example "input (513 tokens) is too large to process.
-  increase the physical batch size (current batch size: 512)". CapyCTL returns
-  its message with `retryable: false`; shorten the input rather than retry
+  llama.cpp 1.1.0+1715275 reports input over its physical batch as HTTP 500,
+  for example "input (513 tokens) is too large to process. increase the
+  physical batch size (current batch size: 512)". From 0.3.0 CapyCTL answers
+  that exact refusal on `POST /v1/embeddings` as `engine_rejected` with HTTP
+  400 and the engine's message; 0.2.x answered it as HTTP 502 `engine_error`.
+  Shorten the input rather than retry
   ([issue 350](https://github.com/edurdias/capyctl/issues/350)).
+- `engine_error` (502): any other complete error answer from the engine (an
+  HTTP 500 with another message, or another 5xx except 503) stays a server
+  error, with the engine's message and `retryable: false`.
 
 ## Desktop grants and lifecycle
 
@@ -718,12 +724,18 @@ CapyCTL leased. Start again (the next start takes a free port), or give CapyCTL
 another range with `--engine-ports`.
 
 **The installer refused with a glibc message, or `capyctl` prints ``version
-`GLIBC_2.39' not found``.** The machine's C library is older than the release
-binary needs, or is not glibc. Use a system with glibc 2.39 or newer, such as
-Ubuntu 24.04 or Debian 13 ([Install](install.md#requirements)); there is no
-static or older-glibc build yet. A line ``weak version `GLIBC_2.39' not found``
-on every run means the x86-64 binary starts on your glibc 2.34 to 2.38 but is
-not supported there; the ARM64 binary does not start below 2.39.
+`GLIBC_<n>' not found``.** The machine's C library is older than the release
+binary needs, or is not glibc. From 0.3.0 the binaries are built for glibc
+2.35 or newer, so use a system with at least that, such as Ubuntu 22.04 or
+Debian 12 ([Install](install.md#requirements)); there is no static build.
+The installer compares the machine with the exact values the archive's
+`BUILDINFO` records
+([the installer's C library check](installer.md#the-c-library-check)).
+0.2.x archives were built for glibc 2.39 (Ubuntu 24.04, Debian 13). With one
+of those, a line ``weak version `GLIBC_2.39' not found`` on every run means
+the x86-64 binary starts on your glibc 2.34 to 2.38 but is not supported
+there; the ARM64 binary does not start below 2.39. Installing 0.3.0 removes
+that limit on a system with glibc 2.35 or newer.
 
 **SGLang: a permissions warning in the engine log.** CapyCTL checks that the SGLang
 library it uses to park and wake is not writable by other users. When the

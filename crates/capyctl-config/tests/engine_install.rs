@@ -524,6 +524,19 @@ fn published_patch_fixture_is_one_exact_multi_target_file() {
         .iter()
         .all(|d| d.destination.starts_with(&plan.destination)));
 }
+#[test] // T56: the guide's example files load and preview; not qualification.
+fn documented_examples_load_and_preview() {
+    let mut facts = host();
+    facts.platform.arch = "x86_64".into();
+    facts.python.as_mut().unwrap().version = "3.12.13".into();
+    for name in ["vllm-0.35.0.yaml", "llamacpp-source.yaml"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/examples/engine-install")
+            .join(name);
+        let plan = install::preview(&install::load(&path).unwrap(), &facts).unwrap();
+        assert_eq!(plan.mode, Mode::Standard, "{name}");
+    }
+}
 #[test] // T56
 fn unavailable_platform_python_roots_and_strict_confinement_refuse() {
     let parsed = verified(&package());
