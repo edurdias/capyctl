@@ -6,7 +6,7 @@
 //! and then asks for the reload. The standalone document is never written.
 //! Nothing here reaches an engine.
 mod admin;
-pub use admin::StandaloneAdmin;
+pub use admin::{install_transport_for, StandaloneAdmin};
 use capyctl_agent::control_socket::{ControlHandler, ControlRequest};
 use capyctl_config::model_settings::ModelSettings;
 use capyctl_config::registration::{check_profile, EnginesFile, ENVIRONMENT_PROFILES};

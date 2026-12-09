@@ -694,6 +694,49 @@ fn watch(
     });
 }
 
+/// Reconcile every memory-charged engine installation on `host` once, settling
+/// only operations whose worker exit the host proves (SPEC §13.2; ADR 0044 §4).
+/// Used before generated-policy migration so an exited build from a prior run
+/// or boot does not wedge startup, while a running or unverifiable build keeps
+/// its charge and still blocks policy replacement.
+pub async fn reconcile_charged_once(
+    owner: SharedCoordinatorState,
+    host: String,
+    transport: Transport,
+    inspections: &InspectionSpawner,
+) {
+    let admission = inspections.host_admission(&host).await;
+    let read_owner = owner.clone();
+    let read_host = host.clone();
+    let charges = match inspections
+        .blocking(read_owner, move |owner| {
+            owner
+                .store()
+                .engine_install_charges(&read_host)
+                .map_err(failure)
+        })
+        .await
+    {
+        Ok(Ok(charges)) => charges,
+        _ => return,
+    };
+    drop(admission);
+    for charge in charges.into_iter().filter(|c| c.memory != 0) {
+        let Ok(Ok(value)) = tokio::time::timeout(
+            INITIAL_RECONCILE_BOUND,
+            transport(
+                json!({"action": "status", "operation_id": charge.operation_id}),
+                EngineInstallUsage::default(),
+            ),
+        )
+        .await
+        else {
+            continue;
+        };
+        let _ = settle(owner.clone(), host.clone(), value, inspections).await;
+    }
+}
+
 pub async fn resume(
     owner: SharedCoordinatorState,
     host: String,

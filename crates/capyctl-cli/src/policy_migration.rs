@@ -76,11 +76,37 @@ pub async fn migrate(
     host: &HostPolicy,
     stop_bound: Duration,
 ) -> Result<MigrationOutcome, crate::roles::StartError> {
+    migrate_with_installer_reconcile(
+        commands,
+        configuration,
+        observation,
+        host,
+        stop_bound,
+        None::<fn() -> std::future::Ready<()>>,
+    )
+    .await
+}
+
+/// [`migrate`], reconciling retained engine-installation charges once through
+/// host-verified exit proof before refusing policy replacement (ADR 0044 §4).
+pub async fn migrate_with_installer_reconcile<F, Fut>(
+    commands: &CoordinatorCommands,
+    configuration: &dyn ConfigurationSource,
+    observation: &dyn ServiceObservation,
+    host: &HostPolicy,
+    stop_bound: Duration,
+    reconcile_installers: Option<F>,
+) -> Result<MigrationOutcome, crate::roles::StartError>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     let deadline = Instant::now() + stop_bound;
     let mut replaced_policy = false;
     let mut stopping: Vec<(String, String)> = Vec::new();
     let mut refusals: std::collections::BTreeMap<String, String> = Default::default();
     let mut notices = Vec::new();
+    let mut reconcile_installers = reconcile_installers;
     loop {
         let observations = observation
             .observe(host.name.clone())
@@ -145,6 +171,15 @@ pub async fn migrate(
                 current_domains,
                 charges,
             } => {
+                if charges.iter().any(|c| c.deployment_id.is_none()) {
+                    if let Some(reconcile) = reconcile_installers.take() {
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        if !remaining.is_zero() {
+                            let _ = tokio::time::timeout(remaining, reconcile()).await;
+                            continue;
+                        }
+                    }
+                }
                 for charge in &charges {
                     let Some(deployment_id) = &charge.deployment_id else {
                         return Err(failed(format!(

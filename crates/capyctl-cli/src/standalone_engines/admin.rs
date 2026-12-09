@@ -341,32 +341,41 @@ impl HostAdminSource for StandaloneAdmin {
     }
 }
 
+pub fn install_transport_for(
+    target: capyctl_agent::host_admin::Target,
+    host: String,
+    observation: Option<capyctl_agent::engine_install::ResourceObservation>,
+) -> capyctl_management::engine_install_dispatch::Transport {
+    let raw: capyctl_management::engine_install_dispatch::Transport =
+        Arc::new(move |request, usage| {
+            let target = target.clone();
+            let host = host.clone();
+            Box::pin(async move {
+                capyctl_agent::engine_install::service::execute_observed(
+                    &target,
+                    &host,
+                    request,
+                    Some(capyctl_agent::engine_install::Usage {
+                        registered_profiles: usage.registered_profiles,
+                        running_or_uncertain_processes: usage.running_processes,
+                        retained_deployment_bindings: usage.retained_bindings,
+                    }),
+                    observation,
+                )
+                .await
+                .map_err(failure)
+            })
+        });
+    capyctl_management::engine_install_dispatch::verified_transport(raw)
+}
+
 impl StandaloneAdmin {
     pub fn install_transport(&self) -> capyctl_management::engine_install_dispatch::Transport {
-        let target = self.target.clone();
-        let host = self.control.host_id.clone();
-        let observation = self.observation.get().copied();
-        let raw: capyctl_management::engine_install_dispatch::Transport =
-            Arc::new(move |request, usage| {
-                let target = target.clone();
-                let host = host.clone();
-                Box::pin(async move {
-                    capyctl_agent::engine_install::service::execute_observed(
-                        &target,
-                        &host,
-                        request,
-                        Some(capyctl_agent::engine_install::Usage {
-                            registered_profiles: usage.registered_profiles,
-                            running_or_uncertain_processes: usage.running_processes,
-                            retained_deployment_bindings: usage.retained_bindings,
-                        }),
-                        observation,
-                    )
-                    .await
-                    .map_err(failure)
-                })
-            });
-        capyctl_management::engine_install_dispatch::verified_transport(raw)
+        install_transport_for(
+            self.target.clone(),
+            self.control.host_id.clone(),
+            self.observation.get().copied(),
+        )
     }
 
     pub fn resume_installations(self: &Arc<Self>) {

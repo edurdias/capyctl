@@ -1594,3 +1594,80 @@ async fn pending_removal_does_not_settle_memory_or_disk_reservations() {
         Some(digest)
     );
 }
+
+#[tokio::test] // T58 / ADR 0044 §4: policy migration reconciles exited charges and retains live ones.
+async fn reconcile_charged_once_settles_exited_build_and_retains_live_build() {
+    let (_temp, owner) = owner();
+    let (_tasks, inspections) = inspections();
+    policy(&owner);
+    {
+        let owner = owner.lock().unwrap();
+        let now = capyctl_protocol::now_unix_ms();
+        owner
+            .store()
+            .record_engine_install_observations(
+                "host-a",
+                &[MemoryObservation {
+                    domain: "system".into(),
+                    capacity_bytes: 1000,
+                    available_bytes: 1000,
+                    sampled_at_ms: now,
+                    outside_processes: None,
+                }],
+                10000,
+                now,
+            )
+            .unwrap();
+        owner
+            .store()
+            .reserve_engine_install("host-a", "exited-build", 200, 100)
+            .unwrap();
+    }
+    let transport: Transport = Arc::new(|request, _| {
+        Box::pin(async move {
+            let op = request["operation_id"].as_str().unwrap_or_default();
+            if op == "exited-build" {
+                Ok(json!({
+                    "operation_id": "exited-build",
+                    "host_id": "host-a",
+                    "state": "failed",
+                    "charged": false,
+                    "error": "worker_exit_reconciled"
+                }))
+            } else {
+                Ok(json!({
+                    "operation_id": "live-build",
+                    "host_id": "host-a",
+                    "state": "outcome_unknown",
+                    "charged": true,
+                    "error": "worker_ownership_unknown"
+                }))
+            }
+        })
+    });
+    reconcile_charged_once(
+        owner.clone(),
+        "host-a".into(),
+        transport.clone(),
+        &inspections,
+    )
+    .await;
+    {
+        let owner = owner.lock().unwrap();
+        assert!(owner
+            .store()
+            .engine_install_charges("host-a")
+            .unwrap()
+            .is_empty());
+        owner
+            .store()
+            .reserve_engine_install("host-a", "live-build", 200, 100)
+            .unwrap();
+    }
+    reconcile_charged_once(owner.clone(), "host-a".into(), transport, &inspections).await;
+    let owner = owner.lock().unwrap();
+    let charges = owner.store().engine_install_charges("host-a").unwrap();
+    assert_eq!(charges.len(), 1);
+    assert_eq!(charges[0].operation_id, "live-build");
+    assert_eq!(charges[0].memory, 200);
+}
