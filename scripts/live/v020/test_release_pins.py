@@ -16,13 +16,18 @@ class ReleasePinsTests(unittest.TestCase):
         for engine, version in (("vllm", "0.33.0"), ("sglang", "0.5.23")):
             with self.subTest(engine=engine):
                 release_pins.validate_lmcache_packages({engine: version, "LMCache": "0.5.8"})
+        for engine, version in (("vllm", "0.34.0"), ("vllm", "0.35.0"), ("sglang", "0.5.23")):
+            with self.subTest(engine=engine, version=version, lmcache="0.6.0rc1"):
+                release_pins.validate_lmcache_packages({engine: version, "LMCache": "0.6.0rc1"})
 
     def test_lmcache_refuses_stable_vllm_even_with_old_override_versions(self):
         with self.assertRaisesRegex(ValueError, "November 12.*superseded"):
             release_pins.validate_lmcache_packages({
                 "vllm": "0.34.0", "lmcache": "0.5.8", "opentelemetry-api": "1.45.1"})
         for packages in ({"vllm": "0.33.0", "lmcache": "0.5.7"},
-                         {"sglang": "0.5.22", "lmcache": "0.5.8"}):
+                         {"vllm": "0.33.0", "lmcache": "0.6.0rc1"},
+                         {"sglang": "0.5.22", "lmcache": "0.5.8"},
+                         {"sglang": "0.5.22", "lmcache": "0.6.0rc1"}):
             with self.subTest(packages=packages), self.assertRaises(ValueError):
                 release_pins.validate_lmcache_packages(packages)
 
@@ -160,6 +165,15 @@ class ReleasePinsTests(unittest.TestCase):
                             release_pins.vllm_wheel("aarch64").sha256)
         with self.assertRaisesRegex(ValueError, "unsupported architecture"):
             release_pins.vllm_wheel("riscv64")
+        for arch, expected in (
+            ("x86_64", "c1d271311e83a8272ef2b596f28f1145599dde26acdcc38046bb306fc762475b"),
+            ("aarch64", "c83a6cbd23f42e80015d7952c68addc8c4d5605fe13f8374c48d927024ddfe4c"),
+        ):
+            pin = release_pins.vllm_wheel(arch, version="0.35.0")
+            self.assertTrue(pin.filename.startswith("vllm-0.35.0-"))
+            self.assertEqual(pin.sha256, expected)
+        with self.assertRaisesRegex(ValueError, "unsupported vLLM release pin"):
+            release_pins.vllm_wheel("x86_64", version="0.33.0")
 
     def fixture_pin(self):
         data = b"downloaded artifact bytes"

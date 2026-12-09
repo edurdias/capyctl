@@ -779,6 +779,31 @@ printf '%s\\n' "${NVCC_CCBIN:-unset}"
                     self.assertTrue(all(record['verdict'] == 'blocked' for record in records))
                     self.assertIn('superseded', result['reason'])
 
+    # T45 / ADR0034 A5: supplied preserving vLLM 0.35.0 + LMCache 0.6.0rc1 runs full protocol.
+    def test_cache_rows_run_preserving_vllm035_when_mapped(self):
+        from unittest import mock
+        from rows import lmcache
+        for row_id, full in [('LC13', 'correctness'), ('LC14', 'endurance'),
+                             ('LC15', 'correctness'), ('LC16', 'costs')]:
+            with self.subTest(row=row_id):
+                ctx = v020.Context(self.root, {'LMCACHE_VLLM_035': '/fake/vllm035-lmc'})
+                ctx.row_id = row_id
+                selected = []
+                guarded = []
+                def guard(protocol, qualification=True):
+                    guarded.append((protocol.engine, qualification, protocol.role))
+                    return False
+                def protocol(protocol, *args, **kwargs):
+                    selected.append((protocol.engine, kwargs.get('enrolled', False)))
+                with mock.patch.object(lmcache, 'sleep_guard', side_effect=guard), \
+                     mock.patch.object(lmcache, 'fixtures', return_value=dict(versions={}, fixtures={})), \
+                     mock.patch.object(lmcache, full, side_effect=protocol):
+                    result = lmcache.run(ctx, dict(id=ctx.row_id))
+                self.assertEqual(selected, [('LMCACHE_VLLM_035', row_id == 'LC15')])
+                self.assertEqual(guarded, [('LMCACHE_VLLM_035', True, 'server' if row_id == 'LC15' else 'standalone')])
+                self.assertEqual(result['verdict'], 'skip')
+                self.assertFalse(any(r.get('verdict') == 'blocked' for r in result['evidence']))
+
     # T45 / ADR0034 amendment: a preserving version with clearing source is not qualified.
     def test_cache_row_does_not_replace_full_protocol_with_a_source_refusal(self):
         from unittest import mock

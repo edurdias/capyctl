@@ -17,6 +17,7 @@ class SetupSelectionTests(unittest.TestCase):
     def test_engine_selection_does_not_install_unrelated_dependencies(self):
         self.assertEqual(dependencies('P3-vllm033'), {'VLLM_033', 'MODEL_CHAT'})
         self.assertEqual(dependencies('P3-vllm034'), {'VLLM_034', 'MODEL_CHAT'})
+        self.assertEqual(dependencies('P3-vllm035'), {'VLLM_035', 'MODEL_CHAT'})
         self.assertEqual(dependencies('P3-llamacpp110'), {'LLAMACPP', 'MODEL_CHAT_GGUF'})
         self.assertEqual(dependencies('P3-tensorfold137'), {'TENSORFOLD_137', 'MODEL_TENSORFOLD'})
         self.assertNotIn('LMCACHE', dependencies('EM6'))

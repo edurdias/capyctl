@@ -35,8 +35,22 @@ VLLM_WHEEL_ROOTS = {
     "x86_64": "https://files.pythonhosted.org/packages/0b/2c/55f3b76ceadbfc6d515f16b1c17e2e69136c8e54d47be2a94b9f7326f9bb",
     "aarch64": "https://files.pythonhosted.org/packages/04/30/b5c10a1270ef4ed02375c20f0a07dfd4c5e908acde90f63b24e87bb097cd",
 }
+# PyPI 0.35.0 metadata read 2026-12-08; ADR 0018 A6 audits vLLM 0.35.0 at 4cc0dd4c.
+VLLM_035_VERSION = "0.35.0"
+VLLM_035_COMMIT = "4cc0dd4c"
+VLLM_035_SHA256 = {
+    "x86_64": "c1d271311e83a8272ef2b596f28f1145599dde26acdcc38046bb306fc762475b",
+    "aarch64": "c83a6cbd23f42e80015d7952c68addc8c4d5605fe13f8374c48d927024ddfe4c",
+}
+VLLM_035_WHEEL_ROOTS = {
+    "x86_64": "https://files.pythonhosted.org/packages/09/35/f754c01813b2828ac02a9d424b1dda5b237ad4eca98081acb331371ead66",
+    "aarch64": "https://files.pythonhosted.org/packages/01/b7/898bbb4a9ee1f513c1a7ee65684e60bcdfb901644cd56dbbc0010024f02a",
+}
 LMCACHE_VERSION = "0.5.8"
 LMCACHE_COMMIT = "651617efcd556edf27387b646997869a2805fad2"
+# ADR 0034 A5 (owner approval 2026-12-08): 0.6.0rc1 lifts opentelemetry-api<=1.40.0.
+LMCACHE_060RC1_VERSION = "0.6.0rc1"
+LMCACHE_060RC1_COMMIT = "521ac9cd6b92926a92ae84e8b5d4ce5b7a63474e"
 LMCACHE_VLLM_034_REFUSAL = (
     "Owner decision 2026-12-01: vLLM 0.34.0 requires opentelemetry-api>=1.45.1; "
     "LMCache 0.5.8 caps it at 1.40.0. The November 12 test-only exception "
@@ -49,13 +63,21 @@ def validate_lmcache_packages(packages: dict) -> None:
     """Refuse incompatible supplied environments as well as fresh installations."""
     installed = {name.lower().replace("_", "-"): version
                  for name, version in packages.items()}
-    if installed.get("lmcache") != LMCACHE_VERSION:
-        raise ValueError("qualification requires LMCache 0.5.8")
-    if "vllm" in installed:
-        if installed["vllm"] != "0.33.0":
-            raise ValueError(LMCACHE_VLLM_034_REFUSAL)
-    elif installed.get("sglang") != "0.5.23":
-        raise ValueError("LMCache 0.5.8 requires vLLM 0.33.0 or SGLang 0.5.23")
+    lmcache_ver = installed.get("lmcache")
+    if lmcache_ver == LMCACHE_VERSION:
+        if "vllm" in installed:
+            if installed["vllm"] != "0.33.0":
+                raise ValueError(LMCACHE_VLLM_034_REFUSAL)
+        elif installed.get("sglang") != "0.5.23":
+            raise ValueError("LMCache 0.5.8 requires vLLM 0.33.0 or SGLang 0.5.23")
+    elif lmcache_ver == LMCACHE_060RC1_VERSION:
+        if "vllm" in installed:
+            if installed["vllm"] not in ("0.34.0", "0.35.0"):
+                raise ValueError("LMCache 0.6.0rc1 with vLLM requires vLLM 0.34.0 or 0.35.0")
+        elif installed.get("sglang") != "0.5.23":
+            raise ValueError("LMCache 0.6.0rc1 requires vLLM 0.34.0, vLLM 0.35.0 or SGLang 0.5.23")
+    else:
+        raise ValueError("qualification requires LMCache 0.5.8 or 0.6.0rc1")
 
 
 def verify_lmcache_startup(environment: Path, evidence: Path, key: str) -> None:
@@ -164,14 +186,21 @@ class WheelPin:
         return self.url.rsplit("/", 1)[-1]
 
 
-def vllm_wheel(arch: str) -> WheelPin:
+def vllm_wheel(arch: str, version: str = VLLM_VERSION) -> WheelPin:
     """Select the actual release artifact, not an index's mutable candidate."""
     arch = arch.lower()
     arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(arch, arch)
-    if arch not in VLLM_SHA256:
+    table = {
+        VLLM_VERSION: (VLLM_WHEEL_ROOTS, VLLM_SHA256),
+        VLLM_035_VERSION: (VLLM_035_WHEEL_ROOTS, VLLM_035_SHA256),
+    }
+    if version not in table:
+        raise ValueError(f"unsupported vLLM release pin: {version}")
+    roots, hashes = table[version]
+    if arch not in hashes:
         raise ValueError(f"unsupported architecture: {arch}")
-    filename = f"vllm-{VLLM_VERSION}-cp38-abi3-manylinux_2_28_{arch}.whl"
-    return WheelPin(f"{VLLM_WHEEL_ROOTS[arch]}/{filename}", VLLM_SHA256[arch])
+    filename = f"vllm-{version}-cp38-abi3-manylinux_2_28_{arch}.whl"
+    return WheelPin(f"{roots[arch]}/{filename}", hashes[arch])
 
 
 def _check_sha256(path: Path, expected: str) -> None:

@@ -277,6 +277,17 @@ branch and tag the tested commit on that branch. Never push directly to
     separately. Qualify LMCache 0.5.8 with vLLM 0.33.0 and SGLang 0.5.23,
     and vLLM 0.34.0 without LMCache. Build, version and import checks are
     not live qualification. CPU and Fake-engine tests are not qualification;
+  - the maintainer's discrete-GPU laptop, approved 2026-12-08 for qualifying
+    vLLM 0.35.0 and LMCache 0.6.0rc1 (ADR 0018 amendment A6, ADR 0034
+    amendment A5), in the home directory: ~/vllm-0.35.0-venv (Python 3.12.13,
+    checksum-verified PyPI vLLM 0.35.0 x86_64 wheel, torch 2.14.0+cu132,
+    without LMCache) and ~/vllm-0.35.0-lmcache060rc1-venv (separate venv with
+    checksum-verified PyPI vLLM 0.35.0 and LMCache 0.6.0rc1 cp312 wheels
+    resolved cleanly together without overrides, preserving torch
+    2.14.0+cu132 and the exact vLLM package digest). Each retains its freeze
+    and fingerprint; they run only while the owner has paused the laptop's
+    own GPU work. Install, import and `engine add` checks are not live
+    qualification;
   - the maintainer's discrete-GPU laptop, approved 2026-11-13 for LC13–LC16
     (ADR 0034), in the home directory: separate vLLM 0.33.0 and SGLang 0.5.23
     environments, each with LMCache 0.5.7 source-built against its own torch,

@@ -261,10 +261,15 @@ class Context:
         binary = self.binary(old)
         if role == 'standalone':
             port = 19743
-            proc = self.spawn([binary, '--state-dir', state, 'start', 'standalone',
-                              '--listen', f'127.0.0.1:{port}', '--management-listen', '127.0.0.1:19744',
-                              '--engine-ports', '19760-19789', '--models-root', self.model_store,
-                              '--model-sources-path', self.root / 'sources', '--json'], role)
+            argv = [binary, '--state-dir', state, 'start', 'standalone',
+                    '--listen', f'127.0.0.1:{port}', '--management-listen', '127.0.0.1:19744',
+                    '--engine-ports', '19760-19789', '--models-root', self.model_store,
+                    '--model-sources-path', self.root / 'sources', '--json']
+            host_kv_limit = self.engines.get('HOST_KV_LIMIT')
+            if host_kv_limit:
+                argv.extend(('--set', f'host.resource_policy.memory.system.host_kv_limit={host_kv_limit}'))
+                self.save('host-kv-limit', dict(role=role, host_kv_limit=host_kv_limit))
+            proc = self.spawn(argv, role)
             info = dict(state=state, binary=binary, process=proc, port=port,
                         cred=state / 'identity/credentials', db=state / 'server/srv.sqlite3')
         else:
@@ -306,6 +311,10 @@ class Context:
                      env={**os.environ, 'CAPYCTL_STATE_DIR': str(host / 'state'), 'XDG_CONFIG_HOME': str(host / 'cfg')})
         text = config.read_text()
         text = re.sub(r'(?m)^name:.*$', 'name: qualification-host', text)
+        host_kv_limit = self.engines.get('HOST_KV_LIMIT')
+        if host_kv_limit:
+            text = re.sub(r'(?m)^(\s*host_kv_limit:).*$', rf'\1 "{host_kv_limit}"', text)
+            self.save('host-kv-limit-' + role, dict(role=role, host_kv_limit=host_kv_limit))
         text += f'\nmodel_store:\n  path: {self.model_store}\nmodel_sources:\n  path: {self.root / "sources"}\ningress:\n  transport: trusted_private_link\n  address: http://127.0.0.1:{info["port"]+4}\n  bind: 127.0.0.1:{info["port"]+4}\n'
         config.write_text(text)
         self.command([binary, 'join', 'host', '--join-file', join, '--config', config])
@@ -340,7 +349,8 @@ class Context:
 
     def register(self, engine, role='standalone'):
         key = engine.upper().replace('.', '').replace('-', '_')
-        aliases = {'VLLM033': 'VLLM_033', 'VLLM034': 'VLLM_034', 'VLLM032': 'VLLM_032', 'SGLANG0522': 'SGLANG_0522',
+        aliases = {'VLLM033': 'VLLM_033', 'VLLM034': 'VLLM_034', 'VLLM035': 'VLLM_035', 'VLLM032': 'VLLM_032',
+                   'SGLANG0522': 'SGLANG_0522',
                    'SGLANG0523': 'SGLANG_0523', 'LLAMACPP110': 'LLAMACPP',
                    'TENSORFOLD137': 'TENSORFOLD_137', 'TENSORFOLD115': 'TENSORFOLD_115'}
         key = aliases.get(key, key)
@@ -380,10 +390,10 @@ class Context:
                 else:
                     left[key] = value
         merge(config, extra or {})
-        # ADR0034 / owner 2026-12-01: no implicit LMCache on stable vLLM arms.
-        if engine.lower() in ('vllm034', 'vllm_034', 'vllm_034_tracing', 'em6_vllm'):
+        # ADR0034 / ADR0018 A5-A6: no implicit LMCache on standalone vLLM 0.34/0.35 arms.
+        if engine.lower() in ('vllm034', 'vllm_034', 'vllm035', 'vllm_035', 'vllm_034_tracing', 'em6_vllm'):
             self.assertion(config.get('lmcache', 'off') == 'off',
-                           'vLLM 0.34.0 qualification requires LMCache off')
+                           f'{engine} qualification requires LMCache off')
             config['lmcache'] = 'off'
         path = self.root / (name + '.json')
         atomic_json(path, config)
