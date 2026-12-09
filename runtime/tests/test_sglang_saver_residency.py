@@ -269,6 +269,60 @@ class SaverResidencyTests(unittest.TestCase):
         with self.assertRaisesRegex(BridgeError, "topology"):
             residency.topology(fakes.scheduler)
 
+    # T22 / ADR 0017 §2, ADR 0018 amendment A7: SGLang 1.0.0 removed
+    # enable_dp_attention in favor of attn_dp_size (1 = off) and added
+    # kda_dwdp_size. Observation admits attn_dp_size=1 without
+    # enable_dp_attention, refuses attn_dp_size>1, kda_dwdp_size!=None, or
+    # missing both attention-DP fields.
+    def test_topology_accepts_sglang_100_attn_dp_size_without_legacy_flag(self):
+        v1_fields = tuple(name for name in FIELDS if name != "enable_dp_attention") + (
+            "attn_dp_size", "kda_dwdp_size",
+        )
+
+        class ServerArgsV1:
+            __struct_fields__ = v1_fields
+            __slots__ = v1_fields
+
+            def __init__(self, **values):
+                defaults = dict(residency._TOPOLOGY, enable_memory_saver=True,
+                                enable_weights_cpu_backup=False,
+                                enable_draft_weights_cpu_backup=False,
+                                admin_api_key="a" * 64, attn_dp_size=1,
+                                kda_dwdp_size=None)
+                defaults.pop("enable_dp_attention")
+                defaults.update(values)
+                for name in v1_fields:
+                    object.__setattr__(self, name, defaults[name])
+
+        fakes = Fakes(self)
+        sys.modules["sglang.srt.server_args"].ServerArgs = ServerArgsV1
+        fakes.scheduler.server_args = ServerArgsV1()
+        residency.topology(fakes.scheduler)
+        for bad in ({"attn_dp_size": 2}, {"attn_dp_size": True}, {"kda_dwdp_size": 2}):
+            fakes.scheduler.server_args = ServerArgsV1(**bad)
+            with self.subTest(bad=bad), self.assertRaisesRegex(BridgeError, "topology"):
+                residency.topology(fakes.scheduler)
+
+        no_dp_fields = tuple(name for name in FIELDS if name != "enable_dp_attention")
+
+        class ServerArgsNoDp:
+            __struct_fields__ = no_dp_fields
+            __slots__ = no_dp_fields
+
+            def __init__(self):
+                defaults = dict(residency._TOPOLOGY, enable_memory_saver=True,
+                                enable_weights_cpu_backup=False,
+                                enable_draft_weights_cpu_backup=False,
+                                admin_api_key="a" * 64)
+                defaults.pop("enable_dp_attention")
+                for name in no_dp_fields:
+                    object.__setattr__(self, name, defaults[name])
+
+        sys.modules["sglang.srt.server_args"].ServerArgs = ServerArgsNoDp
+        fakes.scheduler.server_args = ServerArgsNoDp()
+        with self.assertRaisesRegex(BridgeError, "topology"):
+            residency.topology(fakes.scheduler)
+
     # ADR 0014 A17: a speculative scheduler's topology is the recipe's only
     # under a resident-weights launch, whose park never releases the draft's
     # weights; a launch that reloads from disk still refuses it.

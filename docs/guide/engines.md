@@ -1815,7 +1815,7 @@ knows, with nothing in the deployment file:
 | Model family | vLLM | SGLang |
 |---|---|---|
 | Qwen3.5, Qwen3.6, Qwen3.8 (`qwen3_5`, `qwen3_5_moe`) | `--tool-call-parser qwen3_coder --reasoning-parser qwen3 --enable-auto-tool-choice` | `--tool-call-parser qwen3_coder --reasoning-parser qwen3` |
-| Qwen3 (`qwen3`, `qwen3_moe`) | `--tool-call-parser hermes --reasoning-parser qwen3 --enable-auto-tool-choice` | `--tool-call-parser qwen25 --reasoning-parser qwen3` |
+| Qwen3 (`qwen3`, `qwen3_moe`) | `--tool-call-parser hermes --reasoning-parser qwen3 --enable-auto-tool-choice` | `--tool-call-parser qwen --reasoning-parser qwen3` |
 
 A Qwen3 checkpoint whose template uses the XML tool-call format (Qwen3-Coder)
 gets `qwen3_coder`, a template without tool calls gets no tool parser, and one

@@ -58,7 +58,8 @@ class StartupGuardsTests(unittest.TestCase):
             import os
             from runtime.sglang_startup_guards import preimport_guard
             for name in ("SGLANG_RUST_SERVER", "SGLANG_HTTP_SERVER_APP_PATH",
-                         "SGLANG_GRPC_PORT", "SGLANG_PLUGINS", "SGLANG_PLATFORM"):
+                         "SGLANG_GRPC_PORT", "SGLANG_ADMIN_API_KEY",
+                         "SGLANG_PLUGINS", "SGLANG_PLATFORM"):
                 os.environ.pop(name, None)
             preimport_guard()
             assert os.environ["SGLANG_RUST_SERVER"] == "0"
@@ -72,7 +73,8 @@ class StartupGuardsTests(unittest.TestCase):
     def test_alternative_server_requests_are_refused_before_native_imports(self):
         for name, value in (("SGLANG_RUST_SERVER", "1"),
                             ("SGLANG_HTTP_SERVER_APP_PATH", "fixture:app"),
-                            ("SGLANG_GRPC_PORT", "31000")):
+                            ("SGLANG_GRPC_PORT", "31000"),
+                            ("SGLANG_ADMIN_API_KEY", "ambient-secret")):
             with self.subTest(name=name):
                 child = self.child(f"""
                     import os

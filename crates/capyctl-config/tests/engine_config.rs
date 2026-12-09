@@ -794,6 +794,85 @@ fn vllm_0350_options_keep_owned_controls_closed() {
     }
 }
 
+// T14 T21 / ADR 0018 amendment A7: new SGLang 1.0.0 controls keep local media
+// file access, KDA DWDP sharding, HiCache storage extensions and disaggregation
+// knobs closed, require named host approval for JSON configs and remote media
+// domain allowlists, and keep ordinary 1.0.0 tuning flags available.
+#[test]
+fn sglang_100_options_keep_owned_controls_closed() {
+    for (option, args) in [
+        (
+            "--allow-local-media-files",
+            json!(["--allow-local-media-files"]),
+        ),
+        (
+            "--no-allow-local-media-files",
+            json!(["--no-allow-local-media-files"]),
+        ),
+        ("--kda-dwdp-size", json!(["--kda-dwdp-size", "2"])),
+        (
+            "--hicache-storage-head-partition",
+            json!(["--hicache-storage-head-partition", "1"]),
+        ),
+        (
+            "--hicache-storage-key-scheme",
+            json!(["--hicache-storage-key-scheme", "v1"]),
+        ),
+        (
+            "--hicache-storage-layer-partition",
+            json!(["--hicache-storage-layer-partition", "1"]),
+        ),
+        (
+            "--disaggregation-max-top-logprobs-num",
+            json!(["--disaggregation-max-top-logprobs-num", "16"]),
+        ),
+    ] {
+        let (deployment, mut host) = with_extra_args("sglang", args);
+        host["runtime_profiles"]["local"]["security"]["approved_options"] = json!([option]);
+        let error = resolve_effective(&deployment, &host).unwrap_err();
+        assert!(
+            error.to_string().contains("reserved option"),
+            "{option}: {error}"
+        );
+    }
+    for args in [
+        json!(["--engram-config", r#"{"placement":"cpu"}"#]),
+        json!(["--engram-c", r#"{"placement":"cpu"}"#]),
+        json!(["--moe-ascend-ops-config", r#"{"prefill":"alltoallv"}"#]),
+        json!(["--moe-ascend-ops", r#"{"prefill":"alltoallv"}"#]),
+        json!(["--allowed-media-domains", "example.com"]),
+        json!(["--allowed-media", "example.com"]),
+    ] {
+        let text = extra_args_error("sglang", args.clone());
+        assert!(text.contains("approved_options"), "{args}: {text}");
+    }
+    for (option, value) in [
+        ("--engram-config", r#"{"placement":"cpu"}"#),
+        ("--moe-ascend-ops-config", r#"{"prefill":"alltoallv"}"#),
+        ("--allowed-media-domains", "example.com"),
+    ] {
+        let (deployment, mut host) = with_extra_args("sglang", json!([option, value]));
+        host["runtime_profiles"]["local"]["security"]["approved_options"] = json!([option]);
+        resolve_effective(&deployment, &host).expect("explicitly approved 1.0.0 option");
+    }
+    for args in [
+        json!(["--hybrid-cache-checkpoints-level", "3"]),
+        json!(["--gc-freeze-on-idle-secs", "30"]),
+        json!(["--shortest-prefill-aging-factor", "2.0"]),
+        json!(["--paged-experts-enable-disk"]),
+        json!(["--paged-experts-host-memory-gb", "48"]),
+        json!(["--disable-normalize-embedding"]),
+        json!(["--media-url-timeout", "10"]),
+        json!(["--log-schedule-decisions"]),
+        json!(["--enable-token-space-processor"]),
+        json!(["--enable-prefill-weight-versions"]),
+        json!(["--speculative-dspark-lm-head-dtype", "mxfp8"]),
+    ] {
+        let (deployment, host) = with_extra_args("sglang", args);
+        resolve_effective(&deployment, &host).expect("ordinary SGLang 1.0.0 tuning");
+    }
+}
+
 /// ADR 0037 §7 (owner decision 2026-10-27, question 7): the engines' tracing
 /// options are CapyCTL's; an approval that admitted `--otlp-traces-endpoint`
 /// before no longer does. Messages name the option, never the value.

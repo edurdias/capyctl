@@ -105,7 +105,8 @@ fn qwen3_5_family_gets_its_parsers_on_both_engines() {
     ));
 }
 
-// T14: the Qwen3 family uses JSON tool calls: vLLM `hermes`, SGLang `qwen25`.
+// T14: the Qwen3 family uses JSON tool calls: vLLM `hermes`, SGLang `qwen`
+// (`qwen` aliases Qwen25Detector from SGLang 0.5.20 onward; 1.0.0 removed `qwen25`).
 // The MoE variant and the architecture name alone are recognised too.
 #[test]
 fn qwen3_family_gets_the_json_tool_parser() {
@@ -115,7 +116,7 @@ fn qwen3_family_gets_the_json_tool_parser() {
         json!({"architectures": ["Qwen3ForCausalLM"]}),
     ] {
         let dir = checkpoint(config.clone(), Some(QWEN3_TEMPLATE));
-        for (engine, tool) in [("vllm", "hermes"), ("sglang", "qwen25")] {
+        for (engine, tool) in [("vllm", "hermes"), ("sglang", "qwen")] {
             let parsers = launch(&resolve(engine, |_| {}), dir.path());
             assert_eq!(parsers.family.as_deref(), Some("qwen3"), "{config}");
             assert_eq!(

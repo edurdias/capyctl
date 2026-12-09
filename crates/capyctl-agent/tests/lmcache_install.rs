@@ -1427,3 +1427,39 @@ fn lmcache_060rc1_passes_with_vllm_0350_and_sglang_0523_and_refuses_dropped_salt
         );
     }
 }
+
+// T45 (ADR 0034 / ADR 0018 amendment A7): SGLang 1.0.0 keeps the unified
+// LMCache radix cache registry, cache_salt plumbing and non-clearing reset
+// (moving Mamba state slot free to `token_to_kv_pool_allocator.state_slots`).
+// Mutations to reset still fail closed as `sleep_clears_cache`. CPU fixture
+// only; not qualification.
+#[test]
+fn sglang_100_passes_lmcache_shape_and_sleep_preservation_checks() {
+    for lmcache_version in ["0.5.8", "0.6.0rc1"] {
+        let env = Env::with_lmcache(Engine::Sglang, lmcache_version);
+        copy_tree(&Path::new(FIXTURES).join("sglang-1.0.0"), &env.site);
+        let restart = env
+            .check_registered_as(TransferMode::LmcacheDriven)
+            .expect("SGLang 1.0.0 restart_only");
+        assert_eq!(restart.version, lmcache_version);
+        let park = env
+            .check_registered_as(TransferMode::EngineDriven)
+            .expect("SGLang 1.0.0 parking");
+        assert_eq!(park.version, lmcache_version);
+        env.assert_nothing_ran();
+    }
+
+    let env = Env::with_lmcache(Engine::Sglang, "0.5.8");
+    copy_tree(&Path::new(FIXTURES).join("sglang-1.0.0"), &env.site);
+    env.edit(
+        "sglang/srt/mem_cache/storage/lmcache/lmcache_unified_radix_cache.py",
+        "connector.end_all_sessions()",
+        "connector.clear()",
+    );
+    assert_eq!(
+        env.check_registered_as(TransferMode::EngineDriven)
+            .unwrap_err()
+            .reason,
+        LmcacheOffReason::SleepClearsCache,
+    );
+}

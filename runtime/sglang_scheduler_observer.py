@@ -72,9 +72,18 @@ def _topology(scheduler):
     values = saver._fields(saver._fields(scheduler).get("server_args"))
     expected = {name: 1 for name in ("tp_size", "dp_size", "pp_size", "ep_size",
                                     "dcp_size", "attn_cp_size", "moe_dp_size")}
-    expected.update(enable_dp_attention=False, enable_dp_lm_head=False,
-                    enable_prefill_cp=False, speculative_algorithm=None,
-                    disaggregation_mode="null")
+    expected.update(enable_dp_lm_head=False, enable_prefill_cp=False,
+                    speculative_algorithm=None, disaggregation_mode="null")
+    has_legacy_dp = "enable_dp_attention" in values
+    has_attn_dp = "attn_dp_size" in values
+    if not has_legacy_dp and not has_attn_dp:
+        raise BridgeError("topology")
+    if has_legacy_dp:
+        expected["enable_dp_attention"] = False
+    if has_attn_dp:
+        expected["attn_dp_size"] = 1
+    if "kda_dwdp_size" in values:
+        expected["kda_dwdp_size"] = None
     if any(name not in values or type(values[name]) is not type(value)
            or values[name] != value for name, value in expected.items()):
         raise BridgeError("topology")

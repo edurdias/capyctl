@@ -1162,6 +1162,42 @@ class LocalTensorParallelTests(LaunchFixture, unittest.TestCase):
             checked.revalidate()
         self.assertEqual(caught.exception.code, "tp_drift:attn_dp_size")
 
+    # T21 T22 / ADR 0018 amendment A7: SGLang 1.0.0 adds allow_local_media_files
+    # (default True) and kda_dwdp_size; both are pinned off when declared,
+    # refused as extra arguments, and caught if resolution changes them.
+    def test_sglang_100_local_media_and_kda_dwdp_are_pinned_and_refused(self):
+        class Sglang100Args(SyntheticArgs):
+            __struct_fields__ = tuple(
+                name for name in SyntheticArgs.__struct_fields__
+                if name not in ("enable_dp_attention", "smg_grpc_mode",
+                                "smg_http_sidecar_port")
+            ) + ("attn_dp_size", "allow_local_media_files", "kda_dwdp_size")
+
+            @classmethod
+            def add_cli_args(cls, parser):
+                super().add_cli_args(parser)
+                parser.add_argument("--allow-local-media-files",
+                                    action=argparse.BooleanOptionalAction)
+                parser.add_argument("--kda-dwdp-size", type=int)
+
+        checked = construct(self.build(), self.placement(), Sglang100Args)
+        self.assertIs(checked._native.allow_local_media_files, False)
+        self.assertIsNone(checked._native.kda_dwdp_size)
+        for extras in (["--allow-local-media-files"],
+                       ["--no-allow-local-media-files"],
+                       ["--kda-dwdp-size", "2"]):
+            public = tp_public()
+            public["settings"]["extra_args"] = extras
+            spec = self.build(self.argv(public), self.payloads(public))
+            with self.subTest(extras=extras), \
+                    self.assertRaises(mapping.ServerArgsError) as caught:
+                construct(spec, self.placement(), Sglang100Args)
+            self.assertEqual(caught.exception.code, "effective_args_mismatch")
+        checked._native.allow_local_media_files = True
+        with self.assertRaises(mapping.ServerArgsError) as caught:
+            checked.revalidate()
+        self.assertEqual(caught.exception.code, "effective_args_mismatch")
+
 
     # T46 T22 (ADR 0035 §4): the observed namespace must list the plan's GPUs
     # in rank order from index 0.

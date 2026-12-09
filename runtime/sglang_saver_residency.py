@@ -72,6 +72,13 @@ def server_arg(args, name):
     return values[name]
 
 
+def _declared_fields(args):
+    fields = getattr(type(args), "__struct_fields__", None)
+    if type(fields) is tuple:
+        return frozenset(fields)
+    return frozenset(saver._fields(args))
+
+
 def topology(scheduler, weight_restore="disk_reload", group=None, tensor_parallel=None):
     """The recipe's topology, or BridgeError('topology').
 
@@ -88,9 +95,14 @@ def topology(scheduler, weight_restore="disk_reload", group=None, tensor_paralle
     model's weights with the target's and reloads every weight runner from the
     target's checkpoint, so only a park that never releases the weights region
     keeps the draft intact.
+
+    ADR 0017 §2 / SGLang 1.0.0 (#51074): `enable_dp_attention` was removed in
+    favor of `attn_dp_size` (`1` means off). At least one must be declared,
+    and every declared attention-DP / KDA-DWDP field must stay off.
     """
     try:
         expected = dict(_TOPOLOGY)
+        expected.pop("enable_dp_attention", None)
         if group is not None and tensor_parallel is not None:
             raise BridgeError("topology")
         if group is not None:
@@ -105,6 +117,17 @@ def topology(scheduler, weight_restore="disk_reload", group=None, tensor_paralle
             expected.update(tp_size=tensor_parallel)
         args = saver._exact(saver._fields(scheduler).get("server_args"),
                             "sglang.srt.server_args", "ServerArgs")
+        declared = _declared_fields(args)
+        has_legacy_dp = "enable_dp_attention" in declared
+        has_attn_dp = "attn_dp_size" in declared
+        if not has_legacy_dp and not has_attn_dp:
+            raise BridgeError("topology")
+        if has_legacy_dp:
+            expected["enable_dp_attention"] = False
+        if has_attn_dp:
+            expected["attn_dp_size"] = 1
+        if "kda_dwdp_size" in declared:
+            expected["kda_dwdp_size"] = None
         for name, value in expected.items():
             current = server_arg(args, name)
             if (name == "speculative_algorithm" and weight_restore == "resident"

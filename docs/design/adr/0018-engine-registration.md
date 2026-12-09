@@ -517,3 +517,94 @@ startup and routed chat, key enforcement including scale-out disabled and
 target hardware, explicit fraction/KV grants with repeated deep park/wake and
 extensible KV release/recommit, renderer-worker memory footprint, W8/per-request
 metrics and telemetry opt-outs, plus EM1–EM9 and decision probes for those APIs).
+
+## Amendment A7: SGLang 1.0.0 source audit (2026-12-09)
+
+This is a source audit, not engine qualification (§1, SPEC §8.2, T21).
+The upstream tag examined was v1.0.0 (`168f85b3`), compared against v0.5.23.
+Source was read without installing, importing or executing the engine. CPU and
+Fake-engine tests are not qualification.
+
+### Parser, guard, observation and policy decisions
+
+Comparing `python/sglang/srt/arg_groups/fields/*.py`, `server_args.py`,
+`environ.py`, `utils/auth.py`, `utils/auth_levels.json`, `entrypoints/http_server.py`,
+`function_call/function_call_parser.py`, `plugins/__init__.py` and
+`platforms/__init__.py` between 0.5.23 and 1.0.0:
+
+| Option or variable | Policy | Reason |
+|---|---|---|
+| `--tool-call-parser qwen25` | auto-selector updated to `qwen` | Removed in 1.0.0 (#51074) and rejected during both CLI parsing and Python `ServerArgs.resolve_once()` (`validation_hook.validate_removed_options`). `"qwen": Qwen25Detector` has been registered since SGLang 0.5.20, so `crates/capyctl-config/src/parsers.rs` switches Qwen3 and Qwen3.5 JSON tool-call auto-selection from `qwen25` to `qwen` across all SGLang versions. |
+| `--enable-dp-attention`, `--smg-grpc-mode`, `--smg-http-sidecar-port`, `--enable-pdmux` | removed upstream; stay reserved at deploy time | Removed from `ServerArgs` in 1.0.0 (#51074, #43898). `sglang_server_args.py` and `engine_capabilities.py` already admit their absence via `SGLANG_FIELD_REPLACEMENTS` (`attn_dp_size`, `grpc_mode`/`grpc_port`, `sidecar`/`sidecar_args`). `sglang_saver_residency.topology()` and `sglang_scheduler_observer._topology()` are updated to accept `attn_dp_size == 1` when `enable_dp_attention` is absent and fail closed if neither field is declared; `native_execution::dp_attention` also recognizes `attn_dp_size > 1` / `--attn-dp-size`. |
+| `--allow-local-media-files` / `--no-allow-local-media-files` | reserved; explicitly disabled | New in 1.0.0 (`fields/mm.py`), enabled by default (`True`), allowing client multimodal requests to name arbitrary local filesystem paths or `file://` URLs with no directory confinement. Reserved in Rust (`SGLANG_RESERVED_FIELDS`, `SGLANG_RESERVED_ALIASES`) and pinned `False` when declared in `sglang_server_args.py` (`_RESERVED_VERSIONED`), with post-resolution drift rechecked. |
+| `--kda-dwdp-size` | reserved; pinned `None` | New in 1.0.0 (`fields/parallel.py`): attention-DP weight sharding for Kimi-K3 KDA layers. Reserved in Rust (`SGLANG_RESERVED_FIELDS`), pinned `None` when declared in `sglang_server_args.py` (`_RESERVED_VERSIONED`), and checked `None` when declared in saver observation topology. |
+| `--hicache-storage-head-partition`, `--hicache-storage-key-scheme`, `--hicache-storage-layer-partition` | reserved (family) | Already owned by the `--hicache-storage-` / `hicache_storage_` reserved family. |
+| `--disaggregation-max-top-logprobs-num` | reserved (family) | Already owned by the `--disaggregation-` / `disaggregation_` reserved family. |
+| `--allowed-media-domains` | sensitive (`ListenerOrEgress`) | Remote HTTP(S) media fetch domain allowlist (`fields/mm.py`, enforced in `serving_hook.handle_media_url_security`). Classified explicitly as `ListenerOrEgress` in both Rust (`SGLANG_SENSITIVE`, `SGLANG_SHAPED`) and Python (`extra_args_policy.py`), matching vLLM. |
+| `--engram-config`, `--moe-ascend-ops-config` | sensitive (`Config`) | New JSON configuration options in 1.0.0 (`fields/exec_.py`). Caught by the `-config` / `_config` shape and added to `SGLANG_SHAPED` so abbreviations are refused at deploy time without explicit host approval. |
+| `SGLANG_ADMIN_API_KEY` | owned environment variable | New in 1.0.0 (`environ.py`, `serving_hook.handle_admin_api_key_env`): populates `ServerArgs.admin_api_key` whenever `admin_api_key` is `None` (such as on multi-node group workers). Added to `OWNED_NAMES` in `engine_env.rs` and refused before native imports in `sglang_startup_guards.enforce_python_server()`. |
+| `--hybrid-cache-checkpoints-level`, `--gc-freeze-on-idle-secs`, `--shortest-prefill-aging-factor`, `--paged-experts-enable-disk`, `--paged-experts-host-memory-gb`, `--disable-normalize-embedding`, `--media-url-timeout`, `--log-schedule-decisions`, `--enable-token-space-processor`, `--enable-prefill-weight-versions`, `--enable-dsa-fp4-indexer`, `--enable-flashmla-prefill-token-packing`, `--enable-fp4-indexer`, `--cp-kv-layout`, `--indexer-kv-cache-dtype`, `--layernorm-sp-min-tokens`, `--speculative-dspark-lm-head-dtype` | ordinary | Scheduling, cache checkpointing, GC, kernel, embedding and paged-expert tuning; no listener, external egress, code-loading or request-data dump surface. (`decode_state_free_radix_default` and `speculative_dflash_draft_kv_ring` have `no_cli=True`.) |
+
+Removed upstream CLI flag `--disable-cuda-graph` (#51074) is not rendered by
+CapyCTL (`sglang_server_args.py` already renders per-phase
+`disable_{prefill,decode}_cuda_graph` and `cuda_graph_backend_{prefill,decode}`),
+and `--disable-cuda-graph` stays refused as a typed-field spelling at deploy
+time. Legacy `SGL_*` environment variables are rejected at startup in 1.0.0;
+CapyCTL renders none.
+
+### Route auth, Rust server, plugins, LMCache and tracing
+
+- **Admin auth (`utils/auth.py`, `utils/auth_levels.json`, #49896, #50559):**
+  1.0.0 requires `--admin-api-key` (`admin_force`) on `/release_memory_occupation`,
+  `/resume_memory_occupation` and `/update_weights_from_disk`, and keeps
+  `/flush_cache` and `/abort_request` at `admin_optional` (accepting only
+  `admin_api_key` when both keys are set). CapyCTL already launches with distinct
+  `api_key` and `admin_api_key` and sends `admin_api_key` on all five control
+  routes and `api_key` on inference/readiness routes (`/v1/models`,
+  `/v1/chat/completions`, `/generate`, `/v1/embeddings`, `/v1/systemone`).
+  `/metrics` stays allowed without a key, and all five control response shapes
+  in `http_server.py` are unchanged.
+- **Experimental Rust server and plugins:** `SGLANG_RUST_SERVER` stays off by
+  default in 1.0.0, and `sglang_startup_guards.enforce_python_server()` already
+  pins `SGLANG_RUST_SERVER=0` (valid under 1.0.0's strict `EnvBool` parser) and
+  `SGLANG_HTTP_SERVER_APP_PATH=sglang.srt.entrypoints.http_server:app`.
+  `sgl-model-gateway` and `smg-grpc-servicer` were removed in favor of `grpcio` /
+  `protobuf` (`sglang.srt.plugins` and `sglang.srt.platforms` loader semantics
+  are unchanged; `REQUIRED_PLUGIN_DISTRIBUTIONS` stays backwards-compatible with
+  0.5.22/0.5.23).
+- **Capability probes and observation:** `http_server.launch_server` keeps its
+  `run_scheduler_process_func` parameter, `torch_memory_saver_adapter` keeps
+  `TorchMemorySaverAdapter`, `_TorchMemorySaverAdapterReal` and `import_error`,
+  `observability/metrics_collector.py` keeps all three load gauges, and
+  `managers/scheduler.py` keeps `Scheduler.process_input_requests`,
+  `run_event_loop` and `run_scheduler_process`.
+- **LMCache and tracing (ADR 0033, ADR 0034, ADR 0037):** `mem_cache/registry.py`,
+  `arg_groups/fields/memory.py`, and
+  `mem_cache/storage/lmcache/lmcache_unified_radix_cache.py` retain the unified
+  radix cache selection, `cache_salt` propagation, and non-clearing `reset()`
+  (verified with verbatim `sglang-1.0.0` fixtures in `lmcache_install.rs`).
+  `observability/trace.py` keeps the same OpenTelemetry imports and `pyproject.toml`
+  pins `torch==2.14.1` with unpinned `opentelemetry-*` under `[tracing]`, so
+  LMCache 0.5.8 and 0.6.0rc1 do not hit vLLM's `opentelemetry-api >= 1.45.1`
+  conflict.
+
+### Dependencies and changed defaults
+
+PyPI `sglang==1.0.0.*` requires Python `>= 3.11`, CUDA 13 driver and CUDA
+toolkit 13.0+ on NVIDIA GPUs, `torch==2.14.1`, `transformers==5.19.0`,
+`flashinfer_python[cu13]==0.7.4`, `nvidia-cutlass-dsl[cu13]==4.8.0`,
+`sglang-kernel==0.4.11`, `sgl-deep-gemm==0.2.9`, `sgl-flash-mla==1.0.5`,
+`sgl-fa3==0.1.0` (Linux `x86_64` only), `torch_memory_saver>=0.0.9.post1`, and
+`pillow<13`. Hybrid Mamba models now default to
+`--hybrid-cache-checkpoints-level 2` (fork points and request ends); pass `3`
+for the prior every-chunk behavior.
+
+### Verified set and remaining live gate
+
+`VERIFIED` stays SGLang 0.5.20–0.5.22; SGLang 1.0.0 remains `CUSTOM yes` until
+it clears live qualification (native startup and routed chat including Qwen3
+`qwen` tool-call parsing, key separation and `--no-allow-local-media-files`
+enforcement, explicit fraction/KV grants with repeated deep and host-backed
+park/wake plus saver observation under `attn_dp_size`, retried release/resume
+behavior (#51398), W8/per-request metrics and OTLP tracing, embeddings EM1–EM9
+and decision `/v1/systemone` probes, and LMCache isolation/park/wake rows).

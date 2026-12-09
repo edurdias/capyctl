@@ -68,6 +68,7 @@ _EXPLICIT = {
         "speculative_draft_model_path": PATH, "file_storage_path": PATH,
         "tool_server": EGRESS,
         "kv_events_config": EGRESS, "load_format": EGRESS,
+        "allowed_media_domains": EGRESS,
         "remote_instance_weight_loader_seed_instance_ip": EGRESS,
     },
 }

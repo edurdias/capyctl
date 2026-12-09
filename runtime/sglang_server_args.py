@@ -135,6 +135,11 @@ _RESERVED_CONSTANT = {
 # older release that has no such surface. Never pass removed constructor names.
 _RESERVED_VERSIONED = {
     "attn_dp_size": 1,
+    # SGLang 1.0.0 (fields/parallel.py): attention-DP weight sharding stays off.
+    "kda_dwdp_size": None,
+    # SPEC §8.2 / T21, SGLang 1.0.0 (fields/mm.py): client media defaults to
+    # allowing local file paths / file:// URLs; pin off when declared.
+    "allow_local_media_files": False,
     "gated_launch_port": None,
     "enable_http_worker_reuseport": False,
     # SPEC §9.1 / T21: the new weight-cache daemon has its own TCP rendezvous
