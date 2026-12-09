@@ -90,7 +90,7 @@ shown to get one CapyCTL knows.
    cleanly with vLLM 0.34.0 and 0.35.0 (`--prerelease=allow`; verify the CUDA
    13.0 wheel live on vLLM 0.35.0's CUDA 13.2 environment or build from source
    against vLLM's installed torch). LMCache 0.5.8 stays paired with vLLM 0.33.0
-   and SGLang 0.5.23. Do not downgrade OpenTelemetry or bypass the resolver.
+   and SGLang 0.5.23 or 1.0.0. Do not downgrade OpenTelemetry or bypass the resolver.
 
 3. Check it:
 

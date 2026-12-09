@@ -35,8 +35,8 @@ def fixtures(ctx, specs, engine):
         env={**os.environ, 'HF_HUB_OFFLINE':'1', 'TRANSFORMERS_OFFLINE':'1', 'TOKENIZERS_PARALLELISM':'false'}).stdout)
     versions = data['versions']
     validate_lmcache_packages(versions)
-    approved = {'vllm': '0.33.0', 'sglang': '0.5.23'}
-    ctx.assertion(versions[package] == approved[package],
+    approved = {'vllm': ('0.33.0', '0.34.0', '0.35.0'), 'sglang': ('0.5.23', '1.0.0')}
+    ctx.assertion(versions[package] in approved[package],
                   'unapproved engine/LMCache installation')
     ctx.save('fixtures-' + engine, data)
     return data
@@ -50,7 +50,8 @@ def qualification_build(ctx, row):
 @contextlib.contextmanager
 def engine_scope(ctx, engine):
     previous = ctx.engines['LMCACHE']
-    ctx.engines['LMCACHE'] = ctx.installation('LMCACHE' if engine == 'vllm' else 'LMCACHE_SGLANG')
+    sglang_key = 'LMCACHE_SGLANG_100' if ctx.engines.get('LMCACHE_SGLANG_100') else 'LMCACHE_SGLANG'
+    ctx.engines['LMCACHE'] = ctx.installation('LMCACHE' if engine == 'vllm' else sglang_key)
     try:
         yield
     finally:

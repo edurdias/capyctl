@@ -46,6 +46,17 @@ VLLM_035_WHEEL_ROOTS = {
     "x86_64": "https://files.pythonhosted.org/packages/09/35/f754c01813b2828ac02a9d424b1dda5b237ad4eca98081acb331371ead66",
     "aarch64": "https://files.pythonhosted.org/packages/01/b7/898bbb4a9ee1f513c1a7ee65684e60bcdfb901644cd56dbbc0010024f02a",
 }
+# PyPI 1.0.0 metadata read 2026-12-09; ADR 0018 A7 audits SGLang 1.0.0 at 168f85b3.
+SGLANG_100_VERSION = "1.0.0"
+SGLANG_100_COMMIT = "168f85b3"
+SGLANG_100_SHA256 = {
+    "x86_64": "b4a3d63c0ec9ff3fe67bcf3f2cdf981e310ee31204ecf16c356a4b8b8412f47c",
+    "aarch64": "c5578649fe2bf628cfc566886a53af5464b964cb42cacfdd4e8fe3580a38b6d2",
+}
+SGLANG_100_WHEEL_ROOTS = {
+    "x86_64": "https://files.pythonhosted.org/packages/d4/6c/ec65f3bb23108dc8a800f0d141be48aec0faf53b6f0ccd4539121428a7a7",
+    "aarch64": "https://files.pythonhosted.org/packages/4f/56/c6e3eb240044b006a3e32811ed44fd09ba8c784ebdd6bf4a006d1a5f50ab",
+}
 LMCACHE_VERSION = "0.5.8"
 LMCACHE_COMMIT = "651617efcd556edf27387b646997869a2805fad2"
 # ADR 0034 A5 (owner approval 2026-12-08): 0.6.0rc1 lifts opentelemetry-api<=1.40.0.
@@ -68,14 +79,14 @@ def validate_lmcache_packages(packages: dict) -> None:
         if "vllm" in installed:
             if installed["vllm"] != "0.33.0":
                 raise ValueError(LMCACHE_VLLM_034_REFUSAL)
-        elif installed.get("sglang") != "0.5.23":
-            raise ValueError("LMCache 0.5.8 requires vLLM 0.33.0 or SGLang 0.5.23")
+        elif installed.get("sglang") not in ("0.5.23", "1.0.0"):
+            raise ValueError("LMCache 0.5.8 requires vLLM 0.33.0 or SGLang 0.5.23/1.0.0")
     elif lmcache_ver == LMCACHE_060RC1_VERSION:
         if "vllm" in installed:
             if installed["vllm"] not in ("0.34.0", "0.35.0"):
                 raise ValueError("LMCache 0.6.0rc1 with vLLM requires vLLM 0.34.0 or 0.35.0")
-        elif installed.get("sglang") != "0.5.23":
-            raise ValueError("LMCache 0.6.0rc1 requires vLLM 0.34.0, vLLM 0.35.0 or SGLang 0.5.23")
+        elif installed.get("sglang") not in ("0.5.23", "1.0.0"):
+            raise ValueError("LMCache 0.6.0rc1 requires vLLM 0.34.0, vLLM 0.35.0 or SGLang 0.5.23/1.0.0")
     else:
         raise ValueError("qualification requires LMCache 0.5.8 or 0.6.0rc1")
 
@@ -200,6 +211,22 @@ def vllm_wheel(arch: str, version: str = VLLM_VERSION) -> WheelPin:
     if arch not in hashes:
         raise ValueError(f"unsupported architecture: {arch}")
     filename = f"vllm-{version}-cp38-abi3-manylinux_2_28_{arch}.whl"
+    return WheelPin(f"{roots[arch]}/{filename}", hashes[arch])
+
+
+def sglang_wheel(arch: str, version: str = SGLANG_100_VERSION) -> WheelPin:
+    """Select the checksum-pinned SGLang cp312 release wheel, not an index candidate."""
+    arch = arch.lower()
+    arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(arch, arch)
+    table = {
+        SGLANG_100_VERSION: (SGLANG_100_WHEEL_ROOTS, SGLANG_100_SHA256),
+    }
+    if version not in table:
+        raise ValueError(f"unsupported SGLang release pin: {version}")
+    roots, hashes = table[version]
+    if arch not in hashes:
+        raise ValueError(f"unsupported architecture: {arch}")
+    filename = f"sglang-{version}-cp312-cp312-manylinux_2_34_{arch}.whl"
     return WheelPin(f"{roots[arch]}/{filename}", hashes[arch])
 
 

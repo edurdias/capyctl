@@ -150,7 +150,7 @@ the server stops when the model stops.
   source, not just its version. On vLLM's recognized preserving path
   (introduced in 0.34.0rc1), active LMCache adds `reset_connector=false` to
   the sleep query; pending stores finish before GPU KV is discarded.
-  SGLang's recognized non-clearing reset (0.5.23) ends sessions without
+  SGLang's recognized non-clearing reset (0.5.23 and 1.0.0) ends sessions without
   clearing the store. These paths still need live qualification before
   they enter the certified table. Older, unrecognized or clearing paths
   keep `sleep_clears_cache`: under `auto`, parking is kept and LMCache

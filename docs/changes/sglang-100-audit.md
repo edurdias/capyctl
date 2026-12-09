@@ -37,10 +37,17 @@ self-contained and schema-free for backport to `release/0.2`.
   regression tests in `crates/capyctl-agent/tests/lmcache_install.rs`, plus
   Rust and Python tests covering parser selection, 1.0.0 option/env policy,
   `ServerArgs` pinning, startup guards and park observation topology.
+- **v020 live harness support:** added checksum-pinned `sglang==1.0.0` PyPI
+  `cp312` (`x86_64`/`aarch64`) wheel metadata and `sglang_wheel()` in
+  `scripts/live/v020/release_pins.py`, admitted SGLang `1.0.0` with LMCache
+  `0.5.8` and `0.6.0rc1`, added `P3-sglang100`, `P3-decisions-sglang100`,
+  `SGLANG_100` aliases and `LMCACHE_SGLANG_100` preserving-arm selection, plus
+  `scripts/live/v020` unit tests.
 - **Docs:** added ADR 0018 amendment A7 and updated
   [engine-flags.md](../guide/engine-flags.md),
-  [engines.md](../guide/engines.md) and
-  [install-engines.md](../guide/install-engines.md).
+  [engines.md](../guide/engines.md),
+  [install-engines.md](../guide/install-engines.md) and
+  [parking.md](../guide/parking.md).
 
 CPU and Fake-engine tests are not qualification. `VERIFIED` stays SGLang
 0.5.20–0.5.22; SGLang 1.0.0 remains `CUSTOM yes` pending the live qualification

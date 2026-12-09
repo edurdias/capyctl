@@ -351,7 +351,7 @@ class Context:
         key = engine.upper().replace('.', '').replace('-', '_')
         aliases = {'VLLM033': 'VLLM_033', 'VLLM034': 'VLLM_034', 'VLLM035': 'VLLM_035', 'VLLM032': 'VLLM_032',
                    'SGLANG0522': 'SGLANG_0522',
-                   'SGLANG0523': 'SGLANG_0523', 'LLAMACPP110': 'LLAMACPP',
+                   'SGLANG0523': 'SGLANG_0523', 'SGLANG100': 'SGLANG_100', 'LLAMACPP110': 'LLAMACPP',
                    'TENSORFOLD137': 'TENSORFOLD_137', 'TENSORFOLD115': 'TENSORFOLD_115'}
         key = aliases.get(key, key)
         path = self.installation(key)

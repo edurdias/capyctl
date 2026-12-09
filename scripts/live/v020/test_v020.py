@@ -270,6 +270,9 @@ class HelperTests(unittest.TestCase):
         for key, package, version, cache_version, accepted in [
                 ('LMCACHE_VLLM_034', 'vllm', '0.34.0', '0.5.8', False),
                 ('LMCACHE_SGLANG', 'sglang', '0.5.23', '0.5.8', True),
+                ('LMCACHE_SGLANG_100', 'sglang', '1.0.0', '0.5.8', True),
+                ('LMCACHE_SGLANG_100', 'sglang', '1.0.0', '0.6.0rc1', True),
+                ('LMCACHE_SGLANG_100', 'sglang', '0.5.23', '0.5.8', False),
                 ('LMCACHE', 'vllm', '0.33.0', '0.5.8', True),
                 ('LMCACHE_SGLANG', 'sglang', '0.5.23', '0.5.7', False),
                 ('LMCACHE_VLLM_034', 'vllm', '0.33.0', '0.5.8', False)]:
@@ -804,6 +807,33 @@ printf '%s\\n' "${NVCC_CCBIN:-unset}"
                 self.assertEqual(result['verdict'], 'skip')
                 self.assertFalse(any(r.get('verdict') == 'blocked' for r in result['evidence']))
 
+    # T45 / ADR0018 A7: supplied preserving SGLang 1.0.0 + LMCache runs full protocol.
+    def test_cache_rows_run_preserving_sglang100_when_mapped(self):
+        from unittest import mock
+        from rows import lmcache
+        ctx = v020.Context(self.root, {
+            'LMCACHE_VLLM_035': '/fake/vllm035-lmc',
+            'LMCACHE_SGLANG_100': '/fake/sglang100-lmc',
+        })
+        ctx.row_id = 'LC13'
+        selected = []
+        guarded = []
+        def guard(protocol, qualification=True):
+            guarded.append((protocol.engine, protocol.sglang, qualification))
+            return False
+        def protocol(protocol, *args, **kwargs):
+            selected.append(protocol.engine)
+        with mock.patch.object(lmcache, 'sleep_guard', side_effect=guard), \
+             mock.patch.object(lmcache, 'fixtures', return_value=dict(versions={}, fixtures={})), \
+             mock.patch.object(lmcache, 'correctness', side_effect=protocol):
+            result = lmcache.run(ctx, dict(id='LC13'))
+        self.assertEqual(selected, ['LMCACHE_VLLM_035', 'LMCACHE_SGLANG_100'])
+        self.assertEqual(guarded, [
+            ('LMCACHE_VLLM_035', False, True),
+            ('LMCACHE_SGLANG_100', True, True),
+        ])
+        self.assertEqual(result['verdict'], 'skip')
+
     # T45 / ADR0034 amendment: a preserving version with clearing source is not qualified.
     def test_cache_row_does_not_replace_full_protocol_with_a_source_refusal(self):
         from unittest import mock
@@ -822,7 +852,8 @@ printf '%s\\n' "${NVCC_CCBIN:-unset}"
         from unittest import mock
         from rows.lmcache import Protocol
         for key, flag in [('LMCACHE_VLLM_034', '--enable-prompt-tokens-details'),
-                          ('LMCACHE_SGLANG', None)]:
+                          ('LMCACHE_SGLANG', None),
+                          ('LMCACHE_SGLANG_100', None)]:
             with self.subTest(key=key):
                 ctx = v020.Context(self.root, {})
                 ctx.deploy = mock.Mock()

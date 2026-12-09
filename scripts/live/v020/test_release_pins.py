@@ -13,10 +13,11 @@ import release_pins
 class ReleasePinsTests(unittest.TestCase):
     # T45 / ADR0034: no test-only dependency bypass survives the owner decision.
     def test_lmcache_accepts_only_permitted_stable_pairs(self):
-        for engine, version in (("vllm", "0.33.0"), ("sglang", "0.5.23")):
-            with self.subTest(engine=engine):
+        for engine, version in (("vllm", "0.33.0"), ("sglang", "0.5.23"), ("sglang", "1.0.0")):
+            with self.subTest(engine=engine, version=version):
                 release_pins.validate_lmcache_packages({engine: version, "LMCache": "0.5.8"})
-        for engine, version in (("vllm", "0.34.0"), ("vllm", "0.35.0"), ("sglang", "0.5.23")):
+        for engine, version in (("vllm", "0.34.0"), ("vllm", "0.35.0"),
+                                ("sglang", "0.5.23"), ("sglang", "1.0.0")):
             with self.subTest(engine=engine, version=version, lmcache="0.6.0rc1"):
                 release_pins.validate_lmcache_packages({engine: version, "LMCache": "0.6.0rc1"})
 
@@ -174,6 +175,19 @@ class ReleasePinsTests(unittest.TestCase):
             self.assertEqual(pin.sha256, expected)
         with self.assertRaisesRegex(ValueError, "unsupported vLLM release pin"):
             release_pins.vllm_wheel("x86_64", version="0.33.0")
+        for arch, alias, expected in (
+            ("x86_64", "amd64", "b4a3d63c0ec9ff3fe67bcf3f2cdf981e310ee31204ecf16c356a4b8b8412f47c"),
+            ("aarch64", "arm64", "c5578649fe2bf628cfc566886a53af5464b964cb42cacfdd4e8fe3580a38b6d2"),
+        ):
+            pin = release_pins.sglang_wheel(arch)
+            self.assertEqual(pin, release_pins.sglang_wheel(alias))
+            self.assertTrue(pin.url.startswith("https://files.pythonhosted.org/packages/"))
+            self.assertEqual(pin.filename, f"sglang-1.0.0-cp312-cp312-manylinux_2_34_{arch}.whl")
+            self.assertEqual(pin.sha256, expected)
+        with self.assertRaisesRegex(ValueError, "unsupported architecture"):
+            release_pins.sglang_wheel("riscv64")
+        with self.assertRaisesRegex(ValueError, "unsupported SGLang release pin"):
+            release_pins.sglang_wheel("x86_64", version="0.5.23")
 
     def fixture_pin(self):
         data = b"downloaded artifact bytes"
