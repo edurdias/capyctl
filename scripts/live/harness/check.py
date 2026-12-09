@@ -141,6 +141,7 @@ def prompt(harness, binary, model, nonce, env, work, evidence, secret):
 def fixture_provider(harness, endpoint):
     if harness == 'opencode':
         return json.dumps({
+            '$schema': 'https://opencode.ai/config.json',
             'theme': 'dark',
             'provider': {
                 'other': {
@@ -186,6 +187,7 @@ def engine_evidence(deployment, status, effective, inventory):
 
 def check(args):
     require(os.geteuid() != 0, 'Run as the unprivileged harness user.')
+    os.umask(0o022)
     capy = str(args.capyctl.resolve(strict=True))
     binary = str(args.binary.resolve(strict=True))
     endpoint = args.endpoint.rstrip('/')
@@ -212,8 +214,10 @@ def check(args):
     defaults = original if single_file else b'{"theme":"dark"}\n'
     models.parent.mkdir(mode=0o700)
     models.write_bytes(original)
+    models.chmod(0o600)
     if not single_file:
         settings.write_bytes(defaults)
+        settings.chmod(0o600)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     nonce = 'capy' + secrets.token_hex(12)
     saved = None
