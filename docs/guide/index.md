@@ -26,7 +26,9 @@ Tasks:
 - [Make a request](requests.md): curl, streaming, the Python client, other
   machines, decision requests, and
   [request IDs and metrics](requests.md#request-ids-and-metrics).
-- [Configure a coding agent](harnesses.md): set up Pi or omp with its own inference key, then refresh or remove its provider.
+- [Give each client its own key](../operations/network-access.md#named-keys):
+  create, list and revoke named inference keys; a role holds 16 at most.
+- [Configure a coding agent](harnesses.md): set up Pi, omp or OpenCode with its own inference key, then refresh or remove its provider.
 - [Parking and switching](parking.md): more models than your GPU holds.
 - [How requests wait and models switch](parking.md#how-requests-wait-and-models-switch):
   two apps, two models, one GPU.
@@ -34,6 +36,9 @@ Tasks:
   desktop or phone; sign in with `capyctl open ui`.
 - [Driving CapyCTL from a controller](controller.md): the management API
   from a program: create, start, watch, retry.
+- [Desktop integrations](desktop.md): a scoped, revocable grant that gives a
+  panel or local automation status and limited controls without the
+  administrator's credential.
 - [Run in a container](../operations/install.md#running-in-a-container): a
   host or standalone role as the main process of a container.
 

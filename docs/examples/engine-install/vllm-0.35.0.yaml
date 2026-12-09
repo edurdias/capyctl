@@ -1,0 +1,13 @@
+# The published vLLM 0.35.0 wheel from PyPI, installed in standard mode.
+schema_version: 1
+kind: engine_install
+engine: vllm
+platform: {os: linux, arch: x86_64}
+python: {version: "3.12.13"}
+package: {name: vllm, version: "0.35.0", index: pypi}
+package_indexes:
+  - {id: pypi, url: https://pypi.org/simple}
+install: {mode: standard}
+build:
+  backend: python_wheel
+  limits: {memory: 12GiB, swap: 0GiB, cpus: 2, timeout: 60m, disk: 30GiB}

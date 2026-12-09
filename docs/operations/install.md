@@ -189,7 +189,8 @@ references, `readelf -V`) and records two values in `BUILDINFO`:
 The values depend on the architecture and on the build. In the published 0.2.1
 archives the x86-64 binary has `glibc_required` 2.34 and `glibc_warns_below`
 2.39 (Rust's standard library refers to the glibc 2.39 `pidfd_spawnp` weakly),
-and the ARM64 binary needs 2.39 outright. The reference stops a release for a
+and the ARM64 binary needs 2.39 outright. The published 0.3.0 x86-64 archive
+records 2.34 for both values. The reference stops a release for a
 person to decide when it finds a `GLIBC_` version that is not a number, such as
 `GLIBC_PRIVATE`. `scripts/verify-packaging.sh` reads the same references with
 `objdump -p` and fails when `BUILDINFO` records anything else.
@@ -229,6 +230,23 @@ the line `install.sh` checks. It copies `install.sh` beside the tarball and writ
 directory and run `packaging/release.sh --sums DIR` there to write the
 release's `SHA256SUMS`. `scripts/verify-packaging.sh` checks the units, the
 tarball and the installer locally.
+
+The published 0.3.0 x86-64 binary prints, for `capyctl version` and for
+`capyctl version --json`:
+
+```text
+capyctl 0.3.0
+commit: 75da757cc6917613ba20fafd3bb86839d2003f89
+```
+
+```text
+{"commit":"75da757cc6917613ba20fafd3bb86839d2003f89","name":"capyctl","prerelease":false,"version":"0.3.0"}
+```
+
+A build whose version carries a pre-release suffix (a development build such
+as `0.3.0-dev`, or a release candidate) reports `"prerelease": true` in JSON
+and adds a third text line, `build: prerelease (not a published release)`.
+The first two text lines stay the same.
 
 Building needs stable Rust and the Protocol Buffers compiler `protoc` on
 `PATH`, on ARM64 as on x86-64 (`sudo apt install protobuf-compiler`, or your
@@ -1584,7 +1602,8 @@ commands with `docker exec` as above.
 A restart re-attaches running engines, so an upgrade does not need a drain.
 The one exception is the first start of 0.1.0 on a discrete-GPU machine that
 ran an earlier release: it stops that machine's engines once (see
-"Upgrading to 0.1.0").
+"Upgrading to 0.1.0"). An upgrade from 0.2.x to 0.3.0 migrates the server
+store and cannot be undone without a backup (see "Upgrading to 0.3.0").
 
 **Order: the server first, then the hosts one at a time**. The
 server judges each host's release against its own when the host connects:
@@ -1646,6 +1665,98 @@ no protocol, migration stamp, schema or durable session format.
 After a restart, check that each deployment is back to its prior state
 (`capyctl status deployment <id>`). If one is not, read its status reason before
 acting on it.
+
+### Upgrading to 0.3.0
+
+**Back up first: the store migration is one-way.** Releases 0.2.0 to 0.2.3
+leave the server store at migration stamp 66. The first start of a 0.3.0
+server or standalone role migrates it to stamp 70. No release migrates a store
+back, and a 0.2.x binary refuses a stamp-70 store with
+`store_from_newer_version` (exit 5). Going back to 0.2.x therefore needs the
+old binary together with a backup taken before 0.3.0 first started (see
+"Rollback" and "State and migrations"). The host journal's schema version is
+the same in 0.2.3 and 0.3.0; back up each host's state all the same.
+
+For a standalone system service:
+
+```bash
+systemctl stop capyctl-standalone                 # engines keep running
+
+# Back up state (see "State and migrations").
+tar -C /var/lib/capyctl -czf /var/backups/capyctl-standalone-$(date +%Y%m%d%H%M).tar.gz \
+  --warning=no-file-ignored standalone
+
+# Replace the binary (and refresh the installed unit). State is not touched.
+sh install.sh --system --version 0.3.0 --systemd standalone
+
+# Inspect the stopped state with the new binary. Nothing is written.
+sudo -u capyctl capyctl preflight --state-dir /var/lib/capyctl/standalone --role standalone --json
+
+systemctl start capyctl-standalone                # migrates the store, re-attaches engines
+```
+
+With several machines, do the same for the server first (`capyctl-server`,
+`--role server` and the server's state directory), then for each host. A host
+has no server store, so there is no preflight for it. The
+[guide](../guide/install.md#upgrading-to-030) has the short form for a role
+you run as yourself.
+
+**Checking before the first start.** `capyctl preflight --state-dir DIRECTORY
+--role standalone --json` reads the stopped state without changing it
+("Non-writing state preflight for a supervisor"). Its `binary` object is the
+range the installed binary supports. The published 0.3.0 binary reports
+(`... --json | jq -c .binary`):
+
+```text
+{"store_max":70,"store_min":0,"version":"0.3.0"}
+```
+
+For a 0.2.x store that was stopped normally, the report's verdict is
+`accepted` (exit 0) with `store.stamp: 66`, `store.compatibility:
+upgrade_needed` and `store.pending_migrations: 4`; no migration runs. If the
+role is still running, the verdict is `retry` (exit 6) and `refusals` holds:
+
+```text
+[{"check":"ownership","code":"controller_owned","detail":"a kernel flock is held on the existing controller lock inode","exit":6}]
+```
+
+Stop the role and run the check again. Give preflight the same `--config`,
+`--set` options and environment overrides the unit gives startup. An accepted
+result does not predict that the migration succeeds or that there is enough
+disk; the backup is still required.
+
+**TensorRT-LLM is no longer built in.** A store with saved TensorRT-LLM
+deployments still opens, the other deployments run, and the saved ones stay
+readable and removable. Starting, switching to or activating one is refused
+with `engine_unavailable_in_release:tensorrt_llm` (exit 5). Remove the
+registered profile the message names with `capyctl engine remove <name>`, or
+edit the host document if the profile was written there, and select a
+supported profile before starting the deployment again. `capyctl engine list`
+shows the registered profiles.
+
+**The existing inference key keeps working.** It becomes the key named
+`default`, and its file is not rewritten. 0.3.0 adds up to 16 named keys; see
+[Named keys](network-access.md#named-keys), including what a restored backup
+does to a revoked key.
+
+**vLLM and SGLang always load models offline.** Every launch now sets
+`HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1`, whatever the role's
+environment says, so the local model directory must already hold every file
+the model needs ([Offline model loading](configuration.md#offline-model-loading)).
+A directory without a config file or a tokenizer file is refused before the
+engine starts, with `source_incomplete:config`, `source_incomplete:tokenizer`
+or, for a draft model, `source_incomplete:draft_config`. Add the file, deploy
+the model again and start it
+([what the source must hold](configuration.md#what-a-vllm-or-sglang-source-must-hold)).
+
+**The binaries need glibc 2.35 or newer.** 0.3.0 is built on Ubuntu 22.04, so
+Ubuntu 22.04 and Debian 12 run it; 0.2.x archives were built for glibc 2.39.
+The installer checks the machine against the archive's `BUILDINFO` before it
+places anything (see "The C library the binary needs").
+
+The [0.3.0 release notes](release-notes-0.3.0.md) list what ran on real
+engines before the release and what did not. CPU and Fake-engine tests are
+not qualification.
 
 ### Upgrading to 0.1.0
 
@@ -1710,7 +1821,9 @@ systemctl start capyctl-host
 
 The previous binary rewrites the managed runtime directory with its own
 embedded helpers at start. Rolling back the binary alone is safe only if the
-newer release did not migrate the state store (see below).
+newer release did not migrate the state store (see below). 0.3.0 does: going
+from 0.3.0 back to 0.2.x also needs the backup taken before the upgrade (see
+"Upgrading to 0.3.0").
 
 ## State and migrations
 

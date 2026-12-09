@@ -1,4 +1,4 @@
-# Status: OpenCode live harness check on the 0.3.0 release binary — 2026-12-09 (branch `docs/opencode-live-check`)
+# Status: OpenCode live harness check on the 0.3.0 release binary — 2026-12-09 (branch `docs/0.3.0-feature-guides`)
 
 Under [ADR 0052](../design/adr/0052-harness-setup.md) a harness is claimed only
 after a real request through a real engine. `capyctl opencode` now has that

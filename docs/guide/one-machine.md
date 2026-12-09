@@ -52,6 +52,13 @@ to the credentials file. The endpoint listens on port 8443 of every interface
 and answers only requests that carry the key. Leave CapyCTL running and open a
 second terminal.
 
+One role owns a state directory at a time. A second `capyctl start standalone`
+on the same one starts nothing and exits 6 ([Errors](errors.md)):
+
+```text
+error [controller_owned]: state directory is already owned by another running role (Resource temporarily unavailable (os error 11)); use the existing role or choose a different state directory
+```
+
 If you choose a separate or temporary state directory with `--state-dir` or
 `CAPYCTL_STATE_DIR`, the directory and every ancestor above it must be owned by
 you or root with no group- or world-write bits (see
