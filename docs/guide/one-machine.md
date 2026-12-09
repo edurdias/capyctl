@@ -34,7 +34,7 @@ capyctl start standalone
 ```
 
 ```text
-capyctl 0.2.3 standalone ready
+capyctl 0.3.0 standalone ready
 
   Inference     0.0.0.0:8443 (API key required)
   Management    127.0.0.1:7443
@@ -51,6 +51,13 @@ CapyCTL reads your GPU, creates `~/models` if it is missing, and writes an API k
 to the credentials file. The endpoint listens on port 8443 of every interface
 and answers only requests that carry the key. Leave CapyCTL running and open a
 second terminal.
+
+One role owns a state directory at a time. A second `capyctl start standalone`
+on the same one starts nothing and exits 6 ([Errors](errors.md)):
+
+```text
+error [controller_owned]: state directory is already owned by another running role (Resource temporarily unavailable (os error 11)); use the existing role or choose a different state directory
+```
 
 If you choose a separate or temporary state directory with `--state-dir` or
 `CAPYCTL_STATE_DIR`, the directory and every ancestor above it must be owned by

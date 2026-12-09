@@ -375,6 +375,44 @@ The server owns the deployment bound, so this setting needs no new host
 capability: a 0.2 server can use it with a supported 0.1 host under the
 [version-skew policy](../design/adr/0017-version-skew-and-capability-gating.md).
 
+### Installation jobs
+
+`capyctl engine install`
+([Prepare an engine](../guide/engines.md#prepare-an-engine)) takes these from
+the environment of the role that runs the job. They have no YAML or flag form.
+The role reads them at each installation request, not at startup: a wrong
+value refuses that request and does not stop the role from starting. To change
+one, restart the role with the new environment.
+
+| Setting | YAML | Flag | Variable | Default | Roles |
+|---|---|---|---|---|---|
+| Exact Python version for `python_wheel` installations, such as `3.12.13` | none | none | `CAPYCTL_INSTALL_PYTHON_VERSION` | none | host, standalone |
+| Absolute path of that interpreter | none | none | `CAPYCTL_INSTALL_PYTHON_EXECUTABLE` | none | host, standalone |
+| Directories searched for host build tools, as a `:`-separated path list | none | none | `CAPYCTL_INSTALL_TOOL_DIRECTORIES` | `/usr/bin` and `/bin` | host, standalone |
+
+Set both Python variables or neither; one without the other, or a relative
+path, refuses the request with `python_unavailable`. The version must equal
+the installation file's `python.version`. Without them a standard-mode
+`python_wheel` preview is refused. CapyCTL does not search for an interpreter;
+the confirmed job runs the named one and compares its version before
+building. Strict mode uses the interpreter in its lock instead.
+
+The tool directories become the job's `PATH`. Each must be an absolute path.
+When the confirmed job starts, each must be an existing directory owned by
+root or by the role's user, and not writable by group or others. Strict mode
+also needs them under `/usr`, `/bin`, `/sbin`, `/lib` or `/lib64`.
+
+`capyctl engine install --file engine.yaml --preview` runs on the CLI's
+machine without a role. It reads the two Python variables from the shell's
+environment and ignores the tool directories.
+
+Installations go under `$XDG_DATA_HOME/capyctl/engine-installs`, by default
+`~/.local/share/capyctl/engine-installs`, one directory per operation. The
+directory must be inside the home of the role's user; otherwise the request
+is refused with `install_root_unavailable`. The role's ceilings for one job
+are fixed: 12 GiB of memory, no swap, 2 CPUs, one hour, 30 GiB of disk and 256
+processes. A file can ask for less, not more.
+
 ### Buffered inference request bodies
 
 `resource_policy.queue.max_buffered_bytes_total` in a host document

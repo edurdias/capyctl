@@ -13,12 +13,16 @@ profile, and a deployment names the profile in `engine`.
 Engine preparation is available in **0.3.0**, not a 0.2.x patch. Installation,
 registration with approvals, and deployment are three separate confirmations.
 Start the standalone role, or select your server context and a host, then preview
-a closed `engine.yaml`:
+an [installation file](#the-installation-file), a closed YAML document usually
+named `engine.yaml`:
 
 ```bash
 capyctl engine install --file engine.yaml
 capyctl engine install --file engine.yaml --host HOST --format json
 ```
+
+[Walk through an installation](#walk-through-an-installation) shows each step
+with its output.
 
 The plan shows the operation ID and digest, destination, origins, commands,
 patches, limits and unknown downloads or hashes. Preview runs no engine code,
@@ -32,6 +36,8 @@ for each installation request, not at role startup. Supply both the exact
 Python version and its absolute executable path, or neither; tool directories
 use the platform's path-list separator. Invalid values refuse the request
 there, rather than preventing the role from starting with `invalid_config`.
+The [configuration reference](../operations/configuration.md#installation-jobs)
+lists them.
 
 Standard mode is the lighter default. The description's build code runs as your
 host user and can access your files and CapyCTL's own role credentials, and fetch
@@ -40,10 +46,12 @@ address-screened first, but pip's later DNS, redirects and index links are not
 pinned to those checked addresses. Strict mode is optional and requires a complete
 lock, enforced limits and offline confinement.
 
-The installer always has a wall-clock deadline, at most one hour. Memory is capped
-only where the role has delegated resource controls. Without them compilation
-uses at most two jobs and can exhaust host memory. The enforcement tests are
-ignored for missing prerequisites, and that enforcement path has never run.
+The installer always has a wall-clock deadline, at most one hour. The
+parallelism settings CapyCTL passes to a build allow at most two jobs. Memory
+is capped only where the role has delegated cgroup-v2 controls; without them
+that two-job limit is the only bound, and a build can exhaust host memory. See
+[Enforced memory limits](#enforced-memory-limits) for what the role needs and
+where enforcement has run.
 Source fetches require Git 2.37 or newer; the confirmed job checks the actual Git
 before contacting the network. Preview does not run that check.
 Some LTS distributions ship older Git; check the actual `git --version`.
@@ -148,6 +156,486 @@ Uninstall refuses registered profiles, active or uncertain processes and retaine
 deployment bindings that use the result. It never removes a manually installed
 environment, model weights or shared caches. Install upgrades side by side,
 register a new name, and explicitly revise deployments; no approvals are copied.
+
+### The installation file
+
+The file describes one installation: which engine, where it comes from, how it
+is built and within which limits. It is closed. An unknown or repeated field is
+refused, and so is a version range, a branch name or a shortened commit. It has
+no script hooks: CapyCTL derives every command from the fields and shows them
+in the preview. The file is at most 1 MiB.
+
+This one installs the published vLLM 0.35.0 wheel from PyPI in standard mode:
+
+<!-- include: ../examples/engine-install/vllm-0.35.0.yaml -->
+
+A confirmed job installed `vllm==0.35.0` on 2026-12-09 on one x86-64 laptop
+with a discrete GPU: 201 packages, 14.3 GB. The file used there is not kept in
+the repository. This example names the same package and version, and its
+preview is shown [below](#walk-through-an-installation). One installation on
+one machine is not qualification of the installer, and CPU and Fake-engine
+tests are not qualification either.
+
+Top-level fields:
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `schema_version` | integer | yes | `1`. |
+| `kind` | string | yes | `engine_install`. |
+| `engine` | string | yes | `vllm`, `sglang`, `llamacpp` or `tensorfold`. Confirmation on a terminal asks you to type this name. |
+| `platform` | map | yes | `os` (`linux`) and `arch` (`x86_64` or `aarch64`). It must match the machine that runs the job. |
+| `python` | map | with `python_wheel` | `version`: the exact three-part interpreter version, such as `3.12.13`. Refused with the other backends. |
+| `source` | map | one of three | A Git commit to build. |
+| `package` | map | one of three | A package from a declared index. |
+| `archive` | map | one of three | A release archive to unpack. |
+| `package_indexes` | list | with `python_wheel` | The indexes pip may use. Each has an `id` (letters, digits, `-` and `_`) and a `url`. Refused with the other backends. |
+| `install` | map | no | `mode` and `only_binary`. |
+| `lock` | map | in strict mode | The lock file. Refused in standard mode. |
+| `patches` | list | no | Patches applied to `source`, at most 128. |
+| `build` | map | yes | The backend, its limits and its inputs. |
+| `prerequisites` | map | no | Host tools the job checks before building. |
+
+State exactly one of `source`, `package` and `archive`. Every URL is HTTPS,
+without credentials, a query or a fragment. An origin on `localhost` or
+on a private, loopback or link-local address is refused.
+
+`source`:
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `git` | URL | yes | The repository. |
+| `commit` | string | yes | The full 40-character lowercase commit. A tag, branch or short hash is refused. |
+| `subdirectory` | path | no | The directory inside the checkout that holds the project to build. |
+| `tree_sha256` | string | no | SHA-256 of CapyCTL's own listing of the checked-out files, not a Git tree ID. A mismatch fails the job with `source_tree_hash_mismatch`. |
+| `submodules` | list | no (default none) | Nested checkouts, at most 128. Each states `path` (relative to the checkout), `git` and a full `commit`. CapyCTL never reads `.gitmodules`: a submodule you do not list is not fetched. |
+
+`package`, and each entry of `build.packages`:
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `name` | string | yes | The package name. |
+| `version` | string | yes | One exact version, such as `0.35.0`, `1.2.0rc1` or `2.14.0+cu130`. |
+| `index` | string | yes | The `id` of an entry in `package_indexes`. |
+| `artifact` | map | no | One exact file instead of an index lookup: `url`, `bytes` and an optional `sha256`. |
+
+`archive` has the same three fields as `artifact`: `url`, `bytes` (required,
+above zero) and `sha256` (optional). Without `sha256` the preview shows
+`no hash available` for that download. With it, a file that does not match
+fails the job.
+
+`install`:
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `mode` | `standard` or `strict` | `standard` | See [Standard and strict mode](#standard-and-strict-mode). |
+| `only_binary` | boolean | `false` | Passes `--only-binary=:all:` to every pip installation, so a dependency without a wheel fails instead of being built from source. `python_wheel` only. |
+
+`lock` states the `path` of the lock file and its `sha256`. Each entry of
+`patches` states `path`, `sha256` and `strip` (0 to 16, the `-p` level). Paths
+are relative to the installation file's directory, without `..`, and must
+name regular files, not links. A patch is a text unified diff; binary, rename
+and symbolic-link patches are refused. Patches need `source`.
+
+`build`:
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `backend` | string | yes | `python_wheel` (a virtual environment and pip), `cmake` (a CMake build of `source`) or `native_archive` (unpack `archive`). |
+| `limits` | map | yes | The job's resource limits. |
+| `env` | map | no | Parallelism settings, from a fixed list. |
+| `tools` | list | no | Host tools the build needs, each with `name` (`git`, `cmake`, `ninja`, `gcc`, `clang`, `rust` or `cargo`) and an exact `version`. `cmake` must list `cmake`; `native_archive` takes none. |
+| `packages` | list | no | Build packages installed into the environment before the engine. `python_wheel` only. A wheel built from `source` must list `build`. |
+| `cmake` | map | with `cmake` | `build_type` (`Release` or `RelWithDebInfo`), `cuda` (default `false`; sets `-DGGML_CUDA`) and `cuda_architectures` (a list of numbers for `-DCMAKE_CUDA_ARCHITECTURES`). |
+
+`build.limits`:
+
+| Field | Required | Format | The role allows at most |
+|---|---|---|---|
+| `memory` | yes | a whole number and `B`, `KiB`, `MiB`, `GiB` or `TiB` | 12 GiB |
+| `swap` | yes | the same; may be zero | 0 |
+| `cpus` | yes | a whole number | 2 |
+| `timeout` | yes | a whole number and `s`, `m` or `h` | one hour |
+| `disk` | yes | as `memory` | 30 GiB |
+| `processes` | no (default 256) | a whole number | 256 |
+
+A larger request is lowered to the role's limit. The preview's `limits` shows
+the values the job would run with.
+
+`build.env` accepts only `MAX_JOBS`, `CMAKE_BUILD_PARALLEL_LEVEL`,
+`CARGO_BUILD_JOBS`, `NINJA_NUM_JOBS`, `OMP_NUM_THREADS`, `NVCC_THREADS` and
+`TORCH_CUDA_ARCH_LIST`. The job counts default to two, or to `cpus` when that
+is lower, and `NVCC_THREADS` defaults to one. A value in the file can lower
+them, not raise them. `TORCH_CUDA_ARCH_LIST` (for example `"12.1"`) applies to
+`python_wheel` only. Any other variable is refused.
+
+`prerequisites` states `cuda_toolkit` (an exact version) and `compiler`
+(`name`: `gcc` or `clang`, and an exact `version`). When the confirmed job
+starts, it runs each declared tool with `--version` (`rustc` for `rust`) and
+`nvcc --version` for the toolkit, and stops if the declared version is not in
+the output. The preview does not run them.
+
+#### Standard and strict mode
+
+Standard mode resolves dependencies when it installs. The preview lists the
+declared downloads and warns that further downloads, their sizes and their
+hashes are unknown until the job runs. Build code runs as your user with the
+network available.
+
+Strict mode builds offline from a complete lock, and refuses instead of
+falling back to standard mode. It needs all of the following:
+
+- `install: {mode: strict}` and a `lock` with the lock file's `path` and
+  `sha256`.
+- [Enforced memory limits](#enforced-memory-limits) on the role.
+- `/usr/bin/bwrap` and unprivileged user namespaces on the host.
+- Host tool directories under `/usr`, `/bin`, `/sbin`, `/lib` or `/lib64`.
+
+The lock file is JSON or YAML, and is closed like the installation file:
+
+| Field | Meaning |
+|---|---|
+| `schema_version` | `1`. |
+| `platform` | The same `os` and `arch` as the installation file. |
+| `python` | The same `version` as the installation file, when it has one. |
+| `roots` | The `id` of each artifact the installation starts from. |
+| `artifacts` | 1 to 4096 entries. |
+
+Each artifact states `id`, `role`, `name`, `version`, `url`, `bytes` and
+`sha256`, with `dependencies` (a list of other `id` values) where it has any.
+The roles are:
+
+| `role` | What it locks | Also required |
+|---|---|---|
+| `python` | The interpreter archive. `version` is the three-part version. | |
+| `runtime_dependency` | The engine package and every package it needs at run time. | `index`: a declared index `id`. |
+| `build_dependency` | Each entry of `build.packages` and what it needs. | `index`. |
+| `build_tool` | Each entry of `build.tools` and the `prerequisites.compiler`. `name` and `version` match the declaration. | `path` when the executable is not at `bin/<tool>` in the archive. |
+| `source` | The source, as a Git bundle. `version` is the full commit. | `origin`: the same URL as `source.git`. |
+| `submodule` | One declared submodule, as a Git bundle. | `origin` and `path`, matching the declaration. |
+| `archive` | The `archive`, with the same `url` and `bytes`. | |
+
+The lock must cover the interpreter, the source and each submodule, the
+package, every build package, every declared tool and the archive, whichever
+of them the installation file states. Every artifact must be reachable from
+`roots` through `dependencies`; an unreachable or missing one is refused. In
+strict mode pip runs with `--no-index --no-deps` against the locked files, and
+the interpreter is the locked one, not a host interpreter of the same version.
+
+The release notes record no strict installation of a real engine. The strict
+confinement test passed once, as recorded under
+[Enforced memory limits](#enforced-memory-limits); that is not qualification.
+
+#### Archives
+
+`native_archive` unpacks `archive` into the installation. A locked interpreter
+or tool is an archive too. CapyCTL accepts a POSIX tar file, plain or
+gzip-compressed (`.tar.gz`), that holds only regular files and directories.
+Links, special files and unsafe paths are refused. Expansion is limited, and
+a gzip file may not expand beyond 64 times its size. `native_archive` takes no
+`python`, `package_indexes`, `build.packages`, `build.tools`, `build.env` or
+`build.cmake`.
+
+#### A source build
+
+A `cmake` build names a commit and the exact CMake on the host:
+
+<!-- include: ../examples/engine-install/llamacpp-source.yaml -->
+
+Set the `cmake` version to the one `cmake --version` prints on the machine
+that runs the job. This file passes preview on a role, as the walk-through
+shows. The build itself has not been run, and a preview runs nothing: the
+release notes list source builds through the installer as not yet checked
+live. Source fetches need Git 2.37 or newer.
+
+### Enforced memory limits
+
+The preview's `memory_enforcement` says which case applies on the role:
+`cgroup_v2` or `bounded_parallelism_only`.
+
+For `cgroup_v2` the role must run where it can create child cgroups with
+limits. CapyCTL looks at the role's own cgroup, and at its parent when the
+role sits in a leaf subgroup of a delegated unit. It does not step from a
+unit up into a slice. The cgroup it uses must:
+
+- be writable by the role's user;
+- list `memory`, `cpu` and `pids` in its `cgroup.subtree_control`;
+- have `cgroup.kill` and `memory.swap.max`.
+
+CapyCTL does not enable controllers itself. A systemd unit with `Delegate=yes`
+and `DelegateSubgroup=` is one layout it recognizes. This guide gives no unit
+file; check the result with a preview on the role instead:
+
+```bash
+capyctl engine install --file engine.yaml --format json | jq .memory_enforcement
+```
+
+With delegation, each job runs in its own child cgroup with the plan's memory,
+swap, CPU and process limits. A build that exceeds its memory limit reports
+`oom`, and only that job's worker is stopped.
+
+Without it, a standard-mode job still runs, with the same two-job limit and
+these two warnings in its preview:
+
+```text
+Bounded parallelism only: no enforced memory ceiling; the build may exhaust host memory.
+Without cgroups, standard-mode processes can escape process-group tracking (for example via setsid); surviving escaped processes cannot be proven absent or safely reclaimed by the worker.
+```
+
+Strict mode refuses without it.
+
+Where this has run: on 2026-12-09, on one x86-64 laptop with a discrete GPU.
+The three Linux enforcement tests passed there inside a delegated user
+cgroup-v2 scope (`delegated_scope_has_enforced_limits_when_available`,
+`cgroup_oom_stops_only_the_install_worker` and
+`strict_scope_denies_network_and_outside_writes`), and the vLLM 0.35.0
+installation above was previewed with `memory_enforcement: cgroup_v2` before
+it was confirmed. The tests need those kernel controls, so an ordinary test
+run skips them. One machine on one date is not general qualification, and CPU
+and Fake-engine tests are not qualification.
+
+### Walk through an installation
+
+The output below comes from the 0.3.0 release binary and a CPU-only standalone
+role. Nothing was confirmed on it, so the transcripts stop at the preview. The
+steps after confirmation are described in words; the numbers quoted for them
+are from the 2026-12-09 installation of `vllm==0.35.0` on one x86-64 laptop
+with a discrete GPU. `jq` picks fields out of the JSON output. Without
+`--format json` each field prints as one row.
+
+**1. Give the role an interpreter.** A `python_wheel` installation needs the
+exact interpreter that `python.version` names. The role does not search for
+one. Start it with both facts in its environment, naming your own interpreter:
+
+```bash
+export CAPYCTL_INSTALL_PYTHON_VERSION=3.12.13
+export CAPYCTL_INSTALL_PYTHON_EXECUTABLE=$HOME/.local/share/uv/python/cpython-3.12.13-linux-x86_64-gnu/bin/python3.12
+capyctl start standalone
+```
+
+A role started without them refuses the preview of a `python_wheel` file,
+exit 2:
+
+```text
+error [invalid_engine_install]: invalid_engine_install: installation document: exact Python interpreter is not available in supplied host facts
+```
+
+The `cmake` and `native_archive` backends need no interpreter.
+
+**2. Check the file on this machine.** `--preview` reads the file and prints
+the plan without contacting a role. It takes the interpreter from the same two
+variables in your shell. It keeps nothing, so its digest cannot be confirmed,
+and it always reports `bounded_parallelism_only` because it does not look at
+the role's cgroup. With `--host HOST` it is the ordinary preview on that host.
+For the vLLM file [above](#the-installation-file), saved as `engine.yaml`:
+
+```bash
+capyctl engine install --file engine.yaml --preview --format json \
+  | jq '{operation, digest, mode, destination, memory_enforcement, network_during_build, limits, downloads}'
+```
+
+```json
+{
+  "operation": "01M9EAZG3MP53BXNSCSYCXS2KR",
+  "digest": "852c6de43935cdcfa5dd5b3de0e2df230a411b8ad11a991bc94802d780b0503b",
+  "mode": "standard",
+  "destination": "/home/me/.local/share/capyctl/engine-installs/01M9EAZG3MP53BXNSCSYCXS2KR",
+  "memory_enforcement": "bounded_parallelism_only",
+  "network_during_build": true,
+  "limits": {
+    "cpus": 2,
+    "disk": 32212254720,
+    "memory": 12884901888,
+    "processes": 256,
+    "swap": 0,
+    "timeout": 3600
+  },
+  "downloads": [
+    {
+      "bytes": null,
+      "destination": "/home/me/.local/share/capyctl/engine-installs/01M9EAZG3MP53BXNSCSYCXS2KR/downloads/vllm",
+      "expected_sha256": null,
+      "hash_status": "no hash available",
+      "identity": "vllm==0.35.0 (index pypi)",
+      "origin": "https://pypi.org/simple"
+    }
+  ]
+}
+```
+
+The plan also lists the commands the job would run and its warnings:
+
+```bash
+capyctl engine install --file engine.yaml --preview --format json | jq -r '.invocations[].argv | join(" ")'
+```
+
+```text
+/home/me/.local/share/uv/python/cpython-3.12.13-linux-x86_64-gnu/bin/python3.12 -B -m venv /home/me/.local/share/capyctl/engine-installs/01M9EAZG3MP53BXNSCSYCXS2KR/venv
+/home/me/.local/share/capyctl/engine-installs/01M9EAZG3MP53BXNSCSYCXS2KR/venv/bin/python -m pip --isolated install --index-url https://pypi.org/simple vllm==0.35.0 --disable-pip-version-check --report /home/me/.local/share/capyctl/engine-installs/01M9EAZG3MP53BXNSCSYCXS2KR/reports/1.json
+```
+
+```bash
+capyctl engine install --file engine.yaml --preview --format json | jq -r '.warnings[]'
+```
+
+```text
+Pins and hashes do not establish trust, reproducibility, qualification or readiness. Install, register-and-approve and deploy require separate confirmations.
+Bounded parallelism only: no enforced memory ceiling; the build may exhaust host memory.
+Without cgroups, standard-mode processes can escape process-group tracking (for example via setsid); surviving escaped processes cannot be proven absent or safely reclaimed by the worker.
+Standard mode runs upstream build code as the user with filesystem and network access; transitive/build-time downloads, sizes and hashes may be unknown until installation. Index-provided hashes must be checked; otherwise record an observed hash.
+Standard mode upstream code can fetch from elsewhere and read the host user's files and CapyCTL role credentials.
+Package indexes receive only prechecks; subsequent pip DNS, redirect and index-link traffic is not address-pinned.
+```
+
+**3. Preview on the role.** Without `--preview`, the CLI sends the file, its
+patches and its lock to the role. The role keeps them and answers with a plan
+bound to an operation: an `operation_id`, and a `digest` that starts with
+`sha256:`. This is the [source file](#a-source-build), which needs no
+interpreter, saved as `engine.yaml` in another directory and previewed on the
+same role:
+
+```bash
+capyctl engine install --file engine.yaml --format json \
+  | jq '{operation_id, digest, mode, destination, memory_enforcement, downloads}'
+```
+
+```json
+{
+  "operation_id": "01M9EAZN2GN7TBTKC0XTX1RSJF",
+  "digest": "sha256:19807808fb0d2d543ae8c96eca62f8aae88eaa0dfb16fe41408491db9cf22884",
+  "mode": "standard",
+  "destination": "/home/me/.local/share/capyctl/engine-installs/01M9EAZN2GN7TBTKC0XTX1RSJF",
+  "memory_enforcement": "bounded_parallelism_only",
+  "downloads": [
+    {
+      "bytes": null,
+      "destination": "/home/me/.local/share/capyctl/engine-installs/01M9EAZN2GN7TBTKC0XTX1RSJF/downloads/source.bundle",
+      "expected_sha256": null,
+      "hash_status": "no hash available",
+      "identity": "171527522610996f5f0acf12334e185156ca8f44",
+      "origin": "https://github.com/ggml-org/llama.cpp.git"
+    }
+  ]
+}
+```
+
+Read the whole plan before you go on: the destination, each download, each
+command and each warning. Keep the operation ID.
+
+**4. Confirm by digest.** Pass the digest from the role's preview, with the
+same unchanged file:
+
+```bash
+capyctl engine install --file engine.yaml --confirm sha256:19807808fb0d2d543ae8c96eca62f8aae88eaa0dfb16fe41408491db9cf22884
+```
+
+On a terminal, CapyCTL repeats the standard-mode warning and asks you to type
+the engine name from the file (`llamacpp` here, `vllm` for the first file).
+Any other answer is `declined` and nothing starts. `--yes` skips the question
+and still needs `--confirm`. Without a terminal and without `--yes` the
+command stops with `not_interactive`. The command returns once the role has
+accepted the job, not when the build ends.
+
+**5. Follow the job.** Ask for the same operation as often as you like:
+
+```bash
+capyctl engine install status 01M9EAZN2GN7TBTKC0XTX1RSJF
+```
+
+`state` goes from `planned` through `downloading` and `building` to
+`installed`, or ends as `failed`, `cancelled` or `outcome_unknown`. `charged`
+says whether the job still holds a charge against the host's capacity, and
+`disk_bytes` what it occupies on disk. Once the job is `installed`, status adds a summary of its receipt,
+with `installed_package_count` and `manifest_entry_count`, and the
+registration command. The 2026-12-09 installation recorded 201 packages and
+98,756 manifest entries in 14.3 GB.
+
+**6. Cancel.** This cancels the operation previewed in step 3, which was never
+confirmed:
+
+```bash
+capyctl engine install cancel 01M9EAZN2GN7TBTKC0XTX1RSJF --format json \
+  | jq '{operation_id, state, error, charged, disk_bytes, uninstall_pending}'
+```
+
+```json
+{
+  "operation_id": "01M9EAZN2GN7TBTKC0XTX1RSJF",
+  "state": "cancelled",
+  "error": "never_started",
+  "charged": false,
+  "disk_bytes": 0,
+  "uninstall_pending": false
+}
+```
+
+`never_started` means the preview was abandoned before a job existed. Its
+digest can no longer be confirmed; preview again to install. Status on that
+operation now prints the same record. Cancelling a running job asks its worker
+to stop. The job's memory stays charged until the role has verified that the
+worker exited. The release notes list cancellation of a running job as not yet
+checked live.
+
+**7. List installations.**
+
+```bash
+capyctl engine installs --format json | jq '{installations, next_operation_id}'
+```
+
+```json
+{
+  "installations": [],
+  "next_operation_id": null
+}
+```
+
+The list is empty here because the role never started a job: a preview that
+was not confirmed, or was cancelled first, is not listed. Each confirmed job
+has a record there with the fields its status shows.
+
+**8. Register the engine.** Status of an `installed` job prints the command,
+in the form `capyctl engine add PATH --name NAME`. The path is the `venv`
+directory inside the destination for `python_wheel`, and `prefix` for the
+other backends. The suggested name is `engine-` and the operation ID in lower
+case. It is a suggestion; the 2026-12-09 check registered its installation as
+`vllm-installed`. Run the command yourself, on the installation host and as
+the role's user. It measures and checks the engine like any other
+[`engine add`](#add-one), then the profile can be named in a deployment. That
+check went on to serve a chat completion from the installed engine.
+
+**9. Uninstall.** The installation ID is the operation ID. Remove the profile
+first, then preview the removal and confirm the digest it prints:
+
+```bash
+capyctl engine remove NAME
+capyctl engine uninstall INSTALL_ID
+capyctl engine uninstall INSTALL_ID --confirm DIGEST
+```
+
+The preview states `entry_count`, `total_bytes`, `top_level_directories`,
+`inventory_path`, `inventory_sha256`, `receipt_sha256` and the `digest` to
+confirm. On a terminal the confirmation asks you to type the installation ID.
+On 2026-12-09 the preview listed 112,880 entries in 14.0 GB; after
+confirmation the record showed `disk_bytes: 0` and the directory was gone.
+
+There is nothing to uninstall for a preview that was cancelled before it
+started. For the operation cancelled in step 6, exit 2:
+
+```text
+error [operation_not_found]: operation_not_found: The preview was cancelled before installation; there is nothing to remove.
+```
+
+**10. Resume an interrupted uninstall.** If removal stops after confirmation,
+the installation reports `uninstall_interrupted` and keeps its disk charge.
+Fix the reported cause, then run the same two commands again on the same
+host, with the same installation ID. The preview lists what is left; confirm
+its new digest, not the earlier one.
+
+```bash
+capyctl engine uninstall INSTALL_ID
+capyctl engine uninstall INSTALL_ID --confirm NEW_DIGEST
+```
+
+The release notes record no live check of an interrupted removal.
 
 ### Troubleshoot a failed installation
 
@@ -2282,6 +2770,25 @@ old engine, and the status adds a note to redeploy to use the new one.
 
 A model can be named by its Hugging Face cache directory
 (`snapshots/<rev>`) as it is.
+
+### TensorRT-LLM profiles in 0.3.0
+
+0.3.0 removes TensorRT-LLM as a built-in engine. A store that holds saved
+TensorRT-LLM deployments still opens, on standalone and on a server, and the
+other deployments run. The saved deployments stay readable and removable.
+
+Starting, switching to or activating one is refused with
+`engine_unavailable_in_release:tensorrt_llm`, exit 5. The message names the
+profile. To clear it:
+
+- For a registered profile, run `capyctl engine remove <name>`.
+- For a profile declared in the host document, delete it from
+  `runtime_profiles` there.
+- If the deployment was saved before profile names were recorded,
+  `capyctl engine list` shows the registered profiles.
+
+Then choose a supported profile for the deployment before starting it again.
+No launch path for TensorRT-LLM remains in this release.
 
 ## System services
 

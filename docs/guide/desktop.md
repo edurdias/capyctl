@@ -4,7 +4,8 @@ I use a desktop grant when a panel or local automation needs model status and
 limited controls without the service administrator's credential. A grant is a
 separate, named bearer credential: whoever holds its token has its scope on
 this controller. It is not a browser sign-in, a service account or isolation
-from other programs running as the same user. This addition is not part of 0.2.0.
+from other programs running as the same user. Desktop grants are available
+from 0.3.0.
 
 ## Choosing a scope
 
@@ -40,6 +41,120 @@ with reinitialized role state. A transient disconnect does not revoke a grant.
 Any future power beyond the table needs a separate design amendment and review.
 
 With `manage`, my desktop can list or create keys with `GET` or `POST /management/v1/inference/keys` and revoke a key with `POST /management/v1/inference/keys/{id}/revoke`. Creating a key returns its secret once. I keep it out of logs and never use my desktop grant as an inference key. Key actions name the grant in administrator activity, not in desktop status or its change notices.
+
+## One grant from start to finish
+
+This walk-through ran on a 0.3.0 standalone role with no deployments. The host
+name is replaced with `gpu-box`. As the role's owner I issue a `read` grant
+into a private directory; only metadata is printed:
+
+```bash
+install -d -m 0700 "$HOME/.capyctl-desktop"
+capyctl desktop authorize --scope read --name desktop-panel \
+  --token-file "$HOME/.capyctl-desktop/desktop.token"
+```
+
+```text
+Desktop grant authorized
+
+  ID             01M9EARA7MBSR2P25CDVSQC95D
+  Name           desktop-panel
+  Scope          read
+  Created (ms)   1796851116276
+```
+
+The panel reads status with that file and the management listener's loopback
+address. It needs no role state and no admin credential:
+
+```bash
+capyctl desktop status --address 127.0.0.1:7443 \
+  --token-file "$HOME/.capyctl-desktop/desktop.token"
+```
+
+```text
+CapyCTL standalone · 0.3.0 · installation 01M9EAMBA5BHBD4F1TV5W7KECP · collected 1796851116304 ms
+
+gpu-box: online · new starts: eligible
+  gpu0 (discrete_gpu): 7.1 GiB in use / 16.0 GiB capacity · 8.9 GiB free · 0.0 GiB reserved · unavailable outside use · 129513 ms old (controller_observation)
+  system (host_ram): 13.8 GiB in use / 57.2 GiB capacity · 43.4 GiB free · 0.0 GiB reserved · unavailable outside use · 129513 ms old (controller_observation)
+
+No deployments yet — Open UI to add one.
+```
+
+A wider scope is a separate grant with its own file. Issuing `manage` prints a
+warning on standard error:
+
+```bash
+capyctl desktop authorize --scope operate --name desktop-controls \
+  --token-file "$HOME/.capyctl-desktop/controls.token"
+capyctl desktop authorize --scope manage --name desktop-admin \
+  --token-file "$HOME/.capyctl-desktop/admin.token"
+```
+
+```text
+warning: this manage grant can delete deployments and create or revoke inference keys
+```
+
+```bash
+capyctl desktop grants
+```
+
+```text
+ID                           NAME               SCOPE     CREATED (MS)    LAST USED (MS)
+01M9EARA7MBSR2P25CDVSQC95D   desktop-panel      read      1796851116276   1796851116304
+01M9EARNFBQYJWBAWR1AEFHVH5   desktop-controls   operate   1796851127787   -
+01M9EARNFY99VZGCHYS8D6PCH8   desktop-admin      manage    1796851127806   -
+```
+
+What each scope adds shows in the `capabilities` block of
+`capyctl desktop status --json`, read with each token file in turn. `read` has
+no actions, `operate` adds Start, Park and Stop, and `manage` adds Delete:
+
+```text
+{"actions":[],"cached_only":true,"credential_kind":"desktop_grant","desktop_grants":true,"grant_scope":"read","projection_version":1,"watch":true}
+{"actions":["start","park","stop"],"cached_only":true,"credential_kind":"desktop_grant","desktop_grants":true,"grant_scope":"operate","projection_version":1,"watch":true}
+{"actions":["start","park","stop","delete"],"cached_only":true,"credential_kind":"desktop_grant","desktop_grants":true,"grant_scope":"manage","projection_version":1,"watch":true}
+```
+
+This role had nothing to start or park, so the walk-through sends no action.
+The commands are in
+[Reading and controlling without admin state](#reading-and-controlling-without-admin-state).
+One live check of them is recorded in the
+[0.3.0 release notes](../operations/release-notes-0.3.0.md): on 2026-12-09, on
+one x86-64 laptop GPU, an `operate` grant parked a running vLLM 0.35.0
+deployment (GPU memory went from 12,289 MiB to 603 MiB) and woke it again
+(12,217 MiB), and the model then answered an authenticated chat request. The
+notes record no Delete under a `manage` grant against a real engine.
+
+Each grant may send 64 action requests and try to open eight event streams per
+rolling minute. Past either limit it gets `429 queue_full` with `Retry-After`;
+[the other budgets](#what-a-stolen-token-can-do) are listed below.
+
+I revoke a grant by name or ID. Its token is refused on the next request, and
+the command exits 3:
+
+```bash
+capyctl desktop revoke desktop-panel
+```
+
+```text
+Desktop grant revocation complete
+
+  Revoked   yes
+```
+
+```bash
+capyctl desktop status --address 127.0.0.1:7443 \
+  --token-file "$HOME/.capyctl-desktop/desktop.token"
+```
+
+```text
+error [unauthenticated]: This desktop permission is missing, revoked or unreadable. Create the desktop permission again and save it in a private file.
+```
+
+With `--json` the same refusal is
+`{"code":"unauthenticated","message":"This desktop permission is missing, revoked or unreadable. Create the desktop permission again and save it in a private file."}`.
+I then delete the token file; revocation does not remove it.
 
 ## Issuing, listing and revoking
 
@@ -306,8 +421,11 @@ grant by name and ID; grants cannot read this broader activity.
 
 The first widget consumer now uses grants. A desktop-VM check exercised
 Start, Stop, Delete and revocation with a custom stand-in process, not a real
-engine or GPU; Park and Wake were not exercised. Its private file/FD handling,
-authenticated capabilities and closed refusals still need their own review.
-The [desktop contract](../design/adr/0046-desktop-status.md) records the consumer
-corrections. CPU/Fake tests and that stand-in check are not native-engine or
-GPU-power qualification.
+engine or GPU; Park and Wake were not exercised there. Its private file/FD
+handling, authenticated capabilities and closed refusals still need their own
+review. The [desktop contract](../design/adr/0046-desktop-status.md) records the
+consumer corrections. The 0.3.0 release notes record one check against a real
+engine, the park and wake under an `operate` grant
+[described above](#one-grant-from-start-to-finish): one deployment, one engine
+version, one machine. CPU/Fake tests and the stand-in check are not
+native-engine or GPU-power qualification.

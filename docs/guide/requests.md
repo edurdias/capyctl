@@ -706,10 +706,13 @@ judges length and unsupported dimensions. Client rejections return as
 example answered HTTP 400 for 8193 tokens against an 8192-token context.
 llama.cpp 1.1.0+1715275 instead answered HTTP 500 for 513 tokens against a
 512-token physical batch: "input (513 tokens) is too large to process.
-increase the physical batch size (current batch size: 512)". CapyCTL returns
-that as HTTP 502 `engine_error`, with `retryable: false`. Shorten the input
-rather than retrying it unchanged
+increase the physical batch size (current batch size: 512)". From 0.3.0
+CapyCTL returns that refusal as HTTP 400 `engine_rejected` with the engine's
+message (0.2.x returned HTTP 502 `engine_error`). Shorten the input rather
+than retrying it unchanged
 ([issue 350](https://github.com/edurdias/capyctl/issues/350)).
+Any other engine HTTP 500 is still answered as HTTP 502 `engine_error`, with
+`retryable: false`.
 A parked or stopped embedding model wakes or starts for the request, as a
 chat model does.
 
