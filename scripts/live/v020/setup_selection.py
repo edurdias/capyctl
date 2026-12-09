@@ -2,7 +2,8 @@
 import argparse
 import v020
 
-ALIASES = {'vllm032': 'VLLM_032', 'vllm033': 'VLLM_033', 'vllm034': 'VLLM_034', 'sglang0522': 'SGLANG_0522',
+ALIASES = {'vllm032': 'VLLM_032', 'vllm033': 'VLLM_033', 'vllm034': 'VLLM_034', 'vllm035': 'VLLM_035',
+           'sglang0522': 'SGLANG_0522',
            'sglang0523': 'SGLANG_0523', 'llamacpp110': 'LLAMACPP', 'tensorfold137': 'TENSORFOLD_137'}
 EMBED = {'VLLM_034', 'SGLANG_0523', 'LLAMACPP'}
 TRACE = {'VLLM_034_TRACING', 'SGLANG_0523_TRACING'}

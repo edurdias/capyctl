@@ -81,6 +81,8 @@ def fixtures(ctx, specs, engine_key="LMCACHE"):
     approved = {
         "LMCACHE": ("0.33.0", "0.5.8"),
         "LMCACHE_SGLANG": ("0.5.23", "0.5.8"),
+        "LMCACHE_VLLM_034": ("0.34.0", "0.6.0rc1"),
+        "LMCACHE_VLLM_035": ("0.35.0", "0.6.0rc1"),
     }
     actual = (data["versions"][package], data["versions"]["lmcache"])
     ctx.assertion(actual == approved.get(engine_key),
@@ -744,12 +746,26 @@ def run(ctx, row):
     row_id = row["id"].removesuffix("U")
     role = "server" if row_id == "LC15" else "standalone"
     results = []
-    # T45 / ADR0034: retain the owed vLLM preservation arm as explicit non-pass.
-    # Run the clearing guard and permitted SGLang full protocol, never an override.
-    results.append(dict(verdict="blocked", reason=LMCACHE_VLLM_034_REFUSAL,
-                        evidence=[dict(engine="LMCACHE_VLLM_034", verdict="blocked",
-                                       reason=LMCACHE_VLLM_034_REFUSAL)]))
-    for engine in ("LMCACHE", "LMCACHE_SGLANG"):
+    # T45 / ADR0034 A5: when a preserving vLLM 0.35.0/0.34.0 + LMCache 0.6.0rc1
+    # environment is supplied, execute the full preserving protocol on it.
+    # Otherwise retain the explicit non-pass blocked arm for 0.34.0/0.5.8.
+    preserving_vllm = next((k for k in ("LMCACHE_VLLM_035", "LMCACHE_VLLM_034")
+                            if ctx.engines.get(k)), None)
+    if preserving_vllm:
+        engines = [preserving_vllm]
+        for sibling in ("LMCACHE", "LMCACHE_SGLANG"):
+            if ctx.engines.get(sibling):
+                engines.append(sibling)
+            else:
+                results.append(dict(verdict="skip", reason=sibling + ": not mapped in this session",
+                                    evidence=[dict(engine=sibling, verdict="skip",
+                                                   reason=sibling + ": not mapped in this session")]))
+    else:
+        results.append(dict(verdict="blocked", reason=LMCACHE_VLLM_034_REFUSAL,
+                            evidence=[dict(engine="LMCACHE_VLLM_034", verdict="blocked",
+                                           reason=LMCACHE_VLLM_034_REFUSAL)]))
+        engines = ["LMCACHE", "LMCACHE_SGLANG"]
+    for engine in engines:
         p = Protocol(ctx, row, role=role, engine=engine)
         guard_only = engine == "LMCACHE"
         try:
