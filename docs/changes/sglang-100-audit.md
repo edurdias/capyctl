@@ -41,21 +41,43 @@ self-contained and schema-free for backport to `release/0.2`.
   `cp312` (`x86_64`/`aarch64`) wheel metadata and `sglang_wheel()` in
   `scripts/live/v020/release_pins.py`, admitted SGLang `1.0.0` with LMCache
   `0.5.8` and `0.6.0rc1`, added `P3-sglang100`, `P3-decisions-sglang100`,
-  `SGLANG_100` aliases and `LMCACHE_SGLANG_100` preserving-arm selection, plus
-  `scripts/live/v020` unit tests.
-- **Docs:** added ADR 0018 amendment A7 and updated
+  `SGLANG_100` aliases and `LMCACHE_SGLANG_100` preserving-arm selection, fixed
+  a `/proc/<pid>` `ESRCH` (`ProcessLookupError`) race in
+  `scripts/live/matrix/signal_owned.py` hit during JIT kernel compilation, and
+  added `scripts/live/v020` unit tests.
+- **Initial discrete-GPU live qualification (RTX 4090 Laptop GPU, 16 GiB VRAM,
+  `Qwen3-4B-Instruct`, `~/sglang-1.0.0-venv` without LMCache):**
+  - `P3-sglang100` (`v020.py --only P3-sglang100 run`) **passed**: registered
+    `1.0.0` (`capabilities_missing: []`), resolved `allow_local_media_files=False`,
+    `kda_dwdp_size=None`, `attn_dp_size=1`, `enable_dp_attention=False` and
+    auto-selected Qwen3 tool-call parser `qwen` (`model_family`), startup peak
+    `14.33 GiB` GPU / `2.10 GiB` system, collected and SSE chat HTTP 200, live
+    `attn_dp_size == 1` saver observation (`outcome: observed`), deep park to
+    `1.53 GiB` GPU residue (`~12.80 GiB` freed) with retained PIDs, `3.55 s`
+    deep wake with passing completion canary (`mismatch_operation_id: null`,
+    journal `restored`) and post-wake HTTP 200 chat, verified stop and clean
+    `/dev/shm`.
+  - Additional live checks on `host_backed` startup (`11,522 MiB` GPU awake)
+    verified structured `qwen` tool calling (`get_weather`, HTTP 200),
+    prefix-cache reuse (`cached_tokens: 606 / 613`), `SGLANG_RUST_SERVER=0` on
+    the spawned scheduler, `SGLANG_PLUGINS=capyctl-loads-no-plugins` on the
+    parent process, and absence of `SGLANG_ADMIN_API_KEY` from process
+    environments.
+- **Docs:** added ADR 0018 amendment A7, recorded the laptop `~/sglang-1.0.0-venv`
+  approval in `AGENTS.md`, and updated
   [engine-flags.md](../guide/engine-flags.md),
   [engines.md](../guide/engines.md),
   [install-engines.md](../guide/install-engines.md) and
   [parking.md](../guide/parking.md).
 
 CPU and Fake-engine tests are not qualification. `VERIFIED` stays SGLang
-0.5.20–0.5.22; SGLang 1.0.0 remains `CUSTOM yes` pending the live qualification
-checklist in ADR 0018 amendment A7 (native startup, routed chat and Qwen3
-`qwen` tool-call parsing, key separation and local-media blocking, deep and
-host-backed park/wake with `attn_dp_size` saver observation, retried
-release/resume (#51398), W8/per-request metrics and OTLP tracing, embeddings
-EM1–EM9, decision `/v1/systemone`, and LMCache isolation/park/wake rows).
+0.5.20–0.5.22; SGLang 1.0.0 remains `CUSTOM yes` pending the remaining live
+qualification checklist in ADR 0018 amendment A7 (repeated multi-cycle
+`host_backed` and `deep` park/wake with retried release/resume (#51398),
+unauthenticated route refusal and live `file://` media refusal assertions, W8
+gauges and OTLP tracing OT1–OT11, embeddings EM1–EM9, decision
+`P3-decisions-sglang100`, LMCache `LMCACHE_SGLANG_100` rows, and unified-memory
+`aarch64` qualification).
 
 # Release note: Engines
 

@@ -599,12 +599,39 @@ toolkit 13.0+ on NVIDIA GPUs, `torch==2.14.1`, `transformers==5.19.0`,
 `--hybrid-cache-checkpoints-level 2` (fork points and request ends); pass `3`
 for the prior every-chunk behavior.
 
+### Initial discrete-GPU live qualification (2026-12-09)
+
+On the maintainer's discrete-GPU laptop (`x86_64`, RTX 4090 Laptop GPU, 16 GiB
+VRAM, CUDA 13.5 toolkit) with `~/sglang-1.0.0-venv` (`sglang==1.0.0`,
+`torch==2.14.1`, `torch-memory-saver==0.0.10`, without LMCache, `pip check`
+clean) and local `Qwen3-4B-Instruct` (`8.04 GB` weights):
+
+- **`P3-sglang100` (`v020.py --only P3-sglang100 run`, `verdict: pass`):**
+  registered `1.0.0` with `capabilities_missing: []`, resolved `ServerArgs` with
+  `allow_local_media_files=False`, `kda_dwdp_size=None`, `attn_dp_size=1`,
+  `enable_dp_attention=False` and auto-selected Qwen3 tool-call parser `qwen`
+  (`source: model_family`); measured startup peak `14.33 GiB` (`gpu0`) /
+  `2.10 GiB` (`system`), answered collected chat (HTTP 200) and SSE streaming
+  chat (HTTP 200, `done: true`), recorded live `attn_dp_size == 1` saver
+  observation (`capyctl_observation_served`, `outcome: observed`), deep-parked
+  to `1.53 GiB` `gpu0` residue (releasing `~12.80 GiB` VRAM) with retained PIDs,
+  woke in `3.55 s` (`resume_memory_occupation` -> `update_weights_from_disk` ->
+  `flush_cache`) with passing completion wake canary (`mismatch_operation_id:
+  null`, journal `restored`) and post-wake HTTP 200 chat, and stopped cleanly
+  with zero leftover GPU processes or `/dev/shm/sglang_loads_*` files.
+- **Additional live checks (`host_backed` startup and routed inference):**
+  verified live structured tool calling via auto-selected `qwen` parser
+  (`get_weather`, HTTP 200), prefix-cache reuse (`cached_tokens: 606 / 613`),
+  `SGLANG_RUST_SERVER=0` on the spawned scheduler,
+  `SGLANG_PLUGINS=capyctl-loads-no-plugins` on the parent process, and absence
+  of `SGLANG_ADMIN_API_KEY` from process environments.
+
 ### Verified set and remaining live gate
 
 `VERIFIED` stays SGLang 0.5.20–0.5.22; SGLang 1.0.0 remains `CUSTOM yes` until
-it clears live qualification (native startup and routed chat including Qwen3
-`qwen` tool-call parsing, key separation and `--no-allow-local-media-files`
-enforcement, explicit fraction/KV grants with repeated deep and host-backed
-park/wake plus saver observation under `attn_dp_size`, retried release/resume
-behavior (#51398), W8/per-request metrics and OTLP tracing, embeddings EM1–EM9
-and decision `/v1/systemone` probes, and LMCache isolation/park/wake rows).
+the remaining live checklist clears (repeated multi-cycle `host_backed` and
+`deep` park/wake with retried release/resume (#51398), explicit unauthenticated
+admin/inference route refusal and live `file://` media refusal checks, W8 gauge
+content and OTLP tracing OT1–OT11, embeddings EM1–EM9, decision
+`P3-decisions-sglang100`, LMCache `LMCACHE_SGLANG_100` rows, and unified-memory
+`aarch64` qualification).

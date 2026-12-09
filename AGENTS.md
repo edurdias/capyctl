@@ -277,6 +277,15 @@ branch and tag the tested commit on that branch. Never push directly to
     separately. Qualify LMCache 0.5.8 with vLLM 0.33.0 and SGLang 0.5.23,
     and vLLM 0.34.0 without LMCache. Build, version and import checks are
     not live qualification. CPU and Fake-engine tests are not qualification;
+  - the maintainer's discrete-GPU laptop, approved 2026-12-09 for qualifying
+    SGLang 1.0.0 (ADR 0018 amendment A7), in the home directory:
+    ~/sglang-1.0.0-venv (Python 3.12.13, checksum-verified PyPI SGLang 1.0.0
+    `cp312` `x86_64` wheel with `[tracing]` and `torch-memory-saver==0.0.10`,
+    `torch==2.14.1`, `transformers==5.19.0`, `flashinfer-python==0.7.4`,
+    `sglang-kernel==0.4.11`, `opentelemetry-{api,sdk,exporter-otlp}==1.46.1`,
+    without LMCache; `pip check` clean). Retains its freeze and fingerprint;
+    runs only while the laptop's own GPU work is paused. Install, import and
+    `engine add` checks are not live qualification;
   - the maintainer's discrete-GPU laptop, approved 2026-12-08 for qualifying
     vLLM 0.35.0 and LMCache 0.6.0rc1 (ADR 0018 amendment A6, ADR 0034
     amendment A5), in the home directory: ~/vllm-0.35.0-venv (Python 3.12.13,

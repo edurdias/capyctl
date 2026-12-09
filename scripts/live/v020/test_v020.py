@@ -207,6 +207,15 @@ class HelperTests(unittest.TestCase):
         self.assertTrue(matches(record))
         self.assertFalse(matches(dict(record, start_ticks=record['start_ticks'] + 1)))
 
+    def test_live_identity_treats_esrch_during_proc_read_as_absent_but_fails_closed_on_eperm(self):
+        from unittest import mock
+        from signal_owned import live_identity
+        with mock.patch('builtins.open', side_effect=ProcessLookupError(3, 'No such process')):
+            self.assertIsNone(live_identity(os.getpid()))
+        with mock.patch('builtins.open', side_effect=PermissionError(13, 'Permission denied')):
+            with self.assertRaises(PermissionError):
+                live_identity(os.getpid())
+
 
     def test_catalog_contains_all_required_rows(self):
         catalog = v020.rows()

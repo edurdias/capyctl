@@ -24,7 +24,7 @@ def live_identity(pid):
             fields = handle.read().rsplit(")", 1)[1].split()
         with open(f"/proc/{pid}/cmdline", "rb") as handle:
             cmdline = handle.read().replace(b"\0", b" ").decode(errors="replace").strip()
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
         return None
     # After the comm field: state is index 0, pgrp index 2, starttime index 19.
     return {"state": fields[0], "pgid": int(fields[2]), "ticks": int(fields[19]), "cmdline": cmdline}
