@@ -48,6 +48,15 @@ check, run on a binary built from the 0.3.0 release commit.
   in the same pull request, so the draft release's description can be
   regenerated for the same release commit.
 
+The same pull request brings the version references up to 0.3.0, which the
+release preparation had left at 0.2.3: the guide index linked the 0.2.3 release
+notes as the latest release, and the sample output in the README, the
+single-machine and several-machines guides and the upgrade example in the
+install reference showed 0.2.3. The README's capability list now names what
+0.3.0 added. The published guides are built from the `v0.3.0` tag, so they
+keep the old references until the next patch release; the unreleased edition
+of the site shows the corrected ones.
+
 CPU and Fake-engine tests are not qualification. This change is documentation
 only.
 
