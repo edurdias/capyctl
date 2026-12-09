@@ -280,6 +280,8 @@ pub fn confine(invocation: Invocation, root: &Path) -> Result<Invocation> {
         }
     }
     argv.extend([
+        "--remount-ro".into(),
+        "/".into(),
         "--chdir".into(),
         invocation.cwd.to_string_lossy().into_owned(),
         "--".into(),
@@ -330,6 +332,7 @@ mod tests {
             "--unshare-uts",
             "--die-with-parent",
             "--new-session",
+            "--remount-ro",
         ] {
             assert!(invocation.argv.iter().any(|arg| arg == flag));
         }

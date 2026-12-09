@@ -201,17 +201,32 @@ async fn strict_scope_denies_network_and_outside_writes() {
         inputs::sandbox_available().await,
         "offline filesystem/network confinement unavailable"
     );
-    let home = tempfile::tempdir().unwrap();
+    // Keep the fixture outside `/tmp`, where bwrap mounts a private tmpfs.
+    let home = tempfile::tempdir_in("/var/tmp").unwrap();
     let path = home.path().join("test");
     let dir = safe_fs::Directory::create(&path).unwrap();
     dir.create_dir(Path::new("home")).unwrap();
     let outside = home.path().join("outside");
     std::fs::write(&outside, b"canary").unwrap();
+    let readonly_journal = path.join("journal.json");
     let mut job = job(&path);
     let scope =
         limits::Scope::create(&parent, &ulid::Ulid::new().to_string(), &job.limits).unwrap();
     let network = std::fs::read_link("/proc/self/ns/net").unwrap();
-    let code=format!("import os,socket\nassert os.readlink('/proc/self/ns/net') != {:?}, 'host network namespace exposed'\nassert [name for _,name in socket.if_nameindex()] == ['lo']\ntry:\n open({:?},'w').write('changed')\n raise AssertionError('outside write permitted')\nexcept OSError: pass",network.to_str().unwrap(),outside.to_str().unwrap());
+    let code = format!(
+        "import os,socket\n\
+assert os.readlink('/proc/self/ns/net') != {:?}, 'host network namespace exposed'\n\
+assert [name for _,name in socket.if_nameindex()] == ['lo']\n\
+for forbidden in [{:?}, {:?}]:\n\
+\x20try:\n\
+\x20\x20open(forbidden,'w').write('changed')\n\
+\x20\x20raise AssertionError('forbidden write permitted: ' + forbidden)\n\
+\x20except OSError:\n\
+\x20\x20pass",
+        network.to_str().unwrap(),
+        outside.to_str().unwrap(),
+        readonly_journal.to_str().unwrap(),
+    );
     let invocation = inputs::confine(
         Invocation {
             argv: vec![
@@ -237,15 +252,17 @@ async fn strict_scope_denies_network_and_outside_writes() {
         log: Vec::new(),
         last_output: Vec::new(),
     };
-    runner
+    let res = runner
         .run(
             CommandPhase::Build,
             &invocation.argv,
             &invocation.cwd,
             &invocation.env,
         )
-        .await
-        .unwrap();
+        .await;
+    if let Err(err) = res {
+        panic!("err={err} log={}", String::from_utf8_lossy(&runner.log));
+    }
     assert_eq!(std::fs::read(outside).unwrap(), b"canary");
 }
 
