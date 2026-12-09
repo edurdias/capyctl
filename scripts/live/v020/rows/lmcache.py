@@ -67,7 +67,7 @@ print(json.dumps({"fixtures": fixtures, "versions": versions}))
 
 
 def fixtures(ctx, specs, engine_key="LMCACHE"):
-    package = "sglang" if engine_key == "LMCACHE_SGLANG" else "vllm"
+    package = "sglang" if engine_key in ("LMCACHE_SGLANG", "LMCACHE_SGLANG_100") else "vllm"
     engine = Path(ctx.engines[engine_key])
     python = engine / "bin/python" if engine.is_dir() else engine.parent / "python"
     model = Path(ctx.engines["MODEL_CHAT"])
@@ -79,13 +79,14 @@ def fixtures(ctx, specs, engine_key="LMCACHE"):
     # source-shape gate, exercised by sleep_guard, determines sleep safety.
     validate_lmcache_packages(data["versions"])
     approved = {
-        "LMCACHE": ("0.33.0", "0.5.8"),
-        "LMCACHE_SGLANG": ("0.5.23", "0.5.8"),
-        "LMCACHE_VLLM_034": ("0.34.0", "0.6.0rc1"),
-        "LMCACHE_VLLM_035": ("0.35.0", "0.6.0rc1"),
+        "LMCACHE": {("0.33.0", "0.5.8")},
+        "LMCACHE_SGLANG": {("0.5.23", "0.5.8"), ("0.5.23", "0.6.0rc1")},
+        "LMCACHE_SGLANG_100": {("1.0.0", "0.5.8"), ("1.0.0", "0.6.0rc1")},
+        "LMCACHE_VLLM_034": {("0.34.0", "0.6.0rc1")},
+        "LMCACHE_VLLM_035": {("0.35.0", "0.6.0rc1")},
     }
     actual = (data["versions"][package], data["versions"]["lmcache"])
-    ctx.assertion(actual == approved.get(engine_key),
+    ctx.assertion(actual in approved.get(engine_key, set()),
                   "qualification engine/LMCache tuple does not match an approved installation")
     return data
 
@@ -213,7 +214,7 @@ def answer(response):
 class Protocol:
     def __init__(self, ctx, row, role="standalone", engine="LMCACHE"):
         self.ctx, self.row, self.role, self.engine = ctx, row, role, engine
-        self.sglang = engine == "LMCACHE_SGLANG"
+        self.sglang = engine in ("LMCACHE_SGLANG", "LMCACHE_SGLANG_100")
         # SPEC §17: CapyCTL always renders SGLang's reserved cache-report flag.
         self.engine_config = ({} if self.sglang else
                               dict(accept_extra_args=True, extra_args=["--enable-prompt-tokens-details"]))
@@ -751,9 +752,10 @@ def run(ctx, row):
     # Otherwise retain the explicit non-pass blocked arm for 0.34.0/0.5.8.
     preserving_vllm = next((k for k in ("LMCACHE_VLLM_035", "LMCACHE_VLLM_034")
                             if ctx.engines.get(k)), None)
+    sglang_arm = "LMCACHE_SGLANG_100" if ctx.engines.get("LMCACHE_SGLANG_100") else "LMCACHE_SGLANG"
     if preserving_vllm:
         engines = [preserving_vllm]
-        for sibling in ("LMCACHE", "LMCACHE_SGLANG"):
+        for sibling in ("LMCACHE", sglang_arm):
             if ctx.engines.get(sibling):
                 engines.append(sibling)
             else:
@@ -764,7 +766,7 @@ def run(ctx, row):
         results.append(dict(verdict="blocked", reason=LMCACHE_VLLM_034_REFUSAL,
                             evidence=[dict(engine="LMCACHE_VLLM_034", verdict="blocked",
                                            reason=LMCACHE_VLLM_034_REFUSAL)]))
-        engines = ["LMCACHE", "LMCACHE_SGLANG"]
+        engines = ["LMCACHE", sglang_arm]
     for engine in engines:
         p = Protocol(ctx, row, role=role, engine=engine)
         guard_only = engine == "LMCACHE"

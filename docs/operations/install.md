@@ -1092,7 +1092,7 @@ with the same code, whatever `security.installation_drift` says. An enrolled
 host refuses it too when the server advertises `installation_unsupported`
 (0.2.0). Toward a 0.1.x server it starts the engine as before, which fails at
 once with `engine_import_failed`; the control session stays up. Reinstall SGLang without
-`-e` ([Install an engine](../guide/install-engines.md#sglang-0523)).
+`-e` ([Install an engine](../guide/install-engines.md#sglang-100-or-0523)).
 `engines.yaml` and `custom-engines.yaml` live in the role's state directory,
 not beside its configuration. The CLI and running
 role resolve the same state directory. The first time a role or `capyctl engine`

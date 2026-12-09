@@ -225,7 +225,7 @@ such an installation with the same code, including one named
 with `--sglang-bin` or `local_engine`. An enrolled host refuses it too toward
 a 0.2.0 server. Toward an older server the engine starts and fails at once with
 `engine_import_failed`, without ending the control session. Reinstall SGLang without
-`-e` ([Install an engine](install-engines.md#sglang-0523)).
+`-e` ([Install an engine](install-engines.md#sglang-100-or-0523)).
 
 That output is from a first run, before CapyCTL was started: the engine is saved
 and used from the first start. If CapyCTL is running, it uses the engine at once
@@ -242,7 +242,7 @@ the CLI and the running role the same ones.
 
 ## Custom builds
 
-The [SGLang 0.5.23 recipe](install-engines.md#sglang-0523) uses a noneditable
+The [SGLang 1.0.0 / 0.5.23 recipe](install-engines.md#sglang-100-or-0523) uses a noneditable
 wheel. Its launch policy has CPU coverage, but it remains `CUSTOM yes`;
 these fixes do not add it to the verified version list.
 
@@ -1502,7 +1502,7 @@ LMCache 0.5.8 and 0.6.0rc1 require Python 3.10–3.14.
 
 Do not reuse a wheel built for another torch ABI or replace an engine's torch.
 Both 0.5.8 and 0.6.0rc1 build stock CUDA wheels against torch 2.14.0 and CUDA
-13.0; SGLang 0.5.23 uses torch 2.14.1, and vLLM 0.35.0 defaults to CUDA 13.2,
+13.0; SGLang 0.5.23 and 1.0.0 use torch 2.14.1, and vLLM 0.35.0 defaults to CUDA 13.2,
 so build from source against the environment's installed torch (without build
 isolation and with engine dependency constraints) whenever the ABI differs.
 First supply the matching CUDA toolkit and C++ compiler, `ninja`,
@@ -1517,7 +1517,8 @@ and resolves cleanly alongside vLLM 0.34.0 and 0.35.0 (install with
 `--prerelease=allow` in `uv` or `--pre` in `pip`, and verify the CUDA 13.0 wheel
 live on vLLM 0.35.0's CUDA 13.2 environment or build from source against vLLM's
 installed torch). LMCache 0.5.8 remains paired with vLLM 0.33.0 and SGLang
-0.5.23. Do not silently alter either package's declared bounds to make
+0.5.23 or 1.0.0 (and LMCache 0.6.0rc1 also resolves with SGLang 0.5.23 and
+1.0.0). Do not silently alter either package's declared bounds to make
 installation succeed.
 
 LMCache 0.5.6 is the oldest release CapyCTL accepts (it fixes
@@ -1553,7 +1554,7 @@ the external store. A recognized vLLM preserving path (introduced in
 0.34.0rc1 and retained in stable 0.34.0 and 0.35.0) accepts and forwards the sleep query parameter
 `reset_connector=false`, drains pending stores and skips the external
 connector reset; CapyCTL sends that parameter only with active LMCache.
-SGLang's recognized non-clearing reset (0.5.23) ends sessions without
+SGLang's recognized non-clearing reset (0.5.23 and 1.0.0) ends sessions without
 clearing LMCache. Version strings alone do not pass either check.
 An older, unrecognized or clearing path runs without LMCache under `auto`
 (`sleep_clears_cache`) or refuses
@@ -1815,7 +1816,7 @@ knows, with nothing in the deployment file:
 | Model family | vLLM | SGLang |
 |---|---|---|
 | Qwen3.5, Qwen3.6, Qwen3.8 (`qwen3_5`, `qwen3_5_moe`) | `--tool-call-parser qwen3_coder --reasoning-parser qwen3 --enable-auto-tool-choice` | `--tool-call-parser qwen3_coder --reasoning-parser qwen3` |
-| Qwen3 (`qwen3`, `qwen3_moe`) | `--tool-call-parser hermes --reasoning-parser qwen3 --enable-auto-tool-choice` | `--tool-call-parser qwen25 --reasoning-parser qwen3` |
+| Qwen3 (`qwen3`, `qwen3_moe`) | `--tool-call-parser hermes --reasoning-parser qwen3 --enable-auto-tool-choice` | `--tool-call-parser qwen --reasoning-parser qwen3` |
 
 A Qwen3 checkpoint whose template uses the XML tool-call format (Qwen3-Coder)
 gets `qwen3_coder`, a template without tool calls gets no tool parser, and one

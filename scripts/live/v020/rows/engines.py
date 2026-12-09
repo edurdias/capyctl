@@ -2,13 +2,13 @@
 import json
 
 
-ENGINES = ("vllm033", "vllm034", "vllm035", "sglang0522", "sglang0523", "llamacpp110", "tensorfold137")
+ENGINES = ("vllm033", "vllm034", "vllm035", "sglang0522", "sglang0523", "sglang100", "llamacpp110", "tensorfold137")
 ROWS = [dict(id="P3-" + engine, priority=3, budget=600,
              criteria="Register, ready, collected and SSE chat, verified stop; deep park/wake on vLLM/SGLang.",
              engine=engine) for engine in ENGINES]
 ROWS += [dict(id="P3-decisions-" + engine, priority=3, budget=600,
               criteria="Clef-Flash becomes ready and answers /v1/systemone, then stops with verified exit.",
-              engine=engine, decisions=True) for engine in ("sglang0523", "llamacpp110")]
+              engine=engine, decisions=True) for engine in ("sglang0523", "sglang100", "llamacpp110")]
 
 
 def document(response):
@@ -70,7 +70,7 @@ def run(ctx, row):
         profiles = [entry for entry in evidence["registration"]["engines"] if entry.get("profile") == profile]
         ctx.assertion(len(profiles) == 1, "registered profile absent or duplicated in engine list")
         expected = {"vllm033": "0.33.0", "vllm034": "0.34.0", "vllm035": "0.35.0",
-                    "sglang0522": "0.5.22", "sglang0523": "0.5.23",
+                    "sglang0522": "0.5.22", "sglang0523": "0.5.23", "sglang100": "1.0.0",
                     "llamacpp110": "1.1.0", "tensorfold137": "1.3.7"}.get(engine)
         if expected:
             ctx.assertion(profiles[0].get("version", "").split("+", 1)[0] == expected,

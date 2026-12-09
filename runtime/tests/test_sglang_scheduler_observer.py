@@ -181,6 +181,35 @@ class SchedulerBridgeTests(unittest.TestCase):
         self.scheduler.process_input_requests([])
         self.assertEqual(bridge.poll("one").status, "uncertain")
 
+    # T22 / ADR 0017 §2, ADR 0018 amendment A7: SGLang 1.0.0 removed
+    # enable_dp_attention in favor of attn_dp_size (1 = off) and added
+    # kda_dwdp_size.
+    def test_sglang_100_topology_accepts_attn_dp_size_and_fails_closed(self):
+        del self.scheduler.server_args.enable_dp_attention
+        self.scheduler.server_args.attn_dp_size = 1
+        self.scheduler.server_args.kda_dwdp_size = None
+        bridge = self.install()
+        bridge.request("ok", timeout_ms=1000)
+        self.scheduler.process_input_requests([])
+        self.assertEqual(bridge.poll("ok").status, "observed")
+
+        self.scheduler.server_args.attn_dp_size = 2
+        bridge.request("dp2", timeout_ms=1000)
+        self.scheduler.process_input_requests([])
+        self.assertEqual(bridge.poll("dp2").status, "uncertain")
+
+        self.scheduler.server_args.attn_dp_size = 1
+        self.scheduler.server_args.kda_dwdp_size = 2
+        bridge.request("kda", timeout_ms=1000)
+        self.scheduler.process_input_requests([])
+        self.assertEqual(bridge.poll("kda").status, "uncertain")
+
+        del self.scheduler.server_args.attn_dp_size
+        self.scheduler.server_args.kda_dwdp_size = None
+        bridge.request("missing", timeout_ms=1000)
+        self.scheduler.process_input_requests([])
+        self.assertEqual(bridge.poll("missing").status, "uncertain")
+
     def test_contended_tick_does_not_block_or_observe(self):
         bridge = self.install()
         bridge.request("one", timeout_ms=1000)

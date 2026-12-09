@@ -10,7 +10,7 @@
 //!
 //! | Family | `model_type` | tool calls (vLLM / SGLang) | reasoning |
 //! |---|---|---|---|
-//! | Qwen3 | `qwen3`, `qwen3_moe` | `hermes` / `qwen25` | `qwen3` |
+//! | Qwen3 | `qwen3`, `qwen3_moe` | `hermes` / `qwen` | `qwen3` |
 //! | Qwen3.5 (also Qwen3.6, Qwen3.8) | `qwen3_5`, `qwen3_5_moe` | `qwen3_coder` | `qwen3` |
 //!
 //! The template picks the tool-call format: the XML markup (`<function=`)
@@ -18,7 +18,8 @@
 //! checkpoint), JSON in `<tool_call>` takes the JSON parser, and a template
 //! with neither gets no tool parser. One with no `<think>` gets no reasoning
 //! parser. Every name above is registered in vLLM 0.29.0 and 0.30.0 and SGLang
-//! 0.5.20 and 0.5.21 (checked in the installed builds, 2026-10-03).
+//! 0.5.20 through 1.0.0 (`qwen` aliases `Qwen25Detector` from 0.5.20 onward;
+//! SGLang 1.0.0 removed `qwen25`, #51074).
 //!
 //! The deployment's `engine_config.<engine>.tool_call_parser` and
 //! `reasoning_parser` take `auto` (the default), `none`, or a parser name. The
@@ -131,7 +132,7 @@ const FAMILIES: &[Family] = &[
         model_types: &["qwen3", "qwen3_moe"],
         architectures: &["Qwen3ForCausalLM", "Qwen3MoeForCausalLM"],
         vllm_json_tools: "hermes",
-        sglang_json_tools: "qwen25",
+        sglang_json_tools: "qwen",
     },
     Family {
         name: "qwen3_5",
@@ -143,7 +144,7 @@ const FAMILIES: &[Family] = &[
             "Qwen3_5MoeForCausalLM",
         ],
         vllm_json_tools: "hermes",
-        sglang_json_tools: "qwen25",
+        sglang_json_tools: "qwen",
     },
 ];
 

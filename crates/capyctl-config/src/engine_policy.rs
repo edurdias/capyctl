@@ -228,6 +228,11 @@ pub const SGLANG_RESERVED_FIELDS: &[&str] = &[
     "enable_dp_attention",
     // SPEC §9.1 / T21, ADR 0017 §2: the replacement also stays single-rank.
     "attn_dp_size",
+    // SGLang 1.0.0 (fields/parallel.py): attention-DP weight sharding stays off.
+    "kda_dwdp_size",
+    // SPEC §8.2 / T21, SGLang 1.0.0 (fields/mm.py): client media defaults to
+    // allowing local filesystem paths / file:// URLs; CapyCTL pins it off.
+    "allow_local_media_files",
     "mem_fraction_static",
     "cpu_offload_gb",
     "enable_memory_saver",
@@ -294,6 +299,7 @@ const SGLANG_RESERVED_ALIASES: &[&str] = &[
     "--attention-data-parallel-size",
     "--moe-data-parallel-size",
     "--grpc-http-sidecar-port",
+    "--no-allow-local-media-files",
 ];
 
 /// ADR 0023 §3: TensorFold 0.6.0 to 0.6.5 `serve` options capyctl renders or forbids
@@ -923,6 +929,7 @@ const SGLANG_SENSITIVE: &[(&str, Sensitivity)] = &[
     ("--tool-server", Sensitivity::ListenerOrEgress),
     ("--kv-events-config", Sensitivity::ListenerOrEgress),
     ("--load-format", Sensitivity::ListenerOrEgress),
+    ("--allowed-media-domains", Sensitivity::ListenerOrEgress),
     (
         "--remote-instance-weight-loader-seed-instance-ip",
         Sensitivity::ListenerOrEgress,
@@ -1000,6 +1007,10 @@ const SGLANG_SHAPED: &[&str] = &[
     "--model-loader-extra-config",
     "--kv-events-config",
     "--custom-weight-loader",
+    // SGLang 1.0.0 (fields/mm.py, fields/exec_.py).
+    "--allowed-media-domains",
+    "--engram-config",
+    "--moe-ascend-ops-config",
 ];
 const VLLM_SHAPED: &[&str] = &[
     "--scheduler-cls",

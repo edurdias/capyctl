@@ -56,10 +56,13 @@ pub const OWNED_NAMES: &[&str] = &[
     "SGLANG_PLUGINS",
     "SGLANG_PLATFORM",
     // SPEC §9.1 / T21, ADR 0017 §2: only the protected Python HTTP server;
-    // no alternate app or native gRPC listener selected through the environment.
+    // no alternate app or native gRPC listener selected through the environment,
+    // and no ambient admin key (SGLang 1.0.0 reads SGLANG_ADMIN_API_KEY when
+    // admin_api_key is unset, e.g. on group workers).
     "SGLANG_RUST_SERVER",
     "SGLANG_HTTP_SERVER_APP_PATH",
     "SGLANG_GRPC_PORT",
+    "SGLANG_ADMIN_API_KEY",
     "VLLM_SERVER_DEV_MODE",
     "VLLM_API_KEY",
     // TensorFold reads this key (`server/authentication.py`) and then refuses

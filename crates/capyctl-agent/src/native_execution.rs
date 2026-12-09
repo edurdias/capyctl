@@ -3106,22 +3106,44 @@ fn worker_observes(effective: &EffectiveDeployment) -> bool {
 
 /// R33 (ADR 0028 §5, §13): whether a SGLang deployment document turns DP
 /// attention on, read from its own `engine_config`: the setting itself, or
-/// the flag among its extra arguments. `enable_dp_attention` is a reserved
-/// SGLang field today, so such a document is refused at resolution; this
-/// keeps the head's port checks right if it is ever admitted.
+/// the flag among its extra arguments (`--enable-dp-attention`, or SGLang
+/// 1.0.0's `--attn-dp-size` / `--attention-data-parallel-size` > 1). Both
+/// are reserved SGLang fields today, so such a document is refused at
+/// resolution; this keeps the head's port checks right if it is ever admitted.
 fn dp_attention(deployment_config: &str) -> bool {
     let Ok(document) = serde_json::from_str::<serde_json::Value>(deployment_config) else {
         return false;
     };
     let config = &document["engine_config"];
-    config["enable_dp_attention"].as_bool() == Some(true)
-        || config["extra_args"].as_array().is_some_and(|args| {
-            args.iter().any(|arg| {
-                arg.as_str().is_some_and(|arg| {
-                    arg == "--enable-dp-attention" || arg.starts_with("--enable-dp-attention=")
-                })
-            })
-        })
+    if config["enable_dp_attention"].as_bool() == Some(true)
+        || config["attn_dp_size"].as_u64().is_some_and(|n| n > 1)
+    {
+        return true;
+    }
+    config["extra_args"].as_array().is_some_and(|args| {
+        let mut iter = args.iter().filter_map(serde_json::Value::as_str);
+        while let Some(arg) = iter.next() {
+            if arg == "--enable-dp-attention" || arg.starts_with("--enable-dp-attention=") {
+                return true;
+            }
+            for flag in ["--attn-dp-size", "--attention-data-parallel-size"] {
+                if arg == flag {
+                    if iter
+                        .next()
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .is_some_and(|n| n > 1)
+                    {
+                        return true;
+                    }
+                } else if let Some(value) = arg.strip_prefix(&format!("{flag}=")) {
+                    if value.parse::<u64>().ok().is_some_and(|n| n > 1) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    })
 }
 
 /// SPEC §§6.4, 13.2: the bounded summary of a launch whose recorded processes

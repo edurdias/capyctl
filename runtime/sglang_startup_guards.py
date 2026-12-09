@@ -107,8 +107,9 @@ _SERVER_ENV = {
 
 
 def enforce_python_server():
-    """Refuse an alternative frontend or gRPC listener before native imports."""
+    """Refuse an alternative frontend, gRPC listener or ambient admin key before native imports."""
     if ("SGLANG_GRPC_PORT" in os.environ
+            or "SGLANG_ADMIN_API_KEY" in os.environ
             or any(os.environ.get(name, safe) != safe for name, safe in _SERVER_ENV.items())):
         raise StartupGuardError("server_selection_refused")
     os.environ.update(_SERVER_ENV)

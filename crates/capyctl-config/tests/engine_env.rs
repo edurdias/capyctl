@@ -331,3 +331,16 @@ fn the_environment_table_matches_the_check() {
         }
     }
 }
+
+// T21 / ADR 0018 amendment A7: SGLang 1.0.0 reads `SGLANG_ADMIN_API_KEY` when
+// `--admin-api-key` is unset (such as on group workers), so CapyCTL owns it.
+#[test]
+fn sglang_admin_api_key_env_is_owned() {
+    let wide = ApprovedEnv::parse(&["SGLANG_*".to_owned()]).unwrap();
+    for name in ["SGLANG_ADMIN_API_KEY", "sglang_admin_api_key"] {
+        let e = resolve_engine_env(&map(&[]), &wide, &map(&[(name, "secret")])).unwrap_err();
+        assert_eq!(e.code(), format!("engine_env_reserved:{name}"));
+        let e = resolve_engine_env(&map(&[(name, "secret")]), &wide, &map(&[])).unwrap_err();
+        assert_eq!(e.code(), format!("engine_env_reserved:{name}"));
+    }
+}

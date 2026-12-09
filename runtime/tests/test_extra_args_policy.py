@@ -150,6 +150,22 @@ class CheckTests(unittest.TestCase):
         policy.check("vllm", {"ec_events_config": {"enable_ec_cache_events": True}},
                      approvals(["--ec-events-config"]), "/srv/models/m")
 
+    # T21 / ADR 0018 amendment A7: SGLang 1.0.0 remote media allowlist and JSON
+    # configuration destinations require explicit host approval.
+    def test_sglang_100_sensitive_destinations_require_approval(self):
+        self.assertEqual(policy.classify("sglang", "allowed_media_domains"), policy.EGRESS)
+        self.assertEqual(policy.classify("sglang", "engram_config"), policy.CONFIG)
+        self.assertEqual(policy.classify("sglang", "moe_ascend_ops_config"), policy.CONFIG)
+        for dest, value, flag in (
+            ("allowed_media_domains", ["example.com"], "--allowed-media-domains"),
+            ("engram_config", {"placement": "cpu"}, "--engram-config"),
+            ("moe_ascend_ops_config", '{"prefill":"alltoallv"}', "--moe-ascend-ops-config"),
+        ):
+            with self.subTest(dest=dest):
+                with self.assertRaises(policy.Refused):
+                    policy.check("sglang", {dest: value}, approvals(), "/srv/models/m")
+                policy.check("sglang", {dest: value}, approvals([flag]), "/srv/models/m")
+
     # T21: containment is checked on the resolved path too, so a symlink
     # inside an approved directory cannot lead outside it.
     def test_a_symlink_cannot_escape_an_approved_directory(self):

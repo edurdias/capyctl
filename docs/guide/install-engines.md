@@ -9,7 +9,7 @@ available; you can install more than one engine, each in its own environment.
 | Engine | Versions this release knows | Environment used below |
 |---|---|---|
 | vLLM | 0.35.0, 0.34.0, 0.33.0 (source-audited; `CUSTOM yes` pending live qualification), 0.32.0, 0.31.0, 0.30.0, 0.29.0 | `~/venvs/vllm` |
-| SGLang | verified: 0.5.22, 0.5.21, 0.5.20; recipe below: 0.5.23 (unverified) | `~/venvs/sglang` |
+| SGLang | verified: 0.5.22, 0.5.21, 0.5.20; source-audited (`CUSTOM yes` pending live qualification): 1.0.0, 0.5.23 | `~/venvs/sglang` |
 | TensorFold | 0.6.6, 0.6.5, 0.6.3, 0.6.2, 0.6.1, 0.6.0 | `~/venvs/tensorfold` |
 | TensorFold native | 1.2.6 (compatibility target; not certified) | Complete release archive |
 | llama.cpp | v1.1.0 (newest audited), v1.0.0, v0.9.0, v0.7.0, v0.6.0 (every build lists as `CUSTOM yes` pending live qualification) | `~/llama.cpp` (a build, no environment) |
@@ -90,7 +90,7 @@ shown to get one CapyCTL knows.
    cleanly with vLLM 0.34.0 and 0.35.0 (`--prerelease=allow`; verify the CUDA
    13.0 wheel live on vLLM 0.35.0's CUDA 13.2 environment or build from source
    against vLLM's installed torch). LMCache 0.5.8 stays paired with vLLM 0.33.0
-   and SGLang 0.5.23. Do not downgrade OpenTelemetry or bypass the resolver.
+   and SGLang 0.5.23 or 1.0.0. Do not downgrade OpenTelemetry or bypass the resolver.
 
 3. Check it:
 
@@ -106,7 +106,7 @@ shown to get one CapyCTL knows.
 vLLM's own guide:
 [GPU installation](https://docs.vllm.ai/en/v0.35.0/getting_started/installation/gpu/).
 
-## SGLang 0.5.23
+## SGLang 1.0.0 or 0.5.23
 
 1. Create the environment:
 
@@ -115,22 +115,25 @@ vLLM's own guide:
    ```
 
 2. Install the noneditable SGLang wheel, with tracing dependencies and the
-   memory saver CapyCTL uses to park models:
+   memory saver CapyCTL uses to park models (for 0.5.23, replace
+   `"sglang[tracing]==1.0.0.*"` with `"sglang[tracing]==0.5.23"`):
 
    ```bash
-   uv pip install --python ~/venvs/sglang/bin/python --prerelease=allow "sglang[tracing]==0.5.23" "torch-memory-saver==0.0.10"
+   uv pip install --python ~/venvs/sglang/bin/python --prerelease=allow "sglang[tracing]==1.0.0.*" "torch-memory-saver==0.0.10"
    ```
 
-   This version needs CUDA 13 and installs PyTorch 2.14.1. Install the CUDA
-   13.0 toolkit and a C++ compiler separately if absent; the driver alone does
-   not provide `nvcc`. Set `CUDA_HOME` to the toolkit directory and include
-   `$CUDA_HOME/bin` in `PATH` when building native dependencies. CapyCTL
-   records the selected toolkit at registration and uses it for capability
-   probes as well as launches.
+   Both 1.0.0 and 0.5.23 need CUDA 13 and install PyTorch 2.14.1 (`1.0.0` also
+   pins `transformers==5.19.0`, `flashinfer-python[cu13]==0.7.4`,
+   `nvidia-cutlass-dsl[cu13]==4.8.0`, `sglang-kernel==0.4.11`, `pillow<13`, and
+   `sgl-fa3==0.1.0` on Linux `x86_64`). Install the CUDA 13.0 toolkit and a C++
+   compiler separately if absent; the driver alone does not provide `nvcc`. Set
+   `CUDA_HOME` to the toolkit directory and include `$CUDA_HOME/bin` in `PATH`
+   when building native dependencies. CapyCTL records the selected toolkit at
+   registration and uses it for capability probes as well as launches.
 
-   Version 0.5.23 remains unverified: detection lists it as `CUSTOM yes`.
-   CPU policy coverage is not live qualification. The verified versions
-   remain 0.5.20 and 0.5.21.
+   Versions 1.0.0 and 0.5.23 remain unverified: detection lists them as
+   `CUSTOM yes`. CPU policy coverage is not live qualification. The verified
+   versions remain 0.5.20, 0.5.21 and 0.5.22.
 
    Install SGLang as a regular package, never in editable mode (`pip install
    -e`). CapyCTL loads SGLang only from the environment's `site-packages` and
@@ -151,8 +154,8 @@ vLLM's own guide:
    ~/venvs/sglang/bin/python -c "import torch; print(torch.__version__, torch.version.cuda, torch.cuda.is_available())"
    ```
 
-   The first prints `0.5.23`, the second `2.14.1`, `13.0` and `True` (the
-   version can carry a `+cu130` suffix).
+   The first prints `1.0.0` (or `0.5.23`), the second `2.14.1`, `13.0` and
+   `True` (the version can carry a `+cu130` suffix).
 
 SGLang's own guide: [Installation](https://docs.sglang.io/docs/get-started/install).
 For DGX Spark, SGLang links
