@@ -28,7 +28,7 @@ use capyctl_adapters::traits::{
 };
 use capyctl_adapters::vllm::{render_command, PlanInputVllm, VllmAdapter, USER_ARGS_MARKER};
 use capyctl_adapters::ParkPolicy;
-use capyctl_config::lmcache::{LmcacheOffReason, TransferMode};
+use capyctl_config::lmcache::{LmcacheOffReason, ServerTransport, TransferMode};
 use capyctl_domain::completion::{
     ExecutionIdentities, Milestone, Presence, ProcessIdentity, StepExecutionContext,
     TransitionToken,
@@ -62,6 +62,7 @@ fn server_plan(http_port: u16, proc_root: &Path, required: bool) -> ServerPlan {
         required,
         // A `restart_only` launch's transfer (ADR 0034 §1).
         transfer: TransferMode::LmcacheDriven,
+        transport: Some(ServerTransport::Zmq),
     }
 }
 
@@ -409,6 +410,20 @@ fn the_server_argv_is_exactly_capyctls() {
             .collect::<Vec<_>>()
     );
     assert!(!deep.argv.iter().any(|a| a == "auto"));
+    // ADR 0034 amendment A5: a 0.6.x server differs by its transport alone.
+    let grpc = render_server(
+        &ServerPlan {
+            transport: Some(ServerTransport::Grpc),
+            ..server_plan(25002, root.path(), false)
+        },
+        EngineTelemetry::Off,
+    );
+    assert_eq!(
+        grpc.argv,
+        base.iter()
+            .map(|a| if *a == "zmq" { "grpc" } else { a })
+            .collect::<Vec<_>>()
+    );
     // T37: no script API, no lazy pool, no tier beyond host RAM.
     for refused in [
         "--run-script-api-enabled",
@@ -500,7 +515,7 @@ fn the_server_env_is_exactly_its_names_with_telemetry_off() {
 // `mp_transfer_mode` under the `lmcache.mp.` prefix.
 #[test]
 fn the_vllm_connector_is_the_adrs_json() {
-    let rendered = vllm_kv_transfer_config(25001, TransferMode::LmcacheDriven);
+    let rendered = vllm_kv_transfer_config(25001, TransferMode::LmcacheDriven, None);
     assert_eq!(
         rendered,
         "{\"kv_connector\":\"LMCacheMPConnector\",\
@@ -523,7 +538,7 @@ fn the_vllm_connector_is_the_adrs_json() {
             }
         })
     );
-    let deep = vllm_kv_transfer_config(25001, TransferMode::EngineDriven);
+    let deep = vllm_kv_transfer_config(25001, TransferMode::EngineDriven, None);
     assert_eq!(
         deep,
         "{\"kv_connector\":\"LMCacheMPConnector\",\
@@ -548,6 +563,23 @@ fn the_vllm_connector_is_the_adrs_json() {
             }
         })
     );
+    // ADR 0034 amendment A6: the 0.5.x bytes are unchanged; the gRPC line states legacy IPC.
+    for transfer in [TransferMode::LmcacheDriven, TransferMode::EngineDriven] {
+        assert_eq!(
+            vllm_kv_transfer_config(25001, transfer, Some(ServerTransport::Zmq)),
+            vllm_kv_transfer_config(25001, transfer, None)
+        );
+        let grpc: Value = serde_json::from_str(&vllm_kv_transfer_config(
+            25001,
+            transfer,
+            Some(ServerTransport::Grpc),
+        ))
+        .unwrap();
+        assert_eq!(
+            grpc["kv_connector_extra_config"]["lmcache.mp.use_vmm_api"],
+            json!(false)
+        );
+    }
 }
 
 // T45 T14 (ADR 0033 §§4, 11): the owned connector renders in the reserved block,
@@ -556,7 +588,11 @@ fn the_vllm_connector_is_the_adrs_json() {
 fn the_vllm_connector_renders_before_the_marker() {
     let mut plan = vllm_plan(8100, None, None);
     plan.extra_args = vec!["--max-num-seqs".into(), "4".into()];
-    plan.kv_transfer_config = Some(vllm_kv_transfer_config(25001, TransferMode::LmcacheDriven));
+    plan.kv_transfer_config = Some(vllm_kv_transfer_config(
+        25001,
+        TransferMode::LmcacheDriven,
+        None,
+    ));
     let argv = render_command(&plan).unwrap().argv;
     let flag = argv
         .iter()
@@ -566,7 +602,7 @@ fn the_vllm_connector_renders_before_the_marker() {
     assert!(flag < marker, "{argv:?}");
     assert_eq!(
         argv[flag + 1],
-        vllm_kv_transfer_config(25001, TransferMode::LmcacheDriven)
+        vllm_kv_transfer_config(25001, TransferMode::LmcacheDriven, None)
     );
     assert_eq!(
         argv.iter().filter(|a| *a == "--kv-transfer-config").count(),
@@ -645,6 +681,23 @@ async fn a_server_on_loopback_that_answers_status_starts() {
     assert_eq!(group, tool.server_group);
     assert_eq!(tool.spawned_kinds(), ["lmcache"]);
     assert!(tool.stopped.lock().unwrap().is_empty());
+}
+
+// T45 (ADR 0033 §3, ADR 0034 amendment A5): a plan whose registered LMCache
+// version names no transport spawns nothing and fails closed.
+#[tokio::test]
+async fn a_server_without_a_known_transport_is_never_spawned() {
+    let tool = Arc::new(Tool::new());
+    let proc = fake_proc(&[(3000, 1111), (3001, 1111)]);
+    let plan = ServerPlan {
+        transport: None,
+        ..server_plan(status_server().await, proc.path(), true)
+    };
+    let failure = start_server(tool.clone(), "i-1", &plan).await.unwrap_err();
+    assert_eq!(failure.reason, LmcacheOffReason::ServerStartFailed);
+    assert!(failure.detail.contains("request transport"), "{failure:?}");
+    assert_eq!(failure.stopped, Some(Vec::new()));
+    assert!(tool.spawned_kinds().is_empty());
 }
 
 // T45 T37 (ADR 0033 §3; found live on LMCache 0.5.6 and SGLang): a
@@ -796,7 +849,7 @@ async fn a_vllm_launch_starts_its_server_first_and_reports_both_groups() {
     assert!(flag < argv.iter().position(|a| a == USER_ARGS_MARKER).unwrap());
     assert_eq!(
         argv[flag + 1],
-        vllm_kv_transfer_config(25001, TransferMode::LmcacheDriven)
+        vllm_kv_transfer_config(25001, TransferMode::LmcacheDriven, None)
     );
     let roles: BTreeSet<&str> = observation
         .identities

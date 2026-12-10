@@ -245,6 +245,10 @@ impl ProfileBindings {
             // ADR 0034 §1: a parking residency's server serves engine-driven
             // transfer (one GPU or several).
             transfer: capyctl_config::lmcache::transfer_mode(effective.residency),
+            // ADR 0034 amendment A5: the registered version's transport.
+            transport: effective.profile.lmcache.as_ref().and_then(|registered| {
+                capyctl_config::lmcache::server_transport(&registered.version)
+            }),
         }))))
     }
 

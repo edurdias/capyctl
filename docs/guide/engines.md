@@ -1986,6 +1986,15 @@ Fake-engine tests are not qualification. See the
 [0.5.8 audit](../design/adr/0034-lmcache-by-default.md#amendment-a4-of-2026-12-01-lmcache-058-source-audit)
 and [0.6.0rc1 audit](../design/adr/0034-lmcache-by-default.md#amendment-a5-of-2026-12-08-lmcache-060rc1-source-audit).
 
+LMCache 0.6.x serves its request port over gRPC only, so CapyCTL 0.3.0, which
+starts every server with ZMQ, cannot start a 0.6.x server
+(`lmcache_unavailable:server_start_failed`); later builds choose the transport
+from the registered LMCache version. The first live row on 0.6.0rc1 (vLLM
+0.35.0, one 16 GiB discrete GPU, `host_backed`) answered correctly and hit the
+whole stored prompt after each wake, but failed its time and memory bounds: a
+32,768-token hit took 33.6 s to first token against 7.7 s without LMCache. See
+the [first live rows](../design/adr/0034-lmcache-by-default.md#amendment-a6-of-2026-12-09-lmcache-06x-speaks-grpc-first-live-rows).
+
 LMCache 0.5.8 and 0.6.0rc1 require Python 3.10–3.14.
 
 Do not reuse a wheel built for another torch ABI or replace an engine's torch.

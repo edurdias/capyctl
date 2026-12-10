@@ -1428,6 +1428,55 @@ fn lmcache_060rc1_passes_with_vllm_0350_and_sglang_0523_and_refuses_dropped_salt
     }
 }
 
+// T45 (ADR 0033 §3, ADR 0034 amendment A5): the server must offer the
+// request transport CapyCTL renders for the registered version (ZMQ for
+// 0.5.x, gRPC for 0.6.x), so a mismatch is refused before any server starts.
+#[test]
+fn lmcache_check_requires_the_transport_the_registered_version_renders() {
+    const MP_CONFIG: &str = "lmcache/v1/multiprocess/config.py";
+    for engine in [Engine::Vllm, Engine::Sglang] {
+        // 0.6.0rc1 offers gRPC alone and passes.
+        let env = Env::with_lmcache(engine, "0.6.0rc1");
+        env.check_registered().expect("0.6.0rc1 offers grpc");
+        env.edit(MP_CONFIG, "choices=(\"grpc\",),", "choices=(\"quic\",),");
+        assert!(
+            check_failed(&env).contains(&format!(
+                "{MP_CONFIG} declares no --transport option with choice grpc"
+            )),
+            "0.6.0rc1 without grpc"
+        );
+        for version in ["0.5.6", "0.5.7", "0.5.8"] {
+            let env = Env::with_lmcache(engine, version);
+            env.check_registered().expect("0.5.x offers zmq");
+            env.edit(
+                MP_CONFIG,
+                "choices=(\"zmq\", \"grpc\"),",
+                "choices=(\"grpc\",),",
+            );
+            assert!(
+                check_failed(&env).contains(&format!(
+                    "{MP_CONFIG} declares no --transport option with choice zmq"
+                )),
+                "{version} without zmq"
+            );
+        }
+    }
+    // Undeclared choices prove nothing and fail closed.
+    let env = Env::with_lmcache(Engine::Vllm, "0.6.0rc1");
+    env.edit(MP_CONFIG, "        choices=(\"grpc\",),\n", "");
+    assert!(check_failed(&env).contains("--transport option with choice grpc"));
+    // A 0.5.x registration over a gRPC-only installation (drift) is refused too.
+    let env = Env::with_lmcache(Engine::Vllm, "0.6.0rc1");
+    let stale = LmcacheRegistration::new("0.5.8", env.register().digest);
+    let failure = env.check(Some(&stale)).unwrap_err();
+    assert_eq!(failure.reason, LmcacheOffReason::CheckFailed);
+    assert!(failure.detail.contains("choice zmq"), "{failure}");
+    // A registered version outside the supported lines names no transport.
+    let unknown = LmcacheRegistration::new("0.7.0", env.register().digest);
+    let failure = env.check(Some(&unknown)).unwrap_err();
+    assert_eq!(failure.reason, LmcacheOffReason::VersionUnsupported);
+}
+
 // T45 (ADR 0034 / ADR 0018 amendment A7): SGLang 1.0.0 keeps the unified
 // LMCache radix cache registry, cache_salt plumbing and non-clearing reset
 // (moving Mamba state slot free to `token_to_kv_pool_allocator.state_slots`).

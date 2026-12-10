@@ -635,3 +635,28 @@ admin/inference route refusal and live `file://` media refusal checks, W8 gauge
 content and OTLP tracing OT1–OT11, embeddings EM1–EM9, decision
 `P3-decisions-sglang100`, LMCache `LMCACHE_SGLANG_100` rows, and unified-memory
 `aarch64` qualification).
+
+## Amendment A8: vLLM 0.35.0 enters the verified set (owner decision 2026-12-09)
+
+Live row `P3-vllm035` passed on 2026-12-09 on a maintainer's discrete-GPU
+machine (one NVIDIA GeForce RTX 4090 Laptop GPU, 16 GiB, driver 620.70.10,
+x86_64), standalone role, with the checksum-verified PyPI vLLM 0.35.0 wheel
+(torch 2.14.0+cu132) and Qwen3-4B at a 32,768-token context, LMCache off. The
+row registers the installation, starts it, serves a collected and a streamed
+chat request, parks and wakes it with deep parking and a passing wake canary,
+and stops it with a verified exit. It passed twice: on a build of the 0.2
+release branch (commit `93ddce55`) and on the published 0.3.0 release binary
+(commit `75da757c`).
+
+The owner decided on that evidence to add vLLM 0.35.0 to `VERIFIED`, for chat
+with deep parking, as 0.32.0 entered it (ADR 0018 §1). vLLM 0.33.0 and 0.34.0
+stay `CUSTOM yes`.
+
+The rest of the Amendment A6 checklist has not run on 0.35.0 and is still
+owed: the key-enforcement probes (scale-out disabled,
+`/inference/v1/abort_requests` admin-only), explicit fraction and KV grants
+through repeated park and wake with extensible KV release and recommit, the
+renderer-worker memory footprint, W8 and per-request metrics, the telemetry
+opt-outs, EM1–EM9, the decision probes, and any unified-memory host. One row
+on one discrete GPU is the whole live evidence. CPU and Fake-engine tests are
+not qualification.

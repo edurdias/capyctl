@@ -1046,6 +1046,7 @@ mod tests {
             proc_root: "/proc".into(),
             required: false,
             transfer: capyctl_config::lmcache::TransferMode::LmcacheDriven,
+            transport: Some(capyctl_config::lmcache::ServerTransport::Zmq),
         }
     }
 

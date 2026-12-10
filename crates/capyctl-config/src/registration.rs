@@ -610,6 +610,9 @@ pub const VERIFIED: &[(Engine, &str)] = &[
     // ADR 0018 §1 (owner decision 2026-10-21): qualified live on host A for
     // chat, deep park included; decisions stay refused (ADR 0030 §6).
     (Engine::Vllm, "0.32.0"),
+    // ADR 0018 amendment A8 (owner decision 2026-12-09): P3-vllm035 passed
+    // live on one discrete GPU for chat, deep park included.
+    (Engine::Vllm, "0.35.0"),
     (Engine::Sglang, "0.5.20"),
     (Engine::Sglang, "0.5.21"),
     // ADR 0018 amendment A5: f2-current-status.md, 2026-10-20
