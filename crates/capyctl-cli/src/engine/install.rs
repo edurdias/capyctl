@@ -3,6 +3,7 @@
 use super::error;
 use crate::output::StructuredError;
 use capyctl_config::engine_install::{self, HostFacts, Limits, Platform, PythonAvailable};
+use capyctl_config::install_settings::{self, InstallOverrides};
 use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
 
@@ -22,9 +23,17 @@ pub(super) async fn execute(
             host: None,
             confirm: None,
             yes: false,
+            python_version,
+            python_executable,
         } => {
             let spec = engine_install::load(file).map_err(install_error)?;
-            let host = host_facts(env)?;
+            // Owner rule 2026-09-25: a flag wins over its variable.
+            let flags = InstallOverrides {
+                python_version: python_version.clone(),
+                python_executable: python_executable.clone(),
+                tool_directories: None,
+            };
+            let host = host_facts(env, &flags)?;
             let operation = ulid::Ulid::new().to_string();
             let plan = engine_install::preview_for_operation(&spec, &host, &operation)
                 .map_err(install_error)?;
@@ -368,7 +377,10 @@ fn root_error(message: impl Into<String>) -> StructuredError {
     error("install_root_unavailable", message)
 }
 
-fn host_facts(env: &dyn Fn(&str) -> Option<String>) -> Result<HostFacts, StructuredError> {
+fn host_facts(
+    env: &dyn Fn(&str) -> Option<String>,
+    flags: &InstallOverrides,
+) -> Result<HostFacts, StructuredError> {
     // SPEC §15.3, ADR 0044: use the executing user's home, never a system root.
     let home = env("HOME")
         .filter(|value| !value.is_empty())
@@ -396,15 +408,14 @@ fn host_facts(env: &dyn Fn(&str) -> Option<String>) -> Result<HostFacts, Structu
 
     // ADR 0044: exact interpreter identity is an explicit operator fact. In
     // particular, PATH discovery and `python --version` are not preview actions.
-    let version = env("CAPYCTL_INSTALL_PYTHON_VERSION").filter(|value| !value.is_empty());
-    let executable = env("CAPYCTL_INSTALL_PYTHON_EXECUTABLE").filter(|value| !value.is_empty());
-    let python = match (version, executable) {
+    let settings = install_settings::resolve(&Value::Null, flags, &InstallOverrides::from_env(env))
+        .map_err(|e| error("internal", e.detail))?;
+    let python = match (settings.python_version, settings.python_executable) {
         (Some(version), Some(executable)) => {
-            let executable = PathBuf::from(executable);
             if !executable.is_absolute() {
                 return Err(error(
                     "python_unavailable",
-                    "CAPYCTL_INSTALL_PYTHON_EXECUTABLE must be an absolute interpreter path; preview never probes Python",
+                    "--python-executable or CAPYCTL_INSTALL_PYTHON_EXECUTABLE must be an absolute interpreter path; preview never probes Python",
                 ));
             }
             Some(PythonAvailable {
@@ -416,7 +427,7 @@ fn host_facts(env: &dyn Fn(&str) -> Option<String>) -> Result<HostFacts, Structu
         _ => {
             return Err(error(
                 "python_unavailable",
-                "supply both CAPYCTL_INSTALL_PYTHON_VERSION and CAPYCTL_INSTALL_PYTHON_EXECUTABLE as exact local facts; preview never probes Python",
+                "supply both --python-version and --python-executable, or CAPYCTL_INSTALL_PYTHON_VERSION and CAPYCTL_INSTALL_PYTHON_EXECUTABLE, as exact local facts; preview never probes Python",
             ));
         }
     };
@@ -504,12 +515,15 @@ mod tests {
     #[test]
     fn local_facts_are_read_only_and_have_conservative_caps() {
         let dir = tempfile::tempdir().unwrap();
-        let facts = host_facts(&|key| match key {
-            "HOME" => Some(dir.path().to_string_lossy().into_owned()),
-            "CAPYCTL_INSTALL_PYTHON_VERSION" => Some("3.12.12".into()),
-            "CAPYCTL_INSTALL_PYTHON_EXECUTABLE" => Some("/home/me/bin/python".into()),
-            _ => None,
-        })
+        let facts = host_facts(
+            &|key| match key {
+                "HOME" => Some(dir.path().to_string_lossy().into_owned()),
+                "CAPYCTL_INSTALL_PYTHON_VERSION" => Some("3.12.12".into()),
+                "CAPYCTL_INSTALL_PYTHON_EXECUTABLE" => Some("/home/me/bin/python".into()),
+                _ => None,
+            },
+            &InstallOverrides::default(),
+        )
         .unwrap();
         assert_eq!(facts.platform.os, std::env::consts::OS);
         assert_eq!(facts.platform.arch, std::env::consts::ARCH);
@@ -539,11 +553,14 @@ mod tests {
     fn local_xdg_destination_is_read_only() {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
-        let facts = host_facts(&|key| match key {
-            "HOME" => Some(dir.path().to_string_lossy().into_owned()),
-            "XDG_DATA_HOME" => Some(data.to_string_lossy().into_owned()),
-            _ => None,
-        })
+        let facts = host_facts(
+            &|key| match key {
+                "HOME" => Some(dir.path().to_string_lossy().into_owned()),
+                "XDG_DATA_HOME" => Some(data.to_string_lossy().into_owned()),
+                _ => None,
+            },
+            &InstallOverrides::default(),
+        )
         .unwrap();
         assert_eq!(
             facts.install_root,
@@ -560,16 +577,22 @@ mod tests {
     #[test]
     fn unavailable_home_and_relative_interpreter_are_refused() {
         assert_eq!(
-            host_facts(&|_| None).err().unwrap().code,
+            host_facts(&|_| None, &InstallOverrides::default())
+                .err()
+                .unwrap()
+                .code,
             "install_root_unavailable"
         );
         let dir = tempfile::tempdir().unwrap();
-        let err = host_facts(&|key| match key {
-            "HOME" => Some(dir.path().to_string_lossy().into_owned()),
-            "CAPYCTL_INSTALL_PYTHON_VERSION" => Some("3.12.12".into()),
-            "CAPYCTL_INSTALL_PYTHON_EXECUTABLE" => Some("python".into()),
-            _ => None,
-        })
+        let err = host_facts(
+            &|key| match key {
+                "HOME" => Some(dir.path().to_string_lossy().into_owned()),
+                "CAPYCTL_INSTALL_PYTHON_VERSION" => Some("3.12.12".into()),
+                "CAPYCTL_INSTALL_PYTHON_EXECUTABLE" => Some("python".into()),
+                _ => None,
+            },
+            &InstallOverrides::default(),
+        )
         .err()
         .unwrap();
         assert_eq!(err.code, "python_unavailable");

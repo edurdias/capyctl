@@ -662,8 +662,8 @@ pub fn apply_to_host_with(
 }
 
 /// The settings a running host resolved at start (models directory, model
-/// sources, runtime directory, engine port range and the `local_engine`
-/// profiles) change only with a restart. A live reload of the document
+/// sources, runtime directory, installation job settings, engine port range
+/// and the `local_engine` profiles) change only with a restart. A live reload of the document
 /// (ADR 0018 §3) therefore carries the running values over into `reloaded`,
 /// so only a change to `runtime_profiles` is published live.
 pub fn carry_start_settings(running: &Value, reloaded: &mut Value) {
@@ -671,7 +671,13 @@ pub fn carry_start_settings(running: &Value, reloaded: &mut Value) {
         return;
     };
     object.remove(LOCAL_ENGINE);
-    for field in ["model_store", "model_sources", "runtime_dir"] {
+    // ADR 0044: `engine_install` is a start setting too.
+    for field in [
+        "model_store",
+        "model_sources",
+        "runtime_dir",
+        "engine_install",
+    ] {
         match running.get(field) {
             Some(value) => {
                 object.insert(field.into(), value.clone());
@@ -1364,5 +1370,24 @@ mod tests {
                 },
             })
         );
+    }
+
+    // T03 T58 (ADR 0018 §3, ADR 0044): the installation settings resolved at
+    // start survive a reload, so registering an installed engine is not
+    // refused; a block edited on disk waits for a restart.
+    #[test]
+    fn a_reload_carries_the_installation_settings_over() {
+        let block = json!({"python": {"version": "3.12.13", "executable": "/usr/bin/python3.12"}});
+        let running = json!({"name": "h", "engine_install": block, "runtime_profiles": {}});
+        let mut reloaded = json!({"name": "h", "runtime_profiles": {"p": {"engine": "vllm"}}});
+        carry_start_settings(&running, &mut reloaded);
+        assert_eq!(reloaded["engine_install"], block);
+        assert!(crate::registration::only_profiles_differ(
+            &running, &reloaded
+        ));
+        let running = json!({"name": "h", "runtime_profiles": {}});
+        let mut reloaded = json!({"name": "h", "engine_install": block, "runtime_profiles": {}});
+        carry_start_settings(&running, &mut reloaded);
+        assert!(reloaded.get("engine_install").is_none(), "{reloaded}");
     }
 }

@@ -30,12 +30,16 @@ version check, metadata hook or installer. It does retain verified input data
 on the selected host. No system packages, drivers or CUDA toolkits are installed.
 Missing prerequisites need your attention outside CapyCTL.
 
-The executing role reads `CAPYCTL_INSTALL_PYTHON_VERSION`,
-`CAPYCTL_INSTALL_PYTHON_EXECUTABLE` and `CAPYCTL_INSTALL_TOOL_DIRECTORIES`
-for each installation request, not at role startup. Supply both the exact
-Python version and its absolute executable path, or neither; tool directories
-use the platform's path-list separator. Invalid values refuse the request
-there, rather than preventing the role from starting with `invalid_config`.
+The executing role takes the Python version, its interpreter and the tool
+directories from its flags (`--install-python-version`,
+`--install-python-executable`, `--install-tool-directories`), else from
+`CAPYCTL_INSTALL_PYTHON_VERSION`, `CAPYCTL_INSTALL_PYTHON_EXECUTABLE` and
+`CAPYCTL_INSTALL_TOOL_DIRECTORIES`, else from `engine_install` in its
+document. It checks them at each installation request, not at role startup.
+Supply both the exact Python version and its absolute executable path, or
+neither; the flag and the variable list tool directories with the platform's
+path-list separator. Invalid values refuse the request there, rather than
+preventing the role from starting with `invalid_config`.
 The [configuration reference](../operations/configuration.md#installation-jobs)
 lists them.
 
@@ -342,10 +346,16 @@ A `cmake` build names a commit and the exact CMake on the host:
 <!-- include: ../examples/engine-install/llamacpp-source.yaml -->
 
 Set the `cmake` version to the one `cmake --version` prints on the machine
-that runs the job. This file passes preview on a role, as the walk-through
-shows. The build itself has not been run, and a preview runs nothing: the
-release notes list source builds through the installer as not yet checked
-live. Source fetches need Git 2.37 or newer.
+that runs the job. The job finds CMake and, with `cuda: true`, `nvcc` only in
+the role's tool directories: add theirs, such as `/usr/local/cuda/bin`, to
+`engine_install.tool_directories`. Source fetches need Git 2.37 or newer.
+
+This build ran once, on 2026-12-10 on one x86-64 laptop with CMake 4.5.1 and
+CUDA toolkit 13.5: about 40 minutes under the two-job limit, 1.6 GB. Its
+result could not be registered. `engine add` refused the `prefix` directory
+that status names, and `prefix/bin/llama-server` failed the version check
+because it does not find its libraries in `prefix/lib`. No request was served
+from it.
 
 ### Enforced memory limits
 
@@ -404,7 +414,10 @@ with a discrete GPU. `jq` picks fields out of the JSON output. Without
 
 **1. Give the role an interpreter.** A `python_wheel` installation needs the
 exact interpreter that `python.version` names. The role does not search for
-one. Start it with both facts in its environment, naming your own interpreter:
+one. Start it with both facts, naming your own interpreter. The environment
+is one way; `--install-python-version` and `--install-python-executable` on
+`capyctl start standalone`, or `engine_install.python` in the role document,
+are the others:
 
 ```bash
 export CAPYCTL_INSTALL_PYTHON_VERSION=3.12.13
@@ -422,7 +435,8 @@ error [invalid_engine_install]: invalid_engine_install: installation document: e
 The `cmake` and `native_archive` backends need no interpreter.
 
 **2. Check the file on this machine.** `--preview` reads the file and prints
-the plan without contacting a role. It takes the interpreter from the same two
+the plan without contacting a role. It takes the interpreter from
+`--python-version` and `--python-executable`, else from the same two
 variables in your shell. It keeps nothing, so its digest cannot be confirmed,
 and it always reports `bounded_parallelism_only` because it does not look at
 the role's cgroup. With `--host HOST` it is the ordinary preview on that host.

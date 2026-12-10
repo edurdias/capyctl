@@ -24,6 +24,8 @@ pub struct StandaloneAdmin {
     pub inspections: capyctl_management::engine_install_dispatch::InspectionSpawner,
     pub recovery: capyctl_management::engine_install_dispatch::RecoveryGate,
     pub observation: std::sync::OnceLock<capyctl_agent::engine_install::ResourceObservation>,
+    /// ADR 0044: the installation job settings resolved at start.
+    pub install: capyctl_config::install_settings::InstallSettings,
 }
 
 fn failure(error: HostAdminError) -> Failure {
@@ -345,11 +347,13 @@ pub fn install_transport_for(
     target: capyctl_agent::host_admin::Target,
     host: String,
     observation: Option<capyctl_agent::engine_install::ResourceObservation>,
+    install: capyctl_config::install_settings::InstallSettings,
 ) -> capyctl_management::engine_install_dispatch::Transport {
     let raw: capyctl_management::engine_install_dispatch::Transport =
         Arc::new(move |request, usage| {
             let target = target.clone();
             let host = host.clone();
+            let install = install.clone();
             Box::pin(async move {
                 capyctl_agent::engine_install::service::execute_observed(
                     &target,
@@ -361,6 +365,7 @@ pub fn install_transport_for(
                         retained_deployment_bindings: usage.retained_bindings,
                     }),
                     observation,
+                    &install,
                 )
                 .await
                 .map_err(failure)
@@ -375,6 +380,7 @@ impl StandaloneAdmin {
             self.target.clone(),
             self.control.host_id.clone(),
             self.observation.get().copied(),
+            self.install.clone(),
         )
     }
 

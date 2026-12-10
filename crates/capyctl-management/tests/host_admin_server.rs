@@ -491,6 +491,7 @@ fn host_service(
     let document = dir.join("etc/host.yaml");
     Arc::new(HostAdminService {
         host_id,
+        install: capyctl_config::install_settings::InstallSettings::from_process_env(),
         install_observation: Some(install_observation()),
         target: Target {
             engines: capyctl_config::test_support::host_engines_path(&document),
@@ -1330,6 +1331,7 @@ async fn held_installation_lock_does_not_exhaust_remote_administration_slots() {
             request,
             Some(capyctl_agent::engine_install::Usage::default()),
             Some(install_observation()),
+            &capyctl_config::install_settings::InstallSettings::from_process_env(),
         )
         .await
         .unwrap()

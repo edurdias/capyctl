@@ -299,6 +299,7 @@ async fn agent(h: &Harness, mirror: &Mirror, serve_admin: bool) -> Agent {
         let home = dir.path().join("home");
         updates.serve_host_admin(Arc::new(HostAdminService {
             host_id: h.host.clone(),
+            install: capyctl_config::install_settings::InstallSettings::from_process_env(),
             install_observation: Some(capyctl_agent::engine_install::ResourceObservation {
                 memory_total: 64 << 30,
                 memory_available: 64 << 30,

@@ -8,6 +8,7 @@ use crate::host_admin::{self, HostAdminError, Target};
 use capyctl_config::engine_install::{
     self as spec, HostFacts, InstallPlan, Limits, Mode, Platform, PythonAvailable,
 };
+use capyctl_config::install_settings::InstallSettings;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -257,10 +258,15 @@ fn tombstone(dir: &Directory, host_id: &str, operation: &str) -> super::Result<O
     }
 }
 
+const PYTHON_UNAVAILABLE: &str = "python_unavailable: supply both an exact Python version and an absolute interpreter path (engine_install.python in the role document, --install-python-version and --install-python-executable, or CAPYCTL_INSTALL_PYTHON_VERSION and CAPYCTL_INSTALL_PYTHON_EXECUTABLE)";
+
 /// Explicit operator facts only: no Python, package, namespace, or cgroup probe.
 /// The worker independently measures these facts at confirmed execution.
-pub fn host_facts(env: &dyn Fn(&str) -> Option<String>) -> Result<HostFacts, HostAdminError> {
-    facts(env).map_err(admin_error)
+pub fn host_facts(
+    env: &dyn Fn(&str) -> Option<String>,
+    install: &InstallSettings,
+) -> Result<HostFacts, HostAdminError> {
+    facts(env, install).map_err(admin_error)
 }
 /// Registration uses the same host-selected root as installation admission.
 pub(crate) fn registration_root() -> super::Result<PathBuf> {
@@ -293,18 +299,21 @@ fn root_facts(env: &dyn Fn(&str) -> Option<String>) -> super::Result<(PathBuf, P
     }
     Ok((home, install_root))
 }
-fn facts(env: &dyn Fn(&str) -> Option<String>) -> super::Result<HostFacts> {
+fn facts(
+    env: &dyn Fn(&str) -> Option<String>,
+    install: &InstallSettings,
+) -> super::Result<HostFacts> {
     let (home, install_root) = root_facts(env)?;
-    let version = env("CAPYCTL_INSTALL_PYTHON_VERSION").filter(|s| !s.is_empty());
-    let executable = env("CAPYCTL_INSTALL_PYTHON_EXECUTABLE").filter(|s| !s.is_empty());
-    let python = match (version, executable) {
-        (Some(version), Some(executable)) if Path::new(&executable).is_absolute() => Some(PythonAvailable { version, executable: executable.into() }),
+    // Owner rule 2026-09-25: the values the role resolved (flag > environment > YAML).
+    let python = match (&install.python_version, &install.python_executable) {
+        (Some(version), Some(executable)) if executable.is_absolute() => Some(PythonAvailable {
+            version: version.clone(),
+            executable: executable.clone(),
+        }),
         (None, None) => None,
-        _ => return Err(Error::refuse("python_unavailable: supply both exact CAPYCTL_INSTALL_PYTHON_VERSION and absolute CAPYCTL_INSTALL_PYTHON_EXECUTABLE")),
+        _ => return Err(Error::refuse(PYTHON_UNAVAILABLE)),
     };
-    let tool_directories = env("CAPYCTL_INSTALL_TOOL_DIRECTORIES")
-        .map(|s| std::env::split_paths(&s).collect())
-        .unwrap_or_default();
+    let tool_directories = install.tool_directories.clone();
     Ok(HostFacts {
         platform: Platform {
             os: std::env::consts::OS.into(),
@@ -417,8 +426,9 @@ pub async fn execute(
     target: &Target,
     host_id: &str,
     request: Value,
+    install: &InstallSettings,
 ) -> Result<Value, HostAdminError> {
-    dispatch(target, host_id, request, None, None).await
+    dispatch(target, host_id, request, None, None, install).await
 }
 /// The role supplies its authoritative profile/process/deployment usage ledger.
 pub async fn execute_with_usage(
@@ -426,20 +436,23 @@ pub async fn execute_with_usage(
     host_id: &str,
     request: Value,
     usage: Usage,
+    install: &InstallSettings,
 ) -> Result<Value, HostAdminError> {
-    dispatch(target, host_id, request, Some(usage), None).await
+    dispatch(target, host_id, request, Some(usage), None, install).await
 }
 
 /// Supply a trusted resource observation without changing installation consent.
 /// `None` keeps the live host/cgroup memory and filesystem readings.
+/// `install` is what the role resolved at start; each request checks it.
 pub async fn execute_observed(
     target: &Target,
     host_id: &str,
     request: Value,
     usage: Option<Usage>,
     observation: Option<ResourceObservation>,
+    install: &InstallSettings,
 ) -> Result<Value, HostAdminError> {
-    dispatch(target, host_id, request, usage, observation).await
+    dispatch(target, host_id, request, usage, observation, install).await
 }
 async fn dispatch(
     target: &Target,
@@ -447,6 +460,7 @@ async fn dispatch(
     request: Value,
     usage: Option<Usage>,
     observation: Option<ResourceObservation>,
+    install: &InstallSettings,
 ) -> Result<Value, HostAdminError> {
     let request: Request = serde_json::from_value(request)
         .map_err(|e| host_admin::error("invalid_engine_install", e.to_string()))?;
@@ -461,7 +475,7 @@ async fn dispatch(
         ));
     }
     let env = |key: &str| std::env::var(key).ok();
-    let host = host_facts(&env)?;
+    let host = host_facts(&env, install)?;
     let value = handle(target, host_id, host, request, usage.as_ref(), observation)
         .await
         .map_err(admin_error)?;

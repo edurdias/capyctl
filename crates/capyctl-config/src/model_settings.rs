@@ -33,6 +33,9 @@
 //!   checkpoint's declared canonical `content_fingerprint` without a full
 //!   read, default off: `--trust-declared-digest true|false`,
 //!   `CAPYCTL_TRUST_DECLARED_DIGEST`, or `checkpoints.trust_declared_digest`.
+//! - ADR 0044: the interpreter and tool directories of installation jobs
+//!   (`engine_install`) ride the same layers; [`crate::install_settings`]
+//!   names their three forms.
 //!
 //! Precedence, for every setting: CLI flag > environment > YAML > default.
 //! The resolved values are written into the host document before it is
@@ -43,6 +46,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
+use crate::install_settings::{InstallOverrides, InstallSettings};
 use crate::model_source::{ModelSourcePolicy, RawModelSources, SourceSwitch};
 use crate::{ConfigError, ConfigErrorCode};
 
@@ -89,6 +93,8 @@ pub struct ModelOverrides {
     pub plain_http: Option<SourceSwitch>,
     /// `--trust-declared-digest` / `CAPYCTL_TRUST_DECLARED_DIGEST`.
     pub trust_declared_digest: Option<bool>,
+    /// ADR 0044: the installation job settings (`engine_install`).
+    pub install: InstallOverrides,
 }
 
 /// ADR 0014 §7 (amendment of 2026-10-08): a host document's `checkpoints`
@@ -139,6 +145,7 @@ impl ModelOverrides {
             trust_declared_digest: get(TRUST_DECLARED_DIGEST_ENV)
                 .map(|value| crate::engine_settings::boolean(TRUST_DECLARED_DIGEST_ENV, &value))
                 .transpose()?,
+            install: InstallOverrides::from_env(&get),
         })
     }
 
@@ -215,6 +222,8 @@ pub struct ModelSettings {
     /// ADR 0014 §7 (amendment of 2026-10-08): whether this host trusts a
     /// local checkpoint's declared canonical digest without a full read.
     pub trust_declared_digest: bool,
+    /// ADR 0044: the installation job settings, checked by each job request.
+    pub install: InstallSettings,
 }
 
 /// Resolve both settings for a host whose document block is `stated` (the
@@ -297,12 +306,14 @@ pub fn resolve(
         .or(env.trust_declared_digest)
         .or(stated_checkpoints.trust_declared_digest)
         .unwrap_or(false);
+    let install = crate::install_settings::resolve(stated, &flag.install, &env.install)?;
     Ok(ModelSettings {
         models_root,
         root_source,
         sources,
         policy,
         trust_declared_digest,
+        install,
     })
 }
 
@@ -320,6 +331,7 @@ impl ModelSettings {
             }
             _ => document["checkpoints"] = json!({"trust_declared_digest": true}),
         }
+        self.install.write_into(document);
     }
 }
 
@@ -567,6 +579,58 @@ mod tests {
         assert_eq!(document["model_sources"], json!({"plain_http": "allowed"}));
         let error = env_layer(&[(MODEL_SOURCES_PLAIN_HTTP_ENV, "yes")]).unwrap_err();
         assert_eq!(error.path, MODEL_SOURCES_PLAIN_HTTP_ENV);
+    }
+
+    // T03 T56 (owner rule 2026-09-25, ADR 0044): the installation job
+    // settings resolve with the model settings, flag > environment > YAML, and
+    // reach the document the host publishes.
+    #[test]
+    fn installation_settings_resolve_with_the_model_settings() {
+        use crate::install_settings::{
+            PYTHON_EXECUTABLE_ENV, PYTHON_VERSION_ENV, TOOL_DIRECTORIES_ENV,
+        };
+        let yaml = json!({"engine_install": {
+            "python": {"version": "3.10.1", "executable": "/yaml/python"},
+            "tool_directories": ["/yaml/bin"]}});
+        let env = env_layer(&[
+            (PYTHON_VERSION_ENV, "3.11.2"),
+            (PYTHON_EXECUTABLE_ENV, "/env/python"),
+            (TOOL_DIRECTORIES_ENV, ""),
+        ])
+        .unwrap();
+        let flag = ModelOverrides {
+            install: InstallOverrides {
+                python_version: Some("3.12.13".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let settings = resolve(&yaml, &flag, &env, home().as_deref()).unwrap();
+        assert_eq!(settings.install.python_version.as_deref(), Some("3.12.13"));
+        assert_eq!(
+            settings.install.python_executable.as_deref(),
+            Some(Path::new("/env/python"))
+        );
+        assert_eq!(settings.install.tool_directories, [Path::new("/yaml/bin")]);
+        let mut document = json!({"name": "h"});
+        settings.write_into(&mut document);
+        assert_eq!(
+            document["engine_install"],
+            json!({"python": {"version": "3.12.13", "executable": "/env/python"},
+                   "tool_directories": ["/yaml/bin"]})
+        );
+        let none = ModelOverrides::default();
+        let republished = resolve(&document, &none, &none, home().as_deref()).unwrap();
+        assert_eq!(republished.install, settings.install);
+        // Nothing stated: the document a host published before.
+        let mut document = json!({"name": "h"});
+        resolve(&json!({}), &none, &none, home().as_deref())
+            .unwrap()
+            .write_into(&mut document);
+        assert!(document.get("engine_install").is_none(), "{document}");
+        let malformed = json!({"engine_install": {"python": {"version": ["3.12.13"]}}});
+        let error = resolve(&malformed, &none, &none, home().as_deref()).unwrap_err();
+        assert_eq!(error.path, "engine_install");
     }
 
     // T03: malformed variables are refused with their names.

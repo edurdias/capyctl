@@ -24,6 +24,8 @@ fn engine_install_preview_grammar() {
             host: None,
             confirm: None,
             yes: false,
+            python_version: None,
+            python_executable: None,
         }
     );
     assert_eq!(invocation.format.as_deref(), Some("json"));
@@ -42,6 +44,95 @@ fn engine_install_preview_grammar() {
         "--preview",
         "--confirm",
         "digest"
+    ])
+    .is_err());
+}
+
+// T03 T56 (owner rule 2026-09-25): a local preview takes its interpreter by
+// flag; the role's own preview and a confirmation never do.
+#[test]
+fn engine_install_preview_takes_the_interpreter_by_flag() {
+    let base = ["capyctl", "engine", "install", "--file", "engine.yaml"];
+    let python = [
+        "--python-version",
+        "3.12.13",
+        "--python-executable",
+        "/usr/bin/python3.12",
+    ];
+    let parsed = |extra: &[&str]| parse(base.iter().chain(extra).chain(&python).copied());
+    assert_eq!(
+        parsed(&["--preview"]).unwrap(),
+        Command::EngineInstall {
+            file: "engine.yaml".into(),
+            preview: true,
+            host: None,
+            confirm: None,
+            yes: false,
+            python_version: Some("3.12.13".into()),
+            python_executable: Some("/usr/bin/python3.12".into()),
+        }
+    );
+    for refused in [
+        &[][..],
+        &["--preview", "--host", "worker"],
+        &["--confirm", "digest"],
+    ] {
+        assert!(parsed(refused).is_err(), "{refused:?}");
+    }
+}
+
+// T03 T56 (owner rule 2026-09-25, ADR 0044): the installation job flags parse
+// on `start standalone` and `start host`, carried as written.
+#[test]
+fn installation_flags_are_parsed_on_start_standalone_and_host() {
+    use capyctl_config::install_settings::InstallOverrides;
+    for role in ["standalone", "host"] {
+        let stated = parse_invocation([
+            "capyctl",
+            "start",
+            role,
+            "--install-python-version",
+            "3.12.13",
+            "--install-python-executable",
+            "/usr/bin/python3.12",
+            "--install-tool-directories",
+            "/opt/tools/bin:/usr/bin",
+        ])
+        .unwrap();
+        assert_eq!(
+            stated.model_overrides.install,
+            InstallOverrides {
+                python_version: Some("3.12.13".into()),
+                python_executable: Some("/usr/bin/python3.12".into()),
+                tool_directories: Some(vec!["/opt/tools/bin".into(), "/usr/bin".into()]),
+            }
+        );
+        // An empty list states nothing; a relative interpreter is the job
+        // request's to refuse.
+        let carried = parse_invocation([
+            "capyctl",
+            "start",
+            role,
+            "--install-python-executable",
+            "python3",
+            "--install-tool-directories",
+            "",
+        ])
+        .unwrap();
+        assert_eq!(
+            carried.model_overrides.install,
+            InstallOverrides {
+                python_executable: Some("python3".into()),
+                ..Default::default()
+            }
+        );
+    }
+    assert!(parse_invocation([
+        "capyctl",
+        "start",
+        "server",
+        "--install-python-version",
+        "3.12.13"
     ])
     .is_err());
 }

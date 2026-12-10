@@ -323,3 +323,98 @@ fn a_hosts_parked_growth_limit_is_set_three_ways() {
     );
     assert_eq!(growth(&[], &[]), "8GiB", "the YAML");
 }
+
+// T03 T56 (owner rule 2026-09-25, ADR 0044): the installation job settings
+// are named host settings, under `host:` in a standalone document.
+#[test]
+fn installation_settings_are_named_host_settings() {
+    use crate::install_settings::InstallOverrides;
+    const FORMS: [(&str, &str, &str); 3] = [
+        (
+            "engine_install.python.version",
+            "--install-python-version",
+            "CAPYCTL_INSTALL_PYTHON_VERSION",
+        ),
+        (
+            "engine_install.python.executable",
+            "--install-python-executable",
+            "CAPYCTL_INSTALL_PYTHON_EXECUTABLE",
+        ),
+        (
+            "engine_install.tool_directories",
+            "--install-tool-directories",
+            "CAPYCTL_INSTALL_TOOL_DIRECTORIES",
+        ),
+    ];
+    let layer = NamedLayer {
+        models: crate::model_settings::ModelOverrides {
+            install: InstallOverrides {
+                python_version: Some("3.12.13".into()),
+                python_executable: Some("/usr/bin/python3.12".into()),
+                tool_directories: Some(vec!["/opt/tools/bin".into(), "/usr/bin".into()]),
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let stated = [
+        json!("3.12.13"),
+        json!("/usr/bin/python3.12"),
+        json!(["/opt/tools/bin", "/usr/bin"]),
+    ];
+    for (kind, prefix) in [(ConfigKind::Host, ""), (ConfigKind::Standalone, "host.")] {
+        let values = layer.values(kind, Source::Flag);
+        for ((path, flag, variable), value) in FORMS.iter().zip(&stated) {
+            let path = format!("{prefix}{path}");
+            assert_eq!(named_forms(kind, &path), Some((*flag, *variable)), "{path}");
+            assert!(setting_paths(kind).contains(&path), "{path}");
+            let named = values.iter().find(|named| named.path == path).unwrap();
+            assert_eq!((&named.value, named.origin.as_str()), (value, *flag));
+        }
+        let document = json!({"schema_version": 1, "kind": kind.as_str(), "name": "h"});
+        let agreeing = SettingOverrides::parse(
+            kind,
+            &sets(&[
+                &format!("{prefix}engine_install.python.version=3.12.13"),
+                &format!("{prefix}engine_install.tool_directories=[/opt/tools/bin, /usr/bin]"),
+            ]),
+            &[],
+        )
+        .unwrap();
+        agreeing.check_named(&values).unwrap();
+        if kind == ConfigKind::Host {
+            let applied = agreeing.apply_and_validate(document.clone()).unwrap();
+            assert_eq!(
+                applied["engine_install"],
+                json!({"python": {"version": "3.12.13"},
+                       "tool_directories": ["/opt/tools/bin", "/usr/bin"]})
+            );
+        }
+        let other = SettingOverrides::parse(
+            kind,
+            &sets(&[&format!("{prefix}engine_install.python.version=3.11.2")]),
+            &[],
+        )
+        .unwrap();
+        let error = other.check_named(&values).unwrap_err();
+        assert_eq!(error.code, ConfigErrorCode::ConflictingArgs);
+        assert!(error.detail.contains("--install-python-version"), "{error}");
+        let tools = format!("{prefix}engine_install.tool_directories");
+        let listed = defaults(kind, None, std::path::Path::new("/state"));
+        assert!(
+            listed.contains(&(tools, json!(["/usr/bin", "/bin"]))),
+            "{listed:?}"
+        );
+    }
+    assert_eq!(
+        named_forms(ConfigKind::Server, "engine_install.python.version"),
+        None
+    );
+    let unknown = SettingOverrides::parse(
+        ConfigKind::Host,
+        &sets(&["engine_install.python.path=/usr/bin/python3"]),
+        &[],
+    )
+    .unwrap_err();
+    assert_eq!(unknown.code, ConfigErrorCode::UnknownField);
+}

@@ -2556,9 +2556,14 @@ async fn start_standalone_in(
         let host_id = declared_host.name.clone();
         let owner = owner.clone();
         let inspections = supervision.installer_inspections();
+        let install = models.install.clone();
         move || async move {
-            let transport =
-                crate::standalone_engines::install_transport_for(target, host_id.clone(), None);
+            let transport = crate::standalone_engines::install_transport_for(
+                target,
+                host_id.clone(),
+                None,
+                install,
+            );
             capyctl_management::engine_install_dispatch::reconcile_charged_once(
                 owner,
                 host_id,
@@ -2739,6 +2744,8 @@ async fn start_standalone_in(
                 inspections: supervision.installer_inspections(),
                 recovery: Default::default(),
                 observation: Default::default(),
+                // Owner rule 2026-09-25: flag > environment > `host:` block.
+                install: models.install.clone(),
             }))
         }
         _ => None,

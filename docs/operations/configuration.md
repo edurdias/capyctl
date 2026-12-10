@@ -379,18 +379,32 @@ capability: a 0.2 server can use it with a supported 0.1 host under the
 
 `capyctl engine install`
 ([Prepare an engine](../guide/engines.md#prepare-an-engine)) takes these from
-the environment of the role that runs the job. They have no YAML or flag form.
-The role reads them at each installation request, not at startup: a wrong
-value refuses that request and does not stop the role from starting. To change
-one, restart the role with the new environment.
+the role that runs the job. A flag on `start host` or `start standalone` wins
+over the variable, which wins over the role document. The role resolves them
+when it starts and checks them at each installation request: a wrong value
+refuses that request and does not stop the role from starting. To change one,
+restart the role.
 
 | Setting | YAML | Flag | Variable | Default | Roles |
 |---|---|---|---|---|---|
-| Exact Python version for `python_wheel` installations, such as `3.12.13` | none | none | `CAPYCTL_INSTALL_PYTHON_VERSION` | none | host, standalone |
-| Absolute path of that interpreter | none | none | `CAPYCTL_INSTALL_PYTHON_EXECUTABLE` | none | host, standalone |
-| Directories searched for host build tools, as a `:`-separated path list | none | none | `CAPYCTL_INSTALL_TOOL_DIRECTORIES` | `/usr/bin` and `/bin` | host, standalone |
+| Exact Python version for `python_wheel` installations, such as `3.12.13` | `engine_install.python.version` | `--install-python-version <version>` | `CAPYCTL_INSTALL_PYTHON_VERSION` | none | host, standalone |
+| Absolute path of that interpreter | `engine_install.python.executable` | `--install-python-executable <path>` | `CAPYCTL_INSTALL_PYTHON_EXECUTABLE` | none | host, standalone |
+| Directories searched for host build tools | `engine_install.tool_directories` (a list) | `--install-tool-directories <dir:dir>` | `CAPYCTL_INSTALL_TOOL_DIRECTORIES` (a `:`-separated list) | `/usr/bin` and `/bin` | host, standalone |
 
-Set both Python variables or neither; one without the other, or a relative
+In a host document the block is at the top level; in a standalone document it
+goes under `host:`.
+
+```yaml
+engine_install:
+  python: {version: "3.12.13", executable: /usr/bin/python3.12}
+  tool_directories: [/usr/bin, /bin]
+```
+
+An empty value states nothing, in any of the three forms. A block of the
+wrong shape, such as a list where text belongs or an unknown key, is refused
+when the role starts, like any other malformed document.
+
+Set both Python settings or neither; one without the other, or a relative
 path, refuses the request with `python_unavailable`. The version must equal
 the installation file's `python.version`. Without them a standard-mode
 `python_wheel` preview is refused. CapyCTL does not search for an interpreter;
@@ -403,8 +417,10 @@ root or by the role's user, and not writable by group or others. Strict mode
 also needs them under `/usr`, `/bin`, `/sbin`, `/lib` or `/lib64`.
 
 `capyctl engine install --file engine.yaml --preview` runs on the CLI's
-machine without a role. It reads the two Python variables from the shell's
-environment and ignores the tool directories.
+machine without a role, so it reads no role document. It takes the
+interpreter from `--python-version` and `--python-executable`, else from the
+two Python variables in the shell's environment, and ignores the tool
+directories.
 
 Installations go under `$XDG_DATA_HOME/capyctl/engine-installs`, by default
 `~/.local/share/capyctl/engine-installs`, one directory per operation. The

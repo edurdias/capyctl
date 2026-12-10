@@ -622,6 +622,7 @@ pub fn check_honoured(
     if host.get("model_store").is_some()
         || host.get("model_sources").is_some()
         || host.get("checkpoints").is_some()
+        || host.get("engine_install").is_some()
     {
         crate::model_settings::resolve(
             host,

@@ -1572,6 +1572,8 @@ async fn serve_host(
         capyctl_agent::host_admin_remote::HostAdminService {
             host_id: host.clone(),
             install_observation: None,
+            // Owner rule 2026-09-25: resolved into the document at load.
+            install: models.install.clone(),
             target: capyctl_agent::host_admin::Target {
                 role_document: document.clone(),
                 kind: capyctl_agent::host_admin::RoleKind::Host,
@@ -2294,6 +2296,63 @@ mod banner_tests {
         let named = banner(json!({"runtime_profiles": {"sglang": {}, "vllm": {}}}));
         assert!(named.contains("sglang, vllm"), "{named}");
         assert!(!named.contains("engine add"), "{named}");
+    }
+}
+
+#[cfg(test)]
+mod install_settings_tests {
+    use super::*;
+
+    // T03 T58 (owner rule 2026-09-25): a host's flags win over its document
+    // for the installation job settings, and the loaded document carries what
+    // its installation service reads back.
+    #[test]
+    fn a_host_loads_its_installation_settings_flag_over_document() {
+        use capyctl_config::install_settings::{InstallOverrides, InstallSettings};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("host.yaml");
+        std::fs::write(
+            &path,
+            format!(
+                "{}engine_install:\n  python: {{version: \"3.10.1\", executable: /document/python}}\n  tool_directories: [/document/bin]\n",
+                include_str!("../../../docs/examples/host.yaml")
+            ),
+        )
+        .unwrap();
+        let flags = capyctl_config::model_settings::ModelOverrides {
+            install: InstallOverrides {
+                python_version: Some("3.12.13".into()),
+                python_executable: Some("/flag/python3.12".into()),
+                tool_directories: None,
+            },
+            ..Default::default()
+        };
+        let overrides = capyctl_config::setting_overrides::SettingOverrides::none(
+            capyctl_config::ConfigKind::Host,
+        );
+        let config = load_host(
+            &path,
+            &dir.path().join("engines.yaml"),
+            &flags,
+            &Default::default(),
+            &overrides,
+        )
+        .unwrap();
+        let read_back = capyctl_config::model_settings::resolve(
+            &config.document,
+            &Default::default(),
+            &Default::default(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            read_back.install,
+            InstallSettings {
+                python_version: Some("3.12.13".into()),
+                python_executable: Some("/flag/python3.12".into()),
+                tool_directories: vec!["/document/bin".into()],
+            }
+        );
     }
 }
 
