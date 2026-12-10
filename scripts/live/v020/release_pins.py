@@ -115,16 +115,22 @@ def verify_lmcache_startup(environment: Path, evidence: Path, key: str) -> None:
     env.update(LMCACHE_TRACK_USAGE="false", DO_NOT_TRACK="1")
     started = time.monotonic()
     try:
-        subprocess.run([str(environment / "bin/python"), "-c", "import lmcache"],
-                       check=True, timeout=30, env=env)
+        probe = subprocess.run(
+            [str(environment / "bin/python"), "-c",
+             "import lmcache; from importlib.metadata import version; "
+             "print(version('lmcache'))"],
+            check=True, timeout=30, env=env, capture_output=True, text=True)
         result["import_lmcache"] = True
+        # LMCache 0.6.x serves requests over gRPC only (ADR 0034 amendment A6).
+        transport = "grpc" if str(probe.stdout).strip().startswith("0.6.") else "zmq"
+        result["transport"] = transport
         with socket.socket() as rpc, socket.socket() as http:
             rpc.bind(("127.0.0.1", 0))
             http.bind(("127.0.0.1", 0))
             rpc_port, http_port = rpc.getsockname()[1], http.getsockname()[1]
         command = [
             str(environment / "bin/lmcache"), "server",
-            "--host", "127.0.0.1", "--port", str(rpc_port), "--transport", "zmq",
+            "--host", "127.0.0.1", "--port", str(rpc_port), "--transport", transport,
             "--http-host", "127.0.0.1", "--http-port", str(http_port),
             "--l1-size-gb", "0.125", "--no-l1-use-lazy",
             "--eviction-policy", "LRU", "--eviction-trigger-watermark", "0.8",

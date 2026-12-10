@@ -32,7 +32,8 @@ use crate::installation::{
 use capyctl_config::effective::Residency;
 use capyctl_config::engine_policy::Engine;
 use capyctl_config::lmcache::{
-    engine_gate, lmcache_version_supported, LmcacheOffReason, LmcacheRegistration, TransferMode,
+    engine_gate, lmcache_version_supported, server_transport, LmcacheOffReason,
+    LmcacheRegistration, ServerTransport, TransferMode,
 };
 use serde::Serialize;
 use std::io::Read;
@@ -195,6 +196,25 @@ pub fn check_lmcache(
             LmcacheOffReason::NotRegistered.sentence(),
         ));
     };
+    // ADR 0034 amendment A6: the launch renders the registered version's transport.
+    let Some(transport) = server_transport(&registered.version) else {
+        return Err(LmcacheCheckFailure::new(
+            LmcacheOffReason::VersionUnsupported,
+            format!(
+                "LMCache {} is registered; {}",
+                registered.version,
+                LmcacheOffReason::VersionUnsupported.sentence()
+            ),
+        ));
+    };
+    // A connector of the other line cannot reach the server the launch renders.
+    if server_transport(&version) != Some(transport) {
+        return Err(LmcacheCheckFailure::check_failed(format!(
+            "LMCache {version} is installed but {} is registered, and they use different \
+             request transports; register the engine again",
+            registered.version
+        )));
+    }
     let engine_site = site_packages(engine, executable).map_err(|e| {
         LmcacheCheckFailure::check_failed(format!(
             "the site-packages holding {} could not be read ({e})",
@@ -209,7 +229,7 @@ pub fn check_lmcache(
         engine: &engine_site,
         missing: Vec::new(),
     };
-    shape.server(&bin);
+    shape.server(&bin, transport);
     shape.salt_in_lmcache();
     match engine {
         Engine::Vllm => shape.vllm(),
@@ -315,14 +335,15 @@ impl Shape<'_> {
     /// ADR 0033 §3: `lmcache server` and every option CapyCTL renders for it
     /// (`--host --port --transport --http-host --http-port --l1-size-gb
     /// --no-l1-use-lazy --eviction-policy LRU`, and ADR 0034 §4's
-    /// `--eviction-trigger-watermark --eviction-ratio` for every launch). In
+    /// `--eviction-trigger-watermark --eviction-ratio` for every launch), with
+    /// `transport` among `--transport`'s choices (ADR 0034 amendment A6). In
     /// 0.5.x the request, transport and HTTP options are declared in
     /// `lmcache/v1/multiprocess/config.py` and the L1 size, its eager
     /// allocation (`--no-l1-use-lazy`: `--l1-use-lazy` is a boolean option
     /// defaulting on) and the eviction options in
     /// `lmcache/v1/distributed/config.py` (`add_storage_manager_args`); the
     /// `server` subcommand composes them.
-    fn server(&mut self, bin: &Path) {
+    fn server(&mut self, bin: &Path, transport: ServerTransport) {
         let site = self.lmcache;
         const MP_CONFIG: &str = "lmcache/v1/multiprocess/config.py";
         if let Some(text) = self.required(site, MP_CONFIG) {
@@ -336,6 +357,16 @@ impl Shape<'_> {
                 if !declares_option(&text, option) {
                     self.note(format!("{MP_CONFIG} declares no {option} option"));
                 }
+            }
+            // ADR 0034 amendment A6: 0.6.0rc1 offers gRPC alone.
+            let rendered = transport.code();
+            if declares_option(&text, "--transport")
+                && !option_choices(&text, "--transport")
+                    .is_some_and(|choices| choices.iter().any(|choice| choice == rendered))
+            {
+                self.note(format!(
+                    "{MP_CONFIG} declares no --transport option with choice {rendered}"
+                ));
             }
         }
         const STORAGE_CONFIG: &str = "lmcache/v1/distributed/config.py";
@@ -770,33 +801,156 @@ fn declares_option(text: &str, flag: &str) -> bool {
     text.contains(&format!("\"{flag}\"")) || text.contains(&format!("'{flag}'"))
 }
 
-/// The quoted choices of `flag`'s own `add_argument(...)` call
-/// (`choices=[...]` or `choices=(...)`), `None` when the flag or its choices
-/// are not declared.
+/// The string choices of the `add_argument(...)` call that declares `flag`
+/// (its `choices=[...]` or `choices=(...)` keyword argument), read from
+/// Python tokens so comments and string contents declare nothing. `None`
+/// when no call or more than one declares the flag, or its choices are
+/// absent or not plain string literals.
 fn option_choices(text: &str, flag: &str) -> Option<Vec<String>> {
-    ["\"", "'"].iter().find_map(|quote| {
-        let at = text.find(&format!("{quote}{flag}{quote}"))?;
-        let rest = &text[at..];
-        let call = rest.find("add_argument(").map_or(rest, |end| &rest[..end]);
-        let after = &call[call.find("choices=")? + "choices=".len()..];
-        let close = match after.chars().next()? {
-            '[' => ']',
-            '(' => ')',
-            _ => return None,
-        };
-        let list = &after[1..after.find(close)?];
-        Some(
-            list.split(',')
-                .map(|choice| {
-                    choice
-                        .trim()
-                        .trim_matches(|c| c == '"' || c == '\'')
-                        .to_owned()
-                })
-                .filter(|choice| !choice.is_empty())
-                .collect(),
-        )
+    let tokens = python_tokens(text);
+    let mut declared = None;
+    let mut at = 0;
+    while at + 1 < tokens.len() {
+        at += 1;
+        if tokens[at - 1] != Token::Name("add_argument".into()) || tokens[at] != Token::Mark('(') {
+            continue;
+        }
+        let mut depth = 0usize;
+        let mut end = at;
+        for (offset, token) in tokens[at..].iter().enumerate() {
+            match token {
+                Token::Mark('(' | '[' | '{') => depth += 1,
+                Token::Mark(')' | ']' | '}') => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            if depth == 0 {
+                end = at + offset;
+                break;
+            }
+        }
+        let call = &tokens[at + 1..end.max(at + 1)];
+        if names_option(call, flag) {
+            // Two declarations may sit on different branches: neither is known active.
+            if declared.is_some() {
+                return None;
+            }
+            declared = Some(call);
+        }
+    }
+    call_choices(declared?)
+}
+
+/// Whether `flag` is a whole positional argument of the call, not a string
+/// inside a keyword argument such as its help text.
+fn names_option(call: &[Token], flag: &str) -> bool {
+    let mut depth = 0usize;
+    call.iter().enumerate().any(|(i, token)| {
+        match token {
+            Token::Mark('(' | '[' | '{') => depth += 1,
+            Token::Mark(')' | ']' | '}') => depth = depth.saturating_sub(1),
+            Token::Text(text) if depth == 0 && text == flag => {
+                let comma = Some(&Token::Mark(','));
+                return (i == 0 || call.get(i - 1) == comma)
+                    && (i + 1 == call.len() || call.get(i + 1) == comma);
+            }
+            _ => {}
+        }
+        false
     })
+}
+
+#[derive(PartialEq, Eq)]
+enum Token {
+    Text(String),
+    Name(String),
+    Mark(char),
+}
+
+fn python_tokens(text: &str) -> Vec<Token> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '#' {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+        } else if c == '"' || c == '\'' {
+            let width = if chars[i..].starts_with(&[c, c, c]) {
+                3
+            } else {
+                1
+            };
+            i += width;
+            let mut literal = String::new();
+            while i < chars.len() && !chars[i..].starts_with(&[c; 3][..width]) {
+                if chars[i] == '\\' {
+                    i += 1;
+                }
+                literal.extend(chars.get(i));
+                i += 1;
+            }
+            i += width;
+            tokens.push(Token::Text(literal));
+        } else if c.is_alphanumeric() || c == '_' {
+            let from = i;
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            tokens.push(Token::Name(chars[from..i].iter().collect()));
+        } else {
+            if !c.is_whitespace() {
+                tokens.push(Token::Mark(c));
+            }
+            i += 1;
+        }
+    }
+    tokens
+}
+
+/// The `choices` keyword argument of one call's tokens: comma-separated
+/// string literals, adjacent literals joined as Python joins them.
+fn call_choices(call: &[Token]) -> Option<Vec<String>> {
+    let mut depth = 0usize;
+    let mut start = None;
+    for (i, token) in call.iter().enumerate() {
+        match token {
+            Token::Name(name)
+                if depth == 0
+                    && name == "choices"
+                    && call.get(i + 1) == Some(&Token::Mark('=')) =>
+            {
+                start = Some(i + 2);
+                break;
+            }
+            Token::Mark('(' | '[' | '{') => depth += 1,
+            Token::Mark(')' | ']' | '}') => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    let start = start?;
+    let close = match call.get(start)? {
+        Token::Mark('(') => ')',
+        Token::Mark('[') => ']',
+        _ => return None,
+    };
+    let mut choices = Vec::new();
+    let mut current: Option<String> = None;
+    for (i, token) in call.iter().enumerate().skip(start + 1) {
+        match token {
+            Token::Text(literal) => current.get_or_insert_default().push_str(literal),
+            Token::Mark(',') => choices.push(current.take()?),
+            Token::Mark(mark) if *mark == close => {
+                choices.extend(current.take());
+                // The list must be the whole argument, not the start of an expression.
+                let whole = matches!(call.get(i + 1), None | Some(Token::Mark(',')));
+                return whole.then_some(choices);
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// A line whose statement assigns `name` (`name = ...`, `name: T = ...`).

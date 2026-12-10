@@ -1212,6 +1212,7 @@ async fn a_restart_park_is_quiescent_on_the_engines_own_gauges() {
                 proc_root: "/proc".into(),
                 required: false,
                 transfer: capyctl_config::lmcache::TransferMode::LmcacheDriven,
+                transport: Some(capyctl_config::lmcache::ServerTransport::Zmq),
             },
         )
     };
