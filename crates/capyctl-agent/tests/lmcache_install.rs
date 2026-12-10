@@ -1461,30 +1461,41 @@ fn lmcache_check_requires_the_transport_the_registered_version_renders() {
             );
         }
     }
-    // A commented-out choice is not an offered one.
-    let env = Env::with_lmcache(Engine::Vllm, "0.6.0rc1");
-    env.edit(
-        MP_CONFIG,
+    // Each mutation keeps the fixture valid Python; the check must read it as argparse does.
+    const HELP: &str = "Only grpc is supported.";
+    let offers_grpc = |edits: &[(&str, &str)]| {
+        let env = Env::with_lmcache(Engine::Vllm, "0.6.0rc1");
+        for (from, to) in edits {
+            env.edit(MP_CONFIG, from, to);
+        }
+        env.check_registered().is_ok()
+    };
+    // Formatting and a `#` inside a string change nothing.
+    assert!(offers_grpc(&[(
         "choices=(\"grpc\",),",
-        "# choices=(\"grpc\",),\n        choices=(\"zmq\",),",
-    );
-    assert!(check_failed(&env).contains("--transport option with choice grpc"));
-    // A `#` inside the help text hides nothing.
-    let env = Env::with_lmcache(Engine::Vllm, "0.6.0rc1");
-    env.edit(
-        MP_CONFIG,
+        "choices = (\"grpc\",),"
+    )]));
+    assert!(offers_grpc(&[(HELP, "Transport #1: only grpc.")]));
+    // A commented-out choice or declaration offers nothing.
+    assert!(!offers_grpc(&[(
         "choices=(\"grpc\",),",
-        "help=\"transport #1\", choices=(\"grpc\",),",
-    );
-    env.check_registered().expect("grpc after a # in a string");
-    // Choices quoted inside the help text are not the keyword argument.
-    let env = Env::with_lmcache(Engine::Vllm, "0.6.0rc1");
-    env.edit(
-        MP_CONFIG,
+        "# choices=(\"grpc\",),\n        choices=(\"zmq\",),"
+    )]));
+    assert!(!offers_grpc(&[(
+        "    mp_group.add_argument(\n        \"--transport\",\n        choices=(\"grpc\",),",
+        "    # mp_group.add_argument(\"--transport\", choices=(\"grpc\",))\n    \
+         mp_group.add_argument(\n        \"--transport\",\n        choices=(\"zmq\",),"
+    )]));
+    // Choices quoted in the help text are not the keyword argument.
+    assert!(!offers_grpc(&[
+        ("choices=(\"grpc\",),", "choices=(\"zmq\",),"),
+        (HELP, "Was choices=('grpc',).")
+    ]));
+    // Python joins adjacent literals: this offers `grpcweb` alone.
+    assert!(!offers_grpc(&[(
         "choices=(\"grpc\",),",
-        "help=\"was choices=('grpc',)\", choices=(\"zmq\",),",
-    );
-    assert!(check_failed(&env).contains("--transport option with choice grpc"));
+        "choices=(\"grpc\" \"web\",),"
+    )]));
     // Undeclared choices prove nothing and fail closed.
     let env = Env::with_lmcache(Engine::Vllm, "0.6.0rc1");
     env.edit(MP_CONFIG, "        choices=(\"grpc\",),\n", "");

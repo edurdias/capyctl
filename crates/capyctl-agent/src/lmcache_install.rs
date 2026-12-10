@@ -801,52 +801,127 @@ fn declares_option(text: &str, flag: &str) -> bool {
     text.contains(&format!("\"{flag}\"")) || text.contains(&format!("'{flag}'"))
 }
 
-/// The string choices of `flag`'s own `add_argument(...)` call (the
-/// `choices=[...]` or `choices=(...)` keyword argument, read outside string
-/// literals and comments), `None` when the flag or its choices are not declared.
+/// The string choices of the `add_argument(...)` call that declares `flag`
+/// (its `choices=[...]` or `choices=(...)` keyword argument), read from
+/// Python tokens so comments and string contents declare nothing. `None`
+/// when no call declares the flag, or its choices are absent or not plain
+/// string literals.
 fn option_choices(text: &str, flag: &str) -> Option<Vec<String>> {
-    ["\"", "'"].iter().find_map(|quote| {
-        let at = text.find(&format!("{quote}{flag}{quote}"))?;
-        let rest = &text[at..];
-        let call = rest.find("add_argument(").map_or(rest, |end| &rest[..end]);
-        keyword_choices(call)
-    })
+    let tokens = python_tokens(text);
+    let mut at = 0;
+    while at + 1 < tokens.len() {
+        at += 1;
+        if tokens[at - 1] != Token::Name("add_argument".into()) || tokens[at] != Token::Mark('(') {
+            continue;
+        }
+        let mut depth = 0usize;
+        let mut end = at;
+        for (offset, token) in tokens[at..].iter().enumerate() {
+            match token {
+                Token::Mark('(' | '[' | '{') => depth += 1,
+                Token::Mark(')' | ']' | '}') => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            if depth == 0 {
+                end = at + offset;
+                break;
+            }
+        }
+        let call = &tokens[at + 1..end.max(at + 1)];
+        if call.contains(&Token::Text(flag.to_owned())) {
+            return call_choices(call);
+        }
+    }
+    None
 }
 
-fn keyword_choices(call: &str) -> Option<Vec<String>> {
-    let bytes = call.as_bytes();
-    let mut choices: Option<Vec<String>> = None;
-    let mut close = None;
+#[derive(PartialEq, Eq)]
+enum Token {
+    Text(String),
+    Name(String),
+    Mark(char),
+}
+
+fn python_tokens(text: &str) -> Vec<Token> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut tokens = Vec::new();
     let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'#' => i += call[i..].find('\n').unwrap_or(call.len() - i),
-            quote @ (b'"' | b'\'') => {
-                let from = i + 1;
-                i = from;
-                while i < bytes.len() && bytes[i] != quote {
-                    i += if bytes[i] == b'\\' { 2 } else { 1 };
-                }
-                if let (Some(list), Some(literal)) = (choices.as_mut(), call.get(from..i)) {
-                    list.push(literal.to_owned());
-                }
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '#' {
+            while i < chars.len() && chars[i] != '\n' {
                 i += 1;
             }
-            byte if Some(byte) == close => return choices,
-            _ if choices.is_none()
-                && bytes[i..].starts_with(b"choices=")
-                && !call[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_') =>
+        } else if c == '"' || c == '\'' {
+            let width = if chars[i..].starts_with(&[c, c, c]) {
+                3
+            } else {
+                1
+            };
+            i += width;
+            let mut literal = String::new();
+            while i < chars.len() && !chars[i..].starts_with(&[c; 3][..width]) {
+                if chars[i] == '\\' {
+                    i += 1;
+                }
+                literal.extend(chars.get(i));
+                i += 1;
+            }
+            i += width;
+            tokens.push(Token::Text(literal));
+        } else if c.is_alphanumeric() || c == '_' {
+            let from = i;
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            tokens.push(Token::Name(chars[from..i].iter().collect()));
+        } else {
+            if !c.is_whitespace() {
+                tokens.push(Token::Mark(c));
+            }
+            i += 1;
+        }
+    }
+    tokens
+}
+
+/// The `choices` keyword argument of one call's tokens: comma-separated
+/// string literals, adjacent literals joined as Python joins them.
+fn call_choices(call: &[Token]) -> Option<Vec<String>> {
+    let mut depth = 0usize;
+    let mut start = None;
+    for (i, token) in call.iter().enumerate() {
+        match token {
+            Token::Name(name)
+                if depth == 0
+                    && name == "choices"
+                    && call.get(i + 1) == Some(&Token::Mark('=')) =>
             {
-                i += "choices=".len();
-                close = Some(match bytes.get(i)? {
-                    b'[' => b']',
-                    b'(' => b')',
-                    _ => return None,
-                });
-                choices = Some(Vec::new());
-                i += 1;
+                start = Some(i + 2);
+                break;
             }
-            _ => i += 1,
+            Token::Mark('(' | '[' | '{') => depth += 1,
+            Token::Mark(')' | ']' | '}') => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    let start = start?;
+    let close = match call.get(start)? {
+        Token::Mark('(') => ')',
+        Token::Mark('[') => ']',
+        _ => return None,
+    };
+    let mut choices = Vec::new();
+    let mut current: Option<String> = None;
+    for token in &call[start + 1..] {
+        match token {
+            Token::Text(literal) => current.get_or_insert_default().push_str(literal),
+            Token::Mark(',') => choices.push(current.take()?),
+            Token::Mark(mark) if *mark == close => {
+                choices.extend(current.take());
+                return Some(choices);
+            }
+            _ => return None,
         }
     }
     None
