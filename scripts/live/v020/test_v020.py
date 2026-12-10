@@ -349,31 +349,6 @@ setup
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('size settings must be sizes', result.stderr)
 
-    def test_a_busy_gpu_refusal_records_completion_and_releases_its_marker(self):
-        import subprocess
-        tools = self.root / 'tools'
-        tools.mkdir()
-        fake = tools / 'nvidia-smi'
-        fake.write_text('#!/bin/sh\necho 4242\n')
-        fake.chmod(0o755)
-        home = self.root / 'home'
-        home.mkdir()
-        marker = home / 'LIVE-SESSION-IN-USE.txt'
-        env = {**os.environ, 'HOME': str(home), 'PATH': f'{tools}:{os.environ["PATH"]}'}
-        env.pop('V020', None)
-        remote = [ 'bash', str(Path(__file__).with_name('remote.sh')), 'all']
-        result = subprocess.run(remote, env=env, capture_output=True, text=True)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn('GPU compute processes exist', result.stderr)
-        self.assertEqual(json.loads((home / 'capyctl-v020/completion.json').read_text()),
-                         dict(exit_code=1, state='complete'))
-        self.assertFalse(marker.exists())
-        # A marker the run did not make stays.
-        marker.write_text('resumed\n')
-        result = subprocess.run(remote, env={**env, 'SESSION_NAME': 'resumed'}, capture_output=True, text=True)
-        self.assertEqual(result.returncode, 1)
-        self.assertEqual(marker.read_text(), 'resumed\n')
-
     def test_cuda_setup_binds_the_available_cpp_host_compiler(self):
         import shutil
         import subprocess

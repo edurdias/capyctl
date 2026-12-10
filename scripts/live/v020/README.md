@@ -153,8 +153,10 @@ declared qualified by this stack.
   original preserving correctness, endurance, enrollment and cost check on
   SGLang 0.5.23. Successful allowed arms cannot make the row pass. vLLM 0.35.0 with
   LMCache 0.6.0rc1 resolves without an override and runs the preserving arm
-  from a supplied `LMCACHE_VLLM_035` mapping (with `VLLM_035` as its base and
-  `--skip-setup`; setup provisions neither). Its first LC13 run failed
+  from a supplied `LMCACHE_VLLM_035` mapping, which serves both the
+  LMCache-off reference and the LMCache arm (`--skip-setup`; setup provisions
+  no 0.35.0 environment). `VLLM_035`, the environment without LMCache, is the
+  separate mapping of `P3-vllm035`. Its first LC13 run failed
   (ADR 0034 amendment A6).
 - **EM8 through an enrolled host: runnable, including all nine large-upload cells.**
   Step 19 resolves issue #301: authenticated `inference_body_limits` negotiation

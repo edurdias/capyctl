@@ -801,38 +801,55 @@ fn declares_option(text: &str, flag: &str) -> bool {
     text.contains(&format!("\"{flag}\"")) || text.contains(&format!("'{flag}'"))
 }
 
-/// The quoted choices of `flag`'s own `add_argument(...)` call
-/// (`choices=[...]` or `choices=(...)`), comments left out, `None` when the
-/// flag or its choices are not declared.
+/// The string choices of `flag`'s own `add_argument(...)` call (the
+/// `choices=[...]` or `choices=(...)` keyword argument, read outside string
+/// literals and comments), `None` when the flag or its choices are not declared.
 fn option_choices(text: &str, flag: &str) -> Option<Vec<String>> {
-    let text = &text
-        .lines()
-        .map(|line| line.split('#').next().unwrap_or_default())
-        .collect::<Vec<_>>()
-        .join("\n");
     ["\"", "'"].iter().find_map(|quote| {
         let at = text.find(&format!("{quote}{flag}{quote}"))?;
         let rest = &text[at..];
         let call = rest.find("add_argument(").map_or(rest, |end| &rest[..end]);
-        let after = &call[call.find("choices=")? + "choices=".len()..];
-        let close = match after.chars().next()? {
-            '[' => ']',
-            '(' => ')',
-            _ => return None,
-        };
-        let list = &after[1..after.find(close)?];
-        Some(
-            list.split(',')
-                .map(|choice| {
-                    choice
-                        .trim()
-                        .trim_matches(|c| c == '"' || c == '\'')
-                        .to_owned()
-                })
-                .filter(|choice| !choice.is_empty())
-                .collect(),
-        )
+        keyword_choices(call)
     })
+}
+
+fn keyword_choices(call: &str) -> Option<Vec<String>> {
+    let bytes = call.as_bytes();
+    let mut choices: Option<Vec<String>> = None;
+    let mut close = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'#' => i += call[i..].find('\n').unwrap_or(call.len() - i),
+            quote @ (b'"' | b'\'') => {
+                let from = i + 1;
+                i = from;
+                while i < bytes.len() && bytes[i] != quote {
+                    i += if bytes[i] == b'\\' { 2 } else { 1 };
+                }
+                if let (Some(list), Some(literal)) = (choices.as_mut(), call.get(from..i)) {
+                    list.push(literal.to_owned());
+                }
+                i += 1;
+            }
+            byte if Some(byte) == close => return choices,
+            _ if choices.is_none()
+                && bytes[i..].starts_with(b"choices=")
+                && !call[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_') =>
+            {
+                i += "choices=".len();
+                close = Some(match bytes.get(i)? {
+                    b'[' => b']',
+                    b'(' => b')',
+                    _ => return None,
+                });
+                choices = Some(Vec::new());
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    None
 }
 
 /// A line whose statement assigns `name` (`name = ...`, `name: T = ...`).

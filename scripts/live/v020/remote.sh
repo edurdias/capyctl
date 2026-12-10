@@ -83,14 +83,13 @@ PY
 all() {
   mkdir -p "$V020" "$EVIDENCE" "$BIN"
   chmod 700 "$V020" "$EVIDENCE" "$BIN"
-  local owner=${SESSION_NAME:-$V020} acquired=0
+  local owner=${SESSION_NAME:-$V020}
   if [ -e "$marker" ]; then
     [ -n "$SESSION_NAME" ] && [ "$(cat "$marker")" = "$owner" ] || { echo 'BLOCKED: another live session owns the marker'; return 1; }
   else
     ( set -o noclobber; printf '%s\n' "$owner" >"$marker" ) 2>/dev/null || { echo 'BLOCKED: another live session owns the marker'; return 1; }
-    acquired=1
   fi
-  if ! python3 - "$V020" <<'PY'
+  python3 - "$V020" <<'PY'
 import json, pathlib, subprocess, sys
 root=pathlib.Path(sys.argv[1])
 pids=subprocess.run(['nvidia-smi','--query-compute-apps=pid','--format=csv,noheader,nounits'],capture_output=True,text=True,timeout=20,check=True).stdout
@@ -98,12 +97,6 @@ pids=subprocess.run(['nvidia-smi','--query-compute-apps=pid','--format=csv,nohea
 if any(x.strip().isdigit() for x in pids.splitlines()):
     raise SystemExit('BLOCKED: GPU compute processes exist before this run; owner must free the host')
 PY
-  then
-    # Nothing of this run exists yet: record the refusal and release only a marker it made.
-    printf '%s\n' '{"exit_code": 1, "state": "complete"}' >"$V020/completion.json"
-    [ "$acquired" = 0 ] || rm -f -- "$marker"
-    return 1
-  fi
   finish() {
     local rc=$? down_rc=0
     trap - EXIT

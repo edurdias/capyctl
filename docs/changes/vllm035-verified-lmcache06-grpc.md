@@ -51,7 +51,8 @@ laptop run with a KV grant below 5 GiB (ADR 0034 amendment A6).
 argument and connector configuration tests in
 `crates/capyctl-adapters/tests/lmcache.rs`, the `--transport` choice
 mutations in `crates/capyctl-agent/tests/lmcache_install.rs`, the table tests
-in `crates/capyctl-config`, and 177 harness unit tests.
+in `crates/capyctl-config`, and the 178 harness unit tests under
+`scripts/live/v020`.
 
 **Not changed here, found live (ADR 0034 amendment A6 lists them):** an
 unmeasured whole-host first start cannot be admitted with LMCache on; the
