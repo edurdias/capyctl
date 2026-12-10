@@ -1461,6 +1461,14 @@ fn lmcache_check_requires_the_transport_the_registered_version_renders() {
             );
         }
     }
+    // A commented-out choice is not an offered one.
+    let env = Env::with_lmcache(Engine::Vllm, "0.6.0rc1");
+    env.edit(
+        MP_CONFIG,
+        "choices=(\"grpc\",),",
+        "# choices=(\"grpc\",),\n        choices=(\"zmq\",),",
+    );
+    assert!(check_failed(&env).contains("--transport option with choice grpc"));
     // Undeclared choices prove nothing and fail closed.
     let env = Env::with_lmcache(Engine::Vllm, "0.6.0rc1");
     env.edit(MP_CONFIG, "        choices=(\"grpc\",),\n", "");

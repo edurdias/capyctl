@@ -144,14 +144,18 @@ declared qualified by this stack.
   provision nothing, build nothing and cannot use a supplied old receipt to
   bypass the blocker. Regenerate against the final integrated source and
   verify zero fuzz before enabling them; do not loosen patch application.
-- **vLLM preserving sleep with LMCache: blocked.** Owner decision 2026-12-01
+- **vLLM preserving sleep with LMCache 0.5.8: blocked.** Owner decision 2026-12-01
   supersedes the November 12 test-only dependency exception. LMCache 0.5.8
   caps OTel API at 1.40.0; stable vLLM 0.34.0 requires at least 1.45.1.
   Setup never provisions their combination or a resolver override. LC13–16/U
   retain an explicit blocked vLLM preserving arm, execute the complete
   required-refusal/auto-off/park/wake guard on vLLM 0.33.0, and execute every
   original preserving correctness, endurance, enrollment and cost check on
-  SGLang 0.5.23. Successful allowed arms cannot make the row pass.
+  SGLang 0.5.23. Successful allowed arms cannot make the row pass. vLLM 0.35.0 with
+  LMCache 0.6.0rc1 resolves without an override and runs the preserving arm
+  from a supplied `LMCACHE_VLLM_035` mapping (with `VLLM_035` as its base and
+  `--skip-setup`; setup provisions neither). Its first LC13 run failed
+  (ADR 0034 amendment A6).
 - **EM8 through an enrolled host: runnable, including all nine large-upload cells.**
   Step 19 resolves issue #301: authenticated `inference_body_limits` negotiation
   makes the host follow this router's 64 MiB body bound, sharing one ingress
@@ -175,7 +179,7 @@ selected patch-blocked rows have no prerequisites.
 |---|---|
 | Embeddings | Qwen3 Embedding 4B/8B, matching GGUFs and chat model; vLLM 0.34.0 without LMCache, SGLang 0.5.23, llama.cpp 1.1.0; EM6 additionally `EM6_VLLM` stable observer. Full EM8 needs pinned retrieval input. |
 | Tracing | Separate `VLLM_034_TRACING` (OTel API/SDK/exporter 1.45.1), `SGLANG_0523_TRACING` (1.39.1), `SGLANG_0523_SDK_FREE`; real `opentelemetry-proto`, loopback receiver, existing CAP_NET_RAW for header-name capture. OT7 requires same-session successful OT8 noise baseline. Stable vLLM remains LMCache off. |
-| Sleep LMCache | Separate 0.5.8 source builds against each engine's own torch: `LMCACHE` vLLM 0.33.0 guard only and `LMCACHE_SGLANG` SGLang 0.5.23 full preserving protocol; corresponding base environments and chat model. No permitted vLLM preserving environment exists: that arm stays blocked. Discrete LC13–16 and unified LC13U–16U remain distinct hardware gates. LC15/U enrolls a co-resident host, not a second machine. |
+| Sleep LMCache | Separate 0.5.8 source builds against each engine's own torch: `LMCACHE` vLLM 0.33.0 guard only and `LMCACHE_SGLANG` SGLang 0.5.23 full preserving protocol; corresponding base environments and chat model. No permitted vLLM preserving environment exists for LMCache 0.5.8: that arm stays blocked. A supplied `LMCACHE_VLLM_035` (vLLM 0.35.0 with LMCache 0.6.0rc1, approved 2026-12-08) runs the vLLM preserving arm with `--skip-setup`. Discrete LC13–16 and unified LC13U–16U remain distinct hardware gates. LC15/U enrolls a co-resident host, not a second machine. |
 | TensorFold | Native `TENSORFOLD_137` 1.3.7 for P3 and main registration/measurement arms; exact `TENSORFOLD_100` 1.0.0 for TF1–10 and TF11 coexistence, exact `TENSORFOLD_115` 1.1.5 for TF11–14, Python `TENSORFOLD_066` 0.6.6 for TF1/3/9/11/12. The 1.0.0 archive has no pinned x86 provisioner; supply an approved read-only installation or retain non-pass. Pinned Nemotron checkpoint; TF5/13 require pre-existing ptrace permission and private strace 6.3. |
 | Regressions/P3 | Exact 0.32/0.33 vLLM and 0.5.22/0.5.23 SGLang regression arms; new `P3-vllm034` uses stable 0.34.0 without LMCache. Editable 0.5.23 refusal fixture, pinned old 0.1.12 binary, llama.cpp 1.1.0, native TensorFold 1.3.7, chat/Clef/GGUF models as selected. ISSUE235's official-image laptop check remains a separate owner-required live check. |
 | Two-host TensorFold serving | Existing matrix Python TensorFold 0.6.6 environments, identical checkpoints/build fingerprints, direct-link peer configuration, owner-freed host A and host B, and the matrix's existing tuning/permissions. Native TensorFold refuses this topology. |
