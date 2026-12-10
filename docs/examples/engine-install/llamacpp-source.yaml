@@ -1,0 +1,13 @@
+# llama.cpp v1.1.0 built from source with CMake and CUDA.
+schema_version: 1
+kind: engine_install
+engine: llamacpp
+platform: {os: linux, arch: x86_64}
+source:
+  git: https://github.com/ggml-org/llama.cpp.git
+  commit: "171527522610996f5f0acf12334e185156ca8f44"
+build:
+  backend: cmake
+  limits: {memory: 12GiB, swap: 0GiB, cpus: 2, timeout: 60m, disk: 30GiB}
+  tools: [{name: cmake, version: "3.28.3"}]
+  cmake: {build_type: Release, cuda: true}
