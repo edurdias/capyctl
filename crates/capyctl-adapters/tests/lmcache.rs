@@ -515,7 +515,7 @@ fn the_server_env_is_exactly_its_names_with_telemetry_off() {
 // `mp_transfer_mode` under the `lmcache.mp.` prefix.
 #[test]
 fn the_vllm_connector_is_the_adrs_json() {
-    let rendered = vllm_kv_transfer_config(25001, TransferMode::LmcacheDriven, None);
+    let rendered = vllm_kv_transfer_config(25001, TransferMode::LmcacheDriven, None, true);
     assert_eq!(
         rendered,
         "{\"kv_connector\":\"LMCacheMPConnector\",\
@@ -538,7 +538,7 @@ fn the_vllm_connector_is_the_adrs_json() {
             }
         })
     );
-    let deep = vllm_kv_transfer_config(25001, TransferMode::EngineDriven, None);
+    let deep = vllm_kv_transfer_config(25001, TransferMode::EngineDriven, None, true);
     assert_eq!(
         deep,
         "{\"kv_connector\":\"LMCacheMPConnector\",\
@@ -566,19 +566,19 @@ fn the_vllm_connector_is_the_adrs_json() {
     // ADR 0034 amendment A6: the 0.5.x bytes are unchanged; the gRPC line states legacy IPC.
     for transfer in [TransferMode::LmcacheDriven, TransferMode::EngineDriven] {
         assert_eq!(
-            vllm_kv_transfer_config(25001, transfer, Some(ServerTransport::Zmq)),
-            vllm_kv_transfer_config(25001, transfer, None)
+            vllm_kv_transfer_config(25001, transfer, Some(ServerTransport::Zmq), true),
+            vllm_kv_transfer_config(25001, transfer, None, true)
         );
-        let grpc: Value = serde_json::from_str(&vllm_kv_transfer_config(
-            25001,
-            transfer,
-            Some(ServerTransport::Grpc),
-        ))
-        .unwrap();
-        assert_eq!(
-            grpc["kv_connector_extra_config"]["lmcache.mp.use_vmm_api"],
-            json!(false)
-        );
+        let grpc = |explicit_kv| -> Value {
+            let rendered =
+                vllm_kv_transfer_config(25001, transfer, Some(ServerTransport::Grpc), explicit_kv);
+            serde_json::from_str::<Value>(&rendered).unwrap()["kv_connector_extra_config"]
+                ["lmcache.mp.use_vmm_api"]
+                .clone()
+        };
+        assert_eq!(grpc(true), json!(false));
+        // A fraction-only grant keeps vLLM's extensible KV cache available.
+        assert_eq!(grpc(false), Value::Null);
     }
 }
 
@@ -592,6 +592,7 @@ fn the_vllm_connector_renders_before_the_marker() {
         25001,
         TransferMode::LmcacheDriven,
         None,
+        true,
     ));
     let argv = render_command(&plan).unwrap().argv;
     let flag = argv
@@ -602,7 +603,7 @@ fn the_vllm_connector_renders_before_the_marker() {
     assert!(flag < marker, "{argv:?}");
     assert_eq!(
         argv[flag + 1],
-        vllm_kv_transfer_config(25001, TransferMode::LmcacheDriven, None)
+        vllm_kv_transfer_config(25001, TransferMode::LmcacheDriven, None, true)
     );
     assert_eq!(
         argv.iter().filter(|a| *a == "--kv-transfer-config").count(),
@@ -849,7 +850,7 @@ async fn a_vllm_launch_starts_its_server_first_and_reports_both_groups() {
     assert!(flag < argv.iter().position(|a| a == USER_ARGS_MARKER).unwrap());
     assert_eq!(
         argv[flag + 1],
-        vllm_kv_transfer_config(25001, TransferMode::LmcacheDriven, None)
+        vllm_kv_transfer_config(25001, TransferMode::LmcacheDriven, None, true)
     );
     let roles: BTreeSet<&str> = observation
         .identities

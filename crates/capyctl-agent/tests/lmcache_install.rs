@@ -1465,12 +1465,21 @@ fn lmcache_check_requires_the_transport_the_registered_version_renders() {
     let env = Env::with_lmcache(Engine::Vllm, "0.6.0rc1");
     env.edit(MP_CONFIG, "        choices=(\"grpc\",),\n", "");
     assert!(check_failed(&env).contains("--transport option with choice grpc"));
-    // A 0.5.x registration over a gRPC-only installation (drift) is refused too.
+    // Drift across the lines is refused both ways: the installed connector
+    // would not speak the transport rendered for the registered version.
+    for engine in [Engine::Vllm, Engine::Sglang] {
+        for (installed, registered) in [("0.6.0rc1", "0.5.8"), ("0.5.8", "0.6.0rc1")] {
+            let env = Env::with_lmcache(engine, installed);
+            let stale = LmcacheRegistration::new(registered, env.register().digest);
+            let failure = env.check(Some(&stale)).unwrap_err();
+            assert_eq!(failure.reason, LmcacheOffReason::CheckFailed);
+            assert!(
+                failure.detail.contains("different request transports"),
+                "{failure}"
+            );
+        }
+    }
     let env = Env::with_lmcache(Engine::Vllm, "0.6.0rc1");
-    let stale = LmcacheRegistration::new("0.5.8", env.register().digest);
-    let failure = env.check(Some(&stale)).unwrap_err();
-    assert_eq!(failure.reason, LmcacheOffReason::CheckFailed);
-    assert!(failure.detail.contains("choice zmq"), "{failure}");
     // A registered version outside the supported lines names no transport.
     let unknown = LmcacheRegistration::new("0.7.0", env.register().digest);
     let failure = env.check(Some(&unknown)).unwrap_err();

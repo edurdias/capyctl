@@ -1221,16 +1221,22 @@ is unchanged is wrong for `--transport`.
   bytes are unchanged) and `grpc` for 0.6.x. The server plan carries it from
   the registered LMCache version; a version with no transport is never
   started.
-- **Checked at registration.** The source-shape check requires the installed
-  `--transport` choices to contain the transport CapyCTL will render, so an
-  installation it cannot start is refused when it is registered or gated,
-  not when its server starts.
+- **Checked before launch.** The source-shape check, which runs when engines
+  are listed and at launch admission (`engine add` only measures and records
+  the profile), requires the installed `--transport` choices to contain the
+  transport CapyCTL will render, so an installation it cannot start is
+  refused before its server starts. It also refuses an installed LMCache
+  whose line differs from the registered one (0.5.x against 0.6.x in either
+  direction), whatever the drift policy: the installed connector would not
+  speak the rendered transport.
 - **Legacy IPC stated for vLLM.** A 0.6.x connector reports that it exports
   the KV cache by file descriptor unless `lmcache.mp.use_vmm_api` is stated
   false, and vLLM 0.35.0 then requires its extensible KV cache, which it
-  refuses beside an explicit KV size (`kv_cache_memory_bytes`). CapyCTL always
-  states the KV grant, so for the gRPC line it adds
-  `"lmcache.mp.use_vmm_api": false` to the connector's extra configuration.
+  refuses beside an explicit KV size (`kv_cache_memory_bytes`). When a launch
+  states explicit KV bytes, CapyCTL adds `"lmcache.mp.use_vmm_api": false` to
+  the gRPC line's connector configuration. A fraction-only launch states no
+  KV bytes and keeps LMCache's default, so vLLM's extensible KV cache stays
+  available; that path has no live row.
 - **Listeners (0.6.0rc1 source).** With CapyCTL's arguments the server opens
   the gRPC request port and the HTTP port, both on `127.0.0.1` only. It
   starts no separate metrics listener, no coordinator or peer listener, and
@@ -1256,7 +1262,7 @@ LC13 ran to its verdict and **failed**:
 - Correct: every answer matched the LMCache-off reference; each of five
   wakes hit all 32,000 tokens of the stored prompt; a salted prompt did not
   hit another salt's entry; wake took 2.13 s against 2.11 s without LMCache.
-- Failed, time: first token after a wake with a 32,768-token hit took
+- Failed, time: first token after a wake with a 32,000-token hit took
   33.6 s, against 7.7 s without LMCache (4.35 times; the bound is 0.25
   times). The first park of the LMCache deployment took 28 s, against 3 s.
 - Failed, memory: the server's resident memory reached 9.31 GiB against a

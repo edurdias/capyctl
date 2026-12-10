@@ -238,11 +238,13 @@ async fn launch(
     // ADR 0033 §4: the owned connector, rendered after the pass-through
     // validation (which refuses an LMCache connector there), in the transfer
     // mode its server serves (ADR 0034 §1).
+    let explicit_kv = plan.granted.kv_cache_bytes.is_some();
     plan.kv_transfer_config = connector.as_ref().map(|connector| {
         crate::lmcache::vllm_kv_transfer_config(
             connector.rpc_port(),
             connector.plan().transfer,
             connector.plan().transport,
+            explicit_kv,
         )
     });
 
@@ -700,6 +702,7 @@ mod tests {
             25001,
             capyctl_config::lmcache::TransferMode::LmcacheDriven,
             None,
+            false,
         ));
         let env = spawn(&plan, EngineTelemetry::Off);
         assert_eq!(

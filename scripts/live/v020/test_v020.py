@@ -336,6 +336,18 @@ setup
                 else:
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertIn('READ_ONLY_MAPPINGS_ACCEPTED', result.stdout)
+        # Size settings are sizes, not paths, and are kept for the generated engines file.
+        sizes = 'KV_CACHE_GRANT=4800MiB\nSYSTEM_PARKED_LIMIT=28GiB\nHOST_KV_LIMIT=16GiB\n'
+        mapping.write_text(''.join(name + '=\n' for name in names) + sizes)
+        result = subprocess.run(['bash', '-c', script, 'lab', str(Path(__file__).with_name('setup.sh')), str(self.root)],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / 'session/engine-sizes.env').read_text(), sizes)
+        mapping.write_text(''.join(name + '=\n' for name in names) + 'KV_CACHE_GRANT=lots\n')
+        result = subprocess.run(['bash', '-c', script, 'lab', str(Path(__file__).with_name('setup.sh')), str(self.root)],
+                                capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('size settings must be sizes', result.stderr)
 
     def test_cuda_setup_binds_the_available_cpp_host_compiler(self):
         import shutil
@@ -559,6 +571,10 @@ printf '%s\\n' "${NVCC_CCBIN:-unset}"
         config = json.loads((self.root / 'small-card.json').read_text())
         self.assertEqual(config['engine_config']['memory']['kv_cache'], '4GiB')
         self.assertEqual(saved['kv-cache-grant-small-card'], dict(deployment='small-card', kv_cache='4GiB', default='5GiB'))
+        # A grant a row states for itself stays; only the default moves.
+        ctx.deploy('own-grant', 'vllm033', extra={'engine_config': {'memory': {'kv_cache': '12GiB'}}})
+        self.assertEqual(json.loads((self.root / 'own-grant.json').read_text())['engine_config']['memory']['kv_cache'], '12GiB')
+        self.assertNotIn('kv-cache-grant-own-grant', saved)
         ctx.deploy('embedding', 'llamacpp110', model='embedding', api='embeddings')
         self.assertNotIn('memory', json.loads((self.root / 'embedding.json').read_text())['engine_config'])
         ctx.engines['KV_CACHE_GRANT'] = 'lots'
@@ -568,6 +584,14 @@ printf '%s\\n' "${NVCC_CCBIN:-unset}"
     def test_refused_park_fails_at_once_and_system_limits_are_sizes(self):
         ctx = v020.Context(self.root, {'SYSTEM_MANAGED_LIMIT': '41GiB', 'SYSTEM_PARKED_LIMIT': '28GiB'})
         self.assertEqual(ctx.system_limits(), dict(managed_limit='41GiB', parked_limit='28GiB'))
+        for domain in ('system', 'unified'):
+            document = (f'resource_policy:\n  memory:\n    gpu0:\n      managed_limit: "14GiB"\n    {domain}:\n'
+                        '      managed_limit: "30GiB"\n      parked_limit: "15GiB"\n')
+            changed = ctx.host_system_limits(document)
+            self.assertIn(f'    {domain}:\n      managed_limit: "41GiB"\n      parked_limit: "28GiB"\n', changed)
+            self.assertIn('gpu0:\n      managed_limit: "14GiB"', changed)
+        with self.assertRaisesRegex(AssertionError, 'memory domain'):
+            ctx.host_system_limits('resource_policy: {}\n')
         ctx.engines['SYSTEM_FREE_RESERVE'] = '20%'
         with self.assertRaisesRegex(AssertionError, 'system limits'):
             ctx.system_limits()

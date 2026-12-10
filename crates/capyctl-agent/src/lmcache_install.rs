@@ -207,6 +207,14 @@ pub fn check_lmcache(
             ),
         ));
     };
+    // A connector of the other line cannot reach the server the launch renders.
+    if server_transport(&version) != Some(transport) {
+        return Err(LmcacheCheckFailure::check_failed(format!(
+            "LMCache {version} is installed but {} is registered, and they use different \
+             request transports; register the engine again",
+            registered.version
+        )));
+    }
     let engine_site = site_packages(engine, executable).map_err(|e| {
         LmcacheCheckFailure::check_failed(format!(
             "the site-packages holding {} could not be read ({e})",
