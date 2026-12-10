@@ -540,6 +540,46 @@ fn a_llama_server_binary_or_its_directory_resolves() {
     );
 }
 
+// T42 T58 (ADR 0029 §2, ADR 0044 §5): the directory above `bin` resolves, as
+// an installation job's `prefix` does; a Python environment is still read as
+// one, and neither a symlinked `bin` directory nor a symlinked binary is
+// followed.
+#[test]
+fn a_llama_server_install_prefix_resolves() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = dir.path().join("prefix");
+    let binary = prefix.join("bin/llama-server");
+    std::fs::create_dir_all(prefix.join("bin")).unwrap();
+    script(&binary, LLAMACPP_VERSION);
+    std::fs::create_dir_all(prefix.join("lib")).unwrap();
+    std::fs::write(prefix.join("lib/libllama.so.0.6.0"), "elf").unwrap();
+    let resolved = resolve(&prefix).unwrap();
+    assert_eq!(resolved.engine, Engine::Llamacpp);
+    assert_eq!(resolved.executable, binary);
+    assert_eq!(resolved.env, prefix.join("bin"));
+    assert_eq!(resolved.version, "0.6.0");
+
+    // A symlinked `bin/llama-server` under the prefix is refused with its target.
+    let link_prefix = dir.path().join("link-bin-file");
+    std::fs::create_dir_all(link_prefix.join("bin")).unwrap();
+    std::os::unix::fs::symlink(&binary, link_prefix.join("bin/llama-server")).unwrap();
+    let err = resolve(&link_prefix).unwrap_err();
+    assert_eq!(err.code(), "engine_unsupported");
+    assert!(err.to_string().contains("symbolic link"), "{err}");
+
+    // A symlinked `bin` directory under the prefix is not traversed.
+    let link_bin_dir = dir.path().join("link-bin-dir");
+    std::fs::create_dir_all(&link_bin_dir).unwrap();
+    std::os::unix::fs::symlink(prefix.join("bin"), link_bin_dir.join("bin")).unwrap();
+    assert_eq!(
+        resolve(&link_bin_dir).unwrap_err().code(),
+        "engine_unsupported"
+    );
+
+    std::fs::create_dir_all(prefix.join("lib/python3.12/site-packages")).unwrap();
+    assert_eq!(resolve(&prefix).unwrap_err().code(), "engine_not_found");
+}
+
 // T42 T37 (ADR 0029 §2): the version is read from standard error; the build
 // number is not kept; the fingerprint is `<version>+<commit>`; a version on
 // standard output alone does not parse.

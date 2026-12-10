@@ -195,7 +195,8 @@ fn stray_tensorfold(path: &Path, env: &Path) -> ResolveError {
 /// ADR 0018 §1: `path` is a venv directory, its `bin/vllm`, or its
 /// `bin/python3` (`python`, `python3.N`). Lexical: a venv's interpreter is a
 /// symlink to the system Python and is never followed (Review Focus 2).
-/// ADR 0029 §2: or a `llama-server` binary, or the directory holding one.
+/// ADR 0029 §2: or a `llama-server` binary, the directory holding one, or
+/// the install prefix above its `bin`.
 /// ADR 0039 §2: or a `tensorfold-native` binary, its `bin` directory, or the
 /// release root holding `bin/tensorfold-native`.
 pub fn resolve(path: &Path) -> Result<Resolved, ResolveError> {
@@ -269,6 +270,15 @@ pub fn resolve(path: &Path) -> Result<Resolved, ResolveError> {
         (env, Some(wanted))
     };
     if super::site_packages(&env).is_empty() {
+        // ADR 0029 §2: the CMake install layout, named by its prefix.
+        let bin = path.join("bin");
+        let installed = bin.join(EXECUTABLE);
+        if meta.is_dir()
+            && std::fs::symlink_metadata(&bin).is_ok_and(|m| m.is_dir())
+            && std::fs::symlink_metadata(&installed).is_ok()
+        {
+            return resolve_binary(installed);
+        }
         // ADR 0039 §2, §16: a `tensorfold` file outside a Python environment.
         if wanted == Some(Engine::Tensorfold) {
             return Err(stray_tensorfold(&path, &env));
