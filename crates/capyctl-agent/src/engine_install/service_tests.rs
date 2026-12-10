@@ -27,9 +27,11 @@ impl Fixture {
             state_dir: home.path().join("state"),
             socket: home.path().join("role.sock"),
         };
-        let mut host =
-            host_facts(&|key| (key == "HOME").then(|| home.path().to_string_lossy().into_owned()))
-                .unwrap();
+        let mut host = host_facts(
+            &|key| (key == "HOME").then(|| home.path().to_string_lossy().into_owned()),
+            &InstallSettings::default(),
+        )
+        .unwrap();
         host.strict_sandbox_available = false;
         // Match the real worker's execution measurement without Python or package
         // imports. The artifact below is an inert three-byte POSIX tar payload.
@@ -724,11 +726,12 @@ async fn uninstall_never_accepts_usage_from_the_request_body() {
         json!({"action":"uninstall_preview","operation_id":fixture.operation()}),
         None,
         Some(OBSERVATION),
+        &InstallSettings::default(),
     )
     .await
     .unwrap_err();
     assert_eq!(missing.code, "usage_unavailable");
-    let forged = execute_observed(&fixture.target, "host-a", json!({"action":"uninstall_preview","operation_id":fixture.operation(),"usage":{"registered_profiles":[]}}), None, Some(OBSERVATION)).await.unwrap_err();
+    let forged = execute_observed(&fixture.target, "host-a", json!({"action":"uninstall_preview","operation_id":fixture.operation(),"usage":{"registered_profiles":[]}}), None, Some(OBSERVATION), &InstallSettings::default()).await.unwrap_err();
     assert_eq!(forged.code, "invalid_engine_install");
     let dir = state(&fixture.target).unwrap();
     start(
@@ -808,10 +811,17 @@ async fn uninstall_never_accepts_usage_from_the_request_body() {
     assert!(!fixture.target.engines.exists());
 }
 
+/// The settings a role started with `env` alone resolves.
+fn environment_only(env: &dyn Fn(&str) -> Option<String>) -> InstallSettings {
+    use capyctl_config::install_settings::{resolve, InstallOverrides};
+    let none = InstallOverrides::default();
+    resolve(&Value::Null, &none, &InstallOverrides::from_env(env)).unwrap()
+}
+
 #[test] // T58
 fn capacity_and_explicit_host_facts_are_read_only() {
     let home = tempfile::tempdir().unwrap();
-    let host = host_facts(&|key| match key {
+    let env = |key: &str| match key {
         "HOME" => Some(home.path().to_string_lossy().into_owned()),
         "CAPYCTL_INSTALL_PYTHON_VERSION" => Some("3.12.12".into()),
         "CAPYCTL_INSTALL_PYTHON_EXECUTABLE" => Some(
@@ -821,8 +831,8 @@ fn capacity_and_explicit_host_facts_are_read_only() {
                 .into_owned(),
         ),
         _ => None,
-    })
-    .unwrap();
+    };
+    let host = host_facts(&env, &environment_only(&env)).unwrap();
     assert_eq!(host.python.as_ref().unwrap().version, "3.12.12");
     assert!(!host.install_root.exists());
     let sample = capacity(&host, Some(OBSERVATION)).unwrap();
@@ -832,6 +842,89 @@ fn capacity_and_explicit_host_facts_are_read_only() {
     assert!(sample["sampled_at_ms"].as_i64().unwrap() > 0);
     assert!(!host.install_root.exists());
     assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
+}
+
+#[test] // T03 T58: a job uses the settings the role resolved, not its environment.
+fn host_facts_use_the_resolved_installation_settings() {
+    let home = tempfile::tempdir().unwrap();
+    let env = |key: &str| match key {
+        "HOME" => Some(home.path().to_string_lossy().into_owned()),
+        "CAPYCTL_INSTALL_PYTHON_VERSION" => Some("3.9.9".into()),
+        "CAPYCTL_INSTALL_PYTHON_EXECUTABLE" => Some("/environment/python".into()),
+        "CAPYCTL_INSTALL_TOOL_DIRECTORIES" => Some("/environment/bin".into()),
+        _ => None,
+    };
+    let resolved = InstallSettings {
+        python_version: Some("3.12.13".into()),
+        python_executable: Some("/resolved/python3.12".into()),
+        tool_directories: vec!["/resolved/bin".into(), "/usr/bin".into()],
+    };
+    let host = host_facts(&env, &resolved).unwrap();
+    let python = host.python.unwrap();
+    assert_eq!(python.version, "3.12.13");
+    assert_eq!(python.executable, Path::new("/resolved/python3.12"));
+    assert_eq!(
+        host.tool_directories,
+        [Path::new("/resolved/bin"), Path::new("/usr/bin")]
+    );
+    let unset = host_facts(&env, &InstallSettings::default()).unwrap();
+    assert!(unset.python.is_none());
+    assert!(unset.tool_directories.is_empty());
+}
+
+#[test] // T03 T58: a role configured by variables alone sees what it saw before.
+fn an_environment_only_role_keeps_its_installation_facts() {
+    let home = tempfile::tempdir().unwrap();
+    let tools = std::cell::Cell::new("/opt/toolchain/bin:/usr/bin");
+    let env = |key: &str| match key {
+        "HOME" => Some(home.path().to_string_lossy().into_owned()),
+        "CAPYCTL_INSTALL_PYTHON_VERSION" => Some("3.12.12".into()),
+        "CAPYCTL_INSTALL_PYTHON_EXECUTABLE" => Some("/home/me/bin/python3.12".into()),
+        "CAPYCTL_INSTALL_TOOL_DIRECTORIES" => Some(tools.get().into()),
+        _ => None,
+    };
+    let host = host_facts(&env, &environment_only(&env)).unwrap();
+    let python = host.python.unwrap();
+    assert_eq!(python.version, "3.12.12");
+    assert_eq!(python.executable, Path::new("/home/me/bin/python3.12"));
+    assert_eq!(
+        host.tool_directories,
+        [Path::new("/opt/toolchain/bin"), Path::new("/usr/bin")]
+    );
+    // An empty list is unset: the default directories, not a refusal.
+    tools.set("");
+    let host = host_facts(&env, &environment_only(&env)).unwrap();
+    assert!(host.tool_directories.is_empty());
+    spec::validate_tool_directories(&host, 0, Mode::Standard).unwrap();
+}
+
+#[test] // T58: a wrong value refuses the request with the code it always had.
+fn a_wrong_installation_setting_refuses_the_request() {
+    let home = tempfile::tempdir().unwrap();
+    let env = |key: &str| (key == "HOME").then(|| home.path().to_string_lossy().into_owned());
+    for (version, executable) in [
+        (Some("3.12.13"), None),
+        (None, Some("/usr/bin/python3.12")),
+        (Some("3.12.13"), Some("python3.12")),
+    ] {
+        let settings = InstallSettings {
+            python_version: version.map(str::to_owned),
+            python_executable: executable.map(PathBuf::from),
+            tool_directories: Vec::new(),
+        };
+        let error = host_facts(&env, &settings).unwrap_err();
+        assert_eq!(
+            error.code, "python_unavailable",
+            "{version:?} {executable:?}"
+        );
+    }
+    // A bad tool directory is carried to the plan, which refuses it.
+    let settings = InstallSettings {
+        tool_directories: vec!["relative/bin".into()],
+        ..Default::default()
+    };
+    let host = host_facts(&env, &settings).unwrap();
+    assert!(spec::validate_tool_directories(&host, 0, Mode::Standard).is_err());
 }
 
 #[tokio::test] // T57/T58

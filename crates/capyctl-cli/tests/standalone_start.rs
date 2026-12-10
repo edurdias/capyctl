@@ -2264,6 +2264,7 @@ async fn a_refusal_at_publication_preserves_pending_removal_and_reports_migratio
                 memory_available: 64 << 30,
                 disk_available: 64 << 30,
             }),
+            &capyctl_config::install_settings::InstallSettings::from_process_env(),
         )
         .await
         .unwrap()

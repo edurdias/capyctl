@@ -65,6 +65,8 @@ impl RoleChannel for InProcessRole {
 pub struct HostAdminService {
     pub host_id: String,
     pub install_observation: Option<crate::engine_install::ResourceObservation>,
+    /// ADR 0044: the installation job settings the role resolved at start.
+    pub install: capyctl_config::install_settings::InstallSettings,
     pub target: Target,
     /// Detection roots before a request's extra directories.
     pub roots: ScanRoots,
@@ -232,6 +234,7 @@ impl HostAdminService {
                         retained_deployment_bindings: usage.retained_bindings,
                     }),
                     self.install_observation,
+                    &self.install,
                 )
                 .await
             }

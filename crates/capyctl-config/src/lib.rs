@@ -35,6 +35,8 @@ pub mod group_support;
 pub mod groups_policy;
 // SPEC §10, ADR 0036 §10: one request body bound across placements.
 pub mod inference_limits;
+// Owner rule 2026-09-25, ADR 0044: installation job settings, three ways.
+pub mod install_settings;
 pub mod instances;
 // ADR 0029: llama.cpp's registration constants and its `--version` line.
 pub mod llamacpp;

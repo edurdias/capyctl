@@ -55,6 +55,8 @@ impl Fixture {
             host: None,
             confirm: None,
             yes: false,
+            python_version: None,
+            python_executable: None,
         }
     }
 
@@ -120,6 +122,8 @@ async fn execution_requires_digest_before_reading_any_inputs() {
         host: None,
         confirm: None,
         yes: true,
+        python_version: None,
+        python_executable: None,
     };
     assert!(is_engine_command(&command));
     let err = execute_in(
@@ -172,6 +176,98 @@ async fn preview_is_read_only_and_text_discloses_every_plan_field() {
         assert!(text.contains(key), "missing field {key}");
         assert!(text.contains(&field.to_string()), "hidden value for {key}");
     }
+    assert_eq!(snapshot(fixture.dir.path()), before);
+}
+
+// T03 T56 (owner rule 2026-09-25): a local preview's --python-version and
+// --python-executable win over the variables, each on its own.
+#[tokio::test]
+async fn local_preview_flags_win_over_the_environment() {
+    let fixture = Fixture::new();
+    let before = snapshot(fixture.dir.path());
+    let preview = |version: Option<&str>, executable: Option<&Path>, stale: &'static str| {
+        let command = Command::EngineInstall {
+            file: fixture.file.clone(),
+            preview: true,
+            host: None,
+            confirm: None,
+            yes: false,
+            python_version: version.map(str::to_owned),
+            python_executable: executable.map(Path::to_path_buf),
+        };
+        let fixture = &fixture;
+        async move {
+            execute_in(
+                &command,
+                None,
+                &fixture.dir.path().join("state"),
+                &|key| match key {
+                    "CAPYCTL_INSTALL_PYTHON_VERSION" if stale == "version" => Some("3.9.9".into()),
+                    "CAPYCTL_INSTALL_PYTHON_EXECUTABLE" if stale == "executable" => {
+                        Some("/stale/python".into())
+                    }
+                    "CAPYCTL_INSTALL_PYTHON_VERSION" | "CAPYCTL_INSTALL_PYTHON_EXECUTABLE"
+                        if stale == "unset" =>
+                    {
+                        None
+                    }
+                    _ => fixture.env(key),
+                },
+            )
+            .await
+        }
+    };
+    let python = fixture.python.to_string_lossy().into_owned();
+    // The variables alone: a version other than the file's is refused.
+    assert!(preview(None, None, "version").await.is_err());
+    let plan = preview(Some("3.12.12"), None, "version").await.unwrap();
+    assert!(plan.to_string().contains(&python), "{plan}");
+    let plan = preview(None, Some(&fixture.python), "executable")
+        .await
+        .unwrap();
+    assert!(plan.to_string().contains(&python), "{plan}");
+    assert!(!plan.to_string().contains("/stale/python"), "{plan}");
+    let plan = preview(Some("3.12.12"), Some(&fixture.python), "unset")
+        .await
+        .unwrap();
+    assert!(plan.to_string().contains(&python), "{plan}");
+    // One flag alone, or a relative interpreter, is refused as before.
+    for (version, executable) in [
+        (Some("3.12.12"), None),
+        (None, Some(fixture.python.as_path())),
+        (Some("3.12.12"), Some(Path::new("python"))),
+    ] {
+        let error = preview(version, executable, "unset").await.unwrap_err();
+        assert_eq!(error.code, "python_unavailable");
+    }
+    assert_eq!(snapshot(fixture.dir.path()), before);
+    assert!(!fixture.dir.path().join("executed").exists());
+    // The real binary, with no variable set.
+    let output = support::capyctl()
+        .env_clear()
+        .env("HOME", fixture.dir.path())
+        .arg("--state-dir")
+        .arg(fixture.dir.path().join("state"))
+        .args([
+            "engine",
+            "install",
+            "--preview",
+            "--format",
+            "json",
+            "--file",
+        ])
+        .arg(&fixture.file)
+        .args(["--python-version", "3.12.12", "--python-executable"])
+        .arg(&fixture.python)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(plan.to_string().contains(&python), "{plan}");
     assert_eq!(snapshot(fixture.dir.path()), before);
 }
 
@@ -428,6 +524,8 @@ async fn default_preview_uploads_content_addressed_chunks_to_selected_host() {
         host: Some("worker".into()),
         confirm: None,
         yes: false,
+        python_version: None,
+        python_executable: None,
     };
     let result = api.execute(&command).await;
     assert_eq!(result["operation_id"], "retained-operation");
@@ -485,6 +583,8 @@ async fn confirmed_start_and_lifecycle_use_management_without_new_preview() {
         host: None,
         confirm: Some(digest.clone()),
         yes: true,
+        python_version: None,
+        python_executable: None,
     })
     .await;
     let status = Command::EngineInstallStatus {
@@ -594,6 +694,8 @@ async fn preview_uploads_verified_patch_and_refuses_changed_pin() {
         host: Some("worker".into()),
         confirm: None,
         yes: false,
+        python_version: None,
+        python_executable: None,
     };
     api.execute(&command).await;
     {
@@ -629,6 +731,8 @@ async fn malformed_confirmation_is_rejected_before_input_or_role_access() {
             host: None,
             confirm: Some(digest.into()),
             yes: true,
+            python_version: None,
+            python_executable: None,
         };
         let err = execute_in(
             &command,
@@ -656,6 +760,8 @@ async fn changed_spec_confirmation_is_refused_through_server_snapshot_contract()
             host: None,
             confirm: None,
             yes: false,
+            python_version: None,
+            python_executable: None,
         })
         .await;
     let mut changed = std::fs::read_to_string(&fixture.file).unwrap();
@@ -667,6 +773,8 @@ async fn changed_spec_confirmation_is_refused_through_server_snapshot_contract()
         host: None,
         confirm: Some(preview["digest"].as_str().unwrap().into()),
         yes: true,
+        python_version: None,
+        python_executable: None,
     };
     let error = execute_in(&command, Some(&api.config), &api.state, &|_| {
         panic!("confirmation must not collect local host facts")
@@ -749,6 +857,97 @@ async fn installs_refuses_overall_entry_limit_and_repeated_cursor() {
         assert!(error.message.contains(message), "{error}");
         assert_eq!(api.requests.lock().unwrap().len(), count);
     }
+}
+
+// T03 T58 (owner rule 2026-09-25): a standalone role resolves each
+// installation setting flag > environment > `host:` block, publishes them,
+// and its own preview plans with them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_role_preview_uses_the_flag_then_the_environment_then_the_document() {
+    use capyctl_config::install_settings::InstallOverrides;
+    use serde_json::json;
+    const CHILD: &str = "CAPYCTL_INSTALL_SETTINGS_CHILD";
+    const TEST: &str = "a_role_preview_uses_the_flag_then_the_environment_then_the_document";
+    let Ok(home) = std::env::var(CHILD) else {
+        // The role reads HOME and its variables; isolate them in a child.
+        let root = support::safe_state_dir();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        support::isolate(&mut child);
+        let result = child
+            .args(["--exact", TEST, "--nocapture"])
+            .env(CHILD, root.path())
+            .env("HOME", root.path())
+            .env("XDG_DATA_HOME", root.path().join("data"))
+            .env("CAPYCTL_INSTALL_PYTHON_VERSION", "3.11.2")
+            .env(
+                "CAPYCTL_INSTALL_TOOL_DIRECTORIES",
+                "/environment/bin:/usr/bin",
+            )
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        return;
+    };
+    let home = Path::new(&home);
+    let state = home.join("state");
+    let config = home.join("standalone.yaml");
+    std::fs::write(
+        &config,
+        "schema_version: 1\nkind: standalone\nname: gpu-box\nhost:\n  engine_install:\n    \
+         python: {version: \"3.10.1\", executable: /document/python3.12}\n    \
+         tool_directories: [/document/bin]\n",
+    )
+    .unwrap();
+    let flags = capyctl_cli::roles::ModelOverrides {
+        install: InstallOverrides {
+            python_version: Some("3.12.12".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut app = support::boot_with_models(&state, Some(&config), None, &flags, None, || None)
+        .await
+        .unwrap()
+        .with_installation_observation(capyctl_agent::engine_install::ResourceObservation {
+            memory_total: 64 << 30,
+            memory_available: 64 << 30,
+            disk_available: 64 << 30,
+        });
+    assert_eq!(
+        app.host_document()["engine_install"],
+        json!({"python": {"version": "3.12.12", "executable": "/document/python3.12"},
+               "tool_directories": ["/environment/bin", "/usr/bin"]})
+    );
+    let (_inference, listener) = app
+        .bind_listeners(
+            "127.0.0.1:0".parse().unwrap(),
+            "127.0.0.1:0".parse().unwrap(),
+        )
+        .await
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = app.management_router();
+    let server =
+        tokio::spawn(async move { support::serve_management(listener, router).await.unwrap() });
+    let file = Fixture::new();
+    let output = support::capyctl()
+        .env("HOME", home)
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("CAPYCTL_MANAGEMENT_ADDR", address.to_string())
+        .arg("--state-dir")
+        .arg(&state)
+        .args(["engine", "install", "--json", "--file"])
+        .arg(&file.file)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    // The file asks for 3.12.12: only the flag's version is accepted.
+    let plan = String::from_utf8(output.stdout).unwrap();
+    assert!(plan.contains("/document/python3.12"), "{plan}");
+    assert!(plan.contains("/environment/bin:/usr/bin"), "{plan}");
+    assert!(!plan.contains("/document/bin"), "{plan}");
+    server.abort();
+    let _ = app.shutdown().await;
 }
 
 // T58 / ADR 0044 §§3–5: cross the real binary grammar, rendering, authenticated

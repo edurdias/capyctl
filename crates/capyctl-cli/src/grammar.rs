@@ -250,6 +250,9 @@ pub enum Command {
         host: Option<String>,
         confirm: Option<String>,
         yes: bool,
+        /// `--python-version` and `--python-executable` of a local preview.
+        python_version: Option<String>,
+        python_executable: Option<PathBuf>,
     },
     EngineInstallStatus {
         operation: String,
@@ -782,6 +785,14 @@ enum EngineArgs {
         /// Confirm without a terminal; always requires --confirm.
         #[arg(long)]
         yes: bool,
+        /// The exact Python version of a local --preview, such as 3.12.13.
+        /// Wins over CAPYCTL_INSTALL_PYTHON_VERSION.
+        #[arg(long, value_name = "VERSION", requires = "preview", conflicts_with_all = ["host", "confirm"])]
+        python_version: Option<String>,
+        /// The absolute path of that interpreter, for a local --preview.
+        /// Wins over CAPYCTL_INSTALL_PYTHON_EXECUTABLE.
+        #[arg(long, value_name = "PATH", requires = "preview", conflicts_with_all = ["host", "confirm"])]
+        python_executable: Option<PathBuf>,
     },
     /// List managed installation receipts and jobs.
     Installs {
@@ -1025,6 +1036,20 @@ struct RoleSettingsArgs {
     /// CAPYCTL_TRUST_DECLARED_DIGEST and checkpoints.trust_declared_digest.
     #[arg(long, value_name = "true|false", value_parser = parse_trust_declared_digest)]
     trust_declared_digest: Option<bool>,
+    /// The exact Python version `engine install` jobs build python_wheel
+    /// installations with, such as 3.12.13 (default none). Wins over
+    /// CAPYCTL_INSTALL_PYTHON_VERSION and engine_install.python.version.
+    #[arg(long, value_name = "VERSION")]
+    install_python_version: Option<String>,
+    /// The absolute path of that interpreter. Wins over
+    /// CAPYCTL_INSTALL_PYTHON_EXECUTABLE and engine_install.python.executable.
+    #[arg(long, value_name = "PATH")]
+    install_python_executable: Option<PathBuf>,
+    /// The directories `engine install` jobs search for host build tools, a
+    /// `:`-separated list (default /usr/bin:/bin). Wins over
+    /// CAPYCTL_INSTALL_TOOL_DIRECTORIES and engine_install.tool_directories.
+    #[arg(long, value_name = "DIR[:DIR...]")]
+    install_tool_directories: Option<String>,
     /// The vLLM executable this role runs as its `local` profile. Wins over
     /// CAPYCTL_VLLM_BIN and local_engine.vllm.
     #[arg(long, value_name = "PATH", value_parser = parse_engine_path)]
@@ -1121,6 +1146,15 @@ impl RoleSettingsArgs {
             hf_endpoint: self.hf_endpoint.clone(),
             plain_http: self.model_sources_plain_http,
             trust_declared_digest: self.trust_declared_digest,
+            // ADR 0044: carried as written; each job request checks them.
+            install: capyctl_config::install_settings::InstallOverrides {
+                python_version: self.install_python_version.clone(),
+                python_executable: self.install_python_executable.clone(),
+                tool_directories: self
+                    .install_tool_directories
+                    .as_deref()
+                    .and_then(capyctl_config::install_settings::tool_directories),
+            },
         }
     }
 
@@ -1746,6 +1780,8 @@ impl From<CliCommand> for Command {
                     host,
                     confirm,
                     yes,
+                    python_version,
+                    python_executable,
                     ..
                 } => Command::EngineInstall {
                     file: file.expect("clap requires --file"),
@@ -1753,6 +1789,8 @@ impl From<CliCommand> for Command {
                     host,
                     confirm,
                     yes,
+                    python_version,
+                    python_executable,
                 },
                 EngineArgs::Installs { host } => Command::EngineInstalls { host },
                 EngineArgs::Uninstall {

@@ -608,6 +608,25 @@ const NAMED_FORMS: &[(&str, Scope, &str, &str)] = &[
         "--trust-declared-digest",
         "CAPYCTL_TRUST_DECLARED_DIGEST",
     ),
+    // ADR 0044: the installation job settings (`crate::install_settings`).
+    (
+        "engine_install.python.version",
+        Scope::Host,
+        "--install-python-version",
+        crate::install_settings::PYTHON_VERSION_ENV,
+    ),
+    (
+        "engine_install.python.executable",
+        Scope::Host,
+        "--install-python-executable",
+        crate::install_settings::PYTHON_EXECUTABLE_ENV,
+    ),
+    (
+        "engine_install.tool_directories",
+        Scope::Host,
+        "--install-tool-directories",
+        crate::install_settings::TOOL_DIRECTORIES_ENV,
+    ),
     (
         "local_engine.vllm",
         Scope::Host,
@@ -786,6 +805,7 @@ impl NamedLayer {
         };
         let switch = self.models.sources.map(switch_text);
         let engines = &self.engines;
+        let install = &self.models.install;
         let stated: Vec<(&str, Option<Value>)> = vec![
             ("model_store.path", path_text(&self.models.models_root)),
             ("model_sources.huggingface", switch.clone()),
@@ -806,6 +826,23 @@ impl NamedLayer {
             (
                 "checkpoints.trust_declared_digest",
                 self.models.trust_declared_digest.map(Value::Bool),
+            ),
+            (
+                "engine_install.python.version",
+                install.python_version.clone().map(Value::String),
+            ),
+            (
+                "engine_install.python.executable",
+                path_text(&install.python_executable),
+            ),
+            (
+                "engine_install.tool_directories",
+                install.tool_directories.as_ref().map(|directories| {
+                    directories
+                        .iter()
+                        .map(|path| Value::String(path.to_string_lossy().into_owned()))
+                        .collect()
+                }),
             ),
             ("local_engine.vllm", path_text(&engines.vllm)),
             ("local_engine.sglang", path_text(&engines.sglang)),
@@ -935,6 +972,11 @@ pub fn defaults(
             ("local_engine.trust_remote_code", Value::from(false)),
             ("checkpoints.trust_declared_digest", Value::from(false)),
             ("local_engine.installation_drift", Value::from("warn")),
+            // ADR 0044: where an installation job looks for host build tools.
+            (
+                "engine_install.tool_directories",
+                Value::from(crate::install_settings::DEFAULT_TOOL_DIRECTORIES.to_vec()),
+            ),
             (
                 "resource_policy.endpoint_port_range.start",
                 Value::from(start),

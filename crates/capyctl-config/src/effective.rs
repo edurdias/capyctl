@@ -1232,6 +1232,11 @@ struct HostInput {
     #[serde(default)]
     #[allow(dead_code)]
     checkpoints: Option<crate::model_settings::RawCheckpoints>,
+    /// ADR 0044: the host's installation job settings. Validated here; only
+    /// the host's own job requests read them, never a resolved revision.
+    #[serde(default)]
+    #[allow(dead_code)]
+    engine_install: Option<crate::install_settings::RawEngineInstall>,
     resource_policy: RawHostPolicy,
     runtime_profiles: BTreeMap<String, RawProfile>,
     /// ADR 0033 §9, §10: the host's `lmcache` and `retention`, published

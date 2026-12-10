@@ -210,3 +210,24 @@ T56 requires hostile-input rejection, honest missing-versus-mismatched hash hand
 - Standard mode continues to permit absent independent hashes and records them
   as observed-only evidence. Requiring hashes on direct artifacts is a policy
   change, not implied by these fixes.
+
+## Amendment 2026-12-09: interpreter and tool directories, three ways
+
+"Delivery and evidence" names the interpreter facts by their variables only.
+Under the owner rule of 2026-09-25 (every setting as YAML, flag and variable,
+flag over environment over YAML) the executing role now takes the exact Python
+version, its interpreter and the tool directories from `engine_install` in its
+document (under `host:` in a standalone document), from
+`--install-python-version`, `--install-python-executable` and
+`--install-tool-directories` on `start host` and `start standalone`, or from
+the unchanged `CAPYCTL_INSTALL_*` variables. An empty value states nothing.
+
+Nothing else in this decision changes. The facts stay explicit operator
+facts: no form discovers or runs Python. The role resolves them at start and
+carries them as written; each installation request still checks them and
+refuses with the same codes, so a wrong value never stops the role from
+starting. Only a block of the wrong shape is refused at start, as any
+malformed document is. The block is published with the host document and no
+deployment is resolved against it. A local `--preview`, which has no role
+document, takes `--python-version` and `--python-executable` ahead of the two
+Python variables.

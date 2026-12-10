@@ -1472,6 +1472,8 @@ mod tests {
                 host: None,
                 confirm: None,
                 yes: false,
+                python_version: None,
+                python_executable: None,
             },
         ] {
             let text = run(command, value.clone(), None);

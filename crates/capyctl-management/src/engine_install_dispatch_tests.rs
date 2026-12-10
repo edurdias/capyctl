@@ -234,12 +234,17 @@ async fn stale_inputs_take_precedence_over_insufficient_headroom() {
                     Ok(json!({"memory_total":1000,"memory_available":210,"disk_available":100}))
                 }
                 "upload" | "preview" | "resolve" => {
-                    capyctl_agent::engine_install::service::execute(&target, "host-a", request)
-                        .await
-                        .map_err(|e| Failure {
-                            code: e.code.into(),
-                            message: e.message,
-                        })
+                    capyctl_agent::engine_install::service::execute(
+                        &target,
+                        "host-a",
+                        request,
+                        &Default::default(),
+                    )
+                    .await
+                    .map_err(|e| Failure {
+                        code: e.code.into(),
+                        message: e.message,
+                    })
                 }
                 action => panic!("unexpected {action} on refused admission"),
             }

@@ -966,6 +966,7 @@ fn host_service(dir: &Path, control: Arc<HostControl>, host_id: String) -> Arc<H
     let document = dir.join("etc/host.yaml");
     Arc::new(HostAdminService {
         host_id,
+        install: capyctl_config::install_settings::InstallSettings::from_process_env(),
         install_observation: Some(capyctl_agent::engine_install::ResourceObservation {
             memory_total: 64 << 30,
             memory_available: 64 << 30,
