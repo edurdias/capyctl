@@ -21,7 +21,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use capyctl_config::lmcache::{
-    LmcacheOffReason, TransferMode, EVICTION_RATIO, EVICTION_TRIGGER_WATERMARK, GIB,
+    LmcacheOffReason, ServerTransport, TransferMode, EVICTION_RATIO, EVICTION_TRIGGER_WATERMARK,
+    GIB,
 };
 use capyctl_domain::completion::{
     lmcache_members, EffectObservation, ExecutionIdentities, Milestone, Presence, ProcessIdentity,
@@ -63,7 +64,7 @@ pub const MAX_DETAIL_BYTES: usize = 2048;
 pub struct ServerPlan {
     /// `<environment>/bin/lmcache`, beside the engine's own executable.
     pub lmcache_bin: PathBuf,
-    /// The leased request (ZMQ) port.
+    /// The leased request port.
     pub rpc_port: u16,
     /// The leased admin HTTP port (`/status`, `/metrics`).
     pub http_port: u16,
@@ -94,6 +95,9 @@ pub struct ServerPlan {
     /// for a parking residency, which the server and the connector both
     /// render.
     pub transfer: TransferMode,
+    /// ADR 0034 amendment A6: the registered version's request transport;
+    /// `None` (no supported version) is never started.
+    pub transport: Option<ServerTransport>,
 }
 
 impl ServerPlan {
@@ -278,7 +282,8 @@ pub fn server_log_path(engine_log: &Path) -> PathBuf {
 }
 
 /// ADR 0033 §3: the server's command. The argument vector is CapyCTL's alone:
-/// loopback request and HTTP ports, the ZMQ transport, the pool, LRU, and an
+/// loopback request and HTTP ports, the registered version's transport (ZMQ
+/// for 0.5.x, gRPC for 0.6.x, ADR 0034 amendment A6), the pool, LRU, and an
 /// eager pool (`--no-l1-use-lazy`: LMCache 0.5.6 `distributed/config.py`
 /// defines `--l1-use-lazy` as a `BooleanOptionalAction` defaulting to true, so
 /// the pool the charge covers is allocated at start only when it is negated).
@@ -309,7 +314,8 @@ pub fn render_server(
         "--port".into(),
         plan.rpc_port.to_string(),
         "--transport".into(),
-        "zmq".into(),
+        // ADR 0034 amendment A6: ZMQ for 0.5.x, gRPC for 0.6.x.
+        plan.transport.map_or("", ServerTransport::code).into(),
         "--http-host".into(),
         SERVER_HOST.into(),
         "--http-port".into(),
@@ -378,14 +384,25 @@ pub const NO_USAGE_TRACKING: [(&str, &str); 1] = [("LMCACHE_TRACK_USAGE", "false
 /// engine_driven`, which `vllm_multi_process_adapter.py` reads from the same
 /// extra config (`ExtraConfigDefault.mp_transfer_mode` under the
 /// `lmcache.mp.` prefix); lmcache-driven transfer leaves LMCache's default.
-pub fn vllm_kv_transfer_config(rpc_port: u16, transfer: TransferMode) -> String {
-    let mode = match transfer {
+/// ADR 0034 amendment A6: a gRPC-line (0.6.x) connector exports the KV cache
+/// by file descriptor unless `lmcache.mp.use_vmm_api` is stated false, and
+/// vLLM 0.35.0 refuses that beside explicit KV bytes (`explicit_kv`).
+pub fn vllm_kv_transfer_config(
+    rpc_port: u16,
+    transfer: TransferMode,
+    transport: Option<ServerTransport>,
+    explicit_kv: bool,
+) -> String {
+    let mut mode = match transfer {
         TransferMode::EngineDriven => format!(
             ",\"lmcache.mp.mp_transfer_mode\":\"{}\"",
             TransferMode::EngineDriven.code()
         ),
         TransferMode::LmcacheDriven => String::new(),
     };
+    if transport == Some(ServerTransport::Grpc) && explicit_kv {
+        mode.push_str(",\"lmcache.mp.use_vmm_api\":false");
+    }
     format!(
         "{{\"kv_connector\":\"LMCacheMPConnector\",\
          \"kv_connector_module_path\":\"lmcache.integration.vllm.lmcache_mp_connector\",\
@@ -510,6 +527,13 @@ pub async fn start_server(
     incarnation: &str,
     plan: &ServerPlan,
 ) -> Result<Vec<ProcessIdentity>, ServerFailure> {
+    if plan.transport.is_none() {
+        return Err(ServerFailure {
+            reason: LmcacheOffReason::ServerStartFailed,
+            detail: "the registered LMCache version names no request transport".into(),
+            stopped: Some(Vec::new()),
+        });
+    }
     let cmd = render_server(plan, crate::engine_telemetry::host_setting());
     let spawn_tools = tools.clone();
     let key = incarnation.to_owned();

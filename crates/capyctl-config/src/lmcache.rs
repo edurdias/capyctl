@@ -499,6 +499,34 @@ pub fn lmcache_version_supported(version: &str) -> bool {
     })
 }
 
+/// ADR 0033 §3: the request transport `lmcache server` is started with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerTransport {
+    Zmq,
+    Grpc,
+}
+
+impl ServerTransport {
+    /// The `--transport` choice.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Zmq => "zmq",
+            Self::Grpc => "grpc",
+        }
+    }
+}
+
+/// ADR 0033 §3 / ADR 0034 amendment A6: 0.5.x keeps ZMQ; 0.6.x offers gRPC
+/// alone (0.6.0rc1 `multiprocess/config.py`). `None`: an unsupported version.
+pub fn server_transport(version: &str) -> Option<ServerTransport> {
+    let (_, minor, _) = release(version).filter(|_| lmcache_version_supported(version))?;
+    Some(if minor == LMCACHE_FLOOR.1 {
+        ServerTransport::Zmq
+    } else {
+        ServerTransport::Grpc
+    })
+}
+
 /// ADR 0033 §7: one combination qualified live for LMCache beside a parking
 /// residency (LC4): the exact registered engine version, the checkpoint's
 /// `model_type`, the GPU's product name as the host's inventory reports it,
@@ -529,8 +557,20 @@ pub struct RecordedFailure {
     pub failure: &'static str,
 }
 
-/// ADR 0034 §2: the failures the live rows recorded. None has run yet.
-pub const RECORDED_FAILURES: &[RecordedFailure] = &[];
+/// ADR 0034 §2: the failures the live rows recorded.
+pub const RECORDED_FAILURES: &[RecordedFailure] = &[
+    // ADR 0034 amendment A6: LMCache 0.6.0rc1, 2026-12-09.
+    RecordedFailure {
+        combination: QualifiedParking {
+            engine: "vllm",
+            engine_version: "0.35.0",
+            model_type: "qwen3",
+            gpu: "NVIDIA GeForce RTX 4090 Laptop GPU",
+            residency: "host_backed",
+        },
+        failure: "LC13 with LMCache 0.6.0rc1: a 32,000-token hit after a wake took 33.6 s to first token against 7.7 s without LMCache, the server's memory exceeded its charge, and the parked engine held more memory than without LMCache plus its allowance",
+    },
+];
 
 /// The failure [`RECORDED_FAILURES`] holds for this combination, if any.
 pub fn recorded_failure(
@@ -1919,6 +1959,23 @@ mod tests {
         assert_eq!(release("0.6.0rc1"), Some((0, 6, 0)));
     }
 
+    // T45 (ADR 0033 §3, ADR 0034 amendment A6): 0.5.x keeps ZMQ, 0.6.x is
+    // gRPC only, and an unsupported version names no transport.
+    #[test]
+    fn lmcache_server_transport_follows_the_release_line() {
+        for version in ["0.5.6", "0.5.8+cu130", "0.5.10.post1"] {
+            assert_eq!(server_transport(version), Some(ServerTransport::Zmq));
+        }
+        for version in ["0.6.0rc1", "0.6.0", "0.6.1+cu130"] {
+            assert_eq!(server_transport(version), Some(ServerTransport::Grpc));
+        }
+        for version in ["0.5.5", "0.7.0", "1.5.6", "0.6", "", "grpc"] {
+            assert_eq!(server_transport(version), None, "{version}");
+        }
+        assert_eq!(ServerTransport::Zmq.code(), "zmq");
+        assert_eq!(ServerTransport::Grpc.code(), "grpc");
+    }
+
     const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     fn registered() -> LmcacheRegistration {
@@ -2700,7 +2757,18 @@ mod tests {
             Some("LC14: a wrong answer after the ninth wake")
         );
         assert_eq!(find("llama"), None);
-        assert!(RECORDED_FAILURES.is_empty());
+        // ADR 0034 amendment A6: the one live failure, and never a certified row.
+        assert_eq!(RECORDED_FAILURES.len(), 1);
+        assert!(recorded_failure(
+            RECORDED_FAILURES,
+            "vllm",
+            "0.35.0",
+            Some("qwen3"),
+            Some("NVIDIA GeForce RTX 4090 Laptop GPU"),
+            "host_backed",
+        )
+        .is_some_and(|failure| failure.starts_with("LC13")));
+        assert!(QUALIFIED_PARKING.is_empty());
     }
 
     // T45 (ADR 0034 §1, owner decision 5): a parking residency is
