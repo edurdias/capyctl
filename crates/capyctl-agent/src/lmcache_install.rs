@@ -828,11 +828,30 @@ fn option_choices(text: &str, flag: &str) -> Option<Vec<String>> {
             }
         }
         let call = &tokens[at + 1..end.max(at + 1)];
-        if call.contains(&Token::Text(flag.to_owned())) {
+        if names_option(call, flag) {
             return call_choices(call);
         }
     }
     None
+}
+
+/// Whether `flag` is a whole positional argument of the call, not a string
+/// inside a keyword argument such as its help text.
+fn names_option(call: &[Token], flag: &str) -> bool {
+    let mut depth = 0usize;
+    call.iter().enumerate().any(|(i, token)| {
+        match token {
+            Token::Mark('(' | '[' | '{') => depth += 1,
+            Token::Mark(')' | ']' | '}') => depth = depth.saturating_sub(1),
+            Token::Text(text) if depth == 0 && text == flag => {
+                let comma = Some(&Token::Mark(','));
+                return (i == 0 || call.get(i - 1) == comma)
+                    && (i + 1 == call.len() || call.get(i + 1) == comma);
+            }
+            _ => {}
+        }
+        false
+    })
 }
 
 #[derive(PartialEq, Eq)]
@@ -913,13 +932,15 @@ fn call_choices(call: &[Token]) -> Option<Vec<String>> {
     };
     let mut choices = Vec::new();
     let mut current: Option<String> = None;
-    for token in &call[start + 1..] {
+    for (i, token) in call.iter().enumerate().skip(start + 1) {
         match token {
             Token::Text(literal) => current.get_or_insert_default().push_str(literal),
             Token::Mark(',') => choices.push(current.take()?),
             Token::Mark(mark) if *mark == close => {
                 choices.extend(current.take());
-                return Some(choices);
+                // The list must be the whole argument, not the start of an expression.
+                let whole = matches!(call.get(i + 1), None | Some(Token::Mark(',')));
+                return whole.then_some(choices);
             }
             _ => return None,
         }

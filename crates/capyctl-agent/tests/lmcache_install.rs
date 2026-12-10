@@ -1491,6 +1491,18 @@ fn lmcache_check_requires_the_transport_the_registered_version_renders() {
         ("choices=(\"grpc\",),", "choices=(\"zmq\",),"),
         (HELP, "Was choices=('grpc',).")
     ]));
+    // Another option's help text naming the flag declares nothing for it.
+    assert!(!offers_grpc(&[(
+        "    mp_group.add_argument(\n        \"--transport\",\n        choices=(\"grpc\",),",
+        "    mp_group.add_argument(\n        \"--peer-transport\",\n        \
+         choices=(\"grpc\",),\n        help=\"Pairs with \"\n        \"--transport\",\n    )\n    \
+         mp_group.add_argument(\n        \"--transport\",\n        choices=(\"zmq\",),"
+    )]));
+    // A list that only starts a longer expression is not a plain declaration.
+    assert!(!offers_grpc(&[(
+        "choices=(\"grpc\",),",
+        "choices=(\"grpc\",) if False else (\"zmq\",),"
+    )]));
     // Python joins adjacent literals: this offers `grpcweb` alone.
     assert!(!offers_grpc(&[(
         "choices=(\"grpc\",),",
