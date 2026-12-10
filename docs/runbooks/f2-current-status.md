@@ -1,5 +1,158 @@
 # Current implementation and launch status
 
+## 0.3.1 preparation: documentation patch for the 0.3 line — 2026-12-09 (branch `release/prepare-0.3.1`)
+
+0.3.0 was published on 2026-12-09 from `75da757c`. The guides for its features
+merged to `main` afterwards (#451), and the published guides are built from a
+release's tag, so they showed only in the unreleased edition of the site.
+0.3.1 carries them to the 0.3 line.
+
+- **Backport.** #451 was applied to `release/0.3` with `git cherry-pick -x`;
+  the resulting tree is identical to the one merged on `main`.
+- **Version and notes.** The workspace version (`Cargo.toml`, `Cargo.lock`,
+  `web/package.json`, `web/package-lock.json`) moves from `0.3.0` to `0.3.1`.
+  The two pending change files are folded into this runbook, below, and
+  [release-notes-0.3.1.md](../operations/release-notes-0.3.1.md) is new. The
+  guide index links it as the latest release, and the sample output that
+  names a version shows 0.3.1.
+- **No store or wire change.** `git diff v0.3.0..HEAD -- crates/capyctl-store`
+  is empty. The store stamp stays 70; a store opened by 0.3.1 opens in 0.3.0
+  again. The only code change since 0.3.0 is one `capyctl-config` test that
+  loads the two new example files.
+- **Live checks.** None of the 0.3.0 live checks was repeated for this
+  preparation. CPU and Fake-engine tests are not qualification. The release
+  install check of `releasing.md` step 5 is still to run on the draft.
+
+## guides and examples for the 0.3.0 features — 2026-12-09 (branch `docs/0.3.0-feature-guides`)
+
+A review of the documentation against what 0.3.0 shipped found features
+described only in the release notes, three statements that 0.3.0 made wrong,
+and no example file for engine installation. This change fills those gaps.
+Command output in the new sections was captured from the published 0.3.0
+`x86_64` binary on one discrete-GPU machine, in a private state directory that
+was removed afterwards; host names and home paths are replaced with
+placeholders, and no key or token is shown.
+
+- **Engine installation** ([Engines](../guide/engines.md#prepare-an-engine)).
+  A reference for the installation file (every field, the lock file's roles,
+  standard and strict mode, archives, source builds), the enforced memory
+  limits, and a walk-through from preview to uninstall. The preview, cancel,
+  list and uninstall output is captured; the steps after confirmation are
+  described from the 2026-12-09 live record in the release notes and are not
+  a new run. Two example files are added under
+  `docs/examples/engine-install/`: the published vLLM 0.35.0 wheel in standard
+  mode, and a llama.cpp source build. A test in `capyctl-config` loads and
+  previews both, so they cannot drift from the schema. The section on saved
+  TensorRT-LLM profiles says what 0.3.0 still reads and what it refuses. A
+  sentence that said the enforcement tests never run was wrong and is
+  replaced.
+- **Installation job settings**
+  ([Configuration](../operations/configuration.md#installation-jobs)).
+  `CAPYCTL_INSTALL_PYTHON_VERSION`, `CAPYCTL_INSTALL_PYTHON_EXECUTABLE` and
+  `CAPYCTL_INSTALL_TOOL_DIRECTORIES`, the installation root and the fixed job
+  ceilings are now documented. These three settings exist only as environment
+  variables. That is recorded as it is; giving them YAML and flag forms is a
+  code change for another pull request.
+- **Named inference keys**
+  ([Network access](../operations/network-access.md#named-keys)). Captured
+  `create`, `list` and `revoke` output, a request with a named key, the
+  refusal after revocation, the scripted form and the 16-key limit.
+- **Desktop grants** ([Desktop integrations](../guide/desktop.md)). The pages
+  said the feature was not part of 0.2.0; they now say it is available from
+  0.3.0. A new section follows one grant from `authorize` to `revoke` with
+  captured output, the capabilities each scope adds, the per-grant request
+  budgets and the one recorded park and wake against a real engine.
+- **Harness set-up** ([Configure a coding agent](../guide/harnesses.md)). The
+  statement that no adapter had a recorded live check is replaced with the
+  three 2026-12-09 checks and the list of what they did not cover. Real
+  `--dry-run` and `--status` output and the remote forms with `--key-file`
+  and `--key-stdin` are added.
+- **Upgrading to 0.3.0** ([Install](../guide/install.md#upgrading-to-030),
+  [install reference](../operations/install.md#upgrading-to-030)). The order
+  of steps, the backup the one-way store migration needs (stamp 66 to 70),
+  the preflight report before the first start, and what changes for a 0.2.x
+  installation: TensorRT-LLM, the `default` key, offline model loading and
+  the glibc 2.35 floor. `capyctl version` output and the prerelease marker
+  are shown.
+- **Errors and requests.** The exit-6 `controller_owned` result of a second
+  role on one state directory, and the oversized llama.cpp embedding input
+  that 0.3.0 answers as HTTP 400 `engine_rejected`, were still described with
+  their 0.2.x behavior in [Errors](../guide/errors.md) and
+  [Requests](../guide/requests.md). The glibc paragraph there named 2.39.
+- **Guide index.** Links to named keys and the desktop guide; the harness
+  entry names OpenCode.
+
+Not verified by this change: the system-service upgrade commands were not run
+against a system installation, and the steps of an engine installation after
+confirmation were not repeated. The published guides are built from the
+`v0.3.0` tag, so these pages appear in the unreleased edition of the site
+until the next patch release.
+
+CPU and Fake-engine tests are not qualification. This change adds
+documentation, two example files and one test that reads them.
+
+## OpenCode live harness check on the 0.3.0 release binary — 2026-12-09 (branch `docs/0.3.0-feature-guides`)
+
+Under [ADR 0052](../design/adr/0052-harness-setup.md) a harness is claimed only
+after a real request through a real engine. `capyctl opencode` now has that
+check, run on a binary built from the 0.3.0 release commit.
+
+- **Setup.** One GB10 unified-memory host (`aarch64`, Ubuntu 24.04, glibc 2.39).
+  The owner authorized stopping that host's serving software for the check on
+  2026-12-09; it was stopped twice, for about six minutes each time, and was
+  serving again after each run. The `aarch64` 0.3.0 archive (`75da757c`,
+  `sha256:e8ab16c6…5871`) was installed from the draft release's assets with
+  `install.sh` into a private prefix, with its own state directory and model
+  directory. The engine was the host's existing llama.cpp build,
+  `0.7.0+620d222`, registered with `capyctl engine add`; no engine environment
+  was created or changed. The model was Qwen3-4B Q4_K_M (GGUF,
+  `sha256:7485fe6f…fdf5`) with `context_length: 40960` and
+  `max_concurrent_requests: 1`. OpenCode was the published `linux-arm64`
+  binary of 1.19.6, checked against its registry integrity value and kept in
+  the run directory.
+- **Release install check (`releasing.md` step 5).** The deployment reached
+  Ready within twelve seconds of the deploy command (startup 17.2 GiB) and an authenticated
+  `/v1/chat/completions` request returned the expected word with finish reason
+  `stop`. This is the first native-engine request served by a 0.3.0 binary; the
+  `x86_64` archive has its packaging checks but no native-engine request of
+  its own.
+- **Harness check.** `scripts/live/harness/check.py opencode` exited 0:
+  `harness_version` 1.19.6, `engine` `llamacpp`, `engine_version`
+  `0.7.0+620d222`, `installation_digest` `sha256:68aefe71…8b16`,
+  `capyctl_request_id` `01M9E8J2W846Z7576QM4N6Y10H`,
+  `revoked_key_refused: true`, `unrelated_settings_restored: true`. OpenCode
+  returned the exact challenge nonce with 7,254 input tokens and finish reason
+  `stop`.
+- **First attempt.** The first run failed at the log match with `No matching
+  request in the role log`, although OpenCode had returned the nonce. The role
+  writes `router_selection` events to standard error and the run had passed
+  only its standard output as `--request-log`. The second run captured both
+  streams and passed. [Configure a coding agent](../guide/harnesses.md) now says
+  so.
+- **What this does not cover.** One prompt, one engine, one model, one host.
+  No tool-call round trip and no parked-model wake went through OpenCode. The
+  auto-compaction loop seen with OpenCode 1.18.33 on deployments with 16,384
+  and 24,576 tokens of context was not retried with 1.19.6. vLLM and SGLang
+  were not used for this check.
+- **Clean-up.** The run directory (2.6 GB) was removed from the host and
+  nothing else there changed.
+- **Release notes.** The 0.3.0 remarks in
+  [release-notes-0.3.0.md](../operations/release-notes-0.3.0.md) are corrected
+  in the same pull request, so the draft release's description can be
+  regenerated for the same release commit.
+
+The same pull request brings the version references up to 0.3.0, which the
+release preparation had left at 0.2.3: the guide index linked the 0.2.3 release
+notes as the latest release, and the sample output in the README, the
+single-machine and several-machines guides and the upgrade example in the
+install reference showed 0.2.3. The README's capability list now names what
+0.3.0 added. The published guides are built from the `v0.3.0` tag, so they
+keep the old references until the next patch release; the unreleased edition
+of the site shows the corrected ones.
+
+CPU and Fake-engine tests are not qualification. This change is documentation
+only.
+
 ## 0.3.0 preparation and completed v0.3.0-rc.1 live verification — 2026-12-09 (branch `prep/0.3.0`)
 
 - **Version and notes:** Bumped workspace version (`Cargo.toml`, `Cargo.lock`, `web/package.json`, `web/package-lock.json`) from `0.3.0-rc.1` to `0.3.0`, renamed `release-notes-0.3.0-rc.1.md` to [release-notes-0.3.0.md](../operations/release-notes-0.3.0.md), and folded `docs/changes/sglang-100-audit.md` via `scripts/assemble-changes.sh 0.3.0`.
