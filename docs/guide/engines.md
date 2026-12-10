@@ -346,10 +346,16 @@ A `cmake` build names a commit and the exact CMake on the host:
 <!-- include: ../examples/engine-install/llamacpp-source.yaml -->
 
 Set the `cmake` version to the one `cmake --version` prints on the machine
-that runs the job. This file passes preview on a role, as the walk-through
-shows. The build itself has not been run, and a preview runs nothing: the
-release notes list source builds through the installer as not yet checked
-live. Source fetches need Git 2.37 or newer.
+that runs the job. The job finds CMake and, with `cuda: true`, `nvcc` only in
+the role's tool directories: add theirs, such as `/usr/local/cuda/bin`, to
+`engine_install.tool_directories`. Source fetches need Git 2.37 or newer.
+
+This build ran once, on 2026-12-10 on one x86-64 laptop with CMake 4.5.1 and
+CUDA toolkit 13.5: about 40 minutes under the two-job limit, 1.6 GB. Its
+result could not be registered. `engine add` refused the `prefix` directory
+that status names, and `prefix/bin/llama-server` failed the version check
+because it does not find its libraries in `prefix/lib`. No request was served
+from it.
 
 ### Enforced memory limits
 

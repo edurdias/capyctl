@@ -277,6 +277,16 @@ branch and tag the tested commit on that branch. Never push directly to
     separately. Qualify LMCache 0.5.8 with vLLM 0.33.0 and SGLang 0.5.23,
     and vLLM 0.34.0 without LMCache. Build, version and import checks are
     not live qualification. CPU and Fake-engine tests are not qualification;
+  - historical, the maintainer's discrete-GPU laptop, approved 2026-12-10 for
+    the live check of the installation job settings (#460), made and removed
+    that day in a private run directory in the home directory: two
+    `vllm==0.35.0` environments (Python 3.12.13, torch 2.14.0, 201 packages)
+    and one llama.cpp source build (commit 17152752, CMake 4.5.1, CUDA
+    toolkit 13.5), each made by a confirmed `engine install` job and removed
+    with `engine uninstall`. On the owner's instruction for this check only,
+    the laptop's serving node was stopped for one chat request; it was
+    unavailable for up to 26 minutes and served again afterwards. This
+    records history and authorizes nothing new;
   - the maintainer's discrete-GPU laptop, approved 2026-12-09 for qualifying
     SGLang 1.0.0 (ADR 0018 amendment A7), in the home directory:
     ~/sglang-1.0.0-venv (Python 3.12.13, checksum-verified PyPI SGLang 1.0.0
