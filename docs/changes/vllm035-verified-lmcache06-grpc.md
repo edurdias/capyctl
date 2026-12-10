@@ -42,8 +42,10 @@ laptop run with a KV grant below 5 GiB (ADR 0034 amendment A6).
   the engines file, with or without setup, each recorded in evidence (the KV
   grant replaces only the default, never a grant a row states); a refused park fails its row at
   once instead of spending the row's budget; `remote.sh` no longer stops on an
-  unbound variable when it cleans up after a refused preflight; the setup
-  smoke starts a 0.6.x server over gRPC.
+  unbound variable when it cleans up after a refused preflight; the
+  startup smoke helper (`release_pins.verify_lmcache_startup`) picks gRPC for
+  a 0.6.x environment, though `setup.sh` itself provisions and smokes only
+  0.5.8.
 
 **Tests:** `lmcache_server_transport_follows_the_release_line`, the server
 argument and connector configuration tests in
@@ -61,7 +63,7 @@ small for one context is accepted and fails in the engine. Filed as #456
 LMCache 0.6.0rc1 row.
 
 CPU and Fake-engine tests are not qualification. One row on one discrete GPU
-is the whole live evidence for vLLM 0.35.0; the rest of the ADR 0018 A6
+is the basis for the vLLM 0.35.0 `VERIFIED` entry; the rest of the ADR 0018 A6
 checklist is owed. LMCache 0.6.x has no certified combination; LC14–LC18, the
 SGLang arm and every unified-memory row are owed, and the slow hit after a
 wake is not explained.

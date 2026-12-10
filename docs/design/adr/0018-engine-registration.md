@@ -657,6 +657,8 @@ owed: the key-enforcement probes (scale-out disabled,
 `/inference/v1/abort_requests` admin-only), explicit fraction and KV grants
 through repeated park and wake with extensible KV release and recommit, the
 renderer-worker memory footprint, W8 and per-request metrics, the telemetry
-opt-outs, EM1–EM9, the decision probes, and any unified-memory host. One row
-on one discrete GPU is the whole live evidence. CPU and Fake-engine tests are
-not qualification.
+opt-outs, EM1–EM9, the decision probes, and any unified-memory host. This one
+row on one discrete GPU is the basis for the `VERIFIED` entry; the 0.3.0
+release notes record other live uses of vLLM 0.35.0 (desktop park and wake,
+harness chat, offline loading), which are not qualification rows. CPU and
+Fake-engine tests are not qualification.

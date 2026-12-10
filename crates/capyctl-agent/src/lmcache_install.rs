@@ -802,9 +802,14 @@ fn declares_option(text: &str, flag: &str) -> bool {
 }
 
 /// The quoted choices of `flag`'s own `add_argument(...)` call
-/// (`choices=[...]` or `choices=(...)`), `None` when the flag or its choices
-/// are not declared.
+/// (`choices=[...]` or `choices=(...)`), comments left out, `None` when the
+/// flag or its choices are not declared.
 fn option_choices(text: &str, flag: &str) -> Option<Vec<String>> {
+    let text = &text
+        .lines()
+        .map(|line| line.split('#').next().unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("\n");
     ["\"", "'"].iter().find_map(|quote| {
         let at = text.find(&format!("{quote}{flag}{quote}"))?;
         let rest = &text[at..];
