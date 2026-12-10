@@ -410,7 +410,7 @@ fn the_server_argv_is_exactly_capyctls() {
             .collect::<Vec<_>>()
     );
     assert!(!deep.argv.iter().any(|a| a == "auto"));
-    // ADR 0034 amendment A5: a 0.6.x server differs by its transport alone.
+    // ADR 0034 amendment A6: a 0.6.x server differs by its transport alone.
     let grpc = render_server(
         &ServerPlan {
             transport: Some(ServerTransport::Grpc),
