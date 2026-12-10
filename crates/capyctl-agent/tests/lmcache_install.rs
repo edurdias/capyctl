@@ -1469,6 +1469,22 @@ fn lmcache_check_requires_the_transport_the_registered_version_renders() {
         "# choices=(\"grpc\",),\n        choices=(\"zmq\",),",
     );
     assert!(check_failed(&env).contains("--transport option with choice grpc"));
+    // A `#` inside the help text hides nothing.
+    let env = Env::with_lmcache(Engine::Vllm, "0.6.0rc1");
+    env.edit(
+        MP_CONFIG,
+        "choices=(\"grpc\",),",
+        "help=\"transport #1\", choices=(\"grpc\",),",
+    );
+    env.check_registered().expect("grpc after a # in a string");
+    // Choices quoted inside the help text are not the keyword argument.
+    let env = Env::with_lmcache(Engine::Vllm, "0.6.0rc1");
+    env.edit(
+        MP_CONFIG,
+        "choices=(\"grpc\",),",
+        "help=\"was choices=('grpc',)\", choices=(\"zmq\",),",
+    );
+    assert!(check_failed(&env).contains("--transport option with choice grpc"));
     // Undeclared choices prove nothing and fail closed.
     let env = Env::with_lmcache(Engine::Vllm, "0.6.0rc1");
     env.edit(MP_CONFIG, "        choices=(\"grpc\",),\n", "");
