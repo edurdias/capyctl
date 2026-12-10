@@ -465,6 +465,7 @@ impl LocalReadiness {
             proc_root: std::path::PathBuf::from("/proc"),
             required: false,
             transfer,
+            transport: None,
         };
         let tools: Arc<dyn capyctl_adapters::traits::OwnedProcessLaunch> = Arc::new(
             capyctl_launchers::DurableProcessLaunch::new(Arc::new(ProveOnly)),

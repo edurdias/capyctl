@@ -748,14 +748,15 @@ The [SGLang 1.0.0 / 0.5.23 recipe](install-engines.md#sglang-100-or-0523) uses a
 wheel. Its launch policy has CPU coverage, but it remains `CUSTOM yes`;
 these fixes do not add it to the verified version list.
 
-`CUSTOM yes` means a version other than vLLM 0.29.0 to 0.32.0, SGLang 0.5.20 to 0.5.22 or
+`CUSTOM yes` means a version other than vLLM 0.29.0 to 0.32.0 and 0.35.0, SGLang 0.5.20 to 0.5.22 or
 TensorFold 0.6.0 to 0.6.3, 0.6.5 and 0.6.6, the versions this release of CapyCTL knows; every
 llama.cpp build shows `yes` for now ([llama.cpp](#llamacpp)). CapyCTL still runs it. A custom build is
 not a [custom engine](#custom-engines): CapyCTL still knows its options. Give it its own
 name so it does not replace your main one.
 
-vLLM 0.33.0, 0.34.0 and 0.35.0 have source-audited launch interfaces, but still
-show `CUSTOM yes` pending live qualification. The
+vLLM 0.33.0 and 0.34.0 have source-audited launch interfaces, but still
+show `CUSTOM yes` pending live qualification. vLLM 0.35.0 shows `CUSTOM no`
+after one live chat and deep-park row on a discrete GPU. The
 `draft_lm_head_quantization` speculative-config key is admitted with named
 approval; upstream 0.33.0 to 0.35.0 accept it, while 0.32.0 does not.
 SGLang 0.5.22's recorded chat, deep-parking and decision runs justify its
@@ -1999,6 +2000,16 @@ and sleep guards; it does not add a certified parking combination. CPU and
 Fake-engine tests are not qualification. See the
 [0.5.8 audit](../design/adr/0034-lmcache-by-default.md#amendment-a4-of-2026-12-01-lmcache-058-source-audit)
 and [0.6.0rc1 audit](../design/adr/0034-lmcache-by-default.md#amendment-a5-of-2026-12-08-lmcache-060rc1-source-audit).
+
+LMCache 0.6.x serves its request port over gRPC only, so CapyCTL 0.3.0 and
+0.3.1, which start every server with ZMQ, cannot start a 0.6.x server
+(`lmcache_unavailable:server_start_failed`). The fix, which chooses the
+transport from the registered LMCache version, is on `main` and in no release
+yet. The first live row on 0.6.0rc1 (vLLM
+0.35.0, one 16 GiB discrete GPU, `host_backed`) answered correctly and hit the
+whole stored prompt after each wake, but failed its time and memory bounds: a
+32,000-token hit took 33.6 s to first token against 7.7 s without LMCache. See
+the [first live rows](../design/adr/0034-lmcache-by-default.md#amendment-a6-of-2026-12-09-lmcache-06x-speaks-grpc-first-live-rows).
 
 LMCache 0.5.8 and 0.6.0rc1 require Python 3.10–3.14.
 

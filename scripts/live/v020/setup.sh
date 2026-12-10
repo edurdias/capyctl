@@ -777,11 +777,13 @@ setup() (
     printf '%s\n' 'SETUP_OK (selected rows need no setup)'
     return 0
   fi
+  rm -f -- "$V020/engine-sizes.env"
   if [ -n "${ENGINES_FILE:-}" ]; then
     overrides_file=$V020/engine-overrides.tsv
-    python3 - "$ENGINES_FILE" "$overrides_file" <<'PY'
+    python3 - "$ENGINES_FILE" "$overrides_file" "$V020/engine-sizes.env" <<'PY'
 import pathlib,re,shlex,sys
 rows=[]
+sizes=[]
 for line in pathlib.Path(sys.argv[1]).read_text().splitlines():
     line=line.strip()
     if not line or line.startswith("#"):
@@ -795,12 +797,18 @@ for line in pathlib.Path(sys.argv[1]).read_text().splitlines():
         if len(parts)!=1:
             raise SystemExit("invalid quoted engine path")
         value=parts[0]
+    if key in ("HOST_KV_LIMIT","KV_CACHE_GRANT","SYSTEM_MANAGED_LIMIT","SYSTEM_FREE_RESERVE","SYSTEM_PARKED_LIMIT"):
+        if not re.fullmatch(r"[1-9][0-9]*(GiB|MiB)",value):
+            raise SystemExit("size settings must be sizes in GiB or MiB")
+        sizes.append(key+"="+value+"\n")
+        continue
     if any(c in value for c in "\t\n\r") or (value and not pathlib.Path(value).is_absolute()):
         raise SystemExit("engine mappings must contain absolute paths")
     if value and not pathlib.Path(value).exists():
         raise SystemExit("supplied engine/model path does not exist")
     rows.append(key+"\t"+value+"\n")
 pathlib.Path(sys.argv[2]).write_text("".join(rows))
+pathlib.Path(sys.argv[3]).write_text("".join(sizes))
 PY
     while IFS=$'\t' read -r key value; do
       [ -n "${V020_PATHS[$key]+present}" ] || { v020_setup_error 'unknown engine/model mapping key'; exit 1; }
@@ -913,6 +921,7 @@ PY
       CUDA_HOME; do
       printf '%s=%s\n' "$key" "${!key}"
     done
+    if [ -f "$V020/engine-sizes.env" ]; then cat -- "$V020/engine-sizes.env"; fi
   } >"$V020/engines.env.part"
   mv -- "$V020/engines.env.part" "$V020/engines.env"
   cp -- "$V020/engines.env" "$EVIDENCE/engines.env"

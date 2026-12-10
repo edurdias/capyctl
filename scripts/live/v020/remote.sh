@@ -108,7 +108,7 @@ import json,sys
 open(sys.argv[1],'w').write(json.dumps(dict(exit_code=int(sys.argv[2]),state='complete'))+'\n')
 PY
     collect || rc=1
-    if [ "$down_rc" = 0 ] && [ "$(cat "$marker" 2>/dev/null)" = "$owner" ]; then rm -f "$marker"; fi
+    if [ "$down_rc" = 0 ] && [ "$(cat "$marker" 2>/dev/null)" = "${SESSION_NAME:-$V020}" ]; then rm -f "$marker"; fi
     exit "$rc"
   }
   trap finish EXIT

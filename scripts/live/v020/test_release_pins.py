@@ -69,6 +69,7 @@ class ReleasePinsTests(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs["timeout"], 30)
         command = popen.call_args.args[0]
         self.assertEqual(command[0], "/test-only-env/bin/lmcache")
+        self.assertEqual(command[command.index("--transport") + 1], "zmq")
         self.assertIn("engine_driven", command)
         self.assertIn("--no-l1-use-lazy", command)
         self.assertEqual(command[command.index("--host") + 1], "127.0.0.1")
@@ -77,6 +78,19 @@ class ReleasePinsTests(unittest.TestCase):
         self.assertEqual(popen.call_args.kwargs["env"]["LMCACHE_TRACK_USAGE"], "false")
         killpg.assert_called_once_with(123, release_pins.signal.SIGTERM)
         process.wait.assert_called_once_with(timeout=10)
+
+    @patch.object(release_pins.os, "killpg")
+    @patch.object(release_pins.subprocess, "Popen")
+    @patch.object(release_pins.subprocess, "run")
+    def test_mp_smoke_starts_a_06_server_over_grpc(self, run, popen, killpg):
+        run.return_value.stdout = "0.6.0rc1\n"
+        popen.return_value.poll.return_value = 2
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(RuntimeError):
+                release_pins.verify_lmcache_startup(
+                    Path("/test-only-env"), Path(directory), "CACHE")
+        command = popen.call_args.args[0]
+        self.assertEqual(command[command.index("--transport") + 1], "grpc")
 
     @patch.object(release_pins.os, "killpg")
     @patch.object(release_pins.subprocess, "Popen")
