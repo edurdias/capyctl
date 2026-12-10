@@ -1169,8 +1169,9 @@ the engine's `torch` to fit a wheel.
   `lmcache/integration/vllm/vllm_multi_process_adapter.py` have no added or
   removed fields. `lmcache/v1/multiprocess/config.py` adds `--http-access-log`
   and `--http-log-level` (passed to uvicorn in `http_server.py`) and removes
-  `--rocm-host-event-wait`. CapyCTL's fixed server argument vector and closed
-  engine config files remain unchanged.
+  `--rocm-host-event-wait`. CapyCTL's closed engine config files remain
+  unchanged. (Corrected by Amendment A6: `--transport` now offers `grpc`
+  alone, so the server argument vector does change.)
 - **HTTP server:** `http_server.py` adds `ReconfigureInstanceMiddleware`
   (`lmcache/v1/multiprocess/http_reconfigure.py`), scoped strictly to
   `/reconfigure/*` for worker-incarnation checking. Loopback-only binding,
@@ -1202,3 +1203,82 @@ dependency-unblocked for live qualification (`lmcache: auto` enables
 rows qualify a tuple; `lmcache: required` runs uncertified with parking on the
 recognized preserving sleep chain). All live evidence listed in Amendment A4
 (LC13–LC18) remains owed before any certified row is added.
+
+## Amendment A6 of 2026-12-09: LMCache 0.6.x speaks gRPC; first live rows
+
+Amendment A5 admitted LMCache 0.6.x from a source audit that missed one
+change: 0.6.0rc1's `lmcache/v1/multiprocess/config.py` declares `--transport`
+with the single choice `grpc`. CapyCTL rendered `--transport zmq` for every
+server, so every 0.6.x launch failed at server start with
+`lmcache_unavailable:server_start_failed` (found live on 2026-12-09; CapyCTL
+0.3.0 has this fault). A5's statement that the fixed server argument vector
+is unchanged is wrong for `--transport`.
+
+### What changes
+
+- **Transport by release line.** `server_transport` in
+  `crates/capyctl-config/src/lmcache.rs` gives `zmq` for 0.5.x (the rendered
+  bytes are unchanged) and `grpc` for 0.6.x. The server plan carries it from
+  the registered LMCache version; a version with no transport is never
+  started.
+- **Checked at registration.** The source-shape check requires the installed
+  `--transport` choices to contain the transport CapyCTL will render, so an
+  installation it cannot start is refused when it is registered or gated,
+  not when its server starts.
+- **Legacy IPC stated for vLLM.** A 0.6.x connector reports that it exports
+  the KV cache by file descriptor unless `lmcache.mp.use_vmm_api` is stated
+  false, and vLLM 0.35.0 then requires its extensible KV cache, which it
+  refuses beside an explicit KV size (`kv_cache_memory_bytes`). CapyCTL always
+  states the KV grant, so for the gRPC line it adds
+  `"lmcache.mp.use_vmm_api": false` to the connector's extra configuration.
+- **Listeners (0.6.0rc1 source).** With CapyCTL's arguments the server opens
+  the gRPC request port and the HTTP port, both on `127.0.0.1` only. It
+  starts no separate metrics listener, no coordinator or peer listener, and
+  registers no gRPC reflection. As with ZMQ, the request port is
+  unauthenticated on loopback. 0.6.x adds `--api-key-file`, which CapyCTL
+  does not use; whether to use it is an open owner decision.
+
+### Live rows on 2026-12-09
+
+One discrete-GPU machine (NVIDIA GeForce RTX 4090 Laptop GPU, 16 GiB, 64 GiB
+RAM), vLLM 0.35.0 with LMCache 0.6.0rc1, Qwen3-4B, `host_backed`, on a build
+of this change. Owner decision 2026-12-09: the rows ran with a KV grant below
+the 5 GiB of §2, because the 8.0 GB checkpoint, 5 GiB of KV, the 1.25 GiB
+CUDA allowance and LMCache's 512 MiB device allowance need 15.0 GiB of a card
+whose limit is 14.7 GiB. The grant was 4,800 MiB; vLLM needs 4.5 GiB for one
+32,768-token context. The host also stated its system limits
+(`managed_limit` 41 GiB, `free_reserve` 8 GiB, `parked_limit` 28 GiB,
+`host_kv_limit` 16 GiB), since the derived ones refuse this start and this
+park (see below).
+
+LC13 ran to its verdict and **failed**:
+
+- Correct: every answer matched the LMCache-off reference; each of five
+  wakes hit all 32,000 tokens of the stored prompt; a salted prompt did not
+  hit another salt's entry; wake took 2.13 s against 2.11 s without LMCache.
+- Failed, time: first token after a wake with a 32,768-token hit took
+  33.6 s, against 7.7 s without LMCache (4.35 times; the bound is 0.25
+  times). The first park of the LMCache deployment took 28 s, against 3 s.
+- Failed, memory: the server's resident memory reached 9.31 GiB against a
+  charge of 9.25 GiB (pool and overhead), and the parked engine held
+  13.6 GiB at its first park and 19.8 GiB by its fifth, against 11.5 GiB
+  without LMCache, beyond the row's bound.
+
+The combination is recorded in `RECORDED_FAILURES`. `QUALIFIED_PARKING`
+stays empty. LC14, LC15 and LC16 were not run to a verdict. No SGLang arm,
+no `deep` row on unified memory and no `restart_only` row (LC18) has run on
+0.6.x. CPU and Fake-engine tests are not qualification.
+
+### Found on the way, not changed here
+
+- An unmeasured first start that reserves its whole host cannot be admitted
+  with LMCache on: the LMCache charge is added on top of the whole managed
+  limit.
+- The derived `parked_limit` (a quarter of host memory) cannot hold one
+  `host_backed` 8 GB checkpoint with the default pool on a 64 GiB host, and
+  the refusal (`resource category limit exceeded`) names no domain, need or
+  limit.
+- A card-limit refusal does not say that LMCache's device allowance is part
+  of the need.
+- A deployment whose KV grant cannot hold one context of its
+  `context_length` is accepted and fails in the engine.

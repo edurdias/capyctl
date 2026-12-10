@@ -8,7 +8,7 @@ available; you can install more than one engine, each in its own environment.
 
 | Engine | Versions this release knows | Environment used below |
 |---|---|---|
-| vLLM | 0.35.0, 0.34.0, 0.33.0 (source-audited; `CUSTOM yes` pending live qualification), 0.32.0, 0.31.0, 0.30.0, 0.29.0 | `~/venvs/vllm` |
+| vLLM | verified: 0.35.0, 0.32.0, 0.31.0, 0.30.0, 0.29.0; source-audited (`CUSTOM yes` pending live qualification): 0.34.0, 0.33.0 | `~/venvs/vllm` |
 | SGLang | verified: 0.5.22, 0.5.21, 0.5.20; source-audited (`CUSTOM yes` pending live qualification): 1.0.0, 0.5.23 | `~/venvs/sglang` |
 | TensorFold | 0.6.6, 0.6.5, 0.6.3, 0.6.2, 0.6.1, 0.6.0 | `~/venvs/tensorfold` |
 | TensorFold native | 1.2.6 (compatibility target; not certified) | Complete release archive |
@@ -98,8 +98,8 @@ shown to get one CapyCTL knows.
    ~/venvs/vllm/bin/vllm --version
    ```
 
-   It prints the version, for example `0.35.0`. This release is source-audited but
-   not yet live-qualified; it still shows `CUSTOM yes`. CapyCTL runs vLLM
+   It prints the version, for example `0.35.0`. Versions 0.34.0 and 0.33.0 are
+   source-audited but not yet live-qualified; they show `CUSTOM yes`. CapyCTL runs vLLM
    for chat, embeddings and decision models; readiness checks the endpoint
    for the deployment's API.
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """CPU helper tests only; these never qualify a native engine."""
+import time
 import hashlib
 import json
 import os
@@ -545,6 +546,37 @@ printf '%s\\n' "${NVCC_CCBIN:-unset}"
         self.assertEqual(config['lmcache'], 'off')
         with self.assertRaisesRegex(AssertionError, 'LMCache off'):
             ctx.deploy('incompatible', 'VLLM_034', extra={'lmcache':'required'})
+
+    def test_kv_cache_grant_replaces_the_default_grant_and_is_recorded(self):
+        ctx = v020.Context(self.root, {'KV_CACHE_GRANT': '4GiB'})
+        ctx.role = lambda role: None
+        ctx.register = lambda engine, role: 'profile'
+        ctx.cli = lambda *args, **kwargs: None
+        ctx.status = lambda *args: {}
+        saved = {}
+        ctx.save = lambda name, value: saved.update({name: value})
+        ctx.deploy('small-card', 'LMCACHE_VLLM_035', extra={'lmcache': 'required'})
+        config = json.loads((self.root / 'small-card.json').read_text())
+        self.assertEqual(config['engine_config']['memory']['kv_cache'], '4GiB')
+        self.assertEqual(saved['kv-cache-grant-small-card'], dict(deployment='small-card', kv_cache='4GiB', default='5GiB'))
+        ctx.deploy('embedding', 'llamacpp110', model='embedding', api='embeddings')
+        self.assertNotIn('memory', json.loads((self.root / 'embedding.json').read_text())['engine_config'])
+        ctx.engines['KV_CACHE_GRANT'] = 'lots'
+        with self.assertRaisesRegex(AssertionError, 'KV_CACHE_GRANT'):
+            ctx.deploy('bad', 'vllm033')
+
+    def test_refused_park_fails_at_once_and_system_limits_are_sizes(self):
+        ctx = v020.Context(self.root, {'SYSTEM_MANAGED_LIMIT': '41GiB', 'SYSTEM_PARKED_LIMIT': '28GiB'})
+        self.assertEqual(ctx.system_limits(), dict(managed_limit='41GiB', parked_limit='28GiB'))
+        ctx.engines['SYSTEM_FREE_RESERVE'] = '20%'
+        with self.assertRaisesRegex(AssertionError, 'system limits'):
+            ctx.system_limits()
+        ctx.cli = lambda *args, **kwargs: None
+        ctx.deadline = time.monotonic() + 60
+        ctx.status = lambda *args: dict(observed_state='ready', latest_operation=dict(
+            kind='park', state='failed', error_code='park_parked_capacity', reason='resource category limit exceeded'))
+        with self.assertRaisesRegex(AssertionError, 'park failed: park_parked_capacity'):
+            ctx.lifecycle('park', 'sample')
 
     def test_old_server_defaults_to_old_host_but_accepts_explicit_generation_override(self):
         from types import SimpleNamespace

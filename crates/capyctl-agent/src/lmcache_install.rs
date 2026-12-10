@@ -32,7 +32,8 @@ use crate::installation::{
 use capyctl_config::effective::Residency;
 use capyctl_config::engine_policy::Engine;
 use capyctl_config::lmcache::{
-    engine_gate, lmcache_version_supported, LmcacheOffReason, LmcacheRegistration, TransferMode,
+    engine_gate, lmcache_version_supported, server_transport, LmcacheOffReason,
+    LmcacheRegistration, ServerTransport, TransferMode,
 };
 use serde::Serialize;
 use std::io::Read;
@@ -195,6 +196,17 @@ pub fn check_lmcache(
             LmcacheOffReason::NotRegistered.sentence(),
         ));
     };
+    // ADR 0034 amendment A5: the launch renders the registered version's transport.
+    let Some(transport) = server_transport(&registered.version) else {
+        return Err(LmcacheCheckFailure::new(
+            LmcacheOffReason::VersionUnsupported,
+            format!(
+                "LMCache {} is registered; {}",
+                registered.version,
+                LmcacheOffReason::VersionUnsupported.sentence()
+            ),
+        ));
+    };
     let engine_site = site_packages(engine, executable).map_err(|e| {
         LmcacheCheckFailure::check_failed(format!(
             "the site-packages holding {} could not be read ({e})",
@@ -209,7 +221,7 @@ pub fn check_lmcache(
         engine: &engine_site,
         missing: Vec::new(),
     };
-    shape.server(&bin);
+    shape.server(&bin, transport);
     shape.salt_in_lmcache();
     match engine {
         Engine::Vllm => shape.vllm(),
@@ -315,14 +327,15 @@ impl Shape<'_> {
     /// ADR 0033 §3: `lmcache server` and every option CapyCTL renders for it
     /// (`--host --port --transport --http-host --http-port --l1-size-gb
     /// --no-l1-use-lazy --eviction-policy LRU`, and ADR 0034 §4's
-    /// `--eviction-trigger-watermark --eviction-ratio` for every launch). In
+    /// `--eviction-trigger-watermark --eviction-ratio` for every launch), with
+    /// `transport` among `--transport`'s choices (ADR 0034 amendment A5). In
     /// 0.5.x the request, transport and HTTP options are declared in
     /// `lmcache/v1/multiprocess/config.py` and the L1 size, its eager
     /// allocation (`--no-l1-use-lazy`: `--l1-use-lazy` is a boolean option
     /// defaulting on) and the eviction options in
     /// `lmcache/v1/distributed/config.py` (`add_storage_manager_args`); the
     /// `server` subcommand composes them.
-    fn server(&mut self, bin: &Path) {
+    fn server(&mut self, bin: &Path, transport: ServerTransport) {
         let site = self.lmcache;
         const MP_CONFIG: &str = "lmcache/v1/multiprocess/config.py";
         if let Some(text) = self.required(site, MP_CONFIG) {
@@ -336,6 +349,16 @@ impl Shape<'_> {
                 if !declares_option(&text, option) {
                     self.note(format!("{MP_CONFIG} declares no {option} option"));
                 }
+            }
+            // ADR 0034 amendment A5: 0.6.0rc1 offers gRPC alone.
+            let rendered = transport.code();
+            if declares_option(&text, "--transport")
+                && !option_choices(&text, "--transport")
+                    .is_some_and(|choices| choices.iter().any(|choice| choice == rendered))
+            {
+                self.note(format!(
+                    "{MP_CONFIG} declares no --transport option with choice {rendered}"
+                ));
             }
         }
         const STORAGE_CONFIG: &str = "lmcache/v1/distributed/config.py";

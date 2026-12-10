@@ -269,6 +269,10 @@ class Context:
             if host_kv_limit:
                 argv.extend(('--set', f'host.resource_policy.memory.system.host_kv_limit={host_kv_limit}'))
                 self.save('host-kv-limit', dict(role=role, host_kv_limit=host_kv_limit))
+            for key, value in self.system_limits().items():
+                argv.extend(('--set', f'host.resource_policy.memory.system.{key}={value}'))
+            if self.system_limits():
+                self.save('system-limits', dict(role=role, **self.system_limits()))
             proc = self.spawn(argv, role)
             info = dict(state=state, binary=binary, process=proc, port=port,
                         cred=state / 'identity/credentials', db=state / 'server/srv.sqlite3')
@@ -315,6 +319,13 @@ class Context:
         if host_kv_limit:
             text = re.sub(r'(?m)^(\s*host_kv_limit:).*$', rf'\1 "{host_kv_limit}"', text)
             self.save('host-kv-limit-' + role, dict(role=role, host_kv_limit=host_kv_limit))
+        for key, value in self.system_limits().items():
+            head, mark, tail = text.partition('\n    system:\n')
+            tail, count = re.subn(rf'(?m)^(\s*{key}:).*$', rf'\1 "{value}"', tail, count=1)
+            self.assertion(bool(mark) and count == 1, f'host document has no system {key} line')
+            text = head + mark + tail
+        if self.system_limits():
+            self.save('system-limits-' + role, dict(role=role, **self.system_limits()))
         text += f'\nmodel_store:\n  path: {self.model_store}\nmodel_sources:\n  path: {self.root / "sources"}\ningress:\n  transport: trusted_private_link\n  address: http://127.0.0.1:{info["port"]+4}\n  bind: 127.0.0.1:{info["port"]+4}\n'
         config.write_text(text)
         self.command([binary, 'join', 'host', '--join-file', join, '--config', config])
@@ -364,6 +375,16 @@ class Context:
             self.registered.add((role, name))
         return name
 
+    def system_limits(self):
+        # Owner decision 2026-12-09: a 64 GiB discrete-GPU host states its system limits for the cache rows.
+        limits = {key: self.engines[name] for key, name in
+                  (('managed_limit', 'SYSTEM_MANAGED_LIMIT'), ('free_reserve', 'SYSTEM_FREE_RESERVE'),
+                   ('parked_limit', 'SYSTEM_PARKED_LIMIT'))
+                  if self.engines.get(name)}
+        for value in limits.values():
+            self.assertion(re.fullmatch(r'[1-9][0-9]*(GiB|MiB)', value) is not None, 'system limits must be sizes in GiB or MiB')
+        return limits
+
     def deploy(self, name, engine, model='chat', api='chat', residency='restart_only', extra=None, role='standalone'):
         self.role(role)
         model = {'embedding': 'embed', 'embedding8b': 'embed8'}.get(model, model)
@@ -390,6 +411,12 @@ class Context:
                 else:
                     left[key] = value
         merge(config, extra or {})
+        # Owner decision 2026-12-09: a 16 GiB card runs the rows with a stated smaller KV grant.
+        kv_grant = self.engines.get('KV_CACHE_GRANT')
+        if kv_grant and 'kv_cache' in config['engine_config'].get('memory', {}):
+            self.assertion(re.fullmatch(r'[1-9][0-9]*(GiB|MiB)', kv_grant) is not None, 'KV_CACHE_GRANT must be a size in GiB or MiB')
+            config['engine_config']['memory']['kv_cache'] = kv_grant
+            self.save('kv-cache-grant-' + name, dict(deployment=name, kv_cache=kv_grant, default='5GiB'))
         # ADR0034 / ADR0018 A5-A6: no implicit LMCache on standalone vLLM 0.34/0.35 arms.
         if engine.lower() in ('vllm034', 'vllm_034', 'vllm035', 'vllm_035', 'vllm_034_tracing', 'em6_vllm'):
             self.assertion(config.get('lmcache', 'off') == 'off',
@@ -420,6 +447,10 @@ class Context:
             status = self.status(name, role)
             if status.get('observed_state', '').lower() == target:
                 return dict(status=status) if self.functional_only else dict(seconds=time.monotonic() - start, status=status)
+            latest = status.get('latest_operation') or {}
+            # A refused park never settles; report its refusal instead of spending the row's budget.
+            self.assertion(not (action == 'park' and latest.get('kind') == 'park' and latest.get('state') == 'failed'),
+                           f"park failed: {latest.get('error_code')}: {latest.get('reason')}")
             time.sleep(1)
         raise TimeoutError(action + ' did not settle')
 

@@ -1396,6 +1396,7 @@ async fn an_sglang_restart_park_retires_the_rendezvous_so_the_wake_starts() {
             proc_root,
             required: false,
             transfer: capyctl_config::lmcache::TransferMode::LmcacheDriven,
+            transport: Some(capyctl_config::lmcache::ServerTransport::Zmq),
         },
     );
     // The launch's rendezvous directory, as its first engine's entry made it.
