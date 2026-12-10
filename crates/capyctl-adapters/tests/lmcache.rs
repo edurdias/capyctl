@@ -684,7 +684,7 @@ async fn a_server_on_loopback_that_answers_status_starts() {
     assert!(tool.stopped.lock().unwrap().is_empty());
 }
 
-// T45 (ADR 0033 §3, ADR 0034 amendment A5): a plan whose registered LMCache
+// T45 (ADR 0033 §3, ADR 0034 amendment A6): a plan whose registered LMCache
 // version names no transport spawns nothing and fails closed.
 #[tokio::test]
 async fn a_server_without_a_known_transport_is_never_spawned() {
