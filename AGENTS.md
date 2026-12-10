@@ -4,7 +4,7 @@ Rust controller for managing inference-engine deployments on hardware that canno
 keep all model weights resident. The primary audience is home users and prosumers
 running models on GPU machines they own.
 
-Current phase: 0.3.0 is the latest release, cut from `main` and continued on
+Current phase: 0.3.1 is the latest release, a documentation patch cut from
 `release/0.3`. Work on `main` is for 0.4.0 and need not match what a release
 binary supports. 0.3.0 shipped engine installation, desktop permissions,
 named inference keys, harness set-up (Pi, omp and OpenCode), the vLLM and
