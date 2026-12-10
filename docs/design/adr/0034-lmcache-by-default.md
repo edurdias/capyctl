@@ -1229,6 +1229,12 @@ is unchanged is wrong for `--transport`.
   whose line differs from the registered one (0.5.x against 0.6.x in either
   direction), whatever the drift policy: the installed connector would not
   speak the rendered transport.
+  The check reads the declaration statically, from the file's tokens: the
+  one `add_argument` call that names the flag and its literal `choices`. It
+  does not evaluate the code, so a declaration behind a condition that is
+  false at run time still reads as offered; more than one declaration, or
+  choices that are not plain literals, read as undeclared. It guards against
+  a release CapyCTL cannot start, not against an edited installation (#464).
 - **Legacy IPC stated for vLLM.** A 0.6.x connector reports that it exports
   the KV cache by file descriptor unless `lmcache.mp.use_vmm_api` is stated
   false, and vLLM 0.35.0 then requires its extensible KV cache, which it

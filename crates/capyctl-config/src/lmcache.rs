@@ -1959,7 +1959,7 @@ mod tests {
         assert_eq!(release("0.6.0rc1"), Some((0, 6, 0)));
     }
 
-    // T45 (ADR 0033 §3, ADR 0034 amendment A5): 0.5.x keeps ZMQ, 0.6.x is
+    // T45 (ADR 0033 §3, ADR 0034 amendment A6): 0.5.x keeps ZMQ, 0.6.x is
     // gRPC only, and an unsupported version names no transport.
     #[test]
     fn lmcache_server_transport_follows_the_release_line() {
