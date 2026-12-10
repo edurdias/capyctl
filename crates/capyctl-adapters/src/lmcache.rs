@@ -386,11 +386,12 @@ pub const NO_USAGE_TRACKING: [(&str, &str); 1] = [("LMCACHE_TRACK_USAGE", "false
 /// `lmcache.mp.` prefix); lmcache-driven transfer leaves LMCache's default.
 /// ADR 0034 amendment A6: a gRPC-line (0.6.x) connector exports the KV cache
 /// by file descriptor unless `lmcache.mp.use_vmm_api` is stated false, and
-/// vLLM 0.35.0 refuses that beside CapyCTL's explicit KV grant.
+/// vLLM 0.35.0 refuses that beside explicit KV bytes (`explicit_kv`).
 pub fn vllm_kv_transfer_config(
     rpc_port: u16,
     transfer: TransferMode,
     transport: Option<ServerTransport>,
+    explicit_kv: bool,
 ) -> String {
     let mut mode = match transfer {
         TransferMode::EngineDriven => format!(
@@ -399,7 +400,7 @@ pub fn vllm_kv_transfer_config(
         ),
         TransferMode::LmcacheDriven => String::new(),
     };
-    if transport == Some(ServerTransport::Grpc) {
+    if transport == Some(ServerTransport::Grpc) && explicit_kv {
         mode.push_str(",\"lmcache.mp.use_vmm_api\":false");
     }
     format!(

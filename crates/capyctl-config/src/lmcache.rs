@@ -568,7 +568,7 @@ pub const RECORDED_FAILURES: &[RecordedFailure] = &[
             gpu: "NVIDIA GeForce RTX 4090 Laptop GPU",
             residency: "host_backed",
         },
-        failure: "LC13 with LMCache 0.6.0rc1: a 32,768-token hit after a wake took 33.6 s to first token against 7.7 s without LMCache, and the server's and the parked engine's memory exceeded their charges",
+        failure: "LC13 with LMCache 0.6.0rc1: a 32,000-token hit after a wake took 33.6 s to first token against 7.7 s without LMCache, and the server's and the parked engine's memory exceeded their charges",
     },
 ];
 
