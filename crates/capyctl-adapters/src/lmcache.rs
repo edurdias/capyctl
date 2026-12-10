@@ -95,7 +95,7 @@ pub struct ServerPlan {
     /// for a parking residency, which the server and the connector both
     /// render.
     pub transfer: TransferMode,
-    /// ADR 0034 amendment A5: the registered version's request transport;
+    /// ADR 0034 amendment A6: the registered version's request transport;
     /// `None` (no supported version) is never started.
     pub transport: Option<ServerTransport>,
 }
@@ -283,7 +283,7 @@ pub fn server_log_path(engine_log: &Path) -> PathBuf {
 
 /// ADR 0033 §3: the server's command. The argument vector is CapyCTL's alone:
 /// loopback request and HTTP ports, the registered version's transport (ZMQ
-/// for 0.5.x, gRPC for 0.6.x, ADR 0034 amendment A5), the pool, LRU, and an
+/// for 0.5.x, gRPC for 0.6.x, ADR 0034 amendment A6), the pool, LRU, and an
 /// eager pool (`--no-l1-use-lazy`: LMCache 0.5.6 `distributed/config.py`
 /// defines `--l1-use-lazy` as a `BooleanOptionalAction` defaulting to true, so
 /// the pool the charge covers is allocated at start only when it is negated).
@@ -314,7 +314,7 @@ pub fn render_server(
         "--port".into(),
         plan.rpc_port.to_string(),
         "--transport".into(),
-        // ADR 0034 amendment A5: ZMQ for 0.5.x, gRPC for 0.6.x.
+        // ADR 0034 amendment A6: ZMQ for 0.5.x, gRPC for 0.6.x.
         plan.transport.map_or("", ServerTransport::code).into(),
         "--http-host".into(),
         SERVER_HOST.into(),

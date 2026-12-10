@@ -516,7 +516,7 @@ impl ServerTransport {
     }
 }
 
-/// ADR 0033 §3 / ADR 0034 amendment A5: 0.5.x keeps ZMQ; 0.6.x offers gRPC
+/// ADR 0033 §3 / ADR 0034 amendment A6: 0.5.x keeps ZMQ; 0.6.x offers gRPC
 /// alone (0.6.0rc1 `multiprocess/config.py`). `None`: an unsupported version.
 pub fn server_transport(version: &str) -> Option<ServerTransport> {
     let (_, minor, _) = release(version).filter(|_| lmcache_version_supported(version))?;

@@ -196,7 +196,7 @@ pub fn check_lmcache(
             LmcacheOffReason::NotRegistered.sentence(),
         ));
     };
-    // ADR 0034 amendment A5: the launch renders the registered version's transport.
+    // ADR 0034 amendment A6: the launch renders the registered version's transport.
     let Some(transport) = server_transport(&registered.version) else {
         return Err(LmcacheCheckFailure::new(
             LmcacheOffReason::VersionUnsupported,
@@ -336,7 +336,7 @@ impl Shape<'_> {
     /// (`--host --port --transport --http-host --http-port --l1-size-gb
     /// --no-l1-use-lazy --eviction-policy LRU`, and ADR 0034 §4's
     /// `--eviction-trigger-watermark --eviction-ratio` for every launch), with
-    /// `transport` among `--transport`'s choices (ADR 0034 amendment A5). In
+    /// `transport` among `--transport`'s choices (ADR 0034 amendment A6). In
     /// 0.5.x the request, transport and HTTP options are declared in
     /// `lmcache/v1/multiprocess/config.py` and the L1 size, its eager
     /// allocation (`--no-l1-use-lazy`: `--l1-use-lazy` is a boolean option
@@ -358,7 +358,7 @@ impl Shape<'_> {
                     self.note(format!("{MP_CONFIG} declares no {option} option"));
                 }
             }
-            // ADR 0034 amendment A5: 0.6.0rc1 offers gRPC alone.
+            // ADR 0034 amendment A6: 0.6.0rc1 offers gRPC alone.
             let rendered = transport.code();
             if declares_option(&text, "--transport")
                 && !option_choices(&text, "--transport")
@@ -804,10 +804,11 @@ fn declares_option(text: &str, flag: &str) -> bool {
 /// The string choices of the `add_argument(...)` call that declares `flag`
 /// (its `choices=[...]` or `choices=(...)` keyword argument), read from
 /// Python tokens so comments and string contents declare nothing. `None`
-/// when no call declares the flag, or its choices are absent or not plain
-/// string literals.
+/// when no call or more than one declares the flag, or its choices are
+/// absent or not plain string literals.
 fn option_choices(text: &str, flag: &str) -> Option<Vec<String>> {
     let tokens = python_tokens(text);
+    let mut declared = None;
     let mut at = 0;
     while at + 1 < tokens.len() {
         at += 1;
@@ -829,10 +830,14 @@ fn option_choices(text: &str, flag: &str) -> Option<Vec<String>> {
         }
         let call = &tokens[at + 1..end.max(at + 1)];
         if names_option(call, flag) {
-            return call_choices(call);
+            // Two declarations may sit on different branches: neither is known active.
+            if declared.is_some() {
+                return None;
+            }
+            declared = Some(call);
         }
     }
-    None
+    call_choices(declared?)
 }
 
 /// Whether `flag` is a whole positional argument of the call, not a string

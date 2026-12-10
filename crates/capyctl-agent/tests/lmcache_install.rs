@@ -1428,7 +1428,7 @@ fn lmcache_060rc1_passes_with_vllm_0350_and_sglang_0523_and_refuses_dropped_salt
     }
 }
 
-// T45 (ADR 0033 §3, ADR 0034 amendment A5): the server must offer the
+// T45 (ADR 0033 §3, ADR 0034 amendment A6): the server must offer the
 // request transport CapyCTL renders for the registered version (ZMQ for
 // 0.5.x, gRPC for 0.6.x), so a mismatch is refused before any server starts.
 #[test]
@@ -1496,6 +1496,12 @@ fn lmcache_check_requires_the_transport_the_registered_version_renders() {
         "    mp_group.add_argument(\n        \"--transport\",\n        choices=(\"grpc\",),",
         "    mp_group.add_argument(\n        \"--peer-transport\",\n        \
          choices=(\"grpc\",),\n        help=\"Pairs with \"\n        \"--transport\",\n    )\n    \
+         mp_group.add_argument(\n        \"--transport\",\n        choices=(\"zmq\",),"
+    )]));
+    // Two declarations on different branches: neither is known to be the active one.
+    assert!(!offers_grpc(&[(
+        "    mp_group.add_argument(\n        \"--transport\",\n        choices=(\"grpc\",),",
+        "    if False:\n        mp_group.add_argument(\"--transport\", choices=(\"grpc\",))\n    \
          mp_group.add_argument(\n        \"--transport\",\n        choices=(\"zmq\",),"
     )]));
     // A list that only starts a longer expression is not a plain declaration.
