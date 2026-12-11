@@ -98,7 +98,8 @@ pub struct ContextFit {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// A declared context the grant provably cannot hold. The launch is not
-    /// refused here (the engine refuses it, as before); this says why.
+    /// refused here (the engine refuses it, or for vLLM
+    /// [`vllm_one_context_refusal`] does); this says why.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
     /// Amendment A14: the running requests SGLang is held to when a hybrid
@@ -885,6 +886,117 @@ pub fn bytes_per_token_for_effective(
     };
     let draft = draft_shape(&inputs)?;
     per_token_bytes(&inputs, &shape, draft.as_ref())
+}
+
+/// Model families whose `config.json` geometry is the KV vLLM allocates for
+/// every layer when the shape reads as plain full attention.
+const CERTAIN_KV_FAMILIES: &[&str] = &[
+    "llama",
+    "mistral",
+    "mixtral",
+    "qwen2",
+    "qwen2_moe",
+    "qwen3",
+    "qwen3_moe",
+    "phi3",
+];
+
+/// Arguments that change vLLM's KV layout, its length or the configuration
+/// it reads, so the checkpoint's own geometry no longer decides.
+const KV_LAYOUT_OPTIONS: &[&str] = &[
+    "--kv-cache-dtype",
+    "--max-model-len",
+    "--dtype",
+    "--quantization",
+    "--hf-overrides",
+    "--hf-config-path",
+    "--kv-cache-memory-bytes",
+    "--kv-cache-memory",
+];
+
+/// #458 (vLLM 0.35.0, found live): the refusal of a vLLM launch whose explicit
+/// KV cache grant cannot hold one request of its declared context. vLLM needs
+/// at least `context × KV bytes per token` of the grant to start, so this is
+/// a lower bound and a refusal is certain. Only a single-GPU launch of a
+/// listed family with exact full-attention geometry and a known element
+/// width is judged; anything else is left to the engine.
+pub fn vllm_one_context_refusal(
+    effective: &crate::effective::EffectiveDeployment,
+) -> Option<String> {
+    let LaunchSettings::Vllm(settings) = &effective.engine_config else {
+        return None;
+    };
+    let common = &settings.common;
+    let declared = common.context_length?;
+    let grant = u64::try_from(settings.memory.kv_cache_bytes).ok()?;
+    if settings.memory.share.is_some() || grant == 0 || effective.local_tensor_parallel() != 1 {
+        return None;
+    }
+    let args: Vec<String> = effective
+        .profile
+        .args
+        .iter()
+        .chain(settings.extra_args.iter())
+        .cloned()
+        .collect();
+    let names = option_names(&args).ok()?;
+    if KV_LAYOUT_OPTIONS.iter().any(|name| names.contains(*name)) {
+        return None;
+    }
+    let root = effective.model.resolved_path.as_deref().map(Path::new)?;
+    let config = read_model_config(root).ok()?;
+    let text = match config.get("text_config") {
+        Some(text) if text.is_object() && config.get("num_hidden_layers").is_none() => text,
+        _ => &config,
+    };
+    let family = text.get("model_type").and_then(Value::as_str)?;
+    if !CERTAIN_KV_FAMILIES.contains(&family) {
+        return None;
+    }
+    let shape = KvShape::from_config(&config).ok()?;
+    if shape.approximation.is_some() || u64::from(declared) > shape.max_position {
+        return None;
+    }
+    let explicit_kv = common
+        .kv_cache_dtype
+        .as_deref()
+        .is_some_and(|kv| !kv.eq_ignore_ascii_case("auto"));
+    // A quantized checkpoint may carry its own KV dtype, which vLLM may take.
+    let quantized = common.quantization.is_some()
+        || ["quantization_config", "compression_config"]
+            .iter()
+            .any(|key| config.get(*key).is_some_and(|v| !v.is_null()))
+        || root.join("hf_quant_config.json").exists();
+    if quantized && !explicit_kv {
+        return None;
+    }
+    let inputs = FitInputs {
+        declared: Some(declared),
+        kv_cache_bytes: settings.memory.kv_cache_bytes,
+        kv_cache_dtype: common.kv_cache_dtype.as_deref(),
+        dtype: common.dtype.as_deref(),
+        block_tokens: None,
+        reserved_blocks: 0,
+        draft: None,
+        vllm: None,
+        sglang: false,
+    };
+    let needed = shape
+        .bytes_per_token(element_bytes(&inputs, &shape).ok()?)?
+        .checked_mul(u64::from(declared))?;
+    if needed <= grant {
+        return None;
+    }
+    let as_i64 = |bytes: u64| i64::try_from(bytes).unwrap_or(i64::MAX);
+    Some(format!(
+        "{}: one {declared}-token context of this model needs {} of KV cache, and \
+         engine_config.memory.kv_cache grants {}; raise engine_config.memory.kv_cache to at \
+         least {}MiB or lower engine_config.context_length",
+        capyctl_domain::diagnostics::KV_CACHE_BELOW_ONE_CONTEXT,
+        capyctl_domain::resources::gib(as_i64(needed)),
+        capyctl_domain::resources::gib(as_i64(grant)),
+        needed.div_ceil(1 << 20),
+    ))
 }
 
 /// ADR 0008 amendment 2026-10-08: a declared drafter's directory on the

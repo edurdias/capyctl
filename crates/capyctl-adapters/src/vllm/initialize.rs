@@ -312,7 +312,7 @@ async fn launch(
                 let tail = crate::launch_failure::log_tail(log.as_deref());
                 RuntimeError::LaunchFailed(format!(
                     "{}; log tail:\n{tail}",
-                    crate::launch_failure::summary(&tail, None)
+                    crate::launch_failure::log_summary(log.as_deref(), &tail, None)
                 ))
             },
             format!(
@@ -363,7 +363,7 @@ async fn launch(
                 let tail = crate::launch_failure::log_tail(plan.engine_log.as_deref());
                 return Err(failed(RuntimeError::LaunchFailed(format!(
                     "{}; log tail:\n{tail}",
-                    crate::launch_failure::summary(&tail, None)
+                    crate::launch_failure::log_summary(plan.engine_log.as_deref(), &tail, None)
                 ))));
             }
             // Unknown is retained, never absent: the step fails but says why.
