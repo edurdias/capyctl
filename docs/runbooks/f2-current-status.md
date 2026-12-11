@@ -1,5 +1,263 @@
 # Current implementation and launch status
 
+## SGLang 1.0.0 verified — 2026-12-10 (branch `live/certify-sglang100`)
+
+Owner decision 2026-12-10: SGLang 1.0.0 enters `VERIFIED` for chat with deep
+and host-backed parking (ADR 0018 amendment A9).
+
+**Live, one discrete-GPU machine (NVIDIA GeForce RTX 4090 Laptop GPU, 16 GiB,
+64 GiB RAM, driver 620.70.10), standalone, Qwen3-4B at 32,768 tokens, SGLang
+1.0.0 without LMCache, on the published 0.3.0 binary (`75da757c`):**
+
+- `P3-sglang100`: **pass** (register, ready, collected and streamed chat, deep
+  park and wake with a passing canary, verified stop).
+- `P3-cycles-sglang100-deep`: **pass**. Three park and wake cycles on one
+  launch, the engine process unchanged, a correct answer and a passing canary
+  after each wake (park 1.1 s, wake 3.1 s). Requests to the engine listener
+  without keys got HTTP 401 on six routes, the memory controls included.
+  Resolved arguments: `allow_local_media_files=False`, `kda_dwdp_size=None`.
+- `P3-cycles-sglang100-host-backed`: **pass**, the same checks with
+  host-backed parking (park 5.2 s, wake 3.1 s). The parked limit was raised to
+  20 GiB for this row; the default (25 % of RAM, 15.3 GiB) is below this
+  model's host-backed parked charge (#456).
+
+**Changed:**
+
+- `VERIFIED` gains SGLang 1.0.0; the engines and install guides list it as
+  verified.
+- Live harness (`scripts/live/v020/rows/engines.py`): rows
+  `P3-cycles-sglang100-deep` and `P3-cycles-sglang100-host-backed`. They find
+  the engine listener from the owned processes' sockets and never read keys.
+
+Still owed for SGLang 1.0.0: W8 gauges, OTLP tracing OT1–OT11, EM1–EM9,
+`P3-decisions-sglang100`, LMCache rows and unified-memory `aarch64`. CPU and
+Fake-engine tests are not qualification.
+
+## A vLLM KV cache grant below one full context is refused or named — 2026-12-10 (branch `fix/kv-grant-below-one-context`)
+
+Fixes [#458](https://github.com/edurdias/capyctl/issues/458): with vLLM 0.35.0
+and a declared 32,768-token context, a deployment with a 4 GiB
+`engine_config.memory.kv_cache` was accepted, placed and launched; vLLM then
+exited at start with `4.5 GiB KV cache is needed, which is larger than the
+available KV cache memory (3.99 GiB)`, and CapyCTL reported a generic start
+failure (ADR 0014 §5).
+
+- **Refused before launch (standalone, `capyctl-config`,
+  `capyctl-controller`).** `context_fit::vllm_one_context_refusal` computes
+  what one declared context needs from the checkpoint's `config.json`
+  (layers, KV heads, head dimension, KV element width) and refuses the
+  embedded vLLM launch with the new closed code `kv_cache_below_one_context`
+  when the grant certainly cannot hold it. It judges only a single-GPU launch
+  of a listed dense family (Llama, Mistral, Mixtral, Qwen2, Qwen3 and their
+  MoE variants, Phi-3) whose shape reads as plain full attention, at a known
+  element width. Sliding-window, hybrid, multi-head latent attention and
+  unlisted families are not judged. Nor are quantized checkpoints whose KV
+  dtype is left to the engine, or launches whose arguments change the KV
+  layout, its length or the configuration vLLM reads. The draft model's KV is
+  left out, so the bound stays a lower bound. The message names the size one
+  context needs and `engine_config.memory.kv_cache`.
+- **The start failure names `kv_cache` (`capyctl-adapters`,
+  `capyctl-domain`).** When vLLM's own refusal ends a start (an enrolled host,
+  or a geometry CapyCTL does not judge), the launch failure summary quotes
+  vLLM's two sizes and names `engine_config.memory.kv_cache`
+  under the same closed code, which status classifies with its hint. The line
+  is also found when vLLM's traceback pushes it out of the 20-line tail. Only
+  the two numbers are taken from the engine's line. SGLang and llama.cpp
+  equivalents are not covered.
+- **Documentation.** The [error codes reference](../guide/errors.md) lists
+  `kv_cache_below_one_context`.
+
+Tests, each failing before the change and passing after:
+
+- `a_kv_grant_below_one_declared_context_is_refused_for_vllm` and
+  `an_uncertain_kv_geometry_is_never_refused` in
+  `crates/capyctl-adapters/tests/context_fit.rs` (Qwen3-4B geometry: 4 GiB
+  refused, 4800 MiB and an fp8 KV cache not; sliding-window, hybrid, latent,
+  unlisted and quantized configurations, host-fixed `--kv-cache-dtype` and
+  `--hf-overrides`, and an undeclared context never refused);
+- `a_kv_grant_below_one_declared_context_is_refused_before_launch` in
+  `crates/capyctl-controller/src/engine_bindings/tests.rs` (the embedded vLLM
+  spec is refused with the closed code, and builds at 4800 MiB);
+- `a_vllm_kv_shortfall_names_kv_cache` in
+  `crates/capyctl-adapters/src/launch_failure.rs` (vLLM 0.35.0's line quoted
+  by its sizes, kept when summarized again by a host, found beyond the tail,
+  and unrecognized sizes never quoted).
+
+CPU and Fake-engine tests are not qualification. Live check still owed: on a
+16 GiB discrete GPU with vLLM 0.35.0 and Qwen3-4B at `context_length: 32768`,
+start with `kv_cache: 4GiB` (standalone: refused before the engine runs; an
+enrolled host: the start failure names `kv_cache`), then with `4800MiB`, which
+must start and serve a request.
+
+## LMCache first starts fit the managed limit; memory refusals name their figures — 2026-12-10 (branch `fix/lmcache-admission-and-memory-refusals`)
+
+Fixes #456 and #457, found during the live vLLM 0.35.0 / LMCache 0.6.0rc1
+rows on a discrete-GPU machine (one 16 GiB card, 64 GiB of RAM; ADR 0034,
+"Live rows on 2026-12-09", "Found on the way, not changed here").
+
+- **Solo first start with LMCache (#456, part 1).** An unmeasured first start
+  whose placeholder does not fit beside its LMCache charge used to reserve the
+  whole managed limit for the engine and the LMCache charge on top, so it was
+  refused by construction (`needs 39.9 GiB of system memory, above its whole
+  30.6 GiB limit`). The engine now reserves the limit less the LMCache charge
+  on that domain, so the pair is the whole limit (owner decision 2026-09-23,
+  ADR 0033 §6). The rule is applied wherever the solo first start is judged:
+  placement and its preview (the prospective charge), the accepted start (the
+  charge frozen with its binding) and `status` (`startup.host_bytes`). When
+  even the steady footprint cannot fit beside the LMCache charge, the start is
+  refused as above its whole limit, as before.
+- **Parked limit with `host_backed` and LMCache (#456, part 2).** The derived
+  `parked_limit` stays a quarter of host memory: ADR 0025 §1 and its
+  amendment of 2026-10-06 fix that default as an owner decision, and nothing
+  in SPEC §7 or ADR 0033/0034 sizes it for the LMCache server. Instead, the
+  refusal now names the setting and the value that holds the park (below).
+  Not changed, for the owner: the default residency (SPEC §6.2, "host_backed
+  when its weights copy plus the engine's host overhead fits the system
+  domain's parked room") does not count the LMCache server that stays charged
+  while parked, so a deployment that states no residency can still get
+  `host_backed` and then fail every park on default limits.
+- **Memory refusals name their figures (#457).** A park refused by the parked
+  limit (`park_parked_capacity`, `ResourceError::CategoryLimit`) now gives the
+  host, the domain, the need, what other parked instances hold, the limit, and
+  the setting with the smallest value that holds it, e.g. `host local needs
+  24.5 GiB of system memory parked, above its whole 15.3 GiB parked limit
+  (raise host.resource_policy.memory.system.parked_limit to at least
+  25078MiB)`; on an enrolled host the domain's own `parked_limit`, on a card
+  that its limit is derived. The host-KV limit reads the same way. A capacity
+  refusal now says how much of the need is LMCache's (`needs 15.0 GiB of gpu0
+  memory (512 MiB of it for LMCache), above its whole 14.7 GiB limit`), and
+  on an enrolled host names `system memory` rather than the raw ledger key
+  `host/<n>:<host>/domain/system`. The admission rules are unchanged; only the
+  words are new (SPEC §14).
+- **Documentation.** The [errors reference](../guide/errors.md) and the
+  [standalone parked limit](../operations/configuration.md#standalone-parked-limit)
+  quote the new texts.
+
+Tests, each failing before the change and passing after:
+
+- `a_solo_first_start_leaves_its_lmcache_charge_room_under_the_limit` in
+  `crates/capyctl-store/src/ordinary_lifecycle/lmcache_tests.rs` (T45 T14 T23);
+- `a_park_refused_at_the_default_parked_limit_is_admitted_when_it_is_raised`
+  in `crates/capyctl-store/src/ordinary_lifecycle/park_tests.rs` (extended to
+  assert the refusal's words);
+- `a_category_refusal_names_the_limit_and_its_setting` in
+  `crates/capyctl-scheduler/tests/resource_properties.rs` (T23 T26, with the
+  live row's 24.49 GiB against 15.31 GiB);
+- `a_need_above_the_whole_limit_names_the_setting_and_no_eviction_helps` in
+  `crates/capyctl-scheduler/src/placement.rs` (the enrolled host's domain and
+  the LMCache device allowance on a 16 GiB card).
+
+CPU and Fake-engine tests are not qualification. Live check still owed: on
+the 16 GiB discrete-GPU machine with default memory limits, start the vLLM
+0.35.0 / LMCache 0.6.0rc1 `host_backed` deployment for the first time and
+confirm it is admitted with engine and LMCache charges summing to the managed
+limit; then park it and confirm the refusal names
+`host.resource_policy.memory.system.parked_limit` with a value that, once
+set, admits the park.
+
+## LMCache option check refuses a guarded declaration — 2026-12-10 (branch `fix/lmcache-option-guard`)
+
+Fixes issue #464, the known limit recorded in ADR 0034 amendment A6 (owner
+decision 2026-12-10, on merging #461). The LMCache source-shape check
+(`crates/capyctl-agent/src/lmcache_install.rs`, `option_choices`) reads the
+one `add_argument` call that names `--transport` (or
+`--supported-transfer-mode`) and its literal `choices` from
+`lmcache/v1/multiprocess/config.py` without evaluating the code, so a
+declaration behind a condition that is false at run time read as offered and
+the server failed at start instead of being refused at admission.
+
+- The tokenizer now records where each logical line starts and its
+  indentation. A declaration counts only when its call is a whole statement
+  (`a.b.add_argument(...)` alone on its logical line) whose enclosing blocks
+  are only `def` or `class` bodies. One nested under `if`, `else`, `try`,
+  `with` or a loop, on a one-line `if ...:`, or inside an expression reads as
+  undeclared and fails closed, as an unreadable declaration already did
+  (`check_failed`: "declares no --transport option with choice ...").
+- [ADR 0034](../design/adr/0034-lmcache-by-default.md) amendment A6's
+  known-limit note is updated in place.
+
+Tests: `lmcache_check_refuses_a_transport_declared_under_a_condition` (T45)
+in `crates/capyctl-agent/tests/lmcache_install.rs` fails before the change
+(an `if HAS_GRPC:` declaration read as offered) and passes after; it also
+covers `try`/`else`, a loop, `with`, an expression statement, a completed
+block before the declaration, a line continuation, a guarded declaration of
+another option, and the released 0.5.6, 0.5.7, 0.5.8 and 0.6.0rc1 fixtures
+for both engines and both transfer modes. The existing 31 LMCache install
+tests pass. CPU and Fake-engine tests are not qualification; no live check is
+needed beyond the existing LMCache rows, since the released declarations read
+as before.
+
+## vLLM 0.35.0 verified; LMCache 0.6.x transport fixed; first 0.6.0rc1 live row failed — 2026-12-09 (branch `live/certify-vllm035-lmcache060rc1`)
+
+Owner decisions 2026-12-09: vLLM 0.35.0 enters `VERIFIED` on the passing
+`P3-vllm035` row (ADR 0018 amendment A8); the LMCache rows on the 16 GiB
+laptop run with a KV grant below 5 GiB (ADR 0034 amendment A6).
+
+**Live, one discrete-GPU machine (NVIDIA GeForce RTX 4090 Laptop GPU, 16 GiB,
+64 GiB RAM, driver 620.70.10), standalone, Qwen3-4B at 32,768 tokens:**
+
+- `P3-vllm035` (vLLM 0.35.0, LMCache off): **pass**, twice: on a 0.2
+  release-branch build (`93ddce55`) and on the published 0.3.0 binary
+  (`75da757c`). Register, ready, collected and streamed chat, deep park and
+  wake with a passing canary, verified stop.
+- LC13 (vLLM 0.35.0 with LMCache 0.6.0rc1, `host_backed`, KV grant 4,800 MiB,
+  on a build of this change): **fail**. Answers matched the LMCache-off
+  reference, each of five wakes hit all 32,000 stored tokens, salts stayed
+  apart and wake took 2.13 s against 2.11 s. First token after a wake with a
+  32,000-token hit took 33.6 s against 7.7 s without LMCache (bound: 0.25
+  times), the server's resident memory reached 9.31 GiB against a 9.25 GiB
+  charge, and the parked engine held 13.6 to 19.8 GiB against 11.5 GiB
+  without LMCache. LC14, LC15 and LC16 did not run to a verdict.
+
+**Changed:**
+
+- `VERIFIED` gains vLLM 0.35.0. `RECORDED_FAILURES` gains vLLM 0.35.0 /
+  `qwen3` / NVIDIA GeForce RTX 4090 Laptop GPU / `host_backed`.
+  `QUALIFIED_PARKING` stays empty.
+- LMCache 0.6.x offers only the gRPC request transport; CapyCTL rendered
+  `--transport zmq` for every server, so every 0.6.x launch failed at server
+  start (0.3.0 has this fault; the 0.6.0rc1 audit of amendment A5 missed it).
+  `server_transport` now gives `zmq` for 0.5.x, with unchanged bytes, and
+  `grpc` for 0.6.x; the server plan carries it from the registered version,
+  and the source-shape check, which runs when engines are listed and before
+  each launch, refuses an installation whose `--transport` choices lack it or
+  whose installed LMCache has moved to the other line since registration.
+- For the gRPC line the vLLM connector configuration states
+  `"lmcache.mp.use_vmm_api": false` whenever the launch states explicit KV
+  bytes. Without it vLLM 0.35.0 refuses the connector beside that grant. A
+  fraction-only launch keeps LMCache's default.
+- Live harness (`scripts/live/v020`): optional `KV_CACHE_GRANT`,
+  `SYSTEM_MANAGED_LIMIT`, `SYSTEM_FREE_RESERVE` and `SYSTEM_PARKED_LIMIT` in
+  the engines file, with or without setup, each recorded in evidence (the KV
+  grant replaces only the default, never a grant a row states); a refused park fails its row at
+  once instead of spending the row's budget; `remote.sh` no longer stops on an
+  unbound variable when it cleans up after a refused preflight; the
+  startup smoke helper (`release_pins.verify_lmcache_startup`) picks gRPC for
+  a 0.6.x environment, though `setup.sh` itself provisions and smokes only
+  0.5.8.
+
+**Tests:** `lmcache_server_transport_follows_the_release_line`, the server
+argument and connector configuration tests in
+`crates/capyctl-adapters/tests/lmcache.rs`, the `--transport` choice
+mutations in `crates/capyctl-agent/tests/lmcache_install.rs`, the table tests
+in `crates/capyctl-config`, and the 178 harness unit tests under
+`scripts/live/v020`.
+
+**Not changed here, found live (ADR 0034 amendment A6 lists them):** an
+unmeasured whole-host first start cannot be admitted with LMCache on; the
+derived `parked_limit` cannot hold one `host_backed` 8 GB checkpoint with the
+default pool on a 64 GiB host, and its refusal names no domain or limit; a
+card-limit refusal does not name LMCache's device allowance; a KV grant too
+small for one context is accepted and fails in the engine. Filed as #456
+(limits), #457 (refusal texts) and #458 (KV grant); #459 tracks the failed
+LMCache 0.6.0rc1 row.
+
+CPU and Fake-engine tests are not qualification. One row on one discrete GPU
+is the basis for the vLLM 0.35.0 `VERIFIED` entry; the rest of the ADR 0018 A6
+checklist is owed. LMCache 0.6.x has no certified combination; LC14–LC18, the
+SGLang arm and every unified-memory row are owed, and the slow hit after a
+wake is not explained.
+
 ## 0.3.1 preparation: documentation patch for the 0.3 line — 2026-12-09 (branch `release/prepare-0.3.1`)
 
 0.3.0 was published on 2026-12-09 from `75da757c`. The guides for its features
