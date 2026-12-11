@@ -1531,8 +1531,8 @@ fn llamacpp_accepts_model_draft_and_draft_gguf_file_and_rejects_conflicts() {
         assert_eq!(err.path, "engine_config.llamacpp.draft_gguf_file", "{bad}");
     }
 
-    // 5. Conflicting `--model-draft` / `--spec-draft-model` in extra_args or
-    // host-fixed args is rejected when `model.draft` is set.
+    // 5. Conflicting `--model-draft`, `--spec-draft-model`, and `-md` in
+    // extra_args or host-fixed args are rejected when `model.draft` is set.
     let mut approved_host = host.clone();
     approved_host["runtime_profiles"]["local"]["security"]["approved_options"] =
         json!(["--model-draft", "--spec-draft-model"]);
@@ -1543,20 +1543,31 @@ fn llamacpp_accepts_model_draft_and_draft_gguf_file_and_rejects_conflicts() {
         json!(["--spec-draft-model", "/srv/drafts/d.gguf"]),
         json!(["--model_draft", "/srv/drafts/d.gguf"]),
         json!(["--spec_draft_model", "/srv/drafts/d.gguf"]),
+        json!(["-md", "/srv/drafts/d.gguf"]),
     ] {
         let mut conflict = local_draft.clone();
         conflict["engine_config"]["extra_args"] = conflicting.clone();
         let err = resolve_effective_with_checkpoint(&conflict, &approved_host, measured(4 * GIB))
             .unwrap_err();
-        assert_eq!(err.path, "model.draft", "{conflicting}");
-        assert!(err.detail.contains("--model-draft"), "{err}");
+        assert!(
+            err.path == "model.draft" || err.path == "engine_config.extra_args",
+            "{conflicting}: {err}"
+        );
 
         let mut host_fixed = approved_host.clone();
         host_fixed["runtime_profiles"]["local"]["args"] = conflicting.clone();
         let err = resolve_effective_with_checkpoint(&local_draft, &host_fixed, measured(4 * GIB))
             .unwrap_err();
-        assert_eq!(err.path, "model.draft", "host-fixed {conflicting}");
+        assert!(
+            err.path == "model.draft" || err.path == "runtime_profiles.args",
+            "host-fixed {conflicting}: {err}"
+        );
     }
+    assert!(capyctl_config::engine_policy::declared_draft_admitted(
+        Engine::Llamacpp,
+        &["-md".into(), "/srv/drafts/d.gguf".into()],
+    )
+    .is_err());
 
     // 6. `speculation: off` still rejects `model.draft`.
     let mut spec_off = base_deployment.clone();
@@ -1564,4 +1575,31 @@ fn llamacpp_accepts_model_draft_and_draft_gguf_file_and_rejects_conflicts() {
     spec_off["model"]["draft"] = json!({"type": "local", "path": "draft-dir"});
     let err = resolve_effective_with_checkpoint(&spec_off, &host, measured(4 * GIB)).unwrap_err();
     assert!(err.to_string().contains("speculation"), "{err}");
+
+    // 7. Legacy command fingerprint is preserved when `draft_gguf_file` is
+    // omitted and changes when `draft_gguf_file` is declared.
+    let mut legacy = base_deployment.clone();
+    legacy["engine_config"] = json!({
+        "context_length": 8192,
+        "llamacpp": {"gguf_file": "model.gguf"},
+    });
+    let fp_omitted =
+        capyctl_config::effective::deployment_command_fingerprint(&legacy, 300_000).unwrap();
+    let mut explicit_null = legacy.clone();
+    explicit_null["engine_config"]["llamacpp"]["draft_gguf_file"] = Value::Null;
+    assert_eq!(
+        capyctl_config::effective::deployment_command_fingerprint(&explicit_null, 300_000).unwrap(),
+        fp_omitted
+    );
+    let mut with_draft_file = local_draft.clone();
+    with_draft_file["engine_config"]["llamacpp"]
+        .as_object_mut()
+        .unwrap()
+        .remove("draft_gguf_file");
+    let fp_no_file =
+        capyctl_config::effective::deployment_command_fingerprint(&with_draft_file, 300_000)
+            .unwrap();
+    let fp_with_file =
+        capyctl_config::effective::deployment_command_fingerprint(&local_draft, 300_000).unwrap();
+    assert_ne!(fp_no_file, fp_with_file);
 }

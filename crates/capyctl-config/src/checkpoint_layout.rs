@@ -219,34 +219,46 @@ const NAMED_CANDIDATES: usize = 8;
 /// checkpoint's layout is read. Refusals name the candidates, relative to
 /// the checkpoint.
 pub fn pick_gguf(root: &Path, gguf_file: Option<&str>) -> Result<GgufPick, String> {
-    pick_gguf_in(
-        root,
+    let candidates = gguf_candidates(root)?;
+    choose_gguf_candidate(
+        &candidates,
         gguf_file,
         "checkpoint",
         "engine_config.llamacpp.gguf_file",
     )
 }
 
-/// The draft GGUF to render as `--model-draft` from `model.draft` at `root`.
-/// With `draft_gguf_file` (`engine_config.llamacpp.draft_gguf_file`) it picks
-/// that file (or first shard of a split set); without, `model.draft` must hold
-/// exactly one non-projector GGUF model (or one complete split set).
+/// The draft GGUF to render as `--model-draft` from `model.draft` at `root`,
+/// confined to `root`.
 pub fn pick_draft_gguf(root: &Path, draft_gguf_file: Option<&str>) -> Result<GgufPick, String> {
-    pick_gguf_in(
-        root,
+    pick_draft_gguf_confined(root, root, draft_gguf_file)
+}
+
+/// The draft GGUF to render as `--model-draft` from `model.draft` at
+/// `draft_dir`, walking only confined entries (skipping dot-prefixed entries,
+/// rejecting directory symlinks and any symlink escaping `confinement_root`
+/// when `draft_dir` lies under it, or escaping `draft_dir` otherwise).
+/// Supports nested relative paths up to `MAX_DRAFT_DEPTH` for multi-file repos.
+pub fn pick_draft_gguf_confined(
+    confinement_root: &Path,
+    draft_dir: &Path,
+    draft_gguf_file: Option<&str>,
+) -> Result<GgufPick, String> {
+    let candidates = confined_draft_gguf_candidates(confinement_root, draft_dir)?;
+    choose_gguf_candidate(
+        &candidates,
         draft_gguf_file,
         "draft model",
         "engine_config.llamacpp.draft_gguf_file",
     )
 }
 
-fn pick_gguf_in(
-    root: &Path,
+fn choose_gguf_candidate(
+    candidates: &[GgufCandidate],
     gguf_file: Option<&str>,
     label: &str,
     field: &str,
 ) -> Result<GgufPick, String> {
-    let candidates = gguf_candidates(root)?;
     let chosen = match gguf_file {
         Some(value) => {
             let wanted = crate::llamacpp::checkpoint_file(value)?;
@@ -267,7 +279,7 @@ fn pick_gguf_in(
                 return Err(format!("`{value}` is not a GGUF model file in the {label}"));
             }
         }
-        None => match candidates.as_slice() {
+        None => match candidates {
             [] => {
                 return Err(format!(
                     "the {label} holds no GGUF model file (a `.gguf` that is not a \
@@ -335,10 +347,118 @@ pub(crate) fn shard_of(name: &str) -> Option<(&str, u32, u32)> {
     (index >= 1 && index <= total).then_some((prefix, index, total))
 }
 
+const MAX_DRAFT_DEPTH: usize = 16;
+const MAX_DRAFT_DIRECTORIES: usize = 1_024;
+const MAX_DRAFT_FILES: usize = 65_536;
+
 fn gguf_candidates(root: &Path) -> Result<Vec<GgufCandidate>, String> {
     let mut files = Vec::new();
     collect_gguf(root, Path::new(""), 1, &mut files)
         .ok_or("the checkpoint directory cannot be read")?;
+    Ok(candidates_from_files(files))
+}
+
+fn confined_draft_gguf_candidates(
+    confinement_root: &Path,
+    draft_dir: &Path,
+) -> Result<Vec<GgufCandidate>, String> {
+    let canonical_draft =
+        std::fs::canonicalize(draft_dir).map_err(|_| "the draft model directory cannot be read")?;
+    if !std::fs::metadata(&canonical_draft).is_ok_and(|m| m.is_dir()) {
+        return Err("the draft model directory cannot be read".into());
+    }
+    let boundary = std::fs::canonicalize(confinement_root)
+        .ok()
+        .filter(|root| canonical_draft.starts_with(root))
+        .unwrap_or_else(|| canonical_draft.clone());
+    let mut files = Vec::new();
+    let mut dirs = 0usize;
+    let mut entries = 0usize;
+    collect_confined_gguf(
+        &boundary,
+        &canonical_draft,
+        Path::new(""),
+        0,
+        &mut dirs,
+        &mut entries,
+        &mut files,
+    )?;
+    Ok(candidates_from_files(files))
+}
+
+fn collect_confined_gguf(
+    boundary: &Path,
+    root: &Path,
+    relative: &Path,
+    depth: usize,
+    dirs: &mut usize,
+    entries: &mut usize,
+    files: &mut Vec<PathBuf>,
+) -> Result<(), String> {
+    if depth > MAX_DRAFT_DEPTH {
+        return Err("the draft model directory exceeds the maximum depth".into());
+    }
+    let dir_entries = std::fs::read_dir(root.join(relative))
+        .map_err(|_| "the draft model directory cannot be read".to_owned())?;
+    for entry in dir_entries {
+        let entry = entry.map_err(|_| "the draft model directory cannot be read".to_owned())?;
+        let name = entry.file_name();
+        // Match checkpoint.rs: dot-prefixed entries are tool metadata, never
+        // part of a checkpoint or draft model.
+        if name.as_encoded_bytes().first() == Some(&b'.') {
+            continue;
+        }
+        let rel_path = relative.join(&name);
+        let full_path = root.join(&rel_path);
+        let meta = std::fs::symlink_metadata(&full_path)
+            .map_err(|_| "the draft model directory cannot be read".to_owned())?;
+        let ft = meta.file_type();
+        if ft.is_dir() {
+            *dirs += 1;
+            if *dirs > MAX_DRAFT_DIRECTORIES {
+                return Err("the draft model directory has too many subdirectories".into());
+            }
+            collect_confined_gguf(boundary, root, &rel_path, depth + 1, dirs, entries, files)?;
+        } else if ft.is_file() {
+            *entries += 1;
+            if *entries > MAX_DRAFT_FILES {
+                return Err("the draft model directory has too many files".into());
+            }
+            if name
+                .to_str()
+                .is_some_and(|n| n.to_ascii_lowercase().ends_with(".gguf"))
+            {
+                files.push(rel_path);
+            }
+        } else if ft.is_symlink() {
+            // Follow only regular-file symlinks whose canonical target stays
+            // inside the confinement boundary (matching HF blob links under
+            // the store); reject directory symlinks and escaping/dangling links.
+            let target = std::fs::canonicalize(&full_path)
+                .map_err(|_| "the draft model contains an unsafe symbolic link".to_owned())?;
+            if !target.starts_with(boundary)
+                || !std::fs::metadata(&target).is_ok_and(|m| m.is_file())
+            {
+                return Err("the draft model contains an unsafe symbolic link".into());
+            }
+            *entries += 1;
+            if *entries > MAX_DRAFT_FILES {
+                return Err("the draft model directory has too many files".into());
+            }
+            if name
+                .to_str()
+                .is_some_and(|n| n.to_ascii_lowercase().ends_with(".gguf"))
+            {
+                files.push(rel_path);
+            }
+        } else {
+            return Err("the draft model contains an unsafe file".into());
+        }
+    }
+    Ok(())
+}
+
+fn candidates_from_files(mut files: Vec<PathBuf>) -> Vec<GgufCandidate> {
     files.sort();
     let mut candidates = Vec::new();
     let mut splits: BTreeMap<(PathBuf, String, u32), BTreeMap<u32, PathBuf>> = BTreeMap::new();
@@ -375,7 +495,7 @@ fn gguf_candidates(root: &Path) -> Result<Vec<GgufCandidate>, String> {
         });
     }
     candidates.sort_by(|a, b| a.first.cmp(&b.first));
-    Ok(candidates)
+    candidates
 }
 
 /// The `.gguf` regular files under `root.join(relative)`, `depth` levels

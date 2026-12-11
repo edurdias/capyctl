@@ -1179,7 +1179,12 @@ impl NativeHostExecution {
                         &location.checkpoint,
                         location.allows_weight_narrowing,
                     )?;
-                    let weights = with_drafter(&checkpoints, &location, size.weights_bytes)?;
+                    let (weights, total_bytes) = with_drafter(
+                        &checkpoints,
+                        &location,
+                        size.weights_bytes,
+                        size.total_bytes,
+                    )?;
                     crate::checkpoint::log_weight_sizing(
                         documents.deployment["name"].as_str().unwrap_or_default(),
                         weights,
@@ -1206,6 +1211,7 @@ impl NativeHostExecution {
                     Ok::<_, CheckpointError>((
                         size,
                         weights,
+                        total_bytes,
                         location.model_type(),
                         basis,
                         excluded_weight_files_json,
@@ -1218,6 +1224,7 @@ impl NativeHostExecution {
                     Ok((
                         size,
                         weights_bytes,
+                        total_bytes,
                         model_type,
                         (kv_bytes_per_token, pool_context_tokens),
                         excluded_weight_files_json,
@@ -1226,7 +1233,7 @@ impl NativeHostExecution {
                         state: "sized".into(),
                         weights_bytes,
                         file_count: size.file_count,
-                        total_bytes: size.total_bytes,
+                        total_bytes,
                         model_type: model_type.unwrap_or_default(),
                         kv_bytes_per_token,
                         pool_context_tokens,
@@ -1246,8 +1253,12 @@ impl NativeHostExecution {
                         location.trustable_declaration.as_deref(),
                         location.allows_weight_narrowing,
                     )?;
-                    let weights =
-                        with_drafter(&checkpoints, &location, verified.manifest.weights_bytes)?;
+                    let (weights, total_bytes) = with_drafter(
+                        &checkpoints,
+                        &location,
+                        verified.manifest.weights_bytes,
+                        verified.manifest.total_bytes,
+                    )?;
                     crate::checkpoint::log_weight_sizing(
                         documents.deployment["name"].as_str().unwrap_or_default(),
                         weights,
@@ -1287,6 +1298,7 @@ impl NativeHostExecution {
                     Ok::<_, CheckpointError>((
                         verified,
                         weights,
+                        total_bytes,
                         state_slot_bytes,
                         layout,
                         tables,
@@ -1307,6 +1319,7 @@ impl NativeHostExecution {
                     Ok((
                         verified,
                         weights_bytes,
+                        total_bytes,
                         state_slot_bytes,
                         layout,
                         tables,
@@ -1327,7 +1340,7 @@ impl NativeHostExecution {
                             digest: manifest.digest,
                             weights_bytes,
                             file_count: manifest.entries.len() as u64,
-                            total_bytes: manifest.total_bytes,
+                            total_bytes,
                             reason: String::new(),
                             full_rehash: verified.full_rehash,
                             state_slot_bytes,
@@ -3787,17 +3800,23 @@ fn device_domains(document: &serde_json::Value) -> std::collections::BTreeMap<St
         .collect()
 }
 
-/// ADR 0014 §5 amendment A6: a checkpoint's weights plus those of the draft
-/// model its launch loads beside it.
+/// ADR 0014 §5 amendment A6: a checkpoint's weights and total bytes plus those
+/// of the draft model its launch loads beside it.
 fn with_drafter(
     checkpoints: &crate::checkpoint::CheckpointVerifier,
     location: &capyctl_config::effective::CheckpointLocation,
     weights: i64,
-) -> Result<i64, CheckpointError> {
-    checkpoints
-        .drafter_weights(location.drafter.as_ref())?
+    total_bytes: u64,
+) -> Result<(i64, u64), CheckpointError> {
+    let drafter = checkpoints.drafter_size(location.drafter.as_ref())?;
+    let weights = drafter
+        .weights_bytes
         .checked_add(weights)
-        .ok_or(CheckpointError::TooLarge)
+        .ok_or(CheckpointError::TooLarge)?;
+    let total_bytes = total_bytes
+        .checked_add(drafter.total_bytes)
+        .ok_or(CheckpointError::TooLarge)?;
+    Ok((weights, total_bytes))
 }
 
 /// The deployment and this host's documents a digest request was located
@@ -4895,6 +4914,72 @@ mod tests {
                 verifies,
                 "{weights}"
             );
+        }
+    }
+
+    // Issue #474: remote DigestCheckpoint (`sized` and `computed`) for
+    // llama.cpp with `model.draft` must include the draft GGUF's total_bytes
+    // alongside weights_bytes and pass protocol wire validation.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn digest_checkpoint_llamacpp_with_model_draft_passes_wire_validation() {
+        let root = directory();
+        let identity_dir = directory();
+        let models = root.path().join("models");
+        let (executor, mut deployment, policy) =
+            checkpoint_fixture_with(root.path(), identity_dir.path(), |document| {
+                let profile = &mut document["runtime_profiles"]["local"];
+                profile["engine"] = serde_json::json!("llamacpp");
+                profile["executable"] = serde_json::json!("/opt/llama.cpp/bin/llama-server");
+                profile["build_fingerprint"] = serde_json::json!("1.1.0+test");
+                profile["args"] = serde_json::json!([]);
+                profile["security"]["deep_park"] = serde_json::json!("disabled");
+            });
+        // Replace toy checkpoint files with a single target GGUF, and add a
+        // larger declared draft GGUF directory.
+        let toy = models.join("toy");
+        for entry in std::fs::read_dir(&toy).unwrap() {
+            let _ = std::fs::remove_file(entry.unwrap().path());
+        }
+        std::fs::write(toy.join("target.gguf"), vec![b'T'; 64]).unwrap();
+        let draft_dir = models.join("llamacpp-draft");
+        std::fs::create_dir_all(&draft_dir).unwrap();
+        std::fs::write(draft_dir.join("drafter.gguf"), vec![b'D'; 4096]).unwrap();
+
+        deployment["residency"] = serde_json::json!("restart_only");
+        deployment["model"]["draft"] = serde_json::json!({
+            "type": "local",
+            "path": draft_dir,
+        });
+        deployment["engine_config"] = serde_json::json!({
+            "context_length": 8192,
+            "memory": {"kv_cache": "1GiB"},
+        });
+
+        for size_only in [true, false] {
+            let mut command = MemberCommand {
+                identity: checkpoint_identity("digest-llamacpp-draft", "checkpoint"),
+                action: MemberAction::DigestCheckpoint(DigestCheckpointPlan {
+                    size_only,
+                    deployment_config: deployment.to_string(),
+                    host_policy_fingerprint: policy.clone(),
+                    expected_digest: None,
+                }),
+            };
+            command.identity.payload_digest = command.canonical_digest();
+            let result = executor.execute(1, command.clone()).await.unwrap();
+            capyctl_protocol::execution::validate_result(&command, &result).unwrap_or_else(|err| {
+                panic!("llamacpp size_only={size_only} failed wire validation: {err:?}")
+            });
+            let evidence = result.checkpoint.unwrap();
+            assert_eq!(evidence.weights_bytes, 64 + 4096);
+            assert_eq!(evidence.total_bytes, 64 + 4096);
+            if size_only {
+                assert_eq!(evidence.state, "sized");
+                assert!(evidence.gguf.is_none());
+            } else {
+                assert_eq!(evidence.state, "computed");
+                assert_eq!(evidence.gguf.unwrap().weights_bytes, 64 + 4096);
+            }
         }
     }
 

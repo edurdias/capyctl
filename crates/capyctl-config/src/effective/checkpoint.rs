@@ -252,6 +252,10 @@ impl EffectiveDeployment {
                 .as_ref()
                 .and_then(|draft| draft.resolved_path.as_deref())
                 .map(PathBuf::from),
+            self.model
+                .draft
+                .as_ref()
+                .map(|draft| draft.store(&self.host).to_path_buf()),
             settings.draft_gguf_file.clone(),
         );
         Some(crate::context_fit::llamacpp::measure(
@@ -313,6 +317,13 @@ pub fn checkpoint_location(
                     .as_ref()
                     .and_then(|draft| draft.resolved_path.as_deref())
                     .map(PathBuf::from),
+                model.draft.as_ref().map(|draft| {
+                    if matches!(draft.source, ModelSource::Local { .. }) {
+                        store.clone()
+                    } else {
+                        sources.root(&store).to_path_buf()
+                    }
+                }),
                 named("draft_gguf_file"),
             )
         });

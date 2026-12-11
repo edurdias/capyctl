@@ -590,6 +590,37 @@ impl CheckpointVerifier {
         Ok((size, walked))
     }
 
+    /// ADR 0014 §5 amendment A6 (found live 2026-10-02): the weight and total
+    /// bytes of the draft model a launch loads beside its checkpoint, sized
+    /// with the same confined walk inside its root (an approved root, or the
+    /// store a declared drafter resolved into). Zero when there is none. Both
+    /// counts travel with the checkpoint's evidence so wire validation keeps
+    /// `weights_bytes + excluded_weight_bytes <= total_bytes`.
+    pub fn drafter_size(
+        &self,
+        drafter: Option<&capyctl_config::effective::DrafterLocation>,
+    ) -> Result<CheckpointSize, CheckpointError> {
+        drafter.map_or(
+            Ok(CheckpointSize {
+                weights_bytes: 0,
+                file_count: 0,
+                total_bytes: 0,
+            }),
+            |drafter| {
+                // ADR 0014 amendment A6: a draft model stays inside its root; ADR
+                // 0008 amendment 2026-10-08: a declared local drafter may lie
+                // outside the model store inside its own root, as a local model.
+                let confinement = if drafter.outside_root_allowed {
+                    Confinement::OwnRootOutside
+                } else {
+                    Confinement::Store
+                };
+                self.size_within(&drafter.root, &drafter.path, confinement)
+                    .map(|(size, _)| size)
+            },
+        )
+    }
+
     /// ADR 0014 §5 amendment A6 (found live 2026-10-02): the weight bytes of the
     /// draft model a launch loads beside its checkpoint, sized with the same
     /// confined walk inside its root (an approved root, or the store a
@@ -600,18 +631,7 @@ impl CheckpointVerifier {
         &self,
         drafter: Option<&capyctl_config::effective::DrafterLocation>,
     ) -> Result<i64, CheckpointError> {
-        drafter.map_or(Ok(0), |drafter| {
-            // ADR 0014 amendment A6: a draft model stays inside its root; ADR
-            // 0008 amendment 2026-10-08: a declared local drafter may lie
-            // outside the model store inside its own root, as a local model.
-            let confinement = if drafter.outside_root_allowed {
-                Confinement::OwnRootOutside
-            } else {
-                Confinement::Store
-            };
-            self.size_within(&drafter.root, &drafter.path, confinement)
-                .map(|(size, _)| size.weights_bytes)
-        })
+        self.drafter_size(drafter).map(|size| size.weights_bytes)
     }
 
     /// Measure the checkpoint: stat every file, reuse cached hashes of files

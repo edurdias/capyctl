@@ -805,4 +805,66 @@ fn model_draft_renders_model_draft_and_rejects_conflicts() {
             LlamacppArgsError::Reserved(option.into())
         );
     }
+
+    // 5. Nested `draft_gguf_file` (> 1 directory level) resolves cleanly while
+    // dot-prefixed entries are ignored and escaping or directory symlinks are
+    // refused fail-closed.
+    let nested_draft = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(nested_draft.path().join("variants/q8")).unwrap();
+    std::fs::create_dir_all(nested_draft.path().join(".cache")).unwrap();
+    touch(
+        &nested_draft.path().join("variants/q8"),
+        &["draft-nested.gguf"],
+    );
+    touch(nested_draft.path(), &[".hidden.gguf"]);
+    touch(&nested_draft.path().join(".cache"), &["cached.gguf"]);
+    deployment["model"]["draft"] = json!({"type": "local", "path": nested_draft.path()});
+    deployment["engine_config"]["llamacpp"] =
+        json!({"draft_gguf_file": "variants/q8/draft-nested.gguf"});
+    let effective = resolve_measured(&deployment, &host);
+    let plan = plan_from_effective(&effective, 8101, "/l/i.log".into(), &dirs()).unwrap();
+    assert!(
+        plan.draft_model_file
+            .as_deref()
+            .is_some_and(|p| p.ends_with("/variants/q8/draft-nested.gguf")),
+        "{:?}",
+        plan.draft_model_file
+    );
+
+    // Explicitly naming a dot-prefixed file is refused.
+    deployment["engine_config"]["llamacpp"] = json!({"draft_gguf_file": ".hidden.gguf"});
+    let effective = resolve_measured(&deployment, &host);
+    assert!(matches!(
+        plan_from_effective(&effective, 8101, "/l/i.log".into(), &dirs()),
+        Err(LlamacppPlanError::Checkpoint(_))
+    ));
+
+    // Escaping symlink and directory symlink inside `model.draft` are refused.
+    let outside = tempfile::tempdir().unwrap();
+    touch(outside.path(), &["escaped.gguf"]);
+    let escaping_draft = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(
+        outside.path().join("escaped.gguf"),
+        escaping_draft.path().join("link.gguf"),
+    )
+    .unwrap();
+    deployment["model"]["draft"] = json!({"type": "local", "path": escaping_draft.path()});
+    deployment["engine_config"]
+        .as_object_mut()
+        .unwrap()
+        .remove("llamacpp");
+    let effective = resolve_measured(&deployment, &host);
+    assert!(matches!(
+        plan_from_effective(&effective, 8101, "/l/i.log".into(), &dirs()),
+        Err(LlamacppPlanError::Checkpoint(_))
+    ));
+
+    let dir_link_draft = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), dir_link_draft.path().join("sub")).unwrap();
+    deployment["model"]["draft"] = json!({"type": "local", "path": dir_link_draft.path()});
+    let effective = resolve_measured(&deployment, &host);
+    assert!(matches!(
+        plan_from_effective(&effective, 8101, "/l/i.log".into(), &dirs()),
+        Err(LlamacppPlanError::Checkpoint(_))
+    ));
 }

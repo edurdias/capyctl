@@ -408,6 +408,14 @@
                 "boolean",
                 "null"
               ]
+            },
+            "draft_gguf_file": {
+              "type": [
+                "string",
+                "number",
+                "boolean",
+                "null"
+              ]
             }
           },
           "required": [],

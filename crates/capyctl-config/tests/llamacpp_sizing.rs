@@ -1668,6 +1668,7 @@ fn the_host_measures_the_files_the_deployment_names() {
             mmproj_file: Some("mmproj.gguf".into()),
             draft_gguf_file: None,
             draft_dir: None,
+            draft_confinement_root: None,
             draft: Some("/srv/drafts/d.gguf".into()),
             approved_paths: vec!["/srv/drafts".into()],
         })
@@ -1964,5 +1965,69 @@ fn llamacpp_declared_model_draft_sizing_and_refusals() {
     assert!(
         draft_err.detail.contains(GgufKvRefusal::Draft.reason()),
         "{draft_err}"
+    );
+
+    // 5. Nested `draft_gguf_file` depth (> 1 level), dot-prefixed entries,
+    // in-store HF blob symlinks, and escaping/directory symlink rejection.
+    let nested_draft = store.path().join("draft-nested");
+    std::fs::create_dir_all(nested_draft.join("variants/q8")).unwrap();
+    std::fs::create_dir_all(nested_draft.join(".cache")).unwrap();
+    std::fs::write(nested_draft.join("variants/q8/draft.gguf"), vec![0u8; 600]).unwrap();
+    // Dot-prefixed files/dirs are ignored as tool metadata.
+    std::fs::write(nested_draft.join(".hidden.gguf"), vec![0u8; 999]).unwrap();
+    std::fs::write(nested_draft.join(".cache/extra.gguf"), vec![0u8; 999]).unwrap();
+    let mut nested = single.clone();
+    nested["model"]["draft"] = json!({"type": "local", "path": "draft-nested"});
+    nested["engine_config"]["llamacpp"] = json!({"draft_gguf_file": "variants/q8/draft.gguf"});
+    let nested_facts = checkpoint_location(&nested, &host)
+        .unwrap()
+        .gguf_facts()
+        .unwrap();
+    assert_eq!(nested_facts.weights_bytes, target_bytes.len() as i64 + 600);
+
+    // Explicitly naming a dot-prefixed file is rejected.
+    let mut dot_named = nested.clone();
+    dot_named["engine_config"]["llamacpp"] = json!({"draft_gguf_file": ".hidden.gguf"});
+    assert_eq!(
+        checkpoint_location(&dot_named, &host)
+            .unwrap()
+            .gguf_facts()
+            .unwrap()
+            .kv,
+        GgufKv::Refused(GgufKvRefusal::Draft)
+    );
+
+    // In-store Hugging Face snapshot symlink (`snapshots/rev/d.gguf -> ../../blobs/hash`)
+    // stays inside `model_store` and is counted cleanly.
+    let hf_snap = store.path().join("hf-draft/snapshots/rev1");
+    let hf_blobs = store.path().join("hf-draft/blobs");
+    std::fs::create_dir_all(&hf_snap).unwrap();
+    std::fs::create_dir_all(&hf_blobs).unwrap();
+    std::fs::write(hf_blobs.join("abc123"), vec![0u8; 555]).unwrap();
+    std::os::unix::fs::symlink(hf_blobs.join("abc123"), hf_snap.join("draft.gguf")).unwrap();
+    let mut snap_dep = single.clone();
+    snap_dep["model"]["draft"] = json!({"type": "local", "path": "hf-draft/snapshots/rev1"});
+    let snap_facts = checkpoint_location(&snap_dep, &host)
+        .unwrap()
+        .gguf_facts()
+        .unwrap();
+    assert_eq!(snap_facts.weights_bytes, target_bytes.len() as i64 + 555);
+
+    // Escaping symlink outside `model_store` is refused fail-closed.
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret.gguf"), vec![0u8; 400]).unwrap();
+    let escaping = store.path().join("draft-escaping");
+    std::fs::create_dir_all(&escaping).unwrap();
+    std::os::unix::fs::symlink(outside.path().join("secret.gguf"), escaping.join("d.gguf"))
+        .unwrap();
+    let mut esc_dep = single.clone();
+    esc_dep["model"]["draft"] = json!({"type": "local", "path": "draft-escaping"});
+    assert_eq!(
+        checkpoint_location(&esc_dep, &host)
+            .unwrap()
+            .gguf_facts()
+            .unwrap()
+            .kv,
+        GgufKv::Refused(GgufKvRefusal::Draft)
     );
 }

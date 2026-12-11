@@ -767,11 +767,14 @@ async fn the_embedded_gate_refuses_a_grown_draft_model() {
     );
 }
 
-// Issue #474: a declared `model.draft` on llama.cpp counts its draft GGUF
-// weight bytes during checkpoint sizing and digest measurement without needing
-// approved_options or approved_paths, and refuses launch if the draft changes.
+// Issue #474 (ADR 0008, ADR 0029 §9): a declared local `model.draft` on
+// llama.cpp counts its draft GGUF weight bytes during sizing and measurement
+// without needing approved_options or approved_paths, and the launch gate
+// refuses Initialize with `checkpoint_mismatch` when the draft's measured GGUF
+// weight size changes (same-length content hashing of external local drafters
+// is outside ADR 0008's checkpoint digest scope).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_embedded_gate_counts_and_verifies_a_declared_llamacpp_draft_model() {
+async fn the_embedded_gate_counts_declared_llamacpp_draft_weights_and_refuses_grown_draft() {
     let f = fixture_on(|deployment, host, models| {
         std::fs::write(models.join("toy/toy-Q4_K_M.gguf"), "GGUF").unwrap();
         let drafts = models.join("drafts");

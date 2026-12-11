@@ -4,7 +4,7 @@
 //! and the path options' symlinks resolved on the machine that launches.
 use std::path::{Path, PathBuf};
 
-use capyctl_config::checkpoint_layout::{pick_draft_gguf, pick_gguf, projector_file};
+use capyctl_config::checkpoint_layout::{pick_draft_gguf_confined, pick_gguf, projector_file};
 use capyctl_config::effective::EffectiveDeployment;
 use capyctl_config::engine_policy::{parse_options, sensitivity, Engine, Sensitivity};
 use capyctl_config::llamacpp::{path_values, DEFAULT_CACHE_TYPE};
@@ -89,8 +89,12 @@ pub fn plan_from_effective(
             let draft_dir = PathBuf::from(draft.resolved_path.as_deref().ok_or_else(|| {
                 LlamacppPlanError::Unresolved("the drafter resolves to no directory".into())
             })?);
-            let draft_gguf = pick_draft_gguf(&draft_dir, settings.draft_gguf_file.as_deref())
-                .map_err(LlamacppPlanError::Checkpoint)?;
+            let draft_gguf = pick_draft_gguf_confined(
+                draft.store(&effective.host),
+                &draft_dir,
+                settings.draft_gguf_file.as_deref(),
+            )
+            .map_err(LlamacppPlanError::Checkpoint)?;
             Ok::<_, LlamacppPlanError>(display(&draft_dir.join(draft_gguf.file)))
         })
         .transpose()?;

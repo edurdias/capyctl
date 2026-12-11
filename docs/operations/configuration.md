@@ -588,7 +588,8 @@ each request's window), `engine_config.max_concurrent_requests` (the slots, 4 wh
 not set), `engine_config.kv_cache_dtype` (`f16` when not set) and the block
 `engine_config.llamacpp`: `n_gpu_layers` (a count or `all`, the default),
 `gguf_file` and `mmproj_file` (paths of `.gguf` files inside the model
-directory); see [llama.cpp](../guide/engines.md#llamacpp). The role's own
+directory), and `draft_gguf_file` (optional `.gguf` file inside `model.draft`);
+see [llama.cpp](../guide/engines.md#llamacpp). The role's own
 llama.cpp never parks, as a registered one does not, and is refused while
 `/etc/llama.cpp/config.ini` exists.
 
