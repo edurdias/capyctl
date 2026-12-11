@@ -3510,9 +3510,11 @@ async fn drive_group(
                 let generation = work.fence().generation;
                 let _ = shared
                     .with_owner(move |owner| {
-                        let _ = owner
-                            .store()
-                            .release_undispatched_group(&deployment, instance, generation);
+                        let _ = owner.store().release_undispatched_group(
+                            &deployment,
+                            instance,
+                            generation,
+                        );
                         Ok(())
                     })
                     .await;

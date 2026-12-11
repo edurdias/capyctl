@@ -3521,7 +3521,12 @@ async fn an_operator_stop_interrupts_an_unarmed_group_during_checkpoint_digest()
     world
         .until("unarmed stop releases runtime binding", || {
             let owner = world.owner.lock().unwrap();
-            owner.store().runtime_binding(&id).unwrap().is_none().then_some(())
+            owner
+                .store()
+                .runtime_binding(&id)
+                .unwrap()
+                .is_none()
+                .then_some(())
         })
         .await;
     assert!(
