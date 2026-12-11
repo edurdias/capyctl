@@ -267,6 +267,20 @@ A deployment on one machine can show these codes the same way:
   Reinstall an editable SGLang without `-e`; otherwise check that the environment's
   `bin/python3 -c "import sglang.srt.entrypoints.http_server"` succeeds,
   repair what it names, and start again.
+- `kv_cache_below_one_context` (vLLM): `engine_config.memory.kv_cache` cannot
+  hold one request of the declared `engine_config.context_length`. vLLM
+  refuses to start then. On standalone, CapyCTL refuses the start before the
+  engine runs when it can compute the model's KV cache exactly from its
+  `config.json` (a listed dense family such as Llama, Mistral or Qwen3 on one
+  GPU, with no sliding-window, hybrid or latent attention, and a known KV
+  dtype). The message gives the size one context needs, for example
+  `kv_cache_below_one_context: one 32768-token context of this model needs 4.5 GiB of KV cache, and engine_config.memory.kv_cache grants 4.0 GiB; raise engine_config.memory.kv_cache to at least 4608MiB or lower engine_config.context_length`.
+  Otherwise, and on a GPU machine of several, the engine's own refusal ends
+  the start, and the failure quotes vLLM's sizes:
+  `the engine exited before readiness; kv_cache_below_one_context: 4.5 GiB KV cache is needed, which is larger than the available KV cache memory (3.99 GiB); raise engine_config.memory.kv_cache or lower context_length`.
+  Raise `kv_cache` (and `memory.request` with it, if you declared one) or
+  lower `context_length`, apply the deployment again and start it. Leaving
+  `context_length` out lets CapyCTL fit it to the grant.
 - `custom_listener_exposed` (custom engine): once the engine passed its
   check, one of its processes listened on an address other than `127.0.0.1`
   or `::1`; the message names the address and port. CapyCTL stops the engine
