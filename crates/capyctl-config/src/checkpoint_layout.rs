@@ -30,8 +30,13 @@
 //! the largest layer without them.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{CStr, CString, OsStr};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::mem::MaybeUninit;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 pub use capyctl_domain::disk_tables::CheckpointTables;
 pub use capyctl_domain::member_weights::CheckpointLayout;
@@ -229,28 +234,57 @@ pub fn pick_gguf(root: &Path, gguf_file: Option<&str>) -> Result<GgufPick, Strin
 }
 
 /// The draft GGUF to render as `--model-draft` from `model.draft` at `root`,
-/// confined to `root`.
+/// confined strictly to `root`.
 pub fn pick_draft_gguf(root: &Path, draft_gguf_file: Option<&str>) -> Result<GgufPick, String> {
-    pick_draft_gguf_confined(root, root, draft_gguf_file)
+    pick_draft_gguf_confined(root, root, false, draft_gguf_file)
 }
 
 /// The draft GGUF to render as `--model-draft` from `model.draft` at
-/// `draft_dir`, walking only confined entries (skipping dot-prefixed entries,
-/// rejecting directory symlinks and any symlink escaping `confinement_root`
-/// when `draft_dir` lies under it, or escaping `draft_dir` otherwise).
-/// Supports nested relative paths up to `MAX_DRAFT_DEPTH` for multi-file repos.
+/// `draft_dir`, walking only confined entries via directory descriptors using
+/// the same store / outside-store Hugging Face hub boundary and hop-by-hop
+/// symlink rules as `CheckpointVerifier`.
 pub fn pick_draft_gguf_confined(
     confinement_root: &Path,
     draft_dir: &Path,
+    outside_root_allowed: bool,
     draft_gguf_file: Option<&str>,
 ) -> Result<GgufPick, String> {
-    let candidates = confined_draft_gguf_candidates(confinement_root, draft_dir)?;
-    choose_gguf_candidate(
+    pick_draft_gguf_confined_measured(
+        confinement_root,
+        draft_dir,
+        outside_root_allowed,
+        draft_gguf_file,
+    )
+    .map(|(pick, _)| pick)
+}
+
+/// [`pick_draft_gguf_confined`], also returning the total byte size of the
+/// selected shard(s) as measured directly through the confined directory
+/// descriptors during the walk (never reopening paths by name).
+pub fn pick_draft_gguf_confined_measured(
+    confinement_root: &Path,
+    draft_dir: &Path,
+    outside_root_allowed: bool,
+    draft_gguf_file: Option<&str>,
+) -> Result<(GgufPick, i64), String> {
+    let (candidates, sizes) =
+        confined_draft_gguf_candidates(confinement_root, draft_dir, outside_root_allowed)?;
+    let pick = choose_gguf_candidate(
         &candidates,
         draft_gguf_file,
         "draft model",
         "engine_config.llamacpp.draft_gguf_file",
-    )
+    )?;
+    let mut total = 0i64;
+    for file in &pick.files {
+        let bytes = *sizes
+            .get(file)
+            .ok_or_else(|| "the draft model file cannot be measured".to_owned())?;
+        total = total
+            .checked_add(bytes)
+            .ok_or_else(|| "the draft model size overflows".to_owned())?;
+    }
+    Ok((pick, total))
 }
 
 fn choose_gguf_candidate(
@@ -333,9 +367,9 @@ fn is_projector(path: &Path) -> bool {
 }
 
 /// `<prefix>-<index>-of-<total>.gguf`, llama.cpp's split naming
-/// (`llama_split_path`: five digits each, the index from 1).
+/// (`llama_split_path`: five digits each, the index from 1, lowercase `.gguf`).
 pub(crate) fn shard_of(name: &str) -> Option<(&str, u32, u32)> {
-    let stem = name.get(..name.len().checked_sub(".gguf".len())?)?;
+    let stem = name.strip_suffix(".gguf")?;
     let (rest, total) = stem.rsplit_once("-of-")?;
     let (prefix, index) = rest.rsplit_once('-')?;
     let number = |digits: &str| {
@@ -350,6 +384,8 @@ pub(crate) fn shard_of(name: &str) -> Option<(&str, u32, u32)> {
 const MAX_DRAFT_DEPTH: usize = 16;
 const MAX_DRAFT_DIRECTORIES: usize = 1_024;
 const MAX_DRAFT_FILES: usize = 65_536;
+const MAX_DRAFT_LINK_HOPS: usize = 8;
+const MAX_DRAFT_PATH_BYTES: usize = 4_096;
 
 fn gguf_candidates(root: &Path) -> Result<Vec<GgufCandidate>, String> {
     let mut files = Vec::new();
@@ -358,104 +394,399 @@ fn gguf_candidates(root: &Path) -> Result<Vec<GgufCandidate>, String> {
     Ok(candidates_from_files(files))
 }
 
+struct OpenedDraft {
+    boundary: PathBuf,
+    draft: PathBuf,
+    boundary_fd: Arc<OwnedFd>,
+    draft_fd: Arc<OwnedFd>,
+}
+
+fn open_draft_confined(
+    confinement_root: &Path,
+    draft_dir: &Path,
+    outside_root_allowed: bool,
+) -> Result<OpenedDraft, String> {
+    if !confinement_root.is_absolute() || !draft_dir.is_absolute() {
+        return Err("the draft model directory cannot be read".into());
+    }
+    let canonical = std::fs::canonicalize(draft_dir)
+        .map_err(|_| "the draft model directory cannot be read".to_owned())?;
+    let (boundary, outside) = match std::fs::canonicalize(confinement_root) {
+        Ok(store) if canonical.starts_with(&store) => (store, false),
+        _ if outside_root_allowed => (draft_own_root(&canonical)?, true),
+        Ok(_) => return Err("the draft model lies outside its approved store".into()),
+        Err(_) => return Err("the draft model directory cannot be read".into()),
+    };
+    let relative = canonical
+        .strip_prefix(&boundary)
+        .map_err(|_| "the draft model directory cannot be read".to_owned())?;
+    let parts: Vec<&OsStr> = relative
+        .components()
+        .map(|c| match c {
+            Component::Normal(part) => Ok(part),
+            _ => Err("the draft model directory cannot be read".to_owned()),
+        })
+        .collect::<Result<_, _>>()?;
+    if (outside && parts.is_empty()) || boundary.to_str().is_none() || canonical.to_str().is_none()
+    {
+        return Err("the draft model directory cannot be read".into());
+    }
+    let boundary_fd = Arc::new(open_chain_from_root(&boundary)?);
+    if outside
+        && fstat_fd(boundary_fd.as_raw_fd())
+            .map_err(|_| "the draft model directory cannot be read".to_owned())?
+            .st_mode
+            & 0o002
+            != 0
+    {
+        return Err("the draft model root is writable by other users".into());
+    }
+    let mut fd = boundary_fd.clone();
+    for part in parts {
+        let name = CString::new(part.as_bytes())
+            .map_err(|_| "the draft model directory cannot be read".to_owned())?;
+        fd = Arc::new(
+            open_directory_fd(fd.as_raw_fd(), &name)
+                .map_err(|_| "the draft model directory cannot be read".to_owned())?,
+        );
+    }
+    Ok(OpenedDraft {
+        boundary,
+        draft: canonical,
+        boundary_fd,
+        draft_fd: fd,
+    })
+}
+
+/// Mirror `CheckpointVerifier::own_root`: a Hugging Face cache snapshot
+/// (`<hub>/models--<org>--<name>/snapshots/<commit>`) is confined to `<hub>`
+/// (so both repository blobs and shared hub blobs stay inside the boundary);
+/// any other local directory outside the store is confined to its parent.
+fn draft_own_root(canonical: &Path) -> Result<PathBuf, String> {
+    let parent = canonical
+        .parent()
+        .ok_or_else(|| "the draft model directory cannot be read".to_owned())?;
+    let repository = parent
+        .parent()
+        .filter(|_| parent.file_name().is_some_and(|name| name == "snapshots"))
+        .filter(|repository| {
+            repository
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("models--"))
+        });
+    let root = repository.and_then(Path::parent).unwrap_or(parent);
+    if root.parent().is_none() {
+        return Err("the draft model directory cannot be read".into());
+    }
+    Ok(root.to_path_buf())
+}
+
+fn open_chain_from_root(path: &Path) -> Result<OwnedFd, String> {
+    let root = CString::new("/").expect("static");
+    let mut fd = open_at_fd(
+        libc::AT_FDCWD,
+        &root,
+        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW,
+    )
+    .map_err(|_| "the draft model directory cannot be read".to_owned())?;
+    for component in path.components() {
+        match component {
+            Component::RootDir => {}
+            Component::Normal(part) => {
+                let name = CString::new(part.as_bytes())
+                    .map_err(|_| "the draft model directory cannot be read".to_owned())?;
+                fd = open_directory_fd(fd.as_raw_fd(), &name)
+                    .map_err(|_| "the draft model directory cannot be read".to_owned())?;
+            }
+            _ => return Err("the draft model directory cannot be read".into()),
+        }
+    }
+    Ok(fd)
+}
+
+fn open_directory_fd(dir: RawFd, name: &CStr) -> std::io::Result<OwnedFd> {
+    open_at_fd(
+        dir,
+        name,
+        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW,
+    )
+}
+
+fn open_at_fd(dir: RawFd, name: &CStr, flags: i32) -> std::io::Result<OwnedFd> {
+    // SAFETY: `name` is a valid NUL-terminated string and the returned fd is
+    // owned exactly once.
+    let fd = unsafe { libc::openat(dir, name.as_ptr(), flags | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is a fresh descriptor owned by this function.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+fn fstat_fd(fd: RawFd) -> std::io::Result<libc::stat> {
+    let mut st = MaybeUninit::<libc::stat>::zeroed();
+    // SAFETY: `st` is valid writable storage for one `stat`.
+    if unsafe { libc::fstat(fd, st.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `fstat` succeeded and initialized `st`.
+    Ok(unsafe { st.assume_init() })
+}
+
+fn lstat_at_fd(dir: RawFd, name: &CStr) -> std::io::Result<libc::stat> {
+    let mut st = MaybeUninit::<libc::stat>::zeroed();
+    // SAFETY: valid name and storage; no link is followed.
+    if unsafe {
+        libc::fstatat(
+            dir,
+            name.as_ptr(),
+            st.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `fstatat` succeeded and initialized `st`.
+    Ok(unsafe { st.assume_init() })
+}
+
+fn read_link_at_fd(dir: RawFd, name: &CStr) -> Result<Vec<u8>, String> {
+    let mut buffer = vec![0u8; MAX_DRAFT_PATH_BYTES + 1];
+    // SAFETY: `buffer` is valid for its length.
+    let length =
+        unsafe { libc::readlinkat(dir, name.as_ptr(), buffer.as_mut_ptr().cast(), buffer.len()) };
+    if length < 0 {
+        return Err("the draft model contains an unsafe symbolic link".into());
+    }
+    let length = length as usize;
+    if length == 0 || length > MAX_DRAFT_PATH_BYTES {
+        return Err("the draft model contains an unsafe symbolic link".into());
+    }
+    buffer.truncate(length);
+    Ok(buffer)
+}
+
+fn list_dir_fd(dir: &OwnedFd) -> Result<Vec<Vec<u8>>, String> {
+    // SAFETY: duplicating an open directory fd for `fdopendir`.
+    let duplicate = unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+    if duplicate < 0 {
+        return Err("the draft model directory cannot be read".into());
+    }
+    // SAFETY: `duplicate` is a valid directory descriptor.
+    let stream = unsafe { libc::fdopendir(duplicate) };
+    if stream.is_null() {
+        // SAFETY: `fdopendir` failed so we still own `duplicate`.
+        unsafe { libc::close(duplicate) };
+        return Err("the draft model directory cannot be read".into());
+    }
+    // SAFETY: `stream` is a valid directory stream.
+    unsafe { libc::rewinddir(stream) };
+    let mut names = Vec::new();
+    let failed = loop {
+        // SAFETY: thread-local errno cleared before `readdir`.
+        unsafe { *libc::__errno_location() = 0 };
+        // SAFETY: `stream` is valid until `closedir`.
+        let entry = unsafe { libc::readdir(stream) };
+        if entry.is_null() {
+            // SAFETY: reading thread-local errno.
+            break unsafe { *libc::__errno_location() } != 0;
+        }
+        // SAFETY: `d_name` is NUL-terminated within the entry.
+        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes();
+        if name != b"." && name != b".." {
+            names.push(name.to_vec());
+        }
+        if names.len() > MAX_DRAFT_FILES + MAX_DRAFT_DIRECTORIES {
+            break true;
+        }
+    };
+    // SAFETY: closes `stream` and its duplicated descriptor once.
+    unsafe { libc::closedir(stream) };
+    if failed {
+        return Err("the draft model directory cannot be read".into());
+    }
+    names.sort();
+    Ok(names)
+}
+
+fn normalize_abs(path: &Path) -> PathBuf {
+    let mut out = PathBuf::from("/");
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => out.push(part),
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+        }
+    }
+    out
+}
+
+struct DraftWalker<'a> {
+    opened: &'a OpenedDraft,
+    files: Vec<PathBuf>,
+    sizes: BTreeMap<PathBuf, i64>,
+    entries: usize,
+    directories: usize,
+    targets: BTreeMap<PathBuf, Arc<OwnedFd>>,
+}
+
+impl DraftWalker<'_> {
+    fn directory(
+        &mut self,
+        fd: Arc<OwnedFd>,
+        canonical: &Path,
+        relative: &Path,
+        depth: usize,
+    ) -> Result<(), String> {
+        if depth > MAX_DRAFT_DEPTH {
+            return Err("the draft model directory exceeds the maximum depth".into());
+        }
+        for name in list_dir_fd(&fd)? {
+            // Match checkpoint.rs: dot-prefixed entries are tool metadata,
+            // never part of a checkpoint or draft model.
+            if name.first() == Some(&b'.') {
+                continue;
+            }
+            let text = std::str::from_utf8(&name)
+                .map_err(|_| "the draft model contains an unsafe file".to_owned())?;
+            let rel_path = relative.join(text);
+            let leaf = CString::new(name.as_slice())
+                .map_err(|_| "the draft model contains an unsafe file".to_owned())?;
+            let st = lstat_at_fd(fd.as_raw_fd(), &leaf)
+                .map_err(|_| "the draft model directory cannot be read".to_owned())?;
+            match st.st_mode & libc::S_IFMT {
+                libc::S_IFDIR => {
+                    self.directories += 1;
+                    if self.directories > MAX_DRAFT_DIRECTORIES {
+                        return Err("the draft model directory has too many subdirectories".into());
+                    }
+                    let child = open_directory_fd(fd.as_raw_fd(), &leaf)
+                        .map_err(|_| "the draft model directory cannot be read".to_owned())?;
+                    let opened_st = fstat_fd(child.as_raw_fd())
+                        .map_err(|_| "the draft model directory cannot be read".to_owned())?;
+                    if (opened_st.st_dev, opened_st.st_ino) != (st.st_dev, st.st_ino) {
+                        return Err("the draft model directory changed during inspection".into());
+                    }
+                    self.directory(Arc::new(child), &canonical.join(text), &rel_path, depth + 1)?;
+                }
+                libc::S_IFREG => {
+                    self.record_regular(text, rel_path, st.st_size)?;
+                }
+                libc::S_IFLNK => {
+                    // Match checkpoint.rs: resolve each hop against the
+                    // directory holding the link through descriptors anchored
+                    // at `opened.boundary_fd`; fail closed on escape, loops,
+                    // directory symlinks, or > MAX_DRAFT_LINK_HOPS.
+                    let mut holder = canonical.to_path_buf();
+                    let mut target = read_link_at_fd(fd.as_raw_fd(), &leaf)?;
+                    let mut hops = 1;
+                    loop {
+                        let resolved =
+                            normalize_abs(&holder.join(Path::new(OsStr::from_bytes(&target))));
+                        let (parent, target_leaf) = self.link_target(&resolved)?;
+                        let target_st =
+                            lstat_at_fd(parent.as_raw_fd(), &target_leaf).map_err(|_| {
+                                "the draft model contains an unsafe symbolic link".to_owned()
+                            })?;
+                        match target_st.st_mode & libc::S_IFMT {
+                            libc::S_IFREG => {
+                                self.record_regular(text, rel_path, target_st.st_size)?;
+                                break;
+                            }
+                            libc::S_IFLNK if hops < MAX_DRAFT_LINK_HOPS => {
+                                target = read_link_at_fd(parent.as_raw_fd(), &target_leaf)?;
+                                holder = resolved
+                                    .parent()
+                                    .ok_or_else(|| {
+                                        "the draft model contains an unsafe symbolic link"
+                                            .to_owned()
+                                    })?
+                                    .to_path_buf();
+                                hops += 1;
+                            }
+                            _ => {
+                                return Err(
+                                    "the draft model contains an unsafe symbolic link".into()
+                                );
+                            }
+                        }
+                    }
+                }
+                _ => return Err("the draft model contains an unsafe file".into()),
+            }
+        }
+        Ok(())
+    }
+
+    fn record_regular(&mut self, name: &str, rel_path: PathBuf, size: i64) -> Result<(), String> {
+        self.entries += 1;
+        if self.entries > MAX_DRAFT_FILES {
+            return Err("the draft model directory has too many files".into());
+        }
+        if size < 0 {
+            return Err("the draft model contains an unsafe file".into());
+        }
+        if name.to_ascii_lowercase().ends_with(".gguf") {
+            self.sizes.insert(rel_path.clone(), size);
+            self.files.push(rel_path);
+        }
+        Ok(())
+    }
+
+    fn link_target(&mut self, resolved: &Path) -> Result<(Arc<OwnedFd>, CString), String> {
+        let relative = resolved
+            .strip_prefix(&self.opened.boundary)
+            .map_err(|_| "the draft model contains an unsafe symbolic link".to_owned())?;
+        let leaf = relative
+            .file_name()
+            .ok_or_else(|| "the draft model contains an unsafe symbolic link".to_owned())?;
+        let leaf = CString::new(leaf.as_bytes())
+            .map_err(|_| "the draft model contains an unsafe symbolic link".to_owned())?;
+        let parent = relative.parent().unwrap_or_else(|| Path::new(""));
+        if let Some(fd) = self.targets.get(parent) {
+            return Ok((fd.clone(), leaf));
+        }
+        let mut fd = self.opened.boundary_fd.clone();
+        for component in parent.components() {
+            let Component::Normal(part) = component else {
+                return Err("the draft model contains an unsafe symbolic link".into());
+            };
+            let name = CString::new(part.as_bytes())
+                .map_err(|_| "the draft model contains an unsafe symbolic link".to_owned())?;
+            fd = Arc::new(
+                open_directory_fd(fd.as_raw_fd(), &name)
+                    .map_err(|_| "the draft model contains an unsafe symbolic link".to_owned())?,
+            );
+        }
+        self.directories += 1;
+        if self.directories > MAX_DRAFT_DIRECTORIES {
+            return Err("the draft model directory has too many subdirectories".into());
+        }
+        self.targets.insert(parent.to_path_buf(), fd.clone());
+        Ok((fd, leaf))
+    }
+}
+
 fn confined_draft_gguf_candidates(
     confinement_root: &Path,
     draft_dir: &Path,
-) -> Result<Vec<GgufCandidate>, String> {
-    let canonical_draft =
-        std::fs::canonicalize(draft_dir).map_err(|_| "the draft model directory cannot be read")?;
-    if !std::fs::metadata(&canonical_draft).is_ok_and(|m| m.is_dir()) {
-        return Err("the draft model directory cannot be read".into());
-    }
-    let boundary = std::fs::canonicalize(confinement_root)
-        .ok()
-        .filter(|root| canonical_draft.starts_with(root))
-        .unwrap_or_else(|| canonical_draft.clone());
-    let mut files = Vec::new();
-    let mut dirs = 0usize;
-    let mut entries = 0usize;
-    collect_confined_gguf(
-        &boundary,
-        &canonical_draft,
-        Path::new(""),
-        0,
-        &mut dirs,
-        &mut entries,
-        &mut files,
-    )?;
-    Ok(candidates_from_files(files))
-}
-
-fn collect_confined_gguf(
-    boundary: &Path,
-    root: &Path,
-    relative: &Path,
-    depth: usize,
-    dirs: &mut usize,
-    entries: &mut usize,
-    files: &mut Vec<PathBuf>,
-) -> Result<(), String> {
-    if depth > MAX_DRAFT_DEPTH {
-        return Err("the draft model directory exceeds the maximum depth".into());
-    }
-    let dir_entries = std::fs::read_dir(root.join(relative))
-        .map_err(|_| "the draft model directory cannot be read".to_owned())?;
-    for entry in dir_entries {
-        let entry = entry.map_err(|_| "the draft model directory cannot be read".to_owned())?;
-        let name = entry.file_name();
-        // Match checkpoint.rs: dot-prefixed entries are tool metadata, never
-        // part of a checkpoint or draft model.
-        if name.as_encoded_bytes().first() == Some(&b'.') {
-            continue;
-        }
-        let rel_path = relative.join(&name);
-        let full_path = root.join(&rel_path);
-        let meta = std::fs::symlink_metadata(&full_path)
-            .map_err(|_| "the draft model directory cannot be read".to_owned())?;
-        let ft = meta.file_type();
-        if ft.is_dir() {
-            *dirs += 1;
-            if *dirs > MAX_DRAFT_DIRECTORIES {
-                return Err("the draft model directory has too many subdirectories".into());
-            }
-            collect_confined_gguf(boundary, root, &rel_path, depth + 1, dirs, entries, files)?;
-        } else if ft.is_file() {
-            *entries += 1;
-            if *entries > MAX_DRAFT_FILES {
-                return Err("the draft model directory has too many files".into());
-            }
-            if name
-                .to_str()
-                .is_some_and(|n| n.to_ascii_lowercase().ends_with(".gguf"))
-            {
-                files.push(rel_path);
-            }
-        } else if ft.is_symlink() {
-            // Follow only regular-file symlinks whose canonical target stays
-            // inside the confinement boundary (matching HF blob links under
-            // the store); reject directory symlinks and escaping/dangling links.
-            let target = std::fs::canonicalize(&full_path)
-                .map_err(|_| "the draft model contains an unsafe symbolic link".to_owned())?;
-            if !target.starts_with(boundary)
-                || !std::fs::metadata(&target).is_ok_and(|m| m.is_file())
-            {
-                return Err("the draft model contains an unsafe symbolic link".into());
-            }
-            *entries += 1;
-            if *entries > MAX_DRAFT_FILES {
-                return Err("the draft model directory has too many files".into());
-            }
-            if name
-                .to_str()
-                .is_some_and(|n| n.to_ascii_lowercase().ends_with(".gguf"))
-            {
-                files.push(rel_path);
-            }
-        } else {
-            return Err("the draft model contains an unsafe file".into());
-        }
-    }
-    Ok(())
+    outside_root_allowed: bool,
+) -> Result<(Vec<GgufCandidate>, BTreeMap<PathBuf, i64>), String> {
+    let opened = open_draft_confined(confinement_root, draft_dir, outside_root_allowed)?;
+    let mut walker = DraftWalker {
+        opened: &opened,
+        files: Vec::new(),
+        sizes: BTreeMap::new(),
+        entries: 0,
+        directories: 1,
+        targets: BTreeMap::new(),
+    };
+    walker.directory(opened.draft_fd.clone(), &opened.draft, Path::new(""), 0)?;
+    Ok((candidates_from_files(walker.files), walker.sizes))
 }
 
 fn candidates_from_files(mut files: Vec<PathBuf>) -> Vec<GgufCandidate> {

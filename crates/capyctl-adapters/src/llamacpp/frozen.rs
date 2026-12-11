@@ -92,6 +92,10 @@ pub fn plan_from_effective(
             let draft_gguf = pick_draft_gguf_confined(
                 draft.store(&effective.host),
                 &draft_dir,
+                matches!(
+                    draft.source,
+                    capyctl_config::model_source::ModelSource::Local { .. }
+                ),
                 settings.draft_gguf_file.as_deref(),
             )
             .map_err(LlamacppPlanError::Checkpoint)?;

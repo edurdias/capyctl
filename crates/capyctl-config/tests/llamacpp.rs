@@ -1576,8 +1576,11 @@ fn llamacpp_accepts_model_draft_and_draft_gguf_file_and_rejects_conflicts() {
     let err = resolve_effective_with_checkpoint(&spec_off, &host, measured(4 * GIB)).unwrap_err();
     assert!(err.to_string().contains("speculation"), "{err}");
 
-    // 7. Legacy command fingerprint is preserved when `draft_gguf_file` is
-    // omitted and changes when `draft_gguf_file` is declared.
+    // 7. Legacy command fingerprint matches the exact pre-PR `origin/main`
+    // digest when `draft_gguf_file` is omitted (or explicitly null) and
+    // changes when `draft_gguf_file` is declared.
+    const LEGACY_PRE_PR_FINGERPRINT: &str =
+        "bc57c0a0c93f6ed296a4b5012eaa736461c42e766cbaf5d28b77315015c88ec9";
     let mut legacy = base_deployment.clone();
     legacy["engine_config"] = json!({
         "context_length": 8192,
@@ -1585,11 +1588,12 @@ fn llamacpp_accepts_model_draft_and_draft_gguf_file_and_rejects_conflicts() {
     });
     let fp_omitted =
         capyctl_config::effective::deployment_command_fingerprint(&legacy, 300_000).unwrap();
+    assert_eq!(fp_omitted, LEGACY_PRE_PR_FINGERPRINT);
     let mut explicit_null = legacy.clone();
     explicit_null["engine_config"]["llamacpp"]["draft_gguf_file"] = Value::Null;
     assert_eq!(
         capyctl_config::effective::deployment_command_fingerprint(&explicit_null, 300_000).unwrap(),
-        fp_omitted
+        LEGACY_PRE_PR_FINGERPRINT
     );
     let mut with_draft_file = local_draft.clone();
     with_draft_file["engine_config"]["llamacpp"]

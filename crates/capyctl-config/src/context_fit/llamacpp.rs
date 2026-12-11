@@ -224,9 +224,12 @@ pub struct LlamacppFiles {
     pub draft_gguf_file: Option<String>,
     /// Resolved directory of a declared `model.draft`.
     pub draft_dir: Option<PathBuf>,
-    /// Confinement root for symlinks inside `draft_dir` (e.g. model store or
-    /// sources store; defaults to `draft_dir` when absent or outside it).
+    /// Confinement root for symlinks inside `draft_dir` (model store or
+    /// sources store).
     pub draft_confinement_root: Option<PathBuf>,
+    /// Whether `draft_dir` may lie outside `draft_confinement_root` under its
+    /// own root (local `model.draft`, matching `CheckpointVerifier`).
+    pub draft_outside_root_allowed: bool,
     /// ADR 0029 §8: the draft model the arguments name (`--model-draft`).
     pub draft: Option<String>,
     /// `security.approved_paths`, which an argument-named draft model must lie in.
@@ -248,21 +251,24 @@ impl LlamacppFiles {
             draft_gguf_file: None,
             draft_dir: None,
             draft_confinement_root: None,
+            draft_outside_root_allowed: false,
             draft: draft_model(args),
             approved_paths: approved_paths.to_vec(),
         }
     }
 
-    /// Attach a declared `model.draft` directory, confinement root, and optional
-    /// `draft_gguf_file`.
+    /// Attach a declared `model.draft` directory, confinement root,
+    /// outside-root policy, and optional `draft_gguf_file`.
     pub fn with_declared_draft(
         mut self,
         draft_dir: Option<PathBuf>,
         draft_confinement_root: Option<PathBuf>,
+        draft_outside_root_allowed: bool,
         draft_gguf_file: Option<String>,
     ) -> Self {
         self.draft_dir = draft_dir;
         self.draft_confinement_root = draft_confinement_root;
+        self.draft_outside_root_allowed = draft_outside_root_allowed;
         self.draft_gguf_file = draft_gguf_file;
         self
     }
@@ -314,15 +320,17 @@ pub fn measure(checkpoint: &Path, files: &LlamacppFiles) -> GgufFacts {
     // `model.draft`, or named via `--model-draft`) counts with every shard
     // llama.cpp loads. One that cannot be counted is refused, never dropped, so
     // the draft a launch loads is always the draft its request holds.
+    let mut draft_weights_bytes = 0i64;
     if let Some(draft_dir) = files.draft_dir.as_deref() {
         let confinement_root = files.draft_confinement_root.as_deref().unwrap_or(draft_dir);
-        match crate::checkpoint_layout::pick_draft_gguf_confined(
+        match crate::checkpoint_layout::pick_draft_gguf_confined_measured(
             confinement_root,
             draft_dir,
+            files.draft_outside_root_allowed,
             files.draft_gguf_file.as_deref(),
         ) {
-            Ok(draft_pick) => {
-                loaded.extend(draft_pick.files.iter().map(|file| draft_dir.join(file)));
+            Ok((_draft_pick, bytes)) => {
+                draft_weights_bytes = bytes;
             }
             Err(_) => {
                 return GgufFacts {
@@ -342,7 +350,7 @@ pub fn measure(checkpoint: &Path, files: &LlamacppFiles) -> GgufFacts {
             }
         }
     }
-    let mut weights_bytes = 0i64;
+    let mut weights_bytes = draft_weights_bytes;
     for path in &loaded {
         let Some(sum) = std::fs::metadata(path)
             .ok()

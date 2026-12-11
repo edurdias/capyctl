@@ -256,6 +256,10 @@ impl EffectiveDeployment {
                 .draft
                 .as_ref()
                 .map(|draft| draft.store(&self.host).to_path_buf()),
+            self.model
+                .draft
+                .as_ref()
+                .is_some_and(|draft| matches!(draft.source, ModelSource::Local { .. })),
             settings.draft_gguf_file.clone(),
         );
         Some(crate::context_fit::llamacpp::measure(
@@ -324,6 +328,10 @@ pub fn checkpoint_location(
                         sources.root(&store).to_path_buf()
                     }
                 }),
+                model
+                    .draft
+                    .as_ref()
+                    .is_some_and(|draft| matches!(draft.source, ModelSource::Local { .. })),
                 named("draft_gguf_file"),
             )
         });

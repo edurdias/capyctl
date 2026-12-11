@@ -1669,6 +1669,7 @@ fn the_host_measures_the_files_the_deployment_names() {
             draft_gguf_file: None,
             draft_dir: None,
             draft_confinement_root: None,
+            draft_outside_root_allowed: false,
             draft: Some("/srv/drafts/d.gguf".into()),
             approved_paths: vec!["/srv/drafts".into()],
         })
@@ -2024,6 +2025,80 @@ fn llamacpp_declared_model_draft_sizing_and_refusals() {
     esc_dep["model"]["draft"] = json!({"type": "local", "path": "draft-escaping"});
     assert_eq!(
         checkpoint_location(&esc_dep, &host)
+            .unwrap()
+            .gguf_facts()
+            .unwrap()
+            .kv,
+        GgufKv::Refused(GgufKvRefusal::Draft)
+    );
+
+    // Local Hugging Face cache snapshot *outside* `model_store` with 1-hop
+    // repository blob and 2-hop shared hub blob symlinks matches
+    // CheckpointVerifier's own_root confinement and counts every shard cleanly.
+    use std::os::unix::fs::PermissionsExt;
+    let cache = tempfile::tempdir().unwrap();
+    let hub = cache.path().join("hub");
+    std::fs::create_dir(&hub).unwrap();
+    std::fs::set_permissions(&hub, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let repo = hub.join("models--org--draft-gguf");
+    let repo_blobs = repo.join("blobs");
+    let snap = repo.join("snapshots/abc123");
+    let shared_blobs = hub.join("blobs/aa");
+    std::fs::create_dir_all(&repo_blobs).unwrap();
+    std::fs::create_dir_all(&snap).unwrap();
+    std::fs::create_dir_all(&shared_blobs).unwrap();
+    std::fs::write(repo_blobs.join("blob1"), vec![0u8; 310]).unwrap();
+    std::fs::write(shared_blobs.join("blob2"), vec![0u8; 420]).unwrap();
+    std::os::unix::fs::symlink("../../blobs/aa/blob2", repo_blobs.join("blob2")).unwrap();
+    std::os::unix::fs::symlink("../../blobs/blob1", snap.join("d-00001-of-00002.gguf")).unwrap();
+    std::os::unix::fs::symlink("../../blobs/blob2", snap.join("d-00002-of-00002.gguf")).unwrap();
+    let mut outside_hf = single.clone();
+    outside_hf["model"]["draft"] = json!({"type": "local", "path": snap});
+    let outside_hf_facts = checkpoint_location(&outside_hf, &host)
+        .unwrap()
+        .gguf_facts()
+        .unwrap();
+    assert_eq!(
+        outside_hf_facts.weights_bytes,
+        target_bytes.len() as i64 + 310 + 420
+    );
+
+    // An intermediate symlink hop that leaves the confinement boundary is
+    // refused even when the second hop points back inside the store.
+    let bounce_dir = tempfile::tempdir().unwrap();
+    let inside_target = store.path().join("draft-bounce/real.gguf");
+    let bounce_draft = store.path().join("draft-bounce");
+    std::fs::create_dir_all(&bounce_draft).unwrap();
+    std::fs::write(&inside_target, vec![0u8; 200]).unwrap();
+    std::os::unix::fs::symlink(&inside_target, bounce_dir.path().join("bounce.gguf")).unwrap();
+    std::os::unix::fs::symlink(
+        bounce_dir.path().join("bounce.gguf"),
+        bounce_draft.join("d.gguf"),
+    )
+    .unwrap();
+    let mut bounce_dep = single.clone();
+    bounce_dep["model"]["draft"] = json!({"type": "local", "path": "draft-bounce"});
+    assert_eq!(
+        checkpoint_location(&bounce_dep, &host)
+            .unwrap()
+            .gguf_facts()
+            .unwrap()
+            .kv,
+        GgufKv::Refused(GgufKvRefusal::Draft)
+    );
+
+    // Split shard matching is case-sensitive on lowercase `.gguf` (matching
+    // llama.cpp's `llama_split_path`), so an uppercase `.GGUF` second shard
+    // does not satisfy shard 2 of a lowercase split.
+    let case_split = store.path().join("draft-case-split");
+    std::fs::create_dir_all(&case_split).unwrap();
+    std::fs::write(case_split.join("d-00001-of-00002.gguf"), vec![0u8; 100]).unwrap();
+    std::fs::write(case_split.join("d-00002-of-00002.GGUF"), vec![0u8; 100]).unwrap();
+    let mut case_dep = single.clone();
+    case_dep["model"]["draft"] = json!({"type": "local", "path": "draft-case-split"});
+    case_dep["engine_config"]["llamacpp"] = json!({"draft_gguf_file": "d-00001-of-00002.gguf"});
+    assert_eq!(
+        checkpoint_location(&case_dep, &host)
             .unwrap()
             .gguf_facts()
             .unwrap()
