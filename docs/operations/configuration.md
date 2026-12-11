@@ -1308,7 +1308,13 @@ lets parked models hold at most a quarter of the memory it observes (on a
 discrete-GPU machine, of host RAM). A park whose footprint would exceed it is
 refused (`parked_capacity`) and the model stays loaded; a parked
 Qwen3.8-27B with a DFlash2 drafter measured 33.4 GiB, above the quarter of a
-128 GB machine. Raise the parked limit with a size or a whole percentage:
+128 GB machine. With LMCache on, the LMCache server's pool and overhead stay
+charged while the model is parked and count toward its parked footprint. The
+refusal's reason names the limit and the value that holds the park, for
+example on a machine with 64 GiB of RAM: `host local needs 24.5 GiB of system
+memory parked, above its whole 15.3 GiB parked limit (raise
+host.resource_policy.memory.system.parked_limit to at least 25078MiB)`.
+Raise the parked limit with a size or a whole percentage:
 
 ```bash
 capyctl start standalone --set host.resource_policy.memory.system.parked_limit=40GiB

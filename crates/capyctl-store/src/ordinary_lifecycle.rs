@@ -1113,7 +1113,13 @@ impl crate::Store {
             domains: startup_domains,
             whole_host,
             estimated,
-        } = startup::frozen_plan_startup(tx, &f.deployment_id, f.revision, &e)?;
+        } = startup::frozen_plan_startup(tx, &f.deployment_id, f.revision, &e, &{
+            // #456: a solo first start leaves room for the LMCache charge it was granted.
+            match lmcache::charge_of(tx, &binding_id, lmcache::Charged::Planned)? {
+                Some((charge, _)) => lmcache::charge_by_domain(&e, &charge)?,
+                None => std::collections::BTreeMap::new(),
+            }
+        })?;
         let p = Plan {
             version: 1,
             kind: Kind::Initialize,

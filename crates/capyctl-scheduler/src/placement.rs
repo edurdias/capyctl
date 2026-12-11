@@ -76,6 +76,9 @@ pub struct HostCandidate {
     /// ADR 0033 §6, ADR 0025 amendment of 2026-10-23: what an operator
     /// changes when this host's host-KV limit is what refuses the instance.
     pub host_kv_remedy: HostKvRemedy,
+    /// ADR 0033 §6 (#457): the LMCache charge inside `footprint`, by domain,
+    /// so a refusal can say how much of the need is LMCache's.
+    pub lmcache_bytes: BTreeMap<String, i64>,
 }
 
 /// ADR 0035 §13: the placement refusal when no allowed host has enough
@@ -619,19 +622,23 @@ pub fn shortfall(candidate: &HostCandidate, owner: &str) -> Option<String> {
             (*beyond, derived_card_limit(*beyond, limit), *short)
         })
         .map(|(beyond, _, need, free, limit)| {
+            // #457: an enrolled host's ledger key is shown as its local domain.
+            let lmcache = match candidate.lmcache_bytes.get(&limit.domain) {
+                Some(&bytes) if bytes > 0 => format!(" ({} of it for LMCache)", gib(bytes)),
+                _ => String::new(),
+            };
+            let domain = local_domain(&limit.domain);
             if beyond {
                 format!(
-                    "needs {} of {} memory, above its whole {} limit ({})",
+                    "needs {} of {domain} memory{lmcache}, above its whole {} limit ({})",
                     gib(need),
-                    limit.domain,
                     gib(limit.managed_bytes),
                     managed_limit_advice(candidate, limit)
                 )
             } else {
                 format!(
-                    "needs {} of {} memory, {} free of its {} limit",
+                    "needs {} of {domain} memory{lmcache}, {} free of its {} limit",
                     gib(need),
-                    limit.domain,
                     gib(free),
                     gib(limit.managed_bytes)
                 )
@@ -871,6 +878,7 @@ mod tests {
             gate: None,
             gate_detail: None,
             host_kv_remedy: HostKvRemedy::default(),
+            lmcache_bytes: BTreeMap::new(),
         }
     }
 
@@ -928,10 +936,8 @@ mod tests {
         let refused = place(one, "d", Strategy::Spread, None, None).unwrap_err();
         assert_eq!(
             refused.detail(one, "d"),
-            format!(
-                "host lab needs 40.0 GiB of {scoped} memory, above its whole 36.0 GiB limit \
-                 (raise the host's resource_policy.domains.system.managed_limit)"
-            )
+            "host lab needs 40.0 GiB of system memory, above its whole 36.0 GiB limit \
+             (raise the host's resource_policy.domains.system.managed_limit)"
         );
 
         let mut card = standalone.clone();
@@ -947,6 +953,20 @@ mod tests {
              (a card's limit is derived from the card and is not settable)"
         );
         assert!(refused.beyond_limits(one));
+
+        // #457 (found live on a 16 GiB card): the share of the need that is
+        // LMCache's device allowance is named.
+        let mut lmcache = card.clone();
+        lmcache.footprint.allocations[0].bytes = 15 * GIB;
+        lmcache.limits[0].managed_bytes = 15_783_755_366;
+        lmcache.lmcache_bytes = [("gpu0".to_string(), 512 << 20)].into();
+        let one = std::slice::from_ref(&lmcache);
+        let refused = place(one, "d", Strategy::Spread, None, None).unwrap_err();
+        assert_eq!(
+            refused.detail(one, "d"),
+            "host spark needs 15.0 GiB of gpu0 memory (512 MiB of it for LMCache), above its \
+             whole 14.7 GiB limit (a card's limit is derived from the card and is not settable)"
+        );
 
         let mut full = host("b", 100 * GIB, 0, &[("other", footprint(70 * GIB, None))]);
         full.footprint.allocations[0].bytes = 40 * GIB;
@@ -1792,6 +1812,7 @@ mod group_tests {
             gate: None,
             gate_detail: None,
             host_kv_remedy: HostKvRemedy::default(),
+            lmcache_bytes: BTreeMap::new(),
         };
         let owners: BTreeMap<String, String> = [("host-a", "m0"), ("host-b", "m1")]
             .map(|(h, o)| (h.to_owned(), o.to_owned()))
