@@ -1539,6 +1539,56 @@ fn lmcache_check_requires_the_transport_the_registered_version_renders() {
     assert_eq!(failure.reason, LmcacheOffReason::VersionUnsupported);
 }
 
+// T45 (ADR 0034 amendment A6, #464): the check does not evaluate code, so an
+// `add_argument` that is not a plain statement of its function body (nested
+// under a condition, `try`, `with` or a loop, or inside an expression) may
+// never run and reads as undeclared, failing closed. The released 0.5.6
+// through 0.6.0rc1 declarations still read as offered.
+#[test]
+fn lmcache_check_refuses_a_transport_declared_under_a_condition() {
+    const MP_CONFIG: &str = "lmcache/v1/multiprocess/config.py";
+    const DECLARATION: &str =
+        "    mp_group.add_argument(\n        \"--transport\",\n        choices=(\"grpc\",),";
+    let offers_grpc = |to: &str| {
+        let env = Env::with_lmcache(Engine::Vllm, "0.6.0rc1");
+        env.edit(MP_CONFIG, DECLARATION, to);
+        env.check_registered().is_ok()
+    };
+    for guarded in [
+        "    if HAS_GRPC:\n        mp_group.add_argument(\n        \"--transport\",\n        choices=(\"grpc\",),",
+        "    if HAS_GRPC: mp_group.add_argument(\n        \"--transport\",\n        choices=(\"grpc\",),",
+        "    try:\n        import grpc\n    except ImportError:\n        pass\n    else:\n        \
+         mp_group.add_argument(\n        \"--transport\",\n        choices=(\"grpc\",),",
+        "    for group in (mp_group,):\n        group.add_argument(\n        \"--transport\",\n        choices=(\"grpc\",),",
+        "    with grpc_available():\n        mp_group.add_argument(\n        \"--transport\",\n        choices=(\"grpc\",),",
+        "    HAS_GRPC and mp_group.add_argument(\n        \"--transport\",\n        choices=(\"grpc\",),",
+    ] {
+        assert!(!offers_grpc(guarded), "{guarded}");
+    }
+    // A completed block before the declaration does not guard it, and a
+    // line continuation is part of the statement.
+    assert!(offers_grpc(
+        "    if HAS_GRPC:\n        pass\n    mp_group.add_argument(\n        \"--transport\",\n        choices=(\"grpc\",),"
+    ));
+    assert!(offers_grpc(
+        "    mp_group \\\n        .add_argument(\n        \"--transport\",\n        choices=(\"grpc\",),"
+    ));
+    // A guarded declaration of another option does not disturb this one.
+    assert!(offers_grpc(&format!(
+        "    if HAS_GRPC:\n        mp_group.add_argument(\"--grpc-extra\", choices=(\"x\",))\n{DECLARATION}"
+    )));
+    for engine in [Engine::Vllm, Engine::Sglang] {
+        for version in ["0.5.6", "0.5.7", "0.5.8", "0.6.0rc1"] {
+            Env::with_lmcache(engine, version)
+                .check_registered()
+                .unwrap_or_else(|failure| panic!("{version}: {failure}"));
+            Env::with_lmcache(engine, version)
+                .check_registered_as(TransferMode::EngineDriven)
+                .unwrap_or_else(|failure| panic!("{version} engine-driven: {failure}"));
+        }
+    }
+}
+
 // T45 (ADR 0034 / ADR 0018 amendment A7): SGLang 1.0.0 keeps the unified
 // LMCache radix cache registry, cache_salt plumbing and non-clearing reset
 // (moving Mamba state slot free to `token_to_kv_pool_allocator.state_slots`).
