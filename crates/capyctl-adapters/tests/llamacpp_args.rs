@@ -693,3 +693,225 @@ fn the_builder_renders_an_embeddings_deployment() {
         assert!(!argv.iter().any(|t| t == option), "{option}");
     }
 }
+
+// Issue #474: `model.draft` resolves a single GGUF, a named `draft_gguf_file`,
+// or a split GGUF first shard and renders `--model-draft <resolved-path>`
+// automatically while rejecting ambiguous/missing draft files and conflicting
+// `--model-draft` / `--spec-draft-model` pass-through arguments.
+#[test]
+fn model_draft_renders_model_draft_and_rejects_conflicts() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let checkpoint = tempfile::tempdir().unwrap();
+    touch(checkpoint.path(), &["target.gguf"]);
+
+    // Private root for local draft directories outside `model_store` (matching
+    // `CheckpointVerifier`'s non-world-writable own-root requirement).
+    let private_root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(private_root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    // 1. Single GGUF in `model.draft` renders `--model-draft` automatically.
+    let single_draft = private_root.path().join("single-draft");
+    std::fs::create_dir(&single_draft).unwrap();
+    touch(&single_draft, &["draft-dflash2.gguf"]);
+    let (mut deployment, host) = fixture(checkpoint.path());
+    deployment["model"]["draft"] = json!({"type": "local", "path": &single_draft});
+    deployment["engine_config"] = json!({
+        "context_length": 8192,
+        "memory": {"kv_cache": "1GiB"},
+        "accept_extra_args": true,
+        "extra_args": ["--spec-type", "draft-dflash2"],
+    });
+    let effective = resolve_measured(&deployment, &host);
+    let plan = plan_from_effective(&effective, 8101, "/l/i.log".into(), &dirs()).unwrap();
+    let expected = single_draft
+        .join("draft-dflash2.gguf")
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(plan.draft_model_file.as_deref(), Some(expected.as_str()));
+    let argv = render_command(&plan).unwrap().argv;
+    assert!(
+        argv.windows(2)
+            .any(|pair| pair == ["--model-draft", expected.as_str()]),
+        "{argv:?}"
+    );
+    assert!(
+        argv.windows(2)
+            .any(|pair| pair == ["--spec-type", "draft-dflash2"]),
+        "{argv:?}"
+    );
+
+    // 2. Multi-file `model.draft`: refused without `draft_gguf_file` naming
+    // candidates and `draft_gguf_file`; renders selected file with it; refused
+    // cleanly on a missing file.
+    let multi_draft = private_root.path().join("multi-draft");
+    std::fs::create_dir(&multi_draft).unwrap();
+    touch(&multi_draft, &["d-Q4_K_M.gguf", "d-Q8_0.gguf"]);
+    deployment["model"]["draft"] = json!({"type": "local", "path": &multi_draft});
+    let effective = resolve_measured(&deployment, &host);
+    let err = plan_from_effective(&effective, 8101, "/l/i.log".into(), &dirs()).unwrap_err();
+    assert!(matches!(err, LlamacppPlanError::Checkpoint(_)), "{err}");
+    let text = err.to_string();
+    assert!(
+        text.contains("d-Q4_K_M.gguf")
+            && text.contains("d-Q8_0.gguf")
+            && text.contains("engine_config.llamacpp.draft_gguf_file"),
+        "{text}"
+    );
+
+    deployment["engine_config"]["llamacpp"] = json!({"draft_gguf_file": "d-Q8_0.gguf"});
+    let effective = resolve_measured(&deployment, &host);
+    let plan = plan_from_effective(&effective, 8101, "/l/i.log".into(), &dirs()).unwrap();
+    assert!(
+        plan.draft_model_file
+            .as_deref()
+            .is_some_and(|p| p.ends_with("/d-Q8_0.gguf")),
+        "{:?}",
+        plan.draft_model_file
+    );
+
+    deployment["engine_config"]["llamacpp"] = json!({"draft_gguf_file": "missing.gguf"});
+    let effective = resolve_measured(&deployment, &host);
+    let err = plan_from_effective(&effective, 8101, "/l/i.log".into(), &dirs()).unwrap_err();
+    assert!(matches!(err, LlamacppPlanError::Checkpoint(_)), "{err}");
+
+    // 3. Split GGUF in `model.draft` renders the first shard.
+    let split_draft = private_root.path().join("split-draft");
+    std::fs::create_dir(&split_draft).unwrap();
+    touch(
+        &split_draft,
+        &["d-00001-of-00002.gguf", "d-00002-of-00002.gguf"],
+    );
+    deployment["model"]["draft"] = json!({"type": "local", "path": &split_draft});
+    deployment["engine_config"]
+        .as_object_mut()
+        .unwrap()
+        .remove("llamacpp");
+    let effective = resolve_measured(&deployment, &host);
+    let plan = plan_from_effective(&effective, 8101, "/l/i.log".into(), &dirs()).unwrap();
+    assert!(
+        plan.draft_model_file
+            .as_deref()
+            .is_some_and(|p| p.ends_with("/d-00001-of-00002.gguf")),
+        "{:?}",
+        plan.draft_model_file
+    );
+
+    // 4. Direct render rejects conflicting `--model-draft` / `--spec-draft-model`
+    // in `extra_args` or `engine_args` when `draft_model_file` is set.
+    for option in ["--model-draft", "--spec-draft-model"] {
+        let mut with_extra = plan.clone();
+        with_extra.extra_args = vec![option.into(), "/srv/drafts/other.gguf".into()];
+        assert_eq!(
+            render_command(&with_extra).unwrap_err(),
+            LlamacppArgsError::Reserved(option.into())
+        );
+
+        let mut with_fixed = plan.clone();
+        with_fixed.engine_args = vec![option.into(), "/srv/drafts/other.gguf".into()];
+        assert_eq!(
+            render_command(&with_fixed).unwrap_err(),
+            LlamacppArgsError::Reserved(option.into())
+        );
+    }
+
+    // 5. Nested `draft_gguf_file` (> 1 directory level) resolves cleanly while
+    // dot-prefixed entries are ignored and escaping or directory symlinks are
+    // refused fail-closed.
+    let nested_draft = private_root.path().join("nested-draft");
+    std::fs::create_dir_all(nested_draft.join("variants/q8")).unwrap();
+    std::fs::create_dir_all(nested_draft.join(".cache")).unwrap();
+    touch(&nested_draft.join("variants/q8"), &["draft-nested.gguf"]);
+    touch(&nested_draft, &[".hidden.gguf"]);
+    touch(&nested_draft.join(".cache"), &["cached.gguf"]);
+    deployment["model"]["draft"] = json!({"type": "local", "path": &nested_draft});
+    deployment["engine_config"]["llamacpp"] =
+        json!({"draft_gguf_file": "variants/q8/draft-nested.gguf"});
+    let effective = resolve_measured(&deployment, &host);
+    let plan = plan_from_effective(&effective, 8101, "/l/i.log".into(), &dirs()).unwrap();
+    assert!(
+        plan.draft_model_file
+            .as_deref()
+            .is_some_and(|p| p.ends_with("/variants/q8/draft-nested.gguf")),
+        "{:?}",
+        plan.draft_model_file
+    );
+
+    // Explicitly naming a dot-prefixed file is refused.
+    deployment["engine_config"]["llamacpp"] = json!({"draft_gguf_file": ".hidden.gguf"});
+    let effective = resolve_measured(&deployment, &host);
+    assert!(matches!(
+        plan_from_effective(&effective, 8101, "/l/i.log".into(), &dirs()),
+        Err(LlamacppPlanError::Checkpoint(_))
+    ));
+
+    // Escaping symlink and directory symlink inside `model.draft` are refused.
+    let outside = tempfile::tempdir().unwrap();
+    touch(outside.path(), &["escaped.gguf"]);
+    let escaping_draft = private_root.path().join("escaping-draft");
+    std::fs::create_dir(&escaping_draft).unwrap();
+    std::os::unix::fs::symlink(
+        outside.path().join("escaped.gguf"),
+        escaping_draft.join("link.gguf"),
+    )
+    .unwrap();
+    deployment["model"]["draft"] = json!({"type": "local", "path": &escaping_draft});
+    deployment["engine_config"]
+        .as_object_mut()
+        .unwrap()
+        .remove("llamacpp");
+    let effective = resolve_measured(&deployment, &host);
+    assert!(matches!(
+        plan_from_effective(&effective, 8101, "/l/i.log".into(), &dirs()),
+        Err(LlamacppPlanError::Checkpoint(_))
+    ));
+
+    let dir_link_draft = private_root.path().join("dir-link-draft");
+    std::fs::create_dir(&dir_link_draft).unwrap();
+    std::os::unix::fs::symlink(outside.path(), dir_link_draft.join("sub")).unwrap();
+    deployment["model"]["draft"] = json!({"type": "local", "path": &dir_link_draft});
+    let effective = resolve_measured(&deployment, &host);
+    assert!(matches!(
+        plan_from_effective(&effective, 8101, "/l/i.log".into(), &dirs()),
+        Err(LlamacppPlanError::Checkpoint(_))
+    ));
+
+    // 6. A valid local Hugging Face cache snapshot outside `model_store`
+    // linking into the repository blobs and shared hub blobs renders cleanly.
+    let hub = private_root.path().join("hf-hub");
+    std::fs::create_dir(&hub).unwrap();
+    std::fs::set_permissions(&hub, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let repo_blobs = hub.join("models--org--draft/blobs");
+    let snap = hub.join("models--org--draft/snapshots/deadbeef");
+    let shared_blobs = hub.join("blobs/ab");
+    std::fs::create_dir_all(&repo_blobs).unwrap();
+    std::fs::create_dir_all(&snap).unwrap();
+    std::fs::create_dir_all(&shared_blobs).unwrap();
+    touch(&shared_blobs, &["blobhash"]);
+    std::os::unix::fs::symlink("../../blobs/ab/blobhash", repo_blobs.join("blobhash")).unwrap();
+    std::os::unix::fs::symlink("../../blobs/blobhash", snap.join("draft.gguf")).unwrap();
+    deployment["model"]["draft"] = json!({"type": "local", "path": &snap});
+    let effective = resolve_measured(&deployment, &host);
+    let plan = plan_from_effective(&effective, 8101, "/l/i.log".into(), &dirs()).unwrap();
+    assert!(
+        plan.draft_model_file
+            .as_deref()
+            .is_some_and(|p| p.ends_with("/models--org--draft/snapshots/deadbeef/draft.gguf")),
+        "{:?}",
+        plan.draft_model_file
+    );
+
+    // 7. A local draft outside `model_store` whose parent root is
+    // world-writable is refused (matching `CheckpointVerifier`).
+    let world_parent = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(world_parent.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+    let world_draft = world_parent.path().join("draft");
+    std::fs::create_dir(&world_draft).unwrap();
+    touch(&world_draft, &["d.gguf"]);
+    deployment["model"]["draft"] = json!({"type": "local", "path": &world_draft});
+    let effective = resolve_measured(&deployment, &host);
+    assert!(matches!(
+        plan_from_effective(&effective, 8101, "/l/i.log".into(), &dirs()),
+        Err(LlamacppPlanError::Checkpoint(_))
+    ));
+}

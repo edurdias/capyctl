@@ -652,10 +652,10 @@ pub const DRAFT_PATH_CONFLICT: &str = "the engine arguments already name a draft
 /// drafter, so the arguments may neither name one nor turn drafts off.
 pub const TENSORFOLD_DECLARED_DRAFTER_CONFLICT: &str = "`model.draft` names TensorFold's \
      drafter, so the engine arguments may state neither `--drafter` nor `--no-drafts`";
-/// ADR 0029 §8: a llama.cpp draft model is an engine argument, not `model.draft`.
-pub const LLAMACPP_DECLARED_DRAFTER: &str = "llama.cpp takes its draft model as \
-     `--model-draft <file>` in the engine arguments, inside security.approved_paths; \
-     `model.draft` is not supported for llama.cpp";
+/// Conflict between `model.draft` and llama.cpp's draft-model arguments.
+pub const LLAMACPP_DECLARED_DRAFTER_CONFLICT: &str = "`model.draft` names llama.cpp's \
+     draft model, so the engine arguments may not also state `--model-draft` or \
+     `--spec-draft-model`";
 
 /// Whether `args` set `option` (abbreviations and the `=` spelling included).
 fn names_option(args: &[String], option: &str) -> Result<bool, ProfileArgError> {
@@ -698,9 +698,13 @@ pub fn declared_draft_admitted(engine: Engine, args: &[String]) -> Result<(), St
                 return Err(TENSORFOLD_DECLARED_DRAFTER_CONFLICT.into());
             }
         }
-        // ADR 0029 §8: llama.cpp names its draft model with `--model-draft
-        // <file>`, an approved path option; there is no declared drafter.
-        Engine::Llamacpp => return Err(LLAMACPP_DECLARED_DRAFTER.into()),
+        Engine::Llamacpp => {
+            if names_option(args, "--model-draft").map_err(malformed)?
+                || names_option(args, "--spec-draft-model").map_err(malformed)?
+            {
+                return Err(LLAMACPP_DECLARED_DRAFTER_CONFLICT.into());
+            }
+        }
         // ADR 0031 §4: a custom engine takes no typed engine field.
         Engine::Custom => return Err(
             "custom_field_unsupported:draft_model: a custom engine's manifest is its whole command"

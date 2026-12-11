@@ -1666,6 +1666,10 @@ fn the_host_measures_the_files_the_deployment_names() {
         Some(LlamacppFiles {
             gguf_file: Some("Q8_0/m.gguf".into()),
             mmproj_file: Some("mmproj.gguf".into()),
+            draft_gguf_file: None,
+            draft_dir: None,
+            draft_confinement_root: None,
+            draft_outside_root_allowed: false,
             draft: Some("/srv/drafts/d.gguf".into()),
             approved_paths: vec!["/srv/drafts".into()],
         })
@@ -1839,4 +1843,266 @@ fn explicitly_budgeted_cpu_offload_discrete_layout_uses_combined_weight_budget()
         LlamacppGpuLayers::All,
         &["--no-kv-offload".into()]
     ));
+}
+
+// Issue #474: a declared `model.draft` on llama.cpp counts its GGUF weight
+// bytes (single file, named `draft_gguf_file`, or split shards) in GGUF facts
+// and checkpoint sizing, keeps provisional acceptance before measurement,
+// refuses automatic KV derivation without an explicit budget, and reports
+// `GgufKvRefusal::Draft` when the draft directory or `draft_gguf_file` cannot
+// resolve cleanly.
+#[test]
+fn llamacpp_declared_model_draft_sizing_and_refusals() {
+    let store = tempfile::tempdir().unwrap();
+    let target_dir = store.path().join("target");
+    let single_draft = store.path().join("draft-single");
+    let multi_draft = store.path().join("draft-multi");
+    let split_draft = store.path().join("draft-split");
+    for dir in [&target_dir, &single_draft, &multi_draft, &split_draft] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let target_bytes = header(3, &llama(32, V::U32(8)));
+    std::fs::write(target_dir.join("model.gguf"), &target_bytes).unwrap();
+    std::fs::write(single_draft.join("drafter.gguf"), vec![0u8; 500]).unwrap();
+    std::fs::write(multi_draft.join("d-Q4_K_M.gguf"), vec![0u8; 300]).unwrap();
+    std::fs::write(multi_draft.join("d-Q8_0.gguf"), vec![0u8; 700]).unwrap();
+    std::fs::write(split_draft.join("d-00001-of-00002.gguf"), vec![0u8; 400]).unwrap();
+    std::fs::write(split_draft.join("d-00002-of-00002.gguf"), vec![0u8; 450]).unwrap();
+
+    let (base_deployment, mut host) = fixture();
+    host["model_store"]["path"] = json!(store.path());
+
+    // 1. Single-file `model.draft` without `draft_gguf_file` adds draft bytes.
+    let mut single = base_deployment.clone();
+    single["model"]["path"] = json!("target");
+    single["model"]["draft"] = json!({"type": "local", "path": "draft-single"});
+    single["engine_config"] = json!({
+        "context_length": 8192,
+        "memory": {"kv_cache": "5GiB"},
+    });
+    let location = checkpoint_location(&single, &host).unwrap();
+    assert!(location.drafter.is_some());
+    let gguf = location.gguf_facts().unwrap();
+    assert_eq!(gguf.weights_bytes, target_bytes.len() as i64 + 500);
+    assert!(matches!(gguf.kv, GgufKv::Attention(_)));
+
+    // 2. Multi-file `model.draft`: ambiguous without `draft_gguf_file`,
+    // exact selected file with `draft_gguf_file`, refused on missing file.
+    let mut multi = single.clone();
+    multi["model"]["draft"] = json!({"type": "local", "path": "draft-multi"});
+    let ambiguous = checkpoint_location(&multi, &host)
+        .unwrap()
+        .gguf_facts()
+        .unwrap();
+    assert_eq!(ambiguous.kv, GgufKv::Refused(GgufKvRefusal::Draft));
+    assert_eq!(ambiguous.weights_bytes, 0);
+
+    let mut named = multi.clone();
+    named["engine_config"]["llamacpp"] = json!({"draft_gguf_file": "d-Q8_0.gguf"});
+    let picked = checkpoint_location(&named, &host)
+        .unwrap()
+        .gguf_facts()
+        .unwrap();
+    assert_eq!(picked.weights_bytes, target_bytes.len() as i64 + 700);
+    assert!(matches!(picked.kv, GgufKv::Attention(_)));
+
+    let mut missing = multi.clone();
+    missing["engine_config"]["llamacpp"] = json!({"draft_gguf_file": "missing.gguf"});
+    let missing_facts = checkpoint_location(&missing, &host)
+        .unwrap()
+        .gguf_facts()
+        .unwrap();
+    assert_eq!(missing_facts.kv, GgufKv::Refused(GgufKvRefusal::Draft));
+
+    // 3. Split-shard `model.draft` counts every shard.
+    let mut split = single.clone();
+    split["model"]["draft"] = json!({"type": "local", "path": "draft-split"});
+    let split_facts = checkpoint_location(&split, &host)
+        .unwrap()
+        .gguf_facts()
+        .unwrap();
+    assert_eq!(
+        split_facts.weights_bytes,
+        target_bytes.len() as i64 + 400 + 450
+    );
+
+    // 4. Without an explicit memory budget, `model.draft` stays provisional
+    // before measurement and refuses automatic KV derivation once measured;
+    // with an explicit KV budget it resolves cleanly with draft weights counted.
+    let mut auto_budget = base_deployment;
+    auto_budget["model"]["path"] = json!("target");
+    auto_budget["model"]["draft"] = json!({"type": "local", "path": "draft-single"});
+    auto_budget["engine_config"] = json!({"context_length": 8192});
+    let provisional = resolve_effective(&auto_budget, &host).unwrap_err();
+    assert_eq!(provisional.code, ConfigErrorCode::NotMaterializable);
+
+    let measured_facts = CheckpointFacts {
+        weights_bytes: Some(gguf.weights_bytes),
+        gguf: Some(gguf),
+        ..Default::default()
+    };
+    let refusal =
+        resolve_effective_with_checkpoint(&auto_budget, &host, measured_facts).unwrap_err();
+    assert!(refusal.detail.contains("model.draft"), "{refusal}");
+
+    let resolved = resolve_effective_with_checkpoint(&single, &host, measured_facts).unwrap();
+    assert_eq!(resolved.gguf_facts(), Some(gguf));
+    assert_eq!(
+        resolved.engine_config.memory().weights_bytes,
+        Some(gguf.weights_bytes)
+    );
+
+    // Unmeasured draft refusal rejects resolution even with an explicit budget.
+    let draft_err = resolve_effective_with_checkpoint(
+        &missing,
+        &host,
+        CheckpointFacts {
+            weights_bytes: Some(0),
+            gguf: Some(missing_facts),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        draft_err.detail.contains(GgufKvRefusal::Draft.reason()),
+        "{draft_err}"
+    );
+
+    // 5. Nested `draft_gguf_file` depth (> 1 level), dot-prefixed entries,
+    // in-store HF blob symlinks, and escaping/directory symlink rejection.
+    let nested_draft = store.path().join("draft-nested");
+    std::fs::create_dir_all(nested_draft.join("variants/q8")).unwrap();
+    std::fs::create_dir_all(nested_draft.join(".cache")).unwrap();
+    std::fs::write(nested_draft.join("variants/q8/draft.gguf"), vec![0u8; 600]).unwrap();
+    // Dot-prefixed files/dirs are ignored as tool metadata.
+    std::fs::write(nested_draft.join(".hidden.gguf"), vec![0u8; 999]).unwrap();
+    std::fs::write(nested_draft.join(".cache/extra.gguf"), vec![0u8; 999]).unwrap();
+    let mut nested = single.clone();
+    nested["model"]["draft"] = json!({"type": "local", "path": "draft-nested"});
+    nested["engine_config"]["llamacpp"] = json!({"draft_gguf_file": "variants/q8/draft.gguf"});
+    let nested_facts = checkpoint_location(&nested, &host)
+        .unwrap()
+        .gguf_facts()
+        .unwrap();
+    assert_eq!(nested_facts.weights_bytes, target_bytes.len() as i64 + 600);
+
+    // Explicitly naming a dot-prefixed file is rejected.
+    let mut dot_named = nested.clone();
+    dot_named["engine_config"]["llamacpp"] = json!({"draft_gguf_file": ".hidden.gguf"});
+    assert_eq!(
+        checkpoint_location(&dot_named, &host)
+            .unwrap()
+            .gguf_facts()
+            .unwrap()
+            .kv,
+        GgufKv::Refused(GgufKvRefusal::Draft)
+    );
+
+    // In-store Hugging Face snapshot symlink (`snapshots/rev/d.gguf -> ../../blobs/hash`)
+    // stays inside `model_store` and is counted cleanly.
+    let hf_snap = store.path().join("hf-draft/snapshots/rev1");
+    let hf_blobs = store.path().join("hf-draft/blobs");
+    std::fs::create_dir_all(&hf_snap).unwrap();
+    std::fs::create_dir_all(&hf_blobs).unwrap();
+    std::fs::write(hf_blobs.join("abc123"), vec![0u8; 555]).unwrap();
+    std::os::unix::fs::symlink(hf_blobs.join("abc123"), hf_snap.join("draft.gguf")).unwrap();
+    let mut snap_dep = single.clone();
+    snap_dep["model"]["draft"] = json!({"type": "local", "path": "hf-draft/snapshots/rev1"});
+    let snap_facts = checkpoint_location(&snap_dep, &host)
+        .unwrap()
+        .gguf_facts()
+        .unwrap();
+    assert_eq!(snap_facts.weights_bytes, target_bytes.len() as i64 + 555);
+
+    // Escaping symlink outside `model_store` is refused fail-closed.
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret.gguf"), vec![0u8; 400]).unwrap();
+    let escaping = store.path().join("draft-escaping");
+    std::fs::create_dir_all(&escaping).unwrap();
+    std::os::unix::fs::symlink(outside.path().join("secret.gguf"), escaping.join("d.gguf"))
+        .unwrap();
+    let mut esc_dep = single.clone();
+    esc_dep["model"]["draft"] = json!({"type": "local", "path": "draft-escaping"});
+    assert_eq!(
+        checkpoint_location(&esc_dep, &host)
+            .unwrap()
+            .gguf_facts()
+            .unwrap()
+            .kv,
+        GgufKv::Refused(GgufKvRefusal::Draft)
+    );
+
+    // Local Hugging Face cache snapshot *outside* `model_store` with 1-hop
+    // repository blob and 2-hop shared hub blob symlinks matches
+    // CheckpointVerifier's own_root confinement and counts every shard cleanly.
+    use std::os::unix::fs::PermissionsExt;
+    let cache = tempfile::tempdir().unwrap();
+    let hub = cache.path().join("hub");
+    std::fs::create_dir(&hub).unwrap();
+    std::fs::set_permissions(&hub, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let repo = hub.join("models--org--draft-gguf");
+    let repo_blobs = repo.join("blobs");
+    let snap = repo.join("snapshots/abc123");
+    let shared_blobs = hub.join("blobs/aa");
+    std::fs::create_dir_all(&repo_blobs).unwrap();
+    std::fs::create_dir_all(&snap).unwrap();
+    std::fs::create_dir_all(&shared_blobs).unwrap();
+    std::fs::write(repo_blobs.join("blob1"), vec![0u8; 310]).unwrap();
+    std::fs::write(shared_blobs.join("blob2"), vec![0u8; 420]).unwrap();
+    std::os::unix::fs::symlink("../../blobs/aa/blob2", repo_blobs.join("blob2")).unwrap();
+    std::os::unix::fs::symlink("../../blobs/blob1", snap.join("d-00001-of-00002.gguf")).unwrap();
+    std::os::unix::fs::symlink("../../blobs/blob2", snap.join("d-00002-of-00002.gguf")).unwrap();
+    let mut outside_hf = single.clone();
+    outside_hf["model"]["draft"] = json!({"type": "local", "path": snap});
+    let outside_hf_facts = checkpoint_location(&outside_hf, &host)
+        .unwrap()
+        .gguf_facts()
+        .unwrap();
+    assert_eq!(
+        outside_hf_facts.weights_bytes,
+        target_bytes.len() as i64 + 310 + 420
+    );
+
+    // An intermediate symlink hop that leaves the confinement boundary is
+    // refused even when the second hop points back inside the store.
+    let bounce_dir = tempfile::tempdir().unwrap();
+    let inside_target = store.path().join("draft-bounce/real.gguf");
+    let bounce_draft = store.path().join("draft-bounce");
+    std::fs::create_dir_all(&bounce_draft).unwrap();
+    std::fs::write(&inside_target, vec![0u8; 200]).unwrap();
+    std::os::unix::fs::symlink(&inside_target, bounce_dir.path().join("bounce.gguf")).unwrap();
+    std::os::unix::fs::symlink(
+        bounce_dir.path().join("bounce.gguf"),
+        bounce_draft.join("d.gguf"),
+    )
+    .unwrap();
+    let mut bounce_dep = single.clone();
+    bounce_dep["model"]["draft"] = json!({"type": "local", "path": "draft-bounce"});
+    assert_eq!(
+        checkpoint_location(&bounce_dep, &host)
+            .unwrap()
+            .gguf_facts()
+            .unwrap()
+            .kv,
+        GgufKv::Refused(GgufKvRefusal::Draft)
+    );
+
+    // Split shard matching is case-sensitive on lowercase `.gguf` (matching
+    // llama.cpp's `llama_split_path`), so an uppercase `.GGUF` second shard
+    // does not satisfy shard 2 of a lowercase split.
+    let case_split = store.path().join("draft-case-split");
+    std::fs::create_dir_all(&case_split).unwrap();
+    std::fs::write(case_split.join("d-00001-of-00002.gguf"), vec![0u8; 100]).unwrap();
+    std::fs::write(case_split.join("d-00002-of-00002.GGUF"), vec![0u8; 100]).unwrap();
+    let mut case_dep = single.clone();
+    case_dep["model"]["draft"] = json!({"type": "local", "path": "draft-case-split"});
+    case_dep["engine_config"]["llamacpp"] = json!({"draft_gguf_file": "d-00001-of-00002.gguf"});
+    assert_eq!(
+        checkpoint_location(&case_dep, &host)
+            .unwrap()
+            .gguf_facts()
+            .unwrap()
+            .kv,
+        GgufKv::Refused(GgufKvRefusal::Draft)
+    );
 }

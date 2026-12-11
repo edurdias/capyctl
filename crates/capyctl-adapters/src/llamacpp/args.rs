@@ -54,6 +54,9 @@ pub struct PlanInputLlamacpp {
     pub model_file: String,
     /// ADR 0029 §9: the multimodal projector (`--mmproj`), absolute.
     pub mmproj_file: Option<String>,
+    /// The declared draft model (`--model-draft`), absolute (the first shard
+    /// of a split draft model).
+    pub draft_model_file: Option<String>,
     pub served_model_name: String,
     pub port: u16,
     /// ADR 0029 §5: each request's window.
@@ -94,6 +97,7 @@ impl std::fmt::Debug for PlanInputLlamacpp {
             .field("build_env", &self.build_env.keys().collect::<Vec<_>>())
             .field("model_file", &self.model_file)
             .field("mmproj_file", &self.mmproj_file)
+            .field("draft_model_file", &self.draft_model_file)
             .field("served_model_name", &self.served_model_name)
             .field("port", &self.port)
             .field("context_length", &self.context_length)
@@ -188,6 +192,9 @@ fn reserved_block(
     .collect();
     if let Some(projector) = &input.mmproj_file {
         argv.extend(["--mmproj".to_owned(), projector.clone()]);
+    }
+    if let Some(draft) = &input.draft_model_file {
+        argv.extend(["--model-draft".to_owned(), draft.clone()]);
     }
     // ADR 0029 §6 as amended by ADR 0035 §4 (owner decision 5): on several
     // GPUs the layers split across them (`layer`; `row` and `tensor` are
@@ -320,6 +327,14 @@ pub fn render_command(input: &PlanInputLlamacpp) -> Result<RenderedCommand, Llam
         .into_iter()
         .map(|option| option.name)
         .collect();
+    if input.draft_model_file.is_some() {
+        if let Some(conflict) = stated
+            .iter()
+            .find(|name| matches!(name.as_str(), "--model-draft" | "--spec-draft-model"))
+        {
+            return Err(LlamacppArgsError::Reserved(conflict.clone()));
+        }
+    }
     let mut argv = vec![input.engine_bin.clone()];
     argv.extend(reserved_block(input, ctx_size, window, &stated));
     argv.extend(pass_through);

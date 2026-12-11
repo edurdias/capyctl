@@ -4917,6 +4917,72 @@ mod tests {
         }
     }
 
+    // Issue #474: remote DigestCheckpoint (`sized` and `computed`) for
+    // llama.cpp with `model.draft` must include the draft GGUF's total_bytes
+    // alongside weights_bytes and pass protocol wire validation.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn digest_checkpoint_llamacpp_with_model_draft_passes_wire_validation() {
+        let root = directory();
+        let identity_dir = directory();
+        let models = root.path().join("models");
+        let (executor, mut deployment, policy) =
+            checkpoint_fixture_with(root.path(), identity_dir.path(), |document| {
+                let profile = &mut document["runtime_profiles"]["local"];
+                profile["engine"] = serde_json::json!("llamacpp");
+                profile["executable"] = serde_json::json!("/opt/llama.cpp/bin/llama-server");
+                profile["build_fingerprint"] = serde_json::json!("1.1.0+test");
+                profile["args"] = serde_json::json!([]);
+                profile["security"]["deep_park"] = serde_json::json!("disabled");
+            });
+        // Replace toy checkpoint files with a single target GGUF, and add a
+        // larger declared draft GGUF directory.
+        let toy = models.join("toy");
+        for entry in std::fs::read_dir(&toy).unwrap() {
+            let _ = std::fs::remove_file(entry.unwrap().path());
+        }
+        std::fs::write(toy.join("target.gguf"), vec![b'T'; 64]).unwrap();
+        let draft_dir = models.join("llamacpp-draft");
+        std::fs::create_dir_all(&draft_dir).unwrap();
+        std::fs::write(draft_dir.join("drafter.gguf"), vec![b'D'; 4096]).unwrap();
+
+        deployment["residency"] = serde_json::json!("restart_only");
+        deployment["model"]["draft"] = serde_json::json!({
+            "type": "local",
+            "path": draft_dir,
+        });
+        deployment["engine_config"] = serde_json::json!({
+            "context_length": 8192,
+            "memory": {"kv_cache": "1GiB"},
+        });
+
+        for size_only in [true, false] {
+            let mut command = MemberCommand {
+                identity: checkpoint_identity("digest-llamacpp-draft", "checkpoint"),
+                action: MemberAction::DigestCheckpoint(DigestCheckpointPlan {
+                    size_only,
+                    deployment_config: deployment.to_string(),
+                    host_policy_fingerprint: policy.clone(),
+                    expected_digest: None,
+                }),
+            };
+            command.identity.payload_digest = command.canonical_digest();
+            let result = executor.execute(1, command.clone()).await.unwrap();
+            capyctl_protocol::execution::validate_result(&command, &result).unwrap_or_else(|err| {
+                panic!("llamacpp size_only={size_only} failed wire validation: {err:?}")
+            });
+            let evidence = result.checkpoint.unwrap();
+            assert_eq!(evidence.weights_bytes, 64 + 4096);
+            assert_eq!(evidence.total_bytes, 64 + 4096);
+            if size_only {
+                assert_eq!(evidence.state, "sized");
+                assert!(evidence.gguf.is_none());
+            } else {
+                assert_eq!(evidence.state, "computed");
+                assert_eq!(evidence.gguf.unwrap().weights_bytes, 64 + 4096);
+            }
+        }
+    }
+
     // Issue #473: when an external drafter (via `model.draft` or
     // `--speculative-config` `"model"`) is larger than the main checkpoint's
     // non-weight files, DigestCheckpoint evidence must include the drafter's

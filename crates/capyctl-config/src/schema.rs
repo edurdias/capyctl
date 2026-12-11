@@ -430,6 +430,7 @@ pub fn schema(kind: ConfigKind) -> &'static KindSchema {
                 ("n_gpu_layers", SCALAR),
                 ("gguf_file", SCALAR),
                 ("mmproj_file", SCALAR),
+                ("draft_gguf_file", SCALAR),
             ]),
         ),
         ("accept_extra_args", SCALAR),

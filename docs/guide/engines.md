@@ -1299,8 +1299,10 @@ Refused for llama.cpp, with the reason:
 - `engine_config.dtype`, `quantization`, `cuda_graphs`, `trust_remote_code: true`
   and `language_model_only: true`: a GGUF model carries its own types and
   llama.cpp runs no model code.
-- `model.draft`: pass a draft model with `--model-draft` in `extra_args`,
-  approved when you add the engine (below).
+- Conflicting draft declarations: declare a pinned or local draft checkpoint
+  with `model.draft` (optionally naming `engine_config.llamacpp.draft_gguf_file`
+  for multi-file repositories; CapyCTL renders `--model-draft`), or pass raw
+  `--model-draft` in `extra_args` with approval below — not both.
 - A request with `cache_salt` (`cache_salt_unsupported`): llama.cpp's prompt
   cache cannot be split by it.
 - Options CapyCTL renders or keeps off, in any spelling ([Engine

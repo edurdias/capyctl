@@ -721,6 +721,9 @@ impl Entry {
             (_, "none") => selected.is_none(),
             ("tensorfold", "dflash" | "mtp") => selected.is_none(),
             ("llamacpp", "mtp") => selected.as_deref() == Some("draft-mtp"),
+            ("llamacpp", "draft-model") => selected.as_deref() == Some("draft-simple"),
+            ("llamacpp", "lilicorr") => selected.as_deref() == Some("draft-lilicorr"),
+            ("llamacpp", "eagle3") => selected.as_deref() == Some("draft-eagle3"),
             ("sglang", "mtp") => {
                 matches!(selected.as_deref(), Some("nextn" | "mtp"))
                     || (self.drafter.is_none() && selected.as_deref() == Some("eagle"))
@@ -1098,5 +1101,36 @@ mod tests {
         value["measurements"][0]["scope"]["launch_settings"] =
             json!({"args":["--speculative-config","{}"]});
         assert!(load(value).is_err());
+    }
+
+    #[test]
+    fn admits_llamacpp_external_drafter_selectors_and_rejects_invalid_names() {
+        for (catalog_method, valid_spec_type, invalid_spec_type) in [
+            ("draft-model", "draft-simple", "draft-model"),
+            ("lilicorr", "draft-lilicorr", "lilicorr"),
+        ] {
+            let mut value = fixture();
+            value["measurements"] = json!([]);
+            for entry in value["entries"].as_array_mut().unwrap() {
+                entry["engine"] = json!("llamacpp");
+                entry["deployment"]["engine"] = json!("llamacpp");
+            }
+            let entry = &mut value["entries"][1];
+            entry["method"] = json!(catalog_method);
+            entry["deployment"]["engine_config"] = json!({
+                "llamacpp": {"draft_gguf_file": "draft-Q8_0.gguf"},
+                "accept_extra_args": true,
+                "extra_args": ["--spec-type", valid_spec_type],
+            });
+            assert!(
+                load(value.clone()).unwrap().deployment("draft").is_ok(),
+                "{catalog_method} with --spec-type {valid_spec_type} must be admitted"
+            );
+
+            value["entries"][1]["deployment"]["engine_config"]["extra_args"] =
+                json!(["--spec-type", invalid_spec_type]);
+            let err = load(value).unwrap_err();
+            assert_eq!(err.path, "entry.method");
+        }
     }
 }

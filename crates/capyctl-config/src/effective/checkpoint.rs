@@ -245,6 +245,22 @@ impl EffectiveDeployment {
             settings.mmproj_file.clone(),
             &args,
             &self.profile.security.approved_paths,
+        )
+        .with_declared_draft(
+            self.model
+                .draft
+                .as_ref()
+                .and_then(|draft| draft.resolved_path.as_deref())
+                .map(PathBuf::from),
+            self.model
+                .draft
+                .as_ref()
+                .map(|draft| draft.store(&self.host).to_path_buf()),
+            self.model
+                .draft
+                .as_ref()
+                .is_some_and(|draft| matches!(draft.source, ModelSource::Local { .. })),
+            settings.draft_gguf_file.clone(),
         );
         Some(crate::context_fit::llamacpp::measure(
             Path::new(self.model.resolved_path.as_deref()?),
@@ -281,8 +297,9 @@ pub fn checkpoint_location(
     let sglang_args = profile
         .filter(|profile| profile.engine == Engine::Sglang)
         .map(|profile| profile.args.iter().chain(&extra).cloned().collect());
+    let model = normalize_model(raw, Some(&store), Some(sources.root(&store)))?;
     // ADR 0029 §9: the files a llama.cpp deployment names, as written; the
-    // measurement confines them to the checkpoint and the approved paths.
+    // measurement confines them to the checkpoint, declared draft, and approved paths.
     let llamacpp = profile
         .filter(|profile| profile.engine == Engine::Llamacpp)
         .map(|profile| {
@@ -298,8 +315,26 @@ pub fn checkpoint_location(
                 &args,
                 &profile.security.approved_paths,
             )
+            .with_declared_draft(
+                model
+                    .draft
+                    .as_ref()
+                    .and_then(|draft| draft.resolved_path.as_deref())
+                    .map(PathBuf::from),
+                model.draft.as_ref().map(|draft| {
+                    if matches!(draft.source, ModelSource::Local { .. }) {
+                        store.clone()
+                    } else {
+                        sources.root(&store).to_path_buf()
+                    }
+                }),
+                model
+                    .draft
+                    .as_ref()
+                    .is_some_and(|draft| matches!(draft.source, ModelSource::Local { .. })),
+                named("draft_gguf_file"),
+            )
         });
-    let model = normalize_model(raw, Some(&store), Some(sources.root(&store)))?;
     let drafter = match &model.draft {
         Some(draft) => declared_drafter(draft, &store, sources.root(&store)),
         None => profile.and_then(|profile| {

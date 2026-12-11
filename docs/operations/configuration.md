@@ -243,14 +243,16 @@ which `deploy model` pins like the model's). It is validated like
 references) and needs the host's `model_sources` policy like the weights. A
 remote drafter is downloaded and verified into the sources store beside them
 and the deployment activates once both copies are verified; its weights are
-counted with the checkpoint's. CapyCTL passes the drafter's directory itself,
-so no `approved_paths` entry is needed for it:
+counted with the checkpoint's. CapyCTL passes the drafter's directory itself
+(or, for `llama.cpp`, the resolved GGUF file path), so no `approved_paths`
+entry is needed for it:
 
 | Engine | What CapyCTL passes | What the deployment's engine arguments still say |
 |---|---|---|
 | SGLang | `--speculative-draft-model-path <dir>` | `--speculative-algorithm` (required); no draft path of their own |
 | vLLM | `model: <dir>` merged into the deployment's `--speculative-config` | a `--speculative-config` with `num_speculative_tokens` (and the method), approved as before; no `model` of its own |
 | TensorFold | `--drafter <dir>` instead of `--drafter none` | neither `--drafter` nor `--no-drafts` |
+| llama.cpp | `--model-draft <gguf-file>` (selected automatically when a single GGUF or split set exists, or via `engine_config.llamacpp.draft_gguf_file`) | no `-md`, `--model-draft`, or `--spec-draft-model` of their own |
 
 ```yaml
 model:
@@ -588,7 +590,8 @@ each request's window), `engine_config.max_concurrent_requests` (the slots, 4 wh
 not set), `engine_config.kv_cache_dtype` (`f16` when not set) and the block
 `engine_config.llamacpp`: `n_gpu_layers` (a count or `all`, the default),
 `gguf_file` and `mmproj_file` (paths of `.gguf` files inside the model
-directory); see [llama.cpp](../guide/engines.md#llamacpp). The role's own
+directory), and `draft_gguf_file` (optional `.gguf` file inside `model.draft`);
+see [llama.cpp](../guide/engines.md#llamacpp). The role's own
 llama.cpp never parks, as a registered one does not, and is refused while
 `/etc/llama.cpp/config.ini` exists.
 
