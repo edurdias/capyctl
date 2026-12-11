@@ -16,6 +16,11 @@ installation, environment change, rental or live-session approval.
 - Only one live session at a time. Keep the existing
   `LIVE-SESSION-IN-USE.txt` ownership marker. A matching `V020_SESSION_NAME`
   can resume a marker claimed by preparation; an unrelated marker refuses.
+  The marker is released only by `run.sh` after it has collected the
+  session's evidence (by purge, or by `remote.sh release` with `--keep`). If
+  collection fails the marker stays until `--purge-only`. A session refused
+  before its rows (busy GPU or failed GPU query) still writes
+  `completion.json` with `verdict: refused`, so the runner stops at once.
 - Lab targets use `run.sh --host a|b`, resolving through
   `scripts/live/matrix/lib.sh` and the untracked
   `scripts/live/matrix/hosts.local.env`. Do not put real machine names,

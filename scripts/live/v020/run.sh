@@ -110,6 +110,9 @@ finish() {
     if collect; then COLLECTED=1; else rc=1; fi
     if [ "$COLLECTED" = 1 ] && [ "$KEEP" = 0 ] && [ "$cleanup" = 0 ]; then
       if remote 'bash ~/capyctl-v020/live/remote.sh purge' >/dev/null 2>&1; then PURGED=1; else rc=1; fi
+    elif [ "$COLLECTED" = 1 ] && [ "$cleanup" = 0 ]; then
+      # Issue #463: ownership ends only after this runner has collected.
+      remote 'bash ~/capyctl-v020/live/remote.sh release' >/dev/null 2>&1 || rc=1
     fi
     [ "$cleanup" = 0 ] || rc=1
   fi
@@ -169,7 +172,11 @@ while [ $((SECONDS - start)) -lt "$MAX_SECONDS" ]; do
   if collect; then
     last_contact=$SECONDS
     if [ -f "$OUT/completion.json" ]; then
-      code=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["exit_code"])' "$OUT/completion.json")
+      code=$(python3 -c '
+import json,sys
+record=json.load(open(sys.argv[1]))
+if record.get("verdict")=="refused": print("Session refused: "+record["refusal"]["reason"], file=sys.stderr)
+print(record["exit_code"])' "$OUT/completion.json")
       exit "$code"
     fi
   elif [ $((SECONDS - last_contact)) -ge 300 ]; then

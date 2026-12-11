@@ -259,8 +259,12 @@ def down(root):
                                            no_compute_processes_remain=not final)) + '\n')
         if final:
             raise RuntimeError('GPU processes remain; purge refused')
+
+
+def release(owner):
+    """Issue #463: only the runner releases the marker, after it has collected."""
     marker = Path.home() / 'LIVE-SESSION-IN-USE.txt'
-    if marker.exists() and marker.read_text().strip() == str(root):
+    if owner and marker.exists() and marker.read_text().strip() == owner:
         marker.unlink()
 
 
@@ -278,7 +282,7 @@ def begin(root):
         for path in (archive / 'evidence').iterdir():
             if path.is_file() and not path.name.startswith(('result-', 'ISSUE', 'LC', 'EM', 'OT', 'TF', 'TR', 'P3-')):
                 shutil.copy2(path, evidence / path.name)
-    for name in ('state', 'export', 'completion.json', 'summary.json', 'summary.txt', 'runner.json',
+    for name in ('state', 'export', 'completion.json', 'refusal.json', 'summary.json', 'summary.txt', 'runner.json',
                  'processes.jsonl', 'engine-processes.jsonl'):
         path = root / name
         if path.exists():
@@ -287,7 +291,7 @@ def begin(root):
         path.rename(archive / path.name)
 
 
-def purge(root):
+def purge(root, owner=None):
     down(root)
     if root.name != 'capyctl-v020' or root.parent != Path.home():
         raise RuntimeError('unsafe session root; purge refused')
@@ -305,17 +309,21 @@ def purge(root):
             elif path.exists():
                 shutil.rmtree(path)
     shutil.rmtree(root, ignore_errors=False)
+    release(owner)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['begin', 'down', 'purge'])
+    parser.add_argument('command', choices=['begin', 'down', 'purge', 'release'])
     parser.add_argument('--root', required=True, type=Path)
+    parser.add_argument('--owner', default='')
     args = parser.parse_args()
     if args.command == 'down':
         down(args.root)
     elif args.command == 'purge':
-        purge(args.root)
+        purge(args.root, args.owner)
+    elif args.command == 'release':
+        release(args.owner)
     else:
         begin(args.root)
 
