@@ -1231,10 +1231,12 @@ is unchanged is wrong for `--transport`.
   speak the rendered transport.
   The check reads the declaration statically, from the file's tokens: the
   one `add_argument` call that names the flag and its literal `choices`. It
-  does not evaluate the code, so a declaration behind a condition that is
-  false at run time still reads as offered; more than one declaration, or
-  choices that are not plain literals, read as undeclared. It guards against
-  a release CapyCTL cannot start, not against an edited installation (#464).
+  does not evaluate the code, so a declaration it cannot show runs reads as
+  undeclared and fails closed (#464): one nested under `if`, `try`, `with`
+  or a loop, or one that is not a whole statement of its function body.
+  More than one declaration, or choices that are not plain literals, also
+  read as undeclared. It guards against a release CapyCTL cannot start, not
+  against an edited installation.
 - **Legacy IPC stated for vLLM.** A 0.6.x connector reports that it exports
   the KV cache by file descriptor unless `lmcache.mp.use_vmm_api` is stated
   false, and vLLM 0.35.0 then requires its extensible KV cache, which it
