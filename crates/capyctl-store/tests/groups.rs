@@ -1191,9 +1191,24 @@ fn a_dispatched_leftover_is_never_released_on_empty_evidence() {
     let (_, rows) = store.group_plan("g", 0).unwrap().unwrap();
     assert_eq!(rows[0].state, MemberState::Reserved);
     assert_eq!(rows[1].state, MemberState::Dispatching);
-    // No plan at that generation: nothing to release.
+    // No plan at that generation: `release_undispatched_group` reports Conflict,
+    // while `release_undispatched_group_if_present` distinguishes Absent from
+    // Conflict on a dispatched plan.
     assert!(matches!(
         store.release_undispatched_group("g", 0, 2),
+        Err(GroupStoreError::Conflict)
+    ));
+    assert_eq!(
+        store
+            .open()
+            .release_undispatched_group_if_present(&store.id("g"), 0, 2)
+            .unwrap(),
+        capyctl_store::groups::UndispatchedRelease::Absent
+    );
+    assert!(matches!(
+        store
+            .open()
+            .release_undispatched_group_if_present(&store.id("g"), 0, 1),
         Err(GroupStoreError::Conflict)
     ));
 }
@@ -1301,4 +1316,190 @@ fn a_group_failure_keeps_its_first_rank() {
     ));
     // Recording a failure releases nothing.
     assert_eq!(store.owner_bytes(&member_owner_id("g", 0, 1)), gib(50));
+}
+
+#[test]
+fn retrying_a_settled_release_keeps_a_newer_generations_worker_lease() {
+    let store = two_host_store(gib(100), gib(100));
+    let id = store.id("g");
+    let mut r1 = reservation("g", &[("host-a", gib(50)), ("host-b", gib(50))]);
+    r1.worker_ports.insert("host-b".into(), 18000..=18010);
+    let gen1 = store
+        .reserve_group(&r1, sglang_plan_for("g"), ctx())
+        .unwrap();
+    let gen1_worker_port = gen1.members()[1].worker_port.unwrap();
+    assert!(store.endpoint_leased("host-b", gen1_worker_port));
+
+    assert_eq!(
+        store.open().release_undispatched_group(&id, 0, 1).unwrap(),
+        GroupSettlement::Complete
+    );
+    assert!(!store.endpoint_leased("host-b", gen1_worker_port));
+
+    // Advance the deployment instance to generation 3 and reserve a new
+    // SGLang group plan whose worker reuses the same member owner id.
+    let sql = Connection::open(&store.path).unwrap();
+    sql.execute(
+        "UPDATE deployment_instances SET generation=3 WHERE deployment_id=?1 AND instance_index=0",
+        [&id],
+    )
+    .unwrap();
+    sql.execute(
+        "UPDATE deployments SET current_generation=3 WHERE id=?1",
+        [&id],
+    )
+    .unwrap();
+
+    let open = store.open();
+    let epoch = open.resource_snapshot().unwrap().epoch;
+    let hosts = ["host-a".to_owned(), "host-b".to_owned()];
+    let r3 = GroupReservation {
+        deployment_id: id.clone(),
+        instance_index: 0,
+        members: hosts
+            .iter()
+            .enumerate()
+            .map(|(rank, host)| {
+                (
+                    host.clone(),
+                    GrantRequest {
+                        id: format!("grant-{id}-gen3-{rank}-{epoch}"),
+                        owner_id: member_owner_id(&id, 0, rank as u32),
+                        deployment_id: id.clone(),
+                        operation_id: "op-g".into(),
+                        revision: 1,
+                        generation: 3,
+                        expected_epoch: epoch,
+                        next: PhaseFootprint {
+                            phase: ResourcePhase::Cold,
+                            allocations: vec![Allocation {
+                                domain: domain(host),
+                                bytes: gib(50),
+                                host_kv_bytes: 0,
+                            }],
+                            devices: vec![],
+                        },
+                    },
+                )
+            })
+            .collect(),
+        head_host: "host-a".into(),
+        port_range: 25000..=25099,
+        worker_ports: BTreeMap::from([("host-b".into(), 18000..=18010)]),
+    };
+    let obs_a = [MemoryObservation {
+        outside_processes: None,
+        domain: domain("host-a"),
+        capacity_bytes: gib(100),
+        available_bytes: gib(100),
+        sampled_at_ms: NOW_MS,
+    }];
+    let lim_a = [MemoryLimit {
+        domain: domain("host-a"),
+        managed_bytes: gib(100),
+        free_reserve_bytes: 0,
+        reserve_absorbs_unmanaged: false,
+        host_kv_bytes: None,
+        parked_bytes: None,
+    }];
+    let obs_b = [MemoryObservation {
+        outside_processes: None,
+        domain: domain("host-b"),
+        capacity_bytes: gib(100),
+        available_bytes: gib(100),
+        sampled_at_ms: NOW_MS,
+    }];
+    let lim_b = [MemoryLimit {
+        domain: domain("host-b"),
+        managed_bytes: gib(100),
+        free_reserve_bytes: 0,
+        reserve_absorbs_unmanaged: false,
+        host_kv_bytes: None,
+        parked_bytes: None,
+    }];
+    let contexts = BTreeMap::from([
+        (
+            "host-a".to_owned(),
+            AdmissionContext {
+                limits: &lim_a,
+                observations: &obs_a,
+                resident_floors: &[],
+                now_ms: NOW_MS,
+                ttl_ms: 10_000,
+                max_parked: 4,
+            },
+        ),
+        (
+            "host-b".to_owned(),
+            AdmissionContext {
+                limits: &lim_b,
+                observations: &obs_b,
+                resident_floors: &[],
+                now_ms: NOW_MS,
+                ttl_ms: 10_000,
+                max_parked: 4,
+            },
+        ),
+    ]);
+    let gen3 = open
+        .reserve_group(
+            &r3,
+            |port, workers| {
+                let members = hosts
+                    .iter()
+                    .enumerate()
+                    .map(|(rank, host)| MemberPlan {
+                        member: MemberKey {
+                            host_id: host.clone(),
+                            member_id: member_id(rank as u32),
+                        },
+                        rank: rank as u32,
+                        role: if rank == 0 {
+                            MemberRole::Head
+                        } else {
+                            MemberRole::Worker
+                        },
+                        profile_name: "p".into(),
+                        profile_fingerprint: "fp".into(),
+                        checkpoint_fingerprint: "ck".into(),
+                        model_path: "/models/m".into(),
+                        devices: vec!["gpu0".into()],
+                        peer_address: peer(host),
+                        service_port: (rank == 0).then_some(8000),
+                        worker_port: workers.get(host.as_str()).copied(),
+                    })
+                    .collect();
+                GroupPlan::new(
+                    GroupEngine::Sglang,
+                    members,
+                    GroupTopology {
+                        tensor_parallel: 2,
+                        pipeline_parallel: 1,
+                        local_ranks: 1,
+                    },
+                    port,
+                    3,
+                )
+            },
+            &contexts,
+        )
+        .unwrap();
+    let gen3_worker_port = gen3.members()[1].worker_port.unwrap();
+    assert!(store.endpoint_leased("host-b", gen3_worker_port));
+
+    // Retrying generation 1's already-settled release must be read-only and
+    // leave generation 3's worker lease intact.
+    assert_eq!(
+        open.release_undispatched_group(&id, 0, 1).unwrap(),
+        GroupSettlement::Complete
+    );
+    assert_eq!(
+        open.release_undispatched_group_if_present(&id, 0, 1)
+            .unwrap(),
+        capyctl_store::groups::UndispatchedRelease::Settled
+    );
+    assert!(
+        store.endpoint_leased("host-b", gen3_worker_port),
+        "retrying settled generation 1 release deleted generation 3 worker lease"
+    );
 }

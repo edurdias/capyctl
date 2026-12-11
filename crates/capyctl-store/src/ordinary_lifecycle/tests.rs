@@ -1765,3 +1765,128 @@ fn accepted_llamacpp_placements_policy_resize_keeps_new_device_coverage_rule() {
     );
     assert!(store.resource_snapshot().unwrap().owners.is_empty());
 }
+
+#[test]
+fn unarmed_stop_rejects_undispatched_group_plan_owned_by_another_operation() {
+    let (store, session, deployment, revision) = desktop_command_store();
+    let principal = "desktop:01BX5ZZKBKACTAV9WEVGEMMVRZ";
+    let start = store
+        .accept_start_command(
+            &session,
+            principal,
+            &deployment,
+            revision,
+            "start",
+            100,
+            100_100,
+        )
+        .unwrap();
+    let gen = start.generation();
+    let start_op = start.operation_id();
+    let foreign_op = ulid::Ulid::new().to_string();
+    let owner0 = crate::groups::member_owner_id(&deployment, 0, 0);
+    let owner1 = crate::groups::member_owner_id(&deployment, 0, 1);
+    let footprint =
+        r#"{"version":1,"phase":"cold","allocations":[["host-a/system",1024,0]],"devices":[]}"#;
+
+    // Seed an active, undispatched group plan at the predecessor's generation
+    // whose resource grants belong to a different operation (`foreign_op`),
+    // while the predecessor operation itself has zero grants.
+    let foreign_req0 =
+        serde_json::to_string(&(&deployment, &foreign_op, revision, gen, 1u64, footprint)).unwrap();
+    let foreign_req1 =
+        serde_json::to_string(&(&deployment, &foreign_op, revision, gen, 2u64, footprint)).unwrap();
+    store
+        .conn
+        .execute(
+            "INSERT INTO operations(id,deployment_id,kind,state) VALUES(?1,?2,'initialize','running')",
+            params![foreign_op, deployment],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "INSERT INTO group_plans(deployment_id,instance_index,generation,plan_json,rendezvous_host,rendezvous_port,state)
+             VALUES(?1,0,?2,'{}','host-a',25000,'active')",
+            params![deployment, gen],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "INSERT INTO group_members(deployment_id,instance_index,generation,rank,host_id,owner_id,state,dispatched)
+             VALUES(?1,0,?2,0,'host-a',?3,'reserved',0),(?1,0,?2,1,'host-b',?4,'reserved',0)",
+            params![deployment, gen, owner0, owner1],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "INSERT INTO resource_owners(owner_id,footprint_json,deployment_id,instance_index,member_rank)
+             VALUES(?1,?2,?3,0,0),(?4,?2,?3,0,1)",
+            params![owner0, footprint, deployment, owner1],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "INSERT INTO resource_grants(id,deployment_id,operation_id,request_json,committed_epoch)
+             VALUES('g-foreign-0',?1,?2,?3,10),('g-foreign-1',?1,?2,?4,11)",
+            params![deployment, foreign_op, foreign_req0, foreign_req1],
+        )
+        .unwrap();
+
+    // Unarmed Stop acceptance MUST refuse because another operation owns the
+    // active undispatched plan's grants.
+    let refused = store.accept_administrative_stop_command(
+        &session,
+        principal,
+        &deployment,
+        revision,
+        "stop-foreign",
+        101,
+        100_101,
+    );
+    assert!(
+        matches!(refused, Err(LifecycleError::Conflict)),
+        "expected Conflict when another operation owns the active plan's grants, got {refused:?}"
+    );
+
+    // Reassign both grants to the predecessor Initialize operation: now the
+    // predecessor owns every member's grant and unarmed Stop accepts and
+    // settles the undispatched plan cleanly.
+    let owned_req0 =
+        serde_json::to_string(&(&deployment, start_op, revision, gen, 1u64, footprint)).unwrap();
+    let owned_req1 =
+        serde_json::to_string(&(&deployment, start_op, revision, gen, 2u64, footprint)).unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE resource_grants SET operation_id=?1, request_json=?2 WHERE id='g-foreign-0'",
+            params![start_op, owned_req0],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE resource_grants SET operation_id=?1, request_json=?2 WHERE id='g-foreign-1'",
+            params![start_op, owned_req1],
+        )
+        .unwrap();
+
+    let stop = store
+        .accept_administrative_stop_command(
+            &session,
+            principal,
+            &deployment,
+            revision,
+            "stop-owned",
+            102,
+            100_102,
+        )
+        .unwrap();
+    assert!(store
+        .complete_unarmed_stop(&session, &stop.step_id)
+        .unwrap());
+    assert!(store.resource_snapshot().unwrap().owners.is_empty());
+}

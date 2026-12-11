@@ -4983,6 +4983,93 @@ mod tests {
         }
     }
 
+    // Issue #473: when an external drafter (via `model.draft` or
+    // `--speculative-config` `"model"`) is larger than the main checkpoint's
+    // non-weight files, DigestCheckpoint evidence must include the drafter's
+    // total bytes so wire validation (`weights_bytes <= total_bytes`) accepts it
+    // instead of terminating the host control session.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn digest_checkpoint_with_external_drafter_passes_wire_validation() {
+        let root = directory();
+        let identity_dir = directory();
+        let models = root.path().join("models");
+        let (executor, base_deployment, policy) =
+            checkpoint_fixture_with(root.path(), identity_dir.path(), |document| {
+                let security = &mut document["runtime_profiles"]["local"]["security"];
+                security["approved_options"] = serde_json::json!(["--speculative-config"]);
+                security["approved_paths"] = serde_json::json!([models]);
+            });
+        let drafter_dir = models.join("large-drafter");
+        std::fs::create_dir_all(&drafter_dir).unwrap();
+        let draft_weights = vec![b'd'; 4096];
+        std::fs::write(drafter_dir.join("config.json"), "{}").unwrap();
+        std::fs::write(drafter_dir.join("model.safetensors"), &draft_weights).unwrap();
+
+        let mut via_spec_config = base_deployment.clone();
+        let config = serde_json::json!({
+            "method": "dflash",
+            "model": drafter_dir,
+            "num_speculative_tokens": 7,
+        });
+        via_spec_config["engine_config"]["accept_extra_args"] = serde_json::json!(true);
+        via_spec_config["engine_config"]["extra_args"] =
+            serde_json::json!(["--speculative-config", config.to_string()]);
+
+        let mut via_model_draft = base_deployment;
+        via_model_draft["model"]["draft"] = serde_json::json!({
+            "type": "local",
+            "path": drafter_dir,
+        });
+        let config_without_model = serde_json::json!({
+            "method": "dflash",
+            "num_speculative_tokens": 7,
+        });
+        via_model_draft["engine_config"]["accept_extra_args"] = serde_json::json!(true);
+        via_model_draft["engine_config"]["extra_args"] =
+            serde_json::json!(["--speculative-config", config_without_model.to_string()]);
+
+        let target = crate::checkpoint::CheckpointVerifier::in_memory()
+            .measure(&models, &models.join("toy"))
+            .unwrap()
+            .manifest;
+
+        for (label, deployment) in [
+            ("speculative_config", via_spec_config),
+            ("model_draft", via_model_draft),
+        ] {
+            for size_only in [false, true] {
+                let mut command = MemberCommand {
+                    identity: checkpoint_identity("digest-drafter", "checkpoint"),
+                    action: MemberAction::DigestCheckpoint(DigestCheckpointPlan {
+                        size_only,
+                        deployment_config: deployment.to_string(),
+                        host_policy_fingerprint: policy.clone(),
+                        expected_digest: None,
+                    }),
+                };
+                command.identity.payload_digest = command.canonical_digest();
+                let result = executor.execute(1, command.clone()).await.unwrap();
+                capyctl_protocol::execution::validate_result(&command, &result).unwrap_or_else(
+                    |err| panic!("{label} size_only={size_only} failed wire validation: {err:?}"),
+                );
+                let evidence = result.checkpoint.unwrap();
+                assert_eq!(
+                    evidence.weights_bytes,
+                    target.weights_bytes + draft_weights.len() as i64,
+                    "{label} size_only={size_only}"
+                );
+                assert_eq!(
+                    evidence.total_bytes,
+                    target.total_bytes + draft_weights.len() as u64 + 2,
+                    "{label} size_only={size_only}"
+                );
+                if !size_only {
+                    assert_eq!(evidence.digest, target.digest);
+                }
+            }
+        }
+    }
+
     // T14/T16 (#332): native measurements carry diagnostics, never exclusions.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn digest_checkpoint_reports_outside_index_files_without_changing_weights() {

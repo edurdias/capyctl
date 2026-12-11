@@ -771,12 +771,94 @@ pub(crate) fn plan_settled(
 /// ADR 0028 §11: once no member of the plan at `generation` is reserved,
 /// dispatching, launched or uncertain, the plan settles and frees its
 /// rendezvous port, and its worker leases go with it.
+/// Outcome of releasing an undispatched group plan when one may or may not
+/// have been reserved yet for that generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UndispatchedRelease {
+    /// No group plan was reserved at that generation (e.g. stopped during digest).
+    Absent,
+    /// The undispatched group plan existed and is now settled (charges, worker
+    /// leases and rendezvous port released).
+    Settled,
+}
+
+pub(crate) fn release_undispatched_group_in_tx(
+    tx: &Transaction<'_>,
+    deployment_id: &str,
+    instance_index: u32,
+    generation: i64,
+) -> Result<UndispatchedRelease, GroupStoreError> {
+    match plan_settled(tx, deployment_id, instance_index, generation)? {
+        None => return Ok(UndispatchedRelease::Absent),
+        Some(true) => {
+            // An already-settled plan is strictly read-only on retry: do not
+            // touch resource_owners, group_members, or endpoint_leases (whose
+            // group_owner ids are reused by newer generations).
+            let unsettled: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM group_members
+                  WHERE deployment_id=?1 AND instance_index=?2 AND generation=?3
+                    AND state!='settled'",
+                params![deployment_id, instance_index, generation],
+                |r| r.get(0),
+            )?;
+            if unsettled != 0 {
+                return Err(corrupt());
+            }
+            return Ok(UndispatchedRelease::Settled);
+        }
+        Some(false) => {}
+    }
+    let rows: Vec<(String, String, bool)> = tx
+        .prepare(
+            "SELECT owner_id,state,dispatched FROM group_members
+              WHERE deployment_id=?1 AND instance_index=?2 AND generation=?3 ORDER BY rank",
+        )?
+        .query_map(params![deployment_id, instance_index, generation], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    if rows.is_empty() {
+        return Err(corrupt());
+    }
+    let mut unsettled = Vec::new();
+    for (owner, state, dispatched) in rows {
+        if MemberState::parse(&state)? == MemberState::Settled {
+            continue;
+        }
+        // R23: a dispatched member may be running; nothing is released.
+        if dispatched {
+            return Err(GroupStoreError::Conflict);
+        }
+        unsettled.push(owner);
+    }
+    for owner in &unsettled {
+        let released = tx.execute("DELETE FROM resource_owners WHERE owner_id=?1", [owner])?;
+        if released != 1 {
+            return Err(corrupt());
+        }
+        crate::resource_ledger::advance_completion_epoch(tx).map_err(|_| corrupt())?;
+    }
+    tx.execute(
+        "UPDATE group_members SET state='settled'
+          WHERE deployment_id=?1 AND instance_index=?2 AND generation=?3",
+        params![deployment_id, instance_index, generation],
+    )?;
+    let outcome = finish_if_settled(tx, deployment_id, instance_index, generation)?;
+    if !matches!(outcome, GroupSettlement::Complete) {
+        return Err(corrupt());
+    }
+    Ok(UndispatchedRelease::Settled)
+}
+
 fn finish_if_settled(
     tx: &Transaction<'_>,
     deployment_id: &str,
     instance_index: u32,
     generation: i64,
 ) -> Result<GroupSettlement, GroupStoreError> {
+    if plan_settled(tx, deployment_id, instance_index, generation)? == Some(true) {
+        return Ok(GroupSettlement::Complete);
+    }
     let unsettled: Vec<u32> = tx
         .prepare(
             "SELECT rank FROM group_members
@@ -791,18 +873,21 @@ fn finish_if_settled(
         return Ok(GroupSettlement::Partial { unsettled });
     }
     // ADR 0028 §11: the rendezvous port is released only after every member
-    // settles; the worker leases with it.
-    tx.execute(
+    // settles; the worker leases with it. Only delete leases on the transition
+    // into 'settled' so a retry never removes a newer generation's leases.
+    let updated = tx.execute(
         "UPDATE group_plans SET state='settled'
-          WHERE deployment_id=?1 AND instance_index=?2 AND generation=?3",
+          WHERE deployment_id=?1 AND instance_index=?2 AND generation=?3 AND state!='settled'",
         params![deployment_id, instance_index, generation],
     )?;
-    tx.execute(
-        "DELETE FROM endpoint_leases WHERE group_owner IN
-           (SELECT owner_id FROM group_members
-             WHERE deployment_id=?1 AND instance_index=?2 AND generation=?3)",
-        params![deployment_id, instance_index, generation],
-    )?;
+    if updated == 1 {
+        tx.execute(
+            "DELETE FROM endpoint_leases WHERE group_owner IN
+               (SELECT owner_id FROM group_members
+                 WHERE deployment_id=?1 AND instance_index=?2 AND generation=?3)",
+            params![deployment_id, instance_index, generation],
+        )?;
+    }
     Ok(GroupSettlement::Complete)
 }
 
@@ -1336,43 +1421,28 @@ impl crate::Store {
         instance_index: u32,
         generation: i64,
     ) -> Result<GroupSettlement, GroupStoreError> {
+        match self.release_undispatched_group_if_present(
+            deployment_id,
+            instance_index,
+            generation,
+        )? {
+            UndispatchedRelease::Absent => Err(GroupStoreError::Conflict),
+            UndispatchedRelease::Settled => Ok(GroupSettlement::Complete),
+        }
+    }
+
+    /// As [`Self::release_undispatched_group`], distinguishing an absent plan
+    /// (`UndispatchedRelease::Absent`, e.g. stopped before reservation) from a
+    /// conflict (a dispatched member) or store error.
+    pub fn release_undispatched_group_if_present(
+        &self,
+        deployment_id: &str,
+        instance_index: u32,
+        generation: i64,
+    ) -> Result<UndispatchedRelease, GroupStoreError> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        let rows: Vec<(String, String, bool)> = tx
-            .prepare(
-                "SELECT owner_id,state,dispatched FROM group_members
-                  WHERE deployment_id=?1 AND instance_index=?2 AND generation=?3 ORDER BY rank",
-            )?
-            .query_map(params![deployment_id, instance_index, generation], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        if rows.is_empty() {
-            return Err(GroupStoreError::Conflict);
-        }
-        let mut unsettled = Vec::new();
-        for (owner, state, dispatched) in rows {
-            if MemberState::parse(&state)? == MemberState::Settled {
-                continue;
-            }
-            // R23: a dispatched member may be running; nothing is released.
-            if dispatched {
-                return Err(GroupStoreError::Conflict);
-            }
-            unsettled.push(owner);
-        }
-        for owner in &unsettled {
-            let released = tx.execute("DELETE FROM resource_owners WHERE owner_id=?1", [owner])?;
-            if released != 1 {
-                return Err(corrupt());
-            }
-            crate::resource_ledger::advance_completion_epoch(&tx).map_err(|_| corrupt())?;
-        }
-        tx.execute(
-            "UPDATE group_members SET state='settled'
-              WHERE deployment_id=?1 AND instance_index=?2 AND generation=?3",
-            params![deployment_id, instance_index, generation],
-        )?;
-        let outcome = finish_if_settled(&tx, deployment_id, instance_index, generation)?;
+        let outcome =
+            release_undispatched_group_in_tx(&tx, deployment_id, instance_index, generation)?;
         tx.commit()?;
         Ok(outcome)
     }

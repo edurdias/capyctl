@@ -142,6 +142,10 @@ struct HostState {
     launch_env: Option<BTreeMap<String, String>>,
     /// ADR 0028 §11: how long the head takes to answer a completion probe.
     probe_delay: Option<Duration>,
+    /// How long a host takes to answer a DigestCheckpoint command.
+    digest_delay: Option<Duration>,
+    /// How long a host takes to answer a Prepare command.
+    prepare_delay: Option<Duration>,
     /// ADR 0007: the anonymous resident pages each rank process holds, which
     /// its host's `process_residency` adds to its device memory and which no
     /// park releases (found live 2026-10-15, MN4: a parked vLLM rank).
@@ -203,6 +207,8 @@ impl GroupHost {
                 witness: None,
                 launch_env: None,
                 probe_delay: None,
+                digest_delay: None,
+                prepare_delay: None,
                 anonymous_bytes: 0,
                 records_leader_only: false,
                 report_lag: None,
@@ -376,6 +382,14 @@ impl GroupHost {
         self.state().received.push(command.clone());
         let delay = self.state().probe_delay;
         if let (Some(delay), MemberAction::Probe { .. }) = (delay, &command.action) {
+            tokio::time::sleep(delay).await;
+        }
+        let digest_delay = self.state().digest_delay;
+        if let (Some(delay), MemberAction::DigestCheckpoint(_)) = (digest_delay, &command.action) {
+            tokio::time::sleep(delay).await;
+        }
+        let prepare_delay = self.state().prepare_delay;
+        if let (Some(delay), MemberAction::Prepare(_)) = (prepare_delay, &command.action) {
             tokio::time::sleep(delay).await;
         }
         // The agent receives the wire form: decode it, check its digest and
@@ -3474,6 +3488,169 @@ async fn an_operator_stop_interrupts_a_loading_multi_node_group() {
         !world.route_open("g"),
         "a late readiness event cannot reactivate it"
     );
+}
+
+// Issue #473: an operator Stop issued while a multi-node group is still
+// unarmed (e.g., waiting on checkpoint digest sizing) must cancel activation
+// immediately and complete the unarmed stop rather than wedging stop/delete.
+#[tokio::test]
+async fn an_operator_stop_interrupts_an_unarmed_group_during_checkpoint_digest() {
+    let world = GroupWorld::hosts(&["rank-one", "rank-two"]);
+    for host in &world.hosts {
+        host.state().digest_delay = Some(Duration::from_secs(60));
+    }
+    let id = world.deploy_group("g", &["rank-one", "rank-two"]).await;
+    world
+        .until("both hosts received DigestCheckpoint", || {
+            world
+                .hosts
+                .iter()
+                .all(|host| {
+                    host.received()
+                        .iter()
+                        .any(|cmd| matches!(cmd.action, MemberAction::DigestCheckpoint(_)))
+                })
+                .then_some(())
+        })
+        .await;
+    world
+        .worker
+        .commands()
+        .administrative_stop(
+            "owner",
+            &id,
+            1,
+            "stop-unarmed-group",
+            capyctl_protocol::now_unix_ms() + 60_000,
+        )
+        .unwrap();
+    let started = std::time::Instant::now();
+    world
+        .until("unarmed stop releases runtime binding", || {
+            let owner = world.owner.lock().unwrap();
+            owner
+                .store()
+                .runtime_binding(&id)
+                .unwrap()
+                .is_none()
+                .then_some(())
+        })
+        .await;
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "unarmed stop should cancel activation promptly, took {:?}",
+        started.elapsed()
+    );
+    assert!(!world.group.alive(0) && !world.group.alive(1));
+    assert!(!world.route_open("g"));
+}
+
+// Issue #473: an operator Stop issued during Prepare (after member reservation
+// and port lease, before any Launch is dispatched) must be accepted cleanly,
+// cancel Prepare without sending any Launch, release both member charges and
+// all ports, and allow deployment deletion.
+#[tokio::test]
+async fn an_operator_stop_during_prepare_releases_undispatched_group_and_allows_delete() {
+    let world = GroupWorld::hosts(&["rank-one", "rank-two"]);
+    for host in &world.hosts {
+        host.state().prepare_delay = Some(Duration::from_secs(60));
+    }
+    let id = world.deploy_group("g", &["rank-one", "rank-two"]).await;
+    world
+        .until("both hosts received Prepare after reservation", || {
+            world
+                .hosts
+                .iter()
+                .all(|host| {
+                    host.received()
+                        .iter()
+                        .any(|cmd| matches!(cmd.action, MemberAction::Prepare(_)))
+                })
+                .then_some(())
+        })
+        .await;
+    // Both members hold reserved charges and a rendezvous port before Stop.
+    let rendezvous_port = {
+        let owner = world.owner.lock().unwrap();
+        let (plan, rows) = owner.store().group_plan(&id, 0).unwrap().unwrap();
+        assert!(rows.iter().all(|row| !row.dispatched));
+        plan.rendezvous_port()
+    };
+    assert!(!world.port_free("rank-one", rendezvous_port));
+    for (rank, host) in ["rank-one", "rank-two"].iter().enumerate() {
+        assert!(
+            world.owner_bytes_on(host, &member_owner_id(&id, 0, rank as u32)) > 0,
+            "{host} should hold reserved bytes during Prepare"
+        );
+    }
+
+    world
+        .worker
+        .commands()
+        .administrative_stop(
+            "owner",
+            &id,
+            1,
+            "stop-prepare-group",
+            capyctl_protocol::now_unix_ms() + 60_000,
+        )
+        .unwrap();
+    let started = std::time::Instant::now();
+    world
+        .until("unarmed stop releases runtime binding", || {
+            let owner = world.owner.lock().unwrap();
+            owner
+                .store()
+                .runtime_binding(&id)
+                .unwrap()
+                .is_none()
+                .then_some(())
+        })
+        .await;
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "stop during Prepare should settle promptly, took {:?}",
+        started.elapsed()
+    );
+    for host in &world.hosts {
+        assert!(
+            !host
+                .received()
+                .iter()
+                .any(|cmd| matches!(cmd.action, MemberAction::Launch { .. })),
+            "no Launch may be sent after Stop during Prepare"
+        );
+    }
+    for (rank, host) in ["rank-one", "rank-two"].iter().enumerate() {
+        assert_eq!(
+            world.owner_bytes_on(host, &member_owner_id(&id, 0, rank as u32)),
+            0,
+            "{host} member charge must be released"
+        );
+    }
+    assert!(
+        world.port_free("rank-one", rendezvous_port),
+        "rendezvous port must be released"
+    );
+    assert!(!world.group.alive(0) && !world.group.alive(1));
+    assert!(!world.route_open("g"));
+
+    // Deletion succeeds cleanly once the unarmed stop has settled.
+    let now = capyctl_protocol::now_unix_ms();
+    let owner = world.owner.lock().unwrap();
+    owner
+        .store()
+        .accept_delete_command(
+            owner.session(),
+            "owner",
+            &id,
+            1,
+            "delete-after-prepare-stop",
+            now,
+            now + 60_000,
+        )
+        .unwrap();
+    assert!(owner.store().is_deleted(&id).unwrap());
 }
 
 // T30: a launch failure on one member after the other launched is compensated.
