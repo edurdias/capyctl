@@ -4,8 +4,10 @@ Rust controller for managing inference-engine deployments on hardware that canno
 keep all model weights resident. The primary audience is home users and prosumers
 running models on GPU machines they own.
 
-Current phase: 0.3.1 is the latest release, a documentation patch cut from
-`release/0.3`. Work on `main` is for 0.4.0 and need not match what a release
+Current phase: 0.3.2 is the latest release, a fix release cut from
+`release/0.3`: LMCache 0.6.x starts over gRPC, vLLM 0.35.0 and SGLang 1.0.0
+are verified, and memory and KV cache refusals name the setting to change.
+Work on `main` is for 0.4.0 and need not match what a release
 binary supports. 0.3.0 shipped engine installation, desktop permissions,
 named inference keys, harness set-up (Pi, omp and OpenCode), the vLLM and
 SGLang offline switches and pre-launch source check, and the removal of
