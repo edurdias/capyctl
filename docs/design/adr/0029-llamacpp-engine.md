@@ -82,7 +82,9 @@ The installation is a `llama-server` executable, not a Python environment.
   It reads the version from a sibling `libllama.so.<major>.<minor>.<patch>` file name
   when there is one (a shared build), and otherwise lists the version as unknown
   until `add`.
-- **Add** takes the binary or a directory holding it, resolves it lexically, and runs
+- **Add** takes the binary, a directory holding it, or (since 2026-12-10) the install
+  prefix above its `bin` when that prefix is not a Python environment, resolves it
+  lexically, and runs
   the bounded version check (ADR 0018 §1: 60 s, 4 KiB, cleared environment, own
   process group) reading **standard error**, where `llama-server --version` writes.
   It parses `version: <v> (build <n>, commit <h>)`. The profile's

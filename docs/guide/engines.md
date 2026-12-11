@@ -1127,8 +1127,8 @@ are the restart. LMCache is off, as on 0.6.
 CapyCTL runs llama.cpp's `llama-server` from v0.6.0 through the newest audited
 release, v1.1.0, one GGUF model per deployment. llama.cpp is a single binary,
 not a Python environment: build it
-([Install an engine](install-engines.md#llamacpp-v110)) and name the binary, or
-the directory that holds it:
+([Install an engine](install-engines.md#llamacpp-v110)) and name the binary,
+the directory that holds it, or the install prefix above its `bin`:
 
 ```bash
 capyctl engine add ~/llama.cpp/build/bin/llama-server

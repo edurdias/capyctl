@@ -805,6 +805,19 @@ fn non_python_backends_have_closed_distinct_plans() {
     cmake["build"]["tools"] = json!([{"name":"cmake","version":"4.4.5"}]);
     let plan = install::preview(&verified(&cmake), &host()).unwrap();
     assert!(plan.invocations.iter().any(|i| i.argv[0] == "cmake"));
+    // ADR 0029 §2: the installed binary finds its libraries in `<prefix>/lib`.
+    let configure = &plan
+        .invocations
+        .iter()
+        .find(|i| i.argv[1] == "-S")
+        .unwrap()
+        .argv;
+    for wanted in [
+        "-DCMAKE_INSTALL_LIBDIR=lib",
+        "-DCMAKE_INSTALL_RPATH=$ORIGIN/../lib",
+    ] {
+        assert!(configure.iter().any(|a| a == wanted), "{configure:?}");
+    }
     let mut invalid = cmake.clone();
     invalid["build"]["cmake"]["args"] = json!(["-Danything=1"]);
     assert!(install::parse(&invalid.to_string()).is_err());

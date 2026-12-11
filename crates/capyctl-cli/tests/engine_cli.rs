@@ -1335,6 +1335,39 @@ async fn add_registers_llamacpp_from_its_standard_error() {
     assert!(profile.get("cuda_home").is_none(), "{profile}");
 }
 
+// T42 T58 (ADR 0029 §2, ADR 0044 §5): `engine add <prefix>` registers a CMake
+// install prefix holding `bin/llama-server` and `lib/lib*.so*`, checks the
+// binary's version, and fingerprints both the binary and `<prefix>/lib`.
+#[tokio::test]
+async fn add_registers_llamacpp_from_its_install_prefix() {
+    let dir = private_dir();
+    let prefix = dir.path().join("prefix");
+    let binary = prefix.join("bin/llama-server");
+    std::fs::create_dir_all(prefix.join("bin")).unwrap();
+    script(&binary, LLAMACPP_VERSION);
+    std::fs::create_dir_all(prefix.join("lib")).unwrap();
+    std::fs::write(prefix.join("lib/libllama.so.0.6.0"), "elf").unwrap();
+    std::fs::write(prefix.join("lib/libllama-server-impl.so"), "elf").unwrap();
+    let document = host_doc(dir.path());
+    let (_role, _stop) = role(&document, json!({"ok": true, "published": "published"})).await;
+    let root = dir.path().join("root");
+    let out = add_llamacpp(&add(&prefix), &document, &root).await.unwrap();
+    assert_eq!(out["profile"], "llamacpp");
+    assert_eq!(out["engine"], "llamacpp");
+    assert_eq!(out["version"], "0.6.0");
+    assert_eq!(out["build_fingerprint"], "0.6.0+d812350");
+    assert_eq!(out["fingerprint"]["version"], "0.6.0");
+    assert!(out["fingerprint"]["digest"]
+        .as_str()
+        .is_some_and(|d| d.starts_with("sha256:")));
+    let profile = &engines_of(&document).profiles["llamacpp"];
+    assert_eq!(
+        profile["executable"],
+        binary.to_string_lossy().as_ref(),
+        "{profile}"
+    );
+}
+
 // T42 T07: engine add persists 1.x release/dev fingerprints without qualification.
 #[tokio::test]
 async fn add_registers_major_llamacpp_releases_without_qualification() {

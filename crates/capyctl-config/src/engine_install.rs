@@ -2323,6 +2323,9 @@ fn preview_inner(
                     "-DCMAKE_INSTALL_PREFIX={}",
                     path(&destination.join("prefix"))
                 ),
+                // ADR 0029 §2: the installed binary loads from `<prefix>/lib`.
+                "-DCMAKE_INSTALL_LIBDIR=lib".into(),
+                "-DCMAKE_INSTALL_RPATH=$ORIGIN/../lib".into(),
                 format!("-DGGML_CUDA={}", if options.cuda { "ON" } else { "OFF" }),
             ];
             if !options.cuda_architectures.is_empty() {
