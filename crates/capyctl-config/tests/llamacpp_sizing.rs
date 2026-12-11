@@ -1940,7 +1940,7 @@ fn llamacpp_declared_model_draft_sizing_and_refusals() {
         ..Default::default()
     };
     let refusal =
-        resolve_effective_with_checkpoint(&auto_budget, &host, measured_facts.clone()).unwrap_err();
+        resolve_effective_with_checkpoint(&auto_budget, &host, measured_facts).unwrap_err();
     assert!(refusal.detail.contains("model.draft"), "{refusal}");
 
     let resolved = resolve_effective_with_checkpoint(&single, &host, measured_facts).unwrap();
