@@ -1992,6 +1992,7 @@ enum Fit {
 /// first. Ready work is never a candidate.
 fn fit(
     tx: &Transaction<'_>,
+    host: &str,
     scoped: &LedgerSnapshot,
     owner: &str,
     targets: &[PhaseFootprint],
@@ -2059,10 +2060,23 @@ fn fit(
                 return Ok(Fit::Impossible(
                     match capyctl_scheduler::residency::admit_phase(&state, owner, target, context)
                     {
+                        // SPEC §14 (#457): name the limit, its figures and its setting.
+                        Err(capyctl_domain::resources::ResourceError::CategoryLimit) => {
+                            match capyctl_scheduler::residency::category_shortfall(
+                                &state,
+                                owner,
+                                target,
+                                context.limits,
+                            ) {
+                                Some(short) => format!("host {host} {short}"),
+                                None => capyctl_domain::resources::ResourceError::CategoryLimit
+                                    .to_string(),
+                            }
+                        }
                         Err(error) => error.to_string(),
                         Ok(()) => "no fit".into(),
                     },
-                ))
+                ));
             }
         }
     }
@@ -2228,7 +2242,7 @@ fn arm(
         context.limits.iter().map(|l| l.domain.as_str()),
     )
     .map_err(resource)?;
-    match fit(tx, &scoped, &owner, &targets, context)? {
+    match fit(tx, &e.host.name, &scoped, &owner, &targets, context)? {
         Fit::Fits => {}
         Fit::Reclaim(chosen) => {
             let cause = format!(
@@ -2834,7 +2848,7 @@ impl crate::Store {
             resident_floors: &floors,
             ..context
         };
-        let outcome = match fit(&tx, &scoped, &p.owner(), &[cold], context)? {
+        let outcome = match fit(&tx, &e.host.name, &scoped, &p.owner(), &[cold], context)? {
             Fit::Fits | Fit::Impossible(_) => None,
             Fit::Waiting => Some("waiting for reclaimed parked instances to stop".to_string()),
             Fit::Reclaim(chosen) => {

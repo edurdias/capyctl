@@ -443,6 +443,7 @@ fn whole_host_startup(
     deployment_id: &str,
     revision: i64,
     e: &EffectiveDeployment,
+    lmcache: &BTreeMap<String, i64>,
 ) -> Result<Option<(String, i64)>, LifecycleError> {
     let (domain, unified) = match startup_measure(e) {
         Some(StartupMeasure::Pool { domain }) => (domain, true),
@@ -465,8 +466,14 @@ fn whole_host_startup(
     let Some(control) = policy.controls.domains.get(&domain) else {
         return Ok(None);
     };
+    // #456 (ADR 0033 §6): the LMCache charge beside it shares the limit.
+    let beside = lmcache.get(&domain).copied().unwrap_or(0).max(0);
     let limit = control.managed_limit;
-    Ok((estimate > limit && ready_on(e, &domain) <= limit).then_some((domain, limit)))
+    let room = limit.saturating_sub(beside);
+    Ok(
+        (estimate > room && ready_on(e, &domain).saturating_add(beside) <= limit)
+            .then_some((domain, room)),
+    )
 }
 
 /// What a start accepted now freezes into its plan.
@@ -492,6 +499,7 @@ pub(super) fn frozen_plan_startup(
     deployment_id: &str,
     revision: i64,
     e: &EffectiveDeployment,
+    lmcache: &BTreeMap<String, i64>,
 ) -> Result<FrozenStartup, LifecycleError> {
     let (bytes, mut domains) = frozen_startup(tx, deployment_id, revision, e)?;
     let mut estimated = false;
@@ -505,7 +513,7 @@ pub(super) fn frozen_plan_startup(
             }
         }
     }
-    let whole = whole_host_startup(tx, deployment_id, revision, e)?;
+    let whole = whole_host_startup(tx, deployment_id, revision, e, lmcache)?;
     if let Some((domain, limit)) = whole {
         return Ok(FrozenStartup {
             bytes: if pool(e).is_some() {
@@ -585,19 +593,22 @@ pub(super) fn startup_footprint(
     instance: u32,
     host: &str,
     e: &EffectiveDeployment,
-) -> Result<(PhaseFootprint, bool), LifecycleError> {
-    let frozen = frozen_plan_startup(tx, deployment_id, revision, e)?;
+) -> Result<(PhaseFootprint, bool, BTreeMap<String, i64>), LifecycleError> {
+    let charge =
+        super::lmcache::prospective_charge(tx, deployment_id, revision, instance, host, e)?;
+    let lmcache = match &charge {
+        Some(charge) => super::lmcache::charge_by_domain(e, charge)?,
+        None => BTreeMap::new(),
+    };
+    let frozen = frozen_plan_startup(tx, deployment_id, revision, e, &lmcache)?;
+    let footprint = with_startup(e, frozen.bytes, &frozen.domains);
     Ok((
-        super::lmcache::prospective(
-            tx,
-            deployment_id,
-            revision,
-            instance,
-            host,
-            e,
-            with_startup(e, frozen.bytes, &frozen.domains),
-        )?,
+        match &charge {
+            Some(charge) => super::lmcache::lay(e, &footprint, charge, false, false)?,
+            None => footprint,
+        },
         frozen.whole_host,
+        lmcache,
     ))
 }
 
@@ -904,7 +915,13 @@ pub(crate) fn status(
     // a parking vLLM deployment of 71 GiB of weights showed its 265.2 GiB
     // eager-loader placeholder while every start of it reserved the 108 GiB
     // managed limit.
-    let frozen = frozen_plan_startup(tx, deployment_id, revision, &e).ok();
+    let lmcache =
+        super::lmcache::prospective_charge(tx, deployment_id, revision, 0, &e.host.name, &e)
+            .ok()
+            .flatten()
+            .and_then(|charge| super::lmcache::charge_by_domain(&e, &charge).ok())
+            .unwrap_or_default();
+    let frozen = frozen_plan_startup(tx, deployment_id, revision, &e, &lmcache).ok();
     let estimated = frozen.as_ref().is_some_and(|f| f.estimated);
     let (footprint, measured_domains, provenance) = match frozen {
         Some(f) => (

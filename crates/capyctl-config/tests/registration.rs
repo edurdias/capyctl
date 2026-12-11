@@ -349,6 +349,9 @@ fn the_verified_set_marks_custom_builds() {
     // ADR 0018 amendment A8.
     assert!(is_verified(Engine::Vllm, "0.35.0"));
     assert!(!is_verified(Engine::Vllm, "0.35.1"));
+    // ADR 0018 amendment A9.
+    assert!(is_verified(Engine::Sglang, "1.0.0"));
+    assert!(!is_verified(Engine::Sglang, "1.0.1"));
     assert!(!is_verified(Engine::Sglang, "0.5.20+custom"));
     assert!(!is_verified(Engine::Vllm, "0.5.20"));
 }

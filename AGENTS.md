@@ -4,11 +4,11 @@ Rust controller for managing inference-engine deployments on hardware that canno
 keep all model weights resident. The primary audience is home users and prosumers
 running models on GPU machines they own.
 
-Current phase: 0.3.1 on `release/0.3` is a documentation patch for 0.3.0: the
-guides and examples for engine installation, desktop permissions, named
-inference keys and harness set-up (Pi, omp and OpenCode). The binary behaves
-as 0.3.0 does. Work for 0.4.0 is on `main`: the kernel build phase, held
-start, files-level engine isolation, the admission check and bundles.
+Current phase: 0.3.2 on `release/0.3` is the latest release: LMCache 0.6.x
+starts over gRPC, vLLM 0.35.0 and SGLang 1.0.0 are verified, and memory and
+KV cache refusals name the setting to change. Work for 0.4.0 is on `main`:
+the kernel build phase, held start, files-level engine isolation, the
+admission check and bundles.
 Live qualification of the core 0.2 features is still incomplete; CPU and
 Fake-engine tests are not qualification. TensorRT-LLM was removed for 0.3.0
 (owner decision 2026-12-03). Keep its saved profiles readable and removable;

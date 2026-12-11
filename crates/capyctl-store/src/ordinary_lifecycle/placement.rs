@@ -280,7 +280,7 @@ fn candidate(
     let host = &e.host.name;
     // Owner decision 2026-09-23: the instance's own startup peak, or the
     // whole managed limit for a solo first start.
-    let (footprint, whole_host) =
+    let (footprint, whole_host, lmcache_bytes) =
         super::startup::startup_footprint(tx, deployment_id, revision, instance, host, e)?;
     // ADR 0035 §1a: only the chosen N's sets are placement options.
     let pick = match e.topology.as_ref().and_then(|t| t.auto.as_ref()) {
@@ -387,6 +387,7 @@ fn candidate(
         gate: gate.as_ref().map(|(code, _)| *code),
         gate_detail: gate.and_then(|(_, detail)| detail),
         host_kv_remedy,
+        lmcache_bytes,
         device_options: pick.options,
         preferred_device: pick.preferred,
         occupied: false,
@@ -624,7 +625,7 @@ fn device_option(
         .map(|id| e.host.devices.get(id).map(|p| p.domain.clone()))
         .collect::<Option<Vec<_>>>()
         .ok_or(LifecycleError::CorruptStoredData)?;
-    let (footprint, _) =
+    let (footprint, _, _) =
         super::startup::startup_footprint(tx, deployment_id, revision, instance, &e.host.name, e)?;
     Ok(DeviceOption {
         device,

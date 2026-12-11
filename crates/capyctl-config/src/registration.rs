@@ -619,6 +619,9 @@ pub const VERIFIED: &[(Engine, &str)] = &[
     // "Containers run live" (chat/deep park), 2026-10-17 "SGLang 0.5.22
     // launches" (decisions); release-notes-0.1.5 and -0.1.9 corroborate.
     (Engine::Sglang, "0.5.22"),
+    // ADR 0018 amendment A9 (owner decision 2026-12-10): P3-sglang100 and the
+    // three-cycle rows passed live on one discrete GPU, deep and host_backed.
+    (Engine::Sglang, "1.0.0"),
     // ADR 0023 §1.
     (Engine::Tensorfold, "0.6.0"),
     (Engine::Tensorfold, "0.6.1"),

@@ -4,8 +4,8 @@ pub use capyctl_domain::resources::{
     claims_conflict, validate_footprint, validate_recipe, ResourceError,
 };
 use capyctl_domain::resources::{
-    AvailableShortfall, LedgerSnapshot, MemoryLimit, MemoryObservation, PhaseFootprint,
-    ResidentFloor, ResourcePhase,
+    AvailableShortfall, Category, CategoryShortfall, LedgerSnapshot, MemoryLimit,
+    MemoryObservation, PhaseFootprint, ResidentFloor, ResourcePhase,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -297,6 +297,55 @@ pub fn admit_phase(
         }
     }
     Ok(())
+}
+
+/// SPEC §7.2, §14 (#457): the parked or host-KV limit that refuses `next`
+/// for `owner` with [`ResourceError::CategoryLimit`], with its figures.
+/// `None` when no byte limit is exceeded (the parked-count limit).
+pub fn category_shortfall(
+    snapshot: &LedgerSnapshot,
+    owner: &str,
+    next: &PhaseFootprint,
+    limits: &[MemoryLimit],
+) -> Option<CategoryShortfall> {
+    let others = || {
+        snapshot
+            .owners
+            .iter()
+            .filter(|(id, _)| id.as_str() != owner)
+            .map(|(_, f)| f)
+    };
+    limits.iter().find_map(|l| {
+        let (bytes, kv) = amount(next, &l.domain);
+        let shortfall = |category, need: i64, held: i64, limit: i64| {
+            (need.saturating_add(held) > limit).then(|| CategoryShortfall {
+                domain: l.domain.clone(),
+                device: l.reserve_absorbs_unmanaged,
+                category,
+                need_bytes: need,
+                held_bytes: held,
+                limit_bytes: limit,
+            })
+        };
+        let parked = l.parked_bytes.and_then(|limit| {
+            let need = if next.phase == ResourcePhase::Parked {
+                bytes
+            } else {
+                0
+            };
+            let held = others()
+                .filter(|f| f.phase == ResourcePhase::Parked)
+                .fold(0_i64, |sum, f| sum.saturating_add(amount(f, &l.domain).0));
+            shortfall(Category::Parked, need, held, limit)
+        });
+        parked.or_else(|| {
+            l.host_kv_bytes.and_then(|limit| {
+                let held =
+                    others().fold(0_i64, |sum, f| sum.saturating_add(amount(f, &l.domain).1));
+                shortfall(Category::HostKv, kv, held, limit)
+            })
+        })
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -9,7 +9,7 @@ available; you can install more than one engine, each in its own environment.
 | Engine | Versions this release knows | Environment used below |
 |---|---|---|
 | vLLM | verified: 0.35.0, 0.32.0, 0.31.0, 0.30.0, 0.29.0; source-audited (`CUSTOM yes` pending live qualification): 0.34.0, 0.33.0 | `~/venvs/vllm` |
-| SGLang | verified: 0.5.22, 0.5.21, 0.5.20; source-audited (`CUSTOM yes` pending live qualification): 1.0.0, 0.5.23 | `~/venvs/sglang` |
+| SGLang | verified: 1.0.0, 0.5.22, 0.5.21, 0.5.20; source-audited (`CUSTOM yes` pending live qualification): 0.5.23 | `~/venvs/sglang` |
 | TensorFold | 0.6.6, 0.6.5, 0.6.3, 0.6.2, 0.6.1, 0.6.0 | `~/venvs/tensorfold` |
 | TensorFold native | 1.2.6 (compatibility target; not certified) | Complete release archive |
 | llama.cpp | v1.1.0 (newest audited), v1.0.0, v0.9.0, v0.7.0, v0.6.0 (every build lists as `CUSTOM yes` pending live qualification) | `~/llama.cpp` (a build, no environment) |
@@ -131,9 +131,9 @@ vLLM's own guide:
    when building native dependencies. CapyCTL records the selected toolkit at
    registration and uses it for capability probes as well as launches.
 
-   Versions 1.0.0 and 0.5.23 remain unverified: detection lists them as
-   `CUSTOM yes`. CPU policy coverage is not live qualification. The verified
-   versions remain 0.5.20, 0.5.21 and 0.5.22.
+   SGLang 1.0.0 is verified, with 0.5.20, 0.5.21 and 0.5.22. Version 0.5.23
+   remains unverified: detection lists it as `CUSTOM yes`. CPU policy coverage
+   is not live qualification.
 
    Install SGLang as a regular package, never in editable mode (`pip install
    -e`). CapyCTL loads SGLang only from the environment's `site-packages` and

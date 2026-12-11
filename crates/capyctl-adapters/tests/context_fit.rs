@@ -955,3 +955,96 @@ fn fixed_memory_share_is_rendered_exactly_without_derived_pool_caps() {
         }
     }
 }
+
+/// Qwen3-4B's text geometry: 144 KiB of bfloat16 KV per token, so one
+/// 32768-token context needs 4.5 GiB.
+fn qwen3_4b() -> Value {
+    json!({
+        "model_type": "qwen3", "num_hidden_layers": 36, "num_attention_heads": 32,
+        "num_key_value_heads": 8, "head_dim": 128, "hidden_size": 2560,
+        "max_position_embeddings": 40960, "torch_dtype": "bfloat16",
+        "sliding_window": null, "use_sliding_window": false,
+    })
+}
+
+fn one_context_refusal(
+    config: &Value,
+    edit: impl FnOnce(&mut Value, &mut Value),
+) -> Option<String> {
+    let (_store, effective) = resolved("vllm", Some(config), |d, host| {
+        d["engine_config"]["context_length"] = json!(32768);
+        edit(d, host);
+    });
+    capyctl_config::context_fit::vllm_one_context_refusal(&effective)
+}
+
+// T14 #458 (found live, vLLM 0.35.0 on a 16 GiB discrete GPU): a 4 GiB grant
+// cannot hold one 32768-token context of Qwen3-4B; the start is refused
+// before launch, naming kv_cache and the size that holds one context. 4800 MiB
+// started live and is not refused.
+#[test]
+fn a_kv_grant_below_one_declared_context_is_refused_for_vllm() {
+    let refusal = one_context_refusal(&qwen3_4b(), |_, _| {}).expect("refused");
+    assert!(
+        refusal.starts_with("kv_cache_below_one_context: "),
+        "{refusal}"
+    );
+    assert!(refusal.contains("32768-token context"), "{refusal}");
+    assert!(refusal.contains("4.5 GiB"), "{refusal}");
+    assert!(
+        refusal.contains("engine_config.memory.kv_cache"),
+        "{refusal}"
+    );
+    assert!(refusal.contains("at least 4608MiB"), "{refusal}");
+    assert_eq!(
+        one_context_refusal(&qwen3_4b(), |d, _| {
+            d["engine_config"]["memory"]["kv_cache"] = json!("4800MiB");
+        }),
+        None
+    );
+    // An fp8 KV cache halves what one context needs.
+    assert_eq!(
+        one_context_refusal(&qwen3_4b(), |d, _| {
+            d["engine_config"]["kv_cache_dtype"] = json!("fp8");
+        }),
+        None
+    );
+}
+
+// T14 #458: only a certain geometry is refused. Sliding-window, hybrid,
+// multi-head latent attention and unlisted families, a quantized checkpoint
+// whose KV dtype is the engine's choice, and arguments that change the KV
+// layout or the model's configuration leave the decision to the engine.
+#[test]
+fn an_uncertain_kv_geometry_is_never_refused() {
+    let mut sliding = qwen3_4b();
+    sliding["sliding_window"] = json!(4096);
+    sliding["use_sliding_window"] = json!(true);
+    let mut hybrid = qwen3_4b();
+    hybrid["layer_types"] = json!(["full_attention", "linear_attention"]);
+    let mut latent = qwen3_4b();
+    latent["kv_lora_rank"] = json!(512);
+    let mut unlisted = qwen3_4b();
+    unlisted["model_type"] = json!("llama4_text");
+    let mut quantized = qwen3_4b();
+    quantized["quantization_config"] = json!({"quant_method": "modelopt"});
+    for config in [sliding, hybrid, latent, unlisted, quantized] {
+        assert_eq!(one_context_refusal(&config, |_, _| {}), None, "{config}");
+    }
+    // Host-fixed arguments.
+    for extra in [
+        json!(["--kv-cache-dtype", "fp8"]),
+        json!(["--hf-overrides", "{}"]),
+    ] {
+        let refusal = one_context_refusal(&qwen3_4b(), |_, host| {
+            host["runtime_profiles"]["local"]["args"] = extra.clone();
+        });
+        assert_eq!(refusal, None, "{extra}");
+    }
+    // An undeclared context is fitted to the grant, so there is nothing to refuse.
+    let (_store, effective) = resolved("vllm", Some(&qwen3_4b()), |_, _| {});
+    assert_eq!(
+        capyctl_config::context_fit::vllm_one_context_refusal(&effective),
+        None
+    );
+}
