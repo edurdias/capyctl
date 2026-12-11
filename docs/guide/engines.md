@@ -734,7 +734,7 @@ The [SGLang 1.0.0 / 0.5.23 recipe](install-engines.md#sglang-100-or-0523) uses a
 wheel. Its launch policy has CPU coverage, but it remains `CUSTOM yes`;
 these fixes do not add it to the verified version list.
 
-`CUSTOM yes` means a version other than vLLM 0.29.0 to 0.32.0 and 0.35.0, SGLang 0.5.20 to 0.5.22 or
+`CUSTOM yes` means a version other than vLLM 0.29.0 to 0.32.0 and 0.35.0, SGLang 0.5.20 to 0.5.22 and 1.0.0 or
 TensorFold 0.6.0 to 0.6.3, 0.6.5 and 0.6.6, the versions this release of CapyCTL knows; every
 llama.cpp build shows `yes` for now ([llama.cpp](#llamacpp)). CapyCTL still runs it. A custom build is
 not a [custom engine](#custom-engines): CapyCTL still knows its options. Give it its own

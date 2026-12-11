@@ -1,5 +1,6 @@
 """P3 native-engine lifecycle and Clef decisions (not version certification)."""
 import json
+import re
 
 
 ENGINES = ("vllm033", "vllm034", "vllm035", "sglang0522", "sglang0523", "sglang100", "llamacpp110", "tensorfold137")
@@ -9,6 +10,13 @@ ROWS = [dict(id="P3-" + engine, priority=3, budget=600,
 ROWS += [dict(id="P3-decisions-" + engine, priority=3, budget=600,
               criteria="Clef-Flash becomes ready and answers /v1/systemone, then stops with verified exit.",
               engine=engine, decisions=True) for engine in ("sglang0523", "sglang100", "llamacpp110")]
+
+# ADR 0018 amendment A7: the remaining discrete-GPU items before SGLang 1.0.0
+# enters VERIFIED, run with the residency named by the row.
+ROWS += [dict(id="P3-cycles-sglang100-" + residency.replace("_", "-"), priority=3, budget=1500,
+              criteria="Three park/wake cycles on one launch with answers and canaries; the engine "
+                       "listener refuses requests without keys; local media files are disabled.",
+              engine="sglang100", cycles=residency) for residency in ("deep", "host_backed")]
 
 
 def document(response):
@@ -51,7 +59,89 @@ def passing_canary(ctx, name, restore=True):
     return evidence
 
 
+def engine_port(ctx, name):
+    # The listener's port from the owned processes' sockets; argv and logs are not read.
+    import os
+    inodes = set()
+    for identity in ctx.owned(name):
+        fds = "/proc/%d/fd" % identity["pid"]
+        for fd in os.listdir(fds) if os.path.isdir(fds) else ():
+            try:
+                target = os.readlink(os.path.join(fds, fd))
+            except OSError:
+                continue
+            if target.startswith("socket:["):
+                inodes.add(target[8:-1])
+    ports = []
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        for line in open(table).read().splitlines()[1:]:
+            fields = line.split()
+            if fields[3] == "0A" and fields[9] in inodes:
+                ports.append(int(fields[1].rsplit(":", 1)[1], 16))
+    for port in sorted(set(ports)):
+        try:
+            if unauthenticated(port, "GET", "/v1/models") in (200, 401, 403):
+                return port
+        except OSError:
+            continue
+    raise AssertionError("engine listener port not found among %s" % sorted(set(ports)))
+
+
+def unauthenticated(port, method, path):
+    import http.client
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+    connection.request(method, path, "{}" if method == "POST" else None, {"Content-Type": "application/json"})
+    status = connection.getresponse().status
+    connection.close()
+    return status
+
+
+def run_cycles(ctx, row):
+    residency = row["cycles"]
+    name = row["id"].lower()
+    evidence = {"engine": row["engine"], "residency": residency, "cycles": []}
+    try:
+        ctx.deploy(name, row["engine"], residency=residency)
+        ctx.assertion(ctx.status(name).get("observed_state", "").lower() == "ready", "deployment did not establish ready")
+        launch = {p["pid"] for p in ctx.owned(name)}
+        answered(ctx, ctx.request(name))
+        for cycle in range(3):
+            parked = ctx.lifecycle("park", name)
+            woken = ctx.lifecycle("wake", name)
+            response = ctx.request(name)
+            answered(ctx, response)
+            pids = {p["pid"] for p in ctx.owned(name)}
+            if residency == "deep":
+                ctx.assertion(pids == launch, "deep wake replaced engine process in cycle %d" % (cycle + 1))
+            evidence["cycles"].append(dict(parked=parked, woken=woken, answer=document(response)["choices"][0],
+                                           canary=passing_canary(ctx, name, restore=residency == "deep")))
+        port = engine_port(ctx, name)
+        refusals = {path: unauthenticated(port, method, path) for method, path in
+                    (("GET", "/v1/models"), ("POST", "/v1/chat/completions"),
+                     ("POST", "/release_memory_occupation"), ("POST", "/resume_memory_occupation"),
+                     ("POST", "/update_weights_from_disk"), ("POST", "/flush_cache"))}
+        evidence["unauthenticated"] = refusals
+        ctx.assertion(all(status in (401, 403) for status in refusals.values()),
+                      "engine listener answered a request without keys: %s" % refusals)
+        import ast
+        resolved = {}
+        for line in ctx.logs(name).splitlines():
+            if "server_args={" in line:
+                resolved = ast.literal_eval(line.split("server_args=", 1)[1].strip())
+        ctx.assertion(bool(resolved), "resolved server_args absent from the engine log")
+        evidence["allow_local_media_files"] = resolved.get("allow_local_media_files", "absent")
+        evidence["kda_dwdp_size"] = resolved.get("kda_dwdp_size", "absent")
+        ctx.assertion(evidence["allow_local_media_files"] is False, "allow_local_media_files is not False")
+        ctx.assertion(evidence["kda_dwdp_size"] is None, "kda_dwdp_size is not None")
+        stopped(ctx, name)
+        return dict(verdict="pass", reason="Three cycles, key refusals and media setting passed", evidence=evidence)
+    except (AssertionError, ValueError, KeyError, TypeError, TimeoutError) as error:
+        return dict(verdict="fail", reason=str(error), evidence=evidence)
+
+
 def run(ctx, row):
+    if row.get("cycles"):
+        return run_cycles(ctx, row)
     engine = row["engine"]
     name = row["id"].lower().replace("_", "-")
     decisions = row.get("decisions", False)
