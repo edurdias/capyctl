@@ -799,11 +799,41 @@ pub(super) fn prospective(
     e: &EffectiveDeployment,
     footprint: PhaseFootprint,
 ) -> Result<PhaseFootprint, LifecycleError> {
-    let sized = sized_plan(tx, deployment_id, revision, instance, host, e)?;
-    match plan_charge(tx, &sized.plan, deployment_id, revision, host, e)? {
-        Some((charge, _)) => lay(e, &footprint, &charge, false, false),
+    match prospective_charge(tx, deployment_id, revision, instance, host, e)? {
+        Some(charge) => lay(e, &footprint, &charge, false, false),
         None => Ok(footprint),
     }
+}
+
+/// The charge [`prospective`] lays over a start's footprint, if any.
+pub(super) fn prospective_charge(
+    tx: &Transaction<'_>,
+    deployment_id: &str,
+    revision: i64,
+    instance: u32,
+    host: &str,
+    e: &EffectiveDeployment,
+) -> Result<Option<LmcacheCharge>, LifecycleError> {
+    let sized = sized_plan(tx, deployment_id, revision, instance, host, e)?;
+    Ok(plan_charge(tx, &sized.plan, deployment_id, revision, host, e)?.map(|(charge, _)| charge))
+}
+
+/// ADR 0033 §6: the bytes `charge` adds to each domain of a start's
+/// footprint (`apply_charge`'s overlay, alone).
+pub(super) fn charge_by_domain(
+    e: &EffectiveDeployment,
+    charge: &LmcacheCharge,
+) -> Result<std::collections::BTreeMap<String, i64>, LifecycleError> {
+    let empty = PhaseFootprint {
+        phase: ResourcePhase::Cold,
+        allocations: Vec::new(),
+        devices: Vec::new(),
+    };
+    Ok(lay(e, &empty, charge, false, false)?
+        .allocations
+        .into_iter()
+        .map(|a| (a.domain, a.bytes))
+        .collect())
 }
 
 /// Lifecycle design §1.6: whether a retained launch's LMCache server holds

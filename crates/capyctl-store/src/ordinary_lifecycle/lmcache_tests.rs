@@ -3041,3 +3041,74 @@ fn a_host_without_engine_driven_transfer_keeps_a_deep_launch_off() {
     assert_eq!(remote_plan(&lab, &fence).plan.state, lc::LmcacheState::On);
     QUALIFIED_PARKING.set(lc::QUALIFIED_PARKING);
 }
+
+// T45 T14 T23 (#456, ADR 0033 §6, owner decision 2026-09-23): an unmeasured
+// first start whose placeholder (15.5 GiB) fits the managed limit alone but
+// not beside its LMCache charge (2.75 GiB) runs solo, the engine reserving
+// the limit less that charge, so the pair is the whole limit. When even the
+// steady footprint cannot fit beside the charge, the refusal names the
+// limit, its setting and how much of the need is LMCache's.
+#[test]
+fn a_solo_first_start_leaves_its_lmcache_charge_room_under_the_limit() {
+    use crate::ordinary_lifecycle::placement::StartScope;
+    let unmeasured = |c: &mut Value| {
+        c.as_object_mut().unwrap().remove("resources");
+    };
+    let digested = |lab: &Lab, fence: &DeploymentFence| {
+        lab.store
+            .record_checkpoint_measurement(
+                &lab.session,
+                &fence.deployment_id,
+                fence.revision,
+                "lab",
+                &format!("sha256:{}", "a".repeat(64)),
+                GIB,
+                None,
+                None,
+                capyctl_config::effective::DigestProvenance::Measured,
+                None,
+                None,
+                None,
+                None,
+                50,
+            )
+            .unwrap();
+    };
+    let lab = Lab::new(|h| {
+        h["resource_policy"]["domains"]["unified"]["managed_limit"] = json!("17.5GiB");
+    });
+    let a = lab.deploy("a", unmeasured);
+    digested(&lab, &a);
+    let (_, context) = lab.start(&a, 100);
+    let grant = lab
+        .store
+        .launch_lmcache_grant(&context.binding_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(grant.pool_bytes, GIB);
+    assert_eq!(unified(&lab.footprint(&a)).0, 35 * GIB / 2);
+
+    let lab = Lab::new(|h| {
+        h["resource_policy"]["domains"]["unified"]["managed_limit"] = json!("16GiB");
+    });
+    let a = lab.deploy("a", unmeasured);
+    digested(&lab, &a);
+    match lab.store.accept_scoped_start_command(
+        &lab.session,
+        "principal",
+        &a.deployment_id,
+        StartScope::All,
+        1,
+        "start-a",
+        100,
+        100_100,
+        None,
+    ) {
+        Err(LifecycleError::CapacityBeyondLimit(detail)) => assert_eq!(
+            detail,
+            "host lab needs 18.2 GiB of unified memory (2.8 GiB of it for LMCache), above its \
+             whole 16.0 GiB limit (raise host.resource_policy.memory.system.managed_limit)"
+        ),
+        other => panic!("{other:?}"),
+    }
+}

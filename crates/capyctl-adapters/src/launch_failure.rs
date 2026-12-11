@@ -120,13 +120,72 @@ pub fn log_tail(path: Option<&str>) -> String {
     crate::engine_log::LogRedactor::new().redact(&tail.join("\n"))
 }
 
-/// The bounded summary of a launch whose engine exited before readiness.
-pub fn summary(engine_output: &str, exit: Option<EngineExit>) -> String {
+/// #458: vLLM's start refusal of a KV cache that cannot hold one request of
+/// its maximum model length (`<n> GiB KV cache is needed, which is larger
+/// than the available KV cache memory (<m> GiB)`).
+const VLLM_KV_NEEDED: &str =
+    " GiB KV cache is needed, which is larger than the available KV cache memory (";
+
+/// A size as vLLM prints it: 1 to 16 digits and dots.
+fn gib_figure(text: &str) -> Option<&str> {
+    let valid = !text.is_empty()
+        && text.len() <= 16
+        && text.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    valid.then_some(text)
+}
+
+/// #458: vLLM's KV shortfall as the summary quotes it, its two sizes only.
+fn kv_shortfall(engine_output: &str) -> Option<String> {
+    engine_output.lines().find_map(|line| {
+        let (head, rest) = line.split_once(VLLM_KV_NEEDED)?;
+        let start = head
+            .rfind(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .map_or(0, |at| at + 1);
+        let needed = gib_figure(&head[start..])?;
+        let available = gib_figure(rest.split_once(" GiB)")?.0)?;
+        Some(format!(
+            "; {}: {needed}{VLLM_KV_NEEDED}{available} GiB); raise engine_config.memory.kv_cache \
+             or lower context_length",
+            capyctl_domain::diagnostics::KV_CACHE_BELOW_ONE_CONTEXT
+        ))
+    })
+}
+
+/// The exit's opening words.
+fn exited(exit: Option<EngineExit>) -> String {
     let mut text = String::from("the engine exited before readiness");
     match exit {
         Some(EngineExit::Code(code)) => text.push_str(&format!(" with exit code {code}")),
         Some(EngineExit::Signal(signal)) => text.push_str(&format!(" on signal {signal}")),
         None => {}
+    }
+    text
+}
+
+/// [`summary`] of `tail`, except that vLLM's KV shortfall is also looked for
+/// in the bounded end of the log: its traceback can push the line out of the tail.
+pub fn log_summary(path: Option<&str>, tail: &str, exit: Option<EngineExit>) -> String {
+    let wider = || {
+        let (bytes, _) =
+            crate::engine_log::tail_bytes(std::path::Path::new(path?), LOG_TAIL_BYTES).ok()?;
+        kv_shortfall(&String::from_utf8_lossy(&bytes))
+    };
+    match kv_shortfall(tail).or_else(wider) {
+        Some(kv) if exited(exit).len() + kv.len() <= MAX_SUMMARY_BYTES => {
+            format!("{}{kv}", exited(exit))
+        }
+        _ => summary(tail, exit),
+    }
+}
+
+/// The bounded summary of a launch whose engine exited before readiness.
+pub fn summary(engine_output: &str, exit: Option<EngineExit>) -> String {
+    let mut text = exited(exit);
+    if let Some(kv) = kv_shortfall(engine_output) {
+        if text.len() + kv.len() <= MAX_SUMMARY_BYTES {
+            text.push_str(&kv);
+            return text;
+        }
     }
     // ADR 0023 §3: TensorFold refuses a family that needs a drafter when it
     // has none (Qwen3.8 dense on CUDA); its line names a repository, so the
@@ -463,6 +522,55 @@ mod tests {
         // Any other startup line keeps the plain summary.
         assert_eq!(
             summary("sglang_startup_failed: startup_error\n", None),
+            "the engine exited before readiness"
+        );
+    }
+
+    // T29 #458 (vLLM 0.35.0, found live): vLLM's refusal of a KV cache that
+    // cannot hold one full context is quoted by its two sizes and names
+    // kv_cache, whether the line is in the tail or only earlier in the log,
+    // and a host summarizing the adapter's text again keeps it.
+    #[test]
+    fn a_vllm_kv_shortfall_names_kv_cache() {
+        let line = "ValueError: To serve at least one request with the models's max seq len \
+                    (32768), (4.5 GiB KV cache is needed, which is larger than the available \
+                    KV cache memory (3.99 GiB). Based on the available memory, the estimated \
+                    maximum model length is 29056. Try increasing `gpu_memory_utilization` or \
+                    decreasing `max_model_len` when initializing the engine.";
+        let expected = "the engine exited before readiness with exit code 1; \
+                        kv_cache_below_one_context: 4.5 GiB KV cache is needed, which is larger \
+                        than the available KV cache memory (3.99 GiB); raise \
+                        engine_config.memory.kv_cache or lower context_length";
+        let text = summary(
+            &format!("INFO loading\n{line}\n"),
+            Some(EngineExit::Code(1)),
+        );
+        assert_eq!(text, expected);
+        assert!(text.len() <= MAX_SUMMARY_BYTES);
+        assert_eq!(summary(&text, Some(EngineExit::Code(1))), expected);
+        assert_eq!(
+            capyctl_domain::diagnostics::classify(Some("launch_failed"), &text),
+            Some("kv_cache_below_one_context")
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("engine.log");
+        let mut body = format!("{line}\n");
+        for n in 0..40 {
+            body.push_str(&format!("  File \"x.py\", line {n}, in main\n"));
+        }
+        body.push_str("RuntimeError: Engine core initialization failed.\n");
+        std::fs::write(&log, body).unwrap();
+        let path = log.to_str();
+        let tail = log_tail(path);
+        assert!(!tail.contains("KV cache is needed"));
+        assert_eq!(
+            log_summary(path, &tail, None),
+            expected.replace(" with exit code 1", "")
+        );
+        // Unrecognized sizes are not quoted.
+        assert_eq!(
+            summary("x GiB KV cache is needed, which is larger than the available KV cache memory (secret GiB)", None),
             "the engine exited before readiness"
         );
     }

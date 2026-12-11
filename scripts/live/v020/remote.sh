@@ -50,7 +50,7 @@ print('Setup allowance is an estimate; the outer session deadline remains author
 PY
   printf '%s\n' 'Roles: standalone 19743/19744; server 19843-19847; skew/upgrade 19943-19947; private state mode 700.'
   printf '%s\n' 'Copy only sanitized JSON evidence, freeze/fingerprints and summaries; SHA-256 manifest locally.'
-  printf '%s\n' 'Abort on unrelated GPU compute processes; terminate only recorded, identity-verified process groups; preserve cleanup proof before removing the marker.'
+  printf '%s\n' 'Abort on unrelated GPU compute processes; terminate only recorded, identity-verified process groups; preserve cleanup proof; the runner removes the marker only after collecting evidence.'
 }
 collect() {
   [ -d "$EVIDENCE" ] || return 0
@@ -89,29 +89,41 @@ all() {
   else
     ( set -o noclobber; printf '%s\n' "$owner" >"$marker" ) 2>/dev/null || { echo 'BLOCKED: another live session owns the marker'; return 1; }
   fi
-  python3 - "$V020" <<'PY'
-import json, pathlib, subprocess, sys
-root=pathlib.Path(sys.argv[1])
-pids=subprocess.run(['nvidia-smi','--query-compute-apps=pid','--format=csv,noheader,nounits'],capture_output=True,text=True,timeout=20,check=True).stdout
-(root/'gpu-before.json').write_text(json.dumps(sorted(int(x) for x in pids.splitlines() if x.strip().isdigit())))
-if any(x.strip().isdigit() for x in pids.splitlines()):
-    raise SystemExit('BLOCKED: GPU compute processes exist before this run; owner must free the host')
-PY
+  rm -f "$V020/refusal.json" "$V020/gpu-before.json"
   finish() {
     local rc=$? down_rc=0
     trap - EXIT
     python3 "$HERE/session.py" down --root "$V020" || down_rc=$?
     if [ "$down_rc" != 0 ]; then rc=1; fi
     python3 "$HERE/v020.py" summary --root "$V020" --only "$ONLY" || rc=1
-    python3 - "$V020/completion.json" "$rc" <<'PY'
-import json,sys
-open(sys.argv[1],'w').write(json.dumps(dict(exit_code=int(sys.argv[2]),state='complete'))+'\n')
+    python3 - "$V020/completion.json" "$rc" "$V020/refusal.json" <<'PY'
+import json,pathlib,sys
+record=dict(exit_code=int(sys.argv[2]),state='complete')
+refusal=pathlib.Path(sys.argv[3])
+if refusal.exists():
+    record.update(verdict='refused',refusal=json.loads(refusal.read_text()))
+open(sys.argv[1],'w').write(json.dumps(record)+'\n')
 PY
     collect || rc=1
-    if [ "$down_rc" = 0 ] && [ "$(cat "$marker" 2>/dev/null)" = "${SESSION_NAME:-$V020}" ]; then rm -f "$marker"; fi
+    # Issue #463: the marker stays until run.sh has collected (purge or release).
     exit "$rc"
   }
   trap finish EXIT
+  python3 - "$V020" <<'PY'
+import json, pathlib, subprocess, sys
+root=pathlib.Path(sys.argv[1])
+def refuse(reason, pids=()):
+    (root/'refusal.json').write_text(json.dumps(dict(reason=reason,gpu_pids=sorted(pids)))+'\n')
+    raise SystemExit('BLOCKED: ' + reason)
+try:
+    pids=subprocess.run(['nvidia-smi','--query-compute-apps=pid','--format=csv,noheader,nounits'],capture_output=True,text=True,timeout=20,check=True).stdout
+except (OSError, subprocess.SubprocessError) as error:
+    refuse('GPU compute process query failed: ' + type(error).__name__)
+found=[int(x) for x in pids.splitlines() if x.strip().isdigit()]
+if found:
+    refuse('GPU compute processes exist before this run; owner must free the host', found)
+(root/'gpu-before.json').write_text(json.dumps(found))
+PY
   preflight
   if [ "$FUNCTIONAL_ONLY" = 1 ] && [ "$SKIP_SETUP" != 1 ]; then
     echo 'BLOCKED: functional-only requires --skip-setup and --engines; existing environments are read-only'
@@ -129,10 +141,14 @@ PY
 purge() {
   python3 "$HERE/session.py" down --root "$V020"
   # Only paths recorded before creation by this setup are removable.
-  python3 "$HERE/session.py" purge --root "$V020"
+  python3 "$HERE/session.py" purge --root "$V020" --owner "${SESSION_NAME:-$V020}"
+}
+release() {
+  python3 "$HERE/session.py" down --root "$V020"
+  python3 "$HERE/session.py" release --root "$V020" --owner "${SESSION_NAME:-$V020}"
 }
 case ${1:-} in
   plan) plan ;; preflight) preflight ;; setup) setup ;; all) all ;;
   collect) collect ;; down) python3 "$HERE/session.py" down --root "$V020" ;;
-  purge) purge ;; *) echo 'usage: remote.sh plan|preflight|setup|all|collect|down|purge' >&2; exit 2 ;;
+  purge) purge ;; release) release ;; *) echo 'usage: remote.sh plan|preflight|setup|all|collect|down|purge|release' >&2; exit 2 ;;
 esac

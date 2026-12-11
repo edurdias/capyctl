@@ -279,3 +279,110 @@ fn spare_system_memory_cannot_cover_a_full_discrete_gpu() {
         Err(ResourceError::Insufficient)
     );
 }
+
+// T23 T26 (#456, #457, SPEC §7.2, §14; found live on a 16 GiB card with
+// 64 GiB of RAM): a park the parked limit refuses names the domain, the need,
+// the limit and the setting with the value that holds it, as capacity_blocked
+// does; an enrolled host's ledger key is shown as its local domain, a card's
+// derived limit names no setting, and the host-KV limit reads the same way.
+#[test]
+fn a_category_refusal_names_the_limit_and_its_setting() {
+    const GIB: i64 = 1 << 30;
+    let parked = |domain: &str, bytes, kv| PhaseFootprint {
+        phase: ResourcePhase::Parked,
+        allocations: vec![Allocation {
+            domain: domain.into(),
+            bytes,
+            host_kv_bytes: kv,
+        }],
+        devices: vec![],
+    };
+    let limit = |domain: &str, parked: Option<i64>, host_kv: Option<i64>| MemoryLimit {
+        domain: domain.into(),
+        managed_bytes: 41 * GIB,
+        free_reserve_bytes: 8 * GIB,
+        reserve_absorbs_unmanaged: domain.ends_with("gpu0"),
+        host_kv_bytes: host_kv,
+        parked_bytes: parked,
+    };
+    let empty = LedgerSnapshot {
+        epoch: 1,
+        owners: Default::default(),
+    };
+    let obs = [MemoryObservation {
+        outside_processes: None,
+        domain: "system".into(),
+        capacity_bytes: 64 * GIB,
+        available_bytes: 60 * GIB,
+        sampled_at_ms: 100,
+    }];
+    let limits = [limit("system", Some(16_438_000_000), None)];
+    let next = parked("system", 26_296_000_000, 0);
+    assert_eq!(
+        admit_phase(
+            &empty,
+            "a",
+            &next,
+            AdmissionContext::new(&obs, &limits, 101, 60, 4)
+        ),
+        Err(ResourceError::CategoryLimit)
+    );
+    assert_eq!(
+        category_shortfall(&empty, "a", &next, &limits)
+            .unwrap()
+            .to_string(),
+        "needs 24.5 GiB of system memory parked, above its whole 15.3 GiB parked limit \
+         (raise host.resource_policy.memory.system.parked_limit to at least 25078MiB)"
+    );
+
+    let scoped = "host/26:lab/domain/system";
+    let other = LedgerSnapshot {
+        epoch: 1,
+        owners: [("b".into(), parked(scoped, 2 * GIB, 0))].into(),
+    };
+    assert_eq!(
+        category_shortfall(
+            &other,
+            "a",
+            &parked(scoped, 7 * GIB, 0),
+            &[limit(scoped, Some(8 * GIB), None)]
+        )
+        .unwrap()
+        .to_string(),
+        "needs 7.0 GiB of system memory parked, 6.0 GiB free of its 8.0 GiB parked limit \
+         (raise the host's resource_policy.domains.system.parked_limit to at least 9216MiB)"
+    );
+
+    assert_eq!(
+        category_shortfall(
+            &empty,
+            "a",
+            &parked("gpu0", 3 * GIB, 0),
+            &[limit("gpu0", Some(2 * GIB), None)]
+        )
+        .unwrap()
+        .to_string(),
+        "needs 3.0 GiB of gpu0 memory parked, above its whole 2.0 GiB parked limit \
+         (a card's parked limit is derived from the card and is not settable)"
+    );
+
+    let mut ready = parked("system", 10 * GIB, 5 * GIB);
+    ready.phase = ResourcePhase::Ready;
+    assert_eq!(
+        category_shortfall(
+            &empty,
+            "a",
+            &ready,
+            &[limit("system", Some(GIB), Some(4 * GIB))]
+        )
+        .unwrap()
+        .to_string(),
+        "needs 5.0 GiB of system memory as host KV, above its whole 4.0 GiB host-KV limit \
+         (raise host.resource_policy.memory.system.host_kv_limit to at least 5120MiB)"
+    );
+    // The parked count limit is no byte limit.
+    assert_eq!(
+        category_shortfall(&empty, "a", &next, &[limit("system", None, None)]),
+        None
+    );
+}

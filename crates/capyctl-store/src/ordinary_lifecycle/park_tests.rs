@@ -1240,19 +1240,38 @@ fn a_park_refused_at_the_default_parked_limit_is_admitted_when_it_is_raised() {
         lab.ready(&a, 1_000, 10);
         let park = lab.park(&a, "park-a", 1_100);
         let armed = lab.arm(&park.step_id, 1_200);
-        (lab, a, armed)
+        (lab, a, armed, park.operation_id)
     };
     // A parked limit of 4 GiB (the derived default, scaled to the fixture)
     // cannot hold the 6 GiB footprint.
-    let (lab, a, armed) = park_with("4GiB");
+    let (lab, a, armed, operation) = park_with("4GiB");
     assert!(
         matches!(armed, ResidencyArm::Refused("parked_capacity")),
         "{armed:?}"
     );
+    // #457: the refusal names the host, the domain, the need, the limit and
+    // the setting with the value that holds it.
+    let why: String = lab
+        .store
+        .conn
+        .query_row(
+            "SELECT evidence FROM journal_entries WHERE operation_id=?1 AND state='park_cancelled'",
+            [&operation],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        why.ends_with(
+            "park closed: host lab needs 6.0 GiB of unified memory parked, above its whole \
+             4.0 GiB parked limit (raise host.resource_policy.memory.system.parked_limit to at \
+             least 6144MiB)"
+        ),
+        "{why}"
+    );
     assert!(lab.instance(&a.deployment_id).1, "the launch serves again");
     assert_eq!(lab.phase(&a.deployment_id), ResourcePhase::Ready);
     // Raised to the fixture's 8 GiB, the same park arms and completes.
-    let (lab, a, armed) = park_with("8GiB");
+    let (lab, a, armed, _) = park_with("8GiB");
     let context = new_context(armed);
     lab.complete(&context, ResidencyKind::Park, 10, 1_300);
     assert_eq!(lab.phase(&a.deployment_id), ResourcePhase::Parked);
