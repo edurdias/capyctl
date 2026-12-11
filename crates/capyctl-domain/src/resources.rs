@@ -90,6 +90,74 @@ impl std::fmt::Display for AvailableShortfall {
     }
 }
 
+/// Which sub-limit of a domain a [`CategoryShortfall`] names (SPEC §7.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Category {
+    Parked,
+    HostKv,
+}
+
+/// SPEC §7.2, §14 (#457): why a domain's parked or host-KV limit refused a
+/// phase, in bytes: the candidate's own figure there, what other owners
+/// already hold under the same limit, and the limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CategoryShortfall {
+    /// The ledger key of the domain (a host-scoped key on an enrolled host).
+    pub domain: String,
+    /// Whether the domain is a GPU's memory (ADR 0019).
+    pub device: bool,
+    pub category: Category,
+    pub need_bytes: i64,
+    pub held_bytes: i64,
+    pub limit_bytes: i64,
+}
+
+impl std::fmt::Display for CategoryShortfall {
+    /// In `capacity_blocked`'s wording: e.g. `needs 24.5 GiB of system
+    /// memory parked, above its whole 15.3 GiB parked limit (raise
+    /// host.resource_policy.memory.system.parked_limit to at least 25079MiB)`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (what, field, label) = match self.category {
+            Category::Parked => ("memory parked", "parked_limit", "parked"),
+            Category::HostKv => ("memory as host KV", "host_kv_limit", "host-KV"),
+        };
+        write!(
+            f,
+            "needs {} of {} {what}, ",
+            gib(self.need_bytes),
+            local_domain(&self.domain)
+        )?;
+        if self.held_bytes > 0 {
+            write!(
+                f,
+                "{} free of its {} {label} limit",
+                gib(self.limit_bytes.saturating_sub(self.held_bytes)),
+                gib(self.limit_bytes)
+            )?;
+        } else {
+            write!(f, "above its whole {} {label} limit", gib(self.limit_bytes))?;
+        }
+        let enrolled = self.domain.starts_with("host/");
+        if self.device && !enrolled {
+            return write!(
+                f,
+                " (a card's {label} limit is derived from the card and is not settable)"
+            );
+        }
+        let setting = if enrolled {
+            format!(
+                "the host's resource_policy.domains.{}.{field}",
+                local_domain(&self.domain)
+            )
+        } else {
+            format!("host.resource_policy.memory.system.{field}")
+        };
+        let needed = self.need_bytes.saturating_add(self.held_bytes.max(0));
+        let mib = needed.saturating_add((1 << 20) - 1) / (1 << 20);
+        write!(f, " (raise {setting} to at least {mib}MiB)")
+    }
+}
+
 /// Operator-facing binary quantities: GiB, MiB, KiB, or integral bytes.
 pub fn gib(bytes: i64) -> String {
     let bytes = bytes.max(0);
