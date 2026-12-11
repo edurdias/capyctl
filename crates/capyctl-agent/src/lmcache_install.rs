@@ -805,9 +805,11 @@ fn declares_option(text: &str, flag: &str) -> bool {
 /// (its `choices=[...]` or `choices=(...)` keyword argument), read from
 /// Python tokens so comments and string contents declare nothing. `None`
 /// when no call or more than one declares the flag, or its choices are
-/// absent or not plain string literals.
+/// absent or not plain string literals, or when the call is not a plain
+/// statement of a function body (nested under `if`, `try`, `with`, a loop,
+/// or inside an expression), since then it is not known to run.
 fn option_choices(text: &str, flag: &str) -> Option<Vec<String>> {
-    let tokens = python_tokens(text);
+    let (tokens, starts) = python_tokens(text);
     let mut declared = None;
     let mut at = 0;
     while at + 1 < tokens.len() {
@@ -832,6 +834,10 @@ fn option_choices(text: &str, flag: &str) -> Option<Vec<String>> {
         if names_option(call, flag) {
             // Two declarations may sit on different branches: neither is known active.
             if declared.is_some() {
+                return None;
+            }
+            // ADR 0034 amendment A6 (#464): a guarded declaration may never run.
+            if !unconditional_statement(&tokens, &starts, at - 1, end) {
                 return None;
             }
             declared = Some(call);
@@ -859,6 +865,47 @@ fn names_option(call: &[Token], flag: &str) -> bool {
     })
 }
 
+/// Whether the call whose callee name is `tokens[name]` and whose closing
+/// parenthesis is `tokens[close]` is a whole statement (`a.b.name(...)`)
+/// whose enclosing blocks are only `def` and `class` bodies.
+fn unconditional_statement(
+    tokens: &[Token],
+    starts: &[Option<usize>],
+    name: usize,
+    close: usize,
+) -> bool {
+    let Some(first) = (0..=name).rev().find(|&i| starts[i].is_some()) else {
+        return false;
+    };
+    let dotted = tokens[first..name].iter().enumerate().all(|(i, token)| {
+        if i.is_multiple_of(2) {
+            matches!(token, Token::Name(_))
+        } else {
+            *token == Token::Mark('.')
+        }
+    });
+    let ends_line = close + 1 >= tokens.len() || starts[close + 1].is_some();
+    if !(name - first).is_multiple_of(2) || !dotted || !ends_line {
+        return false;
+    }
+    let mut indent = starts[first].unwrap_or(0);
+    for k in (0..first).rev() {
+        let Some(outer) = starts[k] else { continue };
+        if outer >= indent {
+            continue;
+        }
+        let header = match &tokens[k] {
+            Token::Name(word) if word == "async" => tokens.get(k + 1),
+            token => Some(token),
+        };
+        if !matches!(header, Some(Token::Name(word)) if word == "def" || word == "class") {
+            return false;
+        }
+        indent = outer;
+    }
+    indent == 0
+}
+
 #[derive(PartialEq, Eq)]
 enum Token {
     Text(String),
@@ -866,12 +913,21 @@ enum Token {
     Mark(char),
 }
 
-fn python_tokens(text: &str) -> Vec<Token> {
+/// Python tokens, each paired with the indentation of the logical line it
+/// starts, if it starts one.
+fn python_tokens(text: &str) -> (Vec<Token>, Vec<Option<usize>>) {
     let chars: Vec<char> = text.chars().collect();
     let mut tokens = Vec::new();
+    let mut starts = Vec::new();
+    let (mut depth, mut line_begin, mut line_start) = (0usize, 0usize, true);
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
+        let continued = c == '\\' && chars.get(i + 1) == Some(&'\n');
+        if c != '#' && !c.is_whitespace() && !continued {
+            starts.push(line_start.then_some(i - line_begin));
+            line_start = false;
+        }
         if c == '#' {
             while i < chars.len() && chars[i] != '\n' {
                 i += 1;
@@ -899,14 +955,25 @@ fn python_tokens(text: &str) -> Vec<Token> {
                 i += 1;
             }
             tokens.push(Token::Name(chars[from..i].iter().collect()));
+        } else if continued {
+            i += 2;
         } else {
+            match c {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth = depth.saturating_sub(1),
+                '\n' => {
+                    line_begin = i + 1;
+                    line_start |= depth == 0;
+                }
+                _ => {}
+            }
             if !c.is_whitespace() {
                 tokens.push(Token::Mark(c));
             }
             i += 1;
         }
     }
-    tokens
+    (tokens, starts)
 }
 
 /// The `choices` keyword argument of one call's tokens: comma-separated
