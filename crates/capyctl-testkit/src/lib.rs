@@ -218,6 +218,7 @@ pub fn llamacpp_launch_settings() -> LaunchSettings {
         n_gpu_layers: capyctl_domain::launch::LlamacppGpuLayers::All,
         gguf_file: None,
         mmproj_file: None,
+        draft_gguf_file: None,
         extra_args: Vec::new(),
         provenance: Default::default(),
     })

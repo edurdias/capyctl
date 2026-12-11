@@ -693,3 +693,116 @@ fn the_builder_renders_an_embeddings_deployment() {
         assert!(!argv.iter().any(|t| t == option), "{option}");
     }
 }
+
+// Issue #474: `model.draft` resolves a single GGUF, a named `draft_gguf_file`,
+// or a split GGUF first shard and renders `--model-draft <resolved-path>`
+// automatically while rejecting ambiguous/missing draft files and conflicting
+// `--model-draft` / `--spec-draft-model` pass-through arguments.
+#[test]
+fn model_draft_renders_model_draft_and_rejects_conflicts() {
+    let checkpoint = tempfile::tempdir().unwrap();
+    touch(checkpoint.path(), &["target.gguf"]);
+
+    // 1. Single GGUF in `model.draft` renders `--model-draft` automatically.
+    let single_draft = tempfile::tempdir().unwrap();
+    touch(single_draft.path(), &["draft-dflash2.gguf"]);
+    let (mut deployment, host) = fixture(checkpoint.path());
+    deployment["model"]["draft"] = json!({"type": "local", "path": single_draft.path()});
+    deployment["engine_config"] = json!({
+        "context_length": 8192,
+        "memory": {"kv_cache": "1GiB"},
+        "accept_extra_args": true,
+        "extra_args": ["--spec-type", "draft-dflash2"],
+    });
+    let effective = resolve_measured(&deployment, &host);
+    let plan = plan_from_effective(&effective, 8101, "/l/i.log".into(), &dirs()).unwrap();
+    let expected = single_draft
+        .path()
+        .join("draft-dflash2.gguf")
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(plan.draft_model_file.as_deref(), Some(expected.as_str()));
+    let argv = render_command(&plan).unwrap().argv;
+    assert!(
+        argv.windows(2)
+            .any(|pair| pair == ["--model-draft", expected.as_str()]),
+        "{argv:?}"
+    );
+    assert!(
+        argv.windows(2)
+            .any(|pair| pair == ["--spec-type", "draft-dflash2"]),
+        "{argv:?}"
+    );
+
+    // 2. Multi-file `model.draft`: refused without `draft_gguf_file` naming
+    // candidates and `draft_gguf_file`; renders selected file with it; refused
+    // cleanly on a missing file.
+    let multi_draft = tempfile::tempdir().unwrap();
+    touch(multi_draft.path(), &["d-Q4_K_M.gguf", "d-Q8_0.gguf"]);
+    deployment["model"]["draft"] = json!({"type": "local", "path": multi_draft.path()});
+    let effective = resolve_measured(&deployment, &host);
+    let err = plan_from_effective(&effective, 8101, "/l/i.log".into(), &dirs()).unwrap_err();
+    assert!(matches!(err, LlamacppPlanError::Checkpoint(_)), "{err}");
+    let text = err.to_string();
+    assert!(
+        text.contains("d-Q4_K_M.gguf")
+            && text.contains("d-Q8_0.gguf")
+            && text.contains("engine_config.llamacpp.draft_gguf_file"),
+        "{text}"
+    );
+
+    deployment["engine_config"]["llamacpp"] = json!({"draft_gguf_file": "d-Q8_0.gguf"});
+    let effective = resolve_measured(&deployment, &host);
+    let plan = plan_from_effective(&effective, 8101, "/l/i.log".into(), &dirs()).unwrap();
+    assert!(
+        plan.draft_model_file
+            .as_deref()
+            .is_some_and(|p| p.ends_with("/d-Q8_0.gguf")),
+        "{:?}",
+        plan.draft_model_file
+    );
+
+    deployment["engine_config"]["llamacpp"] = json!({"draft_gguf_file": "missing.gguf"});
+    let effective = resolve_measured(&deployment, &host);
+    let err = plan_from_effective(&effective, 8101, "/l/i.log".into(), &dirs()).unwrap_err();
+    assert!(matches!(err, LlamacppPlanError::Checkpoint(_)), "{err}");
+
+    // 3. Split GGUF in `model.draft` renders the first shard.
+    let split_draft = tempfile::tempdir().unwrap();
+    touch(
+        split_draft.path(),
+        &["d-00001-of-00002.gguf", "d-00002-of-00002.gguf"],
+    );
+    deployment["model"]["draft"] = json!({"type": "local", "path": split_draft.path()});
+    deployment["engine_config"]
+        .as_object_mut()
+        .unwrap()
+        .remove("llamacpp");
+    let effective = resolve_measured(&deployment, &host);
+    let plan = plan_from_effective(&effective, 8101, "/l/i.log".into(), &dirs()).unwrap();
+    assert!(
+        plan.draft_model_file
+            .as_deref()
+            .is_some_and(|p| p.ends_with("/d-00001-of-00002.gguf")),
+        "{:?}",
+        plan.draft_model_file
+    );
+
+    // 4. Direct render rejects conflicting `--model-draft` / `--spec-draft-model`
+    // in `extra_args` or `engine_args` when `draft_model_file` is set.
+    for option in ["--model-draft", "--spec-draft-model"] {
+        let mut with_extra = plan.clone();
+        with_extra.extra_args = vec![option.into(), "/srv/drafts/other.gguf".into()];
+        assert_eq!(
+            render_command(&with_extra).unwrap_err(),
+            LlamacppArgsError::Reserved(option.into())
+        );
+
+        let mut with_fixed = plan.clone();
+        with_fixed.engine_args = vec![option.into(), "/srv/drafts/other.gguf".into()];
+        assert_eq!(
+            render_command(&with_fixed).unwrap_err(),
+            LlamacppArgsError::Reserved(option.into())
+        );
+    }
+}

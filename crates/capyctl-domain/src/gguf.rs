@@ -115,9 +115,9 @@ impl GgufKvRefusal {
         match self {
             Self::NoModel => "the checkpoint holds no single GGUF model to render",
             Self::Draft => {
-                "the draft model the arguments name cannot be counted: it must be a GGUF file \
-                 (a split set named by its first shard, every shard present) inside \
-                 security.approved_paths"
+                "the draft model cannot be counted: it must resolve to a GGUF file \
+                 (a split set named by its first shard, every shard present; when passed via \
+                 engine arguments, inside security.approved_paths)"
             }
             Self::Unreadable => "the GGUF header cannot be read or states no attention shape",
             Self::SlidingWindow => "the model uses sliding-window attention",

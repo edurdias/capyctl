@@ -219,6 +219,28 @@ const NAMED_CANDIDATES: usize = 8;
 /// checkpoint's layout is read. Refusals name the candidates, relative to
 /// the checkpoint.
 pub fn pick_gguf(root: &Path, gguf_file: Option<&str>) -> Result<GgufPick, String> {
+    pick_gguf_in(root, gguf_file, "checkpoint", "engine_config.llamacpp.gguf_file")
+}
+
+/// The draft GGUF to render as `--model-draft` from `model.draft` at `root`.
+/// With `draft_gguf_file` (`engine_config.llamacpp.draft_gguf_file`) it picks
+/// that file (or first shard of a split set); without, `model.draft` must hold
+/// exactly one non-projector GGUF model (or one complete split set).
+pub fn pick_draft_gguf(root: &Path, draft_gguf_file: Option<&str>) -> Result<GgufPick, String> {
+    pick_gguf_in(
+        root,
+        draft_gguf_file,
+        "draft model",
+        "engine_config.llamacpp.draft_gguf_file",
+    )
+}
+
+fn pick_gguf_in(
+    root: &Path,
+    gguf_file: Option<&str>,
+    label: &str,
+    field: &str,
+) -> Result<GgufPick, String> {
     let candidates = gguf_candidates(root)?;
     let chosen = match gguf_file {
         Some(value) => {
@@ -238,17 +260,16 @@ pub fn pick_gguf(root: &Path, gguf_file: Option<&str>) -> Result<GgufPick, Strin
                 ));
             } else {
                 return Err(format!(
-                    "`{value}` is not a GGUF model file in the checkpoint"
+                    "`{value}` is not a GGUF model file in the {label}"
                 ));
             }
         }
         None => match candidates.as_slice() {
             [] => {
-                return Err(
-                    "the checkpoint holds no GGUF model file (a `.gguf` that is not a \
+                return Err(format!(
+                    "the {label} holds no GGUF model file (a `.gguf` that is not a \
                      multimodal projector)"
-                        .into(),
-                )
+                ))
             }
             [one] => one,
             several => {
@@ -261,8 +282,7 @@ pub fn pick_gguf(root: &Path, gguf_file: Option<&str>) -> Result<GgufPick, Strin
                     names.push(format!("and {} more", several.len() - NAMED_CANDIDATES));
                 }
                 return Err(format!(
-                    "the checkpoint holds several GGUF models ({}); name one in \
-                     engine_config.llamacpp.gguf_file",
+                    "the {label} holds several GGUF models ({}); name one in {field}",
                     names.join(", ")
                 ));
             }
@@ -270,7 +290,7 @@ pub fn pick_gguf(root: &Path, gguf_file: Option<&str>) -> Result<GgufPick, Strin
     };
     if !chosen.complete {
         return Err(format!(
-            "the split model `{}` is missing shards in the checkpoint",
+            "the split model `{}` is missing shards in the {label}",
             chosen.first.display()
         ));
     }

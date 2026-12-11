@@ -1666,6 +1666,8 @@ fn the_host_measures_the_files_the_deployment_names() {
         Some(LlamacppFiles {
             gguf_file: Some("Q8_0/m.gguf".into()),
             mmproj_file: Some("mmproj.gguf".into()),
+            draft_gguf_file: None,
+            draft_dir: None,
             draft: Some("/srv/drafts/d.gguf".into()),
             approved_paths: vec!["/srv/drafts".into()],
         })
@@ -1839,4 +1841,116 @@ fn explicitly_budgeted_cpu_offload_discrete_layout_uses_combined_weight_budget()
         LlamacppGpuLayers::All,
         &["--no-kv-offload".into()]
     ));
+}
+
+// Issue #474: a declared `model.draft` on llama.cpp counts its GGUF weight
+// bytes (single file, named `draft_gguf_file`, or split shards) in GGUF facts
+// and checkpoint sizing, keeps provisional acceptance before measurement,
+// refuses automatic KV derivation without an explicit budget, and reports
+// `GgufKvRefusal::Draft` when the draft directory or `draft_gguf_file` cannot
+// resolve cleanly.
+#[test]
+fn llamacpp_declared_model_draft_sizing_and_refusals() {
+    let store = tempfile::tempdir().unwrap();
+    let target_dir = store.path().join("target");
+    let single_draft = store.path().join("draft-single");
+    let multi_draft = store.path().join("draft-multi");
+    let split_draft = store.path().join("draft-split");
+    for dir in [&target_dir, &single_draft, &multi_draft, &split_draft] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let target_bytes = header(3, &llama(32, V::U32(8)));
+    std::fs::write(target_dir.join("model.gguf"), &target_bytes).unwrap();
+    std::fs::write(single_draft.join("drafter.gguf"), vec![0u8; 500]).unwrap();
+    std::fs::write(multi_draft.join("d-Q4_K_M.gguf"), vec![0u8; 300]).unwrap();
+    std::fs::write(multi_draft.join("d-Q8_0.gguf"), vec![0u8; 700]).unwrap();
+    std::fs::write(split_draft.join("d-00001-of-00002.gguf"), vec![0u8; 400]).unwrap();
+    std::fs::write(split_draft.join("d-00002-of-00002.gguf"), vec![0u8; 450]).unwrap();
+
+    let (base_deployment, mut host) = fixture();
+    host["model_store"]["path"] = json!(store.path());
+
+    // 1. Single-file `model.draft` without `draft_gguf_file` adds draft bytes.
+    let mut single = base_deployment.clone();
+    single["model"]["path"] = json!("target");
+    single["model"]["draft"] = json!({"type": "local", "path": "draft-single"});
+    single["engine_config"] = json!({
+        "context_length": 8192,
+        "memory": {"kv_cache": "5GiB"},
+    });
+    let location = checkpoint_location(&single, &host).unwrap();
+    assert!(location.drafter.is_some());
+    let gguf = location.gguf_facts().unwrap();
+    assert_eq!(gguf.weights_bytes, target_bytes.len() as i64 + 500);
+    assert!(matches!(gguf.kv, GgufKv::Attention(_)));
+
+    // 2. Multi-file `model.draft`: ambiguous without `draft_gguf_file`,
+    // exact selected file with `draft_gguf_file`, refused on missing file.
+    let mut multi = single.clone();
+    multi["model"]["draft"] = json!({"type": "local", "path": "draft-multi"});
+    let ambiguous = checkpoint_location(&multi, &host).unwrap().gguf_facts().unwrap();
+    assert_eq!(ambiguous.kv, GgufKv::Refused(GgufKvRefusal::Draft));
+    assert_eq!(ambiguous.weights_bytes, 0);
+
+    let mut named = multi.clone();
+    named["engine_config"]["llamacpp"] = json!({"draft_gguf_file": "d-Q8_0.gguf"});
+    let picked = checkpoint_location(&named, &host).unwrap().gguf_facts().unwrap();
+    assert_eq!(picked.weights_bytes, target_bytes.len() as i64 + 700);
+    assert!(matches!(picked.kv, GgufKv::Attention(_)));
+
+    let mut missing = multi.clone();
+    missing["engine_config"]["llamacpp"] = json!({"draft_gguf_file": "missing.gguf"});
+    let missing_facts = checkpoint_location(&missing, &host)
+        .unwrap()
+        .gguf_facts()
+        .unwrap();
+    assert_eq!(missing_facts.kv, GgufKv::Refused(GgufKvRefusal::Draft));
+
+    // 3. Split-shard `model.draft` counts every shard.
+    let mut split = single.clone();
+    split["model"]["draft"] = json!({"type": "local", "path": "draft-split"});
+    let split_facts = checkpoint_location(&split, &host).unwrap().gguf_facts().unwrap();
+    assert_eq!(split_facts.weights_bytes, target_bytes.len() as i64 + 400 + 450);
+
+    // 4. Without an explicit memory budget, `model.draft` stays provisional
+    // before measurement and refuses automatic KV derivation once measured;
+    // with an explicit KV budget it resolves cleanly with draft weights counted.
+    let mut auto_budget = base_deployment;
+    auto_budget["model"]["path"] = json!("target");
+    auto_budget["model"]["draft"] = json!({"type": "local", "path": "draft-single"});
+    auto_budget["engine_config"] = json!({"context_length": 8192});
+    let provisional = resolve_effective(&auto_budget, &host).unwrap_err();
+    assert_eq!(provisional.code, ConfigErrorCode::NotMaterializable);
+
+    let measured_facts = CheckpointFacts {
+        weights_bytes: Some(gguf.weights_bytes),
+        gguf: Some(gguf),
+        ..Default::default()
+    };
+    let refusal =
+        resolve_effective_with_checkpoint(&auto_budget, &host, measured_facts.clone()).unwrap_err();
+    assert!(refusal.detail.contains("model.draft"), "{refusal}");
+
+    let resolved = resolve_effective_with_checkpoint(&single, &host, measured_facts).unwrap();
+    assert_eq!(resolved.gguf_facts(), Some(gguf));
+    assert_eq!(
+        resolved.engine_config.memory().weights_bytes,
+        Some(gguf.weights_bytes)
+    );
+
+    // Unmeasured draft refusal rejects resolution even with an explicit budget.
+    let draft_err = resolve_effective_with_checkpoint(
+        &missing,
+        &host,
+        CheckpointFacts {
+            weights_bytes: Some(0),
+            gguf: Some(missing_facts),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        draft_err.detail.contains(GgufKvRefusal::Draft.reason()),
+        "{draft_err}"
+    );
 }

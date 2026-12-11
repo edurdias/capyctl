@@ -358,7 +358,7 @@ fn restate_engine_fields(
             "reasoning_parser",
         ],
         Some("tensorfold") => &["max_tokens", "thinking"],
-        Some("llamacpp") => &["n_gpu_layers", "gguf_file", "mmproj_file"],
+        Some("llamacpp") => &["n_gpu_layers", "gguf_file", "mmproj_file", "draft_gguf_file"],
         _ => return Err(invalid("snapshot.engine_config", "unsupported engine")),
     };
     let prefix = engine.expect("engine checked above");

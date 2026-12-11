@@ -4,7 +4,7 @@
 //! and the path options' symlinks resolved on the machine that launches.
 use std::path::{Path, PathBuf};
 
-use capyctl_config::checkpoint_layout::{pick_gguf, projector_file};
+use capyctl_config::checkpoint_layout::{pick_draft_gguf, pick_gguf, projector_file};
 use capyctl_config::effective::EffectiveDeployment;
 use capyctl_config::engine_policy::{parse_options, sensitivity, Engine, Sensitivity};
 use capyctl_config::llamacpp::{path_values, DEFAULT_CACHE_TYPE};
@@ -81,6 +81,19 @@ pub fn plan_from_effective(
         .transpose()
         .map_err(LlamacppPlanError::Checkpoint)?
         .map(|relative| display(&checkpoint.join(relative)));
+    let draft_model_file = effective
+        .model
+        .draft
+        .as_ref()
+        .map(|draft| {
+            let draft_dir = PathBuf::from(draft.resolved_path.as_deref().ok_or_else(|| {
+                LlamacppPlanError::Unresolved("the drafter resolves to no directory".into())
+            })?);
+            let draft_gguf = pick_draft_gguf(&draft_dir, settings.draft_gguf_file.as_deref())
+                .map_err(LlamacppPlanError::Checkpoint)?;
+            Ok::<_, LlamacppPlanError>(display(&draft_dir.join(draft_gguf.file)))
+        })
+        .transpose()?;
     // ADR 0014 §8, ADR 0029 §8: every path a path option among the extras
     // names (the draft model included) must still lie inside an approved
     // path once symlinks resolve.
@@ -116,6 +129,7 @@ pub fn plan_from_effective(
         build_env: effective.engine_env.values(),
         model_file: display(&checkpoint.join(gguf.file)),
         mmproj_file,
+        draft_model_file,
         served_model_name,
         port,
         context_length: settings

@@ -220,9 +220,13 @@ pub struct LlamacppFiles {
     pub gguf_file: Option<String>,
     /// `engine_config.llamacpp.mmproj_file`.
     pub mmproj_file: Option<String>,
+    /// `engine_config.llamacpp.draft_gguf_file`.
+    pub draft_gguf_file: Option<String>,
+    /// Resolved directory of a declared `model.draft`.
+    pub draft_dir: Option<PathBuf>,
     /// ADR 0029 §8: the draft model the arguments name (`--model-draft`).
     pub draft: Option<String>,
-    /// `security.approved_paths`, which the draft model must lie in.
+    /// `security.approved_paths`, which an argument-named draft model must lie in.
     pub approved_paths: Vec<String>,
 }
 
@@ -238,9 +242,22 @@ impl LlamacppFiles {
         Self {
             gguf_file,
             mmproj_file,
+            draft_gguf_file: None,
+            draft_dir: None,
             draft: draft_model(args),
             approved_paths: approved_paths.to_vec(),
         }
+    }
+
+    /// Attach a declared `model.draft` directory and optional `draft_gguf_file`.
+    pub fn with_declared_draft(
+        mut self,
+        draft_dir: Option<PathBuf>,
+        draft_gguf_file: Option<String>,
+    ) -> Self {
+        self.draft_dir = draft_dir;
+        self.draft_gguf_file = draft_gguf_file;
+        self
     }
 }
 
@@ -286,12 +303,24 @@ pub fn measure(checkpoint: &Path, files: &LlamacppFiles) -> GgufFacts {
             Err(_) => return no_model,
         }
     }
-    // ADR 0014 amendment A6, ADR 0029 §8: a draft model the arguments name,
-    // host-fixed or extra, counts with every shard llama.cpp loads, each
-    // still inside an approved path once symlinks resolve. One that cannot
-    // be counted is refused, never dropped, so the draft a launch loads is
-    // always the draft its request holds.
-    if let Some(draft) = files.draft.as_deref() {
+    // ADR 0014 amendment A6, ADR 0029 §8: a draft model (declared via
+    // `model.draft`, or named via `--model-draft`) counts with every shard
+    // llama.cpp loads. One that cannot be counted is refused, never dropped, so
+    // the draft a launch loads is always the draft its request holds.
+    if let Some(draft_dir) = files.draft_dir.as_deref() {
+        match crate::checkpoint_layout::pick_draft_gguf(draft_dir, files.draft_gguf_file.as_deref())
+        {
+            Ok(draft_pick) => {
+                loaded.extend(draft_pick.files.iter().map(|file| draft_dir.join(file)));
+            }
+            Err(_) => {
+                return GgufFacts {
+                    kv: GgufKv::Refused(GgufKvRefusal::Draft),
+                    ..no_model
+                };
+            }
+        }
+    } else if let Some(draft) = files.draft.as_deref() {
         match draft_files(draft, &files.approved_paths) {
             Some(shards) => loaded.extend(shards),
             None => {

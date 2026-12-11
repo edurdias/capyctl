@@ -490,6 +490,8 @@ struct RawLlamacppFields {
     gguf_file: Option<String>,
     #[serde(default)]
     mmproj_file: Option<String>,
+    #[serde(default)]
+    draft_gguf_file: Option<String>,
 }
 
 /// Review decision (discrete GPU design §3): how a memory request derived from
@@ -1575,12 +1577,19 @@ pub(super) fn normalize_engine_config(
                 ),
             ));
         }
-        // ADR 0029 §9: the GGUF and the projector are named inside the
-        // checkpoint; the files are found where it is read.
+        // ADR 0029 §9: the GGUF, projector, and optional draft GGUF are named
+        // inside their checkpoint directories; the files are found where read.
         let llamacpp = raw.llamacpp.clone().unwrap_or_default();
+        if llamacpp.draft_gguf_file.is_some() && !inputs.draft_declared {
+            return Err(invalid(
+                "engine_config.llamacpp.draft_gguf_file",
+                "draft_gguf_file requires `model.draft`",
+            ));
+        }
         for (field, value) in [
             ("gguf_file", &llamacpp.gguf_file),
             ("mmproj_file", &llamacpp.mmproj_file),
+            ("draft_gguf_file", &llamacpp.draft_gguf_file),
         ] {
             if let Some(value) = value {
                 crate::llamacpp::checkpoint_file(value)
@@ -1884,6 +1893,17 @@ pub(super) fn normalize_engine_config(
             &extra_args,
             false,
         )
+        .or_else(|| {
+            inputs.draft_declared.then(|| {
+                (
+                    crate::context_fit::llamacpp::DerivationRefusal::Other(
+                        "`model.draft` loads a draft model whose own context keeps a KV cache"
+                            .to_owned(),
+                    ),
+                    "model.draft",
+                )
+            })
+        })
     } else {
         None
     };
@@ -2517,6 +2537,7 @@ pub(super) fn normalize_engine_config(
                 n_gpu_layers,
                 gguf_file: llamacpp.gguf_file,
                 mmproj_file: llamacpp.mmproj_file,
+                draft_gguf_file: llamacpp.draft_gguf_file,
                 extra_args,
                 provenance,
             })
@@ -2563,10 +2584,18 @@ pub(super) fn declared_engine_config(raw: &RawEngineConfig) -> Result<Value, Con
         "tensorfold": raw.tensorfold.as_ref().map(|t| serde_json::json!({
             "max_tokens": t.max_tokens, "thinking": t.thinking,
         })),
-        "llamacpp": raw.llamacpp.as_ref().map(|l| serde_json::json!({
-            "n_gpu_layers": l.n_gpu_layers, "gguf_file": l.gguf_file,
-            "mmproj_file": l.mmproj_file,
-        })),
+        "llamacpp": raw.llamacpp.as_ref().map(|l| {
+            let mut block = serde_json::json!({
+                "n_gpu_layers": l.n_gpu_layers, "gguf_file": l.gguf_file,
+                "mmproj_file": l.mmproj_file,
+            });
+            // Present only when declared so existing llama.cpp deployments keep
+            // their command fingerprint.
+            if let Some(draft_gguf_file) = &l.draft_gguf_file {
+                block["draft_gguf_file"] = serde_json::json!(draft_gguf_file);
+            }
+            block
+        }),
         "accept_extra_args": raw.accept_extra_args,
         "extra_args": raw.extra_args,
     });
