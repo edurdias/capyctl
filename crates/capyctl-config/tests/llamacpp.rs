@@ -1553,9 +1553,8 @@ fn llamacpp_accepts_model_draft_and_draft_gguf_file_and_rejects_conflicts() {
 
         let mut host_fixed = approved_host.clone();
         host_fixed["runtime_profiles"]["local"]["args"] = conflicting.clone();
-        let err =
-            resolve_effective_with_checkpoint(&local_draft, &host_fixed, measured(4 * GIB))
-                .unwrap_err();
+        let err = resolve_effective_with_checkpoint(&local_draft, &host_fixed, measured(4 * GIB))
+            .unwrap_err();
         assert_eq!(err.path, "model.draft", "host-fixed {conflicting}");
     }
 

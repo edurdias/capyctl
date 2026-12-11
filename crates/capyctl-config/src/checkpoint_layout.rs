@@ -219,7 +219,12 @@ const NAMED_CANDIDATES: usize = 8;
 /// checkpoint's layout is read. Refusals name the candidates, relative to
 /// the checkpoint.
 pub fn pick_gguf(root: &Path, gguf_file: Option<&str>) -> Result<GgufPick, String> {
-    pick_gguf_in(root, gguf_file, "checkpoint", "engine_config.llamacpp.gguf_file")
+    pick_gguf_in(
+        root,
+        gguf_file,
+        "checkpoint",
+        "engine_config.llamacpp.gguf_file",
+    )
 }
 
 /// The draft GGUF to render as `--model-draft` from `model.draft` at `root`.
@@ -259,9 +264,7 @@ fn pick_gguf_in(
                     split.first.display()
                 ));
             } else {
-                return Err(format!(
-                    "`{value}` is not a GGUF model file in the {label}"
-                ));
+                return Err(format!("`{value}` is not a GGUF model file in the {label}"));
             }
         }
         None => match candidates.as_slice() {

@@ -1888,13 +1888,19 @@ fn llamacpp_declared_model_draft_sizing_and_refusals() {
     // exact selected file with `draft_gguf_file`, refused on missing file.
     let mut multi = single.clone();
     multi["model"]["draft"] = json!({"type": "local", "path": "draft-multi"});
-    let ambiguous = checkpoint_location(&multi, &host).unwrap().gguf_facts().unwrap();
+    let ambiguous = checkpoint_location(&multi, &host)
+        .unwrap()
+        .gguf_facts()
+        .unwrap();
     assert_eq!(ambiguous.kv, GgufKv::Refused(GgufKvRefusal::Draft));
     assert_eq!(ambiguous.weights_bytes, 0);
 
     let mut named = multi.clone();
     named["engine_config"]["llamacpp"] = json!({"draft_gguf_file": "d-Q8_0.gguf"});
-    let picked = checkpoint_location(&named, &host).unwrap().gguf_facts().unwrap();
+    let picked = checkpoint_location(&named, &host)
+        .unwrap()
+        .gguf_facts()
+        .unwrap();
     assert_eq!(picked.weights_bytes, target_bytes.len() as i64 + 700);
     assert!(matches!(picked.kv, GgufKv::Attention(_)));
 
@@ -1909,8 +1915,14 @@ fn llamacpp_declared_model_draft_sizing_and_refusals() {
     // 3. Split-shard `model.draft` counts every shard.
     let mut split = single.clone();
     split["model"]["draft"] = json!({"type": "local", "path": "draft-split"});
-    let split_facts = checkpoint_location(&split, &host).unwrap().gguf_facts().unwrap();
-    assert_eq!(split_facts.weights_bytes, target_bytes.len() as i64 + 400 + 450);
+    let split_facts = checkpoint_location(&split, &host)
+        .unwrap()
+        .gguf_facts()
+        .unwrap();
+    assert_eq!(
+        split_facts.weights_bytes,
+        target_bytes.len() as i64 + 400 + 450
+    );
 
     // 4. Without an explicit memory budget, `model.draft` stays provisional
     // before measurement and refuses automatic KV derivation once measured;
