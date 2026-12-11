@@ -254,6 +254,7 @@ fn read(tx: &Transaction<'_>, id: &str) -> Result<(StopPlan, String), LifecycleE
         Some((&r.step_id, &r.operation_id)),
         Some(r.generation),
         !terminal,
+        !terminal,
     )?;
     let b: BindingDto = decode(&original.binding_json)?;
     let endpoint: std::net::SocketAddr = b
@@ -350,7 +351,7 @@ pub(super) fn accept(
     {
         return Err(LifecycleError::Conflict);
     }
-    expiry::no_effects_with_successor(tx, &original, None, None, true)?;
+    expiry::no_effects_with_successor(tx, &original, None, None, true, true)?;
     let stopped:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM deployment_instances WHERE deployment_id=?1 AND instance_index=?3 AND observed_state='stopped' AND dispatch_enabled=0) AND NOT EXISTS(SELECT 1 FROM lifecycle_steps s JOIN runtime_bindings b ON b.id=s.binding_id WHERE s.deployment_id=?1 AND b.instance_index=?3 AND s.id!=?2 AND s.state IN ('planned','armed','uncertain'))",params![f.deployment_id,id,instance],|r|r.get(0))?;
     if !stopped {
         return Err(LifecycleError::Conflict);
@@ -439,6 +440,19 @@ impl crate::Store {
             return Ok(false);
         }
         current(&tx, s, &p)?;
+        // Settle any exact undispatched group plan (zero dispatched members)
+        // before releasing the binding, refusing completion if any member was
+        // dispatched or settlement fails.
+        crate::groups::release_undispatched_group_in_tx(
+            &tx,
+            &p.source.deployment_id,
+            p.source.instance_index,
+            p.source.generation,
+        )
+        .map_err(|error| match error {
+            crate::groups::GroupStoreError::Conflict => LifecycleError::Conflict,
+            _ => LifecycleError::CorruptStoredData,
+        })?;
         let r = &p.receipt;
         one(tx.execute(
             "UPDATE lifecycle_steps SET state='cancelled' WHERE id=?1 AND state='planned'",

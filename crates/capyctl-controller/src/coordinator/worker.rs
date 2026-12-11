@@ -3503,21 +3503,29 @@ async fn drive_group(
         GroupSelect::AdminStop { unarmed } => {
             if unarmed {
                 // The store already superseded this Initialize with an unarmed
-                // stop before arming; release any pre-arm member reservations
-                // (e.g. if stopped during Prepare) so no charge stays held.
+                // stop before arming; settle any pre-arm undispatched group
+                // plan (distinguishing an absent plan during digest from a
+                // real conflict or store error).
                 let deployment = work.fence().deployment_id.clone();
                 let instance = work.instance_index();
                 let generation = work.fence().generation;
-                let _ = shared
+                shared
                     .with_owner(move |owner| {
-                        let _ = owner.store().release_undispatched_group(
-                            &deployment,
-                            instance,
-                            generation,
-                        );
-                        Ok(())
+                        owner
+                            .store()
+                            .release_undispatched_group_if_present(
+                                &deployment,
+                                instance,
+                                generation,
+                            )
+                            .map(|_| ())
+                            .map_err(|error| {
+                                CoordinatorError::Service(format!(
+                                    "failed to release undispatched group before unarmed stop: {error}"
+                                ))
+                            })
                     })
-                    .await;
+                    .await?;
             }
             return Err(CoordinatorError::Stopped(
                 "administrative stop during group activation".into(),

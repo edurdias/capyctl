@@ -1191,9 +1191,24 @@ fn a_dispatched_leftover_is_never_released_on_empty_evidence() {
     let (_, rows) = store.group_plan("g", 0).unwrap().unwrap();
     assert_eq!(rows[0].state, MemberState::Reserved);
     assert_eq!(rows[1].state, MemberState::Dispatching);
-    // No plan at that generation: nothing to release.
+    // No plan at that generation: `release_undispatched_group` reports Conflict,
+    // while `release_undispatched_group_if_present` distinguishes Absent from
+    // Conflict on a dispatched plan.
     assert!(matches!(
         store.release_undispatched_group("g", 0, 2),
+        Err(GroupStoreError::Conflict)
+    ));
+    assert_eq!(
+        store
+            .open()
+            .release_undispatched_group_if_present(&store.id("g"), 0, 2)
+            .unwrap(),
+        capyctl_store::groups::UndispatchedRelease::Absent
+    );
+    assert!(matches!(
+        store
+            .open()
+            .release_undispatched_group_if_present(&store.id("g"), 0, 1),
         Err(GroupStoreError::Conflict)
     ));
 }
