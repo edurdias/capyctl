@@ -662,3 +662,36 @@ row on one discrete GPU is the basis for the `VERIFIED` entry; the 0.3.0
 release notes record other live uses of vLLM 0.35.0 (desktop park and wake,
 harness chat, offline loading), which are not qualification rows. CPU and
 Fake-engine tests are not qualification.
+
+## Amendment A9: SGLang 1.0.0 enters the verified set (owner decision 2026-12-10)
+
+On 2026-12-10 these live rows passed on a maintainer's discrete-GPU machine (one
+NVIDIA GeForce RTX 4090 Laptop GPU, 16 GiB, driver 620.70.10, x86_64), standalone
+role, with the approved `~/sglang-1.0.0-venv` (SGLang 1.0.0, torch 2.14.1+cu130,
+`torch-memory-saver` 0.0.10, without LMCache) and Qwen3-4B at a 32,768-token
+context, on the published 0.3.0 release binary (commit `75da757c`):
+
+- `P3-sglang100`: register, ready, a collected and a streamed chat request, deep
+  park and wake on the same engine process with a passing wake canary, and a
+  verified stop. It had also passed on 2026-12-09 (amendment A7).
+- `P3-cycles-sglang100-deep` and `P3-cycles-sglang100-host-backed`: three park
+  and wake cycles on one launch with a correct answer after each wake, the deep
+  engine process unchanged and a passing canary each time (memory release and
+  resume repeated, upstream #51398); the engine listener refused requests without
+  keys with HTTP 401 on `/v1/models`, `/v1/chat/completions`,
+  `/release_memory_occupation`, `/resume_memory_occupation`,
+  `/update_weights_from_disk` and `/flush_cache`; the resolved server arguments
+  held `allow_local_media_files=False` and `kda_dwdp_size=None`. Deep park took
+  1.1 s and wake 3.1 s; host-backed park took 5.2 s and wake 3.1 s. The
+  host-backed row raised the parked limit to 20 GiB, because the default parked
+  limit of this 64 GiB machine (15.3 GiB) is below the host-backed parked charge
+  of this model (#456).
+
+The owner decided on that evidence to add SGLang 1.0.0 to `VERIFIED`, for chat
+with deep and host-backed parking. SGLang 0.5.23 stays `CUSTOM yes`.
+
+Still owed from the amendment A7 checklist: W8 gauges, OTLP tracing OT1–OT11,
+embeddings EM1–EM9, the decision row `P3-decisions-sglang100`, the LMCache rows
+with SGLang 1.0.0, and any unified-memory `aarch64` host. A live `file://` media
+request was not sent; the row reads the resolved setting. CPU and Fake-engine
+tests are not qualification.
