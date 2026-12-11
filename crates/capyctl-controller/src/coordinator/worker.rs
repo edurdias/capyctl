@@ -3393,16 +3393,29 @@ async fn group_loading_stop(
     shared: &Arc<Shared>,
     ctx: &crate::group_activation::GroupCtx,
     work: &InitializeWork,
-) {
+) -> bool {
     let binding: Arc<str> = Arc::from(work.binding_id());
+    let step: Arc<str> = Arc::from(work.step_id());
     loop {
         let binding = binding.clone();
-        let stopped = shared
-            .with_owner(move |owner| owner.store().stop_requested(&binding).map_err(service))
+        let step = step.clone();
+        let (stopped, unarmed) = shared
+            .with_owner(move |owner| {
+                let stopped = owner.store().stop_requested(&binding).map_err(service)?;
+                let unarmed = owner
+                    .store()
+                    .unarmed_stop_for_predecessor(owner.session(), &step)
+                    .map_err(service)?
+                    .is_some();
+                Ok((stopped, unarmed))
+            })
             .await
-            .unwrap_or(false);
+            .unwrap_or((false, false));
+        if unarmed {
+            return true;
+        }
         if stopped && crate::group_activation::can_stop_initializing(ctx, work) {
-            return;
+            return false;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -3470,11 +3483,45 @@ async fn drive_group(
     };
     // No child task: shutdown drops the activation; a dispatched member keeps
     // its charge and the armed step is recorded uncertain.
-    let outcome = tokio::select! {
+    enum GroupSelect {
+        Shutdown,
+        AdminStop { unarmed: bool },
+        Completed(Result<GroupActivation, GroupActivationError>),
+    }
+    let selected = tokio::select! {
         biased;
-        _ = stop.changed() => return Err(CoordinatorError::Stopped("shutdown during group activation".into())),
-        _ = group_loading_stop(shared, &ctx, work) => return Err(CoordinatorError::Stopped("administrative stop during group activation".into())),
-        outcome = activate_group(&ctx, work, &shape) => outcome,
+        _ = stop.changed() => GroupSelect::Shutdown,
+        unarmed = group_loading_stop(shared, &ctx, work) => GroupSelect::AdminStop { unarmed },
+        outcome = activate_group(&ctx, work, &shape) => GroupSelect::Completed(outcome),
+    };
+    let outcome = match selected {
+        GroupSelect::Shutdown => {
+            return Err(CoordinatorError::Stopped(
+                "shutdown during group activation".into(),
+            ));
+        }
+        GroupSelect::AdminStop { unarmed } => {
+            if unarmed {
+                // The store already superseded this Initialize with an unarmed
+                // stop before arming; release any pre-arm member reservations
+                // (e.g. if stopped during Prepare) so no charge stays held.
+                let deployment = work.fence().deployment_id.clone();
+                let instance = work.instance_index();
+                let generation = work.fence().generation;
+                let _ = shared
+                    .with_owner(move |owner| {
+                        let _ = owner
+                            .store()
+                            .release_undispatched_group(&deployment, instance, generation);
+                        Ok(())
+                    })
+                    .await;
+            }
+            return Err(CoordinatorError::Stopped(
+                "administrative stop during group activation".into(),
+            ));
+        }
+        GroupSelect::Completed(outcome) => outcome,
     };
     hosts.concluded(&work.fence().deployment_id, outcome.as_ref());
     match outcome {

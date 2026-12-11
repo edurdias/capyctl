@@ -142,6 +142,8 @@ struct HostState {
     launch_env: Option<BTreeMap<String, String>>,
     /// ADR 0028 §11: how long the head takes to answer a completion probe.
     probe_delay: Option<Duration>,
+    /// How long a host takes to answer a DigestCheckpoint command.
+    digest_delay: Option<Duration>,
     /// ADR 0007: the anonymous resident pages each rank process holds, which
     /// its host's `process_residency` adds to its device memory and which no
     /// park releases (found live 2026-10-15, MN4: a parked vLLM rank).
@@ -203,6 +205,7 @@ impl GroupHost {
                 witness: None,
                 launch_env: None,
                 probe_delay: None,
+                digest_delay: None,
                 anonymous_bytes: 0,
                 records_leader_only: false,
                 report_lag: None,
@@ -376,6 +379,10 @@ impl GroupHost {
         self.state().received.push(command.clone());
         let delay = self.state().probe_delay;
         if let (Some(delay), MemberAction::Probe { .. }) = (delay, &command.action) {
+            tokio::time::sleep(delay).await;
+        }
+        let digest_delay = self.state().digest_delay;
+        if let (Some(delay), MemberAction::DigestCheckpoint(_)) = (digest_delay, &command.action) {
             tokio::time::sleep(delay).await;
         }
         // The agent receives the wire form: decode it, check its digest and
@@ -3474,6 +3481,56 @@ async fn an_operator_stop_interrupts_a_loading_multi_node_group() {
         !world.route_open("g"),
         "a late readiness event cannot reactivate it"
     );
+}
+
+// Issue #473: an operator Stop issued while a multi-node group is still
+// unarmed (e.g., waiting on checkpoint digest sizing) must cancel activation
+// immediately and complete the unarmed stop rather than wedging stop/delete.
+#[tokio::test]
+async fn an_operator_stop_interrupts_an_unarmed_group_during_checkpoint_digest() {
+    let world = GroupWorld::hosts(&["rank-one", "rank-two"]);
+    for host in &world.hosts {
+        host.state().digest_delay = Some(Duration::from_secs(60));
+    }
+    let id = world.deploy_group("g", &["rank-one", "rank-two"]).await;
+    world
+        .until("both hosts received DigestCheckpoint", || {
+            world
+                .hosts
+                .iter()
+                .all(|host| {
+                    host.received()
+                        .iter()
+                        .any(|cmd| matches!(cmd.action, MemberAction::DigestCheckpoint(_)))
+                })
+                .then_some(())
+        })
+        .await;
+    world
+        .worker
+        .commands()
+        .administrative_stop(
+            "owner",
+            &id,
+            1,
+            "stop-unarmed-group",
+            capyctl_protocol::now_unix_ms() + 60_000,
+        )
+        .unwrap();
+    let started = std::time::Instant::now();
+    world
+        .until("unarmed stop releases runtime binding", || {
+            let owner = world.owner.lock().unwrap();
+            owner.store().runtime_binding(&id).unwrap().is_none().then_some(())
+        })
+        .await;
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "unarmed stop should cancel activation promptly, took {:?}",
+        started.elapsed()
+    );
+    assert!(!world.group.alive(0) && !world.group.alive(1));
+    assert!(!world.route_open("g"));
 }
 
 // T30: a launch failure on one member after the other launched is compensated.
