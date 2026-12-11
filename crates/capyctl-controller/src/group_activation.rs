@@ -797,13 +797,23 @@ async fn activate(
     }) {
         Ok(context) => context,
         Err(error) => {
-            // Nothing was dispatched: every reservation is released.
-            let _ = locked(ctx, |o| {
+            // Nothing was dispatched: every reservation is released (or left
+            // untouched if an unarmed stop already settled it). Surface any
+            // release error rather than silently discarding it.
+            if let Err(release_error) = locked(ctx, |o| {
                 o.store()
-                    .release_undispatched_group(&fence.deployment_id, instance, fence.generation)
+                    .release_undispatched_group_if_present(
+                        &fence.deployment_id,
+                        instance,
+                        fence.generation,
+                    )
                     .map(drop)
                     .map_err(|e| e.to_string())
-            });
+            }) {
+                return Err(GroupActivationError::Unavailable(format!(
+                    "arm failed ({error}); releasing undispatched group also failed: {release_error}"
+                )));
+            }
             return Err(error);
         }
     };

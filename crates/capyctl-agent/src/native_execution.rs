@@ -1179,7 +1179,12 @@ impl NativeHostExecution {
                         &location.checkpoint,
                         location.allows_weight_narrowing,
                     )?;
-                    let weights = with_drafter(&checkpoints, &location, size.weights_bytes)?;
+                    let (weights, total_bytes) = with_drafter(
+                        &checkpoints,
+                        &location,
+                        size.weights_bytes,
+                        size.total_bytes,
+                    )?;
                     crate::checkpoint::log_weight_sizing(
                         documents.deployment["name"].as_str().unwrap_or_default(),
                         weights,
@@ -1206,6 +1211,7 @@ impl NativeHostExecution {
                     Ok::<_, CheckpointError>((
                         size,
                         weights,
+                        total_bytes,
                         location.model_type(),
                         basis,
                         excluded_weight_files_json,
@@ -1218,6 +1224,7 @@ impl NativeHostExecution {
                     Ok((
                         size,
                         weights_bytes,
+                        total_bytes,
                         model_type,
                         (kv_bytes_per_token, pool_context_tokens),
                         excluded_weight_files_json,
@@ -1226,7 +1233,7 @@ impl NativeHostExecution {
                         state: "sized".into(),
                         weights_bytes,
                         file_count: size.file_count,
-                        total_bytes: size.total_bytes,
+                        total_bytes,
                         model_type: model_type.unwrap_or_default(),
                         kv_bytes_per_token,
                         pool_context_tokens,
@@ -1246,8 +1253,12 @@ impl NativeHostExecution {
                         location.trustable_declaration.as_deref(),
                         location.allows_weight_narrowing,
                     )?;
-                    let weights =
-                        with_drafter(&checkpoints, &location, verified.manifest.weights_bytes)?;
+                    let (weights, total_bytes) = with_drafter(
+                        &checkpoints,
+                        &location,
+                        verified.manifest.weights_bytes,
+                        verified.manifest.total_bytes,
+                    )?;
                     crate::checkpoint::log_weight_sizing(
                         documents.deployment["name"].as_str().unwrap_or_default(),
                         weights,
@@ -1287,6 +1298,7 @@ impl NativeHostExecution {
                     Ok::<_, CheckpointError>((
                         verified,
                         weights,
+                        total_bytes,
                         state_slot_bytes,
                         layout,
                         tables,
@@ -1307,6 +1319,7 @@ impl NativeHostExecution {
                     Ok((
                         verified,
                         weights_bytes,
+                        total_bytes,
                         state_slot_bytes,
                         layout,
                         tables,
@@ -1327,7 +1340,7 @@ impl NativeHostExecution {
                             digest: manifest.digest,
                             weights_bytes,
                             file_count: manifest.entries.len() as u64,
-                            total_bytes: manifest.total_bytes,
+                            total_bytes,
                             reason: String::new(),
                             full_rehash: verified.full_rehash,
                             state_slot_bytes,
@@ -3787,17 +3800,23 @@ fn device_domains(document: &serde_json::Value) -> std::collections::BTreeMap<St
         .collect()
 }
 
-/// ADR 0014 §5 amendment A6: a checkpoint's weights plus those of the draft
-/// model its launch loads beside it.
+/// ADR 0014 §5 amendment A6: a checkpoint's weights and total bytes plus those
+/// of the draft model its launch loads beside it.
 fn with_drafter(
     checkpoints: &crate::checkpoint::CheckpointVerifier,
     location: &capyctl_config::effective::CheckpointLocation,
     weights: i64,
-) -> Result<i64, CheckpointError> {
-    checkpoints
-        .drafter_weights(location.drafter.as_ref())?
+    total_bytes: u64,
+) -> Result<(i64, u64), CheckpointError> {
+    let drafter = checkpoints.drafter_size(location.drafter.as_ref())?;
+    let weights = drafter
+        .weights_bytes
         .checked_add(weights)
-        .ok_or(CheckpointError::TooLarge)
+        .ok_or(CheckpointError::TooLarge)?;
+    let total_bytes = total_bytes
+        .checked_add(drafter.total_bytes)
+        .ok_or(CheckpointError::TooLarge)?;
+    Ok((weights, total_bytes))
 }
 
 /// The deployment and this host's documents a digest request was located
@@ -4895,6 +4914,93 @@ mod tests {
                 verifies,
                 "{weights}"
             );
+        }
+    }
+
+    // Issue #473: when an external drafter (via `model.draft` or
+    // `--speculative-config` `"model"`) is larger than the main checkpoint's
+    // non-weight files, DigestCheckpoint evidence must include the drafter's
+    // total bytes so wire validation (`weights_bytes <= total_bytes`) accepts it
+    // instead of terminating the host control session.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn digest_checkpoint_with_external_drafter_passes_wire_validation() {
+        let root = directory();
+        let identity_dir = directory();
+        let models = root.path().join("models");
+        let (executor, base_deployment, policy) =
+            checkpoint_fixture_with(root.path(), identity_dir.path(), |document| {
+                let security = &mut document["runtime_profiles"]["local"]["security"];
+                security["approved_options"] = serde_json::json!(["--speculative-config"]);
+                security["approved_paths"] = serde_json::json!([models]);
+            });
+        let drafter_dir = models.join("large-drafter");
+        std::fs::create_dir_all(&drafter_dir).unwrap();
+        let draft_weights = vec![b'd'; 4096];
+        std::fs::write(drafter_dir.join("config.json"), "{}").unwrap();
+        std::fs::write(drafter_dir.join("model.safetensors"), &draft_weights).unwrap();
+
+        let mut via_spec_config = base_deployment.clone();
+        let config = serde_json::json!({
+            "method": "dflash",
+            "model": drafter_dir,
+            "num_speculative_tokens": 7,
+        });
+        via_spec_config["engine_config"]["accept_extra_args"] = serde_json::json!(true);
+        via_spec_config["engine_config"]["extra_args"] =
+            serde_json::json!(["--speculative-config", config.to_string()]);
+
+        let mut via_model_draft = base_deployment;
+        via_model_draft["model"]["draft"] = serde_json::json!({
+            "type": "local",
+            "path": drafter_dir,
+        });
+        let config_without_model = serde_json::json!({
+            "method": "dflash",
+            "num_speculative_tokens": 7,
+        });
+        via_model_draft["engine_config"]["accept_extra_args"] = serde_json::json!(true);
+        via_model_draft["engine_config"]["extra_args"] =
+            serde_json::json!(["--speculative-config", config_without_model.to_string()]);
+
+        let target = crate::checkpoint::CheckpointVerifier::in_memory()
+            .measure(&models, &models.join("toy"))
+            .unwrap()
+            .manifest;
+
+        for (label, deployment) in [
+            ("speculative_config", via_spec_config),
+            ("model_draft", via_model_draft),
+        ] {
+            for size_only in [false, true] {
+                let mut command = MemberCommand {
+                    identity: checkpoint_identity("digest-drafter", "checkpoint"),
+                    action: MemberAction::DigestCheckpoint(DigestCheckpointPlan {
+                        size_only,
+                        deployment_config: deployment.to_string(),
+                        host_policy_fingerprint: policy.clone(),
+                        expected_digest: None,
+                    }),
+                };
+                command.identity.payload_digest = command.canonical_digest();
+                let result = executor.execute(1, command.clone()).await.unwrap();
+                capyctl_protocol::execution::validate_result(&command, &result).unwrap_or_else(
+                    |err| panic!("{label} size_only={size_only} failed wire validation: {err:?}"),
+                );
+                let evidence = result.checkpoint.unwrap();
+                assert_eq!(
+                    evidence.weights_bytes,
+                    target.weights_bytes + draft_weights.len() as i64,
+                    "{label} size_only={size_only}"
+                );
+                assert_eq!(
+                    evidence.total_bytes,
+                    target.total_bytes + draft_weights.len() as u64 + 2,
+                    "{label} size_only={size_only}"
+                );
+                if !size_only {
+                    assert_eq!(evidence.digest, target.digest);
+                }
+            }
         }
     }
 
