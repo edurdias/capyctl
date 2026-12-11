@@ -303,6 +303,10 @@ impl ProfileBindings {
         let port = endpoint
             .port()
             .ok_or_else(|| Self::refuse("the leased endpoint names no port"))?;
+        // #458: a grant that certainly cannot hold one declared context never starts.
+        if let Some(refusal) = capyctl_config::context_fit::vllm_one_context_refusal(effective) {
+            return Err(Self::refuse(refusal));
+        }
         // Spec §3: the one shared builder the remote host agent also renders
         // through, so the embedded and remote recipes cannot drift apart.
         let mut plan = capyctl_adapters::vllm::plan_from_effective(

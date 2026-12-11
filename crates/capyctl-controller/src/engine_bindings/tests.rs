@@ -1310,3 +1310,50 @@ fn a_granted_launch_starts_its_server_from_the_grant() {
         })
     ));
 }
+
+// T14 #458 (vLLM 0.35.0, found live on a 16 GiB discrete GPU): on standalone,
+// a declared context whose KV cache grant cannot hold one request of it is
+// refused before the engine starts, with the closed code and kv_cache named.
+#[test]
+fn a_kv_grant_below_one_declared_context_is_refused_before_launch() {
+    let source: Value = serde_json::from_str(include_str!(
+        "../../../capyctl-config/tests/fixtures/effective-vllm-golden.json"
+    ))
+    .expect("fixture JSON parses");
+    let store = tempfile::tempdir().unwrap();
+    let checkpoint = store.path().join("toy");
+    std::fs::create_dir(&checkpoint).unwrap();
+    std::fs::write(
+        checkpoint.join("config.json"),
+        json!({
+            "model_type": "qwen3", "num_hidden_layers": 36, "num_attention_heads": 32,
+            "num_key_value_heads": 8, "head_dim": 128, "max_position_embeddings": 40960,
+            "torch_dtype": "bfloat16",
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let work = |kv_cache: &str| {
+        let mut host = source["input"]["host"].clone();
+        host["model_store"]["path"] = json!(store.path());
+        host["runtime_profiles"]["local"]["args"] = json!([]);
+        let mut deployment = source["input"]["deployment"].clone();
+        deployment["model"]["path"] = json!(checkpoint);
+        deployment["engine_config"]["context_length"] = json!(32768);
+        deployment["engine_config"]["memory"]["kv_cache"] = json!(kv_cache);
+        admit(&deployment, &host)
+    };
+    let Err(error) = bindings().spec(&work("4GiB")) else {
+        panic!("a 4 GiB grant cannot hold one 32768-token context");
+    };
+    let text = error.to_string();
+    assert!(text.contains("kv_cache_below_one_context: "), "{text}");
+    assert!(text.contains("engine_config.memory.kv_cache"), "{text}");
+    assert_eq!(
+        capyctl_domain::diagnostics::classify(None, &text),
+        Some("kv_cache_below_one_context")
+    );
+    bindings()
+        .spec(&work("4800MiB"))
+        .expect("4800 MiB holds one context");
+}

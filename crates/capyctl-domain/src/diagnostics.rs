@@ -16,6 +16,9 @@ pub const ELLIPSIS: char = '…';
 /// Initialize reached its deadline while owned compiler processes were observed.
 pub const KERNEL_BUILD_TIMEOUT: &str = "kernel_build_timeout";
 
+/// #458: the explicit KV cache grant cannot hold one full-length context.
+pub const KV_CACHE_BELOW_ONE_CONTEXT: &str = "kv_cache_below_one_context";
+
 /// Recognize the adapter's diagnostic, optionally inside the controller's
 /// start or wake wrappers. Engine output or rejected argument names are not
 /// diagnostic evidence.
@@ -102,6 +105,10 @@ const HINTS: &[(&str, &str)] = &[
     (
         "engine_import_failed",
         "SGLang could not be imported from its environment's site-packages; check that the environment's python3 can import sglang.srt.entrypoints.http_server, repair what it names, and start again",
+    ),
+    (
+        KV_CACHE_BELOW_ONE_CONTEXT,
+        "the KV cache grant cannot hold one request of the deployment's full context; raise engine_config.memory.kv_cache to at least the size the message names, or lower engine_config.context_length, then apply the deployment again and start it",
     ),
     (
         "placement_inventory_changed",
