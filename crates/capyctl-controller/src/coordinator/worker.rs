@@ -3393,7 +3393,7 @@ async fn group_loading_stop(
     shared: &Arc<Shared>,
     ctx: &crate::group_activation::GroupCtx,
     work: &InitializeWork,
-) -> bool {
+) -> Result<bool, CoordinatorError> {
     let binding: Arc<str> = Arc::from(work.binding_id());
     let step: Arc<str> = Arc::from(work.step_id());
     loop {
@@ -3409,13 +3409,12 @@ async fn group_loading_stop(
                     .is_some();
                 Ok((stopped, unarmed))
             })
-            .await
-            .unwrap_or((false, false));
+            .await?;
         if unarmed {
-            return true;
+            return Ok(true);
         }
         if stopped && crate::group_activation::can_stop_initializing(ctx, work) {
-            return false;
+            return Ok(false);
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -3485,13 +3484,13 @@ async fn drive_group(
     // its charge and the armed step is recorded uncertain.
     enum GroupSelect {
         Shutdown,
-        AdminStop { unarmed: bool },
+        AdminStop(Result<bool, CoordinatorError>),
         Completed(Result<GroupActivation, GroupActivationError>),
     }
     let selected = tokio::select! {
         biased;
         _ = stop.changed() => GroupSelect::Shutdown,
-        unarmed = group_loading_stop(shared, &ctx, work) => GroupSelect::AdminStop { unarmed },
+        result = group_loading_stop(shared, &ctx, work) => GroupSelect::AdminStop(result),
         outcome = activate_group(&ctx, work, &shape) => GroupSelect::Completed(outcome),
     };
     let outcome = match selected {
@@ -3500,7 +3499,8 @@ async fn drive_group(
                 "shutdown during group activation".into(),
             ));
         }
-        GroupSelect::AdminStop { unarmed } => {
+        GroupSelect::AdminStop(result) => {
+            let unarmed = result?;
             if unarmed {
                 // The store already superseded this Initialize with an unarmed
                 // stop before arming; settle any pre-arm undispatched group

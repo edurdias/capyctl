@@ -20,6 +20,100 @@ fn no_effects(tx: &Transaction<'_>, p: &Plan) -> Result<(), LifecycleError> {
 /// non-member owner, or any unsettled plan from another generation is refused.
 /// Terminal reads and expiry pass `false`, requiring the group plan to be
 /// settled with zero remaining owners and worker leases.
+fn verify_group_grants_ownership(
+    tx: &Transaction<'_>,
+    p: &Plan,
+    allow_undispatched_group_owners: bool,
+) -> Result<(), LifecycleError> {
+    let plan_state: Option<String> = tx
+        .query_row(
+            "SELECT state FROM group_plans
+              WHERE deployment_id=?1 AND instance_index=?2 AND generation=?3",
+            params![p.deployment_id, p.instance_index, p.generation],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let (member_count, dispatched_count): (i64, i64) = tx.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(CASE WHEN dispatched!=0 THEN 1 ELSE 0 END), 0)
+           FROM group_members
+          WHERE deployment_id=?1 AND instance_index=?2 AND generation=?3",
+        params![p.deployment_id, p.instance_index, p.generation],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if dispatched_count != 0 {
+        return Err(LifecycleError::Conflict);
+    }
+    if plan_state.is_some() && member_count < 2 {
+        return Err(LifecycleError::Conflict);
+    }
+    if plan_state.as_deref() == Some("active") && !allow_undispatched_group_owners {
+        return Err(LifecycleError::Conflict);
+    }
+
+    type GrantIdentity = (String, String, i64, i64, u64, String);
+    let mut stmt = tx.prepare(
+        "SELECT deployment_id, operation_id, request_json
+           FROM resource_grants
+          WHERE operation_id=?1 OR deployment_id=?2",
+    )?;
+    let rows = stmt.query_map(params![p.operation_id, p.deployment_id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut predecessor_gen_grants: i64 = 0;
+    for row in rows {
+        let (grant_dep, grant_op, request_json) = row?;
+        let parsed = serde_json::from_str::<GrantIdentity>(&request_json).ok();
+        if grant_op == p.operation_id {
+            let Some((dep, op, rev, gen, _, _)) = parsed else {
+                return Err(LifecycleError::Conflict);
+            };
+            if grant_dep != p.deployment_id
+                || dep != p.deployment_id
+                || op != p.operation_id
+                || rev != p.revision
+                || gen != p.generation
+            {
+                return Err(LifecycleError::Conflict);
+            }
+            predecessor_gen_grants += 1;
+        } else if grant_dep == p.deployment_id {
+            // Another operation may hold historical grants for earlier
+            // generations, never for this plan's generation.
+            match parsed {
+                Some((dep, _, _, gen, _, _)) if dep == p.deployment_id && gen == p.generation => {
+                    return Err(LifecycleError::Conflict);
+                }
+                None if plan_state.is_some() => {
+                    return Err(LifecycleError::Conflict);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    match plan_state.as_deref() {
+        Some("active" | "settled") => {
+            // Prove that the predecessor operation itself supplied grants for
+            // every member of this plan (and, from the loop above, that no
+            // other operation holds any grant for this generation).
+            if predecessor_gen_grants < member_count {
+                return Err(LifecycleError::Conflict);
+            }
+        }
+        None => {
+            if predecessor_gen_grants != 0 {
+                return Err(LifecycleError::Conflict);
+            }
+        }
+        Some(_) => return Err(LifecycleError::Conflict),
+    }
+    Ok(())
+}
+
 pub(super) fn no_effects_with_successor(
     tx: &Transaction<'_>,
     p: &Plan,
@@ -31,6 +125,7 @@ pub(super) fn no_effects_with_successor(
     if p.execution.is_some() {
         return Err(LifecycleError::Conflict);
     }
+    verify_group_grants_ownership(tx, p, allow_undispatched_group_owners)?;
     let clean: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM runtime_bindings WHERE id=?1 AND identities_json='[]')
          AND NOT EXISTS(SELECT 1 FROM owned_launch_associations WHERE step_id=?2 OR binding_id=?1 OR incarnation=?3)
@@ -38,13 +133,6 @@ pub(super) fn no_effects_with_successor(
          AND NOT EXISTS(SELECT 1 FROM lifecycle_steps WHERE (id=?2 OR binding_id=?1) AND (state IN ('armed','uncertain') OR (state='completed' AND id IS NOT ?6) OR grant_id IS NOT NULL))
          AND NOT EXISTS(SELECT 1 FROM group_members m WHERE m.deployment_id=?5 AND m.instance_index=?11 AND m.generation=?10 AND m.dispatched!=0)
          AND NOT EXISTS(SELECT 1 FROM resource_grants WHERE operation_id=?7)
-         AND (
-             NOT EXISTS(SELECT 1 FROM resource_grants WHERE operation_id=?4)
-             OR (
-                 EXISTS(SELECT 1 FROM group_members m WHERE m.deployment_id=?5 AND m.instance_index=?11 AND m.generation=?10)
-                 AND NOT EXISTS(SELECT 1 FROM resource_grants g WHERE g.operation_id=?4 AND g.deployment_id!=?5)
-             )
-         )
          AND (
              (?13=1
                AND NOT EXISTS(SELECT 1 FROM group_plans gp WHERE gp.deployment_id=?5 AND gp.instance_index=?11 AND gp.generation!=?10 AND gp.state!='settled')

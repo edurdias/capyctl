@@ -788,6 +788,26 @@ pub(crate) fn release_undispatched_group_in_tx(
     instance_index: u32,
     generation: i64,
 ) -> Result<UndispatchedRelease, GroupStoreError> {
+    match plan_settled(tx, deployment_id, instance_index, generation)? {
+        None => return Ok(UndispatchedRelease::Absent),
+        Some(true) => {
+            // An already-settled plan is strictly read-only on retry: do not
+            // touch resource_owners, group_members, or endpoint_leases (whose
+            // group_owner ids are reused by newer generations).
+            let unsettled: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM group_members
+                  WHERE deployment_id=?1 AND instance_index=?2 AND generation=?3
+                    AND state!='settled'",
+                params![deployment_id, instance_index, generation],
+                |r| r.get(0),
+            )?;
+            if unsettled != 0 {
+                return Err(corrupt());
+            }
+            return Ok(UndispatchedRelease::Settled);
+        }
+        Some(false) => {}
+    }
     let rows: Vec<(String, String, bool)> = tx
         .prepare(
             "SELECT owner_id,state,dispatched FROM group_members
@@ -798,7 +818,7 @@ pub(crate) fn release_undispatched_group_in_tx(
         })?
         .collect::<rusqlite::Result<_>>()?;
     if rows.is_empty() {
-        return Ok(UndispatchedRelease::Absent);
+        return Err(corrupt());
     }
     let mut unsettled = Vec::new();
     for (owner, state, dispatched) in rows {
@@ -836,6 +856,9 @@ fn finish_if_settled(
     instance_index: u32,
     generation: i64,
 ) -> Result<GroupSettlement, GroupStoreError> {
+    if plan_settled(tx, deployment_id, instance_index, generation)? == Some(true) {
+        return Ok(GroupSettlement::Complete);
+    }
     let unsettled: Vec<u32> = tx
         .prepare(
             "SELECT rank FROM group_members
@@ -850,18 +873,21 @@ fn finish_if_settled(
         return Ok(GroupSettlement::Partial { unsettled });
     }
     // ADR 0028 §11: the rendezvous port is released only after every member
-    // settles; the worker leases with it.
-    tx.execute(
+    // settles; the worker leases with it. Only delete leases on the transition
+    // into 'settled' so a retry never removes a newer generation's leases.
+    let updated = tx.execute(
         "UPDATE group_plans SET state='settled'
-          WHERE deployment_id=?1 AND instance_index=?2 AND generation=?3",
+          WHERE deployment_id=?1 AND instance_index=?2 AND generation=?3 AND state!='settled'",
         params![deployment_id, instance_index, generation],
     )?;
-    tx.execute(
-        "DELETE FROM endpoint_leases WHERE group_owner IN
-           (SELECT owner_id FROM group_members
-             WHERE deployment_id=?1 AND instance_index=?2 AND generation=?3)",
-        params![deployment_id, instance_index, generation],
-    )?;
+    if updated == 1 {
+        tx.execute(
+            "DELETE FROM endpoint_leases WHERE group_owner IN
+               (SELECT owner_id FROM group_members
+                 WHERE deployment_id=?1 AND instance_index=?2 AND generation=?3)",
+            params![deployment_id, instance_index, generation],
+        )?;
+    }
     Ok(GroupSettlement::Complete)
 }
 
