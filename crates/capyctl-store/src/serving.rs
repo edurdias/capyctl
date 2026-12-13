@@ -226,11 +226,12 @@ impl crate::Store {
         let lane: Option<Lane> = tx
             .prepare_cached(
                 "SELECT b.deployment_id,b.revision,i.host_id,COALESCE(i.device_set,i.device),r.host_id,
-                        b.cache_salt_supported
+                        COALESCE(c.supported,0)
                    FROM runtime_bindings b
                    JOIN deployment_instances i ON i.deployment_id=b.deployment_id
                         AND i.instance_index=b.instance_index
                    LEFT JOIN remote_binding_ingress r ON r.binding_id=b.id
+                   LEFT JOIN launch_cache_salt c ON c.binding_id=b.id
                   WHERE b.id=?1 AND b.state!='released'",
             )?
             .query_row([binding_id], |r| {
@@ -297,14 +298,19 @@ impl crate::Store {
     ) -> Result<(), LifecycleError> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         crate::lifecycle::completion::check_session(&tx, s)?;
-        let updated = tx.execute(
-            "UPDATE runtime_bindings SET cache_salt_supported=?2
-              WHERE id=?1 AND state!='released'",
-            params![binding_id, i64::from(supported)],
+        let retained: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runtime_bindings WHERE id=?1 AND state!='released')",
+            [binding_id],
+            |r| r.get(0),
         )?;
-        if updated == 0 {
+        if !retained {
             return Err(LifecycleError::Conflict);
         }
+        tx.execute(
+            "INSERT INTO launch_cache_salt(binding_id,supported) VALUES(?1,?2)
+             ON CONFLICT(binding_id) DO UPDATE SET supported=excluded.supported",
+            params![binding_id, i64::from(supported)],
+        )?;
         tx.commit()?;
         Ok(())
     }
