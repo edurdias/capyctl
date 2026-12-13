@@ -403,6 +403,10 @@ pub struct EffectObservation {
     /// ADR 0041 §§4–5: the original fixed extraction answer that proved this
     /// launch ready, carried through the host result for durable reference storage.
     pub extraction_probe: Option<ExtractionProbeEvidence>,
+    /// SPEC §10: true when the launched engine proved `cache_salt` prefix-cache
+    /// partitioning during readiness (e.g. `llama-server` reporting
+    /// `"cache_salt": true` in `/props`). Always `false` unless proven.
+    pub cache_salt_supported: bool,
 }
 
 /// ADR 0041 §4: the bounded extraction answer relayed with a launch or probe.

@@ -117,7 +117,7 @@ pub(super) async fn initialize(
         }
         tokio::time::sleep(READINESS_POLL).await;
     }
-    verify_rendered(adapter, &plan).await?;
+    let cache_salt_supported = verify_rendered(adapter, &plan).await?;
     let budget = Duration::from_millis(u64::try_from(stop_at - now_ms()?).unwrap_or(0));
     if adapter.decisions() {
         // ADR 0030 §3, SPEC §6.1: a decision model generates nothing; it is
@@ -211,6 +211,7 @@ pub(super) async fn initialize(
         ],
         kernel_builds: Vec::new(),
         extraction_probe: None,
+        cache_salt_supported,
     })
 }
 
@@ -224,7 +225,7 @@ pub(super) async fn initialize(
 async fn verify_rendered(
     adapter: &LlamacppAdapter,
     plan: &PlanInputLlamacpp,
-) -> Result<(), RuntimeError> {
+) -> Result<bool, RuntimeError> {
     let mismatch = |what: String| {
         RuntimeError::Uncertain(format!(
             "{EFFECTIVE_ARGS_MISMATCH}: llama-server reports {what}"
@@ -265,5 +266,5 @@ async fn verify_rendered(
             model.n_ctx, model.n_ctx_train
         )));
     }
-    Ok(())
+    Ok(props.cache_salt == Some(true))
 }

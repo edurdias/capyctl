@@ -494,6 +494,7 @@ impl RemoteEngine {
             facts,
             kernel_builds: Vec::new(),
             extraction_probe: None,
+            cache_salt_supported: false,
         })
     }
 }
@@ -790,6 +791,7 @@ impl EngineAdapter for RemoteEngine {
             ],
             kernel_builds: kernel_builds(&result),
             extraction_probe,
+            cache_salt_supported: result.cache_salt_supported,
         })
     }
     async fn inspect(&self, _: &MemberRef) -> Result<EngineState, AdapterError> {

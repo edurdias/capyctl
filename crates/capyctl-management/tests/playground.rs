@@ -630,6 +630,7 @@ impl capyctl_controller::LifecyclePort for Authority {
             revision: 1,
             request_abort: false,
             engine_trace: false,
+            cache_salt_supported: false,
         }))
     }
     async fn open_request_lease(

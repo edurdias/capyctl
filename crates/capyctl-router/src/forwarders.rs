@@ -167,8 +167,9 @@ impl LiveForwarders {
             // honours it, as the effective salt of this launch's deployment and
             // the revision it runs. The router is the one place it is derived;
             // a remote host's ingress relays the body as sent.
-            capyctl_adapters::forward::CacheSalt::for_launch(
+            capyctl_adapters::forward::CacheSalt::for_verified_launch(
                 runtime.engine.as_deref(),
+                runtime.cache_salt_supported,
                 &runtime.deployment_id,
                 runtime.revision,
             ),

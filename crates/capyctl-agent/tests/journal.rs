@@ -802,6 +802,7 @@ async fn native_result_replay_retains_probe_timestamp_and_rejects_forged_identit
             until_ms: 18,
         }],
         extraction_probe: None,
+        cache_salt_supported: false,
     };
     observation.identities[0].start_ticks += 1;
     assert!(journal

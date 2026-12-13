@@ -120,6 +120,7 @@ impl EngineAdapter for Scripted {
             facts,
             kernel_builds: Vec::new(),
             extraction_probe: None,
+            cache_salt_supported: false,
         })
     }
     async fn inspect(&self, _: &MemberRef) -> Result<EngineState, AdapterError> {

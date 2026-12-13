@@ -232,6 +232,7 @@ impl Lab {
                     facts: kind.facts().to_vec(),
                     kernel_builds: Vec::new(),
                     extraction_probe: None,
+                    cache_salt_supported: false,
                 },
                 now,
             )

@@ -189,6 +189,7 @@ pub(super) async fn initialize(
         ],
         kernel_builds: Vec::new(),
         extraction_probe,
+        cache_salt_supported: false,
     })
 }
 

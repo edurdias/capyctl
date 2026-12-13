@@ -400,6 +400,7 @@ impl StubAuthority {
                 revision: 1,
                 request_abort: false,
                 engine_trace: false,
+                cache_salt_supported: false,
             }),
             leases: Mutex::new(Vec::new()),
             refuse_leases: Mutex::new(None),
@@ -446,6 +447,7 @@ impl StubAuthority {
                 revision: 1,
                 request_abort,
                 engine_trace: false,
+                cache_salt_supported: false,
             }),
             leases: Mutex::new(Vec::new()),
             refuse_leases: Mutex::new(None),
@@ -888,6 +890,7 @@ async fn the_router_forwards_to_the_deployments_live_endpoint_with_its_key() {
             revision: 1,
             request_abort: false,
             engine_trace: false,
+            cache_salt_supported: false,
         }),
         leases: Mutex::new(Vec::new()),
         refuse_leases: Mutex::new(None),
@@ -994,6 +997,7 @@ fn stub_router_serving(
             revision,
             request_abort: false,
             engine_trace: false,
+            cache_salt_supported: false,
         }),
         leases: Mutex::new(Vec::new()),
         refuse_leases: Mutex::new(None),
@@ -2645,6 +2649,48 @@ async fn cache_salt_is_refused_for_an_engine_that_would_ignore_it() {
         )
         .await;
         assert_eq!(status, 200, "{engine:?}: {answer}");
+    }
+}
+
+// SPEC §10: a `llamacpp` launch refuses `cache_salt` (`cache_salt_unsupported`)
+// until readiness proves `cache_salt_supported`; once proven, the router sends
+// the namespaced `effective_cache_salt`, matching vLLM and SGLang.
+#[tokio::test]
+async fn llamacpp_cache_salt_requires_verified_launch_capability() {
+    use capyctl_adapters::forward::effective_cache_salt;
+
+    // Unverified llamacpp launch: refused before anything reaches the engine.
+    let (endpoint_off, seen_off) = recording_engine().await;
+    let (_auth_off, deps_off) = stub_router_serving(&endpoint_off, Some("llamacpp"), "dep-9", 4);
+    let router_off = capyctl_router::serve_router(deps_off);
+    let body = chat_body(
+        "public-alias",
+        serde_json::json!({"cache_salt": "tenant-a"}),
+    );
+    let (status, answer) = post_raw(&router_off, body, None).await;
+    assert_eq!(status, 400, "{answer}");
+    assert_eq!(answer["code"], "cache_salt_unsupported");
+    assert!(seen_off.lock().unwrap().is_empty());
+
+    // Verified llamacpp launch (`cache_salt_supported: true`): forwards effective salt.
+    let (endpoint_on, seen_on) = recording_engine().await;
+    let (auth_on, deps_on) = stub_router_serving(&endpoint_on, Some("llamacpp"), "dep-9", 4);
+    auth_on.runtime.lock().unwrap().cache_salt_supported = true;
+    let router_on = capyctl_router::serve_router(deps_on);
+    for stream in [false, true] {
+        let body = chat_body(
+            "public-alias",
+            serde_json::json!({"cache_salt": "tenant-a", "stream": stream}),
+        );
+        let (status, answer) = post_raw(&router_on, body, None).await;
+        assert_eq!(status, 200, "stream={stream}: {answer}");
+    }
+    let seen_on = seen_on.lock().unwrap().clone();
+    assert_eq!(seen_on.len(), 2);
+    let expected = effective_cache_salt("dep-9", 4, "tenant-a");
+    for sent in &seen_on {
+        assert_eq!(sent["cache_salt"], expected.as_str());
+        assert_ne!(sent["cache_salt"], "tenant-a");
     }
 }
 

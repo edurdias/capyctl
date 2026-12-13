@@ -80,6 +80,9 @@ pub struct LaneEngine {
     pub remote_host: Option<String>,
     /// ADR 0037 §7: the launch's engine tracing decision was on.
     pub engine_trace: bool,
+    /// SPEC §10: the launch proved `cache_salt` prefix-cache partitioning
+    /// during readiness (e.g. llama-server reporting `"cache_salt": true`).
+    pub cache_salt_supported: bool,
 }
 
 /// The gate a dispatch needs, over `deployment_instances i` and `deployments d`.
@@ -211,11 +214,19 @@ impl crate::Store {
         // Read only; dropped without a commit.
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred)?;
         // (deployment, revision, placed host, device or GPU set (ADR 0035
-        // §2), remote ingress host)
-        type Lane = (String, i64, Option<String>, Option<String>, Option<String>);
+        // §2), remote ingress host, cache_salt_supported)
+        type Lane = (
+            String,
+            i64,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            bool,
+        );
         let lane: Option<Lane> = tx
             .prepare_cached(
-                "SELECT b.deployment_id,b.revision,i.host_id,COALESCE(i.device_set,i.device),r.host_id
+                "SELECT b.deployment_id,b.revision,i.host_id,COALESCE(i.device_set,i.device),r.host_id,
+                        b.cache_salt_supported
                    FROM runtime_bindings b
                    JOIN deployment_instances i ON i.deployment_id=b.deployment_id
                         AND i.instance_index=b.instance_index
@@ -223,10 +234,18 @@ impl crate::Store {
                   WHERE b.id=?1 AND b.state!='released'",
             )?
             .query_row([binding_id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get::<_, i64>(5)? != 0,
+                ))
             })
             .optional()?;
-        let Some((deployment, revision, host, device, remote_host)) = lane else {
+        let Some((deployment, revision, host, device, remote_host, cache_salt_supported)) = lane
+        else {
             return Ok(None);
         };
         let raw = match crate::ordinary_lifecycle::frozen_on_device(
@@ -264,6 +283,29 @@ impl crate::Store {
             tokenizer_workers,
             remote_host,
             engine_trace,
+            cache_salt_supported,
         }))
+    }
+
+    /// SPEC §10: record whether retained binding `binding_id` proved
+    /// `cache_salt` prefix-cache partitioning during readiness, before Ready.
+    pub fn record_launch_cache_salt(
+        &self,
+        s: &crate::dispatch::CoordinatorSession,
+        binding_id: &str,
+        supported: bool,
+    ) -> Result<(), LifecycleError> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        crate::lifecycle::completion::check_session(&tx, s)?;
+        let updated = tx.execute(
+            "UPDATE runtime_bindings SET cache_salt_supported=?2
+              WHERE id=?1 AND state!='released'",
+            params![binding_id, i64::from(supported)],
+        )?;
+        if updated == 0 {
+            return Err(LifecycleError::Conflict);
+        }
+        tx.commit()?;
+        Ok(())
     }
 }

@@ -424,6 +424,8 @@ impl CoordinatorLifecycle {
                 // ADR 0037 §7: the launch's own decision, recorded before its
                 // Ready; untraced when its record is unknown.
                 engine_trace: lane.as_ref().is_some_and(|lane| lane.engine_trace),
+                // SPEC §10: proven at launch readiness; false when unknown.
+                cache_salt_supported: lane.as_ref().is_some_and(|lane| lane.cache_salt_supported),
             },
             lane,
         ))

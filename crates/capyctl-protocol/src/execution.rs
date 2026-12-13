@@ -1521,6 +1521,18 @@ pub fn validate_result(
             return Err(GroupIdentityError);
         }
     }
+    // SPEC §10: `cache_salt_supported` belongs only to a usable, claim-retaining
+    // LaunchSingle; any other result claiming it is malformed.
+    if result.cache_salt_supported
+        && !(matches!(command.action, MemberAction::LaunchSingle(_))
+            && result.state == "launched"
+            && result.model_usable
+            && result.claim_retained
+            && result.launch_failure.is_empty()
+            && result.refused.is_empty())
+    {
+        return Err(GroupIdentityError);
+    }
     // A probe, park, restore or abort reports on exactly the launch it names,
     // whatever the outcome.
     if let MemberAction::Probe { owned_handle, .. }

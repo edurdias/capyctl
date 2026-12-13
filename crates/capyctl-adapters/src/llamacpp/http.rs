@@ -31,6 +31,9 @@ pub struct Props {
     pub total_slots: Option<u64>,
     pub endpoint_metrics: Option<bool>,
     pub endpoint_slots: Option<bool>,
+    /// SPEC §10: true when llama-server advertises `cache_salt` prefix-cache
+    /// partitioning in `/props`.
+    pub cache_salt: Option<bool>,
 }
 
 /// ADR 0029 §10: the two work gauges of `/metrics`.
@@ -150,7 +153,7 @@ impl Http {
         })
     }
 
-    /// `GET /props`: the slot count and the two endpoint switches.
+    /// `GET /props`: the slot count, endpoint switches and cache_salt capability.
     pub(crate) async fn props(&self) -> Result<Read<Props>, AdapterError> {
         Ok(match self.json("/props").await? {
             Read::NotYet => Read::NotYet,
@@ -158,6 +161,7 @@ impl Http {
                 total_slots: body["total_slots"].as_u64(),
                 endpoint_metrics: body["endpoint_metrics"].as_bool(),
                 endpoint_slots: body["endpoint_slots"].as_bool(),
+                cache_salt: body["cache_salt"].as_bool(),
             }),
         })
     }

@@ -969,6 +969,11 @@ message MemberExecutionResult {
   // readiness answer of a successful, usable, claim-retaining LaunchSingle
   // whose deployment API is extractions. Absent preserves old journal bytes.
   ExtractionProbeEvidence probe_extraction = 24;
+  // SPEC §10 (additive): a usable LaunchSingle only. True when the launched
+  // engine proved `cache_salt` prefix-cache partitioning during readiness
+  // (e.g. llama-server reporting `"cache_salt": true` in `/props`). False
+  // otherwise and from an older host, preserving exact legacy wire bytes.
+  bool cache_salt_supported = 25;
 }
 // ADR 0033 §§3, 8, 9: `on` names the server's ports and pool; `off` names a
 // closed reason and its detail (at most 2048 bytes: the redacted engine log
