@@ -116,6 +116,7 @@ struct Reported {
     n_ctx: AtomicU64,
     n_ctx_train: AtomicU64,
     endpoint_metrics: AtomicBool,
+    cache_salt: AtomicBool,
     processing: AtomicU64,
     deferred: AtomicU64,
     /// `/metrics` without the work gauges.
@@ -142,6 +143,7 @@ struct Stub {
     reported: Arc<Reported>,
     health_reads: Arc<AtomicUsize>,
     chats: Arc<AtomicUsize>,
+    chat_bodies: Arc<std::sync::Mutex<Vec<Value>>>,
     decisions: Arc<AtomicUsize>,
     embeddings: Arc<AtomicUsize>,
 }
@@ -203,6 +205,7 @@ async fn props(State(stub): State<Stub>) -> axum::response::Response {
         "total_slots": reported.total_slots.load(SeqCst), "model_alias": stub.model,
         "model_path": "/srv/models/qwen/qwen-Q4_K_M.gguf", "endpoint_slots": true,
         "endpoint_props": false, "endpoint_metrics": reported.endpoint_metrics.load(SeqCst),
+        "cache_salt": reported.cache_salt.load(SeqCst),
         "ui": false, "chat_template": "{{ messages }}", "build_info": "b1-d812350",
         // T42: source constructors add metadata, not readiness requirements.
         "connect_code": "", "voices": [], "ui_agent": false,
@@ -254,6 +257,7 @@ fn chunk(model: &str, delta: Value, finish: Value) -> Value {
 
 async fn chat(State(stub): State<Stub>, Json(body): Json<Value>) -> axum::response::Response {
     stub.chats.fetch_add(1, Ordering::SeqCst);
+    stub.chat_bodies.lock().unwrap().push(body.clone());
     if let Some(loading) = stub.loading() {
         return loading;
     }
@@ -350,6 +354,7 @@ async fn stub_engine(change: impl FnOnce(&Reported)) -> (Stub, u16) {
         reported: Arc::new(state),
         health_reads: Arc::default(),
         chats: Arc::default(),
+        chat_bodies: Arc::default(),
         decisions: Arc::default(),
         embeddings: Arc::default(),
     };
@@ -827,11 +832,74 @@ async fn cache_salt_is_refused_for_llamacpp() {
     ));
     assert_eq!(stub.chats.load(Ordering::SeqCst), 0);
     // Without it the request reaches the engine under the served name.
-    let mut plain = request.clone();
+    let plain = request.clone();
+    let mut plain = plain;
     plain.as_object_mut().unwrap().remove("cache_salt");
     let answer = engine.forward_chat(&plain.clone().into()).await.unwrap();
     assert_eq!(answer["choices"][0]["message"]["content"], "Ready.");
     assert_eq!(stub.chats.load(Ordering::SeqCst), 1);
+}
+
+// SPEC §10: when llama-server reports `"cache_salt": true` in `/props`,
+// Initialize records `cache_salt_supported = true` and a configured adapter
+// forwards the namespaced `effective_cache_salt` (never the raw caller salt).
+// When `/props` omits it or reports false, `cache_salt_supported` stays false.
+#[tokio::test]
+async fn cache_salt_capability_is_probed_and_forwarded_when_verified() {
+    use capyctl_adapters::forward::{effective_cache_salt, CacheSalt};
+
+    // Unpatched server: cache_salt_supported is false.
+    let (_stub_off, port_off) = stub_engine(|_| {}).await;
+    let root = tempfile::tempdir().unwrap();
+    let engine_off = launching(port_off, root.path(), ScriptedTool::new(Presence::Alive));
+    let obs_off = engine_off
+        .execute_persisted(&initialize_command(10_000))
+        .await
+        .unwrap();
+    assert!(!obs_off.cache_salt_supported);
+
+    // Patched server advertising cache_salt: true in /props.
+    let (stub_on, port_on) = stub_engine(|r| {
+        r.cache_salt.store(true, SeqCst);
+    })
+    .await;
+    let engine_on = launching(port_on, root.path(), ScriptedTool::new(Presence::Alive));
+    let obs_on = engine_on
+        .execute_persisted(&initialize_command(10_000))
+        .await
+        .unwrap();
+    assert!(obs_on.cache_salt_supported);
+
+    // With verified CacheSalt enabled, both non-streaming and streaming forward
+    // the hashed effective_cache_salt.
+    let verified = adapter(port_on, root.path()).with_cache_salt(CacheSalt::for_verified_launch(
+        Some("llamacpp"),
+        obs_on.cache_salt_supported,
+        "dep-7",
+        2,
+    ));
+    let request = json!({
+        "model": "public",
+        "messages": [{"role": "user", "content": "hi"}],
+        "cache_salt": "tenant-a",
+    });
+    verified
+        .forward_chat(&request.clone().into())
+        .await
+        .unwrap();
+    let mut sink = Collect::default();
+    verified
+        .forward_chat_stream_async(&request.clone().into(), &mut sink)
+        .await
+        .unwrap();
+    let bodies = stub_on.chat_bodies.lock().unwrap();
+    // Skip the startup probe (first request); last two are our salted calls.
+    let salted = &bodies[bodies.len() - 2..];
+    let expected = effective_cache_salt("dep-7", 2, "tenant-a");
+    for body in salted {
+        assert_eq!(body["cache_salt"], expected.as_str());
+        assert_ne!(body["cache_salt"], "tenant-a");
+    }
 }
 
 /// A sink that keeps every chunk and counts progress; once `hang_up` is set

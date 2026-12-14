@@ -312,5 +312,6 @@ pub(super) async fn initialize(
             .map(crate::kernel_builds::BuildWatch::finish)
             .unwrap_or_default(),
         extraction_probe: None,
+        cache_salt_supported: false,
     })
 }

@@ -603,7 +603,22 @@ impl CacheSalt {
     /// The policy for a launch of the engine family `engine` (as its revision
     /// froze it) serving `deployment_id` at `revision`.
     pub fn for_launch(engine: Option<&str>, deployment_id: &str, revision: u64) -> Self {
-        if engine_honours_cache_salt(engine) {
+        Self::for_verified_launch(engine, false, deployment_id, revision)
+    }
+
+    /// The policy for a launch of `engine` whose readiness probe recorded
+    /// whether it honours `cache_salt` (`cache_salt_supported`). Families in
+    /// [`engine_honours_cache_salt`] always honour it; `llamacpp` honours it
+    /// only when its launched `llama-server` proved support via `/props`.
+    /// Unknown families and unverified `llamacpp` launches stay fail-closed.
+    pub fn for_verified_launch(
+        engine: Option<&str>,
+        cache_salt_supported: bool,
+        deployment_id: &str,
+        revision: u64,
+    ) -> Self {
+        if engine_honours_cache_salt(engine) || (engine == Some("llamacpp") && cache_salt_supported)
+        {
             Self::Namespaced {
                 deployment_id: deployment_id.to_owned(),
                 revision,
@@ -3914,6 +3929,27 @@ pub(crate) mod tests {
         for engine in [Some("tensorfold"), Some("llamacpp"), Some("custom"), None] {
             assert_eq!(
                 CacheSalt::for_launch(engine, "dep-1", 3),
+                CacheSalt::Refused,
+                "{engine:?}"
+            );
+        }
+        // Proven `llamacpp` launches (whose `/props` reports `cache_salt: true`)
+        // forward namespaced salts; unverified `llamacpp` and other non-supporting
+        // families remain refused even if the flag is set.
+        assert_eq!(
+            CacheSalt::for_verified_launch(Some("llamacpp"), false, "dep-1", 3),
+            CacheSalt::Refused,
+        );
+        assert_eq!(
+            CacheSalt::for_verified_launch(Some("llamacpp"), true, "dep-1", 3),
+            CacheSalt::Namespaced {
+                deployment_id: "dep-1".into(),
+                revision: 3,
+            },
+        );
+        for engine in [Some("tensorfold"), Some("custom"), None] {
+            assert_eq!(
+                CacheSalt::for_verified_launch(engine, true, "dep-1", 3),
                 CacheSalt::Refused,
                 "{engine:?}"
             );

@@ -3190,6 +3190,18 @@ async fn drive(
             })
             .await?;
     }
+    // SPEC §10: record proven launch-time `cache_salt` support before Ready
+    // so the router's lane sees it from the first request.
+    if observation.cache_salt_supported {
+        let binding = work.binding_id().to_owned();
+        shared
+            .read(move |owner, _| {
+                owner
+                    .store()
+                    .record_launch_cache_salt(owner.session(), &binding, true)
+            })
+            .await?;
+    }
     // ADR 0033 §6 (lifecycle design §7): the server's own charge, kept out
     // of the engine's measured startup peak.
     let server_bytes = match (&lmcache, work.lmcache().and_then(|plan| plan.grant())) {

@@ -358,6 +358,7 @@ fn ready_result(command: &MemberCommand) -> pb::MemberExecutionResult {
         probe_decision: None,
         probe_embedding: None,
         probe_extraction: None,
+        cache_salt_supported: false,
         lmcache: None,
         engine_tracing: String::new(),
     }

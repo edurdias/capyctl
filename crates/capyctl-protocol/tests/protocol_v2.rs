@@ -239,6 +239,7 @@ fn parked_result(command: &MemberCommand) -> pb::MemberExecutionResult {
         probe_decision: None,
         probe_embedding: None,
         probe_extraction: None,
+        cache_salt_supported: false,
         lmcache: None,
         engine_tracing: String::new(),
     }
@@ -1437,4 +1438,76 @@ fn extraction_startup_evidence_belongs_to_successful_extraction_launch_only() {
     }
     result.probe_extraction = None;
     assert_eq!(result.encode_to_vec(), legacy_bytes);
+}
+
+#[test]
+fn cache_salt_supported_roundtrips_and_requires_usable_launch() {
+    let plan = capyctl_protocol::execution::SingleLaunchPlan {
+        deployment_config: r#"{"api":"chat","engine":"llamacpp"}"#.into(),
+        profile_name: "llama".into(),
+        checkpoint_fingerprint: "sha256:model".into(),
+        host_policy_fingerprint: "a".repeat(64),
+        binding_id: "binding".into(),
+        incarnation: "incarnation".into(),
+        grant_id: "grant".into(),
+        service_port: 30000,
+        issued_at_ms: 1,
+        coordinator_session_id: "session".into(),
+        checkpoint_digest: String::new(),
+        checkpoint_weights_bytes: None,
+        startup_bytes: None,
+        startup_host_bytes: None,
+        checkpoint_state_slot_bytes: None,
+        checkpoint_layout: None,
+        checkpoint_tables: None,
+        checkpoint_gguf: None,
+        lmcache: None,
+        devices: Vec::new(),
+        unified_total_bytes: None,
+        vllm_device_request_no_floor: false,
+    };
+    let command = with_action(MemberAction::LaunchSingle(plan));
+    let mut bare = parked_result(&command);
+    bare.state = "launched".into();
+    bare.owned_handle = command.identity.command_id.clone();
+    bare.model_usable = true;
+    bare.residency = None;
+    let legacy_bytes = bare.encode_to_vec();
+    validate_result(&command, &bare).unwrap();
+
+    // Additive true round-trips on a usable LaunchSingle.
+    let mut supported = bare.clone();
+    supported.cache_salt_supported = true;
+    validate_result(&command, &supported).unwrap();
+    let decoded = pb::MemberExecutionResult::decode(supported.encode_to_vec().as_slice()).unwrap();
+    assert!(decoded.cache_salt_supported);
+
+    // Setting back to false yields byte-identical legacy encoding.
+    supported.cache_salt_supported = false;
+    assert_eq!(supported.encode_to_vec(), legacy_bytes);
+
+    // Non-usable LaunchSingle or non-launch action claiming cache_salt_supported is refused.
+    let mut unusable = bare.clone();
+    unusable.model_usable = false;
+    unusable.cache_salt_supported = true;
+    assert!(validate_result(&command, &unusable).is_err());
+
+    let probe = with_action(MemberAction::Probe {
+        owned_handle: "launch".into(),
+        max_tokens: None,
+        decision: false,
+        embedding: false,
+        extraction: false,
+    });
+    let mut probe_result = pb::MemberExecutionResult {
+        identity: probe.to_wire().identity,
+        state: "completed".into(),
+        owned_handle: "launch".into(),
+        observed_at_unix_ms: 1,
+        cache_salt_supported: true,
+        ..Default::default()
+    };
+    assert!(validate_result(&probe, &probe_result).is_err());
+    probe_result.cache_salt_supported = false;
+    validate_result(&probe, &probe_result).unwrap();
 }

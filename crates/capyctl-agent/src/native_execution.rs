@@ -6605,6 +6605,7 @@ mod tests {
             facts: Vec::new(),
             kernel_builds: Vec::new(),
             extraction_probe: None,
+            cache_salt_supported: false,
         }
     }
 

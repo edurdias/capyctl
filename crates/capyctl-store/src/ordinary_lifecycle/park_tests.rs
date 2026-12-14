@@ -191,6 +191,7 @@ impl Lab {
                     facts: kind.facts().to_vec(),
                     kernel_builds: Vec::new(),
                     extraction_probe: None,
+                    cache_salt_supported: false,
                 },
                 now,
             )
@@ -346,6 +347,7 @@ fn evidence_must_name_the_retained_group_and_exact_facts() {
         facts,
         kernel_builds: Vec::new(),
         extraction_probe: None,
+        cache_salt_supported: false,
     };
     for (ids, facts) in [
         (group(99), vec![Milestone::MemoryReleased]),

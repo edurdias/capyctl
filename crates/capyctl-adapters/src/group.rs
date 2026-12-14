@@ -170,6 +170,7 @@ pub(crate) async fn worker_spawned(
         facts: Vec::new(),
         kernel_builds: builds.finish(),
         extraction_probe: None,
+        cache_salt_supported: false,
     })
 }
 

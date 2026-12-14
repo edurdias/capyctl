@@ -498,6 +498,7 @@ impl LifecycleState {
             facts,
             kernel_builds: Vec::new(),
             extraction_probe,
+            cache_salt_supported: false,
         })
     }
 }

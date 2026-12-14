@@ -133,6 +133,11 @@ pub const MIGRATIONS: &[&str] = &[
     // #332: proven exact-copy safetensors files excluded from loader weight sizing.
     "ALTER TABLE checkpoint_digests ADD COLUMN excluded_weight_files_json TEXT;
      ALTER TABLE checkpoint_sizes ADD COLUMN excluded_weight_files_json TEXT;",
+    // SPEC §10: proven launch-time `cache_salt` isolation (e.g. llama-server `/props`).
+    "CREATE TABLE IF NOT EXISTS launch_cache_salt (
+       binding_id TEXT PRIMARY KEY REFERENCES runtime_bindings(id),
+       supported INTEGER NOT NULL CHECK (supported IN (0, 1))
+     );",
 ];
 
 /// The newest schema version this binary knows how to read and write.

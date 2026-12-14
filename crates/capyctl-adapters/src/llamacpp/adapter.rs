@@ -68,6 +68,19 @@ impl LlamacppAdapter {
         self
     }
 
+    /// SPEC §10: configure `cache_salt` handling on this adapter's forwarder.
+    /// Defaults to [`crate::forward::CacheSalt::Refused`] so unverified
+    /// `llama-server` builds stay fail-closed.
+    pub fn with_cache_salt(mut self, cache_salt: crate::forward::CacheSalt) -> Self {
+        self.forward = crate::forward::engine_forwarder(
+            self.endpoint.clone(),
+            self.model_id.clone(),
+            None,
+            cache_salt,
+        );
+        self
+    }
+
     /// ADR 0030 §3: whether readiness is the fixed decision probe.
     pub(super) fn decisions(&self) -> bool {
         self.api == capyctl_config::effective::DeploymentApi::Decisions

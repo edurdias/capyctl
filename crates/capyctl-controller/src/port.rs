@@ -65,6 +65,10 @@ pub struct RuntimeEndpoint {
     /// launch-time decision, recorded before Ready, was on). Only such a
     /// launch's engine is sent a trace context.
     pub engine_trace: bool,
+    /// SPEC §10: true when this launch proved `cache_salt` prefix-cache
+    /// partitioning during readiness (for engines like `llamacpp` whose
+    /// support depends on the launched server build).
+    pub cache_salt_supported: bool,
 }
 
 /// ADR 0013 §10 (unit I3): one instance of a deployment that holds a runtime,

@@ -1544,6 +1544,8 @@ impl HostJournal {
                     declared_field_types: answer.declared_field_types.clone(),
                     answers_json: answer.answers_json.clone(),
                 });
+        // SPEC §10: persist proven `cache_salt` isolation capability with readiness.
+        result.cache_salt_supported = observation.cache_salt_supported;
         capyctl_protocol::execution::validate_result(&command, &result)
             .map_err(|_| JournalError::Conflict)?;
         let db = self.db.lock().map_err(|_| JournalError::Storage)?;
@@ -2229,6 +2231,7 @@ impl HostJournal {
             probe_decision: None,
             probe_embedding: None,
             probe_extraction: None,
+            cache_salt_supported: false,
             // ADR 0033 §§8, 9: a LaunchSingle's or a Restore's own LMCache
             // report, as journaled when its Initialize ended.
             lmcache: match command.action {
