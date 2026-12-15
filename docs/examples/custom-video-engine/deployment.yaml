@@ -1,0 +1,53 @@
+# Example deployment for the custom video engine reference adapter.
+# Replace `model` with a directory under your host's models directory and
+# adjust `resources` to match your actual generator's measured peak memory.
+# On a discrete GPU host, use `domain: gpu` (and `domain: ram` if needed)
+# instead of `domain: unified`.
+name: video-demo
+api: videos
+runtime_profile: custom-video-demo
+routes: [video-demo]
+model: example/video-demo
+request_deadline: 600s
+devices:
+  - id: gpu0
+    sharing: shared
+resources:
+  cold:
+    allocations:
+      - domain: unified
+        bytes: 4GiB
+        host_kv_bytes: 0B
+    devices:
+      - id: gpu0
+        sharing: shared
+  ready:
+    allocations:
+      - domain: unified
+        bytes: 4GiB
+        host_kv_bytes: 0B
+    devices:
+      - id: gpu0
+        sharing: shared
+  parking:
+    allocations:
+      - domain: unified
+        bytes: 4GiB
+        host_kv_bytes: 0B
+    devices:
+      - id: gpu0
+        sharing: shared
+  parked:
+    allocations:
+      - domain: unified
+        bytes: 0B
+        host_kv_bytes: 0B
+    devices: []
+  wake:
+    allocations:
+      - domain: unified
+        bytes: 4GiB
+        host_kv_bytes: 0B
+    devices:
+      - id: gpu0
+        sharing: shared

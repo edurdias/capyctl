@@ -1,0 +1,25 @@
+kind: custom_engine
+schema_version: 1
+api: videos
+inputs:
+  - text
+  - image
+  - audio
+max_concurrent_jobs: 1
+args:
+  - --host
+  - "{host}"
+  - --port
+  - "{port}"
+  - --model-dir
+  - "{model_dir}"
+  - --model
+  - "{served_name}"
+health: /health
+idle:
+  url: /idle
+  json:
+    - busy
+    - active_jobs
+env:
+  VIDEO_API_KEY: "{api_key}"

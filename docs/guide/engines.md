@@ -1368,14 +1368,15 @@ health: /health
 | Field | What it holds | Required |
 |---|---|---|
 | `kind`, `schema_version` | `custom_engine` and `1`. | yes |
-| `api` | What every deployment on the engine serves: `chat` (`POST /v1/chat/completions`), `decisions` (`POST /v1/systemone`, `questions`), `embeddings` (`POST /v1/embeddings`) or `extractions` (`POST /v1/systemone`, `fields`; [Extraction models](deploy.md#extraction-models)). | yes |
+| `api` | What every deployment on the engine serves: `chat` (`POST /v1/chat/completions`), `decisions` (`POST /v1/systemone`, `questions`), `embeddings` (`POST /v1/embeddings`), `extractions` (`POST /v1/systemone`, `fields`; [Extraction models](deploy.md#extraction-models)) or `videos` (`POST /v1/videos`; [Video models](deploy.md#video-models)). | yes |
 | `field_types` | Non-empty, distinct types from `text`, `number`, `date`, `time`, `datetime`, `duration`, `list`, `estimate`, `forecast`. Required for `extractions`, refused for other APIs (`custom_manifest_invalid`). Stored in this canonical order; changing the set changes the digest and creates a new profile. `list` covers text, number and date items. | only extractions |
-| `inputs` | Accepted extraction source kinds: a non-empty, distinct subset of `text`, `image`, `pdf`, stored in that order. Optional for `extractions` (defaults to all three), refused for other APIs. Unknown kinds are refused with `custom_manifest_invalid`. An explicit declaration is digested and frozen; omitting it preserves existing digests. | no |
+| `inputs` | Accepted input kinds: for `extractions`, an optional non-empty subset of `text`, `image`, `pdf` (defaults to all three); for `videos`, a required non-empty subset of `text`, `image`, `audio`, `video`. Refused for other APIs (`custom_manifest_invalid`). Stored in canonical order and included in the manifest digest. | required for videos; optional for extractions |
+| `max_concurrent_jobs` | Maximum simultaneous video jobs per deployment, from `1` to `16` (default `1`). Allowed only for `api: videos`, refused for other APIs (`custom_manifest_invalid`). | no (videos only) |
 | `args` | The whole argument list after the executable, with placeholders (below). | yes |
 | `version` | A version string, shown as the engine's version. Without it the engine shows `unversioned`. CapyCTL never runs the program to ask. | no |
 | `environment` | An absolute directory to fingerprint in place of the default ([Fingerprint and drift](#fingerprint-and-drift)). | no |
 | `env` | Variables for every launch, `{NAME: value}`; values may use placeholders. | no |
-| `health` | A path on the engine's own port, such as `/health`, that must answer 200 before CapyCTL checks the model. | no |
+| `health` | A path on the engine's own port, such as `/health`, that must answer 200 before CapyCTL checks the model. Required for `api: videos`. | required for videos; optional otherwise |
 | `idle` | A path on the engine's own port that says when the engine has no running and no waiting requests: `url`, with `gauges` (Prometheus gauge names) or `json` (field paths in a JSON object), not both ([Cancelled requests](#cancelled-requests)). | no |
 
 An `idle` entry reads like this:
@@ -1581,8 +1582,8 @@ CapyCTL refuses:
   count of running requests.
 
 A deployment's `api` must be the manifest's: a mismatch is refused with
-`capability_missing:<requested-api>` (`chat`, `decisions`, `embeddings` or
-`extractions`). For a decision, embedding or extraction model, a
+`capability_missing:<requested-api>` (`chat`, `decisions`, `embeddings`,
+`extractions` or `videos`). For a decision, embedding, extraction or video model, a
 `topology` or a parking `residency` is refused by that model kind's rules
 first, with their message ("runs on one machine", "restarts instead of
 parking", "runs on one GPU of one machine"). An embeddings custom engine
@@ -1591,14 +1592,17 @@ gets the same [checks](deploy.md#checks-and-live-rows) as other embedding engine
 ### Readiness
 
 A custom engine is ready when, in order, its port accepts a connection, its
-`health` path (when the manifest has one) answers 200, and the model answers
-the same check as on any engine: a short chat request for `chat`, the fixed
-decision for `decisions` ([Decision models](deploy.md#decision-models)), the
-fixed embedding for `embeddings` ([Embedding models](deploy.md#embedding-models)),
-or the fixed extraction of the declared types using a declared input kind
-(text preferred, otherwise a fixed image or PDF source) for `extractions`
-([Extraction models](deploy.md#the-readiness-extraction)), sent
-with the served name and the engine key when there is one. The engine's own
+`health` path (when the manifest has one, and always for `videos`) answers 200,
+and for synchronous APIs the model answers the same check as on any engine: a
+short chat request for `chat`, the fixed decision for `decisions`
+([Decision models](deploy.md#decision-models)), the fixed embedding for
+`embeddings` ([Embedding models](deploy.md#embedding-models)), or the fixed
+extraction of the declared types using a declared input kind (text preferred,
+otherwise a fixed image or PDF source) for `extractions`
+([Extraction models](deploy.md#the-readiness-extraction)), sent with the served
+name and the engine key when there is one. For `videos`, CapyCTL skips a
+synthetic render probe during startup and moves directly from the required
+`health` check to the loopback listener check. The engine's own
 `/v1/models` is not read; its shape differs from program to program. Without
 `timeouts.initialize`, the start gets the bound CapyCTL derives for every
 engine; a program that loads slowly may need a longer one.
@@ -1895,6 +1899,38 @@ text-only and does not qualify image or PDF handling.
 CPU and fake-engine tests do not qualify an engine or checkpoint. Live
 qualification must cover the actual patched installation and the extraction
 contract.
+
+### Example: a custom video engine
+
+Built-in engines refuse `api: videos` with `capability_missing:videos`. To run
+a local video generator (such as an avatar or diffusion pipeline), wrap it in a
+small loopback HTTP server that implements:
+
+- `GET /health` -> HTTP `200` when ready to accept jobs
+- `GET /idle` -> HTTP `200` JSON such as `{"busy": false, "active_jobs": 0}`
+- `POST /v1/videos` -> accepts `application/json` or `multipart/form-data`,
+  returns HTTP `202` with `{"id": "<engine-job-id>", "status": "queued"}`
+- `GET /v1/videos/{id}` -> returns `{"id": "...", "status": "queued|in_progress|completed|failed|cancelled", "progress": 0..100}`
+- `GET /v1/videos/{id}/content` -> streams the finished `video/mp4` bytes
+- `DELETE /v1/videos/{id}` -> stops an active render (and its child processes)
+  and deletes the engine's temporary job directory
+
+The repository includes a runnable Python reference adapter, manifest and
+deployment file under `docs/examples/custom-video-engine/`. Register it with
+`capyctl engine add --custom`:
+
+```bash
+capyctl engine add --custom /path/to/docs/examples/custom-video-engine/server.py \
+  --name custom-video-demo \
+  --manifest docs/examples/custom-video-engine/manifest.yaml
+```
+
+The manifest passes `{api_key}` in `env` (`VIDEO_API_KEY`) rather than `args`,
+so local users cannot read the per-launch key from the process list. After
+CapyCTL copies a completed MP4 into its private staging directory, it sends
+`DELETE /v1/videos/{engine_job_id}` to the custom engine and releases the GPU
+hold right away, so another model can start while clients download the video
+from CapyCTL ([Video requests](requests.md#video-requests)).
 
 ## LMCache
 
