@@ -5,10 +5,11 @@ keep all model weights resident. The primary audience is home users and prosumer
 running models on GPU machines they own.
 
 Current phase: 0.4.0 is being prepared on `main`: asynchronous video generation
-for custom engines (`api: videos`, ADR 0053), `model.draft` for llama.cpp,
-capability-probed `cache_salt` isolation for llama.cpp, installation job
-settings in the role document and CLI flags, and source-built llama.cpp install
-prefix registration. 0.3.2 was the previous release, cut from `release/0.3`.
+for custom engines (`api: videos`, ADR 0053), `model.draft`, capability-probed
+`cache_salt` isolation, and `ple_file` / lazy-mode disk tables / `--moe-cache-mib`
+sizing for llama.cpp, installation job settings in the role document and CLI
+flags, and source-built llama.cpp install prefix registration. 0.3.2 was the
+previous release, cut from `release/0.3`.
 0.3.0 shipped engine installation, desktop permissions, named inference keys,
 harness set-up (Pi, omp and OpenCode), the vLLM and SGLang offline switches and
 pre-launch source check, and the removal of TensorRT-LLM. The kernel build

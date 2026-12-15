@@ -1,8 +1,9 @@
 # CapyCTL 0.4.0
 
 CapyCTL 0.4.0 adds asynchronous video generation for custom engines
-(`api: videos`), declared `model.draft` support and capability-probed
-`cache_salt` prefix-cache isolation for llama.cpp, role-document and CLI
+(`api: videos`), declared `model.draft`, capability-probed `cache_salt`
+prefix-cache isolation, and native `ple_file` / lazy Engram disk tables /
+bounded `--moe-cache-mib` sizing for llama.cpp, role-document and CLI
 configuration for engine installation jobs, install-prefix registration for
 source-built llama.cpp, and remote drafter sizing and unarmed multi-node stop
 fixes.
@@ -57,9 +58,10 @@ fixes.
   - **`api: videos` remaining live checks:** discrete-GPU host qualification,
     live TTL expiry sweep timing, and live allowlisted webhook callback
     delivery (callbacks default off in standalone).
-  - **llama.cpp `model.draft` and `cache_salt`:** live speculative decoding
-    qualification with `model.draft` and live `cache_salt` isolation checks
-    remain owed.
+  - **llama.cpp `model.draft`, `cache_salt`, and `ple_file` / lazy-mode / MoE-cache sizing:**
+    live speculative decoding qualification with `model.draft`, live `cache_salt`
+    isolation checks, and live GB10 qualification of native `ple_file` /
+    `--lazy-mode on` / `--moe-cache-mib` profiles remain owed.
   - **Source-built llama.cpp end-to-end install check:** running a fresh
     `capyctl engine install` on the llama.cpp source example, registering the
     printed `<op>/prefix` directly with `capyctl engine add`, and serving a
@@ -106,6 +108,11 @@ fixes.
   `engine_config.llamacpp.draft_gguf_file`, counting draft GGUF weights in
   sizing and rendering `--model-draft` automatically without requiring
   `security.approved_paths`.
+- **Native llama.cpp `--ple`, lazy Engram tables, and bounded MoE LRU caching.** Set
+  `engine_config.llamacpp.ple_file` to attach a checkpoint-local per-layer embedding / Engram
+  shard (`--ple`), pass `--lazy-mode on` to exclude disk-streamed `per_layer_token_embd.weight`
+  tables from resident weight sizing, and combine `--cpu-moe --moe-cache-mib <N> --no-host`
+  (without `--load-mode dio`) to bound routed MoE expert weights to the GPU LRU cache budget.
 
 ## Fixes
 
