@@ -2013,6 +2013,29 @@ fn resolve_with(
         _ => None,
     };
     let weights_bytes = match (facts.weights_bytes, table_cache, facts.disk_tables) {
+        // ADR 0035 §3 + ADR 0014 amendment A20: llama.cpp's layer split puts a
+        // share of the GGUF on each GPU; when `--lazy-mode on` keeps GGUF
+        // PLE/Engram tables on disk, subtract those tables and charge back the
+        // engine's per-table cache allowance while preserving the whole
+        // checkpoint bytes in `disk_tables.checkpoint_weights_bytes`.
+        (_, Some(cache), Some(tables)) if gguf_sizing.is_some() => {
+            let sizing = gguf_sizing.expect("checked above");
+            let (memory, cache_bytes) = capyctl_domain::disk_tables::disk_table_weights_bytes(
+                sizing.facts.weights_bytes,
+                None,
+                &tables,
+                tensor_parallel,
+                pipeline_parallel,
+                cache,
+            )
+            .ok_or_else(overflow)?;
+            disk_tables = Some(capyctl_domain::disk_tables::DiskTables {
+                checkpoint_weights_bytes: sizing.checkpoint_weights_bytes,
+                tables,
+                cache_bytes,
+            });
+            Some(memory)
+        }
         // ADR 0035 §3: llama.cpp's layer split puts a share of the GGUF on
         // each GPU; its layout is not read, so the fallback allowance holds.
         _ if gguf_sizing.is_some() => gguf_sizing

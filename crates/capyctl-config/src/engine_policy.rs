@@ -779,7 +779,9 @@ pub fn vllm_args_with_draft(
 /// - TensorFold 0.6.5: `--ple-on-ssd`;
 /// - vLLM 0.30 has no such option.
 pub fn disk_table_cache_bytes(engine: Engine, args: &[String]) -> Option<i64> {
-    use capyctl_domain::disk_tables::{SGLANG_TABLE_CACHE_BYTES, TENSORFOLD_TABLE_CACHE_BYTES};
+    use capyctl_domain::disk_tables::{
+        LLAMACPP_TABLE_CACHE_BYTES, SGLANG_TABLE_CACHE_BYTES, TENSORFOLD_TABLE_CACHE_BYTES,
+    };
     let options = parse_options(args).ok()?;
     match engine {
         Engine::Sglang => {
@@ -799,7 +801,16 @@ pub fn disk_table_cache_bytes(engine: Engine, args: &[String]) -> Option<i64> {
             .iter()
             .any(|parsed| matches_name(&parsed.name, "--ple-on-ssd"))
             .then_some(TENSORFOLD_TABLE_CACHE_BYTES),
-        Engine::Vllm | Engine::Llamacpp | Engine::Custom => None,
+        Engine::Llamacpp => {
+            let mut lazy_on = false;
+            for parsed in &options {
+                if matches_name(&parsed.name, "--lazy-mode") || parsed.name == "-lzm" {
+                    lazy_on = matches!(parsed.value.as_deref(), Some("on" | "true" | "1"));
+                }
+            }
+            lazy_on.then_some(LLAMACPP_TABLE_CACHE_BYTES)
+        }
+        Engine::Vllm | Engine::Custom => None,
     }
 }
 

@@ -70,6 +70,14 @@ impl CheckpointLocation {
         Option<crate::checkpoint_layout::CheckpointLayout>,
         Option<crate::checkpoint_layout::CheckpointTables>,
     ) {
+        if let Some(files) = &self.llamacpp {
+            let tables = crate::checkpoint_layout::read_gguf_tables(
+                &self.checkpoint,
+                files.gguf_file.as_deref(),
+                files.ple_file.as_deref(),
+            );
+            return (None, tables);
+        }
         crate::checkpoint_layout::read_header_facts(&self.checkpoint)
     }
 
@@ -221,10 +229,18 @@ impl EffectiveDeployment {
         Option<crate::checkpoint_layout::CheckpointLayout>,
         Option<crate::checkpoint_layout::CheckpointTables>,
     ) {
-        match self.model.resolved_path.as_deref() {
-            Some(path) => crate::checkpoint_layout::read_header_facts(Path::new(path)),
-            None => (None, None),
+        let Some(path) = self.model.resolved_path.as_deref() else {
+            return (None, None);
+        };
+        if let LaunchSettings::Llamacpp(settings) = &self.engine_config {
+            let tables = crate::checkpoint_layout::read_gguf_tables(
+                Path::new(path),
+                settings.gguf_file.as_deref(),
+                settings.ple_file.as_deref(),
+            );
+            return (None, tables);
         }
+        crate::checkpoint_layout::read_header_facts(Path::new(path))
     }
 
     /// ADR 0029 §9: the GGUF facts of this llama.cpp deployment's launch,
@@ -246,6 +262,7 @@ impl EffectiveDeployment {
             &args,
             &self.profile.security.approved_paths,
         )
+        .with_ple_file(settings.ple_file.clone())
         .with_declared_draft(
             self.model
                 .draft
@@ -315,6 +332,7 @@ pub fn checkpoint_location(
                 &args,
                 &profile.security.approved_paths,
             )
+            .with_ple_file(named("ple_file"))
             .with_declared_draft(
                 model
                     .draft

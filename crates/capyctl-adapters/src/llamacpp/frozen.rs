@@ -4,7 +4,9 @@
 //! and the path options' symlinks resolved on the machine that launches.
 use std::path::{Path, PathBuf};
 
-use capyctl_config::checkpoint_layout::{pick_draft_gguf_confined, pick_gguf, projector_file};
+use capyctl_config::checkpoint_layout::{
+    pick_draft_gguf_confined, pick_gguf_with_ple, ple_file as resolve_ple_file, projector_file,
+};
 use capyctl_config::effective::EffectiveDeployment;
 use capyctl_config::engine_policy::{parse_options, sensitivity, Engine, Sensitivity};
 use capyctl_config::llamacpp::{path_values, DEFAULT_CACHE_TYPE};
@@ -71,13 +73,24 @@ pub fn plan_from_effective(
             .map_err(|error| LlamacppPlanError::Unresolved(error.to_string()))?,
     );
     // ADR 0029 §9: one GGUF model, or the one `gguf_file` names, inside the
-    // checkpoint; the projector likewise.
-    let gguf = pick_gguf(&checkpoint, settings.gguf_file.as_deref())
-        .map_err(LlamacppPlanError::Checkpoint)?;
+    // checkpoint; the projector and external PLE shard likewise.
+    let gguf = pick_gguf_with_ple(
+        &checkpoint,
+        settings.gguf_file.as_deref(),
+        settings.ple_file.as_deref(),
+    )
+    .map_err(LlamacppPlanError::Checkpoint)?;
     let mmproj_file = settings
         .mmproj_file
         .as_deref()
         .map(|file| projector_file(&checkpoint, file))
+        .transpose()
+        .map_err(LlamacppPlanError::Checkpoint)?
+        .map(|relative| display(&checkpoint.join(relative)));
+    let ple_file = settings
+        .ple_file
+        .as_deref()
+        .map(|file| resolve_ple_file(&checkpoint, file))
         .transpose()
         .map_err(LlamacppPlanError::Checkpoint)?
         .map(|relative| display(&checkpoint.join(relative)));
@@ -137,6 +150,7 @@ pub fn plan_from_effective(
         build_env: effective.engine_env.values(),
         model_file: display(&checkpoint.join(gguf.file)),
         mmproj_file,
+        ple_file,
         draft_model_file,
         served_model_name,
         port,

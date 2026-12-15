@@ -1213,6 +1213,7 @@ The settings llama.cpp takes from the deployment:
 | `engine_config.llamacpp.n_gpu_layers` | How many layers run on the GPU, or `all`. | `all` |
 | `engine_config.llamacpp.gguf_file` | The GGUF file to serve, when the directory holds several. | the only one |
 | `engine_config.llamacpp.mmproj_file` | A vision model's projector. | none |
+| `engine_config.llamacpp.ple_file` | An external per-layer embedding / Engram table shard (`--ple`) inside the checkpoint directory. | none |
 
 Every slot gets the full window: CapyCTL starts llama-server with
 `--ctx-size` set to the window, rounded up to a multiple of 256, times the

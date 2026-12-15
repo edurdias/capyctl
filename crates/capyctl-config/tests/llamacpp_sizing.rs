@@ -1666,6 +1666,8 @@ fn the_host_measures_the_files_the_deployment_names() {
         Some(LlamacppFiles {
             gguf_file: Some("Q8_0/m.gguf".into()),
             mmproj_file: Some("mmproj.gguf".into()),
+            ple_file: None,
+            moe_cache_bytes: None,
             draft_gguf_file: None,
             draft_dir: None,
             draft_confinement_root: None,
@@ -2105,4 +2107,218 @@ fn llamacpp_declared_model_draft_sizing_and_refusals() {
             .kv,
         GgufKv::Refused(GgufKvRefusal::Draft)
     );
+}
+
+fn synthetic_gguf_with_tensors(tensors: &[(&str, &[u64], u32)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"GGUF");
+    out.extend_from_slice(&3u32.to_le_bytes());
+    out.extend_from_slice(&(tensors.len() as u64).to_le_bytes());
+    out.extend_from_slice(&1u64.to_le_bytes()); // 1 KV: general.architecture = "deepseek2"
+    let key = b"general.architecture";
+    out.extend_from_slice(&(key.len() as u64).to_le_bytes());
+    out.extend_from_slice(key);
+    out.extend_from_slice(&8u32.to_le_bytes()); // TYPE_STRING
+    let val = b"deepseek2";
+    out.extend_from_slice(&(val.len() as u64).to_le_bytes());
+    out.extend_from_slice(val);
+    let mut offset = 0u64;
+    for (name, dims, ggml_type) in tensors {
+        let nb = name.as_bytes();
+        out.extend_from_slice(&(nb.len() as u64).to_le_bytes());
+        out.extend_from_slice(nb);
+        out.extend_from_slice(&(dims.len() as u32).to_le_bytes());
+        for &d in *dims {
+            out.extend_from_slice(&d.to_le_bytes());
+        }
+        out.extend_from_slice(&ggml_type.to_le_bytes());
+        out.extend_from_slice(&offset.to_le_bytes());
+        offset += 64;
+    }
+    out
+}
+
+#[test]
+fn llamacpp_ple_file_lazy_tables_and_moe_cache_sizing() {
+    let store = tempfile::tempdir().unwrap();
+    let ckpt = store.path().join("dsv41-1214");
+    std::fs::create_dir_all(&ckpt).unwrap();
+
+    // Split set 1 and 3 of 3 (shard 2 intentionally omitted because `ple_file` replaces it).
+    // Shard 1 has a routed MoE expert tensor (`IQ1_S`, type 19: 256 elems -> 50 bytes)
+    // of 256 * 1024 * 1024 = 268,435,456 elems -> 50 MiB, plus a dense tensor.
+    let shard1 = synthetic_gguf_with_tensors(&[
+        ("blk.0.attn_q.weight", &[32, 1024], 8), // Q8_0: 34 KiB
+        ("blk.1.ffn_gate_exps.weight", &[256, 1024, 1024], 19), // IQ1_S: 50 MiB
+    ]);
+    let shard3 = synthetic_gguf_with_tensors(&[
+        ("blk.2.ffn_down_exps.weight", &[256, 1024, 1024], 29), // IQ1_M: 56 MiB
+    ]);
+    // Standalone PLE / Engram shard: `per_layer_token_embd.weight` in `IQ4_NL` (type 20: 32 -> 18 B)
+    // 32 * 4096 * 1024 = 134,217,728 elems -> 72 MiB.
+    let ple_shard =
+        synthetic_gguf_with_tensors(&[("per_layer_token_embd.weight", &[32, 4096, 1024], 20)]);
+
+    // Pad files so on-disk file sizes are >= declared tensor sizes (matching real GGUF files).
+    let write_padded = |name: &str, hdr: &[u8], total_len: u64| {
+        let p = ckpt.join(name);
+        std::fs::write(&p, hdr).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&p)
+            .unwrap()
+            .set_len(total_len)
+            .unwrap();
+    };
+    const MIB: u64 = 1024 * 1024;
+    write_padded("model-00001-of-00003.gguf", &shard1, 60 * MIB);
+    write_padded("model-00003-of-00003.gguf", &shard3, 60 * MIB);
+    write_padded("engram-IQ4_NL.gguf", &ple_shard, 72 * MIB);
+
+    // 1. Direct tensor-summary verification.
+    let s1 =
+        capyctl_config::gguf::read_tensor_summary_file(&ckpt.join("model-00001-of-00003.gguf"))
+            .unwrap();
+    assert_eq!(s1.moe_expert_bytes, 50 * MIB as i64);
+    assert_eq!(s1.lazy_table_bytes, 0);
+    let sp =
+        capyctl_config::gguf::read_tensor_summary_file(&ckpt.join("engram-IQ4_NL.gguf")).unwrap();
+    assert_eq!(sp.lazy_table_bytes, 72 * MIB as i64);
+    assert_eq!(sp.lazy_table_count, 1);
+
+    // 2. Without `ple_file`, the incomplete split (shard 2 missing) is still refused.
+    assert!(
+        capyctl_config::checkpoint_layout::pick_gguf(&ckpt, Some("model-00001-of-00003.gguf"))
+            .is_err()
+    );
+
+    // 3. With `ple_file`, `pick_gguf_with_ple` succeeds and `checkpoint_location` measures
+    //    both `gguf_facts` (192 MiB total loaded) and `header_facts` (72 MiB lazy table).
+    let (mut dep, mut host) = fixture();
+    host["model_store"]["path"] = json!(store.path());
+    dep["model"]["path"] = json!("dsv41-1214");
+    dep["engine_config"] = json!({
+        "context_length": 32768,
+        "llamacpp": {
+            "gguf_file": "model-00001-of-00003.gguf",
+            "ple_file": "engram-IQ4_NL.gguf",
+        },
+        "accept_extra_args": true,
+        "extra_args": ["--lazy-mode", "on"],
+    });
+    let loc = checkpoint_location(&dep, &host).unwrap();
+    let gguf = loc.gguf_facts().unwrap();
+    assert_eq!(gguf.weights_bytes, (192 * MIB) as i64);
+    let (_layout, tables) = loc.header_facts();
+    let tables = tables.expect("lazy PLE table measured from GGUF headers");
+    assert_eq!(tables.bytes, (72 * MIB) as i64);
+    assert_eq!(tables.count, 1);
+
+    // 4. With `--cpu-moe --moe-cache-mib 40 --no-host --load-mode mmap`, the 106 MiB of routed
+    //    MoE experts (50 + 56 MiB) is bounded to 40 MiB, reducing `gguf.weights_bytes` by 66 MiB
+    //    (192 - 66 = 126 MiB).
+    let mut cached_dep = dep.clone();
+    cached_dep["engine_config"]["extra_args"] = json!([
+        "--lazy-mode",
+        "on",
+        "--cpu-moe",
+        "--moe-cache-mib",
+        "40",
+        "--no-host",
+        "--load-mode",
+        "mmap",
+    ]);
+    let cached_loc = checkpoint_location(&cached_dep, &host).unwrap();
+    let cached_gguf = cached_loc.gguf_facts().unwrap();
+    assert_eq!(cached_gguf.weights_bytes, (126 * MIB) as i64);
+
+    // 5. End-to-end effective admission: a 213 GiB checkpoint (110 GiB backbone + 103 GiB lazy
+    //    PLE table) fits a 121.7 GiB unified host (resources: 112 GiB) with `--lazy-mode on`,
+    //    and is refused without `--lazy-mode on`.
+    let mut big_host = host.clone();
+    big_host["resource_policy"]["domains"]["unified"]["managed_limit"] = json!("116GiB");
+    let big_facts = CheckpointFacts {
+        weights_bytes: Some(213 * GIB),
+        disk_tables: Some(capyctl_domain::disk_tables::CheckpointTables {
+            bytes: 103 * GIB,
+            count: 1,
+            sharded_bytes: 0,
+            resident_largest_layer_bytes: 0,
+        }),
+        gguf: Some(GgufFacts {
+            weights_bytes: 213 * GIB,
+            training_context: Some(1_048_576),
+            kv: GgufKv::Refused(GgufKvRefusal::Mla),
+        }),
+        ..CheckpointFacts::default()
+    };
+    let base_res = serde_json::from_str::<Value>(include_str!("fixtures/f2-deployment.json"))
+        .unwrap()["deployment"]["resources"]
+        .clone();
+    let unified_resources = |bytes: &str| {
+        let mut r = base_res.clone();
+        for phase in ["cold", "ready", "parking", "wake"] {
+            r[phase]["allocations"][0]["bytes"] = json!(bytes);
+        }
+        r
+    };
+    let mut big_dep = dep.clone();
+    big_dep["resources"] = unified_resources("112GiB");
+    let resolved = resolve_effective_with_checkpoint(&big_dep, &big_host, big_facts)
+        .expect("lazy-mode on should subtract 103 GiB PLE table and admit in 112 GiB");
+    let LaunchSettings::Llamacpp(settings) = &resolved.engine_config else {
+        panic!("expected llamacpp");
+    };
+    // 213 - 103 + 1 GiB cache = 111 GiB resident (< 112 GiB Ready budget).
+    assert_eq!(settings.memory.weights_bytes, Some(111 * GIB));
+    assert_eq!(settings.memory.checkpoint_weights_bytes(), Some(213 * GIB));
+
+    // Without `--lazy-mode on`, 213 GiB exceeds the 112 GiB budget and is refused.
+    let mut eager_dep = big_dep.clone();
+    eager_dep["engine_config"]["extra_args"] = json!([]);
+    assert!(resolve_effective_with_checkpoint(&eager_dep, &big_host, big_facts).is_err());
+
+    // 6. Snapshot round-trip preserves both `ple_file` and `disk_tables` + `gguf` sizing.
+    let snapshot = serde_json::to_string(&resolved).unwrap();
+    let re_resolved = capyctl_config::effective::decode_effective_snapshot(&snapshot).unwrap();
+    assert_eq!(re_resolved.engine_config, resolved.engine_config);
+
+    // 7. 64 GiB fit mode (`--cpu-moe --moe-cache-mib 44000 --no-host --load-mode mmap --lazy-mode on`):
+    //    when measured `gguf.weights_bytes` reflects the bounded MoE cache (8 GiB non-expert +
+    //    43 GiB MoE cache + 103 GiB lazy PLE = 154 GiB), `--lazy-mode on` subtracts the 103 GiB
+    //    PLE table + adds 1 GiB cache -> 52 GiB resident, admitted cleanly inside a 58 GiB budget.
+    let mut fit64_dep = big_dep.clone();
+    fit64_dep["resources"] = unified_resources("58GiB");
+    fit64_dep["engine_config"]["extra_args"] = json!([
+        "--lazy-mode",
+        "on",
+        "--cpu-moe",
+        "--moe-cache-mib",
+        "44000",
+        "--no-host",
+        "--load-mode",
+        "mmap",
+    ]);
+    let fit64_facts = CheckpointFacts {
+        weights_bytes: Some(213 * GIB),
+        disk_tables: Some(capyctl_domain::disk_tables::CheckpointTables {
+            bytes: 103 * GIB,
+            count: 1,
+            sharded_bytes: 0,
+            resident_largest_layer_bytes: 0,
+        }),
+        gguf: Some(GgufFacts {
+            weights_bytes: 154 * GIB,
+            training_context: Some(1_048_576),
+            kv: GgufKv::Refused(GgufKvRefusal::Mla),
+        }),
+        ..CheckpointFacts::default()
+    };
+    let resolved_64 = resolve_effective_with_checkpoint(&fit64_dep, &big_host, fit64_facts)
+        .expect("64 GiB MoE-cache + lazy-mode profile should admit in 58 GiB");
+    let LaunchSettings::Llamacpp(s64) = &resolved_64.engine_config else {
+        panic!("expected llamacpp");
+    };
+    assert_eq!(s64.memory.weights_bytes, Some(52 * GIB));
+    assert_eq!(s64.memory.checkpoint_weights_bytes(), Some(213 * GIB));
 }

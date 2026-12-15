@@ -450,6 +450,10 @@ pub struct LlamacppLaunchSettings {
     /// (`--mmproj`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mmproj_file: Option<String>,
+    /// An external per-layer embedding / Engram table shard, relative to the
+    /// checkpoint (`--ple`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ple_file: Option<String>,
     /// The draft GGUF to load (`--model-draft`), relative to `model.draft`;
     /// `None` when `model.draft` holds one candidate or is unset.
     #[serde(skip_serializing_if = "Option::is_none")]

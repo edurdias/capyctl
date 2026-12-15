@@ -491,6 +491,8 @@ struct RawLlamacppFields {
     #[serde(default)]
     mmproj_file: Option<String>,
     #[serde(default)]
+    ple_file: Option<String>,
+    #[serde(default)]
     draft_gguf_file: Option<String>,
 }
 
@@ -1596,6 +1598,10 @@ pub(super) fn normalize_engine_config(
                     .map_err(|reason| invalid(format!("engine_config.llamacpp.{field}"), reason))?;
             }
         }
+        if let Some(value) = &llamacpp.ple_file {
+            crate::llamacpp::checkpoint_ple_file(value)
+                .map_err(|reason| invalid("engine_config.llamacpp.ple_file", reason))?;
+        }
     }
     if let Some(dtype) = &raw.dtype {
         if !DTYPES.contains(&dtype.as_str()) {
@@ -2537,6 +2543,7 @@ pub(super) fn normalize_engine_config(
                 n_gpu_layers,
                 gguf_file: llamacpp.gguf_file,
                 mmproj_file: llamacpp.mmproj_file,
+                ple_file: llamacpp.ple_file,
                 draft_gguf_file: llamacpp.draft_gguf_file,
                 extra_args,
                 provenance,
@@ -2591,6 +2598,9 @@ pub(super) fn declared_engine_config(raw: &RawEngineConfig) -> Result<Value, Con
             });
             // Present only when declared so existing llama.cpp deployments keep
             // their command fingerprint.
+            if let Some(ple_file) = &l.ple_file {
+                block["ple_file"] = serde_json::json!(ple_file);
+            }
             if let Some(draft_gguf_file) = &l.draft_gguf_file {
                 block["draft_gguf_file"] = serde_json::json!(draft_gguf_file);
             }

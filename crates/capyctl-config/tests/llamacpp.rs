@@ -1582,6 +1582,7 @@ fn llamacpp_accepts_model_draft_and_draft_gguf_file_and_rejects_conflicts() {
     const LEGACY_PRE_PR_FINGERPRINT: &str =
         "bc57c0a0c93f6ed296a4b5012eaa736461c42e766cbaf5d28b77315015c88ec9";
     let mut legacy = base_deployment.clone();
+    legacy.as_object_mut().unwrap().remove("resources");
     legacy["engine_config"] = json!({
         "context_length": 8192,
         "llamacpp": {"gguf_file": "model.gguf"},
@@ -1606,4 +1607,127 @@ fn llamacpp_accepts_model_draft_and_draft_gguf_file_and_rejects_conflicts() {
     let fp_with_file =
         capyctl_config::effective::deployment_command_fingerprint(&local_draft, 300_000).unwrap();
     assert_ne!(fp_no_file, fp_with_file);
+}
+
+#[test]
+fn llamacpp_accepts_ple_file_and_moe_cache_budget_rules() {
+    let (base_deployment, host) = fixture();
+
+    // 1. `.gguf` and `.gguf_file` relative paths inside the checkpoint are accepted.
+    for ple in [
+        "DeepSeek-V4.1-Flash-1214-Engram-IQ4_NL.gguf",
+        "engram/DeepSeek-V4.1-Flash-1214-engram-IQ4_NL.gguf_file",
+    ] {
+        let mut dep = base_deployment.clone();
+        dep["engine_config"] = json!({
+            "context_length": 8192,
+            "llamacpp": {
+                "gguf_file": "model-00001-of-00009.gguf",
+                "ple_file": ple,
+            }
+        });
+        let parsed =
+            capyctl_config::parse_strict_value(capyctl_config::ConfigKind::Deployment, dep)
+                .unwrap();
+        let effective =
+            resolve_effective_with_checkpoint(&parsed, &host, measured(4 * GIB)).unwrap();
+        assert_eq!(llamacpp(&effective).ple_file.as_deref(), Some(ple));
+    }
+
+    // 2. Escaping, absolute, empty, or wrong-extension `ple_file` values are rejected.
+    for bad in [
+        "",
+        "/abs/engram.gguf",
+        "../engram.gguf",
+        "engram/../x.gguf",
+        "engram.bin",
+    ] {
+        let mut dep = base_deployment.clone();
+        dep["engine_config"] = json!({
+            "context_length": 8192,
+            "llamacpp": {"ple_file": bad}
+        });
+        let err = resolve_effective_with_checkpoint(&dep, &host, measured(4 * GIB)).unwrap_err();
+        assert_eq!(err.path, "engine_config.llamacpp.ple_file", "{bad}");
+    }
+
+    // 3. Raw `--ple` and `--shard` in extra_args are still refused and point to `llamacpp.ple_file`.
+    for flag in ["--ple", "--shard"] {
+        let mut dep = base_deployment.clone();
+        dep["engine_config"] = json!({
+            "context_length": 8192,
+            "accept_extra_args": true,
+            "extra_args": [flag, "/tmp/engram.gguf"]
+        });
+        let err = resolve_effective_with_checkpoint(&dep, &host, measured(4 * GIB)).unwrap_err();
+        assert!(
+            err.to_string().contains("llamacpp.ple_file"),
+            "{flag}: {err}"
+        );
+    }
+
+    // 4. Legacy command fingerprint is unchanged when `ple_file` is omitted or null,
+    //    and changes when `ple_file` is declared.
+    const LEGACY_PRE_PR_FINGERPRINT: &str =
+        "bc57c0a0c93f6ed296a4b5012eaa736461c42e766cbaf5d28b77315015c88ec9";
+    let mut legacy = base_deployment.clone();
+    legacy.as_object_mut().unwrap().remove("resources");
+    legacy["engine_config"] = json!({
+        "context_length": 8192,
+        "llamacpp": {"gguf_file": "model.gguf"},
+    });
+    assert_eq!(
+        capyctl_config::effective::deployment_command_fingerprint(&legacy, 300_000).unwrap(),
+        LEGACY_PRE_PR_FINGERPRINT
+    );
+    let mut with_null = legacy.clone();
+    with_null["engine_config"]["llamacpp"]["ple_file"] = Value::Null;
+    assert_eq!(
+        capyctl_config::effective::deployment_command_fingerprint(&with_null, 300_000).unwrap(),
+        LEGACY_PRE_PR_FINGERPRINT
+    );
+    let mut with_ple = legacy.clone();
+    with_ple["engine_config"]["llamacpp"]["ple_file"] = json!("engram.gguf");
+    assert_ne!(
+        capyctl_config::effective::deployment_command_fingerprint(&with_ple, 300_000).unwrap(),
+        LEGACY_PRE_PR_FINGERPRINT
+    );
+
+    // 5. `moe_cache_budget_bytes` activates only for `--cpu-moe` + `--moe-cache-mib` + `--no-host`
+    //    and never with `--load-mode dio`.
+    let args = |xs: &[&str]| xs.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        capyctl_config::llamacpp::moe_cache_budget_bytes(&args(&[
+            "--cpu-moe",
+            "--moe-cache-mib",
+            "44000",
+            "--no-host",
+            "--load-mode",
+            "mmap",
+        ])),
+        Some(44_000 * 1024 * 1024)
+    );
+    // Missing `--no-host` must not reduce resident weights.
+    assert_eq!(
+        capyctl_config::llamacpp::moe_cache_budget_bytes(&args(&[
+            "--cpu-moe",
+            "--moe-cache-mib",
+            "44000",
+            "--load-mode",
+            "mmap",
+        ])),
+        None
+    );
+    // `--load-mode dio` pins full host experts and must not reduce resident weights.
+    assert_eq!(
+        capyctl_config::llamacpp::moe_cache_budget_bytes(&args(&[
+            "--cpu-moe",
+            "--moe-cache-mib",
+            "44000",
+            "--no-host",
+            "--load-mode",
+            "dio",
+        ])),
+        None
+    );
 }
