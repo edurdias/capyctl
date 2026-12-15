@@ -362,18 +362,35 @@ impl App {
         capyctl_controller::coordinator::WorkerStatus,
         capyctl_controller::coordinator::CoordinatorError,
     > {
+        let Self {
+            supervision,
+            switcher,
+            _coordinator,
+            deps,
+            router,
+            management,
+            video_service,
+            store,
+            ..
+        } = self;
         // ADR 0015 invariant 6: nothing the role started outlives it. The
         // supervisors finish the pass they are in and are joined, then the
-        // switcher's follow-ups, then the coordinator's worker.
-        self.supervision
+        // switcher's follow-ups, then the coordinator's worker. Drop all
+        // secondary SQLite handles before the coordinator closes so SQLite
+        // checkpoints the WAL cleanly on graceful stop.
+        drop(router);
+        drop(management);
+        drop(video_service);
+        drop(store);
+        supervision
             .join(crate::shutdown::SUPERVISION_JOIN_BOUND)
             .await;
-        self.switcher
+        switcher
             .shutdown(crate::shutdown::SUPERVISION_JOIN_BOUND)
             .await;
-        let worker = self._coordinator.shutdown().await;
+        let worker = _coordinator.shutdown().await;
         // ADR 0037 §8: a stopping role flushes its spans for at most 2 seconds.
-        self.deps.tracing.shutdown().await;
+        deps.tracing.shutdown().await;
         worker
     }
 }
@@ -2785,13 +2802,12 @@ async fn start_standalone_in(
         tracing,
     };
     // ADR 0053: private artifact staging and durable job state for `/v1/videos`.
-    let video_store = capyctl_store::Store::open(&state_dir.join("srv.sqlite3"))
+    let video_store = capyctl_store::Store::open(&db_path)
         .map_err(|error| StartError::Deploy(format!("video job store unavailable: {error}")))?;
-    let video_artifacts =
-        capyctl_store::video_artifacts::VideoArtifactStore::open(state_dir.join("video_artifacts"))
-            .map_err(|error| {
-                StartError::Deploy(format!("video artifact store unavailable: {error}"))
-            })?;
+    let video_artifacts = capyctl_store::video_artifacts::VideoArtifactStore::open(
+        server_dir.join("video_artifacts"),
+    )
+    .map_err(|error| StartError::Deploy(format!("video artifact store unavailable: {error}")))?;
     let video_service = Arc::new(
         capyctl_router::videos::VideoService::new(
             Arc::new(std::sync::Mutex::new(video_store)),

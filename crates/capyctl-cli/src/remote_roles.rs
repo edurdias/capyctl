@@ -1020,7 +1020,7 @@ async fn serve_server(
         )
         .map_err(|_| unavailable())?,
     );
-    let _video_sweeper = AbortOnDrop(video_service.spawn_sweeper());
+    supervision.supervise(video_service.spawn_sweeper_until(supervision.cancel_signal()));
     // ADR 0040 §12 / KTD13: both inference entrances share one shutdown
     // gate, lifecycle, activation join and metrics; only the key check differs.
     let admission = crate::shutdown::Admission::new();
