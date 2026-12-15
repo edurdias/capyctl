@@ -1,5 +1,350 @@
 # Current implementation and launch status
 
+## Asynchronous video generation for custom engines (`api: videos`, ADR 0053) — 2026-12-14 (branch `feat/video-generation`)
+
+Implemented [ADR 0053](../design/adr/0053-video-generation.md) for 0.4.0 (`api: videos` on ADR 0031 custom engines; built-in native engines remain refused with `capability_missing:videos` until separately audited and qualified).
+
+- **Configuration and protocol:** Added `DeploymentApi::Videos`, `capyctl_config::videos` (`VideoInputKind`, `VideoArtifactsPolicy`, `VideoCallbacksPolicy`, SSRF-safe URL and IP validators, RFC 2104 HMAC-SHA256 payload signing), custom manifest validation requiring non-empty canonical `inputs` in `{text, image, audio, video}` and a `health` path while forbidding `field_types` and bounding `max_concurrent_jobs` to `1..=16`, and host capability `videos_v1` in `capyctl-protocol` (`CATALOGUE` and `videos_refusal`).
+- **Store and private staging:** Added SQLite migration v72 (`video_jobs` table) with transactional quota reservation, atomic shrink-on-completion, TTL sweeping, and callback delivery status tracking, plus `VideoArtifactStore` (`0700` directory, exclusive `0600` files, incremental SHA-256 verification, byte limit enforcement, and orphan `.tmp` sweep), and constant-time key identification (`InferenceKeys::identify`) for cross-key job isolation.
+- **Adapters, agent, controller, management, and tracing:** Wired `DeploymentApi::Videos` across `CustomAdapter` (TCP + required `health` readiness + loopback listener check, no synthetic render canary), host ingress (`/v1/videos`, `/v1/videos/{id}`, `/v1/videos/{id}/content`), `LocalReadiness`, `RemoteLaunchBinding`, `LifecyclePort`, `capyctl-management` placement checks, and `capyctl-trace`.
+- **Router and CLI roles:** Added `POST /v1/videos` (JSON and `multipart/form-data`, `callback_url` stripping, `model` rewriting, `input_unsupported` and `507 video_storage_full` refusals before activation), `GET /v1/videos/{id}`, `GET /v1/videos/{id}/content` (streaming from private staging after immediate GPU lease release), `DELETE /v1/videos/{id}`, `GET /v1/models` `capyctl.inputs` discovery, decoupled SSRF-hardened DNS-pinned outbound callbacks (`video_callbacks`), restart reconciliation, and wiring in standalone and server roles.
+- **Documentation and example:** Documented `api: videos` across [deploy.md](../guide/deploy.md#video-models), [engines.md](../guide/engines.md#example-a-custom-video-engine), [requests.md](../guide/requests.md#video-requests), [errors.md](../guide/errors.md), [configuration.md](../operations/configuration.md#custom-engines), and [data-retention.md](../operations/data-retention.md), and added a runnable reference custom video engine adapter, manifest, and deployment under `docs/examples/custom-video-engine/`.
+- **Verification:** Added acceptance tests **T76–T79** in `crates/capyctl-config/tests/videos.rs` and `crates/capyctl-router/tests/videos.rs` plus unit tests in `capyctl-config`, `capyctl-store`, and `capyctl-router`. **CPU and Fake-engine tests are not qualification.**
+- **Live qualification (host A, unified-memory GB10, 2026-12-15, commit `726f96f2`, `capyctl 0.4.0-dev`):** Ran an isolated standalone instance against a real custom `api: videos` HTTP wrapper for Vidu S3 Avatar Mini (`inputs: [text, image, audio]`, `max_concurrent_jobs: 1`, `/idle` JSON signal, per-launch bearer key) alongside native vLLM 0.34.0 (`qwen3-4b-instruct`):
+  - Native engine refusal: deploying `api: videos` on vLLM 0.34.0 exited `5` with `capability_missing:videos`.
+  - Pre-activation refusals and discovery: while the video deployment remained stopped (`0` GPU processes), `POST /v1/videos` with unsupported `video` input returned `400 input_unsupported`, `callback_url` returned `400 video_callback_disabled`, and cross-API calls returned `400 api_mismatch`; after starting the custom deployment, `GET /v1/models` exposed `capyctl: {"api": "videos", "inputs": ["text", "image", "audio"]}`.
+  - Real GB10 render, staging, and key isolation: multipart `POST /v1/videos` (portrait PNG + 2.0 s WAV + prompt) returned `202 Accepted`; a second named inference key received `404 video_not_found` on `GET`, `/content`, and `DELETE`; `/content` returned `409 video_not_ready` while `in_progress`; live GPU compute ran to completion in `306.3 s` (`1,006,546` bytes, SHA-256 `918b9a40c9ec2ffaac7cff22edb2563cf900288abcbc7b9d6e855140971da2de`), staged privately under `server/video_artifacts` (`0700` dir, `0600` file, matching SHA-256).
+  - GPU reclamation and post-stop download: stopped the video deployment, started vLLM 0.34.0 `qwen3-4b-instruct` (`12,453 MiB` GPU compute), answered `POST /v1/chat/completions` in `0.14 s`, then downloaded `GET /v1/videos/{id}/content` (`200 OK`, matching SHA-256, `video/mp4`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `ETag`, `ffprobe` verified `h264` + `aac`, `2.041667 s`) while the video deployment remained stopped.
+  - Live cancellation and deletion: cancelled a second active GB10 render (`2,494 MiB` GPU compute -> `cancelled`, `0` GPU processes remaining); `DELETE` on the completed job unlinked the staged file on disk and subsequent `/content` returned `410 video_expired`; clean `SIGTERM` shutdown left `0` GPU processes.
+  - **Remaining live checks:** discrete-GPU host qualification, live TTL expiry sweep timing, and live allowlisted webhook callback delivery (callbacks currently default off in standalone).
+
+## Support `model.draft` and `engine_config.llamacpp.draft_gguf_file` for llama.cpp — 2026-12-11 (branch `feat/issue-474-llamacpp-model-draft`)
+
+Implements issue #474 so standalone llama.cpp deployments can declare pinned
+Hugging Face or local GGUF drafters via `model.draft` instead of hardcoding
+operator-local `--model-draft` paths under `security.approved_paths`.
+
+- **Policy and configuration.** `engine_policy::declared_draft_admitted` now
+  admits `model.draft` on `engine: llamacpp` while rejecting conflicting
+  `--model-draft`, `--spec-draft-model`, and `-md` arguments in host-fixed or
+  `extra_args`. Added optional `engine_config.llamacpp.draft_gguf_file` across
+  `capyctl-domain`, `capyctl-config` schema/effective/snapshot resolution, and
+  `schemas/drafters.schema.json` (included in `declared_engine_config` only
+  when set so existing llama.cpp command fingerprints stay unchanged).
+- **Confined draft GGUF selection and sizing.** Added
+  `checkpoint_layout::pick_draft_gguf_confined`, walking only confined entries
+  (skipping dot-prefixed entries, rejecting directory symlinks and escaping
+  symlinks, allowing in-store Hugging Face blob links and nested relative paths
+  up to depth 16). `context_fit::llamacpp::measure` and
+  `NativeHostExecution::digest_checkpoint` count declared draft GGUF weight and
+  total bytes in sizing and wire evidence (`sized` and `computed`), matching
+  `--model-draft`'s explicit memory budget rule for draft KV caches.
+- **Launch rendering.** `llamacpp::frozen::plan_from_effective` resolves
+  `model.draft` through `pick_draft_gguf_confined` and
+  `llamacpp::args::render_command` renders `--model-draft <resolved-path>`
+  while keeping existing approval checks for raw `--model-draft` when
+  `model.draft` is unset. Updated [engines.md](../guide/engines.md) and
+  [configuration.md](../operations/configuration.md).
+
+Tests:
+`capyctl-config/tests/llamacpp.rs::llamacpp_accepts_model_draft_and_draft_gguf_file_and_rejects_conflicts`,
+`capyctl-config/tests/llamacpp_sizing.rs::llamacpp_declared_model_draft_sizing_and_refusals`,
+`capyctl-adapters/tests/llamacpp_args.rs::model_draft_renders_model_draft_and_rejects_conflicts`,
+`capyctl-controller::checkpoint_digests::tests::the_embedded_gate_counts_declared_llamacpp_draft_weights_and_refuses_grown_draft`,
+and `capyctl-agent::native_execution::tests::digest_checkpoint_llamacpp_with_model_draft_passes_wire_validation`.
+CPU and Fake-engine tests are not qualification; live llama.cpp speculative
+decoding qualification remains separate.
+
+## External drafter checkpoint sizing wire totals and unarmed group stop — 2026-12-11 (branch `fix/issue-473-tp2-drafter-session`)
+
+Fixes issue #473. Remote deployments referencing an external drafter (via
+`model.draft` or `--speculative-config` `"model"`) dropped host control
+sessions with `host session authorization failed` immediately after checkpoint
+sizing, and an operator Stop issued while a multi-node group activation was
+still unarmed could not interrupt it or release pre-arm reservations.
+
+- **Drafter total bytes in wire evidence.** `CheckpointVerifier::drafter_size`
+  and `NativeHostExecution::digest_checkpoint` now include the drafter's
+  `total_bytes` alongside its `weights_bytes` for both `size_only` and full
+  measurements, preserving `weights_bytes + excluded_weight_bytes <=
+  total_bytes` in `capyctl_protocol::execution::validate_checkpoint`.
+- **Unarmed group stop across digest and Prepare.** `group_loading_stop` now
+  observes `unarmed_stop_for_predecessor` so an operator Stop cancels
+  `activate_group` immediately before arming. `unarmed_stop` and
+  `expiry::no_effects_with_successor` admit an exact undispatched group plan
+  (`dispatched = 0` for every member of that generation) while preserving the
+  fence on any dispatched member, and settle any undispatched group plan via
+  `release_undispatched_group_if_present` / `release_undispatched_group_in_tx`
+  without discarding real release errors.
+
+Tests, failing before the fix and passing after:
+`capyctl_agent::native_execution::tests::digest_checkpoint_with_external_drafter_passes_wire_validation`,
+`capyctl_controller::coordinator::worker::tests::tests_groups::an_operator_stop_interrupts_an_unarmed_group_during_checkpoint_digest`,
+`capyctl_controller::coordinator::worker::tests::tests_groups::an_operator_stop_during_prepare_releases_undispatched_group_and_allows_delete`,
+and `capyctl_store` `tests/groups.rs` `release_undispatched_group_if_present`
+coverage. CPU and Fake-engine tests are not qualification; live multi-node
+vLLM drafter qualification remains separate.
+
+## 0.3.2 is published; its notes and runbook entries are on `main` — 2026-12-11 (branch `docs/release-notes-0.3.2-to-main`)
+
+0.3.2, a fix release for the 0.3 line, was published on 2026-12-11 from
+`release/0.3` (tag `v0.3.2`, commit `1988823d`). It carries #467, #468, #469
+and #470 (backported as #471): LMCache 0.6.x over gRPC, vLLM 0.35.0 and
+SGLang 1.0.0 verified, a vLLM KV grant below one context refused before
+launch, an LMCache option under a condition refused at admission, and
+memory refusals that name the setting to change.
+
+- **On `main`.** The 0.3.2 notes
+  ([release-notes-0.3.2.md](../operations/release-notes-0.3.2.md)) and the
+  runbook entries below are taken from the release branch unchanged. The five
+  change files they came from are removed from `main`, so assembling the next
+  minor does not present them as new or repeat their entries. `AGENTS.md`
+  names 0.3.2 as the latest release, and the guide index, the sample output
+  that names a version, the upgrade example and the installer's usage comment
+  show 0.3.2.
+- **Build and packaging.** The Release build workflow built both
+  architectures from `1988823d` with Rust 1.99.0. `CAPYCTL_VERIFY_STRICT=1
+  scripts/verify-packaging.sh` passed on an `x86_64` machine and on an
+  `aarch64` GB10 host (CPU only), each with no `FAIL` and no `SKIP`, 120
+  installer checks, and a glibc floor of 2.34 in `BUILDINFO`. Both runs used
+  the pinned shellcheck 0.11.0; shellcheck 0.12.0 reports SC2337 in the
+  packaging scripts.
+- **Release install check (`releasing.md` step 5).** On the draft, the
+  `x86_64` archive (`sha256:ef7fdd08…639d0f`) was installed with `install.sh
+  --version v0.3.2` from a local copy of the release assets into a private
+  prefix, and `capyctl version` reported commit `1988823d`. On one machine
+  with an NVIDIA GeForce RTX 4090 Laptop GPU (16 GiB), that binary passed
+  `P3-sglang100` (SGLang 1.0.0) and `P3-vllm035` (vLLM 0.35.0, KV grant
+  4,800 MiB), each with Qwen3-4B at 32,768 tokens: register, ready, collected
+  and streamed chat, deep park and wake with a passing canary, verified stop.
+  The `aarch64` archive has its packaging checks but no native-engine request
+  of its own.
+- **Site.** After publishing, the site workflow ran from `main`.
+
+This change is documentation only: no code, version, tag or release changes
+on `main`. CPU and Fake-engine tests are not qualification.
+
+## Live harness completes a busy-GPU refusal and keeps the marker through collection — 2026-12-10 (branch `fix/live-harness-busy-gpu-completion`)
+
+Fixes issue #463 in the 0.2.0 live harness (`scripts/live/v020`). `remote.sh
+all` took the session marker and then checked for GPU compute processes; a
+refusal there, or a failed `nvidia-smi` query, exited before the exit trap was
+installed, so no `completion.json` was written, `run.sh` waited until its
+session deadline and the marker stayed until `--purge-only`.
+
+- `remote.sh all` now installs its exit trap before the GPU check. A refusal
+  writes `refusal.json` (reason and the PIDs found) and the normal finish path
+  runs: cleanup, summary, a `completion.json` with a nonzero exit code and
+  `verdict: refused`, and collection. `gpu-before.json` is written only for an
+  idle GPU, so cleanup after a refusal does not fail on the processes that
+  caused it. `run.sh` stops at the next poll and prints the refusal reason.
+- Ownership is kept through collection. Neither the remote finish path nor
+  `session.py down` removes the marker any more; `run.sh` releases it only
+  after collecting, by purge (marker removed after the session root) or, with
+  `--keep`, by the new `remote.sh release`. Release removes the marker only
+  when it names this session. A second session therefore cannot start and
+  archive a completion record before the first runner has collected it, which
+  is why the fix withdrawn from #461 (release at refusal) was unsound. If
+  collection fails, the marker stays until `run.sh --local --purge-only` (or
+  the same target with `--purge-only`), as before.
+- `session.py begin` also archives a previous attempt's `refusal.json`.
+
+Tests: the new `scripts/live/v020/test_refusal_completion.py` (busy GPU and
+failed query each write a refused completion record, export it and keep the
+marker; release ends ownership only for this session; `down` alone keeps the
+marker; `begin` archives a refusal) fails before the change (3 failures,
+3 errors) and passes after; all 184 tests under `scripts/live/v020` pass with
+a fake `nvidia-smi`, without a GPU. CPU and Fake-engine tests are not
+qualification; the harness change still needs a live session on a host with a
+busy GPU to confirm the refusal path end to end.
+
+## Register source-built llama.cpp from its install prefix — 2026-12-10 (branch `fix/register-source-built-llamacpp`)
+
+Fixes the two faults found during the 2026-12-10 live check of
+`engine install` on a llama.cpp source build (ADR 0029 §2, ADR 0044 §5):
+
+- **Install prefix resolution (`capyctl-agent`).** `engines::resolve` now
+  accepts a non-Python CMake install prefix `<prefix>` whose real `bin`
+  directory holds `llama-server` (matching the `<op>/prefix` path
+  `engine install status` prints in `registration_command`), resolving it to
+  `<prefix>/bin/llama-server` without traversing a symlinked `bin` directory or
+  following a symlinked binary. Python environments are still resolved as
+  Python environments, and fingerprinting already covers `<prefix>/lib`.
+- **Installed shared-library RPATH (`capyctl-config`).** The CMake configure
+  plan now passes `-DCMAKE_INSTALL_LIBDIR=lib` and
+  `-DCMAKE_INSTALL_RPATH=$ORIGIN/../lib`, so an installed
+  `<prefix>/bin/llama-server` and its shared libraries in `<prefix>/lib`
+  (including `libllama-server-impl.so`) load under the cleared environment
+  used by `engine add`'s version check and by engine launches, on both `lib`
+  and `lib64` distributions.
+- **Documentation.** Updated [ADR 0029](../design/adr/0029-llamacpp-engine.md),
+  the [engines guide](../guide/engines.md#llamacpp) and the
+  [error codes reference](../guide/errors.md).
+
+Tests, each failing before the change and passing after:
+
+- `a_llama_server_install_prefix_resolves` in `crates/capyctl-agent/tests/engines.rs`
+  (resolving `<prefix>`, refusing symlinked `bin/llama-server` and symlinked
+  `bin/`, and keeping Python environments treated as Python environments);
+- `add_registers_llamacpp_from_its_install_prefix` in
+  `crates/capyctl-cli/tests/engine_cli.rs` (end-to-end `engine add <prefix>`
+  recording `<prefix>/bin/llama-server` and fingerprinting both `bin` and
+  `lib`);
+- `non_python_backends_have_closed_distinct_plans` in
+  `crates/capyctl-config/tests/engine_install.rs` (asserting
+  `-DCMAKE_INSTALL_LIBDIR=lib` and `-DCMAKE_INSTALL_RPATH=$ORIGIN/../lib` in
+  the CMake configure invocation).
+
+CPU and Fake-engine tests are not qualification. Live check still owed: run a
+full `capyctl engine install` on the llama.cpp source example, register the
+printed `<op>/prefix` directly with `capyctl engine add`, and serve a request
+from that registered profile.
+
+## Installation job settings three ways — 2026-12-09 (branch `feat/install-settings-three-ways`)
+
+Owner rule 2026-09-25 (every setting as YAML, flag and variable; flag >
+environment > YAML > default) applied to the three installation job settings
+of ADR 0044, which had only their variables. ADR 0044 gains a dated amendment.
+
+- **Settings.** `engine_install.python.version`,
+  `engine_install.python.executable` and `engine_install.tool_directories` in
+  a host document (under `host:` in a standalone document);
+  `--install-python-version`, `--install-python-executable` and
+  `--install-tool-directories` on `start host` and `start standalone`; the
+  `CAPYCTL_INSTALL_*` variables unchanged. They are named settings, so `--set`,
+  `CAPYCTL_SET__…` and `capyctl config show` know them.
+- **One resolver.** `capyctl_config::install_settings` resolves each setting
+  on its own, through the layers the model settings already use, for a host
+  and for standalone alike. The resolved block is written into the host
+  document, kept across a live reload, and accepted but unused when a
+  deployment is resolved. The installation service takes the resolved values
+  and no longer reads the process environment for them.
+- **Failure behavior kept.** The role carries the values as written. Each
+  installation request checks them and refuses with the codes it had
+  (`python_unavailable` for one Python setting without the other or a relative
+  path; the plan's refusal for a bad tool directory). Only a block of the
+  wrong shape refuses the start.
+- **Empty is unset.** An empty `CAPYCTL_INSTALL_TOOL_DIRECTORIES` used to be
+  read as one empty directory, which every installation plan refused; it now
+  means the default, as an empty flag or an empty YAML list does.
+- **Local preview.** `capyctl engine install --file F --preview` takes
+  `--python-version` and `--python-executable`, ahead of the two Python
+  variables. They are refused with `--host` or `--confirm`.
+
+Tests, each failing before the change: precedence, empty values, carried
+wrong values and the published block (`install_settings`, `model_settings`,
+`setting_overrides` and `engine_settings` unit tests and
+`tests/install_settings.rs` in `capyctl-config`, the last of which parses the
+YAML example of the settings guide); the installation service using the
+resolved values, an environment-only role and the request refusals
+(`service_tests.rs`); the flags, the local preview, a host's load and a
+standalone role's own preview through the management API (`capyctl-cli`). The
+existing environment-only round trip through a standalone role still passes.
+
+## Live check, 2026-12-10
+
+One x86-64 laptop with a discrete 16 GB GPU, the release build of commit
+`c0778b34` (`0.4.0-dev`), every role in a private run directory with its own
+`XDG_DATA_HOME`. No `CAPYCTL_INSTALL_*` variable was set unless stated.
+`memory_enforcement` was `bounded_parallelism_only` throughout.
+
+- **Document, standalone.** `host.engine_install` named Python 3.12.13, its
+  interpreter and three tool directories; `capyctl config show` listed the
+  three as `yaml`. The role's preview of the `vllm==0.35.0` example used that
+  interpreter. The confirmed job ended `installed`: 201 packages, 99,110
+  manifest entries, 14.3 GB, and a `pyvenv.cfg` whose home is the named
+  interpreter. Registered with `engine add`, it started Qwen3-4B at 16,384
+  tokens (startup 13.2 GiB) and answered one authenticated chat completion:
+  `READY`, `stop`, request `01M9GC99BQ7JWH5M99YM3XJ0A7`.
+- **Flags, host.** A host joined to a server on the same machine. Its
+  document named 3.12.3 and `/bin`, its environment 3.11.16 and `/usr/bin`,
+  its flags 3.12.13 and `/usr/bin:/bin`. `config show` listed the
+  environment's values as `env`; the preview through the server showed the
+  flags' values, and the confirmed job ended `installed` with the same counts
+  and the 3.12.13 interpreter.
+- **Tool directories, source build.** CMake 4.5.1 was in neither `/usr/bin`
+  nor `/bin`. With its directory in the document's list, the llama.cpp source
+  example (its `cmake` version set to 4.5.1) fetched its source and ran that
+  CMake, which stopped at `No CMAKE_CUDA_COMPILER could be found`: `nvcc` was
+  in no listed directory. After a restart with `--install-tool-directories` adding the
+  toolkit's `bin` (the flag over the document's list, the interpreter still
+  from the document), the job ended `installed` in about 40 minutes (CUDA
+  toolkit 13.5, 1.6 GB).
+- **Removal.** `engine uninstall` removed all four operations (113,262
+  entries and 14.0 GB for each vLLM environment); each record showed
+  `disk_bytes: 0` and the run directory was deleted.
+
+Found on the way, not part of this change and not fixed here: the source
+build's result could not be registered. `engine add` refused the `prefix`
+directory that status names (`engine_unsupported`: no `llama-server` at its
+top level), and `prefix/bin/llama-server` failed the version check because it
+does not find `libllama-server-impl.so` in `prefix/lib`. No request was served
+from the source build.
+
+Not checked live: a role that states the settings only through its
+environment (unchanged behavior, covered by the tests), strict mode, a
+delegated cgroup, aarch64, and a reload. One machine on one date is not
+general qualification, and CPU and Fake-engine tests are not qualification.
+
+## 0.3.1 is published; its notes and runbook entries are on `main` — 2026-12-09 (branch `docs/release-notes-0.3.1-to-main`)
+
+0.3.1, a documentation patch for the 0.3 line, was published on 2026-12-09
+from `release/0.3` (tag `v0.3.1`, commit `b61440da`). It carries the guides
+for the 0.3.0 features (#451, backported as #453) so that the published
+guides, which are built from a release's tag, show them.
+
+- **On `main`.** The 0.3.1 notes
+  ([release-notes-0.3.1.md](../operations/release-notes-0.3.1.md)) and the
+  runbook entries below are taken from the release branch unchanged. The two
+  change files they came from, `feature-guides-0.3.0.md` and
+  `opencode-live-check.md`, are removed from `main`, so assembling the next
+  minor does not present them as new or repeat their entries. `AGENTS.md`
+  names 0.3.1 as the latest release, and the guide index, the sample output
+  that names a version, the upgrade example and the installer's usage comment
+  show 0.3.1.
+- **Build and packaging.** The Release build workflow built both
+  architectures from `b61440da`. `CAPYCTL_VERIFY_STRICT=1
+  scripts/verify-packaging.sh` passed on an `x86_64` machine and on an
+  `aarch64` GB10 host (CPU only), each with 26 checks, no `FAIL` and no
+  `SKIP`, 120 installer checks, and a glibc floor of 2.34 in `BUILDINFO`.
+- **Release install check (`releasing.md` step 5).** The 0.3.1 runbook entry
+  below was written before this check and says it was still to run. It ran on
+  the draft: on one `aarch64` GB10 unified-memory host, the draft's archive
+  (`sha256:95061c81…78ca`) was installed with `install.sh` into a private
+  prefix with its own state and model directory. The host's existing
+  llama.cpp build (`0.7.0+620d222`) was registered with `capyctl engine add`;
+  no engine environment was created or changed. A Qwen3-4B Q4_K_M deployment
+  (GGUF, `sha256:7485fe6f…fdf5`, 40,960 tokens of context) reached Ready
+  (startup 17.2 GiB) and an authenticated `/v1/chat/completions` request
+  returned the expected word with finish reason `stop` (request
+  `01M9EVPPJXH2W50S9VTMFG5JBE`). The owner authorized stopping that host's
+  serving software for the check; it was stopped once, for about five
+  minutes, and was serving again afterwards. The run directory was removed.
+  This is one request on one engine, one model and one host. The `x86_64`
+  0.3.1 archive has its packaging checks and an install from the public
+  installer, but no native-engine request of its own.
+- **Site.** After publishing, the site workflow ran from `main`; the
+  published tag is `v0.3.1` and the released guides show the new sections.
+
+This change is documentation only: no code, version, tag or release changes
+on `main`. CPU and Fake-engine tests are not qualification.
+
+## `main` moves to 0.4.0-dev — 2026-12-09 (branch `build/0.4.0-dev`)
+
+0.3.0 was published on 2026-12-09 from commit `75da757c`, and `release/0.3`
+starts at that tag. `main` still built as `0.3.0`, so a development build was
+indistinguishable from the release by its version.
+
+- **Version.** The workspace version in `Cargo.toml`, `Cargo.lock`,
+  `web/package.json` and `web/package-lock.json` is now `0.4.0-dev`.
+  `capyctl version` on a build from `main` prints the prerelease line and
+  reports `"prerelease": true`.
+- **Working agreement.** The "Current phase" paragraph of `AGENTS.md` names
+  0.3.0 as the latest release, `release/0.3` as its branch and 0.4.0 as the
+  work on `main`.
+
+No behavior changes. CPU and Fake-engine tests are not qualification.
+
 ## SGLang 1.0.0 verified — 2026-12-10 (branch `live/certify-sglang100`)
 
 Owner decision 2026-12-10: SGLang 1.0.0 enters `VERIFIED` for chat with deep
