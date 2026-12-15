@@ -96,6 +96,7 @@ impl capyctl_controller::LifecyclePort for Authority {
             api: self.api,
             field_types: Vec::new(),
             inputs: Vec::new(),
+            video_inputs: Vec::new(),
         }])
     }
     fn deployment_api(&self, deployment: &str) -> Result<DeploymentApi, LifecycleFault> {

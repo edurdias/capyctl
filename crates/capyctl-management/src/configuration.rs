@@ -1107,6 +1107,8 @@ fn registry_targets(
     let embeddings = api == capyctl_config::effective::DeploymentApi::Embeddings;
     // ADR 0041 §1: an extraction custom engine needs both host capabilities.
     let extractions = api == capyctl_config::effective::DeploymentApi::Extractions;
+    // ADR 0053 §2: a video custom engine needs `videos_v1` and `custom_engines`.
+    let videos = api == capyctl_config::effective::DeploymentApi::Videos;
     let spec = capyctl_config::instances::parse_instance_spec(&config)?;
     let group = spec.group.as_ref();
     let allowed: Vec<String> = match &spec.placement.hosts {
@@ -1254,7 +1256,7 @@ fn registry_targets(
                 && published(name)["line"].as_str()
                     == Some(capyctl_config::tensorfold_native::TensorfoldLine::Native.name())
         });
-        if decisions || embeddings || extractions || custom || native {
+        if decisions || embeddings || extractions || videos || custom || native {
             let declared: std::collections::BTreeSet<String> = store
                 .host_version(&publication.host_id)
                 .map_err(|_| ConfigurationFailure::Internal)?
@@ -1292,7 +1294,18 @@ fn registry_targets(
                         })
                 })
                 .or_else(|| {
-                    (custom || extractions)
+                    videos
+                        .then(|| capyctl_protocol::capabilities::videos_refusal(&declared))
+                        .flatten()
+                        .map(|code| {
+                            let detail = format!(
+                                "{code}: host `{selector}` cannot serve video generation models; upgrade its agent"
+                            );
+                            (code, "api", detail)
+                        })
+                })
+                .or_else(|| {
+                    (custom || extractions || videos)
                         .then(|| capyctl_protocol::capabilities::custom_engines_refusal(&declared))
                         .flatten()
                         .map(|code| {

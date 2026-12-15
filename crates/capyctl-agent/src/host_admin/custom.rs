@@ -301,6 +301,11 @@ async fn prepare(
         out["field_types"] = json!(types);
         out["inputs"] = json!(manifest.extraction_inputs());
     }
+    // ADR 0053 §3: declared video input modalities and concurrency bound.
+    if manifest.api == capyctl_config::effective::DeploymentApi::Videos {
+        out["inputs"] = json!(manifest.video_inputs());
+        out["max_concurrent_jobs"] = json!(manifest.max_concurrent_jobs());
+    }
     // ADR 0031 §8: the approval is this summary.
     let mut summary = format!(
         "custom engine {name}\n  executable:   {}\n  arguments:    {}\n  api:          {}\n  version:      {}\n  environment:  {}\n  approved env: {}\n  pinned root:  {}\n  interpreter:  {}\n  installation: {installation}\n  idle signal:  {}\n  engine key:   {}\n  drift:        {}\n",
@@ -328,6 +333,18 @@ async fn prepare(
             .map(|input| input.name())
             .collect();
         summary.push_str(&format!("  inputs:       {}\n", inputs.join(", ")));
+    }
+    if manifest.api == capyctl_config::effective::DeploymentApi::Videos {
+        let inputs: Vec<&str> = manifest
+            .video_inputs()
+            .iter()
+            .map(|input| input.name())
+            .collect();
+        summary.push_str(&format!("  inputs:       {}\n", inputs.join(", ")));
+        summary.push_str(&format!(
+            "  concurrency:  {}\n",
+            manifest.max_concurrent_jobs()
+        ));
     }
     // ADR 0031 §7: a key in the argument vector is readable by every local user.
     if manifest.api_key_in_args() {

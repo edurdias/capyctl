@@ -27,12 +27,17 @@ pub mod engine_metrics;
 pub mod timing;
 // ADR 0037 §§2, 3: one request's spans.
 pub(crate) mod trace;
+// ADR 0053: asynchronous video generation (`/v1/videos`), request parsing,
+// private artifact staging, and SSRF-hardened callbacks.
+pub mod video_callbacks;
+pub mod video_request;
+pub mod videos;
 
 pub use switch::WakeJoin;
 
 use std::sync::Arc;
 
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
@@ -74,10 +79,24 @@ pub struct RouterDeps {
 #[derive(Clone)]
 struct AppState {
     deps: RouterDeps,
+    videos: Option<Arc<videos::VideoService>>,
 }
 
 pub fn serve_router(deps: RouterDeps) -> axum::Router {
-    let state = AppState { deps };
+    serve_router_inner(deps, None)
+}
+
+/// Build the inference router with ADR 0053 asynchronous video generation
+/// (`/v1/videos*`) enabled and backed by `video_service`.
+pub fn serve_router_with_videos(
+    deps: RouterDeps,
+    video_service: Arc<videos::VideoService>,
+) -> axum::Router {
+    serve_router_inner(deps, Some(video_service))
+}
+
+fn serve_router_inner(deps: RouterDeps, videos: Option<Arc<videos::VideoService>>) -> axum::Router {
+    let state = AppState { deps, videos };
     axum::Router::new()
         .route("/v1/models", get(list_models))
         .route("/v1/chat/completions", post(chat_completions))
@@ -85,6 +104,13 @@ pub fn serve_router(deps: RouterDeps) -> axum::Router {
         .route("/v1/systemone", post(systemone))
         // ADR 0036 §3: embedding requests, for `api: embeddings` deployments.
         .route("/v1/embeddings", post(embeddings_handler))
+        // ADR 0053 §6: asynchronous video generation endpoints.
+        .route("/v1/videos", post(videos_create_handler))
+        .route(
+            "/v1/videos/{id}",
+            get(videos_get_handler).delete(videos_delete_handler),
+        )
+        .route("/v1/videos/{id}/content", get(videos_content_handler))
         .layer(axum::middleware::map_response(retry_after))
         .with_state(state)
 }
@@ -92,18 +118,25 @@ pub fn serve_router(deps: RouterDeps) -> axum::Router {
 /// SPEC §13.3, T37: the inference key is compared in constant time, and the
 /// `Bearer` scheme is matched case-insensitively (RFC 9110 §11.1).
 fn authorized(headers: &HeaderMap, deps: &RouterDeps) -> bool {
+    authorize_identity(headers, deps).is_some()
+}
+
+/// Authenticate the caller in constant time and return `Some(owner_key_id)`
+/// (`Some(None)` when inference auth is disabled; `Some(Some(id))` when a named
+/// key matched; `None` when unauthorized).
+pub(crate) fn authorize_identity(headers: &HeaderMap, deps: &RouterDeps) -> Option<Option<String>> {
     match &deps.inference_keys {
         // Design §9: the operator may disable the inference listener's key
         // check. ADR 0040 §12: management also uses a separate keyless
         // instance, reachable only through its session authorization.
-        None => true,
+        None => Some(None),
         Some(expected) => headers
             .get(axum::http::header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.split_once(' '))
             .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
-            .map(|(_, key)| expected.accepts(key.trim_start()))
-            .unwrap_or(false),
+            .and_then(|(_, key)| expected.identify(key.trim_start()))
+            .map(Some),
     }
 }
 
@@ -173,6 +206,10 @@ async fn list_models(
             if route.api == capyctl_config::effective::DeploymentApi::Extractions {
                 entry["capyctl"]["field_types"] = serde_json::json!(route.field_types);
                 entry["capyctl"]["inputs"] = serde_json::json!(route.inputs);
+            }
+            // ADR 0053 §3: video deployments expose their declared input modalities.
+            if route.api == capyctl_config::effective::DeploymentApi::Videos {
+                entry["capyctl"]["inputs"] = serde_json::json!(route.video_inputs);
             }
             entry
         })
@@ -534,4 +571,70 @@ fn with_timing(
         }
     }
     response
+}
+
+fn require_video_service(
+    state: &AppState,
+) -> Result<&Arc<videos::VideoService>, (StatusCode, Json<serde_json::Value>)> {
+    state.videos.as_ref().ok_or_else(|| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "code": "video_service_unavailable",
+                "message": "asynchronous video generation service is not configured on this router"
+            })),
+        )
+    })
+}
+
+async fn videos_create_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: axum::body::Body,
+) -> axum::response::Response {
+    let ids = Arc::new(request_id::RequestIds::read(&headers));
+    let outcome = match require_video_service(&state) {
+        Ok(service) => videos::create_video(&state.deps, service, &headers, body).await,
+        Err(err) => Err(err),
+    };
+    ids.stamp(outcome)
+}
+
+async fn videos_get_handler(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> axum::response::Response {
+    let ids = Arc::new(request_id::RequestIds::read(&headers));
+    let outcome = match require_video_service(&state) {
+        Ok(service) => videos::get_video(&state.deps, service, &headers, &id).await,
+        Err(err) => Err(err),
+    };
+    ids.stamp(outcome)
+}
+
+async fn videos_content_handler(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> axum::response::Response {
+    let ids = Arc::new(request_id::RequestIds::read(&headers));
+    let outcome = match require_video_service(&state) {
+        Ok(service) => videos::get_video_content(&state.deps, service, &headers, &id).await,
+        Err(err) => Err(err),
+    };
+    ids.stamp(outcome)
+}
+
+async fn videos_delete_handler(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> axum::response::Response {
+    let ids = Arc::new(request_id::RequestIds::read(&headers));
+    let outcome = match require_video_service(&state) {
+        Ok(service) => videos::delete_video(&state.deps, service, &headers, &id).await,
+        Err(err) => Err(err),
+    };
+    ids.stamp(outcome)
 }

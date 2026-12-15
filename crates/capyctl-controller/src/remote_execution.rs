@@ -49,6 +49,9 @@ pub struct RemoteLaunchBinding {
     /// ADR 0041 §§2, 4: the extraction launch's frozen declaration; empty for
     /// every other API. This declaration also selects its canary.
     pub extraction_types: Vec<capyctl_config::extractions::FieldType>,
+    /// ADR 0053 §2: the launch serves asynchronous video generation (`api: videos`);
+    /// its launch requires the host's `videos_v1` and `custom_engines` capabilities.
+    pub videos: bool,
     /// ADR 0031 §9: the launch runs a custom engine. Every command of it then
     /// needs the host's `custom_engines`; a host without it is refused typed
     /// before anything is sent.
@@ -78,6 +81,8 @@ impl RemoteLaunchBinding {
         use capyctl_config::effective::DeploymentApi;
         if !self.extraction_types.is_empty() {
             DeploymentApi::Extractions
+        } else if self.videos {
+            DeploymentApi::Videos
         } else if self.decisions {
             DeploymentApi::Decisions
         } else if self.embeddings {
@@ -86,7 +91,7 @@ impl RemoteLaunchBinding {
             DeploymentApi::Chat
         }
     }
-    /// ADR 0030 §1, ADR 0036 §1, ADR 0041 §1: gate every launch and
+    /// ADR 0030 §1, ADR 0036 §1, ADR 0041 §1, ADR 0053 §2: gate every launch and
     /// residency command on its frozen API and custom-engine declaration.
     fn api_needs(&self, needs: &mut Vec<&'static str>) {
         if self.decisions {
@@ -97,6 +102,9 @@ impl RemoteLaunchBinding {
         }
         if !self.extraction_types.is_empty() {
             needs.push(capabilities::EXTRACTIONS);
+        }
+        if self.videos {
+            needs.push(capabilities::VIDEOS);
         }
         if self.custom_engine {
             needs.push(capabilities::CUSTOM_ENGINES);
@@ -1006,6 +1014,9 @@ impl EngineAdapter for RemoteEngine {
                     ));
                 }
             }
+            // ADR 0053 §4: video deployments are restart-only and never run a
+            // synthetic wake canary probe.
+            DeploymentApi::Videos => return Err(RuntimeError::Unsupported),
             DeploymentApi::Chat => {
                 if !self
                     .sessions
@@ -1153,6 +1164,7 @@ fn canary_evidence(
             .map(CanaryEvidence::Extraction)
             .map_err(|_| malformed())
         }
+        DeploymentApi::Videos => Err(RuntimeError::Unsupported),
         DeploymentApi::Chat => {
             if result.probe_tokens.is_empty() && result.probe_text.is_empty() {
                 return Err(RuntimeError::Uncertain(
@@ -1775,6 +1787,9 @@ fn remote_launch(
             })
             .and_then(|custom| custom.manifest.field_types.clone())
             .unwrap_or_default(),
+        // ADR 0053 §2: a video generation launch goes only to a host that
+        // declared `videos_v1` and `custom_engines`.
+        videos: work.effective().api == capyctl_config::effective::DeploymentApi::Videos,
         // ADR 0031 §9: a custom engine's launch goes only to a host
         // that declared it.
         custom_engine: work.effective().profile.engine
@@ -2077,6 +2092,7 @@ mod tests {
             decisions: false,
             embeddings: false,
             extraction_types: Vec::new(),
+            videos: false,
             custom_engine: false,
             lmcache_required: false,
             retention_zero: false,

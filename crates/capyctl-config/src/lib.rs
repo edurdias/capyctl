@@ -13,6 +13,8 @@ pub mod decisions;
 pub mod drafters;
 pub mod embeddings;
 pub mod extractions;
+// ADR 0053: custom-only asynchronous video generation (`api: videos`).
+pub mod videos;
 // Owner decision 2026-09-25 (ADR 0014 amendment): the minimal deployment file
 // and the defaults that complete it, shared by every role.
 pub mod deployment_defaults;

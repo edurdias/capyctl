@@ -219,6 +219,40 @@ impl IdleSignal {
     }
 }
 
+/// ADR 0041 §2, ADR 0053 §2: manifest input kinds across extraction and video
+/// custom engines. Declaration order preserves canonical ordering for both APIs
+/// (`[text, image, pdf]` for extractions; `[text, image, audio, video]` for videos).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ManifestInputKind {
+    Text,
+    Image,
+    Pdf,
+    Audio,
+    Video,
+}
+
+impl ManifestInputKind {
+    pub fn as_extraction(self) -> Option<crate::extractions::InputKind> {
+        match self {
+            Self::Text => Some(crate::extractions::InputKind::Text),
+            Self::Image => Some(crate::extractions::InputKind::Image),
+            Self::Pdf => Some(crate::extractions::InputKind::Pdf),
+            Self::Audio | Self::Video => None,
+        }
+    }
+
+    pub fn as_video(self) -> Option<crate::videos::VideoInputKind> {
+        match self {
+            Self::Text => Some(crate::videos::VideoInputKind::Text),
+            Self::Image => Some(crate::videos::VideoInputKind::Image),
+            Self::Audio => Some(crate::videos::VideoInputKind::Audio),
+            Self::Video => Some(crate::videos::VideoInputKind::Video),
+            Self::Pdf => None,
+        }
+    }
+}
+
 /// ADR 0031 §2: the manifest, closed. It is copied into the profile as it
 /// validated; its digest ([`CustomManifest::digest`]) names it in the profile
 /// and in the recipe fingerprint.
@@ -235,13 +269,14 @@ pub struct CustomManifest {
         deserialize_with = "deserialize_field_types"
     )]
     pub field_types: Option<Vec<crate::extractions::FieldType>>,
-    /// ADR 0041 §2: omission preserves existing manifests and accepts all inputs.
+    /// ADR 0041 §2, ADR 0053 §2: omission preserves existing extraction manifests
+    /// (accepting all extraction inputs); required non-empty for `api: videos`.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_inputs"
     )]
-    pub inputs: Option<Vec<crate::extractions::InputKind>>,
+    pub inputs: Option<Vec<ManifestInputKind>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -251,6 +286,10 @@ pub struct CustomManifest {
     pub env: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub health: Option<String>,
+    /// ADR 0053 §2: concurrent video jobs allowed on one instance (default 1).
+    /// Absent for non-video APIs so existing manifest digests are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrent_jobs: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle: Option<IdleSignal>,
 }
@@ -299,21 +338,44 @@ fn deserialize_field_types<'de, D: serde::Deserializer<'de>>(
 
 fn deserialize_inputs<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<Option<Vec<crate::extractions::InputKind>>, D::Error> {
-    let mut inputs = Vec::<crate::extractions::InputKind>::deserialize(deserializer)?;
+) -> Result<Option<Vec<ManifestInputKind>>, D::Error> {
+    let mut inputs = Vec::<ManifestInputKind>::deserialize(deserializer)?;
     inputs.sort_unstable();
     Ok(Some(inputs))
 }
 
 impl CustomManifest {
     /// ADR 0041 §2: old frozen manifests retain their accepted source kinds.
-    pub fn extraction_inputs(&self) -> &[crate::extractions::InputKind] {
+    pub fn extraction_inputs(&self) -> Vec<crate::extractions::InputKind> {
         if self.api != DeploymentApi::Extractions {
-            return &[];
+            return Vec::new();
+        }
+        match &self.inputs {
+            Some(inputs) => inputs
+                .iter()
+                .filter_map(|kind| kind.as_extraction())
+                .collect(),
+            None => crate::extractions::InputKind::ALL.to_vec(),
+        }
+    }
+
+    /// ADR 0053 §2: declared video input kinds in canonical order.
+    pub fn video_inputs(&self) -> Vec<crate::videos::VideoInputKind> {
+        if self.api != DeploymentApi::Videos {
+            return Vec::new();
         }
         self.inputs
             .as_deref()
-            .unwrap_or(&crate::extractions::InputKind::ALL)
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(|kind| kind.as_video())
+            .collect()
+    }
+
+    /// ADR 0053 §2: effective concurrent job limit for a video custom engine.
+    pub fn max_concurrent_jobs(&self) -> u32 {
+        self.max_concurrent_jobs
+            .unwrap_or(crate::videos::DEFAULT_MAX_CONCURRENT_JOBS)
     }
 
     /// ADR 0031 §2: read a manifest file's text: YAML (duplicate keys
@@ -388,22 +450,72 @@ impl CustomManifest {
             }
             (_, None) => {}
         }
-        if let Some(inputs) = &self.inputs {
-            if self.api != DeploymentApi::Extractions {
+        match (self.api, &self.inputs) {
+            (DeploymentApi::Extractions, Some(inputs)) => {
+                if inputs.is_empty()
+                    || inputs
+                        .iter()
+                        .enumerate()
+                        .any(|(index, input)| inputs[..index].contains(input))
+                {
+                    return Err(ManifestError::invalid(
+                        "`inputs` must contain non-empty, distinct input kinds",
+                    ));
+                }
+                if inputs.iter().any(|input| input.as_extraction().is_none()) {
+                    return Err(ManifestError::invalid(
+                        "`inputs` with api: extractions only accepts text, image and pdf",
+                    ));
+                }
+            }
+            (DeploymentApi::Extractions, None) => {}
+            // ADR 0053 §2: `inputs` is required and closed to [text, image, audio, video].
+            (DeploymentApi::Videos, Some(inputs)) => {
+                if inputs.is_empty()
+                    || inputs
+                        .iter()
+                        .enumerate()
+                        .any(|(index, input)| inputs[..index].contains(input))
+                {
+                    return Err(ManifestError::invalid(
+                        "`inputs` must contain non-empty, distinct input kinds",
+                    ));
+                }
+                if inputs.iter().any(|input| input.as_video().is_none()) {
+                    return Err(ManifestError::invalid(
+                        "`inputs` with api: videos only accepts text, image, audio and video",
+                    ));
+                }
+            }
+            (DeploymentApi::Videos, None) => {
                 return Err(ManifestError::invalid(
-                    "`inputs` is only accepted with api: extractions",
+                    "`inputs` is required and non-empty with api: videos",
                 ));
             }
-            if inputs.is_empty()
-                || inputs
-                    .iter()
-                    .enumerate()
-                    .any(|(index, input)| inputs[..index].contains(input))
-            {
+            (_, Some(_)) => {
                 return Err(ManifestError::invalid(
-                    "`inputs` must contain non-empty, distinct input kinds",
+                    "`inputs` is only accepted with api: extractions or api: videos",
                 ));
             }
+            (_, None) => {}
+        }
+        // ADR 0053 §2: `max_concurrent_jobs` belongs only to api: videos.
+        match (self.api, self.max_concurrent_jobs) {
+            (DeploymentApi::Videos, Some(limit)) => {
+                if !(1..=crate::videos::MAX_CONCURRENT_JOBS_LIMIT).contains(&limit) {
+                    return Err(ManifestError::invalid(format!(
+                        "`max_concurrent_jobs` must be between 1 and {}",
+                        crate::videos::MAX_CONCURRENT_JOBS_LIMIT
+                    )));
+                }
+            }
+            (DeploymentApi::Videos, None) => {}
+            (_, Some(_)) => {
+                return Err(ManifestError::invalid(
+                    "`max_concurrent_jobs` is only accepted with api: videos",
+                ));
+            }
+            (_, None) => {}
         }
         if let Some(version) = &self.version {
             if version.trim().is_empty()
@@ -473,6 +585,12 @@ impl CustomManifest {
         }
         if let Some(health) = &self.health {
             loopback_path("health", health)?;
+        } else if self.api == DeploymentApi::Videos {
+            // ADR 0053 §2, §4: video deployments require a loopback health path
+            // because startup cannot run a multi-minute render probe.
+            return Err(ManifestError::invalid(
+                "`health` is required with api: videos",
+            ));
         }
         if let Some(idle) = &self.idle {
             loopback_path("idle.url", &idle.url)?;

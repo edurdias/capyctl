@@ -404,6 +404,13 @@ impl Attempt {
             crate::endpoint::Endpoint::Decisions => InferenceKind::Decision,
             crate::endpoint::Endpoint::Extractions => InferenceKind::Extraction,
             crate::endpoint::Endpoint::Embeddings => InferenceKind::Embedding,
+            crate::endpoint::Endpoint::Videos => {
+                self.settle(LeaseEnd::NotAccepted).await;
+                return Err(crate::chat::refusal(
+                    "api_mismatch",
+                    "video requests must use POST /v1/videos",
+                ));
+            }
         };
         if let Err(error) = self.forward.check_request_body(body, kind) {
             self.settle(LeaseEnd::NotAccepted).await;

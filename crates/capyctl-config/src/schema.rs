@@ -496,6 +496,8 @@ pub fn schema(kind: ConfigKind) -> &'static KindSchema {
         ("args", FieldSpec::Seq(&SCALAR)),
         ("env", FieldSpec::MapOf(&SCALAR)),
         ("health", SCALAR),
+        // ADR 0053 §2: concurrency bound per video custom-engine instance.
+        ("max_concurrent_jobs", SCALAR),
         (
             "idle",
             FieldSpec::Struct(&[

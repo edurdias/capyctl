@@ -398,6 +398,9 @@ impl LocalReadiness {
                         format!("the engine did not answer the embedding probe: {error}")
                     })?;
             }
+            // ADR 0053 §4: video manifests require `health`, which already
+            // answered 200 in `check_readiness`; no synthetic render probe.
+            DeploymentApi::Videos => {}
             DeploymentApi::Chat => {
                 let body = serde_json::json!({
                     "model": target.served,
@@ -525,6 +528,7 @@ impl LocalReadiness {
                         DeploymentApi::Decisions => "fixed decision",
                         DeploymentApi::Embeddings => "fixed embedding",
                         DeploymentApi::Extractions => "fixed extraction",
+                        DeploymentApi::Videos => "video health",
                     },
                     target.served,
                 ),
@@ -539,6 +543,10 @@ impl LocalReadiness {
                         // ADR 0041 §1: native engines do not serve extractions.
                         DeploymentApi::Extractions =>
                             return Err("capability_missing:extractions".into()),
+                        // ADR 0053 §2: native engines do not serve video generation.
+                        DeploymentApi::Videos => {
+                            return Err(capyctl_config::videos::CAPABILITY_MISSING.into());
+                        }
                     },
                     if target.several_gpus || target.tensorfold_native {
                         "; every owned listener is on loopback"
@@ -604,6 +612,10 @@ impl LocalReadiness {
             // ADR 0041 §1: native engines cannot prove extraction readiness.
             DeploymentApi::Extractions => {
                 return Err("capability_missing:extractions".into());
+            }
+            // ADR 0053 §2: native engines cannot prove video readiness.
+            DeploymentApi::Videos => {
+                return Err(capyctl_config::videos::CAPABILITY_MISSING.into());
             }
             DeploymentApi::Chat => {}
             DeploymentApi::Decisions => {
@@ -1285,7 +1297,7 @@ mod tests {
                 capyctl_adapters::extraction_probe::request(
                     "served",
                     &[FieldType::Number],
-                    custom.manifest.extraction_inputs()
+                    &custom.manifest.extraction_inputs()
                 )
             );
         }

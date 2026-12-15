@@ -49,6 +49,10 @@ pub mod snapshot;
 pub mod switch_state;
 // ADR 0040 §§4, 5, 7: browser sessions and one-time sign-in links.
 pub mod ui_sessions;
+// ADR 0053 §6: private bounded disk staging for completed video artifacts.
+pub mod video_artifacts;
+// ADR 0053 §§5–7: durable video generation jobs and quota reservations.
+pub mod video_jobs;
 // Owner decision 2026-10-09: single-launch wake canary references.
 pub mod wake_canary;
 // SPEC §6.3 (W6): `delete deployment` after verified cleanup, leaving a tombstone.

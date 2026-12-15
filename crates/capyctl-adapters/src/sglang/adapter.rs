@@ -755,7 +755,9 @@ impl SglangAdapter {
                             .await
                             .map_err(|_| uncertain())?;
                     }
-                    DeploymentApi::Extractions => return Err(RuntimeError::Unsupported),
+                    DeploymentApi::Extractions | DeploymentApi::Videos => {
+                        return Err(RuntimeError::Unsupported)
+                    }
                     DeploymentApi::Chat => http.execute(command.action, timeout).await?,
                 }
             } else {
@@ -1012,7 +1014,7 @@ impl EngineAdapter for SglangAdapter {
                     ))),
                 }
             }
-            DeploymentApi::Extractions => Err(RuntimeError::Unsupported),
+            DeploymentApi::Extractions | DeploymentApi::Videos => Err(RuntimeError::Unsupported),
             DeploymentApi::Chat => {
                 match ChatForward::complete_probe(self, "", max_tokens, bound).await {
                     Ok(answer) => Ok(CanaryAnswer {

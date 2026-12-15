@@ -370,6 +370,7 @@ pub enum DeploymentApi {
     Decisions,
     Embeddings,
     Extractions,
+    Videos,
 }
 
 impl DeploymentApi {
@@ -386,6 +387,7 @@ impl DeploymentApi {
             Self::Decisions => "decisions",
             Self::Embeddings => "embeddings",
             Self::Extractions => "extractions",
+            Self::Videos => "videos",
         }
     }
 }
@@ -1806,6 +1808,7 @@ fn resolve_with(
         }
         DeploymentApi::Embeddings => crate::embeddings::check_engine(raw_profile.engine)?,
         DeploymentApi::Extractions => crate::extractions::check_engine(raw_profile.engine)?,
+        DeploymentApi::Videos => crate::videos::check_engine(raw_profile.engine)?,
         DeploymentApi::Chat => {}
     }
     // ADR 0035 §1, §10: the engine's local multi-GPU mode, from its support
@@ -2108,6 +2111,10 @@ fn resolve_with(
         // ADR 0041 §1: extraction deployments never park.
         if d.api == DeploymentApi::Extractions {
             return crate::extractions::default_residency();
+        }
+        // ADR 0053 §1: video deployments restart instead of parking.
+        if d.api == DeploymentApi::Videos {
+            return crate::videos::default_residency();
         }
         // ADR 0036 §7.2: an embeddings deployment that states no residency
         // parks `deep` on vLLM and SGLang (discrete hosts too) while its

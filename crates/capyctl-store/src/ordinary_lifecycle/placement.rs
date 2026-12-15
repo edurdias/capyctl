@@ -1324,6 +1324,8 @@ fn api_capability(api: capyctl_config::effective::DeploymentApi) -> Option<&'sta
         DeploymentApi::Embeddings => Some(capyctl_config::embeddings::HOST_CAPABILITY),
         // ADR 0041 §1: custom engine capability alone is insufficient.
         DeploymentApi::Extractions => Some(capyctl_config::extractions::HOST_CAPABILITY),
+        // ADR 0053 §1: custom engine capability alone is insufficient.
+        DeploymentApi::Videos => Some(capyctl_config::videos::HOST_CAPABILITY),
     }
 }
 

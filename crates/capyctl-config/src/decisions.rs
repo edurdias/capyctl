@@ -198,8 +198,12 @@ pub fn check_engine(engine: Engine, build_fingerprint: &str) -> Result<(), Confi
 pub fn check_document(deployment: &Value) -> Result<DeploymentApi, ConfigError> {
     let api = match deployment.get("api") {
         None | Some(Value::Null) => DeploymentApi::Chat,
-        Some(value) => serde_json::from_value(value.clone())
-            .map_err(|_| invalid("api", "must be chat, decisions, embeddings or extractions"))?,
+        Some(value) => serde_json::from_value(value.clone()).map_err(|_| {
+            invalid(
+                "api",
+                "must be chat, decisions, embeddings, extractions or videos",
+            )
+        })?,
     };
     match api {
         DeploymentApi::Chat => return Ok(api),
@@ -211,6 +215,11 @@ pub fn check_document(deployment: &Value) -> Result<DeploymentApi, ConfigError> 
         // ADR 0041 §1: extraction-specific document refusals.
         DeploymentApi::Extractions => {
             crate::extractions::check_document(deployment)?;
+            return Ok(api);
+        }
+        // ADR 0053 §1: video-specific document refusals.
+        DeploymentApi::Videos => {
+            crate::videos::check_document(deployment)?;
             return Ok(api);
         }
         DeploymentApi::Decisions => {}

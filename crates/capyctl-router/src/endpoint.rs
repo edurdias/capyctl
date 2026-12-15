@@ -21,6 +21,8 @@ pub enum Endpoint {
     Embeddings,
     /// ADR 0041 §3: the extraction contract on `POST /v1/systemone`.
     Extractions,
+    /// ADR 0053 §6: asynchronous video generation on `POST /v1/videos`.
+    Videos,
 }
 
 impl Endpoint {
@@ -30,6 +32,7 @@ impl Endpoint {
             Self::ChatCompletions => "/v1/chat/completions",
             Self::Decisions | Self::Extractions => "/v1/systemone",
             Self::Embeddings => "/v1/embeddings",
+            Self::Videos => "/v1/videos",
         }
     }
 
@@ -40,6 +43,7 @@ impl Endpoint {
             Self::Decisions => DeploymentApi::Decisions,
             Self::Embeddings => DeploymentApi::Embeddings,
             Self::Extractions => DeploymentApi::Extractions,
+            Self::Videos => DeploymentApi::Videos,
         }
     }
 
@@ -50,6 +54,7 @@ impl Endpoint {
             DeploymentApi::Decisions => Self::Decisions,
             DeploymentApi::Embeddings => Self::Embeddings,
             DeploymentApi::Extractions => Self::Extractions,
+            DeploymentApi::Videos => Self::Videos,
         }
     }
 
@@ -73,6 +78,10 @@ impl Endpoint {
                 body,
             )
             .map_err(|refusal| crate::chat::refusal("invalid_request", &refusal.to_string())),
+            Self::Videos => Err(crate::chat::refusal(
+                "invalid_request",
+                "video validation is handled by the /v1/videos endpoint",
+            )),
         }
     }
 }
