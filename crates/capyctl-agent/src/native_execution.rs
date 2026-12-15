@@ -3242,6 +3242,11 @@ async fn fresh_probe(
                 .map(|_| ())
                 .map_err(|_| SessionError);
         }
+        // ADR 0053 §4: video manifests require `health`, which already passed
+        // in `check_readiness`; never substitute a chat probe or render job.
+        capyctl_config::effective::DeploymentApi::Videos => {
+            return Ok(());
+        }
         capyctl_config::effective::DeploymentApi::Chat => {}
         capyctl_config::effective::DeploymentApi::Decisions => {
             return tokio::time::timeout(bound, engine.decision_probe(served, bound))

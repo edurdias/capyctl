@@ -172,13 +172,15 @@ pub(super) async fn initialize(
         identities,
         observed_at_ms: now_ms()?,
         receipt: format!(
-            "custom engine {} ready on {}; {}probe answered; listeners on loopback",
+            "custom engine {} ready on {}; {}; listeners on loopback",
             adapter.fingerprint(),
             adapter.endpoint(),
             if adapter.extractions() {
-                "fixed extraction "
+                "fixed extraction probe answered"
+            } else if adapter.videos() {
+                "video health answered"
             } else {
-                ""
+                "probe answered"
             }
         ),
         facts: vec![
@@ -224,6 +226,12 @@ async fn probe(
             Ok(Err(e)) => Err(format!("the extraction probe was not answered: {e}")),
             Err(_) => Err("the extraction probe outlasted the startup window".into()),
         };
+    }
+    // ADR 0053 §4: video manifests require a `health` path, which has already
+    // answered 200 on the leased port in `check_readiness`. Never submit a
+    // synthetic render as a readiness canary.
+    if adapter.videos() {
+        return Ok(None);
     }
     let body = json!({
         "model": served,

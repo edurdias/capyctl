@@ -116,6 +116,9 @@ pub const EMBEDDINGS: &str = capyctl_config::embeddings::HOST_CAPABILITY;
 /// ADR 0041 §1: extraction launches need a host that serves the fields contract
 /// and proves readiness with its declared extraction types.
 pub const EXTRACTIONS: &str = capyctl_config::extractions::HOST_CAPABILITY;
+/// ADR 0053 §1: video launches need a host that serves `/v1/videos` custom
+/// engines and proves readiness via the manifest health path and loopback check.
+pub const VIDEOS: &str = capyctl_config::videos::HOST_CAPABILITY;
 /// ADR 0031 §9: the host runs custom engines (a profile of kind `custom`:
 /// the manifest's command, its placeholders, the loopback check). The server
 /// places a deployment whose selected profile is a custom engine only on a
@@ -298,6 +301,7 @@ pub const CATALOGUE: &[(&str, Direction)] = &[
     (DECISIONS, Direction::ServerToHost),
     (EMBEDDINGS, Direction::ServerToHost),
     (EXTRACTIONS, Direction::ServerToHost),
+    (VIDEOS, Direction::ServerToHost),
     (CUSTOM_ENGINES, Direction::ServerToHost),
     (STARTUP_HOST_BYTES, Direction::ServerToHost),
     (LMCACHE, Direction::ServerToHost),
@@ -536,7 +540,10 @@ fn lmcache_needs(deployment_config: &str, needs: &mut Vec<&'static str>) {
 /// A document that does not parse needs nothing here; the host refuses it.
 fn api_needs(deployment_config: &str, needs: &mut Vec<&'static str>) {
     // Only a document that names a gated API value is parsed.
-    if !deployment_config.contains("embeddings") && !deployment_config.contains("extractions") {
+    if !deployment_config.contains("embeddings")
+        && !deployment_config.contains("extractions")
+        && !deployment_config.contains("videos")
+    {
         return;
     }
     let Ok(document) = serde_json::from_str::<serde_json::Value>(deployment_config) else {
@@ -547,6 +554,11 @@ fn api_needs(deployment_config: &str, needs: &mut Vec<&'static str>) {
         Some("extractions") => {
             // ADR 0041 §1: extraction engines are custom and require both.
             needs.push(EXTRACTIONS);
+            needs.push(CUSTOM_ENGINES);
+        }
+        Some("videos") => {
+            // ADR 0053 §1: video engines are custom and require both.
+            needs.push(VIDEOS);
             needs.push(CUSTOM_ENGINES);
         }
         _ => {}
@@ -614,6 +626,11 @@ pub fn embeddings_refusal(host_capabilities: &BTreeSet<String>) -> Option<String
 /// ADR 0041 §1: an old host must never receive an extraction deployment.
 pub fn extractions_refusal(host_capabilities: &BTreeSet<String>) -> Option<String> {
     (!host_capabilities.contains(EXTRACTIONS)).then(|| missing(EXTRACTIONS))
+}
+
+/// ADR 0053 §1: an old host must never receive a video deployment.
+pub fn videos_refusal(host_capabilities: &BTreeSet<String>) -> Option<String> {
+    (!host_capabilities.contains(VIDEOS)).then(|| missing(VIDEOS))
 }
 
 /// ADR 0031 §9: the typed refusal for placing a deployment on a custom

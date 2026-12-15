@@ -138,6 +138,8 @@ pub const MIGRATIONS: &[&str] = &[
        binding_id TEXT PRIMARY KEY REFERENCES runtime_bindings(id),
        supported INTEGER NOT NULL CHECK (supported IN (0, 1))
      );",
+    // ADR 0053 §§5–7: durable asynchronous video jobs, artifact reservations, and callbacks.
+    crate::video_jobs::SCHEMA,
 ];
 
 /// The newest schema version this binary knows how to read and write.

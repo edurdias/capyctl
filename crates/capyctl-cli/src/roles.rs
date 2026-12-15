@@ -189,6 +189,9 @@ pub struct App {
     pub gpu_shape: HostShape,
     /// Servable router (F1: the standalone role's inference surface).
     router: axum::Router,
+    /// ADR 0053: asynchronous video generation service shared across inference
+    /// listener modes and playground.
+    video_service: Arc<capyctl_router::videos::VideoService>,
     management: axum::Router,
     /// ADR 0040 §12: one shutdown gate for inference and playground work.
     admission: Arc<crate::shutdown::Admission>,
@@ -315,10 +318,13 @@ impl App {
             .set(crate::exposure::listener_view(bind, auth));
         match auth {
             InferenceAuth::ApiKey => self.router.clone(),
-            InferenceAuth::None => capyctl_router::serve_router(capyctl_router::RouterDeps {
-                inference_keys: None,
-                ..self.deps.clone()
-            }),
+            InferenceAuth::None => capyctl_router::serve_router_with_videos(
+                capyctl_router::RouterDeps {
+                    inference_keys: None,
+                    ..self.deps.clone()
+                },
+                self.video_service.clone(),
+            ),
         }
     }
 
@@ -356,18 +362,35 @@ impl App {
         capyctl_controller::coordinator::WorkerStatus,
         capyctl_controller::coordinator::CoordinatorError,
     > {
+        let Self {
+            supervision,
+            switcher,
+            _coordinator,
+            deps,
+            router,
+            management,
+            video_service,
+            store,
+            ..
+        } = self;
         // ADR 0015 invariant 6: nothing the role started outlives it. The
         // supervisors finish the pass they are in and are joined, then the
-        // switcher's follow-ups, then the coordinator's worker.
-        self.supervision
+        // switcher's follow-ups, then the coordinator's worker. Drop all
+        // secondary SQLite handles before the coordinator closes so SQLite
+        // checkpoints the WAL cleanly on graceful stop.
+        drop(router);
+        drop(management);
+        drop(video_service);
+        drop(store);
+        supervision
             .join(crate::shutdown::SUPERVISION_JOIN_BOUND)
             .await;
-        self.switcher
+        switcher
             .shutdown(crate::shutdown::SUPERVISION_JOIN_BOUND)
             .await;
-        let worker = self._coordinator.shutdown().await;
+        let worker = _coordinator.shutdown().await;
         // ADR 0037 §8: a stopping role flushes its spans for at most 2 seconds.
-        self.deps.tracing.shutdown().await;
+        deps.tracing.shutdown().await;
         worker
     }
 }
@@ -2778,15 +2801,36 @@ async fn start_standalone_in(
         activation_join: Arc::new(capyctl_router::WakeJoin::new()),
         tracing,
     };
-    let router = capyctl_router::serve_router(deps.clone());
+    // ADR 0053: private artifact staging and durable job state for `/v1/videos`.
+    let video_store = capyctl_store::Store::open(&db_path)
+        .map_err(|error| StartError::Deploy(format!("video job store unavailable: {error}")))?;
+    let video_artifacts = capyctl_store::video_artifacts::VideoArtifactStore::open(
+        server_dir.join("video_artifacts"),
+    )
+    .map_err(|error| StartError::Deploy(format!("video artifact store unavailable: {error}")))?;
+    let video_service = Arc::new(
+        capyctl_router::videos::VideoService::new(
+            Arc::new(std::sync::Mutex::new(video_store)),
+            video_artifacts,
+            capyctl_router::videos::VideoServiceConfig::default(),
+        )
+        .map_err(|error| {
+            StartError::Deploy(format!("video service failed to initialize: {error}"))
+        })?,
+    );
+    supervision.supervise(video_service.spawn_sweeper_until(supervision.cancel_signal()));
+    let router = capyctl_router::serve_router_with_videos(deps.clone(), video_service.clone());
     // ADR 0040 §12 / KTD13: share lifecycle, wake joins and metrics, but
     // never resolve an inference credential on behalf of the browser.
     let admission = crate::shutdown::Admission::new();
     let playground = capyctl_management::playground::router(admission.gate(
-        capyctl_router::serve_router(capyctl_router::RouterDeps {
-            inference_keys: None,
-            ..deps.clone()
-        }),
+        capyctl_router::serve_router_with_videos(
+            capyctl_router::RouterDeps {
+                inference_keys: None,
+                ..deps.clone()
+            },
+            video_service.clone(),
+        ),
     ));
     // ADR 0040 §2: every management route is authorized at one point.
     let management = capyctl_management::compose::standalone(
@@ -2964,6 +3008,7 @@ async fn start_standalone_in(
         capacity_bytes,
         gpu_shape,
         router,
+        video_service,
         management,
         admission,
         deps,

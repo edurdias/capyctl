@@ -180,6 +180,21 @@ pub trait LifecyclePort: Send + Sync {
         deployment: &str,
     ) -> Result<Vec<capyctl_config::extractions::InputKind>, LifecycleFault>;
 
+    /// ADR 0053 §5: declared video input modalities from the current frozen
+    /// custom manifest (`api: videos`).
+    fn deployment_video_inputs(
+        &self,
+        _deployment: &str,
+    ) -> Result<Vec<capyctl_config::videos::VideoInputKind>, LifecycleFault> {
+        Ok(Vec::new())
+    }
+
+    /// ADR 0053 §3: per-deployment video concurrency bound (`max_concurrent_jobs`,
+    /// defaulting to 1).
+    fn deployment_max_concurrent_jobs(&self, _deployment: &str) -> Result<u32, LifecycleFault> {
+        Ok(1)
+    }
+
     /// One deployment's current record.
     fn get_deployment(&self, id: &str) -> Result<Option<DeploymentRow>, LifecycleFault>;
 
@@ -533,6 +548,23 @@ impl LifecyclePort for Controller {
             .lock()
             .unwrap()
             .deployment_inputs(deployment)
+            .map_err(Into::into)
+    }
+    fn deployment_video_inputs(
+        &self,
+        deployment: &str,
+    ) -> Result<Vec<capyctl_config::videos::VideoInputKind>, LifecycleFault> {
+        self.store_ref()
+            .lock()
+            .unwrap()
+            .deployment_video_inputs(deployment)
+            .map_err(Into::into)
+    }
+    fn deployment_max_concurrent_jobs(&self, deployment: &str) -> Result<u32, LifecycleFault> {
+        self.store_ref()
+            .lock()
+            .unwrap()
+            .deployment_max_concurrent_jobs(deployment)
             .map_err(Into::into)
     }
     fn get_deployment(&self, id: &str) -> Result<Option<DeploymentRow>, LifecycleFault> {

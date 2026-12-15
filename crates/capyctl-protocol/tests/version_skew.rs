@@ -426,6 +426,8 @@ fn every_post_baseline_field_names_its_capability() {
             INFERENCE_BODY_LIMITS,
             // T58 / ADR 0044: installation uses gated host administration.
             ENGINE_INSTALL_V1,
+            // T77 / ADR 0053: asynchronous video generation on custom engines.
+            VIDEOS,
         ]
         .contains(name)
         {

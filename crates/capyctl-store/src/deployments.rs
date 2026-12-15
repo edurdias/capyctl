@@ -85,6 +85,8 @@ pub struct PublicRoute {
     /// ADR 0041 §6: declared types from the current frozen custom manifest.
     pub field_types: Vec<capyctl_config::extractions::FieldType>,
     pub inputs: Vec<capyctl_config::extractions::InputKind>,
+    /// ADR 0053 §3: declared video input kinds from the frozen custom manifest.
+    pub video_inputs: Vec<capyctl_config::videos::VideoInputKind>,
 }
 
 /// ADR 0030 §1: the frozen revision's `api` (`e` is its `effective_revisions`
@@ -107,6 +109,8 @@ fn api_column(
         Some("embeddings") => Ok(DeploymentApi::Embeddings),
         // ADR 0041 §1: the frozen revision selects the extraction contract.
         Some("extractions") => Ok(DeploymentApi::Extractions),
+        // ADR 0053 §1: the frozen revision selects the asynchronous video contract.
+        Some("videos") => Ok(DeploymentApi::Videos),
         Some(_) => Err(invalid_column("api")),
     }
 }
@@ -857,11 +861,23 @@ impl crate::Store {
                         .unwrap_or_default(),
                     inputs: if api == capyctl_config::effective::DeploymentApi::Extractions {
                         inputs
+                            .as_deref()
                             .map(|json| {
-                                serde_json::from_str(&json).map_err(|_| invalid_column("inputs"))
+                                serde_json::from_str(json).map_err(|_| invalid_column("inputs"))
                             })
                             .transpose()?
                             .unwrap_or_else(|| capyctl_config::extractions::InputKind::ALL.to_vec())
+                    } else {
+                        Vec::new()
+                    },
+                    video_inputs: if api == capyctl_config::effective::DeploymentApi::Videos {
+                        inputs
+                            .as_deref()
+                            .map(|json| {
+                                serde_json::from_str(json).map_err(|_| invalid_column("inputs"))
+                            })
+                            .transpose()?
+                            .unwrap_or_default()
                     } else {
                         Vec::new()
                     },
@@ -956,6 +972,56 @@ impl crate::Store {
                 Ok(capyctl_config::extractions::InputKind::ALL.to_vec())
             }
             _ => Ok(Vec::new()),
+        }
+    }
+
+    /// ADR 0053 §2–§3: video input kinds declared by the current frozen custom manifest.
+    pub fn deployment_video_inputs(
+        &self,
+        deployment: &str,
+    ) -> Result<Vec<capyctl_config::videos::VideoInputKind>, StoreError> {
+        let row: Option<(bool, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT e.effective_json IS NULL OR json_valid(e.effective_json), \
+             CASE WHEN json_valid(e.effective_json) THEN \
+             json_extract(e.effective_json,'$.profile.custom.manifest.inputs') END \
+             FROM deployments d LEFT JOIN effective_revisions e \
+             ON e.deployment_id=d.id AND e.revision=d.revision WHERE d.id=?1",
+                [deployment],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        match row {
+            Some((false, _)) => Err(invalid_column("inputs")),
+            Some((true, Some(json))) => {
+                serde_json::from_str(&json).map_err(|_| invalid_column("inputs"))
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    /// ADR 0053 §2: effective `max_concurrent_jobs` declared by the frozen custom
+    /// manifest, defaulting to 1.
+    pub fn deployment_max_concurrent_jobs(&self, deployment: &str) -> Result<u32, StoreError> {
+        let row: Option<(bool, Option<i64>)> = self
+            .conn
+            .query_row(
+                "SELECT e.effective_json IS NULL OR json_valid(e.effective_json), \
+             CASE WHEN json_valid(e.effective_json) THEN \
+             json_extract(e.effective_json,'$.profile.custom.manifest.max_concurrent_jobs') END \
+             FROM deployments d LEFT JOIN effective_revisions e \
+             ON e.deployment_id=d.id AND e.revision=d.revision WHERE d.id=?1",
+                [deployment],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        match row {
+            Some((false, _)) => Err(invalid_column("max_concurrent_jobs")),
+            Some((true, Some(limit))) => {
+                u32::try_from(limit).map_err(|_| invalid_column("max_concurrent_jobs"))
+            }
+            _ => Ok(capyctl_config::videos::DEFAULT_MAX_CONCURRENT_JOBS),
         }
     }
 
@@ -1371,6 +1437,7 @@ mod tests {
                 api: capyctl_config::effective::DeploymentApi::Chat,
                 field_types: Vec::new(),
                 inputs: Vec::new(),
+                video_inputs: Vec::new(),
             }],
             "a managed route is listed"
         );

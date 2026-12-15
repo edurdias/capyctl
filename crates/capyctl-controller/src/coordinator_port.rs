@@ -1065,6 +1065,19 @@ impl LifecyclePort for CoordinatorLifecycle {
             .read(|store| store.deployment_inputs(deployment))
     }
 
+    fn deployment_video_inputs(
+        &self,
+        deployment: &str,
+    ) -> Result<Vec<capyctl_config::videos::VideoInputKind>, LifecycleFault> {
+        self.commands
+            .read(|store| store.deployment_video_inputs(deployment))
+    }
+
+    fn deployment_max_concurrent_jobs(&self, deployment: &str) -> Result<u32, LifecycleFault> {
+        self.commands
+            .read(|store| store.deployment_max_concurrent_jobs(deployment))
+    }
+
     fn get_deployment(&self, id: &str) -> Result<Option<DeploymentRow>, LifecycleFault> {
         self.commands.read(|store| store.get_deployment(id))
     }

@@ -46,6 +46,8 @@ pub enum Endpoint {
     Embeddings,
     /// ADR 0041 §3: extraction requests share the System One path.
     Extractions,
+    /// ADR 0053 §6: asynchronous video generation (`/v1/videos`).
+    Videos,
 }
 
 impl Endpoint {
@@ -55,6 +57,7 @@ impl Endpoint {
             Endpoint::Decisions => "decisions",
             Endpoint::Embeddings => "embeddings",
             Endpoint::Extractions => "extractions",
+            Endpoint::Videos => "videos",
         }
     }
 }

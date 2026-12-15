@@ -90,6 +90,7 @@ impl capyctl_controller::LifecyclePort for Authority {
             api: capyctl_config::effective::DeploymentApi::Chat,
             field_types: Vec::new(),
             inputs: Vec::new(),
+            video_inputs: Vec::new(),
         }])
     }
     fn deployment_api(

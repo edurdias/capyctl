@@ -134,7 +134,7 @@ fn extraction_inputs_are_canonical_frozen_and_backward_compatible() {
     let mut declared = manifest("extractions");
     declared["inputs"] = json!(["pdf", "text", "image"]);
     let parsed = CustomManifest::from_value(declared.clone()).unwrap();
-    assert_eq!(parsed.inputs.as_deref(), Some(InputKind::ALL.as_slice()));
+    assert_eq!(parsed.extraction_inputs(), InputKind::ALL);
     declared["inputs"] = json!(["image", "pdf", "text"]);
     assert_eq!(
         parsed.digest(),
@@ -277,7 +277,7 @@ fn custom_engines_file_loads_and_round_trips_extraction_profiles() {
     let (_, host) = fixture("extractions");
     let mut profile = host["runtime_profiles"]["local"].clone();
     let mut custom = CustomProfile::from_value(&profile["custom"]).unwrap();
-    custom.manifest.inputs = Some(vec![capyctl_config::extractions::InputKind::Text]);
+    custom.manifest.inputs = Some(vec![capyctl_config::custom::ManifestInputKind::Text]);
     custom = CustomProfile::new(custom.manifest);
     profile["custom"] = serde_json::to_value(custom).unwrap();
     let source = json!({

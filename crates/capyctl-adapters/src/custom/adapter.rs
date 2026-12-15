@@ -138,6 +138,12 @@ impl CustomAdapter {
         self.api == DeploymentApi::Embeddings
     }
 
+    /// ADR 0053 §4: whether readiness uses TCP accept + required manifest
+    /// health path without a synthetic render canary.
+    pub(super) fn videos(&self) -> bool {
+        self.api == DeploymentApi::Videos
+    }
+
     pub(super) fn launch_parts(
         &self,
     ) -> Result<(PlanInputCustom, Arc<dyn OwnedProcessLaunch>), RuntimeError> {

@@ -55,6 +55,7 @@ impl HostIngress {
             DeploymentApi::Chat => "/v1/chat/completions",
             DeploymentApi::Decisions | DeploymentApi::Extractions => "/v1/systemone",
             DeploymentApi::Embeddings => "/v1/embeddings",
+            DeploymentApi::Videos => "/v1/videos",
         };
         // Prove this is an authenticated boundary before exercising the router's
         // valid credential. A missing credential must not reach the engine.

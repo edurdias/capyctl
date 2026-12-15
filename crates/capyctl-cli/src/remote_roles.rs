@@ -1005,15 +1005,37 @@ async fn serve_server(
         activation_join: Arc::new(capyctl_router::WakeJoin::new()),
         tracing: tracing.clone(),
     };
+    // ADR 0053: private artifact staging and durable job state for `/v1/videos`.
+    let video_store = capyctl_store::Store::open(&config.state_dir.join("srv.sqlite3"))
+        .map_err(|_| unavailable())?;
+    let video_artifacts = capyctl_store::video_artifacts::VideoArtifactStore::open(
+        config.state_dir.join("video_artifacts"),
+    )
+    .map_err(|_| unavailable())?;
+    let video_service = Arc::new(
+        capyctl_router::videos::VideoService::new(
+            Arc::new(Mutex::new(video_store)),
+            video_artifacts,
+            capyctl_router::videos::VideoServiceConfig::default(),
+        )
+        .map_err(|_| unavailable())?,
+    );
+    supervision.supervise(video_service.spawn_sweeper_until(supervision.cancel_signal()));
     // ADR 0040 §12 / KTD13: both inference entrances share one shutdown
     // gate, lifecycle, activation join and metrics; only the key check differs.
     let admission = crate::shutdown::Admission::new();
-    let inference = admission.gate(capyctl_router::serve_router(deps.clone()));
+    let inference = admission.gate(capyctl_router::serve_router_with_videos(
+        deps.clone(),
+        video_service.clone(),
+    ));
     let playground = capyctl_management::playground::router(admission.gate(
-        capyctl_router::serve_router(capyctl_router::RouterDeps {
-            inference_keys: None,
-            ..deps
-        }),
+        capyctl_router::serve_router_with_videos(
+            capyctl_router::RouterDeps {
+                inference_keys: None,
+                ..deps
+            },
+            video_service,
+        ),
     ));
     // SPEC §4.3: the explicit drain of an enrolled host. Owner decision 4: an
     // offline host's drain is accepted at once with its Stops pending.

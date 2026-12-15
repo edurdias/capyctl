@@ -90,6 +90,23 @@ impl InferenceKeys {
     pub fn accepts(&self, secret: &str) -> bool {
         self.contains_fingerprint(&fingerprint(secret))
     }
+
+    /// ADR 0053 §3: constant-time lookup returning the owning key ID for a
+    /// valid secret, without early return on match.
+    pub fn identify(&self, secret: &str) -> Option<String> {
+        let presented = fingerprint(secret);
+        let Ok(entries) = self.0.read() else {
+            return None;
+        };
+        let mut matched_idx: Option<usize> = None;
+        for (idx, (_, active)) in entries.iter().enumerate() {
+            if bool::from(active.ct_eq(&presented)) {
+                matched_idx = Some(idx);
+            }
+        }
+        std::hint::black_box([0u8; 32].ct_eq(&presented));
+        matched_idx.map(|idx| entries[idx].0.id.clone())
+    }
     pub fn contains_fingerprint(&self, presented: &Fingerprint) -> bool {
         let Ok(entries) = self.0.read() else {
             return false;

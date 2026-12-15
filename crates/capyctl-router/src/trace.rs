@@ -70,6 +70,7 @@ impl RequestTrace {
             Endpoint::Decisions => (TraceEndpoint::Decisions, "/v1/systemone"),
             Endpoint::Extractions => (TraceEndpoint::Extractions, "/v1/systemone"),
             Endpoint::Embeddings => (TraceEndpoint::Embeddings, "/v1/embeddings"),
+            Endpoint::Videos => (TraceEndpoint::Videos, "/v1/videos"),
         };
         request.set(Attr::Endpoint(name));
         request.set(Attr::HttpMethod("POST"));

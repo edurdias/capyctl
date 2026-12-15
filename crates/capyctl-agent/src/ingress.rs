@@ -2,10 +2,10 @@
 //! Credentials and request bodies never enter the host command journal.
 use axum::{
     body::{Body, Bytes},
-    extract::{Request, State},
-    http::{header, StatusCode},
+    extract::{Path, Request, State},
+    http::{header, Method, StatusCode},
     response::{IntoResponse, Response},
-    routing::post,
+    routing::{get, post},
     Json, Router,
 };
 use capyctl_domain::latency::Histogram;
@@ -77,6 +77,8 @@ pub struct EngineAccess {
     /// ADR 0041 §2, §3: declared types from that launch's frozen manifest.
     pub field_types: Option<Arc<[capyctl_config::extractions::FieldType]>>,
     pub inputs: Option<Arc<[capyctl_config::extractions::InputKind]>>,
+    /// ADR 0053 §3: declared video input modalities from that launch's frozen manifest.
+    pub video_inputs: Option<Arc<[capyctl_config::videos::VideoInputKind]>>,
 }
 impl EngineAccess {
     /// A built-in engine: read by its family's `/metrics`, always keyed.
@@ -90,6 +92,7 @@ impl EngineAccess {
             api: capyctl_config::effective::DeploymentApi::Chat,
             field_types: None,
             inputs: None,
+            video_inputs: None,
         }
     }
     /// ADR 0031 §6, §7: a custom engine, read by its manifest's idle signal
@@ -108,6 +111,8 @@ impl EngineAccess {
                 .field_types
                 .as_ref()
                 .map(|_| Arc::from(custom.manifest.extraction_inputs())),
+            video_inputs: (custom.manifest.api == capyctl_config::effective::DeploymentApi::Videos)
+                .then(|| Arc::from(custom.manifest.video_inputs())),
         }
     }
     /// ADR 0031 §6, AGENTS.md (uncertainty must retain accounting): a launch
@@ -123,6 +128,7 @@ impl EngineAccess {
             api: capyctl_config::effective::DeploymentApi::Chat,
             field_types: None,
             inputs: None,
+            video_inputs: None,
         }
     }
     /// ADR 0032 §2: the same access, with whether the launch's engine takes
@@ -599,13 +605,26 @@ impl Ingress {
             // ADR 0036 §10: embeddings requests, exactly this path besides
             // chat and decisions.
             .route(Kind::Embedding.path(), post(forward_embedding))
+            // ADR 0053 §6: asynchronous video generation endpoints for
+            // `api: videos` custom engines only.
+            .route("/v1/videos", post(forward_video_create))
+            .route(
+                "/v1/videos/{id}",
+                get(forward_video_status).delete(forward_video_delete),
+            )
+            .route("/v1/videos/{id}/content", get(forward_video_content))
             .fallback(|| async { failure(StatusCode::NOT_FOUND) })
             .method_not_allowed_fallback(|| async { failure(StatusCode::METHOD_NOT_ALLOWED) })
             .with_state(self)
     }
     fn authorize(&self, request: &Request, kind: Kind) -> Result<Arc<Entry>, IngressError> {
-        if request.uri().path() != kind.path()
-            || request.uri().query().is_some()
+        if request.uri().path() != kind.path() {
+            return Err(IngressError);
+        }
+        self.authorize_bearer(request)
+    }
+    fn authorize_bearer(&self, request: &Request) -> Result<Arc<Entry>, IngressError> {
+        if request.uri().query().is_some()
             || request.headers().contains_key(header::CONTENT_ENCODING)
         {
             return Err(IngressError);
@@ -1255,4 +1274,302 @@ fn request_id(headers: &axum::http::HeaderMap) -> Result<Option<String>, ()> {
         return Err(());
     }
     Ok(Some(value.to_owned()))
+}
+
+fn is_safe_video_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn video_launch_access(entry: &Entry) -> Option<bool> {
+    entry
+        .handle
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+        .and_then(|(_, engine)| {
+            (engine.api == capyctl_config::effective::DeploymentApi::Videos).then_some(engine.keyed)
+        })
+}
+
+async fn forward_video_create(State(ingress): State<Arc<Ingress>>, request: Request) -> Response {
+    let Ok(capacity) = ingress.capacity.clone().try_acquire_owned() else {
+        return failure(StatusCode::TOO_MANY_REQUESTS);
+    };
+    let Ok(entry) = ingress.authorize_bearer(&request) else {
+        return failure(StatusCode::FORBIDDEN);
+    };
+    let mut guard = InFlight {
+        entry: entry.clone(),
+        _capacity: capacity,
+        _body: None,
+    };
+    let Some(keyed) = video_launch_access(&entry) else {
+        return failure(StatusCode::BAD_REQUEST);
+    };
+    let content_type = match request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+    {
+        Some(ct)
+            if ct.to_ascii_lowercase().starts_with("application/json")
+                || ct.to_ascii_lowercase().starts_with("multipart/form-data") =>
+        {
+            ct.to_owned()
+        }
+        _ => return failure(StatusCode::UNSUPPORTED_MEDIA_TYPE),
+    };
+    let (permit, wire_limit) = match ingress.reserve_body(&request) {
+        Ok(reservation) => reservation,
+        Err(refusal) => return refusal.into_response(),
+    };
+    let limit = permit.limit;
+    guard._body = Some(permit);
+    let body = match tokio::time::timeout(
+        Duration::from_secs(30),
+        read_body(request.into_body(), wire_limit),
+    )
+    .await
+    {
+        Ok(Ok(body)) => body,
+        Ok(Err(BodyReadError::TooLarge)) => return body_too_large(limit),
+        Ok(Err(BodyReadError::Unavailable)) | Err(_) => return failure(StatusCode::BAD_REQUEST),
+    };
+    if !entry.open.load(Ordering::SeqCst) {
+        return failure(StatusCode::FORBIDDEN);
+    }
+    let upstream = ingress
+        .client
+        .post(format!("http://{}/v1/videos", entry.target));
+    let upstream = if keyed {
+        upstream.bearer_auth(hex::encode(entry.native))
+    } else {
+        upstream
+    };
+    let response = match tokio::time::timeout(
+        Duration::from_secs(60),
+        upstream
+            .header(header::CONTENT_TYPE, content_type)
+            .body(body)
+            .send(),
+    )
+    .await
+    {
+        Ok(Ok(response)) if response.status().is_success() => response,
+        Ok(Ok(response))
+            if capyctl_adapters::forward::rejection_status(response.status().as_u16()) =>
+        {
+            return engine_answer(
+                response,
+                "engine_rejected",
+                capyctl_adapters::forward::rejection_message,
+                false,
+            )
+            .await;
+        }
+        Ok(Ok(response))
+            if capyctl_adapters::forward::engine_error_status(response.status().as_u16()) =>
+        {
+            return engine_answer(
+                response,
+                "engine_error",
+                capyctl_adapters::forward::engine_error_message,
+                false,
+            )
+            .await;
+        }
+        _ => return failure(StatusCode::BAD_GATEWAY),
+    };
+    relay_video_json(response, guard).await
+}
+
+async fn forward_video_status(
+    State(ingress): State<Arc<Ingress>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    forward_video_control(ingress, request, Method::GET, &id).await
+}
+
+async fn forward_video_delete(
+    State(ingress): State<Arc<Ingress>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    forward_video_control(ingress, request, Method::DELETE, &id).await
+}
+
+async fn forward_video_control(
+    ingress: Arc<Ingress>,
+    request: Request,
+    method: Method,
+    id: &str,
+) -> Response {
+    if !is_safe_video_id(id) {
+        return failure(StatusCode::BAD_REQUEST);
+    }
+    let Ok(capacity) = ingress.capacity.clone().try_acquire_owned() else {
+        return failure(StatusCode::TOO_MANY_REQUESTS);
+    };
+    let Ok(entry) = ingress.authorize_bearer(&request) else {
+        return failure(StatusCode::FORBIDDEN);
+    };
+    let guard = InFlight {
+        entry: entry.clone(),
+        _capacity: capacity,
+        _body: None,
+    };
+    let Some(keyed) = video_launch_access(&entry) else {
+        return failure(StatusCode::BAD_REQUEST);
+    };
+    let url = format!("http://{}/v1/videos/{id}", entry.target);
+    let upstream = match method {
+        Method::GET => ingress.client.get(url),
+        Method::DELETE => ingress.client.delete(url),
+        _ => return failure(StatusCode::METHOD_NOT_ALLOWED),
+    };
+    let upstream = if keyed {
+        upstream.bearer_auth(hex::encode(entry.native))
+    } else {
+        upstream
+    };
+    let response = match tokio::time::timeout(Duration::from_secs(30), upstream.send()).await {
+        Ok(Ok(response)) if response.status() == reqwest::StatusCode::NO_CONTENT => {
+            return (
+                StatusCode::NO_CONTENT,
+                [(header::CACHE_CONTROL, "no-store")],
+            )
+                .into_response();
+        }
+        Ok(Ok(response)) if response.status().is_success() => response,
+        Ok(Ok(response)) if response.status() == reqwest::StatusCode::NOT_FOUND => {
+            return (
+                StatusCode::NOT_FOUND,
+                [(header::CACHE_CONTROL, "no-store")],
+                Json(serde_json::json!({"error":{"code":"video_not_found","message":"video job not found on engine"}})),
+            )
+                .into_response();
+        }
+        Ok(Ok(response))
+            if capyctl_adapters::forward::rejection_status(response.status().as_u16()) =>
+        {
+            return engine_answer(
+                response,
+                "engine_rejected",
+                capyctl_adapters::forward::rejection_message,
+                false,
+            )
+            .await;
+        }
+        Ok(Ok(response))
+            if capyctl_adapters::forward::engine_error_status(response.status().as_u16()) =>
+        {
+            return engine_answer(
+                response,
+                "engine_error",
+                capyctl_adapters::forward::engine_error_message,
+                false,
+            )
+            .await;
+        }
+        _ => return failure(StatusCode::BAD_GATEWAY),
+    };
+    relay_video_json(response, guard).await
+}
+
+async fn forward_video_content(
+    State(ingress): State<Arc<Ingress>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    if !is_safe_video_id(id.as_str()) {
+        return failure(StatusCode::BAD_REQUEST);
+    }
+    let Ok(capacity) = ingress.capacity.clone().try_acquire_owned() else {
+        return failure(StatusCode::TOO_MANY_REQUESTS);
+    };
+    let Ok(entry) = ingress.authorize_bearer(&request) else {
+        return failure(StatusCode::FORBIDDEN);
+    };
+    let guard = InFlight {
+        entry: entry.clone(),
+        _capacity: capacity,
+        _body: None,
+    };
+    let Some(keyed) = video_launch_access(&entry) else {
+        return failure(StatusCode::BAD_REQUEST);
+    };
+    let upstream = ingress
+        .client
+        .get(format!("http://{}/v1/videos/{id}/content", entry.target));
+    let upstream = if keyed {
+        upstream.bearer_auth(hex::encode(entry.native))
+    } else {
+        upstream
+    };
+    let response = match tokio::time::timeout(Duration::from_secs(60), upstream.send()).await {
+        Ok(Ok(response)) if response.status().is_success() => response,
+        Ok(Ok(response)) if response.status() == reqwest::StatusCode::NOT_FOUND => {
+            return (
+                StatusCode::NOT_FOUND,
+                [(header::CACHE_CONTROL, "no-store")],
+                Json(serde_json::json!({"error":{"code":"video_not_found","message":"video artifact not found on engine"}})),
+            )
+                .into_response();
+        }
+        _ => return failure(StatusCode::BAD_GATEWAY),
+    };
+    let content = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("video/mp4");
+    let lower = content.to_ascii_lowercase();
+    if !(lower.starts_with("video/") || lower.starts_with("application/octet-stream")) {
+        return failure(StatusCode::BAD_GATEWAY);
+    }
+    let mut builder = Response::builder()
+        .status(response.status())
+        .header(header::CONTENT_TYPE, content)
+        .header(header::CACHE_CONTROL, "no-store");
+    if let Some(len) = response.content_length() {
+        builder = builder.header(header::CONTENT_LENGTH, len.to_string());
+    }
+    let stream = futures::stream::unfold(
+        (response.bytes_stream(), guard),
+        move |(mut stream, guard)| async move {
+            let item = stream.next().await;
+            item.map(|item| (item, (stream, guard)))
+        },
+    );
+    builder
+        .body(Body::from_stream(stream))
+        .unwrap_or_else(|_| failure(StatusCode::BAD_GATEWAY))
+}
+
+async fn relay_video_json(response: reqwest::Response, guard: InFlight) -> Response {
+    let content = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !content.to_ascii_lowercase().starts_with("application/json") {
+        return failure(StatusCode::BAD_GATEWAY);
+    }
+    let status = StatusCode::from_u16(response.status().as_u16()).unwrap_or(StatusCode::OK);
+    let body = match tokio::time::timeout(Duration::from_secs(15), response.bytes()).await {
+        Ok(Ok(bytes)) if bytes.len() <= 1024 * 1024 => bytes,
+        _ => return failure(StatusCode::BAD_GATEWAY),
+    };
+    drop(guard);
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(body))
+        .unwrap_or_else(|_| failure(StatusCode::BAD_GATEWAY))
 }

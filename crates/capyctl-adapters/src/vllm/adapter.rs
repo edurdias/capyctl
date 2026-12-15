@@ -690,7 +690,9 @@ impl EngineAdapter for VllmAdapter {
                         )))
                     })?,
             ),
-            DeploymentApi::Extractions => return Err(RuntimeError::Unsupported),
+            DeploymentApi::Extractions | DeploymentApi::Videos => {
+                return Err(RuntimeError::Unsupported)
+            }
             DeploymentApi::Chat => CanaryEvidence::Generated(
                 crate::traits::ChatForward::complete_probe(
                     self,

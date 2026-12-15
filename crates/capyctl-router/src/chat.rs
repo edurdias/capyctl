@@ -634,7 +634,11 @@ pub(crate) async fn dispatch_resolved_timed(
                 // ADR 0036 §4: an embeddings answer is streamed through
                 // (`crate::embeddings`), never collected here; nothing is
                 // sent, so the request is refused before reaching an engine.
-                Endpoint::Embeddings => Ok(Err(AdapterError::UnsupportedCapability)),
+                // ADR 0053 §6: video generation uses the asynchronous `/v1/videos`
+                // manager and never dispatches through synchronous chat.
+                Endpoint::Embeddings | Endpoint::Videos => {
+                    Ok(Err(AdapterError::UnsupportedCapability))
+                }
             };
             // SPEC §10 (found live 2026-10-02): a cut drops the forward, which
             // closes the engine connection, so the lease is cancelling, as for

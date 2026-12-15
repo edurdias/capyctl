@@ -281,7 +281,9 @@ impl EngineAdapter for LlamacppAdapter {
                         ))
                     })?,
             ),
-            DeploymentApi::Extractions => return Err(RuntimeError::Unsupported),
+            DeploymentApi::Extractions | DeploymentApi::Videos => {
+                return Err(RuntimeError::Unsupported)
+            }
             DeploymentApi::Chat => return Err(RuntimeError::Unsupported),
         };
         let observed_at_ms = std::time::SystemTime::now()
