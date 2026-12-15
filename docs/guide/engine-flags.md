@@ -340,7 +340,7 @@ option, and `--name=value` is refused because llama-server takes only
 | Layers on the GPU | `--gpu-layers`, `--n-gpu-layers` | typed | `engine_config.llamacpp.n_gpu_layers`, `all` when not set. Any numeric count requires a declared budget; zero is CPU-only and still claims a device. |
 | The model file | `--model` | typed | `engine_config.llamacpp.gguf_file`, a GGUF file inside the model directory. |
 | Vision projector | `--mmproj` | typed | `engine_config.llamacpp.mmproj_file`. |
-| External PLE / Engram shard | `--ple` | typed | `engine_config.llamacpp.ple_file`, a `.gguf` or `.gguf_file` inside the checkpoint. |
+| External PLE / Engram shard | `--ple`, `--shard` | typed | `engine_config.llamacpp.ple_file`, a `.gguf` or `.gguf_file` inside the checkpoint. |
 | Flash attention | `--flash-attn` | extra | |
 | Batch sizes | `--batch-size`, `--ubatch-size` | extra | |
 | Threads | `--threads`, `--threads-batch` | extra | |
@@ -353,7 +353,6 @@ option, and `--name=value` is refused because llama-server takes only
 | Adapters | `--lora`, `--lora-scaled`, `--control-vector`, `--control-vector-scaled` | approval | Each path must be inside `security.approved_paths`. |
 | Templates and grammars from files | `--chat-template-file`, `--grammar-file`, `--json-schema-file` | approval | The file must be inside `security.approved_paths`. |
 | Video decoding | `--video-ffmpeg-dir` | approval | It names programs llama-server runs. |
-| Extra model shards | `--shard` | reserved | Use `engine_config.llamacpp.ple_file` for checkpoint-local PLE/Engram shards (`--ple`). |
 | Lazy disk-backed PLE tables | `--lazy-mode` | extra | `--lazy-mode on` excludes `per_layer_token_embd.weight` from resident weight sizing (charging a 1 GiB cache allowance per table). |
 | MoE GPU LRU cache | `--moe-cache-mib`, `--moe-cache-cpu-share` | extra | When paired with `--cpu-moe` and `--no-host` (without `--load-mode dio`), caps resident routed-MoE weights to the LRU cache size during sizing. |
 | Speech generation defaults | `--tts-lang`, `--tts-voice` | extra | Server options from 1.0.0. `--tts-speaker-file` and `--tts-speaker-text` are not server options. |
