@@ -764,10 +764,108 @@ instance stops first) waits for the instance's next stop, as described in
 restart when such requests fill the model's running-request bound. CapyCTL never sends
 its own request ID to the engine for an embedding request, on any engine.
 
+## Video requests
+
+A deployment with `api: videos` ([Video models](deploy.md#video-models)) runs
+asynchronous video generation jobs on `/v1/videos`. Clients submit a job, poll
+its status until `completed`, and download the MP4 from `/v1/videos/{id}/content`.
+Other APIs do not answer `/v1/videos`, and video models refuse
+`/v1/chat/completions`, `/v1/systemone` and `/v1/embeddings` with HTTP 400
+`api_mismatch` before activation.
+
+### Submit a job
+
+Send `POST /v1/videos` with either `application/json` or `multipart/form-data`:
+
+```bash
+curl -s http://127.0.0.1:8443/v1/videos \
+  -H "Authorization: Bearer $KEY" \
+  -F model=my-video-model \
+  -F prompt="A presenter speaking calmly to the camera" \
+  -F duration=4.0 \
+  -F image=@presenter.png \
+  -F audio=@voice.wav
+```
+
+```text
+{"id":"vid_01M9W1FEZ5SXK26WQZYKZV2AXT","object":"video","model":"my-video-model","status":"queued","progress":0,"created_at":1797311132,"capyctl":{"deployment_id":"01M9W1ETDFSQPBWGK3K5A5W3S0"}}
+```
+
+CapyCTL checks the declared input kinds from the deployment's manifest before
+activating the engine:
+
+- `text`: `prompt`
+- `image`: `image`, `input_reference`, `first_frame`, `last_frame`
+- `audio`: `audio`, `input_audio`
+- `video`: `video`, `input_video`
+
+Any undeclared input kind returns HTTP 400 `input_unsupported` immediately.
+If the server's staged artifact quota is full, submission returns HTTP 507
+`video_storage_full` before activation.
+
+### Poll status and download the video
+
+Poll `GET /v1/videos/{id}` with the same inference key that submitted the job:
+
+```bash
+curl -s http://127.0.0.1:8443/v1/videos/vid_01M9W1FEZ5SXK26WQZYKZV2AXT \
+  -H "Authorization: Bearer $KEY"
+```
+
+Status moves through `queued`, `in_progress`, and one terminal state:
+`completed`, `failed`, `cancelled`, or `expired` (after the artifact is deleted
+or its retention window passes). While the job is `completed`, `capyctl` includes
+`size_bytes`, `sha256`, and `expires_at`.
+
+Download the MP4 from `GET /v1/videos/{id}/content`:
+
+```bash
+curl -sS http://127.0.0.1:8443/v1/videos/vid_01M9W1FEZ5SXK26WQZYKZV2AXT/content \
+  -H "Authorization: Bearer $KEY" \
+  -o output.mp4
+```
+
+- Before the job finishes, `/content` returns HTTP 409 `video_not_ready`.
+- When ready, `/content` streams `video/mp4` with `Cache-Control: no-store`,
+  `X-Content-Type-Options: nosniff`, and `ETag: "<sha256>"`.
+- CapyCTL stages the MP4 privately on the server and releases the GPU as soon
+  as the engine finishes, so `/content` keeps working even after the video
+  deployment stops and another model takes the GPU.
+- After `DELETE /v1/videos/{id}` or TTL expiry, `/content` returns HTTP 410
+  `video_expired`.
+- Named inference keys are isolated: another key querying, downloading or
+  deleting someone else's job receives HTTP 404 `video_not_found`.
+
+### Cancel a job or delete its artifact
+
+```bash
+curl -s -X DELETE http://127.0.0.1:8443/v1/videos/vid_01M9W1FEZ5SXK26WQZYKZV2AXT \
+  -H "Authorization: Bearer $KEY"
+```
+
+- On a `queued` or `in_progress` job, `DELETE` signals cancellation, forwards
+  `DELETE /v1/videos/{engine_job_id}` to the custom engine, and frees the GPU
+  slot once the engine settles.
+- On a `completed` job, `DELETE` unlinks the staged MP4 immediately and marks
+  the job `expired`, freeing its disk quota right away.
+
+### Completion callbacks and discovery
+
+Optional webhook callbacks (`callback_url` on `POST /v1/videos`) are disabled
+by default; sending one when disabled returns HTTP 400
+`video_callback_disabled` before activation. When enabled in server policy,
+callbacks allow HTTPS hosts on an explicit allowlist, block private and
+loopback addresses after DNS resolution, sign payloads with HMAC-SHA256 when a
+signing secret is configured, and run asynchronously after the GPU is already
+free.
+
+`GET /v1/models` lists video deployments with `capyctl.api: "videos"` and
+`capyctl.inputs` in canonical order without waking the deployment.
+
 ## Request IDs and metrics
 
-Every answer from `/v1/chat/completions`, `/v1/systemone` and
-`/v1/embeddings`, success or error, carries CapyCTL's ID for the request in
+Every answer from `/v1/chat/completions`, `/v1/systemone`, `/v1/embeddings`
+and `/v1/videos`, success or error, carries CapyCTL's ID for the request in
 the `X-CapyCTL-Request-Id`
 header. It is the ID of the record CapyCTL keeps of the request while an
 engine works on it, so it is the ID to quote when you look

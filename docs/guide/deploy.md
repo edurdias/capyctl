@@ -411,6 +411,92 @@ CPU and fake-engine tests do not qualify a patched engine, its checkpoint or its
 supported inputs. Live qualification must cover the actual engine installation
 and extraction contract; this example makes no quality or release claim.
 
+## Video models
+
+Video generation runs asynchronously: a client submits a job at `POST /v1/videos`,
+polls `GET /v1/videos/{id}`, and downloads the finished MP4 from
+`GET /v1/videos/{id}/content` ([Video requests](requests.md#video-requests)).
+Once the engine finishes rendering, CapyCTL copies the MP4 into a private
+server-side staging directory and releases the GPU immediately, so another
+model can take the GPU while clients are still downloading the video.
+
+Built-in engines refuse `api: videos` with `capability_missing:videos`. Register
+your video runtime as a [custom engine](engines.md#example-a-custom-video-engine)
+with `api: videos`, a non-empty `inputs` list from `text`, `image`, `audio` and
+`video`, and a required `health` path:
+
+```yaml title="video-engine.yaml"
+kind: custom_engine
+schema_version: 1
+api: videos
+inputs: [text, image, audio]
+max_concurrent_jobs: 1
+args: [--host, "{host}", --port, "{port}", --model-dir, "{model_dir}", --model, "{served_name}"]
+health: /health
+idle:
+  url: /idle
+  json: [busy, active_jobs]
+env:
+  VIDEO_API_KEY: "{api_key}"
+```
+
+For a registered profile named `my-video-engine`, a deployment looks like:
+
+```yaml title="video-avatar.yaml"
+name: video-avatar
+runtime_profile: my-video-engine
+routes: [my-video-model]
+model: example/my-video-model
+api: videos
+request_deadline: 600s
+devices:
+  - id: gpu0
+    sharing: shared
+resources:
+  cold:
+    allocations: [{domain: unified, bytes: 34GiB, host_kv_bytes: 0B}]
+    devices: [{id: gpu0, sharing: shared}]
+  ready:
+    allocations: [{domain: unified, bytes: 32GiB, host_kv_bytes: 0B}]
+    devices: [{id: gpu0, sharing: shared}]
+  parking:
+    allocations: [{domain: unified, bytes: 32GiB, host_kv_bytes: 0B}]
+    devices: [{id: gpu0, sharing: shared}]
+  parked:
+    allocations: [{domain: unified, bytes: 0B, host_kv_bytes: 0B}]
+    devices: []
+  wake:
+    allocations: [{domain: unified, bytes: 34GiB, host_kv_bytes: 0B}]
+    devices: [{id: gpu0, sharing: shared}]
+```
+
+The resource figures illustrate the document shape, not measured limits for your
+checkpoint; use `domain: gpu` (with a host RAM allocation if needed) on a
+discrete GPU, and measure peak memory before relying on the deployment.
+
+- `inputs` is required and non-empty for `api: videos`, drawn from `text`,
+  `image`, `audio`, `video` and stored in that canonical order. Requests carrying
+  any undeclared input kind are refused with HTTP 400 `input_unsupported` before
+  activation. `GET /v1/models` advertises the declared set as `capyctl.inputs`.
+- `max_concurrent_jobs` bounds how many video jobs CapyCTL runs at once on one
+  deployment (`1` to `16`, default `1`).
+- `health` is required on a video manifest; `field_types` is refused.
+- **Before downgrading** to a release before 0.4.0, remove every video custom
+  engine with `capyctl engine remove`: older releases refuse all of
+  `custom-engines.yaml` when any manifest carries `max_concurrent_jobs` or
+  `api: videos`.
+
+A video deployment:
+
+- runs on one machine and refuses a `topology`;
+- resolves `restart_only`; `deep` and `host_backed` are refused;
+- refuses tool-call and reasoning parsers and runs with LMCache off;
+- checks readiness with TCP connect, the manifest's `health` endpoint (HTTP 200),
+  and the loopback listener check — there is no synthetic video render during
+  startup;
+- requires both `custom_engines` and `videos_v1` on the host. A host without
+  `videos_v1` is never selected (`host_capability_missing:videos_v1`).
+
 ## Embedding models
 
 An embedding model turns text into a vector of numbers, for search,

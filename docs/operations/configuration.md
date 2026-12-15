@@ -862,13 +862,15 @@ The manifest's fields:
 |---|---|---|
 | `kind` | `custom_engine` | required |
 | `schema_version` | `1` | required |
-| `api` | `chat`, `decisions`, `embeddings` or `extractions`: what every deployment on the engine serves; a deployment's `api` must match. Extractions require a custom engine ([Extraction models](../guide/deploy.md#extraction-models)). | required |
+| `api` | `chat`, `decisions`, `embeddings`, `extractions` or `videos`: what every deployment on the engine serves; a deployment's `api` must match. Extractions ([Extraction models](../guide/deploy.md#extraction-models)) and videos ([Video models](../guide/deploy.md#video-models)) require a custom engine. | required |
 | `field_types` | Distinct names from `text`, `number`, `date`, `time`, `datetime`, `duration`, `list`, `estimate`, `forecast`, stored in this canonical order; required and non-empty for `api: extractions`, refused for every other API (`custom_manifest_invalid`). The set participates in the manifest digest. | required only for extractions |
+| `inputs` | Accepted input kinds: for `api: extractions`, optional non-empty subset of `text`, `image`, `pdf` (defaults to all three); for `api: videos`, required non-empty subset of `text`, `image`, `audio`, `video`. Refused for other APIs (`custom_manifest_invalid`). Stored in canonical order and included in the manifest digest. | required for videos; optional for extractions |
+| `max_concurrent_jobs` | Simultaneous video jobs per deployment, `1..=16` (default `1`). Allowed only for `api: videos`; refused for other APIs (`custom_manifest_invalid`). | `1` (videos only) |
 | `args` | the argument list after the executable, run without a shell; must hold `{host}`, `{port}` and `{model_dir}`, and may hold `{served_name}`, `{context_length}` and `{api_key}` (`{{` and `}}` are literal braces) | required |
 | `version` | a version string, shown as the engine's version | `unversioned` |
 | `environment` | an absolute directory fingerprinted in place of the default (the executable's virtual environment, else the executable alone) | the default |
 | `env` | variables for every launch; values may use the placeholders; a name CapyCTL sets itself is refused `engine_env_reserved:<name>` | none |
-| `health` | a path on the engine's own port that must answer 200 before the model check | none |
+| `health` | a path on the engine's own port that must answer 200 before readiness finishes; required for `api: videos` | required for videos; none otherwise |
 | `idle.url` | a path on the engine's own port that reports its running and waiting requests | none: a cancelled request stays counted until the next stop or restart |
 | `idle.gauges` | Prometheus gauge names, each present and 0 (summed over its labels) when idle; or `idle.json` instead | one of the two, with `idle.url` |
 | `idle.json` | field paths in a JSON object, each present and 0 or `false` when idle | one of the two, with `idle.url` |
@@ -877,11 +879,12 @@ No placeholder is allowed in `health` or `idle`, and `{api_key}` only in
 `args` and `env` values. A manifest is at most 64 KiB, and an unknown field is
 refused (`custom_manifest_invalid`).
 
-Registration shows an extraction manifest's `field_types` beside `api` for
-confirmation. Before downgrading to a release without extraction support,
-remove every extraction engine with `capyctl engine remove`: older releases
-refuse the whole `custom-engines.yaml` file when any manifest contains
-`field_types`, so the role will not start.
+Registration shows an extraction manifest's `field_types` and `inputs`, or a
+video manifest's `inputs` and `max_concurrent_jobs`, beside `api` for
+confirmation. Before downgrading to a release without extraction or video
+support, remove every matching custom engine with `capyctl engine remove`:
+older releases refuse the whole `custom-engines.yaml` file when any manifest
+contains unknown fields or APIs, so the role will not start.
 
 **Drift.** `security.installation_drift` works as for every engine: each
 launch measures the installation again (for a custom engine, the executable
