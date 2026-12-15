@@ -210,6 +210,7 @@ struct GgufCandidate {
     first: PathBuf,
     files: Vec<PathBuf>,
     complete: bool,
+    has_first: bool,
 }
 
 /// The most candidates a refusal names.
@@ -224,12 +225,27 @@ const NAMED_CANDIDATES: usize = 8;
 /// checkpoint's layout is read. Refusals name the candidates, relative to
 /// the checkpoint.
 pub fn pick_gguf(root: &Path, gguf_file: Option<&str>) -> Result<GgufPick, String> {
-    let candidates = gguf_candidates(root)?;
+    pick_gguf_with_ple(root, gguf_file, None)
+}
+
+/// [`pick_gguf`], excluding a declared external `ple_file` (`--ple`) from the
+/// model candidates and permitting a split model to omit replaced non-first
+/// shard(s) when `ple_file` is supplied (matching llama.cpp PR #31185).
+pub fn pick_gguf_with_ple(
+    root: &Path,
+    gguf_file: Option<&str>,
+    ple_file: Option<&str>,
+) -> Result<GgufPick, String> {
+    let excluded = ple_file
+        .map(crate::llamacpp::checkpoint_ple_file)
+        .transpose()?;
+    let candidates = gguf_candidates_excluding(root, excluded.as_deref())?;
     choose_gguf_candidate(
         &candidates,
         gguf_file,
         "checkpoint",
         "engine_config.llamacpp.gguf_file",
+        excluded.is_some(),
     )
 }
 
@@ -274,6 +290,7 @@ pub fn pick_draft_gguf_confined_measured(
         draft_gguf_file,
         "draft model",
         "engine_config.llamacpp.draft_gguf_file",
+        false,
     )?;
     let mut total = 0i64;
     for file in &pick.files {
@@ -292,6 +309,7 @@ fn choose_gguf_candidate(
     gguf_file: Option<&str>,
     label: &str,
     field: &str,
+    allow_incomplete_split: bool,
 ) -> Result<GgufPick, String> {
     let chosen = match gguf_file {
         Some(value) => {
@@ -337,7 +355,7 @@ fn choose_gguf_candidate(
             }
         },
     };
-    if !chosen.complete {
+    if !chosen.complete && !(allow_incomplete_split && chosen.has_first) {
         return Err(format!(
             "the split model `{}` is missing shards in the {label}",
             chosen.first.display()
@@ -358,6 +376,46 @@ pub fn projector_file(root: &Path, mmproj_file: &str) -> Result<PathBuf, String>
     } else {
         Err(format!("`{mmproj_file}` is not a file in the checkpoint"))
     }
+}
+
+/// The external PLE / Engram table shard `engine_config.llamacpp.ple_file`
+/// names, a regular file inside the checkpoint at `root`, relative to it.
+pub fn ple_file(root: &Path, ple_file: &str) -> Result<PathBuf, String> {
+    let relative = crate::llamacpp::checkpoint_ple_file(ple_file)?;
+    if std::fs::metadata(root.join(&relative)).is_ok_and(|metadata| metadata.is_file()) {
+        Ok(relative)
+    } else {
+        Err(format!("`{ple_file}` is not a file in the checkpoint"))
+    }
+}
+
+/// Read the lazy PLE/Engram disk-table facts from the GGUF tensor headers of
+/// a llama.cpp checkpoint's selected shards (and optional `ple_file`).
+pub fn read_gguf_tables(
+    checkpoint: &Path,
+    gguf_file: Option<&str>,
+    ple: Option<&str>,
+) -> Option<CheckpointTables> {
+    let pick = pick_gguf_with_ple(checkpoint, gguf_file, ple).ok()?;
+    let mut paths: Vec<PathBuf> = pick.files.iter().map(|f| checkpoint.join(f)).collect();
+    if let Some(ple_name) = ple {
+        let rel = ple_file(checkpoint, ple_name).ok()?;
+        paths.push(checkpoint.join(rel));
+    }
+    let mut bytes = 0i64;
+    let mut count = 0u32;
+    for path in &paths {
+        let summary = crate::gguf::read_tensor_summary_file(path).ok()?;
+        bytes = bytes.checked_add(summary.lazy_table_bytes)?;
+        count = count.checked_add(summary.lazy_table_count)?;
+    }
+    let tables = CheckpointTables {
+        bytes,
+        count,
+        sharded_bytes: 0,
+        resident_largest_layer_bytes: 0,
+    };
+    tables.is_valid().then_some(tables)
 }
 
 fn is_projector(path: &Path) -> bool {
@@ -387,10 +445,16 @@ const MAX_DRAFT_FILES: usize = 65_536;
 const MAX_DRAFT_LINK_HOPS: usize = 8;
 const MAX_DRAFT_PATH_BYTES: usize = 4_096;
 
-fn gguf_candidates(root: &Path) -> Result<Vec<GgufCandidate>, String> {
+fn gguf_candidates_excluding(
+    root: &Path,
+    excluded: Option<&Path>,
+) -> Result<Vec<GgufCandidate>, String> {
     let mut files = Vec::new();
     collect_gguf(root, Path::new(""), 1, &mut files)
         .ok_or("the checkpoint directory cannot be read")?;
+    if let Some(skip) = excluded {
+        files.retain(|path| path != skip);
+    }
     Ok(candidates_from_files(files))
 }
 
@@ -810,10 +874,12 @@ fn candidates_from_files(mut files: Vec<PathBuf>) -> Vec<GgufCandidate> {
                 first: file.clone(),
                 files: vec![file],
                 complete: true,
+                has_first: true,
             }),
         }
     }
     for ((dir, prefix, total), shards) in splits {
+        let has_first = shards.contains_key(&1);
         let complete = (1..=total).all(|index| shards.contains_key(&index));
         let first = shards
             .get(&1)
@@ -823,6 +889,7 @@ fn candidates_from_files(mut files: Vec<PathBuf>) -> Vec<GgufCandidate> {
             first,
             files: shards.into_values().collect(),
             complete,
+            has_first,
         });
     }
     candidates.sort_by(|a, b| a.first.cmp(&b.first));

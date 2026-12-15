@@ -220,6 +220,12 @@ pub struct LlamacppFiles {
     pub gguf_file: Option<String>,
     /// `engine_config.llamacpp.mmproj_file`.
     pub mmproj_file: Option<String>,
+    /// `engine_config.llamacpp.ple_file`.
+    pub ple_file: Option<String>,
+    /// Bounded GPU MoE LRU cache size when `--cpu-moe` + `--moe-cache-mib` +
+    /// `--no-host` (without `--load-mode dio`) streams routed MoE experts from
+    /// disk rather than holding them in RAM.
+    pub moe_cache_bytes: Option<i64>,
     /// `engine_config.llamacpp.draft_gguf_file`.
     pub draft_gguf_file: Option<String>,
     /// Resolved directory of a declared `model.draft`.
@@ -248,6 +254,8 @@ impl LlamacppFiles {
         Self {
             gguf_file,
             mmproj_file,
+            ple_file: None,
+            moe_cache_bytes: crate::llamacpp::moe_cache_budget_bytes(args),
             draft_gguf_file: None,
             draft_dir: None,
             draft_confinement_root: None,
@@ -255,6 +263,12 @@ impl LlamacppFiles {
             draft: draft_model(args),
             approved_paths: approved_paths.to_vec(),
         }
+    }
+
+    /// Attach an external PLE / Engram table shard (`engine_config.llamacpp.ple_file`).
+    pub fn with_ple_file(mut self, ple_file: Option<String>) -> Self {
+        self.ple_file = ple_file;
+        self
     }
 
     /// Attach a declared `model.draft` directory, confinement root,
@@ -301,8 +315,11 @@ pub fn measure(checkpoint: &Path, files: &LlamacppFiles) -> GgufFacts {
         training_context: None,
         kv: GgufKv::Refused(GgufKvRefusal::NoModel),
     };
-    let Ok(pick) = crate::checkpoint_layout::pick_gguf(checkpoint, files.gguf_file.as_deref())
-    else {
+    let Ok(pick) = crate::checkpoint_layout::pick_gguf_with_ple(
+        checkpoint,
+        files.gguf_file.as_deref(),
+        files.ple_file.as_deref(),
+    ) else {
         return no_model;
     };
     let mut loaded: Vec<PathBuf> = pick
@@ -312,6 +329,12 @@ pub fn measure(checkpoint: &Path, files: &LlamacppFiles) -> GgufFacts {
         .collect();
     if let Some(mmproj) = &files.mmproj_file {
         match crate::checkpoint_layout::projector_file(checkpoint, mmproj) {
+            Ok(relative) => loaded.push(checkpoint.join(relative)),
+            Err(_) => return no_model,
+        }
+    }
+    if let Some(ple) = &files.ple_file {
+        match crate::checkpoint_layout::ple_file(checkpoint, ple) {
             Ok(relative) => loaded.push(checkpoint.join(relative)),
             Err(_) => return no_model,
         }
@@ -361,6 +384,30 @@ pub fn measure(checkpoint: &Path, files: &LlamacppFiles) -> GgufFacts {
             return no_model;
         };
         weights_bytes = sum;
+    }
+    if let Some(cache_bytes) = files.moe_cache_bytes {
+        let mut moe_expert_bytes = 0i64;
+        let mut readable = true;
+        for file in &pick.files {
+            match crate::gguf::read_tensor_summary_file(&checkpoint.join(file)) {
+                Ok(summary) => {
+                    if let Some(next) = moe_expert_bytes.checked_add(summary.moe_expert_bytes) {
+                        moe_expert_bytes = next;
+                    } else {
+                        readable = false;
+                        break;
+                    }
+                }
+                Err(_) => {
+                    readable = false;
+                    break;
+                }
+            }
+        }
+        if readable && moe_expert_bytes > cache_bytes {
+            let saved = moe_expert_bytes - cache_bytes;
+            weights_bytes = weights_bytes.saturating_sub(saved);
+        }
     }
     let (training_context, kv) = match crate::gguf::read_header_file(&checkpoint.join(&pick.file)) {
         Ok(header) => kv_of_header(&header),
@@ -510,8 +557,12 @@ fn derivation_refusal_with_cpu_placement(
         }));
     }
     let options = parse_options(args).ok()?;
+    let moe_cache_bounded = crate::llamacpp::moe_cache_budget_bytes(args).is_some();
     if let Some(option) = options.iter().find(|option| {
         if !OFFLOADING.contains(&option.name.as_str()) {
+            return false;
+        }
+        if moe_cache_bounded && matches!(option.name.as_str(), "--cpu-moe" | "-cmoe") {
             return false;
         }
         if !cpu_only {
@@ -612,9 +663,10 @@ pub fn weights_leave_gpu(n_gpu_layers: LlamacppGpuLayers, args: &[String]) -> bo
     let Ok(options) = parse_options(args) else {
         return false;
     };
+    let moe_cache_bounded = crate::llamacpp::moe_cache_budget_bytes(args).is_some();
     options.iter().any(
         |option| match (option.name.as_str(), option.value.as_deref()) {
-            ("--cpu-moe", _) => true,
+            ("--cpu-moe" | "-cmoe", _) => !moe_cache_bounded,
             ("--n-cpu-moe" | "--n-cpu-ffn", Some(value)) => value.parse::<u32>() != Ok(0),
             ("--override-tensor", Some(value)) => value.split(',').any(|assignment| {
                 assignment.rsplit_once('=').is_none_or(|(_, target)| {

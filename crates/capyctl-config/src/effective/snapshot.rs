@@ -362,6 +362,7 @@ fn restate_engine_fields(
             "n_gpu_layers",
             "gguf_file",
             "mmproj_file",
+            "ple_file",
             "draft_gguf_file",
         ],
         _ => return Err(invalid("snapshot.engine_config", "unsupported engine")),

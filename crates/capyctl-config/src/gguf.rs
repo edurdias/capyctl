@@ -135,14 +135,151 @@ impl GgufHeader {
     }
 }
 
+/// What a GGUF file's tensor-info table says about lazy PLE/Engram tables and
+/// routed MoE expert tensors. Read strictly from the header's tensor-info
+/// entries, never tensor data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GgufTensorSummary {
+    /// Total tensor bytes of lazy-readable PLE/Engram tables
+    /// (`per_layer_token_embd.weight`).
+    pub lazy_table_bytes: i64,
+    /// Number of lazy-readable PLE/Engram tensors found.
+    pub lazy_table_count: u32,
+    /// Total tensor bytes of routed MoE expert tensors
+    /// (`\.ffn_(up|down|gate|gate_up)_(ch)?exps`).
+    pub moe_expert_bytes: i64,
+}
+
+/// Maximum number of tensors whose header entries [`read_tensor_summary`] will
+/// read in one GGUF shard.
+const MAX_TENSORS: u64 = 1 << 20;
+/// Maximum tensor rank in GGUF (`GGML_MAX_DIMS` is 4; allow up to 8).
+const MAX_TENSOR_DIMS: u32 = 8;
+
+/// `(blck_size, type_size)` for every `ggml_type` enum value from ggml
+/// (`ggml.h` / `ggml.c`). Returns `None` for removed or unknown types.
+fn ggml_type_layout(ggml_type: u32) -> Option<(u64, u64)> {
+    match ggml_type {
+        0 => Some((1, 4)),      // F32
+        1 => Some((1, 2)),      // F16
+        2 => Some((32, 18)),    // Q4_0
+        3 => Some((32, 20)),    // Q4_1
+        6 => Some((32, 22)),    // Q5_0
+        7 => Some((32, 24)),    // Q5_1
+        8 => Some((32, 34)),    // Q8_0
+        9 => Some((32, 36)),    // Q8_1
+        10 => Some((256, 84)),  // Q2_K
+        11 => Some((256, 110)), // Q3_K
+        12 => Some((256, 144)), // Q4_K
+        13 => Some((256, 176)), // Q5_K
+        14 => Some((256, 210)), // Q6_K
+        15 => Some((256, 292)), // Q8_K
+        16 => Some((256, 66)),  // IQ2_XXS
+        17 => Some((256, 74)),  // IQ2_XS
+        18 => Some((256, 98)),  // IQ3_XXS
+        19 => Some((256, 50)),  // IQ1_S
+        20 => Some((32, 18)),   // IQ4_NL
+        21 => Some((256, 110)), // IQ3_S
+        22 => Some((256, 82)),  // IQ2_S
+        23 => Some((256, 136)), // IQ4_XS
+        24 => Some((1, 1)),     // I8
+        25 => Some((1, 2)),     // I16
+        26 => Some((1, 4)),     // I32
+        27 => Some((1, 8)),     // I64
+        28 => Some((1, 8)),     // F64
+        29 => Some((256, 56)),  // IQ1_M
+        30 => Some((1, 2)),     // BF16
+        34 => Some((256, 54)),  // TQ1_0
+        35 => Some((256, 66)),  // TQ2_0
+        39 => Some((32, 17)),   // MXFP4
+        40 => Some((64, 36)),   // NVFP4
+        41 => Some((128, 18)),  // Q1_0
+        42 => Some((64, 18)),   // Q2_0
+        43 => Some((1, 1)),     // F8_E4M3
+        143 => Some((128, 28)), // PTQ1_0
+        _ => None,
+    }
+}
+
+fn tensor_nbytes(dims: &[u64], ggml_type: u32) -> Option<i64> {
+    let (blck_size, type_size) = ggml_type_layout(ggml_type)?;
+    if dims.is_empty() || blck_size == 0 {
+        return None;
+    }
+    let ne0 = dims[0];
+    if !ne0.is_multiple_of(blck_size) {
+        return None;
+    }
+    let mut bytes = (ne0 / blck_size).checked_mul(type_size)?;
+    for &dim in &dims[1..] {
+        bytes = bytes.checked_mul(dim)?;
+    }
+    i64::try_from(bytes).ok()
+}
+
 /// Read the header of the GGUF file at `path`, bounded.
 pub fn read_header_file(path: &Path) -> Result<GgufHeader, GgufError> {
     let file = std::fs::File::open(path).map_err(|_| GgufError::Io)?;
     read_header(std::io::BufReader::new(file))
 }
 
+/// Read the header and tensor-info table of the GGUF file at `path`, bounded;
+/// never reads tensor data.
+pub fn read_tensor_summary_file(path: &Path) -> Result<GgufTensorSummary, GgufError> {
+    let file = std::fs::File::open(path).map_err(|_| GgufError::Io)?;
+    read_tensor_summary(std::io::BufReader::new(file))
+}
+
+/// Read a GGUF header and tensor-info table from `source`, bounded.
+pub fn read_tensor_summary(source: impl Read) -> Result<GgufTensorSummary, GgufError> {
+    let (header, mut reader) = read_header_inner(source)?;
+    if header.tensor_count > MAX_TENSORS {
+        return Err(GgufError::Bound("tensor count"));
+    }
+    let mut summary = GgufTensorSummary::default();
+    for _ in 0..header.tensor_count {
+        let name = reader.string(MAX_STRING_BYTES)?;
+        let n_dims = reader.u32()?;
+        if n_dims == 0 || n_dims > MAX_TENSOR_DIMS {
+            return Err(GgufError::Malformed("tensor dimension count"));
+        }
+        let mut dims = Vec::with_capacity(n_dims as usize);
+        for _ in 0..n_dims {
+            dims.push(reader.u64()?);
+        }
+        let ggml_type = reader.u32()?;
+        let _offset = reader.u64()?;
+        let is_lazy = capyctl_domain::disk_tables::is_gguf_lazy_table_tensor(&name);
+        let is_moe = capyctl_domain::disk_tables::is_gguf_moe_expert_tensor(&name);
+        if is_lazy || is_moe {
+            let bytes =
+                tensor_nbytes(&dims, ggml_type).ok_or(GgufError::Malformed("tensor byte size"))?;
+            if is_lazy {
+                summary.lazy_table_bytes = summary
+                    .lazy_table_bytes
+                    .checked_add(bytes)
+                    .ok_or(GgufError::Bound("lazy table size"))?;
+                summary.lazy_table_count = summary
+                    .lazy_table_count
+                    .checked_add(1)
+                    .ok_or(GgufError::Bound("lazy table count"))?;
+            } else if is_moe {
+                summary.moe_expert_bytes = summary
+                    .moe_expert_bytes
+                    .checked_add(bytes)
+                    .ok_or(GgufError::Bound("moe expert size"))?;
+            }
+        }
+    }
+    Ok(summary)
+}
+
 /// Read a GGUF header from `source`, bounded; stops after the last key.
 pub fn read_header(source: impl Read) -> Result<GgufHeader, GgufError> {
+    read_header_inner(source).map(|(header, _)| header)
+}
+
+fn read_header_inner<R: Read>(source: R) -> Result<(GgufHeader, Bounded<R>), GgufError> {
     let mut reader = Bounded {
         inner: source,
         remaining: 24,
@@ -204,7 +341,7 @@ pub fn read_header(source: impl Read) -> Result<GgufHeader, GgufError> {
             header.values.insert(key, value);
         }
     }
-    Ok(header)
+    Ok((header, reader))
 }
 
 /// A reader that refuses to read past `remaining` bytes.

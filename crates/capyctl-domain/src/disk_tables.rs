@@ -47,6 +47,12 @@ pub const SGLANG_TABLE_CACHE_BYTES: i64 = 8 << 30;
 /// table covers those buffers and the page cache the reads leave behind.
 pub const TENSORFOLD_TABLE_CACHE_BYTES: i64 = 1 << 30;
 
+/// llama.cpp keeps lazy-read PLE/Engram tables (`--lazy-mode on`) on disk and
+/// gathers rows on demand via mmap/pread rather than loading the full table
+/// into GPU or host RAM. One GiB per table covers read buffers and page cache,
+/// matching [`TENSORFOLD_TABLE_CACHE_BYTES`].
+pub const LLAMACPP_TABLE_CACHE_BYTES: i64 = 1 << 30;
+
 /// What a checkpoint's safetensors headers say about its tables, measured by
 /// the host beside the weights. Absent for a checkpoint with none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -104,6 +110,28 @@ pub fn table_of(name: &str) -> Option<&str> {
         && index.bytes().all(|b| b.is_ascii_digit())
         && matches!(part, "weight" | "scales" | "biases"))
     .then_some(table)
+}
+
+/// Whether a GGUF tensor named `name` is a lazy-readable per-layer token
+/// embedding / Engram table (`TENSOR_READ_LAZY` in llama.cpp:
+/// `per_layer_token_embd.weight` or `<prefix>.per_layer_token_embd.weight`).
+pub fn is_gguf_lazy_table_tensor(name: &str) -> bool {
+    name == "per_layer_token_embd.weight" || name.ends_with(".per_layer_token_embd.weight")
+}
+
+/// Whether a GGUF tensor named `name` is a routed MoE expert tensor that
+/// llama.cpp's `--cpu-moe` (`-cmoe`) + `--moe-cache-mib` moves into the GPU
+/// MoE LRU cache (`LLM_FFN_EXPS_REGEX`: `\.ffn_(up|down|gate|gate_up)_(ch)?exps`).
+pub fn is_gguf_moe_expert_tensor(name: &str) -> bool {
+    for prefix in [".ffn_up_", ".ffn_down_", ".ffn_gate_", ".ffn_gate_up_"] {
+        if let Some(idx) = name.find(prefix) {
+            let tail = &name[idx + prefix.len()..];
+            if tail.starts_with("exps") || tail.starts_with("chexps") {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// The memory weights of a checkpoint of `weights` bytes whose `tables` stay
@@ -260,5 +288,34 @@ mod tests {
             ..flash_next()
         }
         .is_valid());
+    }
+
+    #[test]
+    fn gguf_lazy_table_and_moe_expert_predicates_match_llamacpp() {
+        assert!(is_gguf_lazy_table_tensor("per_layer_token_embd.weight"));
+        assert!(is_gguf_lazy_table_tensor(
+            "blk.1.per_layer_token_embd.weight"
+        ));
+        assert!(!is_gguf_lazy_table_tensor("token_embd.weight"));
+        assert!(!is_gguf_lazy_table_tensor("blk.1.engram.key.weight"));
+
+        for name in [
+            "blk.2.ffn_gate_exps.weight",
+            "blk.2.ffn_up_exps.weight",
+            "blk.2.ffn_down_exps.weight",
+            "blk.2.ffn_gate_up_exps.weight",
+            "blk.2.ffn_gate_chexps.weight",
+            "blk.2.ffn_down_exps.bias",
+        ] {
+            assert!(is_gguf_moe_expert_tensor(name), "{name}");
+        }
+        for name in [
+            "blk.0.ffn_gate.weight",
+            "blk.2.ffn_gate_shexp.weight",
+            "blk.2.ffn_gate_inp.weight",
+            "per_layer_token_embd.weight",
+        ] {
+            assert!(!is_gguf_moe_expert_tensor(name), "{name}");
+        }
     }
 }

@@ -172,6 +172,7 @@ pub const RESERVED_RENDERED: &[&[&str]] = &[
     &["--cors-headers"],
     &["--cors-credentials", "--no-cors-credentials"],
     &["--mmproj"],
+    &["--ple", "--shard"],
     // ADR 0035 §4 (owner decision 5): only `--split-mode layer` is rendered;
     // `row` and `tensor` are never, and no deployment or host passes any.
     &["--split-mode"],
@@ -219,8 +220,6 @@ pub const RESERVED_NEVER_RENDERED: &[&[&str]] = &[
     &["--hf-file"],
     &["--hf-token"],
     &["--model-url"],
-    // ADR 0029 release audit: all model shards belong to the pinned checkpoint.
-    &["--ple", "--shard"],
     &["--docker-repo"],
     &["--mmproj-url"],
     &["--spec-draft-hf", "--hf-repo-draft"],
@@ -276,6 +275,8 @@ pub const TYPED_OPTIONS: &[(&str, &str)] = &[
     ("--n-gpu-layers", "llamacpp.n_gpu_layers"),
     ("--model", "llamacpp.gguf_file"),
     ("--mmproj", "llamacpp.mmproj_file"),
+    ("--ple", "llamacpp.ple_file"),
+    ("--shard", "llamacpp.ple_file"),
 ];
 
 /// ADR 0029 §6, §8 (ADR 0014 §8): options the host approves by name. The
@@ -535,6 +536,73 @@ pub fn checkpoint_file(value: &str) -> Result<PathBuf, String> {
         return Err(format!("`{value}` must name a `.gguf` file"));
     }
     Ok(path.to_path_buf())
+}
+
+/// An external per-layer embedding / Engram table shard named in
+/// `engine_config.llamacpp.ple_file`: a relative `.gguf` or `.gguf_file` path
+/// inside the checkpoint, checked lexically with the same confinement rules as
+/// [`checkpoint_file`].
+pub fn checkpoint_ple_file(value: &str) -> Result<PathBuf, String> {
+    let path = Path::new(value);
+    let inside = !value.is_empty()
+        && value.len() <= MAX_CHECKPOINT_FILE_BYTES
+        && !value.contains('\0')
+        && value
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+        && path
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)));
+    if !inside {
+        return Err(format!(
+            "`{value}` must be a relative path inside the checkpoint, without `.` or `..`"
+        ));
+    }
+    let lower = value.to_ascii_lowercase();
+    if !(lower.ends_with(".gguf") || lower.ends_with(".gguf_file")) {
+        return Err(format!(
+            "`{value}` must name a `.gguf` or `.gguf_file` file"
+        ));
+    }
+    Ok(path.to_path_buf())
+}
+
+/// The GPU MoE LRU cache budget in bytes when llama.cpp streams routed MoE
+/// experts directly from disk without mirroring them in host RAM: requires
+/// `--cpu-moe` (`-cmoe`), a positive `--moe-cache-mib <N>`, `--no-host`, and
+/// that `--load-mode` is not `dio` (which pins the full host expert buffer
+/// alongside the GPU LRU cache). Last spelling of each option wins.
+pub fn moe_cache_budget_bytes(args: &[String]) -> Option<i64> {
+    let options = crate::engine_policy::parse_options(args).ok()?;
+    let mut cpu_moe = false;
+    let mut no_host = false;
+    let mut dio = false;
+    let mut cache_mib: Option<i64> = None;
+    for option in &options {
+        match option.name.as_str() {
+            "--cpu-moe" | "-cmoe" => cpu_moe = true,
+            "--no-host" => no_host = true,
+            "--moe-cache-mib" => {
+                cache_mib = option
+                    .value
+                    .as_deref()
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .filter(|&mib| mib > 0);
+            }
+            "--load-mode" | "-lm" => {
+                dio = option
+                    .value
+                    .as_deref()
+                    .is_some_and(|v| v.split('+').any(|mode| mode == "dio"));
+            }
+            _ => {}
+        }
+    }
+    if cpu_moe && no_host && !dio {
+        cache_mib?.checked_mul(1024 * 1024)
+    } else {
+        None
+    }
 }
 
 /// SPEC §7.2, ADR 0031: a real discrete-GPU split needs an explicitly

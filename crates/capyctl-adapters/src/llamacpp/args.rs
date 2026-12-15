@@ -54,6 +54,8 @@ pub struct PlanInputLlamacpp {
     pub model_file: String,
     /// ADR 0029 §9: the multimodal projector (`--mmproj`), absolute.
     pub mmproj_file: Option<String>,
+    /// External per-layer embedding / Engram shard (`--ple`), absolute.
+    pub ple_file: Option<String>,
     /// The declared draft model (`--model-draft`), absolute (the first shard
     /// of a split draft model).
     pub draft_model_file: Option<String>,
@@ -97,6 +99,7 @@ impl std::fmt::Debug for PlanInputLlamacpp {
             .field("build_env", &self.build_env.keys().collect::<Vec<_>>())
             .field("model_file", &self.model_file)
             .field("mmproj_file", &self.mmproj_file)
+            .field("ple_file", &self.ple_file)
             .field("draft_model_file", &self.draft_model_file)
             .field("served_model_name", &self.served_model_name)
             .field("port", &self.port)
@@ -192,6 +195,9 @@ fn reserved_block(
     .collect();
     if let Some(projector) = &input.mmproj_file {
         argv.extend(["--mmproj".to_owned(), projector.clone()]);
+    }
+    if let Some(ple) = &input.ple_file {
+        argv.extend(["--ple".to_owned(), ple.clone()]);
     }
     if let Some(draft) = &input.draft_model_file {
         argv.extend(["--model-draft".to_owned(), draft.clone()]);
@@ -379,8 +385,8 @@ const RENDERED_ONCE: &[&str] = &[
     "--cors-origins",
     "--cors-credentials",
 ];
-/// Rendered when the deployment names a projector.
-const RENDERED_AT_MOST_ONCE: &str = "--mmproj";
+/// Rendered when the deployment names a projector or an external PLE shard.
+const RENDERED_AT_MOST_ONCE: &[&str] = &["--mmproj", "--ple"];
 /// ADR 0035 §4: rendered together on a launch on several GPUs, never alone.
 const RENDERED_SPLIT: &[&str] = &["--split-mode", "--tensor-split", "--main-gpu"];
 /// ADR 0036 §2: the deployment's own option on an embeddings deployment.
@@ -433,7 +439,7 @@ pub fn recheck_rendered(argv: &[String], api: DeploymentApi) -> Result<(), Llama
             .map(|row| row[0])
             .filter(|head| {
                 RENDERED_ONCE.contains(head)
-                    || *head == RENDERED_AT_MOST_ONCE
+                    || RENDERED_AT_MOST_ONCE.contains(head)
                     || RENDERED_SPLIT.contains(head)
             });
         let Some(head) = rendered else {
@@ -456,10 +462,8 @@ pub fn recheck_rendered(argv: &[String], api: DeploymentApi) -> Result<(), Llama
     if count(POOLING) > 1 {
         return Err(LlamacppArgsError::RenderedReserved(POOLING.to_owned()));
     }
-    if count(RENDERED_AT_MOST_ONCE) > 1 {
-        return Err(LlamacppArgsError::RenderedReserved(
-            RENDERED_AT_MOST_ONCE.to_owned(),
-        ));
+    if let Some(head) = RENDERED_AT_MOST_ONCE.iter().find(|head| count(head) > 1) {
+        return Err(LlamacppArgsError::RenderedReserved((*head).to_owned()));
     }
     let split = count(RENDERED_SPLIT[0]);
     if let Some(head) = RENDERED_SPLIT

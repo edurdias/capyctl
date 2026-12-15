@@ -123,8 +123,6 @@ fn reserved_pass_through_options_are_refused_at_render() {
         "--connect",
         "--connect-code",
         "--models-memory-margin",
-        "--ple",
-        "--shard",
         "--allow-unauthenticated-tools",
         "--media-allow-private-urls",
         "--ui-agent",
@@ -154,6 +152,28 @@ fn reserved_pass_through_options_are_refused_at_render() {
             }
         }
     }
+    // `--ple` / `--shard` are rendered only from `engine_config.llamacpp.ple_file`
+    // (like `--mmproj`): refused in pass-through args in every spelling, and refused
+    // by `recheck_rendered` if duplicated or spelled `--name=value`.
+    for token in ["--ple", "--ple=1", "--shard", "--shard=1"] {
+        for fixed in [false, true] {
+            let mut input = plan();
+            if fixed {
+                input.engine_args = vec![token.into(), "/p/engram.gguf".into()];
+            } else {
+                input.extra_args = vec![token.into(), "/p/engram.gguf".into()];
+            }
+            assert!(render_command(&input).is_err(), "{token}");
+        }
+    }
+    let mut dup_ple = strings(BLOCK);
+    dup_ple.extend([
+        "--ple".into(),
+        "/p/a.gguf".into(),
+        "--ple".into(),
+        "/p/b.gguf".into(),
+    ]);
+    assert!(recheck_rendered(&dup_ple, DeploymentApi::Chat).is_err());
     for (fixed, extra) in [
         (&[][..], &["--n_gpu_layers", "20"][..]),
         (&["--ctx-size", "4096"], &[]),
@@ -914,4 +934,45 @@ fn model_draft_renders_model_draft_and_rejects_conflicts() {
         plan_from_effective(&effective, 8101, "/l/i.log".into(), &dirs()),
         Err(LlamacppPlanError::Checkpoint(_))
     ));
+}
+
+#[test]
+fn ple_file_renders_ple_option_and_allows_replaced_split_shard() {
+    let store = tempfile::tempdir().unwrap();
+    let ckpt = store.path().join("dsv41");
+    std::fs::create_dir_all(&ckpt).unwrap();
+    touch(
+        &ckpt,
+        &[
+            "m-00001-of-00003.gguf",
+            "m-00003-of-00003.gguf",
+            "engram-IQ4_NL.gguf",
+        ],
+    );
+    let (mut deployment, host) = fixture(&ckpt);
+    deployment["engine_config"] = json!({
+        "context_length": 32768,
+        "llamacpp": {
+            "gguf_file": "m-00001-of-00003.gguf",
+            "ple_file": "engram-IQ4_NL.gguf",
+        },
+        "accept_extra_args": true,
+        "extra_args": ["--lazy-mode", "on"],
+    });
+    let effective = resolve_measured(&deployment, &host);
+    let plan = plan_from_effective(&effective, 8101, "/l/i.log".into(), &dirs()).unwrap();
+    assert_eq!(
+        plan.ple_file.as_deref(),
+        Some(ckpt.join("engram-IQ4_NL.gguf").to_string_lossy().as_ref())
+    );
+    let rendered = render_command(&plan).unwrap();
+    let ple_idx = rendered
+        .argv
+        .iter()
+        .position(|a| a == "--ple")
+        .expect("--ple rendered");
+    assert_eq!(
+        rendered.argv[ple_idx + 1],
+        ckpt.join("engram-IQ4_NL.gguf").to_string_lossy()
+    );
 }

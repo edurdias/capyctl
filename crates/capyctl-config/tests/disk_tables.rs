@@ -378,4 +378,21 @@ fn the_engine_options_are_recognized() {
         disk_table_cache_bytes(Engine::Vllm, &args(&["--ple-offload-backend", "file"])),
         None
     );
+    let llamacpp = |list: &[&str]| disk_table_cache_bytes(Engine::Llamacpp, &args(list));
+    assert_eq!(
+        llamacpp(&["--lazy-mode", "on"]),
+        Some(capyctl_domain::disk_tables::LLAMACPP_TABLE_CACHE_BYTES)
+    );
+    assert_eq!(
+        llamacpp(&["--lazy-mode=on"]),
+        Some(capyctl_domain::disk_tables::LLAMACPP_TABLE_CACHE_BYTES)
+    );
+    assert_eq!(llamacpp(&["--lazy-mode", "off"]), None);
+    assert_eq!(llamacpp(&["--lazy-mode", "auto"]), None);
+    assert_eq!(llamacpp(&["--lazy-mode", "on", "--lazy-mode", "off"]), None);
+    assert_eq!(
+        llamacpp(&["--lazy-mode", "off", "--lazy-mode", "on"]),
+        Some(capyctl_domain::disk_tables::LLAMACPP_TABLE_CACHE_BYTES)
+    );
+    assert_eq!(llamacpp(&[]), None);
 }

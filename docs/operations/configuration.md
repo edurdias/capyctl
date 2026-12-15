@@ -589,8 +589,8 @@ A llama.cpp deployment's settings are `engine_config.context_length` (required:
 each request's window), `engine_config.max_concurrent_requests` (the slots, 4 when
 not set), `engine_config.kv_cache_dtype` (`f16` when not set) and the block
 `engine_config.llamacpp`: `n_gpu_layers` (a count or `all`, the default),
-`gguf_file` and `mmproj_file` (paths of `.gguf` files inside the model
-directory), and `draft_gguf_file` (optional `.gguf` file inside `model.draft`);
+`gguf_file`, `mmproj_file`, and `ple_file` (paths of `.gguf` — or `.gguf_file` for
+`ple_file` — inside the model directory), and `draft_gguf_file` (optional `.gguf` file inside `model.draft`);
 see [llama.cpp](../guide/engines.md#llamacpp). The role's own
 llama.cpp never parks, as a registered one does not, and is refused while
 `/etc/llama.cpp/config.ini` exists.

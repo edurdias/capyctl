@@ -409,6 +409,12 @@
                 "null"
               ]
             },
+            "ple_file": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "draft_gguf_file": {
               "type": [
                 "string",
