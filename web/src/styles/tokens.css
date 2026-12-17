@@ -1,60 +1,73 @@
-/* SPEC R34: the Keystone palette, copied from site/src/styles/tokens.css
-   (stone neutrals, one orange accent). The UI has no theme switch: dark by
-   default, light when the system asks for it. */
+/* Shardio brand tokens aligned with the Shardio member console
+   (Ink #0b0e14, Fog #f2f4f7, Current #ffb224, Steel #8a93a6; WCAG AA on every
+   ground). The UI has no theme switch: dark (Ink) by default, light (Fog) when
+   the system asks for it. */
 :root {
   color-scheme: dark;
-  --keystone-bg: #1c1917;
-  --keystone-surface: #292524;
-  --keystone-text: #e7e5e4;
-  --keystone-muted: #a8a29e;
-  --keystone-rule: #44403c;
-  --keystone-accent: #fb923c;
-  --keystone-accent-text: #fb923c;
-  --keystone-button-bg: #fb923c;
-  --keystone-button-text: #0c0a09;
-  --keystone-code-bg: #0c0a09;
-  --keystone-code-text: #e7e5e4;
-  --keystone-code-muted: #a8a29e;
-  --keystone-code-accent: #fb923c;
-  /* Not in the site palette: a failed model must read differently from a
-     stopped one. Red 400 on stone 900, red 700 on stone 50 (both over 4.5:1). */
-  --keystone-danger: #f87171;
-  /* ADR 0040, owner decision 2026-11-13: state is not brand. */
-  --state-ready: #4ade80;
-  --state-starting: #60a5fa;
-  --state-changing: #facc15;
-  --memory-0: #67b7cc;
-  --memory-1: #a78bfa;
-  --memory-2: #6ee7b7;
+  --brand-ink: #0b0e14;
+  --brand-ink-surface: #131821;
+  --brand-ink-border: #232830;
+  --brand-steel: #8a93a6;
+  --brand-current: #ffb224;
+  --brand-current-hover: #ffc24d;
+  --brand-fog: #f2f4f7;
+  --brand-white: #ffffff;
+
+  --keystone-bg: #0b0e14;
+  --keystone-surface: #131821;
+  --keystone-text: #f2f4f7;
+  --keystone-muted: #8a93a6;
+  --keystone-rule: #232830;
+  --keystone-accent: #ffb224;
+  --keystone-accent-hover: #ffc24d;
+  --keystone-accent-text: #ffb224;
+  --keystone-button-bg: #ffb224;
+  --keystone-button-text: #0b0e14;
+  --keystone-code-bg: #07090d;
+  --keystone-code-text: #f2f4f7;
+  --keystone-code-muted: #8a93a6;
+  --keystone-code-accent: #ffb224;
+  /* Semantic danger + ADR 0040 state colors (state is not brand). */
+  --keystone-danger: #ff6c71;
+  --state-ready: #3fd08f;
+  --state-starting: #6ea8ff;
+  --state-changing: #ff914d;
+  --memory-0: #3fd0e4;
+  --memory-1: #8f6ff0;
+  --memory-2: #3fd08f;
   --memory-3: #e879a8;
   --memory-4: #a3b86c;
-  --memory-5: #8ca8e8;
+  --memory-5: #6ea8ff;
 
-  --keystone-font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-  --keystone-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+  --keystone-font-sans: 'Outfit', 'Geist', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --keystone-font-mono: 'IBM Plex Mono', 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
 }
 
 @media (prefers-color-scheme: light) {
   :root {
     color-scheme: light;
-    --keystone-bg: #fafaf9;
-    --keystone-surface: #f5f5f4;
-    --keystone-text: #1c1917;
-    --keystone-muted: #57534e;
-    --keystone-rule: #e7e5e4;
-    /* orange 600 for fills and rules; orange 700 where the accent is text,
-       because orange 600 on stone 50 is 3.4:1, under WCAG AA for text. */
-    --keystone-accent: #ea580c;
-    --keystone-accent-text: #c2410c;
-    --keystone-button-bg: #c2410c;
-    --keystone-button-text: #ffffff;
-    --keystone-code-bg: #1c1917;
-    --keystone-code-text: #e7e5e4;
-    --keystone-code-muted: #a8a29e;
-    --keystone-code-accent: #fb923c;
-    --keystone-danger: #b91c1c;
-    --state-ready: #15803d;
-    --state-starting: #1d4ed8;
-    --state-changing: #a16207;
+    --keystone-bg: #f2f4f7;
+    --keystone-surface: #ffffff;
+    --keystone-text: #0b0e14;
+    --keystone-muted: #5b6476;
+    --keystone-rule: #e2e6ec;
+    /* Current (#ffb224) for fills, rules and primary buttons (with Ink text,
+       >10:1 contrast); darkened #7a4e00 where the accent is text on Fog/white
+       for WCAG AA contrast. */
+    --keystone-accent: #ffb224;
+    --keystone-accent-hover: #ffc24d;
+    --keystone-accent-text: #7a4e00;
+    --keystone-button-bg: #ffb224;
+    --keystone-button-text: #0b0e14;
+    --keystone-code-bg: #0b0e14;
+    --keystone-code-text: #f2f4f7;
+    --keystone-code-muted: #8a93a6;
+    --keystone-code-accent: #ffb224;
+    --keystone-danger: #ac282f;
+    --state-ready: #0c6a48;
+    --state-starting: #1d5ab9;
+    --state-changing: #974508;
+    --memory-0: #0891b2;
+    --memory-1: #6d28d9;
   }
 }

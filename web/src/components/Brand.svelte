@@ -5,6 +5,6 @@
 </script>
 <span class="brand" style:height={`${height}px`}><img src={`${base}favicon.png`} alt="" width={height} height={height} /><span>Keystone</span></span>
 <style>
-  .brand { display: inline-flex; align-items: center; gap: 0.5rem; color: var(--keystone-text); font-size: 1.375rem; font-weight: 750; letter-spacing: -0.05em; white-space: nowrap; }
-  img { object-fit: contain; }
+  .brand { display: inline-flex; align-items: center; gap: 0.5rem; color: inherit; font-size: 1.375rem; font-weight: 700; letter-spacing: -0.03em; white-space: nowrap; }
+  img { object-fit: contain; border-radius: 6px; }
 </style>

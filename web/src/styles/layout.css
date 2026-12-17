@@ -55,7 +55,7 @@ code.command {
 button {
   font: inherit;
   cursor: pointer;
-  border-radius: 6px;
+  border-radius: 10px;
   padding: 0.5rem 1rem;
   border: 1px solid var(--keystone-rule);
   background: var(--keystone-surface);
@@ -117,7 +117,7 @@ select:focus-visible, textarea:focus-visible, summary:focus-visible {
 }
 label { line-height: 1.6; }
 button:hover:not(:disabled) { border-color: var(--keystone-muted); }
-button.primary:hover:not(:disabled) { filter: brightness(1.08); }
+button.primary:hover:not(:disabled) { background: var(--keystone-accent-hover); border-color: var(--keystone-accent-hover); }
 .panel { background: var(--keystone-surface); border: 1px solid var(--keystone-rule); border-radius: 12px; padding: 1.25rem; }
 .eyebrow { font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--keystone-muted); }
 .numeral { font-size: 2rem; line-height: 1.15; font-weight: 600; letter-spacing: -0.04em; }
