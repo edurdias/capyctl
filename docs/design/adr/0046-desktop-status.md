@@ -119,7 +119,7 @@ allowlisted fields, never by deleting fields from an arbitrary JSON snapshot.
       "host": "desktop", "state": "ready", "operation": null, "last_problem": null,
       "actions": [
         {"action": "start", "allowed": false, "refusal": {"kind": "refusal", "code": "runtime_retained", "reason": "The model’s engine is still being cleaned up.", "action": "Wait until the model shows stopped, then try again."}},
-        {"action": "park", "allowed": false, "refusal": {"kind": "refusal", "code": "unsupported_capability", "reason": "This CapyCTL role or host cannot do that.", "action": "Upgrade the host or the role, then try again."}},
+        {"action": "park", "allowed": false, "refusal": {"kind": "refusal", "code": "unsupported_capability", "reason": "This Keystone role or host cannot do that.", "action": "Upgrade the host or the role, then try again."}},
         {"action": "stop", "allowed": true, "refusal": null}
       ]
     }]
@@ -203,7 +203,7 @@ fixtures alongside this ADR.
 {"schema_version":1,"kind":"snapshot","cursor":"01M5E0M1C4VQT1DXDZNMJ75NRN:12","collected_at_ms":1800000000000,"status":{"schema_version":1,"api_version":"1","controller":{"role":"standalone","version":"0.2.0","installation_id":"01M5E0M1C4VQT1DXDZNMJ75NRN"},"cursor":"01M5E0M1C4VQT1DXDZNMJ75NRN:12","collected_at_ms":1800000000000,"capabilities":{"projection_version":1,"cached_only":true,"watch":true,"desktop_grants":true,"credential_kind":"admin","grant_scope":null,"actions":["start","park","stop","delete"]},"hosts":[],"deployments":[]}}
 {"schema_version":1,"kind":"status","cursor":"01M5E0M1C4VQT1DXDZNMJ75NRN:13","collected_at_ms":1800000001000,"status":{"schema_version":1,"api_version":"1","controller":{"role":"standalone","version":"0.2.0","installation_id":"01M5E0M1C4VQT1DXDZNMJ75NRN"},"cursor":"01M5E0M1C4VQT1DXDZNMJ75NRN:13","collected_at_ms":1800000001000,"capabilities":{"projection_version":1,"cached_only":true,"watch":true,"desktop_grants":true,"credential_kind":"admin","grant_scope":null,"actions":["start","park","stop","delete"]},"hosts":[],"deployments":[]}}
 {"schema_version":1,"kind":"resync","cursor":"01M5E0M1C4VQT1DXDZNMJ75NRN:12","collected_at_ms":1800000001000,"code":"cursor_expired","reason":"The live updates were away too long to catch up.","action":"Read the current desktop status and resume after its cursor."}
-{"schema_version":1,"kind":"disconnected","cursor":"01M5E0M1C4VQT1DXDZNMJ75NRN:12","collected_at_ms":1800000001000,"code":"management_unavailable","reason":"CapyCTL could not be reached.","action":"Check that the selected role is running, then retry.","retry_after_ms":1000}
+{"schema_version":1,"kind":"disconnected","cursor":"01M5E0M1C4VQT1DXDZNMJ75NRN:12","collected_at_ms":1800000001000,"code":"management_unavailable","reason":"Keystone could not be reached.","action":"Check that the selected role is running, then retry.","retry_after_ms":1000}
 {"schema_version":1,"kind":"heartbeat","cursor":"01M5E0M1C4VQT1DXDZNMJ75NRN:12","collected_at_ms":1800000015000}
 ```
 

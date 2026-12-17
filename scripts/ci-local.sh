@@ -20,10 +20,10 @@ TMS_SHA=25fd4b691ed3242c3a18b2bef0dbe9de84d2e7068b96a37686a923d55c274f43
 CI_STEPS=(fmt name clippy unit runtime shellcheck installer changes web)
 DEEP_STEPS=(core workspace)
 STEPS=("${CI_STEPS[@]}")
-CORE_PKGS=(-p capyctl-adapters -p capyctl-store -p capyctl-controller -p capyctl-management -p harness)
+CORE_PKGS=(-p keystone-adapters -p keystone-store -p keystone-controller -p keystone-management -p harness)
 SHELL_FILES=(packaging/release.sh packaging/install.sh scripts/ci-local.sh scripts/verify-packaging.sh scripts/check-release-clean.sh scripts/test-install.sh scripts/check-name.sh scripts/assemble-changes.sh scripts/test-assemble-changes.sh scripts/release-notes-body.sh)
 
-cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/capyctl-ci"
+cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/keystone-ci"
 ORIG_TARGET_DIR="${CARGO_TARGET_DIR:-}"
 export CARGO_TERM_COLOR=always
 export PYTHONDONTWRITEBYTECODE=1
@@ -84,7 +84,7 @@ def accepted(base):
         0xef53, 0x58465342, 0x9123683e, 0x01021994, 0x858458f6, 0xf2f52010
     )
 
-selected = os.environ.get("CAPYCTL_PREFLIGHT_TEST_ROOT")
+selected = os.environ.get("KEYSTONE_PREFLIGHT_TEST_ROOT")
 bases = [selected] if selected is not None else [
     os.environ.get("XDG_RUNTIME_DIR"), os.environ.get("HOME"),
     f"/run/user/{os.getuid()}", os.getcwd(),
@@ -92,7 +92,7 @@ bases = [selected] if selected is not None else [
 for base in filter(None, bases):
     try:
         if accepted(Path(base)):
-            scratch = tempfile.mkdtemp(prefix="capyctl-preflight-ci-", dir=str(Path(base)))
+            scratch = tempfile.mkdtemp(prefix="keystone-preflight-ci-", dir=str(Path(base)))
             os.chmod(scratch, 0o700)
             print(scratch)
             break
@@ -101,15 +101,15 @@ for base in filter(None, bases):
 else:
     raise SystemExit(
         "ci-local: no protected supported scratch base; set "
-        "CAPYCTL_PREFLIGHT_TEST_ROOT to an existing writable directory on "
+        "KEYSTONE_PREFLIGHT_TEST_ROOT to an existing writable directory on "
         "ext4/XFS/Btrfs/tmpfs/ramfs/F2FS with protected, non-symlink ancestors"
     )
 PY
 )" || exit 1
 trap 'rm -rf -- "$preflight_scratch"' EXIT
-export CAPYCTL_PREFLIGHT_TEST_ROOT="$preflight_scratch"
+export KEYSTONE_PREFLIGHT_TEST_ROOT="$preflight_scratch"
 # A verification gate must not inherit an opt-out that hides missing coverage.
-unset CAPYCTL_PREFLIGHT_ALLOW_MISSING_TEST_ROOT
+unset KEYSTONE_PREFLIGHT_ALLOW_MISSING_TEST_ROOT
 fi
 
 # Limits: taskset to 4 cores, systemd-run scope with MemoryMax=16G when usable.
@@ -173,7 +173,7 @@ step_name() { scripts/check-name.sh; }
 step_clippy() { limited cargo clippy --workspace --all-targets --locked -- -D warnings; }
 step_unit() {
   limited cargo test --workspace --lib --bins --locked --no-fail-fast &&
-    limited cargo test -p capyctl-cli --test preflight --locked --no-fail-fast -- --nocapture
+    limited cargo test -p keystone-cli --test preflight --locked --no-fail-fast -- --nocapture
 }
 step_core() {
   deep_limited cargo test "${CORE_PKGS[@]}" --all-targets --no-fail-fast --locked -- --test-threads=4

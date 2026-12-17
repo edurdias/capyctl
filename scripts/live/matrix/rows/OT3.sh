@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # OT3 (ADR 0037 §5, §11): nothing of a request's content leaves in a span,
-# CapyCTL's or an engine's. A standalone role exporting to the host's collector
+# Keystone's or an engine's. A standalone role exporting to the host's collector
 # with engine tracing on (OT5's settings), so vLLM's and SGLang's spans are in
 # the same file:
 #   run_row.sh OT3 --no-e0 -- a
@@ -23,9 +23,9 @@
 # Expected:
 #   a  sentinels.json: every sentinel occurs 0 times in the collector's file,
 #      in either case.
-#   b  spans-ot3.json: each answered request has its capyctl.request span (the
+#   b  spans-ot3.json: each answered request has its keystone.request span (the
 #      export ran), engine spans present for vLLM and SGLang, and no attribute
-#      or resource key of CapyCTL's spans outside §5's allow-list.
+#      or resource key of Keystone's spans outside §5's allow-list.
 # shellcheck source=scripts/live/matrix/otel_rows.sh
 . "$MATRIX_DIR/otel_rows.sh"
 
@@ -44,7 +44,7 @@ ot3_sentinels() {
 # ot3_chat <host> <deployment>: every chat sentinel against one chat deployment.
 ot3_chat() {
   local host=$1 d=$2 rc=0
-  local tp=(--traceparent sampled --tracestate capyctl=ot3)
+  local tp=(--traceparent sampled --tracestate keystone=ot3)
   step "message-$d" ot_req "$host" --route "$d" "${tp[@]}" --sentinel-message "${OT3_S[message]}" --label "ot3-$d-message" || rc=1
   step "message-stream-$d" ot_req "$host" --route "$d" --stream "${tp[@]}" --sentinel-message "${OT3_S[message]}" --label "ot3-$d-message-stream" || rc=1
   step "system-$d" ot_req "$host" --route "$d" "${tp[@]}" --sentinel-system "${OT3_S[system]}" --label "ot3-$d-system" || rc=1

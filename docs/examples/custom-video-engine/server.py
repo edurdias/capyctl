@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Reference custom video engine adapter for CapyCTL (`api: videos`).
+"""Reference custom video engine adapter for Keystone (`api: videos`).
 
-Stdlib-only loopback HTTP server implementing CapyCTL's custom video contract:
+Stdlib-only loopback HTTP server implementing Keystone's custom video contract:
   GET    /health
   GET    /idle
   POST   /v1/videos                 (application/json or multipart/form-data)
@@ -10,7 +10,7 @@ Stdlib-only loopback HTTP server implementing CapyCTL's custom video contract:
   DELETE /v1/videos/{id}
 
 Plug in any real local video generator by setting `VIDEO_RENDER_CMD` (via
-`--approve-env VIDEO_RENDER_CMD` on `capyctl engine add` and `--engine-env` on
+`--approve-env VIDEO_RENDER_CMD` on `keystone engine add` and `--engine-env` on
 `deploy model`, or inside a wrapper script). The command runs with:
   VIDEO_MODEL_DIR   - deployment model directory
   VIDEO_PROMPT_FILE - UTF-8 text file containing the prompt
@@ -21,7 +21,7 @@ Plug in any real local video generator by setting `VIDEO_RENDER_CMD` (via
 
 Without `VIDEO_RENDER_CMD`, the server renders a short test clip with `ffmpeg`
 (when installed) or writes a minimal valid MP4 header so you can exercise the
-CapyCTL submit/poll/stage/download/delete flow before wiring up a GPU runtime.
+Keystone submit/poll/stage/download/delete flow before wiring up a GPU runtime.
 """
 
 import argparse
@@ -242,7 +242,7 @@ def run_job(
             rc = 0
         else:
             with open(log_path, "wb") as log_f:
-                # Keep child inside CapyCTL's process group (do not start_new_session).
+                # Keep child inside Keystone's process group (do not start_new_session).
                 proc = subprocess.Popen(
                     cmd,
                     env=env,
@@ -446,7 +446,7 @@ def make_handler(state: EngineState):
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="CapyCTL custom video engine reference adapter")
+    parser = argparse.ArgumentParser(description="Keystone custom video engine reference adapter")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--model-dir", required=True)

@@ -3,7 +3,7 @@
 Call preimport_guard() in the fresh service-owned child BEFORE native imports or
 ServerArgs construction. SPEC §13.3: engine output is kept in the launch's
 private (0600) log at SGLang's default level. The launcher pipes descriptors 1
-and 2 into capyctl's redacting log writer, which replaces the launch's keys by
+and 2 into keystone's redacting log writer, which replaces the launch's keys by
 value and credential shapes by rule, so native writes are covered too; the
 scrubber installed here additionally scrubs Python-level records and streams.
 Request logging stays off (log_requests=False, sglang_server_args.py). Explicit
@@ -52,7 +52,7 @@ installation has plugins. Read on an installed 0.5.22 that day,
 sglang/srt/plugins/__init__.py::load_plugins_by_group (0.5.20 and 0.5.21 read
 the same): a nonempty SGLANG_PLUGINS is a comma-separated whitelist of
 entry-point names, and an entry point whose name is not in it is skipped
-before ep.load(); the diffusion loader reads the same variable. CapyCTL renders
+before ep.load(); the diffusion loader reads the same variable. Keystone renders
 SGLANG_PLUGINS=NO_PLUGINS_SELECTION into every SGLang process it starts, a name
 no entry point may carry, so the loader imports none. Installed general
 plugins are accepted only under exactly that selection, and only when each
@@ -84,10 +84,10 @@ class StartupGuardError(Exception):
         super().__init__(code)
 
 
-# ADR 0008 amendment 2026-10-17: the SGLANG_PLUGINS value CapyCTL renders
-# (`capyctl_config::engine_env::SGLANG_NO_PLUGINS`); a whitelist naming no
+# ADR 0008 amendment 2026-10-17: the SGLANG_PLUGINS value Keystone renders
+# (`keystone_config::engine_env::SGLANG_NO_PLUGINS`); a whitelist naming no
 # entry point, so SGLang's loader loads none.
-NO_PLUGINS_SELECTION = "capyctl-loads-no-plugins"
+NO_PLUGINS_SELECTION = "keystone-loads-no-plugins"
 # Distributions SGLang requires that register sglang.srt.plugins entry points
 # (SGLang 0.5.22: Requires-Dist smg-grpc-servicer>=0.9.0). Normalized names.
 REQUIRED_PLUGIN_DISTRIBUTIONS = frozenset({"smg-grpc-servicer"})
@@ -213,8 +213,8 @@ def enforce_closed_plugins():
 
 
 # SPEC §13.3 / T21: a bearer value, or a run of credential-shaped characters as
-# long as capyctl's keys (64 hex) or longer than any ordinary token. Mirrors
-# `crates/capyctl-adapters/src/vllm/args.rs::redact_text`: a run that begins
+# long as keystone's keys (64 hex) or longer than any ordinary token. Mirrors
+# `crates/keystone-adapters/src/vllm/args.rs::redact_text`: a run that begins
 # with `/` is a path, and so is the rest of its word past any `.`, `@` or `:`;
 # a path is kept segment by segment, so only a credential-length segment inside
 # it is redacted. Found live
@@ -279,7 +279,7 @@ def install_log_scrubber():
     arguments: access formatters unpack them, and %-formatters need their types.
     The final formatted output (including exceptions and object arguments) and
     Python-level writes to stdout and stderr are scrubbed too. Native writes to
-    the descriptors are redacted by capyctl's log writer on the other end of the pipe; under
+    the descriptors are redacted by keystone's log writer on the other end of the pipe; under
     --debug-engine-logs they are not, and the log file is private (0600).
     """
     factory = logging.getLogRecordFactory()

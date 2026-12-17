@@ -1,7 +1,7 @@
 # Install an engine
 
 This page walks through installing an engine yourself in its own Python virtual
-environment on Linux with one NVIDIA GPU, then registering it with CapyCTL.
+environment on Linux with one NVIDIA GPU, then registering it with Keystone.
 For separately confirmed user-local preparation in 0.3.0, see
 [Prepare an engine](engines.md#prepare-an-engine). Manual installation remains
 available; you can install more than one engine, each in its own environment.
@@ -14,9 +14,9 @@ available; you can install more than one engine, each in its own environment.
 | TensorFold native | 1.2.6 (compatibility target; not certified) | Complete release archive |
 | llama.cpp | v1.1.0 (newest audited), v1.0.0, v0.9.0, v0.7.0, v0.6.0 (every build lists as `CUSTOM yes` pending live qualification) | `~/llama.cpp` (a build, no environment) |
 
-Another version still runs, but `capyctl engine detect` shows it as
+Another version still runs, but `keystone engine detect` shows it as
 `CUSTOM yes` ([Custom builds](engines.md#custom-builds)). Pin the version as
-shown to get one CapyCTL knows.
+shown to get one Keystone knows.
 
 ## Before you start
 
@@ -99,7 +99,7 @@ shown to get one CapyCTL knows.
    ```
 
    It prints the version, for example `0.35.0`. Versions 0.34.0 and 0.33.0 are
-   source-audited but not yet live-qualified; they show `CUSTOM yes`. CapyCTL runs vLLM
+   source-audited but not yet live-qualified; they show `CUSTOM yes`. Keystone runs vLLM
    for chat, embeddings and decision models; readiness checks the endpoint
    for the deployment's API.
 
@@ -115,7 +115,7 @@ vLLM's own guide:
    ```
 
 2. Install the noneditable SGLang wheel, with tracing dependencies and the
-   memory saver CapyCTL uses to park models (for 0.5.23, replace
+   memory saver Keystone uses to park models (for 0.5.23, replace
    `"sglang[tracing]==1.0.0.*"` with `"sglang[tracing]==0.5.23"`):
 
    ```bash
@@ -128,7 +128,7 @@ vLLM's own guide:
    `sgl-fa3==0.1.0` on Linux `x86_64`). Install the CUDA 13.0 toolkit and a C++
    compiler separately if absent; the driver alone does not provide `nvcc`. Set
    `CUDA_HOME` to the toolkit directory and include `$CUDA_HOME/bin` in `PATH`
-   when building native dependencies. CapyCTL records the selected toolkit at
+   when building native dependencies. Keystone records the selected toolkit at
    registration and uses it for capability probes as well as launches.
 
    SGLang 1.0.0 is verified, with 0.5.20, 0.5.21 and 0.5.22. Version 0.5.23
@@ -136,8 +136,8 @@ vLLM's own guide:
    is not live qualification.
 
    Install SGLang as a regular package, never in editable mode (`pip install
-   -e`). CapyCTL loads SGLang only from the environment's `site-packages` and
-   never runs the `.pth` file an editable install puts there, so `capyctl
+   -e`). Keystone loads SGLang only from the environment's `site-packages` and
+   never runs the `.pth` file an editable install puts there, so `keystone
    engine add` refuses such an environment with
    `installation_unsupported:editable`. The official `lmsysorg/sglang` Docker
    image installs SGLang this way, from `/sgl-workspace/sglang/python`;
@@ -165,7 +165,7 @@ For DGX Spark, SGLang links
 
 TensorFold builds CUDA kernels the first time it serves, so besides the Python
 packages it needs `nvcc`, `ninja` and a C++ compiler. TensorFold's own
-instructions for NVIDIA GPUs use NVIDIA's PyTorch container; CapyCTL runs
+instructions for NVIDIA GPUs use NVIDIA's PyTorch container; Keystone runs
 TensorFold from a plain environment, which is what these steps build.
 
 1. Create the environment:
@@ -246,7 +246,7 @@ tar -xzf "$archive"
 cd "tensorfold-1.3.7-linux-${arch}"
 sha256sum -c SHA256SUMS
 bin/tensorfold-native --version
-capyctl engine add "$PWD" --name tensorfold-1-3-7
+keystone engine add "$PWD" --name tensorfold-1-3-7
 ```
 
 The published archive checksums are:
@@ -266,7 +266,7 @@ and `restart_only` as in [TensorFold native](engines.md#tensorfold-native-1x).
 The matching grammar library is loaded for structured requests; replacing
 it changes the installation fingerprint. Optional codecs and CUDA
 libraries are described in the [runtime requirements](https://github.com/ashhart/TensorFold/blob/v1.3.7/packaging/RUNTIME.md).
-CapyCTL refuses config-file indirection, Unix/inherited listeners,
+Keystone refuses config-file indirection, Unix/inherited listeners,
 native TP/groups and decision deployments even when upstream serves them.
 The earlier 1.2.6 installation remains an uncertified compatibility setup.
 
@@ -277,7 +277,7 @@ are not qualification.
 
 ## llama.cpp v1.1.0
 
-llama.cpp is a C++ program: CapyCTL runs its `llama-server` binary, built from
+llama.cpp is a C++ program: Keystone runs its `llama-server` binary, built from
 the release tag. The build needs `git`, `cmake`, a C++ compiler and a CUDA
 toolkit with `nvcc` (`ls /usr/local/cuda/bin/nvcc` to check).
 
@@ -301,7 +301,7 @@ toolkit with `nvcc` (`ls /usr/local/cuda/bin/nvcc` to check).
 
    The binary is `~/llama.cpp/build/bin/llama-server`, with the libraries it
    loads (`libllama.so`, `libggml-cuda.so`, ...) beside it. Keep them together:
-   CapyCTL fingerprints the binary and those libraries as one installation.
+   Keystone fingerprints the binary and those libraries as one installation.
 
 3. Check it:
 
@@ -319,7 +319,7 @@ toolkit with `nvcc` (`ls /usr/local/cuda/bin/nvcc` to check).
    ```
 
 Do not create `/etc/llama.cpp/config.ini`: llama-server reads it as options, so
-CapyCTL refuses to register or start llama.cpp on a machine that has it.
+Keystone refuses to register or start llama.cpp on a machine that has it.
 
 llama.cpp's own guide: the
 [server README](https://github.com/ggml-org/llama.cpp/blob/v1.1.0/tools/server/README.md)
@@ -339,17 +339,17 @@ When upgrading from 0.9.0, remove `--defrag-thold` (a deprecated no-op that
 1.0.0 removed). Extra shards (`--ple`/`--shard`), tool-authentication bypasses,
 private-URL media/proxy access and the browser agent switch are refused.
 Dynamic lookup caches are also refused: they write generated request state
-outside CapyCTL's retention accounting. Static lookup caches still require
+outside Keystone's retention accounting. Static lookup caches still require
 path approval. New FP8 cache storage is `kv_cache_dtype: f8_e4m3`; its model
 and backend restrictions are validated by llama.cpp, not certified by the
 source audit.
 
-## Register it with CapyCTL
+## Register it with Keystone
 
 1. Find it:
 
    ```bash
-   capyctl engine detect
+   keystone engine detect
    ```
 
    Environments in `~/venvs` are found without options; the `VERSION` column
@@ -358,7 +358,7 @@ source audit.
 2. Add it:
 
    ```bash
-   capyctl engine add ~/venvs/vllm
+   keystone engine add ~/venvs/vllm
    ```
 
    Name `~/venvs/sglang` or `~/venvs/tensorfold` for the others, or the
@@ -373,7 +373,7 @@ source audit.
 3. Run a first model: [First model on each engine](engines.md#first-model-on-each-engine)
    has a deployment file and a request for each engine. More deployment files,
    each with the engine version, GPU and numbers it was measured with, are in
-   [capyctl-recipes](https://github.com/edurdias/capyctl-recipes).
+   [keystone-recipes](https://github.com/shardiolabs/recipes).
 
 ## Troubleshooting
 
@@ -385,23 +385,23 @@ source audit.
   C++ compiler is missing where the engine looks: the environment's `bin`, the
   CUDA toolkit's `bin`, `/usr/local/bin`, `/usr/bin`, `/bin`. The message names
   which one. Install it (step 3 or 4 of TensorFold), or set `CUDA_HOME` to a
-  toolkit that has `nvcc`, then add the engine again. CapyCTL does not use your
+  toolkit that has `nvcc`, then add the engine again. Keystone does not use your
   shell's `PATH` for this. See [exit codes and errors](errors.md).
 - **`CUSTOM yes`.** The installed version is not one this release knows,
   usually because the install was not pinned and took a newer release. Install
   the pinned version, or keep it and register it under its own name
   ([Custom builds](engines.md#custom-builds)).
-- **TensorFold's first start is slow.** It compiles its kernels; CapyCTL allows
+- **TensorFold's first start is slow.** It compiles its kernels; Keystone allows
   up to 30 minutes, and later starts reuse the build.
 - **SGLang permissions warning in the engine log.** The environment is group-
   or world-writable; `chmod -R go-w ~/venvs/sglang` clears it
   ([errors](errors.md)).
 - **`installation_unsupported:editable` from `engine add`, or on a start
-  with `capyctl start standalone`.** SGLang is installed in editable mode, as
+  with `keystone start standalone`.** SGLang is installed in editable mode, as
   in the official `lmsysorg/sglang` image: its package is in a source
-  checkout, reached only through a `.pth` file CapyCTL never runs. Reinstall
+  checkout, reached only through a `.pth` file Keystone never runs. Reinstall
   it without `-e` (step 2 of SGLang), then add the engine again.
-- **`engine_import_failed` at the end of the engine log (SGLang).** CapyCTL's
+- **`engine_import_failed` at the end of the engine log (SGLang).** Keystone's
   interpreter could not import SGLang from the environment's `site-packages`.
   On a GPU machine of several this is also how an editable install shows:
   reinstall it without `-e`. Otherwise check that

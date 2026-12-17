@@ -78,14 +78,14 @@
   h2 { margin-top: 1.75rem; }
   .fields, header, li { display: flex; align-items: center; gap: .75rem; }
   .fields { flex-wrap: wrap; margin-top: .4rem; }
-  input { min-width: 0; max-width: 100%; font: inherit; color: var(--capyctl-text); background: var(--capyctl-bg); border: 1px solid var(--capyctl-rule); border-radius: 6px; padding: .55rem .75rem; }
-  aside { padding: 1rem; border-left: 3px solid var(--capyctl-accent); background: var(--capyctl-surface); }
+  input { min-width: 0; max-width: 100%; font: inherit; color: var(--keystone-text); background: var(--keystone-bg); border: 1px solid var(--keystone-rule); border-radius: 6px; padding: .55rem .75rem; }
+  aside { padding: 1rem; border-left: 3px solid var(--keystone-accent); background: var(--keystone-surface); }
   aside h3 { margin: 0; }
   .secret { display: block; overflow-wrap: anywhere; user-select: all; margin: .75rem 0; }
   header { justify-content: space-between; align-items: baseline; }
-  header span, small { color: var(--capyctl-muted); }
+  header span, small { color: var(--keystone-muted); }
   ul { list-style: none; padding: 0; margin: 0; }
-  li { justify-content: space-between; padding: .85rem 0; border-top: 1px solid var(--capyctl-rule); }
+  li { justify-content: space-between; padding: .85rem 0; border-top: 1px solid var(--keystone-rule); }
   li div { min-width: 0; overflow-wrap: anywhere; }
   li code, small { display: block; margin-top: .2rem; }
 </style>

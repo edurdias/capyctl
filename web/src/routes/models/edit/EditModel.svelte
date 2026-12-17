@@ -71,7 +71,7 @@
   {:else}
     <DeploymentDraft {text} ontext={(next) => (text = next)} oncheck={(result) => (check = result)} />
     {#if redacted}
-      <p class="notice">Replace each {REDACTED} value with the real one before saving; CapyCTL never sends secrets to the browser.</p>
+      <p class="notice">Replace each {REDACTED} value with the real one before saving; Keystone never sends secrets to the browser.</p>
     {/if}
     <div class="actions">
       <button type="button" disabled={!canSave} onclick={() => check?.config && save({ config: check.config, key: newIdempotencyKey() })}>Save</button>
@@ -93,7 +93,7 @@
     margin: 1rem 0;
   }
   .notice {
-    border-left: 3px solid var(--capyctl-accent);
+    border-left: 3px solid var(--keystone-accent);
     padding-left: 0.75rem;
   }
 </style>

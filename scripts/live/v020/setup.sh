@@ -57,8 +57,8 @@ Setup (rented x86_64 VM only; approximately 60 minutes, downloads/installations 
      Exact native 1.0.0 has no x86_64 archive: TENSORFOLD_100 is read-only on GB10.
      Install checksum-verified static strace 6.3 in the session for TF5/TF13;
      no system package or ptrace-policy change is made.
- 10. Download published CapyCTL v0.1.12 x86_64 release, verify release SHA256SUMS
-     and the archive's own SHA256SUMS; install only bin/capyctl as bin/capyctl-old.
+ 10. Download published Keystone v0.1.12 x86_64 release, verify release SHA256SUMS
+     and the archive's own SHA256SUMS; install only bin/keystone as bin/keystone-old.
  11. Tracing rows run a loopback Python OTLP/HTTP protobuf receiver with the
      tracing environment's opentelemetry-proto; no collector binary is installed.
  12. Download pinned models concurrently with engine jobs. Record sanitized package
@@ -339,12 +339,12 @@ environment,source,evidence=map(pathlib.Path,sys.argv[1:])
 site=pathlib.Path(sysconfig.get_path("purelib"))
 if not site.is_relative_to(environment):
     raise SystemExit("EM6 hook destination escapes the fresh environment")
-module=site/"capyctl_em6_observer.py"
+module=site/"keystone_em6_observer.py"
 output=evidence/"em6-engine-observation.jsonl"
 body=source.read_text().replace("__EM6_OUTPUT__",str(output))
 module.write_text(body)
-hook=site/"capyctl_em6_observer.pth"
-hook.write_text("import capyctl_em6_observer; capyctl_em6_observer.install()\n")
+hook=site/"keystone_em6_observer.pth"
+hook.write_text("import keystone_em6_observer; keystone_em6_observer.install()\n")
 (evidence/"EM6_VLLM.observer.json").write_text(json.dumps({
     "engine":"vllm","version":"0.33.0","observational_environment":True,
     "source_sha256":hashlib.sha256(source.read_bytes()).hexdigest(),
@@ -584,14 +584,14 @@ PY
 }
 
 v020_old_binary() {
-  [ -n "${V020_NEEDED[CAPYCTL_OLD]:-}" ] || return 0
+  [ -n "${V020_NEEDED[KEYSTONE_OLD]:-}" ] || return 0
   local name base archive stage expected
-  name=capyctl-0.1.12-linux-$(uname -m)
-  base=https://github.com/edurdias/capyctl/releases/download/v0.1.12
+  name=keystone-0.1.12-linux-$(uname -m)
+  base=https://github.com/shardiolabs/keystone/releases/download/v0.1.12
   archive=$V020/downloads/$name.tar.gz
   v020_fetch "$base/$name.tar.gz" "$archive"
-  v020_fetch "$base/SHA256SUMS" "$V020/downloads/capyctl-0.1.12-SHA256SUMS"
-  expected=$("$V020/tools/bin/python" - "$V020/downloads/capyctl-0.1.12-SHA256SUMS" "$name.tar.gz" <<'PY'
+  v020_fetch "$base/SHA256SUMS" "$V020/downloads/keystone-0.1.12-SHA256SUMS"
+  expected=$("$V020/tools/bin/python" - "$V020/downloads/keystone-0.1.12-SHA256SUMS" "$name.tar.gz" <<'PY'
 import pathlib,re,sys
 matches=[line.split()[0] for line in pathlib.Path(sys.argv[1]).read_text().splitlines()
          if len(line.split())==2 and line.split()[1].lstrip("*")==sys.argv[2]]
@@ -601,24 +601,24 @@ print(matches[0])
 PY
 )
   v020_check_sha "$archive" "$expected"
-  stage=$V020/downloads/capyctl-0.1.12
+  stage=$V020/downloads/keystone-0.1.12
   v020_mkdir "$stage"
   v020_unpack "$archive" "$stage"
   v020_manifest "$stage/$name"
-  install -m 700 "$stage/$name/bin/capyctl" "$BIN/capyctl-old"
-  v020_cmd "$BIN/capyctl-old" --version
+  install -m 700 "$stage/$name/bin/keystone" "$BIN/keystone-old"
+  v020_cmd "$BIN/keystone-old" --version
 }
 
 # ADR 0034 LC12/LC18 run separate qualification builds, never the release binary.
 v020_lmcache_builds() {
-  [ -n "${V020_NEEDED[CAPYCTL_LC12]:-}${V020_NEEDED[CAPYCTL_LC18]:-}" ] || return 0
+  [ -n "${V020_NEEDED[KEYSTONE_LC12]:-}${V020_NEEDED[KEYSTONE_LC18]:-}" ] || return 0
   [ -f "$V020/source.tar" ] || { v020_setup_error 'qualification source archive missing'; return 1; }
   local stage=$V020/qualification-source
   v020_mkdir "$stage"
   v020_unpack "$V020/source.tar" "$stage"
   local row
   for row in LC12 LC18; do
-    [ -n "${V020_NEEDED[CAPYCTL_$row]:-}" ] || continue
+    [ -n "${V020_NEEDED[KEYSTONE_$row]:-}" ] || continue
     v020_mkdir "$V020/qualification-${row,,}"
     # prepare() requires an absent destination; reserve ownership first.
     rmdir "$V020/qualification-${row,,}"
@@ -702,7 +702,7 @@ PY
 }
 
 v020_preflight_protoc() {
-  [ -n "${V020_NEEDED[CAPYCTL_LC12]:-}${V020_NEEDED[CAPYCTL_LC18]:-}" ] || return 0
+  [ -n "${V020_NEEDED[KEYSTONE_LC12]:-}${V020_NEEDED[KEYSTONE_LC18]:-}" ] || return 0
   v020_mkdir "$V020/protoc-tools"
   PROTOC=$(python3 "$setup_here/protoc_pins.py" --root "$V020")
   export PROTOC
@@ -729,7 +729,7 @@ setup() (
   [ "$real_root" = "$V020" ] && [ -d "$V020" ] && [ ! -L "$V020" ] || { v020_setup_error 'parent must create a real, absolute session root before setup'; exit 1; }
   case "$BIN" in "$V020"/*) ;; *) v020_setup_error 'BIN escapes session root'; exit 1 ;; esac
   case "$EVIDENCE" in "$V020"/*) ;; *) v020_setup_error 'EVIDENCE escapes session root'; exit 1 ;; esac
-  # The parent creates these to upload capyctl and collect setup output. All
+  # The parent creates these to upload keystone and collect setup output. All
   # installation directories below them still go through the ownership ledger.
   [ ! -L "$BIN" ] && [ ! -L "$EVIDENCE" ] && [ ! -L "$V020/created.txt" ] || { v020_setup_error 'symlink at parent-owned output path'; exit 1; }
   if [ ! -d "$BIN" ]; then v020_mkdir "$BIN"; fi
@@ -822,7 +822,7 @@ PY
     # The owner provisions approved lab engines separately. Even an unavailable
     # engine must have an explicit empty mapping; setup never upgrades a lab venv.
     for key in "${!V020_NEEDED[@]}"; do
-      case "$key" in MODEL_*|CAPYCTL_*) continue ;; esac
+      case "$key" in MODEL_*|KEYSTONE_*) continue ;; esac
       [ -n "${V020_OVERRIDES[$key]:-}" ] || { v020_setup_error "aarch64 requires an explicit read-only mapping: $key"; exit 1; }
     done
   fi
@@ -837,7 +837,7 @@ PY
   for key in LMCACHE LMCACHE_SGLANG LLAMACPP; do
     if [ -n "${!key}" ] && [ -z "${V020_OVERRIDES[$key]:-}" ]; then needs_compiler=1; fi
   done
-  if [ "$needs_compiler" = 1 ] || [ -n "${V020_NEEDED[CAPYCTL_LC12]:-}${V020_NEEDED[CAPYCTL_LC18]:-}" ]; then
+  if [ "$needs_compiler" = 1 ] || [ -n "${V020_NEEDED[KEYSTONE_LC12]:-}${V020_NEEDED[KEYSTONE_LC18]:-}" ]; then
     for tool in git patch nproc install cc c++ make timeout; do
       command -v "$tool" >/dev/null 2>&1 || { v020_setup_error "missing prerequisite: $tool (do not install system packages)"; exit 1; }
     done
@@ -875,7 +875,7 @@ PY
    v020_native_tensorfold TENSORFOLD_115 1.1.5 71ee0d792b94bbe5419332e75a4c2e3975c863235d1f66ae736938e7c1d91e8a) & pids+=("$!"); labels+=(TENSORFOLD)
   (v020_tensorfold_baseline) & pids+=("$!"); labels+=(TENSORFOLD_066)
   (v020_signal_observer) & pids+=("$!"); labels+=(STRACE)
-  (v020_old_binary) & pids+=("$!"); labels+=(CAPYCTL_OLD)
+  (v020_old_binary) & pids+=("$!"); labels+=(KEYSTONE_OLD)
   (v020_models) & pids+=("$!"); labels+=(MODELS)
   local failed=0 index
   for index in "${!pids[@]}"; do
@@ -892,11 +892,11 @@ PY
       v020_setup_error "missing artifact: $key"; exit 1
     fi
   done
-  if [ -n "${V020_NEEDED[CAPYCTL_OLD]:-}" ]; then
-    [ -x "$BIN/capyctl-old" ] || { v020_setup_error 'old release binary missing'; exit 1; }
+  if [ -n "${V020_NEEDED[KEYSTONE_OLD]:-}" ]; then
+    [ -x "$BIN/keystone-old" ] || { v020_setup_error 'old release binary missing'; exit 1; }
   fi
   "$V020/tools/bin/python" - "$EVIDENCE/binaries.fingerprint.json" \
-    "$BIN/capyctl" "$BIN/capyctl-old" "$LLAMACPP" "$STRACE" <<'PY'
+    "$BIN/keystone" "$BIN/keystone-old" "$LLAMACPP" "$STRACE" <<'PY'
 import hashlib,json,os,pathlib,sys
 fingerprints={}
 paths=[pathlib.Path(name) for name in sys.argv[2:] if name]

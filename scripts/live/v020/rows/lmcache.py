@@ -215,7 +215,7 @@ class Protocol:
     def __init__(self, ctx, row, role="standalone", engine="LMCACHE"):
         self.ctx, self.row, self.role, self.engine = ctx, row, role, engine
         self.sglang = engine in ("LMCACHE_SGLANG", "LMCACHE_SGLANG_100")
-        # SPEC §17: CapyCTL always renders SGLang's reserved cache-report flag.
+        # SPEC §17: Keystone always renders SGLang's reserved cache-report flag.
         self.engine_config = ({} if self.sglang else
                               dict(accept_extra_args=True, extra_args=["--enable-prompt-tokens-details"]))
         self.residency = "deep" if ctx.unified else "host_backed"

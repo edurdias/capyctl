@@ -23,7 +23,7 @@ LC_DIR=$RRD/lc-standalone
 LC_HOST=
 
 # lc_pre <host> [vllm]: what the row needs is there, and nothing that would make
-# CapyCTL refuse llama.cpp is. Fails early with the missing piece named.
+# Keystone refuse llama.cpp is. Fails early with the missing piece named.
 lc_pre() {
   local host=$1 want_vllm=${2:-}
   rsh "$host" "rc=0
@@ -34,7 +34,7 @@ case \$line in 'version: $LC_VERSION ('*'commit $LC_COMMIT'*) ;; *) echo 'PRECON
 [ \"\$(stat -c %s $LC_GGUF 2>/dev/null)\" = $LC_GGUF_BYTES ] || { echo 'PRECONDITION: $LC_GGUF missing or not $LC_GGUF_BYTES bytes: run scripts/live/llamacpp-build.sh model' >&2; rc=1; }
 [ \"\$(ls $MODELS_ROOT/$LC_MODEL | wc -l)\" = 1 ] || { echo 'PRECONDITION: $MODELS_ROOT/$LC_MODEL must hold one GGUF only' >&2; rc=1; }
 [ ! -e /etc/llama.cpp/config.ini ] || { echo 'PRECONDITION: /etc/llama.cpp/config.ini exists' >&2; rc=1; }
-[ ! -e \$HOME/.config/capyctl/engines.yaml ] || { echo 'PRECONDITION: ~/.config/capyctl/engines.yaml exists (the rows write and remove it)' >&2; rc=1; }
+[ ! -e \$HOME/.config/keystone/engines.yaml ] || { echo 'PRECONDITION: ~/.config/keystone/engines.yaml exists (the rows write and remove it)' >&2; rc=1; }
 [ -f $LC_PROBE ] || { echo 'PRECONDITION: $LC_PROBE missing: sync this tree to the host (sync.sh)' >&2; rc=1; }
 if [ -n '$want_vllm' ]; then [ -x $(vllm_venv "$host")/bin/vllm ] || { echo 'PRECONDITION: no vLLM environment at $(vllm_venv "$host")' >&2; rc=1; }; fi
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader
@@ -44,7 +44,7 @@ exit \$rc"
 
 # lc_start <host> [env assignments...] -- [start standalone flags...]: a
 # standalone role on the host with its own state directory and private engine
-# logs; CAPYCTL_LLAMACPP_BIN is set unless LC_NO_ENV_BIN=1 (LC1 registers it with
+# logs; KEYSTONE_LLAMACPP_BIN is set unless LC_NO_ENV_BIN=1 (LC1 registers it with
 # `engine add` instead).
 lc_start() {
   local host=$1 envs=() flags=()
@@ -52,9 +52,9 @@ lc_start() {
   while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
   [ "${1:-}" = -- ] && shift
   flags=("$@")
-  [ "${LC_NO_ENV_BIN:-0}" = 1 ] || envs+=("CAPYCTL_LLAMACPP_BIN=$LC_BIN")
+  [ "${LC_NO_ENV_BIN:-0}" = 1 ] || envs+=("KEYSTONE_LLAMACPP_BIN=$LC_BIN")
   rsh "$host" "rm -rf $LC_DIR && mkdir -m 700 $LC_DIR && $MX_TMUX new-session -d -s mx-lc-$RUN \
-env CAPYCTL_STATE_DIR=$LC_DIR CAPYCTL_MODELS_ROOT=$MODELS_ROOT ${envs[*]} \
+env KEYSTONE_STATE_DIR=$LC_DIR KEYSTONE_MODELS_ROOT=$MODELS_ROOT ${envs[*]} \
 $REMOTE_TREE/scripts/live/matrix/role_exec.sh $LC_DIR/role.pid $LC_DIR/role.log \
 $(rbin "$host") start standalone --debug-engine-logs ${flags[*]}"
   rsh "$host" "for i in \$(seq 1 120); do [ -S $LC_DIR/control.sock ] && exit 0; sleep 1; done; tail -n 30 $LC_DIR/role.log; exit 1"
@@ -62,15 +62,15 @@ $(rbin "$host") start standalone --debug-engine-logs ${flags[*]}"
 
 lc_stop() { # lc_stop <host>
   rsh "$1" "python3 $REMOTE_TREE/scripts/live/matrix/signal_owned.py --pidfile $LC_DIR/role.pid --expect 'start standalone' --signal TERM; \
-sleep 10; rm -f \$HOME/.config/capyctl/engines.yaml \$HOME/.config/capyctl/engines.yaml.lock; rm -rf $LC_DIR"
+sleep 10; rm -f \$HOME/.config/keystone/engines.yaml \$HOME/.config/keystone/engines.yaml.lock; rm -rf $LC_DIR"
 }
 
-# lc <host> <capyctl args...>: the CLI against the row's standalone role.
-lc() { local host=$1; shift; rsh "$host" "CAPYCTL_STATE_DIR=$LC_DIR timeout 1800 $(rbin "$host") $*"; }
+# lc <host> <keystone args...>: the CLI against the row's standalone role.
+lc() { local host=$1; shift; rsh "$host" "KEYSTONE_STATE_DIR=$LC_DIR timeout 1800 $(rbin "$host") $*"; }
 
 # lc_doc <name> <engine profile> [extra_args...]: a llama.cpp deployment of the
 # laptop rows' shape (8192 tokens, 4 slots, f16 KV, every layer on the GPU, no
-# resources: CapyCTL derives the request), copied to the host.
+# resources: Keystone derives the request), copied to the host.
 lc_doc() {
   local name=$1 profile=$2 file
   shift 2

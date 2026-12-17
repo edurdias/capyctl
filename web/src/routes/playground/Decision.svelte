@@ -85,7 +85,7 @@
       <textarea bind:value={options} rows="3"></textarea>
     </label>
   {/if}
-  <p class="muted">Ask a typed question to see the probability of each option. CapyCTL stores no prompts or answers.</p>
+  <p class="muted">Ask a typed question to see the probability of each option. Keystone stores no prompts or answers.</p>
 </form>
 
 {#if error}

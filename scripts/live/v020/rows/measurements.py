@@ -118,7 +118,7 @@ def validate_samples(ctx, samples):
 
 def advertises_embeddings(response, name):
     return response.get('status') == 200 and any(
-        model.get('id') == name and model.get('capyctl', {}).get('api') == 'embeddings'
+        model.get('id') == name and model.get('keystone', {}).get('api') == 'embeddings'
         for model in response.get('body', {}).get('data', []))
 
 
@@ -214,7 +214,7 @@ def em8(ctx, evidence):
     role = 'em8-server'
     evidence['transport'] = dict(role=role, path='router -> enrolled host ingress -> engine',
         router_body_bound_bytes=ENROLLED_ROUTER_BODY_BYTES, host_ingress_body_bound_bytes=HOST_INGRESS_BODY_BYTES,
-        bounds_source='capyctl-cli remote_roles.rs QueueLimits; authenticated inference_body_limits')
+        bounds_source='keystone-cli remote_roles.rs QueueLimits; authenticated inference_body_limits')
     for engine in ('vllm034', 'sglang0523', 'llamacpp110'):
         name = 'em8-' + engine
         ctx.deploy(name, engine, model='embedding', api='embeddings', role=role,
@@ -443,7 +443,7 @@ def timing_phases(response):
     headers={key.lower():value for key,value in response.get('response_headers',{}).items()}
     value=response.get('timing')
     if value is None:
-        value=json.loads(headers.get('x-capyctl-timing','{}'))
+        value=json.loads(headers.get('x-keystone-timing','{}'))
     return {key:float(number_value) for key,number_value in value.items()
             if key.endswith('_ms') and isinstance(number_value,(int,float))
             and not isinstance(number_value,bool) and math.isfinite(number_value)}
@@ -463,8 +463,8 @@ def load_chat(ctx,name,n=200,concurrency=8,headers=None):
             count=max(count,item.get('usage',{}).get('completion_tokens',0))
         ctx.assertion(count>0,'SSE usage missing output token count')
         phases=timing_phases(result)
-        ctx.assertion(phases,'x-capyctl-timing missing numeric router phases')
-        request_id={key.lower():value for key,value in result['response_headers'].items()}.get('x-capyctl-request-id')
+        ctx.assertion(phases,'x-keystone-timing missing numeric router phases')
+        request_id={key.lower():value for key,value in result['response_headers'].items()}.get('x-keystone-request-id')
         ctx.assertion(request_id,'load response has no request ID')
         return dict(seconds=result['seconds'],ttft_s=result['ttft_s'],output_tokens=count,phases=phases,request_id=request_id)
     start=time.monotonic()
@@ -510,17 +510,17 @@ def ot8(ctx,evidence):
             if engine=='sglang0523':
                 arms['direct']=sglang_levels(ctx)
         spans=collector.spans()
-        ctx.assertion(any(item['name']=='capyctl.request' for item in spans),'collector has no CapyCTL request spans')
+        ctx.assertion(any(item['name']=='keystone.request' for item in spans),'collector has no Keystone request spans')
         for engine, marker in (('vllm034','llm_request'),('sglang0523',None)):
             engine_spans=[item for item in spans if item['trace']==evidence[engine]['engines']['trace_id']
-                          and not item['name'].startswith('capyctl.')
+                          and not item['name'].startswith('keystone.')
                           and (marker is None or item['name']==marker)]
             evidence[engine]['engines']['exported_engine_spans']=len(engine_spans)
             ctx.assertion(engine_spans,engine+': engine tracing arm exported no engine spans')
 
 
 def sglang_levels(ctx):
-    """Direct comparison is required: SGLANG_TRACE_LEVEL is reserved under CapyCTL."""
+    """Direct comparison is required: SGLANG_TRACE_LEVEL is reserved under Keystone."""
     import subprocess
     import signal
     from session import identity, signal_group

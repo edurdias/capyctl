@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# OT2 (ADR 0037 §§2, 3, 9, 10): CapyCTL's own spans, standalone. A standalone
+# OT2 (ADR 0037 §§2, 3, 9, 10): Keystone's own spans, standalone. A standalone
 # role exporting to the host's collector (`server.observability.tracing.endpoint`,
 # ratio 1.0 and `caller_context: parent` by default, engine tracing off), with
 # the timing header on:
@@ -8,17 +8,17 @@
 # Expected (spans-ot2.json and its short summary):
 #   a  status shows `tracing: on → <endpoint>` with no spans dropped.
 #   b  a streamed and a collected chat request with a sampled caller
-#      traceparent (and a tracestate): `capyctl.request` in the caller's trace
-#      with the caller's span as parent, its `capyctl.request_id` the answer's
-#      X-CapyCTL-Request-Id, and §3's children (`capyctl.admission`,
-#      `capyctl.queue_wait`, `capyctl.dispatch`, `capyctl.forward` with its
-#      `first_progress` event, `capyctl.settle`).
+#      traceparent (and a tracestate): `keystone.request` in the caller's trace
+#      with the caller's span as parent, its `keystone.request_id` the answer's
+#      X-Keystone-Request-Id, and §3's children (`keystone.admission`,
+#      `keystone.queue_wait`, `keystone.dispatch`, `keystone.forward` with its
+#      `first_progress` event, `keystone.settle`).
 #   c  a Clef-Flash decision on SGLang likewise.
 #   d  a chat request and a decision without traceparent: a new trace, no parent.
 #   e  each malformed traceparent (uppercase hex, all-zero trace ID, all-zero
 #      parent ID, version ff, a short value, two headers): answered 200 like the
 #      others, in a new trace whose request span has no parent.
-#   f  every attribute and resource key of CapyCTL's spans in §5's allow-list.
+#   f  every attribute and resource key of Keystone's spans in §5's allow-list.
 # shellcheck source=scripts/live/matrix/otel_rows.sh
 . "$MATRIX_DIR/otel_rows.sh"
 
@@ -33,13 +33,13 @@ row_main() {
   step doc-chat ot_doc "$chat" "$engine" || rc=1
   step deploy-chat ot_deploy "$host" "$chat" || rc=1
   step status-chat ot_status "$host" "$chat" || rc=1
-  step stream ot_req "$host" --route "$chat" --stream --traceparent sampled --tracestate capyctl=ot2 \
+  step stream ot_req "$host" --route "$chat" --stream --traceparent sampled --tracestate keystone=ot2 \
     --label ot2-chat-stream --expect 42 || rc=1
-  step collected ot_req "$host" --route "$chat" --traceparent sampled --tracestate capyctl=ot2 \
+  step collected ot_req "$host" --route "$chat" --traceparent sampled --tracestate keystone=ot2 \
     --label ot2-chat-collected --expect 42 || rc=1
   step no-traceparent ot_req "$host" --route "$chat" --label ot2-chat-none --expect 42 || rc=1
   for mode in upper zero-trace zero-parent version-ff short twice; do
-    step "malformed-$mode" ot_req "$host" --route "$chat" --traceparent "$mode" --tracestate capyctl=ot2 \
+    step "malformed-$mode" ot_req "$host" --route "$chat" --traceparent "$mode" --tracestate keystone=ot2 \
       --label "ot2-chat-malformed-$mode" --expect 42 || rc=1
   done
   step delete-chat ot_delete "$host" "$chat" || rc=1

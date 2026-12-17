@@ -56,14 +56,14 @@
 <style>
   .model { display: grid; grid-template-columns: minmax(8rem, 1.5fr) minmax(4.5rem, 0.8fr) 4.75rem 4.5rem 5.75rem minmax(7.5rem, 1.1fr) 3.25rem minmax(8rem, auto); align-items: center; gap: 0.875rem; padding: 0.875rem 1rem; }
   .identity { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 0.375rem; }
-  .name { font-size: 0.875rem; font-weight: 650; text-decoration: none; color: var(--capyctl-text); overflow-wrap: anywhere; }
+  .name { font-size: 0.875rem; font-weight: 650; text-decoration: none; color: var(--keystone-text); overflow-wrap: anywhere; }
   .state { min-width: 0; }
   .metric, .reserved, .support, .kv { display: flex; flex-direction: column; align-items: flex-start; gap: 0.375rem; }
   .eyebrow { font-size: 0.625rem; white-space: nowrap; }
   .metric strong { font-size: 1.125rem; font-weight: 550; line-height: 1.15; letter-spacing: -0.04em; }
   .reserved strong, .kv strong { font-size: 0.8125rem; font-weight: 500; }
   .state :global(.badge) { white-space: normal; overflow-wrap: anywhere; }
-  small { display: block; font-size: 0.5rem; color: var(--capyctl-muted); }
+  small { display: block; font-size: 0.5rem; color: var(--keystone-muted); }
   .queue { font-size: 0.75rem; white-space: nowrap; }
   .card-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 0.375rem; }
   .why-link { font-size: 0.75rem; }

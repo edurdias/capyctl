@@ -1,17 +1,17 @@
 # Settings reference
 
-Every setting CapyCTL reads is listed here, with each of the ways to state it.
+Every setting Keystone reads is listed here, with each of the ways to state it.
 Every setting of a role document can be stated three ways: in the YAML role
 document, on the command line that starts the role, and in the environment.
 The settings people change most have their own flag and variable (the tables
 below); any setting, including those, can also be named by its YAML path with
-`--set path=value` or `CAPYCTL_SET__PATH=value` (see
+`--set path=value` or `KEYSTONE_SET__PATH=value` (see
 [Any setting by its path](#any-setting-by-its-path)). One rule decides which wins, for
 every setting and every role:
 
-**`--set` > `CAPYCTL_SET__…` > named flag > named variable > YAML document > default**
+**`--set` > `KEYSTONE_SET__…` > named flag > named variable > YAML document > default**
 
-`capyctl config show` prints the value each setting will have and where it came
+`keystone config show` prints the value each setting will have and where it came
 from (see [Seeing the effective configuration](#seeing-the-effective-configuration)).
 
 Standalone is a server and one host in one process, so a host setting has the
@@ -22,27 +22,27 @@ in a host document it sits at the top level, in a standalone document under
 A value that cannot be read (a malformed size, an unknown switch value, a
 relative path where an absolute one is needed) is refused with the name of the
 flag, variable or field that stated it. It is never replaced by the default.
-An empty variable counts as unset, except for the switches `CAPYCTL_DEEP_PARK`,
-`CAPYCTL_INSTALLATION_DRIFT` and `CAPYCTL_ENGINE_PORTS`, where an empty value is
+An empty variable counts as unset, except for the switches `KEYSTONE_DEEP_PARK`,
+`KEYSTONE_INSTALLATION_DRIFT` and `KEYSTONE_ENGINE_PORTS`, where an empty value is
 refused: an opt-out that was mistyped must not be read as "on".
 
-`capyctl validate config --file <file>` checks any document offline;
+`keystone validate config --file <file>` checks any document offline;
 `--set path=value` checks it with a setting changed, as a start would.
 
 ## Files and state
 
 | Setting | YAML | Flag | Variable | Default | Roles |
 |---|---|---|---|---|---|
-| Role document | (none) | `--config <file>` | `CAPYCTL_CONFIG` | the running role's ([Which role a command uses](#which-role-a-command-uses)), else `<state root>/config/<role>.yaml` | server, host, standalone, `capyctl engine` |
-| State root | `state_dir` at the top of a standalone document named by `--config` or `CAPYCTL_CONFIG` | `--state-dir <dir>` | `CAPYCTL_STATE_DIR` | `$XDG_STATE_HOME/capyctl`, else `~/.local/state/capyctl` | every command |
-| Role state directory | `state_dir` (server, host); `server.state_dir`, `host.state_dir` (standalone) | `--state-dir <dir>` | `CAPYCTL_STATE_DIR` | `<state root>` (server, host); `<state root>/server`, `<state root>/host` (standalone) | server, host, standalone |
-| Registered engines file | role's `state_dir` | `--state-dir <dir>` | `CAPYCTL_STATE_DIR` | `<role state directory>/engines.yaml` | host, standalone, `capyctl engine` |
-| Registered custom engines file | role's `state_dir` | `--state-dir <dir>` | `CAPYCTL_STATE_DIR` | `<role state directory>/custom-engines.yaml` | host, standalone, `capyctl engine` |
+| Role document | (none) | `--config <file>` | `KEYSTONE_CONFIG` | the running role's ([Which role a command uses](#which-role-a-command-uses)), else `<state root>/config/<role>.yaml` | server, host, standalone, `keystone engine` |
+| State root | `state_dir` at the top of a standalone document named by `--config` or `KEYSTONE_CONFIG` | `--state-dir <dir>` | `KEYSTONE_STATE_DIR` | `$XDG_STATE_HOME/keystone`, else `~/.local/state/keystone` | every command |
+| Role state directory | `state_dir` (server, host); `server.state_dir`, `host.state_dir` (standalone) | `--state-dir <dir>` | `KEYSTONE_STATE_DIR` | `<state root>` (server, host); `<state root>/server`, `<state root>/host` (standalone) | server, host, standalone |
+| Registered engines file | role's `state_dir` | `--state-dir <dir>` | `KEYSTONE_STATE_DIR` | `<role state directory>/engines.yaml` | host, standalone, `keystone engine` |
+| Registered custom engines file | role's `state_dir` | `--state-dir <dir>` | `KEYSTONE_STATE_DIR` | `<role state directory>/custom-engines.yaml` | host, standalone, `keystone engine` |
 
 For engines files, standalone uses its state root, not the embedded host's
 `<state root>/host` subdirectory. After an upgrade, the first role or
-`capyctl engine add`/`list`/`remove` run copies an older engines file (beside the
-role document, or in `~/.config/capyctl`) into the state directory once and
+`keystone engine add`/`list`/`remove` run copies an older engines file (beside the
+role document, or in `~/.config/keystone`) into the state directory once and
 leaves the old file unchanged; from then on only the state-directory copy is read.
 
 Every state directory and every ancestor above it must be owned by root or the
@@ -51,23 +51,23 @@ service user with no group- or world-write bits (see
 sticky bit is not an exemption, and nesting a private `0700` child under `/tmp`
 or `/var/tmp` does not cure its writable ancestor. For a temporary or test
 standalone run, use a private directory under your home or service state tree
-instead, such as `mkdir -m 700 ~/capyctl-test` with
-`--state-dir ~/capyctl-test/state`.
+instead, such as `mkdir -m 700 ~/keystone-test` with
+`--state-dir ~/keystone-test/state`.
 
 The role document cannot name itself, so it has no YAML form. The state root
-is where CapyCTL looks for the implicit role document, so its YAML form is read
-only from a standalone document named with `--config` or `CAPYCTL_CONFIG` (a
+is where Keystone looks for the implicit role document, so its YAML form is read
+only from a standalone document named with `--config` or `KEYSTONE_CONFIG` (a
 relative path resolves against the document's directory). A server or host
 document's `state_dir` is where that role keeps its state; `init server` and
 `init host` write it from the state root. As for standalone, `--state-dir`
-wins over `CAPYCTL_STATE_DIR`, which wins over the document's `state_dir`; when
+wins over `KEYSTONE_STATE_DIR`, which wins over the document's `state_dir`; when
 one of them overrides the document, the role uses it (its identity under
 `<state dir>/identity`) and prints one notice naming what it overrode.
 `join host` follows the same rule and takes `--set` like `start host`. A standalone document may state
 `server.state_dir` and `host.state_dir` only as `<state root>/server` and
 `<state root>/host`. Commands find the role running on this machine under the
 state root (see [Which role a command uses](#which-role-a-command-uses)), so
-they need the same `--state-dir` or `CAPYCTL_STATE_DIR` as the role.
+they need the same `--state-dir` or `KEYSTONE_STATE_DIR` as the role.
 
 ## Which role a command uses
 
@@ -76,21 +76,21 @@ set each time. The role document is, first match wins:
 
 | Setting | YAML | Flag | Variable | Default |
 |---|---|---|---|---|
-| Role a command uses | (none) | `--config <role document>` | `CAPYCTL_CONFIG` | the role running on this machine |
+| Role a command uses | (none) | `--config <role document>` | `KEYSTONE_CONFIG` | the role running on this machine |
 
 - **On the server machine**, client commands (`list`, `status`, `deploy`,
   `start`, `stop`, `park`, `delete`, `drain`, `revoke`, `invite`, ...) use the
   server's management API.
 - **On a standalone machine**, they use the standalone role's.
-- **On a host machine**, `capyctl engine` and `capyctl config show` use the host's
+- **On a host machine**, `keystone engine` and `keystone config show` use the host's
   document. A host has no management API, so a command that needs the server is
-  refused with "This machine is a capyctl host; run this command on the server".
+  refused with "This machine is a keystone host; run this command on the server".
 
 The role is found under the state root from what it records there: a server's
 or standalone role's credentials, the management address it serves on, and,
-for a server or host started with `--config` or `CAPYCTL_CONFIG` (as the packaged
+for a server or host started with `--config` or `KEYSTONE_CONFIG` (as the packaged
 units start them), the document it was named with (`<state root>/run/`). A
-command therefore needs the same `--state-dir` or `CAPYCTL_STATE_DIR` as the role,
+command therefore needs the same `--state-dir` or `KEYSTONE_STATE_DIR` as the role,
 and runs as the same user.
 
 When more than one role keeps its state under the same root:
@@ -111,11 +111,11 @@ Host roles have no management listener.
 
 | Setting | YAML | Flag | Variable | Default | Roles |
 |---|---|---|---|---|---|
-| Inference address | `listeners.inference.bind` (server); `server.listeners.inference.bind` (standalone) | `--listen <addr:port>` | `CAPYCTL_INFERENCE_ADDR` (`CAPYCTL_STANDALONE_INFERENCE_ADDR` still read, with a warning) | `0.0.0.0:8443` | server, standalone |
-| Inference API key required | `listeners.inference.authentication: api_key\|none` (server; `server.` prefix in standalone) | `--no-inference-auth` | `CAPYCTL_INFERENCE_AUTH=none` | `api_key` | server, standalone |
-| Management address | `listeners.management.bind` (server); `server.listeners.management.bind` (standalone) | `--management-listen <addr:port>` | `CAPYCTL_MANAGEMENT_ADDR` (`CAPYCTL_STANDALONE_MANAGEMENT_ADDR` still read, with a warning) | `127.0.0.1:7443` | server, standalone, and their client commands |
-| Management listener off the box | `listeners.management.remote: true` (server); `server.listeners.management.remote` (standalone) | `--management-remote` | `CAPYCTL_MANAGEMENT_REMOTE` (`true`, `false`, `1`, `0`, `on`, `off`) | `false` (loopback only) | server, standalone |
-| Address in sign-in links | `listeners.management.public_address` (server); `server.listeners.management.public_address` (standalone): an origin such as `http://box:7443` or `https://box.tail1234.ts.net` | (none; `capyctl open ui --address <origin>` for one link) | (none) | none | server, standalone |
+| Inference address | `listeners.inference.bind` (server); `server.listeners.inference.bind` (standalone) | `--listen <addr:port>` | `KEYSTONE_INFERENCE_ADDR` (`KEYSTONE_STANDALONE_INFERENCE_ADDR` still read, with a warning) | `0.0.0.0:8443` | server, standalone |
+| Inference API key required | `listeners.inference.authentication: api_key\|none` (server; `server.` prefix in standalone) | `--no-inference-auth` | `KEYSTONE_INFERENCE_AUTH=none` | `api_key` | server, standalone |
+| Management address | `listeners.management.bind` (server); `server.listeners.management.bind` (standalone) | `--management-listen <addr:port>` | `KEYSTONE_MANAGEMENT_ADDR` (`KEYSTONE_STANDALONE_MANAGEMENT_ADDR` still read, with a warning) | `127.0.0.1:7443` | server, standalone, and their client commands |
+| Management listener off the box | `listeners.management.remote: true` (server); `server.listeners.management.remote` (standalone) | `--management-remote` | `KEYSTONE_MANAGEMENT_REMOTE` (`true`, `false`, `1`, `0`, `on`, `off`) | `false` (loopback only) | server, standalone |
+| Address in sign-in links | `listeners.management.public_address` (server); `server.listeners.management.public_address` (standalone): an origin such as `http://box:7443` or `https://box.tail1234.ts.net` | (none; `keystone open ui --address <origin>` for one link) | (none) | none | server, standalone |
 | Server bootstrap and control listeners | `listeners.bootstrap`, `listeners.control` | (none) | (none) | `127.0.0.1:7444`, `:7445` | server |
 
 The inference listener serves every interface by default and requires the
@@ -133,11 +133,11 @@ management API are reachable there over plain HTTP
 machine only a signed-in browser is accepted; the admin token works only from
 the machine itself. `public_address` names the origin a browser uses when it
 is not the bind address, as with `tailscale serve`, and is the address
-`capyctl open ui` puts in sign-in links. `remote` and `public_address` are
+`keystone open ui` puts in sign-in links. `remote` and `public_address` are
 refused on the inference listener. A host
 has no management listener. Each start records the address it serves on in
 `<state directory>/run/management-address` (owner-only), and client commands
-(`capyctl status`, `capyctl deploy`, ...) find it from `CAPYCTL_MANAGEMENT_ADDR`, else
+(`keystone status`, `keystone deploy`, ...) find it from `KEYSTONE_MANAGEMENT_ADDR`, else
 that record, else the role document, else the default, so a role started
 with `--management-listen` needs nothing more for its clients. The server's
 bootstrap and control listeners carry TLS identities and enrollment
@@ -148,19 +148,19 @@ the document (or with `--set`).
 
 | Setting | YAML | Flag | Variable | Default | Roles |
 |---|---|---|---|---|---|
-| Models directory (relative model paths resolve here) | `model_store.path` | `--models-root <dir>` | `CAPYCTL_MODELS_ROOT` | `~/models` | host, standalone |
-| Hugging Face and HTTP downloads | `model_sources.huggingface`, `model_sources.http` (`allowed` or `disabled`) | `--model-sources allowed\|disabled` (both kinds) | `CAPYCTL_MODEL_SOURCES` (both kinds) | `allowed` | host, standalone |
-| Cap on all downloaded models | `model_sources.max_bytes` | `--model-sources-max <size>` | `CAPYCTL_MODEL_SOURCES_MAX` | `500GiB` | host, standalone |
-| Where downloads are kept | `model_sources.path` | `--model-sources-path <dir>` | `CAPYCTL_MODEL_SOURCES_PATH` | the models directory (`~/models/sources`) | host, standalone |
-| Hugging Face endpoint for downloads | `model_sources.huggingface_endpoint` (`https://`) | `--hf-endpoint <url>` | `CAPYCTL_HF_ENDPOINT`, else `HF_ENDPOINT` | `https://huggingface.co` | host, standalone |
-| Plain `http://` URLs for HTTP downloads | `model_sources.plain_http` (`allowed` or `disabled`) | `--model-sources-plain-http allowed\|disabled` | `CAPYCTL_MODEL_SOURCES_PLAIN_HTTP` | `denied` (HTTPS only) | host, standalone |
-| Hugging Face endpoint for pinning `hf:` references | the role document's `model_sources.huggingface_endpoint` | `--hf-endpoint <url>` on `deploy model` | `CAPYCTL_HF_ENDPOINT`, else `HF_ENDPOINT` | `https://huggingface.co` | `capyctl deploy model` |
-| Trust a local checkpoint's declared digest without a full read | `checkpoints.trust_declared_digest` | `--trust-declared-digest true\|false` | `CAPYCTL_TRUST_DECLARED_DIGEST` | `false` | host, standalone |
+| Models directory (relative model paths resolve here) | `model_store.path` | `--models-root <dir>` | `KEYSTONE_MODELS_ROOT` | `~/models` | host, standalone |
+| Hugging Face and HTTP downloads | `model_sources.huggingface`, `model_sources.http` (`allowed` or `disabled`) | `--model-sources allowed\|disabled` (both kinds) | `KEYSTONE_MODEL_SOURCES` (both kinds) | `allowed` | host, standalone |
+| Cap on all downloaded models | `model_sources.max_bytes` | `--model-sources-max <size>` | `KEYSTONE_MODEL_SOURCES_MAX` | `500GiB` | host, standalone |
+| Where downloads are kept | `model_sources.path` | `--model-sources-path <dir>` | `KEYSTONE_MODEL_SOURCES_PATH` | the models directory (`~/models/sources`) | host, standalone |
+| Hugging Face endpoint for downloads | `model_sources.huggingface_endpoint` (`https://`) | `--hf-endpoint <url>` | `KEYSTONE_HF_ENDPOINT`, else `HF_ENDPOINT` | `https://huggingface.co` | host, standalone |
+| Plain `http://` URLs for HTTP downloads | `model_sources.plain_http` (`allowed` or `disabled`) | `--model-sources-plain-http allowed\|disabled` | `KEYSTONE_MODEL_SOURCES_PLAIN_HTTP` | `denied` (HTTPS only) | host, standalone |
+| Hugging Face endpoint for pinning `hf:` references | the role document's `model_sources.huggingface_endpoint` | `--hf-endpoint <url>` on `deploy model` | `KEYSTONE_HF_ENDPOINT`, else `HF_ENDPOINT` | `https://huggingface.co` | `keystone deploy model` |
+| Trust a local checkpoint's declared digest without a full read | `checkpoints.trust_declared_digest` | `--trust-declared-digest true\|false` | `KEYSTONE_TRUST_DECLARED_DIGEST` | `false` | host, standalone |
 | Hosts downloads may come from | `model_sources.allowed_hosts` | (none) | (none) | any | host, standalone |
 
 `deploy model` pins an `hf: owner/repo` reference without a commit to the
 commit it names now. The endpoint it asks follows the same rule; its YAML layer
-is the host or standalone document named by `--config` or `CAPYCTL_CONFIG`, else
+is the host or standalone document named by `--config` or `KEYSTONE_CONFIG`, else
 the standalone document under the state root. A loopback `http://` mirror is
 accepted there; a host downloads over `https://` only. `allowed_hosts` is a
 list, which has no flag or variable form: state it in the document.
@@ -243,11 +243,11 @@ which `deploy model` pins like the model's). It is validated like
 references) and needs the host's `model_sources` policy like the weights. A
 remote drafter is downloaded and verified into the sources store beside them
 and the deployment activates once both copies are verified; its weights are
-counted with the checkpoint's. CapyCTL passes the drafter's directory itself
+counted with the checkpoint's. Keystone passes the drafter's directory itself
 (or, for `llama.cpp`, the resolved GGUF file path), so no `approved_paths`
 entry is needed for it:
 
-| Engine | What CapyCTL passes | What the deployment's engine arguments still say |
+| Engine | What Keystone passes | What the deployment's engine arguments still say |
 |---|---|---|
 | SGLang | `--speculative-draft-model-path <dir>` | `--speculative-algorithm` (required); no draft path of their own |
 | vLLM | `model: <dir>` merged into the deployment's `--speculative-config` | a `--speculative-config` with `num_speculative_tokens` (and the method), approved as before; no `model` of its own |
@@ -278,7 +278,7 @@ An advisory `drafters.yaml` in the recipes repository can record compatible
 choices and scoped measurements. The local `show drafters`, `validate drafters`,
 `compare drafters` and `generate deployment` commands read it without downloads
 or activation; see [Choose a drafter explicitly](../guide/deploy.md#choose-a-drafter-explicitly).
-CapyCTL owns its schema at `schemas/drafters.schema.json`. Performance evidence
+Keystone owns its schema at `schemas/drafters.schema.json`. Performance evidence
 does not confer quality approval or change a running deployment.
 
 ## Engine installation
@@ -287,36 +287,36 @@ These describe the role's own engine installation. One executable is published
 as the runtime profile `local`; several as `local-vllm`, `local-sglang`,
 `local-tensorfold` and `local-llamacpp`. On a
 host the profile is added to the document the host publishes, beside the
-profiles in `runtime_profiles` and the ones registered with `capyctl engine add`;
+profiles in `runtime_profiles` and the ones registered with `keystone engine add`;
 a name stated twice is refused. The switches below apply to the `local`
 profiles only: a declared or registered profile states its own `security`
 block.
 
 | Setting | YAML | Flag | Variable | Default | Roles |
 |---|---|---|---|---|---|
-| vLLM executable | `local_engine.vllm` | `--vllm-bin <path>` | `CAPYCTL_VLLM_BIN` | none | host, standalone |
-| SGLang interpreter | `local_engine.sglang` | `--sglang-bin <path>` | `CAPYCTL_SGLANG_BIN` | none | host, standalone |
-| TensorFold executable (a 0.6 venv's `bin/tensorfold`, or a native release's `bin/tensorfold-native`) | `local_engine.tensorfold` | `--tensorfold-bin <path>` | `CAPYCTL_TENSORFOLD_BIN` | none | host, standalone |
-| llama.cpp `llama-server` binary | `local_engine.llamacpp` | `--llamacpp-bin <path>` | `CAPYCTL_LLAMACPP_BIN` | none | host, standalone |
-| Build fingerprint | `local_engine.build_fingerprint` | `--engine-fingerprint <text>` | `CAPYCTL_ENGINE_FINGERPRINT` | what `<engine> --version` prints | host, standalone |
-| Host-fixed vLLM arguments | `local_engine.args` (a list) | `--engine-args "<args>"` | `CAPYCTL_ENGINE_ARGS` (space-separated) | none | host, standalone |
-| KV cache of generated deployments | `local_engine.kv_cache` | `--kv-cache <size>` | `CAPYCTL_KV_CACHE_BYTES` | `16GiB` (unified), sized from the GPU (discrete) | standalone |
-| Deep parking | `local_engine.deep_park: on\|off` | `--deep-park on\|off` | `CAPYCTL_DEEP_PARK` | `on` | host, standalone |
-| Run checkpoint-supplied Python (`trust_remote_code`) in the role's own engine (an `engine add` profile takes `--allow-remote-code`) | `local_engine.trust_remote_code` | `--trust-remote-code true\|false` | `CAPYCTL_TRUST_REMOTE_CODE` (`1` or `true`) | `false` | host, standalone |
-| When the installation's files change | `local_engine.installation_drift: warn\|refuse` | `--installation-drift warn\|refuse` | `CAPYCTL_INSTALLATION_DRIFT` | `warn` | host, standalone |
-| CapyCTL's runtime directory | `runtime_dir` | `--runtime-dir <dir>` | `CAPYCTL_RUNTIME_DIR` | the managed copy in `<state dir>/runtime` | host, standalone |
-| Engine port range (loopback) | `resource_policy.endpoint_port_range` (`start`, `end`) | `--engine-ports <start-end>` | `CAPYCTL_ENGINE_PORTS` (`CAPYCTL_STANDALONE_ENGINE_PORTS` still read, with a warning) | `8100-8199` | host, standalone |
-| CUDA toolkit for engine kernel builds (vLLM's FlashInfer, TensorFold's first start) | `local_engine.cuda_home` | `--cuda-home <dir>` | `CAPYCTL_CUDA_HOME` | none (the engine PATH stays minimal) | host, standalone |
+| vLLM executable | `local_engine.vllm` | `--vllm-bin <path>` | `KEYSTONE_VLLM_BIN` | none | host, standalone |
+| SGLang interpreter | `local_engine.sglang` | `--sglang-bin <path>` | `KEYSTONE_SGLANG_BIN` | none | host, standalone |
+| TensorFold executable (a 0.6 venv's `bin/tensorfold`, or a native release's `bin/tensorfold-native`) | `local_engine.tensorfold` | `--tensorfold-bin <path>` | `KEYSTONE_TENSORFOLD_BIN` | none | host, standalone |
+| llama.cpp `llama-server` binary | `local_engine.llamacpp` | `--llamacpp-bin <path>` | `KEYSTONE_LLAMACPP_BIN` | none | host, standalone |
+| Build fingerprint | `local_engine.build_fingerprint` | `--engine-fingerprint <text>` | `KEYSTONE_ENGINE_FINGERPRINT` | what `<engine> --version` prints | host, standalone |
+| Host-fixed vLLM arguments | `local_engine.args` (a list) | `--engine-args "<args>"` | `KEYSTONE_ENGINE_ARGS` (space-separated) | none | host, standalone |
+| KV cache of generated deployments | `local_engine.kv_cache` | `--kv-cache <size>` | `KEYSTONE_KV_CACHE_BYTES` | `16GiB` (unified), sized from the GPU (discrete) | standalone |
+| Deep parking | `local_engine.deep_park: on\|off` | `--deep-park on\|off` | `KEYSTONE_DEEP_PARK` | `on` | host, standalone |
+| Run checkpoint-supplied Python (`trust_remote_code`) in the role's own engine (an `engine add` profile takes `--allow-remote-code`) | `local_engine.trust_remote_code` | `--trust-remote-code true\|false` | `KEYSTONE_TRUST_REMOTE_CODE` (`1` or `true`) | `false` | host, standalone |
+| When the installation's files change | `local_engine.installation_drift: warn\|refuse` | `--installation-drift warn\|refuse` | `KEYSTONE_INSTALLATION_DRIFT` | `warn` | host, standalone |
+| Keystone's runtime directory | `runtime_dir` | `--runtime-dir <dir>` | `KEYSTONE_RUNTIME_DIR` | the managed copy in `<state dir>/runtime` | host, standalone |
+| Engine port range (loopback) | `resource_policy.endpoint_port_range` (`start`, `end`) | `--engine-ports <start-end>` | `KEYSTONE_ENGINE_PORTS` (`KEYSTONE_STANDALONE_ENGINE_PORTS` still read, with a warning) | `8100-8199` | host, standalone |
+| CUDA toolkit for engine kernel builds (vLLM's FlashInfer, TensorFold's first start) | `local_engine.cuda_home` | `--cuda-home <dir>` | `KEYSTONE_CUDA_HOME` | none (the engine PATH stays minimal) | host, standalone |
 
 A host generates no deployment of its own, so `--kv-cache` exists only on
 `start standalone`; on a host, `local_engine.kv_cache` is refused and each
 deployment states `engine_config.memory.kv_cache`. SGLang takes no host-fixed
 arguments, so `args` applies to the vLLM and TensorFold profiles only. Name `runtime_dir` only
-to run from a directory you maintain yourself; CapyCTL never writes to it.
+to run from a directory you maintain yourself; Keystone never writes to it.
 
 A TensorFold profile has a `line`: `python` (TensorFold 0.6, a venv; the
 default, so a profile without `line` is a 0.6 profile) or `native` (TensorFold
-1.x, a release directory holding `bin/tensorfold-native`). `capyctl engine
+1.x, a release directory holding `bin/tensorfold-native`). `keystone engine
 add` writes it from the installation's form, with the native release's
 recorded `native` block (the model families its capabilities document lists,
 and whether its `SHA256SUMS` was checked); for the role's own engine the line
@@ -359,7 +359,7 @@ wake). `lazy` holds far less memory on unified memory while loading, running and
 parked, but starts and wakes slower, and on vLLM 0.30 with Qwen3.8-27B NVFP4 its
 wake took over two minutes to reload the weights and did not complete. A
 deployment that does not park gets no loader choice from
-CapyCTL either way. See
+Keystone either way. See
 [Add an engine](../guide/engines.md#vllm-weight-loading-while-parking).
 
 `engine_config.max_concurrent_requests` also sets the router's total
@@ -379,7 +379,7 @@ capability: a 0.2 server can use it with a supported 0.1 host under the
 
 ### Installation jobs
 
-`capyctl engine install`
+`keystone engine install`
 ([Prepare an engine](../guide/engines.md#prepare-an-engine)) takes these from
 the role that runs the job. A flag on `start host` or `start standalone` wins
 over the variable, which wins over the role document. The role resolves them
@@ -389,9 +389,9 @@ restart the role.
 
 | Setting | YAML | Flag | Variable | Default | Roles |
 |---|---|---|---|---|---|
-| Exact Python version for `python_wheel` installations, such as `3.12.13` | `engine_install.python.version` | `--install-python-version <version>` | `CAPYCTL_INSTALL_PYTHON_VERSION` | none | host, standalone |
-| Absolute path of that interpreter | `engine_install.python.executable` | `--install-python-executable <path>` | `CAPYCTL_INSTALL_PYTHON_EXECUTABLE` | none | host, standalone |
-| Directories searched for host build tools | `engine_install.tool_directories` (a list) | `--install-tool-directories <dir:dir>` | `CAPYCTL_INSTALL_TOOL_DIRECTORIES` (a `:`-separated list) | `/usr/bin` and `/bin` | host, standalone |
+| Exact Python version for `python_wheel` installations, such as `3.12.13` | `engine_install.python.version` | `--install-python-version <version>` | `KEYSTONE_INSTALL_PYTHON_VERSION` | none | host, standalone |
+| Absolute path of that interpreter | `engine_install.python.executable` | `--install-python-executable <path>` | `KEYSTONE_INSTALL_PYTHON_EXECUTABLE` | none | host, standalone |
+| Directories searched for host build tools | `engine_install.tool_directories` (a list) | `--install-tool-directories <dir:dir>` | `KEYSTONE_INSTALL_TOOL_DIRECTORIES` (a `:`-separated list) | `/usr/bin` and `/bin` | host, standalone |
 
 In a host document the block is at the top level; in a standalone document it
 goes under `host:`.
@@ -409,7 +409,7 @@ when the role starts, like any other malformed document.
 Set both Python settings or neither; one without the other, or a relative
 path, refuses the request with `python_unavailable`. The version must equal
 the installation file's `python.version`. Without them a standard-mode
-`python_wheel` preview is refused. CapyCTL does not search for an interpreter;
+`python_wheel` preview is refused. Keystone does not search for an interpreter;
 the confirmed job runs the named one and compares its version before
 building. Strict mode uses the interpreter in its lock instead.
 
@@ -418,14 +418,14 @@ When the confirmed job starts, each must be an existing directory owned by
 root or by the role's user, and not writable by group or others. Strict mode
 also needs them under `/usr`, `/bin`, `/sbin`, `/lib` or `/lib64`.
 
-`capyctl engine install --file engine.yaml --preview` runs on the CLI's
+`keystone engine install --file engine.yaml --preview` runs on the CLI's
 machine without a role, so it reads no role document. It takes the
 interpreter from `--python-version` and `--python-executable`, else from the
 two Python variables in the shell's environment, and ignores the tool
 directories.
 
-Installations go under `$XDG_DATA_HOME/capyctl/engine-installs`, by default
-`~/.local/share/capyctl/engine-installs`, one directory per operation. The
+Installations go under `$XDG_DATA_HOME/keystone/engine-installs`, by default
+`~/.local/share/keystone/engine-installs`, one directory per operation. The
 directory must be inside the home of the role's user; otherwise the request
 is refused with `install_root_unavailable`. The role's ceilings for one job
 are fixed: 12 GiB of memory, no swap, 2 CPUs, one hour, 30 GiB of disk and 256
@@ -486,18 +486,18 @@ The raw flags remain refused in `extra_args`.
 
 `memory.request`, `memory.kv_cache` and explicit `resources` cannot be combined
 with `share`. Other engine families refuse the field. An explicit
-`engine_config.context_length` is required: CapyCTL reports it as requested,
+`engine_config.context_length` is required: Keystone reports it as requested,
 with actual native KV/state capacity unknown until startup. It derives no
 pool caps from this memory ceiling.
 
-**Declare a measured peak; CapyCTL holds you to it.** Set `memory.startup`
+**Declare a measured peak; Keystone holds you to it.** Set `memory.startup`
 alongside `share` to state the engine's measured peak. Cold and Ready then both
 charge that number plus the fixed 1.25 GiB device allowance and any communication
 allowance, with no derived request, unified margin or loader placeholder.
 A declaration below the old steady estimate is allowed. On unified memory it
 covers the shared pool; on a discrete card it covers only the card, while host
 RAM keeps its own overhead and residency-dependent weights-copy charge.
-CapyCTL refuses a peak below the checkpoint's measured weights with
+Keystone refuses a peak below the checkpoint's measured weights with
 `fixed_share_startup_below_weights`, or above domain/card capacity with
 `fixed_share_startup_exceeds_capacity`. A sampled peak above the charge fails
 before Ready with `fixed_share_peak_exceeds_charge` and stops the owned engine.
@@ -544,7 +544,7 @@ is the operator's and no measurement replaces it: state it without the CUDA
 context, at least the request. With a fixed share, use the measured-peak rule
 above instead. A start whose charge on a card is above that card's managed limit is
 never admitted there, because a card has no first start that runs alone on the
-machine; `capyctl validate config --host` and `capyctl status deployment` say
+machine; `keystone validate config --host` and `keystone status deployment` say
 so and name the host, the card, the charge and the limit
 (`startup.over_limit` in the JSON). They judge the card the revision was
 resolved on (the lowest-index GPU, or the first host); placement tries every
@@ -597,7 +597,7 @@ llama.cpp never parks, as a registered one does not, and is refused while
 
 A vLLM deployment on a discrete GPU gets `--gpu-memory-utilization` from its
 memory request: the request's share of the card, rounded up to ten-billionths
-between 0.01 and 0.99. When CapyCTL sizes the request (the deployment states
+between 0.01 and 0.99. When Keystone sizes the request (the deployment states
 only `engine_config.memory.kv_cache`, or no memory), it uses the weights × 1.10
 plus the KV cache, without the historical 75% card floor. A declared
 `engine_config.memory.request` renders its own share in the same way.
@@ -616,17 +616,17 @@ An absent launch-plan marker keeps the old derivation on an upgraded host,
 so a server-first or host-first upgrade cannot silently change the grant.
 
 A running host or standalone takes its engine and model settings at start. A
-live `capyctl engine add` or `remove` changes runtime profiles only; any other
+live `keystone engine add` or `remove` changes runtime profiles only; any other
 change needs a restart.
 
 ## Multi-node groups
 
 | Setting | YAML | Flag | Variable | Default | Roles |
 |---|---|---|---|---|---|
-| Request-stall timeout: a request to a multi-node group, or to a model on several GPUs of one machine, with no first token within it makes the server probe the group's head (or the model) once, and stop it (`group_stalled`, `tp_stalled`) if the probe fails too | `groups.stall_timeout` (server); `server.groups.stall_timeout` (standalone) | `--group-stall-timeout <duration>` (`start server`) | `CAPYCTL_GROUP_STALL_TIMEOUT` | `120s` (`1s` to `3600s`) | server, standalone |
-| Peer address: this machine's address on the direct link that group members use | `resource_policy.groups.peer_address` | `--peer-address <ip>` | `CAPYCTL_PEER_ADDRESS` | none (the machine cannot join a group) | host, standalone |
-| Rendezvous ports a group head picks from | `resource_policy.groups.rendezvous_port_range` (`start`, `end`) | `--rendezvous-ports <start-end>` | `CAPYCTL_RENDEZVOUS_PORTS` | `25000-25099` | host, standalone |
-| Refuse a group when `memlock` or `infiniband` is missing | `resource_policy.groups.require_rdma` | `--require-rdma true\|false` | `CAPYCTL_REQUIRE_RDMA` | `false` | host, standalone |
+| Request-stall timeout: a request to a multi-node group, or to a model on several GPUs of one machine, with no first token within it makes the server probe the group's head (or the model) once, and stop it (`group_stalled`, `tp_stalled`) if the probe fails too | `groups.stall_timeout` (server); `server.groups.stall_timeout` (standalone) | `--group-stall-timeout <duration>` (`start server`) | `KEYSTONE_GROUP_STALL_TIMEOUT` | `120s` (`1s` to `3600s`) | server, standalone |
+| Peer address: this machine's address on the direct link that group members use | `resource_policy.groups.peer_address` | `--peer-address <ip>` | `KEYSTONE_PEER_ADDRESS` | none (the machine cannot join a group) | host, standalone |
+| Rendezvous ports a group head picks from | `resource_policy.groups.rendezvous_port_range` (`start`, `end`) | `--rendezvous-ports <start-end>` | `KEYSTONE_RENDEZVOUS_PORTS` | `25000-25099` | host, standalone |
+| Refuse a group when `memlock` or `infiniband` is missing | `resource_policy.groups.require_rdma` | `--require-rdma true\|false` | `KEYSTONE_REQUIRE_RDMA` | `false` | host, standalone |
 
 An idle group or model is never probed: only a request in flight can start the
 probe, and requests to a model on one GPU are not watched. Standalone never
@@ -639,11 +639,11 @@ default. The host checks are read, never changed. The `compaction` check never
 refuses: it warns with either value of `require_rdma`. `memlock` and
 `infiniband` warn by default and refuse only with `require_rdma: true`.
 
-For a group launch CapyCTL sets `GLOO_SOCKET_IFNAME` to the interface that
+For a group launch Keystone sets `GLOO_SOCKET_IFNAME` to the interface that
 holds the member's peer address. It sets no `NCCL_*` variable and passes none
 through, so there is no NCCL tuning setting.
 
-A model on several GPUs of one machine is not a group: CapyCTL pins its
+A model on several GPUs of one machine is not a group: Keystone pins its
 collectives to loopback as for any single-machine launch (`GLOO_SOCKET_IFNAME`
 and `NCCL_SOCKET_IFNAME` set to `lo` for vLLM and SGLang, `NCCL_SOCKET_IFNAME=lo`
 for llama.cpp) and opens no rendezvous port.
@@ -652,12 +652,12 @@ for llama.cpp) and opens no rendezvous port.
 
 Some engine options leave part of a model on disk instead of in memory. With SGLang's
 `--ple-offload-backend file` or TensorFold's `--ple-on-ssd` in `engine_config.extra_args`
-(with `accept_extra_args: true`) or in the engine's own arguments, CapyCTL charges the
+(with `accept_extra_args: true`) or in the engine's own arguments, Keystone charges the
 n-gram table of a model such as Qwen3.8-Flash-Next against the models disk, and only the
 engine's in-memory cache of it (8 GiB for SGLang, 1 GiB for TensorFold) against memory. vLLM
-has no such option. CapyCTL assumes SGLang's default cache size, so a deployment that also
+has no such option. Keystone assumes SGLang's default cache size, so a deployment that also
 sets `SGLANG_QWEN4_PLE_FILE_RSS_BUDGET_GB` is refused. SGLang writes its own copy of the table
-under its cache directory, which CapyCTL does not count.
+under its cache directory, which Keystone does not count.
 
 ## Engine environment
 
@@ -669,22 +669,22 @@ custom engine adds a third, lowest one: its manifest's `env`
 
 | Setting | YAML | Flag | Variable |
 |---|---|---|---|
-| Profile variables | `env` in the profile | `--env K=V` (repeatable, `capyctl engine add`) | `CAPYCTL_ENGINE_ADD_ENV` (`K=V;K=V`) |
-| Names a deployment may set | `security.approved_env` in the profile (a name, or a name ending in `*`) | `--approve-env <glob>` (repeatable, `capyctl engine add`) | `CAPYCTL_APPROVE_ENV` (`GLOB;GLOB`) |
-| Deployment variables | `engine_config.env` in the deployment | `--engine-env K=V` (repeatable, `capyctl deploy model`) | `CAPYCTL_ENGINE_ENV` (`K=V;K=V`) |
+| Profile variables | `env` in the profile | `--env K=V` (repeatable, `keystone engine add`) | `KEYSTONE_ENGINE_ADD_ENV` (`K=V;K=V`) |
+| Names a deployment may set | `security.approved_env` in the profile (a name, or a name ending in `*`) | `--approve-env <glob>` (repeatable, `keystone engine add`) | `KEYSTONE_APPROVE_ENV` (`GLOB;GLOB`) |
+| Deployment variables | `engine_config.env` in the deployment | `--engine-env K=V` (repeatable, `keystone deploy model`) | `KEYSTONE_ENGINE_ENV` (`K=V;K=V`) |
 
 Between flag and variable, a flag wins for the same name. Any `--approve-env`
-replaces `CAPYCTL_APPROVE_ENV` as a whole; the variable is used only when no
+replaces `KEYSTONE_APPROVE_ENV` as a whole; the variable is used only when no
 flag is given. A name both in the deployment file and on the command line is
 refused (`engine_env_conflict:<name>`).
 
 Status and the effective configuration show each name and where it came from,
 never its value. Values are stored as written: this is not secret storage.
 
-CapyCTL owns these names; neither a profile nor a deployment can set them,
+Keystone owns these names; neither a profile nor a deployment can set them,
 whatever an approval says (`engine_env_reserved:<name>`):
 
-- prefixes `NCCL_`, `GLOO_`, `MASTER_`, `CAPYCTL_`, `LD_`, `PYTHON` (except
+- prefixes `NCCL_`, `GLOO_`, `MASTER_`, `KEYSTONE_`, `LD_`, `PYTHON` (except
   `PYTHONUNBUFFERED`), `SMG_`;
 - `VLLM_HOST_IP`, `SGLANG_HOST_IP`, `HOST_IP`, `SGLANG_LOCAL_IP_NIC`,
   `SGLANG_DISTRIBUTED_INIT_METHOD_OVERRIDE`, `TF_COMM_BACKEND`, `TF_NCCL_LIB`,
@@ -700,17 +700,17 @@ whatever an approval says (`engine_env_reserved:<name>`):
   and `TRACEPARENT` and `TRACESTATE` (in any case), which only the host's
   [`observability.tracing.engines`](#tracing) decides.
 
-On a TensorFold native profile CapyCTL also owns `TENSORFOLD_MEMORY_RESERVE_GIB`,
+On a TensorFold native profile Keystone also owns `TENSORFOLD_MEMORY_RESERVE_GIB`,
 and never passes `TENSORFOLD_API_KEY`, `TENSORFOLD_REQUEST_LOG`,
 `TENSORFOLD_CUDA_KERNELS`, `TF_CUDA_DEVICE`, `TF_CUDA_SEGMENTS` or
 `BRAVE_SEARCH_API_KEY`: a profile or deployment naming one is refused
 (`engine_env_reserved:<name>`), with the reason in the message.
 
-CapyCTL starts every SGLang process with `SGLANG_PLUGINS=capyctl-loads-no-plugins`,
+Keystone starts every SGLang process with `SGLANG_PLUGINS=keystone-loads-no-plugins`,
 a plugin selection that names no plugin, so SGLang loads none. SGLang 0.5.22
 installs plugins of its own (from `smg-grpc-servicer`, which it requires);
 those are left unloaded, and a launch refuses a plugin from any other package.
-`SMG_*` names configure that package, which CapyCTL does not run.
+`SMG_*` names configure that package, which Keystone does not run.
 
 Names are compared upper-cased. `RUST_LOG`, `TOKENIZERS_PARALLELISM`,
 `PYTHONUNBUFFERED`, `MAX_JOBS` and `FLASHINFER_NVCC_THREADS` need no approval.
@@ -758,11 +758,11 @@ start window; use `timeouts.wake` for wake. The host setting
 increases the inference-request waiting bound.
 
 At one compile job, a cold build needs several starts at the default window.
-CapyCTL does not remove the engine's kernel cache. When that cache is writable
+Keystone does not remove the engine's kernel cache. When that cache is writable
 and persistent, each new start continues finished compilation units; an
 unfinished unit restarts. Cache existence or reuse is not guaranteed with an
 ephemeral or read-only cache. Check the engine's cache location and permissions.
-After owned cleanup completes, use `capyctl start deployment <name>` again;
+After owned cleanup completes, use `keystone start deployment <name>` again;
 the failed operation itself never relaunches automatically.
 
 `kernel_build_timeout` means the last 500 ms poll observed a compiler in the
@@ -784,23 +784,23 @@ until a separate wire change. See [error recovery](../guide/errors.md).
 
 ## Custom engines
 
-A custom engine is a program CapyCTL has no integration for, registered with
-`capyctl engine add --custom <executable> --name <profile> --manifest <file>`
+A custom engine is a program Keystone has no integration for, registered with
+`keystone engine add --custom <executable> --name <profile> --manifest <file>`
 ([Add an engine](../guide/engines.md#custom-engines)).
 
 | Setting | YAML | Flag | Variable | Default |
 |---|---|---|---|---|
-| The manifest | `custom.manifest` in the profile | `--manifest <file>` (`capyctl engine add --custom`) | (none) | none; required |
+| The manifest | `custom.manifest` in the profile | `--manifest <file>` (`keystone engine add --custom`) | (none) | none; required |
 | Confirm without a terminal | (none) | `--yes` | (none) | ask on a terminal; refused `not_interactive` without one |
-| Profile variables and the names a deployment may set | `env`, `security.approved_env` | `--env K=V`, `--approve-env <glob>` | `CAPYCTL_ENGINE_ADD_ENV`, `CAPYCTL_APPROVE_ENV` | none ([Engine environment](#engine-environment)) |
+| Profile variables and the names a deployment may set | `env`, `security.approved_env` | `--env K=V`, `--approve-env <glob>` | `KEYSTONE_ENGINE_ADD_ENV`, `KEYSTONE_APPROVE_ENV` | none ([Engine environment](#engine-environment)) |
 | When the installation's files change | `security.installation_drift: warn\|refuse` | `--drift warn\|refuse` | (none) | `warn` |
 
-`capyctl engine add --custom` writes the profile to `custom-engines.yaml`,
+`keystone engine add --custom` writes the profile to `custom-engines.yaml`,
 beside `engines.yaml` in the role's state directory, with the same
-first line, `# capyctl-document-revision: N`, and the same lock. `engines.yaml`
+first line, `# keystone-document-revision: N`, and the same lock. `engines.yaml`
 refuses a profile with `engine: custom`, and `custom-engines.yaml` refuses any
 other engine. A profile name is unique across both files and the role's own
-document (`profile_exists`). A CapyCTL older than 0.1.6 does not read
+document (`profile_exists`). A Keystone older than 0.1.6 does not read
 `custom-engines.yaml`, so a downgrade loses the custom engines and keeps every
 other engine.
 
@@ -841,7 +841,7 @@ runtime_profiles:
 `security.credential_ref` names the engine-key reference and is required on a
 custom profile, including one written by hand in the role document (write
 `secret://engine-key`); one without it, or with a blank one, is refused
-`custom_credential_ref_missing`. CapyCTL seals a key for every launch, but
+`custom_credential_ref_missing`. Keystone seals a key for every launch, but
 renders and sends it only when the manifest uses `{api_key}`: an engine whose
 manifest does not gets no `Authorization` header on requests, probes or idle
 reads.
@@ -869,7 +869,7 @@ The manifest's fields:
 | `args` | the argument list after the executable, run without a shell; must hold `{host}`, `{port}` and `{model_dir}`, and may hold `{served_name}`, `{context_length}` and `{api_key}` (`{{` and `}}` are literal braces) | required |
 | `version` | a version string, shown as the engine's version | `unversioned` |
 | `environment` | an absolute directory fingerprinted in place of the default (the executable's virtual environment, else the executable alone) | the default |
-| `env` | variables for every launch; values may use the placeholders; a name CapyCTL sets itself is refused `engine_env_reserved:<name>` | none |
+| `env` | variables for every launch; values may use the placeholders; a name Keystone sets itself is refused `engine_env_reserved:<name>` | none |
 | `health` | a path on the engine's own port that must answer 200 before readiness finishes; required for `api: videos` | required for videos; none otherwise |
 | `idle.url` | a path on the engine's own port that reports its running and waiting requests | none: a cancelled request stays counted until the next stop or restart |
 | `idle.gauges` | Prometheus gauge names, each present and 0 (summed over its labels) when idle; or `idle.json` instead | one of the two, with `idle.url` |
@@ -882,7 +882,7 @@ refused (`custom_manifest_invalid`).
 Registration shows an extraction manifest's `field_types` and `inputs`, or a
 video manifest's `inputs` and `max_concurrent_jobs`, beside `api` for
 confirmation. Before downgrading to a release without extraction or video
-support, remove every matching custom engine with `capyctl engine remove`:
+support, remove every matching custom engine with `keystone engine remove`:
 older releases refuse the whole `custom-engines.yaml` file when any manifest
 contains unknown fields or APIs, so the role will not start.
 
@@ -902,16 +902,16 @@ host that declared it; naming any other host is refused
 
 A secret is never a command-line flag: flags are visible to every user in the
 process list and are kept in shell history. Secrets are protected files that
-CapyCTL writes or reads, or environment variables.
+Keystone writes or reads, or environment variables.
 
 | Secret | File | Variable | Notes |
 |---|---|---|---|
 | Initial `default` inference key and separate management admin token | standalone: `<state root>/identity/credentials` (owner-only, `api_key:` and `admin_token:` lines), generated on first start; server: `<identity_dir>/server-credentials.json` (owner-only JSON), created by `init server` | (none) | Upgrade imports the existing key once. Revoking it does not rewrite the file. |
-| Named inference keys | SHA-256 fingerprints in the server or standalone database | (none) | Manage up to 16 keys with `capyctl inference keys` or the signed-in UI. Only creation shows the secret ([named keys](network-access.md#named-keys)). |
+| Named inference keys | SHA-256 fingerprints in the server or standalone database | (none) | Manage up to 16 keys with `keystone inference keys` or the signed-in UI. Only creation shows the secret ([named keys](network-access.md#named-keys)). |
 | Server enrollment and host identity | `identity_dir` (`<state dir>/identity`) | (none) | Created by `init server` and `join host`. |
-| Web UI sessions and sign-in links | the server or standalone database (SHA-256 digests only; the browser holds the session in its `capyctl_session` cookie) | (none) | Issued by `capyctl open ui` and the sign-in page; replacing the admin token and restarting the role ends them all ([data retention](data-retention.md#web-ui-sessions-and-sign-in-links)). |
-| Per-launch engine keys | written by CapyCTL for each launch | (none) | Never an operator setting. |
-| Hugging Face token for a source that names none | `model_sources.huggingface_token_file` (absolute path to an owner-only file) | `CAPYCTL_HF_TOKEN`, else `HF_TOKEN` | The variable wins over the file. The host that downloads reads it; `deploy model` also uses the variable to pin a private repository. |
+| Web UI sessions and sign-in links | the server or standalone database (SHA-256 digests only; the browser holds the session in its `keystone_session` cookie) | (none) | Issued by `keystone open ui` and the sign-in page; replacing the admin token and restarting the role ends them all ([data retention](data-retention.md#web-ui-sessions-and-sign-in-links)). |
+| Per-launch engine keys | written by Keystone for each launch | (none) | Never an operator setting. |
+| Hugging Face token for a source that names none | `model_sources.huggingface_token_file` (absolute path to an owner-only file) | `KEYSTONE_HF_TOKEN`, else `HF_TOKEN` | The variable wins over the file. The host that downloads reads it; `deploy model` also uses the variable to pin a private repository. |
 | Hugging Face token for one source | `model.source.token_ref: secret://<name>` in the deployment (`type: huggingface`), naming `<state dir>/secrets/<name>` on the host (owner-only) | (none) | Wins over the host's default token. |
 | A download URL for one source | `model.source.url_ref: secret://<name>` in the deployment (`type: http`, instead of `url`), naming `<state dir>/secrets/<name>` on the host (owner-only) | (none) | For a presigned or otherwise sensitive URL. The deployment, its revision, status and logs hold the reference only; the host reads the URL when it fetches, checks it against its own `model_sources` policy, and verifies the payload against `sha256`. Rotating the file's contents needs no new revision. |
 
@@ -922,7 +922,7 @@ A token file readable by other users is refused, not used.
 These are structured policies (named domains, devices, profiles, labels,
 queues) or server policies that must agree with each other, so they have no
 flag or variable of their own. State them in the document, or change one for
-a run with `--set` or `CAPYCTL_SET__…` (next section), and restart the role.
+a run with `--set` or `KEYSTONE_SET__…` (next section), and restart the role.
 
 | Settings | Where |
 |---|---|
@@ -932,7 +932,7 @@ a run with `--set` or `CAPYCTL_SET__…` (next section), and restart the role.
 | Response timing header | server: `observability.timing_header` (standalone: `server.observability`) |
 | Private ingress | host: `ingress` |
 | Memory domains, devices, limits, queues, labels, parked growth | host: `resource_policy` (standalone derives its own: its document accepts `auto` values there, the memory limits `memory.system.managed_limit`, `free_reserve`, `parked_limit` and `host_kv_limit`, `parked_growth_limit`, `endpoint_port_range`, and the `queue` bounds of a host) |
-| Runtime profiles | host: `runtime_profiles`; or `capyctl engine add` (its own flags: `--name`, `--deep-park`, `--drift`, `--arg`, `--approve-option`, `--approve-path`, `--allow-remote-code`; they write `engines.yaml`, which a host and standalone read alike); or `capyctl engine add --custom` with `--manifest` and `--yes`, which writes `custom-engines.yaml` ([Custom engines](#custom-engines)) |
+| Runtime profiles | host: `runtime_profiles`; or `keystone engine add` (its own flags: `--name`, `--deep-park`, `--drift`, `--arg`, `--approve-option`, `--approve-path`, `--allow-remote-code`; they write `engines.yaml`, which a host and standalone read alike); or `keystone engine add --custom` with `--manifest` and `--yes`, which writes `custom-engines.yaml` ([Custom engines](#custom-engines)) |
 | Load report period | host: `load_report_interval` |
 | Activation policy: `on_demand` (default), or `explicit`, under which every deployment that may run on the host starts, stops, parks and wakes only on an operator's action | host: `lifecycle.activation` (standalone: `host.lifecycle.activation`) |
 | Engine logs: `files` (default), or `memory`, which keeps each launch's redacted engine output in memory only ([below](#engine-logs)) | host: `engine_logs` (standalone: `host.engine_logs`) |
@@ -942,10 +942,10 @@ a run with `--set` or `CAPYCTL_SET__…` (next section), and restart the role.
 | Tracing: off (default) until an OTLP endpoint is named; sampling, the caller's trace context, engine spans ([below](#tracing)) | server and host: `observability.tracing` (standalone: `server.observability.tracing`, and `host.observability.tracing.engines`) |
 
 `lifecycle.activation` follows the server's lifecycle settings: the document,
-`--set lifecycle.activation=explicit` on `capyctl start host` (or
-`--set host.lifecycle.activation=explicit` on `capyctl start standalone`), or
-`CAPYCTL_SET__LIFECYCLE__ACTIVATION=explicit`
-(`CAPYCTL_SET__HOST__LIFECYCLE__ACTIVATION` for standalone); any other value
+`--set lifecycle.activation=explicit` on `keystone start host` (or
+`--set host.lifecycle.activation=explicit` on `keystone start standalone`), or
+`KEYSTONE_SET__LIFECYCLE__ACTIVATION=explicit`
+(`KEYSTONE_SET__HOST__LIFECYCLE__ACTIVATION` for standalone); any other value
 refuses the start. A host publishes it with its document, so a change takes a
 restart. A deployment states the same policy for itself as
 `lifecycle.activation` in its own document; deployment fields are document-only,
@@ -1007,22 +1007,22 @@ redaction ([engine logs](install.md#engine-logs-and-troubleshooting)):
 
 - `files` (the default) writes the owner-only log file, rotated at 16 MiB
   with two older files kept, so one launch's log never exceeds 48 MiB.
-  CapyCTL does not delete it.
+  Keystone does not delete it.
 - `memory` writes no engine log file. The launch's log writer keeps the last
   4 MiB of redacted output in its own memory. The management engine-log read
-  and the reason CapyCTL gives for a failed launch are served from that
+  and the reason Keystone gives for a failed launch are served from that
   buffer. The buffer lasts until 60 seconds after the engine exits, then it
   is gone. A host restart also loses it; a role restart does not, because the
   writer runs beside the engine.
 
-Set it in the document, with `--set engine_logs=memory` on `capyctl start host`
-(`--set host.engine_logs=memory` on `capyctl start standalone`), or with
-`CAPYCTL_SET__ENGINE_LOGS=memory` (`CAPYCTL_SET__HOST__ENGINE_LOGS` for
+Set it in the document, with `--set engine_logs=memory` on `keystone start host`
+(`--set host.engine_logs=memory` on `keystone start standalone`), or with
+`KEYSTONE_SET__ENGINE_LOGS=memory` (`KEYSTONE_SET__HOST__ENGINE_LOGS` for
 standalone). Any other value refuses the start. It applies to launches from
 the next start. `--debug-engine-logs` is refused together with `memory`,
 because raw log files would defeat it. Redaction removes credentials, not
 prompts or outputs; see [data retention](data-retention.md) for everything
-CapyCTL keeps.
+Keystone keeps.
 
 ### LMCache and zero retention
 
@@ -1049,15 +1049,15 @@ no core dumps, and never starts LMCache (`lmcache: required` is refused
 `lmcache: off`.
 
 Set them in the document, with `--set lmcache=off` or `--set retention=zero`
-on `capyctl start host` (`--set host.lmcache=off`, `--set host.retention=zero`
-on `capyctl start standalone`), or with `CAPYCTL_SET__LMCACHE=off` and
-`CAPYCTL_SET__RETENTION=zero` (`CAPYCTL_SET__HOST__LMCACHE`,
-`CAPYCTL_SET__HOST__RETENTION` for standalone). Any other value refuses the
+on `keystone start host` (`--set host.lmcache=off`, `--set host.retention=zero`
+on `keystone start standalone`), or with `KEYSTONE_SET__LMCACHE=off` and
+`KEYSTONE_SET__RETENTION=zero` (`KEYSTONE_SET__HOST__LMCACHE`,
+`KEYSTONE_SET__HOST__RETENTION` for standalone). Any other value refuses the
 start. A host publishes both with its document, so placement refuses a
 `required` deployment there before anything is sent; a change takes a restart.
 After the restart every start on the machine, the instances started again
 after their servers were stopped included, follows the settings the role now
-runs under, whatever they were when a deployment was made, and `capyctl
+runs under, whatever they were when a deployment was made, and `keystone
 engine list` shows LMCache off with the reason under them.
 
 Apart from these settings, decision deployments (`api: decisions`) on SGLang,
@@ -1088,21 +1088,21 @@ Neither a profile nor a deployment can set these names
 (`engine_env_reserved:<name>`). TensorFold's release check, which asks GitHub
 for a newer version, is off on every launch whatever this says.
 
-Set it in the document, with `--set engine_telemetry=allow` on `capyctl start
-host` (`--set host.engine_telemetry=allow` on `capyctl start standalone`), or
-with `CAPYCTL_SET__ENGINE_TELEMETRY=allow`
-(`CAPYCTL_SET__HOST__ENGINE_TELEMETRY` for standalone). Any other value
+Set it in the document, with `--set engine_telemetry=allow` on `keystone start
+host` (`--set host.engine_telemetry=allow` on `keystone start standalone`), or
+with `KEYSTONE_SET__ENGINE_TELEMETRY=allow`
+(`KEYSTONE_SET__HOST__ENGINE_TELEMETRY` for standalone). Any other value
 refuses the start. It applies to launches from the next start; an engine
 already running keeps the environment it started with. See
 [data retention](data-retention.md#nothing-reported-off-the-host).
 
 ### Tracing
 
-CapyCTL can take part in a distributed trace: it reads a caller's W3C
+Keystone can take part in a distributed trace: it reads a caller's W3C
 `traceparent` and `tracestate`, records its own spans for each request (wait,
 wake, dispatch, the forward to the engine) and exports them over OTLP/HTTP
 with protobuf encoding to a collector you name. It is off until a role's
-document names an endpoint. Off, CapyCTL reads no trace header, builds no
+document names an endpoint. Off, Keystone reads no trace header, builds no
 exporter, opens no connection and sends no trace header to a host or an
 engine. What a caller sends and gets: [Trace context](../guide/requests.md#trace-context).
 What the spans hold: [Traces](data-retention.md#traces).
@@ -1114,7 +1114,7 @@ router and embedded host):
 observability:
   tracing:
     endpoint: https://collector.example.internal:4318/v1/traces
-    headers_file: /etc/capyctl/otlp-headers   # optional
+    headers_file: /etc/keystone/otlp-headers   # optional
     sample_ratio: 1.0                         # 0.0 to 1.0
     caller_context: parent                    # parent | link | ignore
 ```
@@ -1125,7 +1125,7 @@ A host document:
 observability:
   tracing:
     endpoint: http://127.0.0.1:4318/v1/traces
-    headers_file: /etc/capyctl/otlp-headers   # optional
+    headers_file: /etc/keystone/otlp-headers   # optional
     engines: off                              # off | on
 ```
 
@@ -1134,7 +1134,7 @@ observability:
 | `endpoint` | server, host | none: tracing off | The collector's OTLP/HTTP traces URL, used exactly as written (include the path, usually `/v1/traces`). An `http://` or `https://` URL naming a host, with no user or password in it. On a host, without it the host records no spans and passes the router's trace context on unchanged. |
 | `headers_file` | server, host | none | Headers the collector needs, such as an API key. An absolute path; refused without `endpoint`. |
 | `sample_ratio` | server | `1.0` | The share of new traces recorded, from `0.0` to `1.0`. A request that arrives with a caller's context follows the caller's sampled flag instead. An unsampled request records nothing, but still passes its context on with the sampled flag clear. Activation traces (a cold start, a wake, a switch) are recorded at every ratio. |
-| `caller_context` | server | `parent` | What the router does with a caller's valid `traceparent`: `parent` puts CapyCTL's request span in the caller's trace; `link` starts a new trace whose request span links to the caller's; `ignore` reads neither header. |
+| `caller_context` | server | `parent` | What the router does with a caller's valid `traceparent`: `parent` puts Keystone's request span in the caller's trace; `link` starts a new trace whose request span links to the caller's; `ignore` reads neither header. |
 | `engines` | host (standalone: `host.observability.tracing.engines`) | `off` | `on` lets vLLM 0.31.0 or newer and SGLang 0.5.22 or newer export their own spans to the host's endpoint ([Engine tracing](../guide/engines.md#engine-tracing)). |
 
 **Standalone.** `server.observability.tracing` takes `endpoint`,
@@ -1152,7 +1152,7 @@ Authorization: Bearer 0123456789abcdef
 X-Scope-OrgID: lab
 ```
 
-It must be a regular file (not a symbolic link) owned by the user CapyCTL
+It must be a regular file (not a symbolic link) owned by the user Keystone
 runs as, with no group or other permissions (`chmod 600`), and at most 64 KiB.
 A file that breaks these rules, a line that is not `Name: value`, a name that
 is not a valid HTTP header name, an empty value or a control character in a
@@ -1175,7 +1175,7 @@ accepted with a warning at start:
 warning: tracing exports over plain HTTP to http://collector.lan:4318/v1/traces (not loopback); spans travel unencrypted
 ```
 
-**Environment.** CapyCTL ignores `OTEL_*` variables in its own environment.
+**Environment.** Keystone ignores `OTEL_*` variables in its own environment.
 Tracing never turns on, or goes to another collector, because a unit file
 carries one; the settings here are the only way in.
 
@@ -1188,19 +1188,19 @@ or a lifecycle step. A role log notice reports dropped spans and export
 failures at most once a minute. A stopping role sends what is queued for at
 most 2 seconds.
 
-**Status.** `capyctl status deployment <name>` shows the role's `tracing: off`, or
+**Status.** `keystone status deployment <name>` shows the role's `tracing: off`, or
 `tracing: on → <endpoint>, spans dropped <n>` with the last export error
-since the start; `capyctl list hosts` shows the same line for each host, from
+since the start; `keystone list hosts` shows the same line for each host, from
 its latest report. Each instance shows `engine tracing: on` or
 `engine tracing: off (<reason>)`. The JSON output carries the same fields
 (`tracing`, and `engine_tracing` per instance).
 
 Every field is settable by path, like any setting: `--set
-observability.tracing.endpoint=http://127.0.0.1:4318/v1/traces` on `capyctl
-start server` or `capyctl start host`, or
-`CAPYCTL_SET__OBSERVABILITY__TRACING__ENDPOINT=...`; standalone with the
+observability.tracing.endpoint=http://127.0.0.1:4318/v1/traces` on `keystone
+start server` or `keystone start host`, or
+`KEYSTONE_SET__OBSERVABILITY__TRACING__ENDPOINT=...`; standalone with the
 `server.` or `host.` prefix (`--set host.observability.tracing.engines=on`,
-`CAPYCTL_SET__SERVER__OBSERVABILITY__TRACING__SAMPLE_RATIO=0.1`). The settings
+`KEYSTONE_SET__SERVER__OBSERVABILITY__TRACING__SAMPLE_RATIO=0.1`). The settings
 belong to the role: no deployment or profile field changes them, and a change
 takes a restart.
 
@@ -1210,11 +1210,11 @@ Every setting in a server, host or standalone document can be changed without
 editing the file:
 
 - on the command line, with `--set <path>=<value>` (repeatable) on
-  `capyctl start server`, `capyctl start host`, `capyctl start standalone`,
-  `capyctl validate config` and `capyctl config show`;
-- in the environment, with `CAPYCTL_SET__<PATH>=<value>`, where a double
+  `keystone start server`, `keystone start host`, `keystone start standalone`,
+  `keystone validate config` and `keystone config show`;
+- in the environment, with `KEYSTONE_SET__<PATH>=<value>`, where a double
   underscore separates the keys of the path. Keys match the document's field
-  names in any case, so `CAPYCTL_SET__SHUTDOWN__DRAIN_TIMEOUT=45s` sets
+  names in any case, so `KEYSTONE_SET__SHUTDOWN__DRAIN_TIMEOUT=45s` sets
   `shutdown.drain_timeout`. A name inside a map (a listener, a runtime
   profile, a label) is read in lower case from a variable.
 
@@ -1224,21 +1224,21 @@ settings under `server.`.
 
 ```bash
 # A longer shutdown drain for this run of a server.
-capyctl start server --set shutdown.drain_timeout=90s
+keystone start server --set shutdown.drain_timeout=90s
 
 # A host that reports its engine load every 2 seconds, from its unit file.
-CAPYCTL_SET__LOAD_REPORT_INTERVAL=2s
+KEYSTONE_SET__LOAD_REPORT_INTERVAL=2s
 
 # A host where no request waits: one beyond a model's running-request bound, or
 # for a model not loaded, is refused 429 at once (see the parking guide).
-capyctl start host --set resource_policy.queue.max_pending_per_deployment=0
+keystone start host --set resource_policy.queue.max_pending_per_deployment=0
 
 # Standalone: the switch drain bound and the response timing header.
-capyctl start standalone --set server.switching.drain_timeout=45s \
+keystone start standalone --set server.switching.drain_timeout=45s \
   --set server.observability.timing_header=true
 
 # Standalone: a longer silence bound between a reply's outputs, from the environment.
-CAPYCTL_SET__HOST__RESOURCE_POLICY__QUEUE__STREAM_IDLE_TIMEOUT=600s
+KEYSTONE_SET__HOST__RESOURCE_POLICY__QUEUE__STREAM_IDLE_TIMEOUT=600s
 ```
 
 The same standalone setting in its document:
@@ -1259,8 +1259,8 @@ and are not settable). To admit a larger model, raise the managed limit with a
 size or a whole percentage:
 
 ```bash
-capyctl start standalone --set host.resource_policy.memory.system.managed_limit=90GiB
-CAPYCTL_SET__HOST__RESOURCE_POLICY__MEMORY__SYSTEM__MANAGED_LIMIT=75%
+keystone start standalone --set host.resource_policy.memory.system.managed_limit=90GiB
+KEYSTONE_SET__HOST__RESOURCE_POLICY__MEMORY__SYSTEM__MANAGED_LIMIT=75%
 ```
 
 ```yaml
@@ -1284,7 +1284,7 @@ startup charge plus the free reserve. On a 121.7 GiB machine, a 110 GiB managed
 limit and an 11 GiB free reserve are accepted, but with 118 GiB available a
 deployment that needs 109 GiB at startup is refused: 118 − 109 leaves 9 GiB,
 less than the 11 GiB reserve. The refusal gives the figures, and
-`capyctl start deployment --wait` exits with `insufficient_resources`:
+`keystone start deployment --wait` exits with `insufficient_resources`:
 
 ```text
 insufficient_memory: needs 109.0 GiB of system memory, 118.0 GiB available and a 11.0 GiB free reserve to keep, 2.0 GiB short
@@ -1294,7 +1294,7 @@ The deployment waits for memory, so free some (stop or park another deployment,
 or close other programs) or lower the managed limit or the free reserve. When the
 role starts, or a host connects, and its managed limit plus free reserve is more
 than the memory available then (beyond what running deployments already hold),
-the log and `capyctl list hosts` show a warning with the figures: a deployment
+the log and `keystone list hosts` show a warning with the figures: a deployment
 near the limit will not start until that much memory is freed. It is a warning;
 the start goes ahead.
 
@@ -1309,17 +1309,17 @@ How a value is read and checked:
 - A path that does not exist is refused, with the valid paths nearest to it.
   A path that names a block (such as `shutdown`) is refused with the settings
   inside it.
-- `--set` wins over `CAPYCTL_SET__…` for the same setting; both win over the
+- `--set` wins over `KEYSTONE_SET__…` for the same setting; both win over the
   document.
 - A setting that also has a named flag or variable (the tables above) can be
   stated both ways only if the two agree: `--deep-park on` together with
-  `--set local_engine.deep_park=off` (or `CAPYCTL_DEEP_PARK=on` with
-  `CAPYCTL_SET__LOCAL_ENGINE__DEEP_PARK=off`) refuses the start and names both.
+  `--set local_engine.deep_park=off` (or `KEYSTONE_DEEP_PARK=on` with
+  `KEYSTONE_SET__LOCAL_ENGINE__DEEP_PARK=off`) refuses the start and names both.
 - Secrets are never command-line values. `--set` is refused for a setting
   that names a key, a token or a credential (for example
   `model_sources.huggingface_token_file`, a profile's `credential_ref`, or a
-  profile's engine `env`); state it in the document or with `CAPYCTL_SET__…`.
-- A host applies its overrides again when `capyctl engine add` or `remove`
+  profile's engine `env`); state it in the document or with `KEYSTONE_SET__…`.
+- A host applies its overrides again when `keystone engine add` or `remove`
   reloads its document, so a live reload compares the file plus the same
   overrides with what the host runs.
 
@@ -1339,8 +1339,8 @@ host.resource_policy.memory.system.parked_limit to at least 25078MiB)`.
 Raise the parked limit with a size or a whole percentage:
 
 ```bash
-capyctl start standalone --set host.resource_policy.memory.system.parked_limit=40GiB
-CAPYCTL_SET__HOST__RESOURCE_POLICY__MEMORY__SYSTEM__PARKED_LIMIT=35%
+keystone start standalone --set host.resource_policy.memory.system.parked_limit=40GiB
+KEYSTONE_SET__HOST__RESOURCE_POLICY__MEMORY__SYSTEM__PARKED_LIMIT=35%
 ```
 
 ```yaml
@@ -1358,7 +1358,7 @@ too). `0B` parks nothing. A document that leaves it out or says `auto` keeps the
 derived quarter, and its stored policy is unchanged. A card's own parked limit
 (the CUDA contexts parked engines leave on it) stays derived. A host role states
 its limits literally, in `resource_policy.domains.<domain>.parked_limit`, and
-takes `--set` and `CAPYCTL_SET__…` the same way.
+takes `--set` and `KEYSTONE_SET__…` the same way.
 
 ### Standalone host-KV limit
 
@@ -1384,8 +1384,8 @@ size or a whole percentage (as with the other limits, a percentage is of the
 memory observed at start):
 
 ```bash
-capyctl start standalone --set host.resource_policy.memory.system.host_kv_limit=24GiB
-CAPYCTL_SET__HOST__RESOURCE_POLICY__MEMORY__SYSTEM__HOST_KV_LIMIT=20%
+keystone start standalone --set host.resource_policy.memory.system.host_kv_limit=24GiB
+KEYSTONE_SET__HOST__RESOURCE_POLICY__MEMORY__SYSTEM__HOST_KV_LIMIT=20%
 ```
 
 ```yaml
@@ -1411,14 +1411,14 @@ long-prompt example that sets both.
 Some engines leave memory behind on every park and wake: vLLM 0.30 on a GB10
 held a parked charge of 4.7 GiB after its first park, 9.6 GiB after the
 second and 13.4 GiB after the third, while its GPU memory returned to the same
-22.1 GiB on every wake. CapyCTL measures every park, so it charges what the
+22.1 GiB on every wake. Keystone measures every park, so it charges what the
 engine holds, but the engine holds more each cycle. A fresh start gives that
 memory back.
 
 So once a launch's parked charge has grown past a bound since its first
 measured park, its next park is a stop instead: an idle park, a switch that
-releases it, and `capyctl park` alike. The stop is an ordinary one, so the
-next request starts the model fresh; `capyctl status` prints a `Parked` line
+releases it, and `keystone park` alike. The stop is an ordinary one, so the
+next request starts the model fresh; `keystone status` prints a `Parked` line
 (`its next park stops it (parked_growth)`, then `stopped instead of parked`),
 and the JSON status lists the numbers under `parked.growth`.
 
@@ -1432,12 +1432,12 @@ The bound is host policy, `resource_policy.parked_growth_limit`:
 
 ```bash
 # A host role.
-capyctl start host --set resource_policy.parked_growth_limit=50%
-CAPYCTL_SET__RESOURCE_POLICY__PARKED_GROWTH_LIMIT=8GiB
+keystone start host --set resource_policy.parked_growth_limit=50%
+KEYSTONE_SET__RESOURCE_POLICY__PARKED_GROWTH_LIMIT=8GiB
 
 # Standalone.
-capyctl start standalone --set host.resource_policy.parked_growth_limit=off
-CAPYCTL_SET__HOST__RESOURCE_POLICY__PARKED_GROWTH_LIMIT=200%
+keystone start standalone --set host.resource_policy.parked_growth_limit=off
+KEYSTONE_SET__HOST__RESOURCE_POLICY__PARKED_GROWTH_LIMIT=200%
 ```
 
 ```yaml
@@ -1453,17 +1453,17 @@ unchanged.
 
 ## Seeing the effective configuration
 
-`capyctl config show` prints the value each setting of a role will have, and
+`keystone config show` prints the value each setting of a role will have, and
 where it came from: `default`, `yaml`, `env` (a named variable or
-`CAPYCTL_SET__…`), `flag` or `set`. It reads the document named by `--config` (or
-`CAPYCTL_CONFIG`), whose `kind` is the role; without one it reads the document
+`KEYSTONE_SET__…`), `flag` or `set`. It reads the document named by `--config` (or
+`KEYSTONE_CONFIG`), whose `kind` is the role; without one it reads the document
 of the role on this machine (`--role server|host|standalone` chooses; with no
 role there yet, standalone's), which may not exist yet. It applies `--set` and the environment
 as the start would, checks the result the same way, and writes nothing.
 
 ```text
-$ capyctl config show --set server.switching.drain_timeout=45s
-standalone (document /home/me/.local/state/capyctl/config/standalone.yaml)
+$ keystone config show --set server.switching.drain_timeout=45s
+standalone (document /home/me/.local/state/keystone/config/standalone.yaml)
 SETTING                                            VALUE                               SOURCE
 host.connection                                    embedded                            yaml
 host.local_engine.deep_park                        on                                  default
@@ -1485,7 +1485,7 @@ host.resource_policy.memory.system.host_kv_limit   auto                         
 host.resource_policy.memory.system.managed_limit   auto                                yaml
 host.resource_policy.memory.system.parked_limit    auto                                yaml
 host.resource_policy.parked_growth_limit           auto                                yaml
-host.state_dir                                     /home/me/.local/state/capyctl/host     yaml
+host.state_dir                                     /home/me/.local/state/keystone/host     yaml
 name                                               local                               yaml
 server.groups.stall_timeout                        120s                                default
 server.listeners.inference.authentication          api_key                             yaml
@@ -1494,10 +1494,10 @@ server.listeners.management.authentication         admin_token                  
 server.listeners.management.bind                   127.0.0.1:7443                      yaml
 server.name                                        local                               yaml
 server.observability.timing_header                 false                               default
-server.state_dir                                   /home/me/.local/state/capyctl/server   yaml
+server.state_dir                                   /home/me/.local/state/keystone/server   yaml
 server.switching.drain_timeout                     45s                                 set
 shutdown.drain_timeout                             30s                                 default
-state_dir                                          /home/me/.local/state/capyctl          default
+state_dir                                          /home/me/.local/state/keystone          default
 ```
 
 `--format json` (or `--json`) prints the JSON result instead:
@@ -1533,10 +1533,10 @@ overrides that either way.
 
 ## Offline model loading
 
-CapyCTL fetches and verifies model files itself and gives every engine a local
-path, so every engine CapyCTL launches starts with its model-hub offline
+Keystone fetches and verifies model files itself and gives every engine a local
+path, so every engine Keystone launches starts with its model-hub offline
 switches enabled. Both `HF_HUB_OFFLINE` and `TRANSFORMERS_OFFLINE` are reserved
-for CapyCTL: `engine add --env` and deployment `engine_config.env` cannot
+for Keystone: `engine add --env` and deployment `engine_config.env` cannot
 override them.
 
 | Engine | Launch behavior |
@@ -1553,8 +1553,8 @@ processor or template. Setting a switch cannot supply a missing file.
 
 Before it accepts a vLLM or SGLang launch, the host checks the model's
 directory and refuses the launch by name when a file the engine cannot start
-without is missing. Nothing is started, and `capyctl start` and
-`capyctl status deployment <name>` show the code with what to add. The usual
+without is missing. Nothing is started, and `keystone start` and
+`keystone status deployment <name>` show the code with what to add. The usual
 cause is a `model.source.huggingface.files` list that leaves the file out.
 
 | Refusal | The model directory must hold at least one of |
@@ -1582,12 +1582,12 @@ cause is a `model.source.huggingface.files` list that leaves the file out.
   server shows `unauthorized`; the host's role log names the missing part. An
   older host does not check, and the engine fails as it starts.
 
-## Variables CapyCTL sets for engines
+## Variables Keystone sets for engines
 
-CapyCTL starts each engine with a closed environment. `CAPYCTL_ENGINE_LOG`,
-`CAPYCTL_EXTRA_APPROVALS`, `CAPYCTL_RENDEZVOUS_DIR`, `CAPYCTL_OBSERVATION_DIR`,
-`CAPYCTL_VLLM_ADMIN_KEY`, `CAPYCTL_ENGINE_API_KEY` and `CAPYCTL_DEBUG_ENGINE_LOGS` are
-written by CapyCTL for the engine process; setting them yourself has no effect.
+Keystone starts each engine with a closed environment. `KEYSTONE_ENGINE_LOG`,
+`KEYSTONE_EXTRA_APPROVALS`, `KEYSTONE_RENDEZVOUS_DIR`, `KEYSTONE_OBSERVATION_DIR`,
+`KEYSTONE_VLLM_ADMIN_KEY`, `KEYSTONE_ENGINE_API_KEY` and `KEYSTONE_DEBUG_ENGINE_LOGS` are
+written by Keystone for the engine process; setting them yourself has no effect.
 For TensorFold 0.6 it also writes `TENSORFOLD_NO_UPDATE_CHECK`, `HF_HUB_OFFLINE`,
 `TRANSFORMERS_OFFLINE` and `TORCH_EXTENSIONS_DIR`
 (`<state dir>/engines/tensorfold/<version>/torch_extensions`, private to the
@@ -1605,7 +1605,7 @@ Engines do not inherit the role's environment wholesale. Every built-in and
 custom engine starts with its offline switches pinned
 ([Offline model loading](#offline-model-loading)). The CUDA toolkit is also
 available through a profile's `cuda_home`: whether set for the role's own
-installation, detected by `capyctl engine add`, or written in `runtime_profiles`,
+installation, detected by `keystone engine add`, or written in `runtime_profiles`,
 it puts `<cuda_home>/bin` on the engine's PATH and sets its `CUDA_HOME`.
 
 The installer has its own options; see [Install](install.md#installing-with-installsh).

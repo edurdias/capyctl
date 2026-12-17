@@ -24,41 +24,41 @@ fails ([the installer's C library check](installer.md#the-c-library-check)).
 ## Install
 
 ```bash
-curl -fsSL https://edurdias.github.io/capyctl/install.sh | sh
+curl -fsSL https://labs.shardio.ai/keystone/install.sh | sh
 ```
 
 To install a particular release, name it (optional; without it you get the
 latest release):
 
 ```bash
-curl -fsSL https://edurdias.github.io/capyctl/install.sh | sh -s -- --version v<version>
+curl -fsSL https://labs.shardio.ai/keystone/install.sh | sh -s -- --version v<version>
 ```
 
-This installs one binary, `~/.local/bin/capyctl`, after checking it against the
+This installs one binary, `~/.local/bin/keystone`, after checking it against the
 release's checksums. Make sure `~/.local/bin` is on your `PATH`, then check:
 
 ```bash
-capyctl --version
+keystone --version
 ```
 
-It prints the name and the version. `capyctl version` prints the same line and the
+It prints the name and the version. `keystone version` prints the same line and the
 commit the release was built from, which is worth including in a bug report:
 
 ```bash
-capyctl version
+keystone version
 ```
 
 ```text
-capyctl 0.3.0
+keystone 0.3.0
 commit: 75da757cc6917613ba20fafd3bb86839d2003f89
 ```
 
 ```bash
-capyctl version --json
+keystone version --json
 ```
 
 ```text
-{"commit":"75da757cc6917613ba20fafd3bb86839d2003f89","name":"capyctl","prerelease":false,"version":"0.3.0"}
+{"commit":"75da757cc6917613ba20fafd3bb86839d2003f89","name":"keystone","prerelease":false,"version":"0.3.0"}
 ```
 
 A development or release-candidate build (a version with a suffix, such as
@@ -70,7 +70,7 @@ then [Run on one machine](one-machine.md).
 
 ## Upgrade
 
-Run the same command with the new version, then restart CapyCTL. Running models
+Run the same command with the new version, then restart Keystone. Running models
 keep serving through the restart. With
 [several machines](several-machines.md), upgrade the server first, then the
 GPU machines one at a time.
@@ -81,22 +81,22 @@ GPU machines one at a time.
 opens it again, so going back needs a backup taken before the upgrade. From
 0.2.x, upgrade in this order:
 
-1. Stop CapyCTL: Ctrl-C in its terminal, or
-   `systemctl --user stop capyctl-standalone` for the service. The engines keep
-   running; the endpoint is down until CapyCTL starts again.
+1. Stop Keystone: Ctrl-C in its terminal, or
+   `systemctl --user stop keystone-standalone` for the service. The engines keep
+   running; the endpoint is down until Keystone starts again.
 2. Back up the state directory. The archive holds your credentials, so the
    command keeps it private:
 
    ```bash
-   (umask 077 && tar -C ~/.local/state -czf ~/capyctl-state-before-0.3.0.tar.gz \
-     --warning=no-file-ignored capyctl)
+   (umask 077 && tar -C ~/.local/state -czf ~/keystone-state-before-0.3.0.tar.gz \
+     --warning=no-file-ignored keystone)
    ```
 
 3. Install 0.3.0 with the install command above.
 4. Check the state with the new binary. Nothing is written:
 
    ```bash
-   capyctl preflight --state-dir ~/.local/state/capyctl --role standalone --json | jq -c .binary
+   keystone preflight --state-dir ~/.local/state/keystone --role standalone --json | jq -c .binary
    ```
 
    ```text
@@ -106,14 +106,14 @@ opens it again, so going back needs a backup taken before the upgrade. From
    `store_max` is the store version 0.3.0 writes: 70. In the full report, a
    0.2.x store that was stopped normally shows `store.stamp` 66 and
    `store.compatibility` `upgrade_needed`, and the command exits 0. Exit 6
-   with `controller_owned` means CapyCTL is still running on that directory;
+   with `controller_owned` means Keystone is still running on that directory;
    stop it first.
-5. Start CapyCTL. The first start updates the store.
+5. Start Keystone. The first start updates the store.
 
 What else changes for an installation that ran 0.2.x:
 
 - **Going back.** A 0.2.x binary refuses the updated store with
-  `store_from_newer_version` (exit 5). To return to 0.2.x, stop CapyCTL, install
+  `store_from_newer_version` (exit 5). To return to 0.2.x, stop Keystone, install
   the old version and restore the backup.
 - **TensorRT-LLM is no longer built in.** A saved TensorRT-LLM deployment
   stays readable and removable, but starting it is refused with
@@ -140,7 +140,7 @@ Two things to know when upgrading from an earlier release candidate to 0.1.0:
   listen on `0.0.0.0:8443` with the API key, but a file an earlier release
   generated keeps `127.0.0.1:8443`. To open it to the network, set
   `0.0.0.0:8443` in the file or start with `--listen 0.0.0.0:8443`.
-- On a discrete card, CapyCTL now counts the card's memory apart from host RAM.
+- On a discrete card, Keystone now counts the card's memory apart from host RAM.
   The first start stops the engines the earlier release started, re-sizes
   each deployment for the card (its revision goes up by one) and prints which
   ones. The next request for each starts it from scratch. This happens once;
@@ -149,7 +149,7 @@ Two things to know when upgrading from an earlier release candidate to 0.1.0:
 ## In a container
 
 A host or standalone role can also run as the main process of a container,
-with the engines and models mounted in. CapyCTL publishes no image; the
+with the engines and models mounted in. Keystone publishes no image; the
 [operations guide](../operations/install.md#running-in-a-container) shows
 what to put in one, which mounts it needs, and how to stop it cleanly. So far
 this has run with Docker on a unified-memory machine and on a discrete card;
@@ -158,10 +158,10 @@ Podman and a host joined to a server have not run in a container yet.
 ## Uninstall
 
 ```bash
-curl -fsSL https://edurdias.github.io/capyctl/install.sh | sh -s -- --uninstall
+curl -fsSL https://labs.shardio.ai/keystone/install.sh | sh -s -- --uninstall
 ```
 
-Your state in `~/.local/state/capyctl` and your models are kept.
+Your state in `~/.local/state/keystone` and your models are kept.
 
 ## Build from source
 
@@ -170,10 +170,10 @@ You need stable Rust and the Protocol Buffers compiler, `protoc`, on your
 `sudo apt install protobuf-compiler`). Then, in a clone of the repository:
 
 ```bash
-cargo build --release --locked -p capyctl-cli
+cargo build --release --locked -p keystone-cli
 ```
 
-The binary is `target/release/capyctl`.
+The binary is `target/release/keystone`.
 
 To install for every user, pin a version or add a systemd service, see
 [Installer options](installer.md).

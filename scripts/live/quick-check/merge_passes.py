@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Pool the interleaved passes of each version into one capyctl-bench results file,
+"""Pool the interleaved passes of each version into one keystone-bench results file,
 and check that greedy outputs match within and between versions.
 
-usage: merge_passes.py CAPYCTL_BENCH_DIR RAW_DIR OUT_DIR ENGINE OLD NEW
+usage: merge_passes.py KEYSTONE_BENCH_DIR RAW_DIR OUT_DIR ENGINE OLD NEW
 
 RAW_DIR holds conc-{old,new}-pass{1..N}.json and, when a context sweep ran,
-ctx-{old,new}.json (capyctl-bench run output). OUT_DIR gets <engine>-<version>.json
+ctx-{old,new}.json (keystone-bench run output). OUT_DIR gets <engine>-<version>.json
 for each version: the concurrency section with every pass's rounds per stream
-count, re-summarized with capyctl-bench's own functions, plus the context sweep as
+count, re-summarized with keystone-bench's own functions, plus the context sweep as
 run; and match.json with the output comparison.
 
 Outputs are compared by TensorFold's token_sha (a hash of the generated token
@@ -19,7 +19,7 @@ from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, sys.argv[1])
-import capyctl_bench as cb  # noqa: E402
+import keystone_bench as cb  # noqa: E402
 
 raw, out = Path(sys.argv[2]), Path(sys.argv[3])
 engine, versions = sys.argv[4], {"old": sys.argv[5], "new": sys.argv[6]}

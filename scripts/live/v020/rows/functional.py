@@ -58,7 +58,7 @@ def contract(ctx, name, engine):
         ctx.assertion(len(vectors(ctx, reduced, name, 1)[0]) == 256, "dimension reduction not applied")
     for inputs, fields in (("probe", {"stream": True}), ("probe", {"unknown_field": 1}), ("", {})):
         result = embedding(ctx, name, inputs, **fields)
-        ctx.assertion(result.get("status") == 400 and "invalid_request" in json.dumps(result.get("body")), "invalid input not refused by CapyCTL")
+        ctx.assertion(result.get("status") == 400 and "invalid_request" in json.dumps(result.get("body")), "invalid input not refused by Keystone")
     result = embedding(ctx, name, [100] * 32769)
     ctx.assertion(result.get("status", 200) >= 400 and "engine_rejected" in json.dumps(result.get("body")), "overlength input missing engine_rejected")
     body = plain_response.get("body")

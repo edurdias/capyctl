@@ -100,20 +100,20 @@ _CODES = frozenset({"invalid_descriptor", "invalid_credentials", "descriptor_io"
                     "group_drift:tp_size", "group_drift:pp_size", "group_drift:nnodes",
                     "group_drift:node_rank", "group_drift:dist_init_addr"})
 # ADR 0014 §2: the typed settings a deployment may state. None means the
-# engine's own default applies; capyctl validates type and range only (ADR 0011).
+# engine's own default applies; keystone validates type and range only (ADR 0011).
 _SETTINGS = ("dtype", "quantization", "kv_cache_dtype", "context_length",
              "max_running_requests", "cuda_graphs", "language_model_only",
              "trust_remote_code", "max_total_tokens", "chunked_prefill_size",
              "tokenizer_workers", "memory_saver", "cpu_weight_backup",
              "weight_restore", "memory", "extra_args")
-# ADR 0024: the parsers capyctl chose at launch. Present only when chosen, so
+# ADR 0024: the parsers keystone chose at launch. Present only when chosen, so
 # every earlier launch descriptor stays exactly as it was.
 _PARSER_SETTINGS = ("tool_call_parser", "reasoning_parser")
-# ADR 0014 amendment A14: the recurrent-state slots capyctl sized for a hybrid
+# ADR 0014 amendment A14: the recurrent-state slots keystone sized for a hybrid
 # model. Present only when sized, so every other launch descriptor is unchanged.
 # ADR 0028 §10: `group` is present only on a multi-node group member (T39).
 # ADR 0008 amendment 2026-10-08: `draft_model_path`, the declared drafter's
-# directory capyctl materialized, is present only with a drafter.
+# directory keystone materialized, is present only with a drafter.
 # ADR 0033 §4: `lmcache_config_file`, the launch's owner-only LMCache
 # connector file, is present only on a launch whose LMCache server is up; it
 # turns on the reserved `enable_lmcache` (sglang_server_args.py).
@@ -124,17 +124,17 @@ _PARSER_SETTINGS = ("tool_call_parser", "reasoning_parser")
 # `enable_trace`, `otlp_traces_endpoint` and `otlp_service_name`.
 _OPTIONAL_SETTINGS = _PARSER_SETTINGS + ("max_mamba_cache_size", "group", "draft_model_path",
                                          "lmcache_config_file", "is_embedding", "trace_endpoint")
-# ADR 0028 §10: a member's group object (crates/capyctl-adapters/src/sglang/
+# ADR 0028 §10: a member's group object (crates/keystone-adapters/src/sglang/
 # args.rs `public_group`); `gloo_socket_ifname` only when the host resolved one.
 _GROUP_KEYS = ("tp_size", "pp_size", "nnodes", "node_rank", "dist_init_addr", "host_ip")
 GROUP_IFNAME_KEY = "gloo_socket_ifname"
 # The protected entry's group switch, rendered beside the descriptor's group.
-GROUP_MODE = "CAPYCTL_GROUP_MODE"
+GROUP_MODE = "KEYSTONE_GROUP_MODE"
 # ADR 0028 §10: the member's own peer address, the one address SGLang reads.
 GROUP_ADDRESS = "SGLANG_HOST_IP"
-# CapyCTL-owned single-rank rendezvous and address inputs a group member never
+# Keystone-owned single-rank rendezvous and address inputs a group member never
 # runs with: the file store (and its host directory) and the NIC lookup.
-_GROUP_STRIPPED = ("SGLANG_DISTRIBUTED_INIT_METHOD_OVERRIDE", "CAPYCTL_RENDEZVOUS_DIR",
+_GROUP_STRIPPED = ("SGLANG_DISTRIBUTED_INIT_METHOD_OVERRIDE", "KEYSTONE_RENDEZVOUS_DIR",
                    "SGLANG_LOCAL_IP_NIC")
 
 
@@ -309,7 +309,7 @@ def _validate_settings(settings):
     # Discrete GPU design §6: the card's total is stated only on a discrete
     # device, where the static pool is a share of the card, not MemAvailable.
     discrete = type(memory) is dict and "device_total_bytes" in memory
-    # ADR 0014, note on amendment A14: a discrete launch whose pools capyctl
+    # ADR 0014, note on amendment A14: a discrete launch whose pools keystone
     # fixed carries the allowance its fraction takes beyond the static pool.
     allowance = discrete and "static_allowance_bytes" in memory
     fixed_share = type(memory) is dict and "share" in memory
@@ -453,7 +453,7 @@ def _validate_public(value):
     # The served name is the deployment's route (Spec §3), not a derived
     # binding artifact: an ASCII printable token, a non-empty run of at most
     # 256 bytes restricted to 0x21..=0x7E. This mirrors the coordinator's
-    # `served_name_token` in crates/capyctl-adapters/src/sglang/args.rs, so both
+    # `served_name_token` in crates/keystone-adapters/src/sglang/args.rs, so both
     # validators refuse exactly the same inputs.
     served = _text(value["served_name"], 256)
     if (not served.isascii() or not served.isprintable()
@@ -1018,7 +1018,7 @@ class _SharedMemoryWatch:
         self._unclaimed = {}  # name -> listings it went unclaimed
         self._claimed = {}  # (st_dev, st_ino) -> name
         self._stopped = threading.Event()
-        self._thread = threading.Thread(target=self._run, name="capyctl-shm-watch",
+        self._thread = threading.Thread(target=self._run, name="keystone-shm-watch",
                                         daemon=True)
 
     def start(self):
@@ -1299,7 +1299,7 @@ def verify_group_environment(environ, group):
 
 
 def _keep_served_name_on_reload():
-    """SPEC §3: the served name is capyctl's (the route name), and stays so.
+    """SPEC §3: the served name is keystone's (the route name), and stays so.
 
     Found live 2026-09-23 (M28, SGLang 0.5.20): `update_weights_from_disk`, the
     reload every deep wake performs, renames the served model to the checkpoint
@@ -1337,7 +1337,7 @@ def _observation_target(spec, launch):
     The child scope carries the launch's declared weight restore, so the saver
     observer admits the weights backup of a `host_backed` launch only (ADR 0019).
     Only a memory-saver launch enrolls, only when the host supplied its private
-    observation directory (CAPYCTL_OBSERVATION_DIR) and it validates, and only when
+    observation directory (KEYSTONE_OBSERVATION_DIR) and it validates, and only when
     the installation's `launch_server` takes a scheduler target (the
     `observation` capability, engine_capabilities.py). Anything else serves
     without an observation, and the host refuses Park unchanged (fail closed).
@@ -1408,7 +1408,7 @@ def _hint(code):
                 " engine's own lines above say why)")
     if code == "engine_import_failed":
         return (" (SGLang could not be imported from its environment's site-packages, where"
-                " CapyCTL loads it without running .pth files; an editable install (pip"
+                " Keystone loads it without running .pth files; an editable install (pip"
                 " install -e, as in the lmsysorg/sglang image) is not supported: reinstall"
                 " SGLang without -e; otherwise a module SGLang imports failed, so check"
                 " that the environment's python3 can import sglang.srt.entrypoints.http_server)")

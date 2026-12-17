@@ -27,12 +27,12 @@ ROWS = [dict(id='OT'+str(number), priority=4, budget=budget, criteria=criteria, 
         for number, budget, criteria in (
             (1, 1800, 'ADR0037 OT1: default off; no tracing launch options, environment names or collector connections.'),
             (2, 2400, 'ADR0037 OT2: streamed/collected chat and decisions, caller/new/malformed traces and request IDs.'),
-            (3, 2400, 'ADR0037 OT3: all content sentinels absent from CapyCTL and both engines, including quoted validation errors.'),
+            (3, 2400, 'ADR0037 OT3: all content sentinels absent from Keystone and both engines, including quoted validation errors.'),
             (4, 2400, 'ADR0037 OT4: cold launch, linked wake/readiness/canary, forced-switch drain/release and <=1ms timing agreement.'),
             (5, 2400, 'ADR0037 OT5: vLLM/SGLang span parentage, SGLang request ID and llama.cpp no trace header.'),
             (6, 3000, 'ADR0037 OT6: separately enrolled server/host on loopback; ingress, wake and endpoint-free propagation.'),
             (7, 1800, 'ADR0037 OT7: collector outage under traffic, OT8 noise comparison, bounded notices, dropped counters and resumed export.'),
-            (9, 1800, 'ADR0037 OT9: retention zero disables engine tracing and trace headers, while CapyCTL exports.'),
+            (9, 1800, 'ADR0037 OT9: retention zero disables engine tracing and trace headers, while Keystone exports.'),
             (10, 1200, 'ADR0037 OT10: independently verified SDK-free SGLang serves with not_installed.'))]
 
 
@@ -169,7 +169,7 @@ def request(ctx, name, records, label, stream=False, parent=SAMPLED, role='stand
         else:
             from .engines import answered
             answered(ctx, response, stream)
-    rid = {key.lower(): value for key, value in response['response_headers'].items()}.get('x-capyctl-request-id')
+    rid = {key.lower(): value for key, value in response['response_headers'].items()}.get('x-keystone-request-id')
     ctx.assertion(rid, 'answer has no request ID')
     from .measurements import timing_phases
     record = dict(label=label, request_id=rid, status=response['status'], timing=timing_phases(response),
@@ -182,7 +182,7 @@ def request(ctx, name, records, label, stream=False, parent=SAMPLED, role='stand
 def summarize(ctx, spans, records):
     tools = span_tools()
     result = tools.summarize(spans, records)
-    ctx.assertion(not result['attribute_keys_outside_allow_list'] and not result['resource_keys_outside_allow_list'], 'CapyCTL exported non-allowlisted metadata')
+    ctx.assertion(not result['attribute_keys_outside_allow_list'] and not result['resource_keys_outside_allow_list'], 'Keystone exported non-allowlisted metadata')
     for record in result['requests']:
         ctx.assertion(record['request_spans'] == 1, 'missing or duplicate request span: ' + record['label'])
     return result
@@ -195,7 +195,7 @@ def check_request_tree(ctx, entry, parent):
     else:
         ctx.assertion(not entry['parent_span_id'] and entry['trace_id'] != TRACE, 'missing/malformed context did not start a root')
     names = {item['name'] for item in entry['tree']}
-    ctx.assertion({'capyctl.request', 'capyctl.admission', 'capyctl.queue_wait', 'capyctl.dispatch', 'capyctl.forward', 'capyctl.settle'} <= names, 'request phase spans missing')
+    ctx.assertion({'keystone.request', 'keystone.admission', 'keystone.queue_wait', 'keystone.dispatch', 'keystone.forward', 'keystone.settle'} <= names, 'request phase spans missing')
     ctx.assertion(entry['first_progress'] and all(entry['first_progress']), 'forward first_progress event missing')
 
 
@@ -352,7 +352,7 @@ def ot2(ctx, evidence):
         for decision in (False, True):
             name = 'ot2-decision' if decision else 'ot2-chat'
             ctx.deploy(name, 'sglang0523', model='clef' if decision else 'chat', api='decisions' if decision else 'chat', extra={'lmcache': 'off'})
-            request(ctx, name, records, name + '-sampled', decision=decision, headers={'tracestate': 'capyctl=ot2'})
+            request(ctx, name, records, name + '-sampled', decision=decision, headers={'tracestate': 'keystone=ot2'})
             if not decision:
                 request(ctx, name, records, name + '-stream', stream=True)
             request(ctx, name, records, name + '-none', parent=None, decision=decision)
@@ -365,14 +365,14 @@ def ot2(ctx, evidence):
             check_request_tree(ctx, entry, entry['caller_mode'] == 'sampled')
 
 
-def engine_parent(ctx, entry, engine, parent='capyctl.forward'):
+def engine_parent(ctx, entry, engine, parent='keystone.forward'):
     spans = entry['engine_spans']
     candidates = [item for item in spans if item['parent'] == parent]
     if engine.startswith('VLLM'):
         candidates = [item for item in candidates if item['name'] == 'llm_request']
     ctx.assertion(candidates, engine + ': engine request span has wrong/missing parent')
     if engine.startswith('SGLANG'):
-        ctx.assertion(any(item.get('gen_ai.request.id_equals_request_id') is True for item in candidates), 'SGLang request ID differs from CapyCTL answer ID')
+        ctx.assertion(any(item.get('gen_ai.request.id_equals_request_id') is True for item in candidates), 'SGLang request ID differs from Keystone answer ID')
 
 
 def ot5(ctx, evidence):
@@ -481,7 +481,7 @@ def ot3(ctx, evidence):
         for error in engine_errors:
             if error['quotes_input']:
                 entry = next(item for item in evidence['summary']['requests'] if item['label'] == error['label'])
-                ctx.assertion(any(item['name'] == 'capyctl.forward' for item in entry['tree']), 'quoted validation refusal never reached engine forwarding')
+                ctx.assertion(any(item['name'] == 'keystone.forward' for item in entry['tree']), 'quoted validation refusal never reached engine forwarding')
         raw = collector.path.read_bytes().lower()
         evidence['sentinel_counts'] = {kind: raw.count(value.lower().encode()) for kind, value in sentinels.items()}
         ctx.assertion(not any(evidence['sentinel_counts'].values()), 'request content escaped into OTLP')
@@ -534,7 +534,7 @@ def ot4(ctx, evidence):
         request(ctx, 'ot4-v', records, 'switch-v', stream=True)
         evidence['summary'] = summarize(ctx, collector.spans(), records)
         for entry in evidence['summary']['requests']:
-            required = {'capyctl.launch', 'capyctl.readiness'} if entry['label'] == 'cold' else ({'capyctl.wake', 'capyctl.readiness', 'capyctl.canary'} if entry['label'] == 'wake' else {'capyctl.drain', 'capyctl.release'})
+            required = {'keystone.launch', 'keystone.readiness'} if entry['label'] == 'cold' else ({'keystone.wake', 'keystone.readiness', 'keystone.canary'} if entry['label'] == 'wake' else {'keystone.drain', 'keystone.release'})
             check_activation(ctx, entry, required)
         stopped(ctx, 'ot4-s')
         stopped(ctx, 'ot4-v')
@@ -598,14 +598,14 @@ def ot6(ctx, evidence):
                 summary = summarize(ctx, spans, records)
                 evidence[engine] = {'on': summary, 'status_on': status, 'inventory_on': inventory_on}
                 for entry in summary['requests']:
-                    engine_parent(ctx, entry, engine, 'capyctl.ingress')
-                    ingress = [item for item in entry['tree'] if item['name'] == 'capyctl.ingress']
-                    ctx.assertion(ingress and all(item['parent'] == 'capyctl.forward' and item['service'] == 'capyctl-host' for item in ingress), 'host ingress parentage wrong')
+                    engine_parent(ctx, entry, engine, 'keystone.ingress')
+                    ingress = [item for item in entry['tree'] if item['name'] == 'keystone.ingress']
+                    ctx.assertion(ingress and all(item['parent'] == 'keystone.forward' and item['service'] == 'keystone-host' for item in ingress), 'host ingress parentage wrong')
                 index = tools.Index(spans)
                 wake_entry = next(item for item in summary['requests'] if item['label'].endswith('-wake'))
                 activation_traces = {item['trace_id'] for item in wake_entry['activations']}
-                wakes = [item for item in spans if item['name'] == 'capyctl.host.wake' and item['trace'] in activation_traces]
-                ctx.assertion(any((index.parent_of(item) or {}).get('name') == 'capyctl.wake' for item in wakes), 'host wake is not a child of server wake')
+                wakes = [item for item in spans if item['name'] == 'keystone.host.wake' and item['trace'] in activation_traces]
+                ctx.assertion(any((index.parent_of(item) or {}).get('name') == 'keystone.wake' for item in wakes), 'host wake is not a child of server wake')
                 retained = ctx.owned(name, role)
                 host_tracing(ctx, info['host_config'], False)
                 restart(ctx, info, True, 'ot6-host-untraced-' + engine.lower())
@@ -616,7 +616,7 @@ def ot6(ctx, evidence):
                 summary = summarize(ctx, collector.spans(), records)
                 evidence[engine]['off'] = summary
                 for entry in summary['requests']:
-                    ctx.assertion(not any(item['name'] == 'capyctl.ingress' for item in entry['tree']), 'endpoint-free host emitted ingress')
+                    ctx.assertion(not any(item['name'] == 'keystone.ingress' for item in entry['tree']), 'endpoint-free host emitted ingress')
                     engine_parent(ctx, entry, engine)
                 ctx.cli('delete', 'deployment', name, '--stop', role=role)
                 ctx.deployments.remove((role, name))

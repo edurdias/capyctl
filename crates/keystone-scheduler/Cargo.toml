@@ -1,0 +1,12 @@
+[package]
+name = "keystone-scheduler"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+keystone-domain = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }

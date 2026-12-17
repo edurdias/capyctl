@@ -293,7 +293,7 @@ def begin(root):
 
 def purge(root, owner=None):
     down(root)
-    if root.name != 'capyctl-v020' or root.parent != Path.home():
+    if root.name != 'keystone-v020' or root.parent != Path.home():
         raise RuntimeError('unsafe session root; purge refused')
     paths = root / 'created.txt'
     if paths.exists():

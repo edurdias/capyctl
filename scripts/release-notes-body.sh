@@ -9,7 +9,7 @@
 # them, with every relative link made absolute and pinned to COMMIT, the
 # release commit:
 #
-#   https://github.com/edurdias/capyctl/blob/<full commit>/docs/guide/engines.md#lmcache
+#   https://github.com/shardiolabs/keystone/blob/<full commit>/docs/guide/engines.md#lmcache
 #
 # Anchors are kept. A link to an anchor of the notes themselves points at the
 # notes file. Absolute links (https:, mailto:, ...) and anything inside a code
@@ -59,7 +59,7 @@ import re
 import subprocess
 import sys
 
-REPOSITORY = "https://github.com/edurdias/capyctl"
+REPOSITORY = "https://github.com/shardiolabs/keystone"
 root, sha, notes_rel = sys.argv[1:4]
 
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")

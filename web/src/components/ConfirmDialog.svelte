@@ -78,9 +78,9 @@
 
 <style>
   dialog {
-    background: var(--capyctl-surface);
-    color: var(--capyctl-text);
-    border: 1px solid var(--capyctl-rule);
+    background: var(--keystone-surface);
+    color: var(--keystone-text);
+    border: 1px solid var(--keystone-rule);
     border-radius: 8px;
     padding: 1.25rem;
     max-width: min(32rem, calc(100vw - 2rem));
@@ -98,9 +98,9 @@
     font: inherit;
     padding: 0.5rem;
     border-radius: 6px;
-    border: 1px solid var(--capyctl-rule);
-    background: var(--capyctl-bg);
-    color: var(--capyctl-text);
+    border: 1px solid var(--keystone-rule);
+    background: var(--keystone-bg);
+    color: var(--keystone-text);
   }
   .buttons {
     display: flex;

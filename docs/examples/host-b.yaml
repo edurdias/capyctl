@@ -1,16 +1,16 @@
 # The second host of the group in docs/examples/deployment-multinode.yaml
-# (`capyctl start host --config host-b.yaml`): the same engines, under the same
+# (`keystone start host --config host-b.yaml`): the same engines, under the same
 # names and builds, as docs/examples/host.yaml, and its own peer address on the
 # direct link between the two hosts. See docs/guide/several-machines.md, "One
 # model across machines".
-# Parsed by the product: `capyctl validate config --file docs/examples/host-b.yaml`.
+# Parsed by the product: `keystone validate config --file docs/examples/host-b.yaml`.
 # An illustration of the schema, not a tested engine recipe: executables,
 # fingerprints and limits are placeholders for the host's own values.
 schema_version: 1
 kind: host
 name: host-b
-state_dir: /var/lib/capyctl/host
-identity_dir: /var/lib/capyctl/host/identity
+state_dir: /var/lib/keystone/host
+identity_dir: /var/lib/keystone/host/identity
 hardware_fingerprint: example-hw-1
 environment_fingerprint: example-env-1
 model_store:
@@ -49,7 +49,7 @@ resource_policy:
     site: lab
     accelerator: example-gpu
   # The address host A's ranks reach this host on (also `--peer-address` or
-  # CAPYCTL_PEER_ADDRESS).
+  # KEYSTONE_PEER_ADDRESS).
   groups:
     peer_address: 192.0.2.11
 runtime_profiles:

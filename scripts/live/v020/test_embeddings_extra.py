@@ -253,7 +253,7 @@ class EmbeddingProtocolTests(unittest.TestCase):
                 ctx = SimpleNamespace(assertion=require, deploy=mock.Mock(), status=lambda name: status,
                     sql=lambda *args: [dict(owner_id='owner', footprint_json=json.dumps(footprint))],
                     request=lambda name, **kwargs: dict(status=200,
-                        body=dict(data=[dict(id=name, capyctl=dict(api='embeddings'))])))
+                        body=dict(data=[dict(id=name, keystone=dict(api='embeddings'))])))
                 settings = dict(runner='pooling', embeddings=True, **{'is-embedding': True,
                     'batch-size': '512', 'ubatch-size': '512'})
                 with mock.patch.object(measurements, 'sampling', sampler), \
@@ -283,7 +283,7 @@ class EmbeddingProtocolTests(unittest.TestCase):
                 (root/'private.log').write_text('ready')
                 return process
             ctx = SimpleNamespace(root=root, roles={}, registered=set(), deployments=[], model_store=root,
-                binary=lambda: Path('capyctl'), remaining=lambda: 30, cleanup=mock.Mock(), assertion=require)
+                binary=lambda: Path('keystone'), remaining=lambda: 30, cleanup=mock.Mock(), assertion=require)
             with mock.patch.dict(em.os.environ, XDG_CONFIG_HOME='original-config', XDG_STATE_HOME='original-state'), \
                     mock.patch('subprocess.Popen', side_effect=spawn) as popen, \
                     mock.patch('session.identity', return_value=record), \
@@ -319,7 +319,7 @@ class EmbeddingProtocolTests(unittest.TestCase):
                 (root/'replacement.log').write_text('ready')
                 return original
             ctx = SimpleNamespace(root=root, roles={}, registered=set(), deployments=[], model_store=root,
-                binary=lambda: Path('capyctl'), remaining=lambda: 30, cleanup=mock.Mock(), assertion=require)
+                binary=lambda: Path('keystone'), remaining=lambda: 30, cleanup=mock.Mock(), assertion=require)
             with mock.patch.dict(em.os.environ, XDG_CONFIG_HOME='private-config'), \
                     mock.patch('subprocess.Popen', side_effect=spawn), \
                     mock.patch('session.identity', return_value=initial), \
@@ -374,7 +374,7 @@ class EmbeddingProtocolTests(unittest.TestCase):
             with self.subTest(direct=direct), tempfile.TemporaryDirectory() as root:
                 root = Path(root)
                 ctx = SimpleNamespace(root=root, roles={}, registered=set(), deployments=[], model_store=root,
-                    binary=lambda: Path('capyctl'), remaining=lambda: 30, assertion=require,
+                    binary=lambda: Path('keystone'), remaining=lambda: 30, assertion=require,
                     engines=dict(MODEL_CHAT='model'), installation=lambda key: str(root))
                 with mock.patch.dict(em.os.environ, XDG_CONFIG_HOME='private-config'), \
                         mock.patch('subprocess.Popen', return_value=mock.Mock(pid=1234)), \
@@ -416,7 +416,7 @@ class EmbeddingProtocolTests(unittest.TestCase):
         from rows import measurements
         import base64
         import contextlib
-        binary = Path(root)/'capyctl'
+        binary = Path(root)/'keystone'
         binary.write_bytes(b'fixed binary')
         sample = dict(router_rss_bytes=100, gpu_used_bytes=1, mem_available_bytes=1000)
         @contextlib.contextmanager

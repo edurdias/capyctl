@@ -41,7 +41,7 @@ export const EVENT_WORDS: Record<EventKind, string> = {
   desktop_action_requested: 'Desktop action requested',
   desktop_action_accepted: 'Desktop action accepted',
   desktop_action_refused: 'Desktop action refused',
-  coordinator_session_started: 'CapyCTL started',
+  coordinator_session_started: 'Keystone started',
   host_resource_policy_bootstrapped: 'Host settings recorded',
   host_resource_policy_updated: 'Host settings changed',
   host_resource_policy_migrated: 'Host settings upgraded',

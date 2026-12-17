@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Host side of run.sh: the 0.1.3 release live checks (B1-B17 of the 0.1.3 live
-# backlog) on one GB10 host, through CapyCTL standalone roles that each have
+# backlog) on one GB10 host, through Keystone standalone roles that each have
 # their own state, config and model-sources directories, ports and kernel caches.
 #
 #   remote.sh estimate  print the estimated minutes per check (runs anywhere)
@@ -9,7 +9,7 @@
 #   remote.sh down      delete what `run` created and stop its role (also run on exit)
 #   remote.sh purge     remove $WORK (after run.sh copied the results back)
 #
-# An existing CapyCTL install on the host is not touched; only a role, HTTP
+# An existing Keystone install on the host is not touched; only a role, HTTP
 # server or container this script started is ever signalled. Engine keys are
 # never read; the role's inference key and admin token are read from its
 # credentials file by rc.py only, never printed. The role's ledger is read only
@@ -48,11 +48,11 @@ WORK=${WORK:-$HERE}
 # shellcheck disable=SC1091
 . "$WORK/rc.env"
 : "${PORT:?rc.env sets PORT}" "${MPORT:?}" "${ENGINE_PORTS:?}" "${HTTP_PORT:?}" "${CPORT:?}" "${C_ENGINE_PORTS:?}"
-: "${ONLY:?}" "${DOWNLOAD_FLASH_NEXT:?}" "${CONTAINER:?}" "${DRAFT_SOURCE:?}" "${MAX_PARKS:?}" "${RID:?}" "${CAPYCTL_COMMIT:?}"
+: "${ONLY:?}" "${DOWNLOAD_FLASH_NEXT:?}" "${CONTAINER:?}" "${DRAFT_SOURCE:?}" "${MAX_PARKS:?}" "${RID:?}" "${KEYSTONE_COMMIT:?}"
 PLAN=0
 [ "$cmd" = plan ] && PLAN=1
 RES=$WORK/res
-CAPYCTL=${CAPYCTL_BIN:-capyctl}
+KEYSTONE=${KEYSTONE_BIN:-keystone}
 export XDG_CONFIG_HOME=$WORK/cfg
 HELPER=(python3 "$WORK/rc.py")
 EP=http://127.0.0.1:$PORT
@@ -73,8 +73,8 @@ FN_TF_HF=TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP@2b170fa6309d5d1ee380b3563607
 FN_TF_STORE=$MODELS/sources/huggingface/TensorFold--Qwen3.8-Flash-Next-MLX-4bit-MTP@2b170fa6309d5d1ee380b35636075fac7945f286
 SYS=host.resource_policy.memory.system
 PIDFILE=$WORK/role.pid
-CONTAINER_NAME=capyctl-rc-$RID
-IMAGE=capyctl-rc:$RID
+CONTAINER_NAME=keystone-rc-$RID
+IMAGE=keystone-rc:$RID
 # Any engine on the host (the lab rule: one live session at a time), and this
 # run's own: argv names one of its venvs, or the engines' renamed processes.
 ANY_ENGINE='sglang[.]launch_server|sglang_entr[y]|vllm_entr[y]|vllm[ ]serve|Engine[C]ore|sglang::schedule[r]|tensorfol[d]'
@@ -100,7 +100,7 @@ phase() {
   say "== $*"
 }
 run() { if [ "$PLAN" = 1 ]; then show "\$ $(printf '%q ' "$@")"; return 0; fi; "$@"; }
-c() { run "$CAPYCTL" --state-dir "$SD" "$@"; }
+c() { run "$KEYSTONE" --state-dir "$SD" "$@"; }
 helper() { run "${HELPER[@]}" "$@"; }
 # Local reads of files this run wrote (status, logs, the ledger): nothing to print in a plan.
 ev() { [ "$PLAN" = 1 ] && return 0; "${HELPER[@]}" "$@"; }
@@ -164,11 +164,11 @@ role_up() { # tag, then `start standalone` options
   say "role $tag: standalone, own state directory $SD, 127.0.0.1:$PORT, management 127.0.0.1:$MPORT, engine ports $ENGINE_PORTS"
   run mkdir -m 700 -p "$SD"
   if [ "$PLAN" = 1 ]; then
-    show "\$ setsid nohup capyctl --state-dir $SD start standalone --listen 127.0.0.1:$PORT --management-listen 127.0.0.1:$MPORT --engine-ports $ENGINE_PORTS $* --json >res/role-$tag.log 2>&1 &"
+    show "\$ setsid nohup keystone --state-dir $SD start standalone --listen 127.0.0.1:$PORT --management-listen 127.0.0.1:$MPORT --engine-ports $ENGINE_PORTS $* --json >res/role-$tag.log 2>&1 &"
     show "wait for '\"ready\":true' in res/role-$tag.log (180 s)"
     return 0
   fi
-  setsid nohup "$CAPYCTL" --state-dir "$SD" start standalone --listen "127.0.0.1:$PORT" \
+  setsid nohup "$KEYSTONE" --state-dir "$SD" start standalone --listen "127.0.0.1:$PORT" \
     --management-listen "127.0.0.1:$MPORT" --engine-ports "$ENGINE_PORTS" "$@" --json \
     >"$ROLE_LOG" 2>&1 </dev/null &
   echo $! >"$PIDFILE"
@@ -329,7 +329,7 @@ engine_config:
   language_model_only: true
   context_length: 32768
   memory: {request: 48GiB}
-${loader:-  # no safetensors_load_strategy: CapyCTL picks it by memory shape}
+${loader:-  # no safetensors_load_strategy: Keystone picks it by memory shape}
   # Cached-token counts in usage (an ordinary extra flag), for the cache_salt check.
   accept_extra_args: true
   extra_args: [--enable-prompt-tokens-details]
@@ -409,7 +409,7 @@ schema_version: 1
 kind: deployment
 name: s-m1-draft
 engine: s21
-# The drafter is the deployment's second model source (model.draft): CapyCTL
+# The drafter is the deployment's second model source (model.draft): Keystone
 # materializes it, waits for it and renders its path; no approval, no path argument.
 model:
   path: $M1
@@ -421,7 +421,7 @@ engine_config:
   kv_cache_dtype: fp8_e4m3
   context_length: 32768
   max_concurrent_requests: 8
-  # The size CapyCTL named when it refused 65GiB (the recurrent state of 8 requests
+  # The size Keystone named when it refused 65GiB (the recurrent state of 8 requests
   # and 72 draft-token states, beside weights and the KV cache).
   memory: {request: ${1:-67486MiB}, kv_cache: 16GiB}
   accept_extra_args: true
@@ -449,7 +449,7 @@ EOF
 
 metrics_check() { # scope engine deployment
   local scope=$1 eng=$2 n=$3 r
-  check B3 "$scope" "the answer carries capyctl.metrics (vLLM: ttft_ms and prefill_ms source engine; SGLang: ttft_ms source router; TensorFold CUDA: prefill_ms source engine, ttft_ms router); a stream with stream_options.include_usage has a usage chunk and ': x-capyctl-metrics {...}' before 'data: [DONE]' with the same engine figures"
+  check B3 "$scope" "the answer carries keystone.metrics (vLLM: ttft_ms and prefill_ms source engine; SGLang: ttft_ms source router; TensorFold CUDA: prefill_ms source engine, ttft_ms router); a stream with stream_options.include_usage has a usage chunk and ': x-keystone-metrics {...}' before 'data: [DONE]' with the same engine figures"
   helper chat --cred "$CRED" --endpoint "$EP" --model "$n" --out "$RES/b3-$eng-chat.json" >>"$RES/cli.log" 2>&1
   helper stream --cred "$CRED" --endpoint "$EP" --model "$n" --out "$RES/b3-$eng-stream.json" >>"$RES/cli.log" 2>&1
   r=$(ev metrics --engine "$eng" --chat "$RES/b3-$eng-chat.json" --stream "$RES/b3-$eng-stream.json")
@@ -461,7 +461,7 @@ salt_check() { # scope deployment expect(salt|refused)
   if [ "$3" = refused ]; then
     check B14 "$1" "a request with cache_salt answers 400 with code cache_salt_unsupported (flat error object), before any engine sees it"
   else
-    check B14 "$1" "cache_salt accepted (200); the same long prompt twice under one salt reports usage.prompt_tokens_details.cached_tokens > 0 on the repeat (capyctl.metrics.cached_tokens source engine); under a second salt it reports 0"
+    check B14 "$1" "cache_salt accepted (200); the same long prompt twice under one salt reports usage.prompt_tokens_details.cached_tokens > 0 on the repeat (keystone.metrics.cached_tokens source engine); under a second salt it reports 0"
   fi
   helper cached --cred "$CRED" --endpoint "$EP" --model "$2" --salt "rc-$RID-a" --salt2 "rc-$RID-b" \
     --out "$RES/b14-$1.json" >>"$RES/cli.log" 2>&1
@@ -523,10 +523,10 @@ preflight() {
 
 record_versions() {
   say "record versions"
-  [ "$PLAN" = 1 ] && { show "write versions.txt: capyctl, vllm, sglang, tensorfold, torch, driver, CUDA, kernel"; return 0; }
+  [ "$PLAN" = 1 ] && { show "write versions.txt: keystone, vllm, sglang, tensorfold, torch, driver, CUDA, kernel"; return 0; }
   {
-    echo "capyctl_version=$("$CAPYCTL" --version 2>/dev/null | head -1)"
-    echo "capyctl_commit=$CAPYCTL_COMMIT"
+    echo "keystone_version=$("$KEYSTONE" --version 2>/dev/null | head -1)"
+    echo "keystone_commit=$KEYSTONE_COMMIT"
     echo "vllm=$("$V30/bin/python" -c 'import vllm; print(vllm.__version__)' 2>/dev/null)"
     echo "vllm_torch=$("$V30/bin/python" -c 'import torch; print(torch.__version__)' 2>/dev/null)"
     echo "sglang=$("$S21/bin/python" -c 'import sglang; print(sglang.__version__)' 2>/dev/null)"
@@ -566,8 +566,8 @@ EOF
   deploy b7-admit || { fail_ids "deploy" "refused; see cli.log" B7; role_down; return; }
   local rc avail code msg reason warns textw rolew ok
   avail=$(memavail)
-  check B7 "start --wait" "capyctl start deployment b7-admit --wait --json exits 4 with code insufficient_resources and a message with the four figures ('needs X GiB of unified memory, Y GiB available and a 11.0 GiB free reserve to keep, Z GiB short'); status latest_operation.reason carries them too"
-  run timeout 1200 "$CAPYCTL" --state-dir "$SD" start deployment b7-admit --wait --json >"$RES/b7-start.out" 2>"$RES/b7-start.err"
+  check B7 "start --wait" "keystone start deployment b7-admit --wait --json exits 4 with code insufficient_resources and a message with the four figures ('needs X GiB of unified memory, Y GiB available and a 11.0 GiB free reserve to keep, Z GiB short'); status latest_operation.reason carries them too"
+  run timeout 1200 "$KEYSTONE" --state-dir "$SD" start deployment b7-admit --wait --json >"$RES/b7-start.out" 2>"$RES/b7-start.err"
   rc=$?
   status_json b7-admit "$RES/b7-status.json"
   c status deployment b7-admit >"$RES/b7-status.txt" 2>&1
@@ -595,7 +595,7 @@ EOF
 }
 
 # B1, B2 and the vLLM parts of B3, B5: model 1, deep, no declared loader. The
-# default is whatever CapyCTL resolves by memory shape (provenance 'capyctl
+# default is whatever Keystone resolves by memory shape (provenance 'keystone
 # default'); the run records which and checks the launch carries it.
 step_vllm_default() {
   want B1 B2 B3 B5 || return 0
@@ -608,14 +608,14 @@ step_vllm_default() {
   base=$BEFORE_GIB ready_gib=$READY_GIB
   id=$(dep_id v-default)
   if want B1; then
-    check B1 config "inspect deployment --effective-config --json: engine_config.provenance[\"vllm.safetensors_load_strategy\"] 'capyctl default' and engine_config.safetensors_load_strategy lazy or eager (recorded); the engine command line holds --enable-sleep-mode and '--safetensors-load-strategy <that strategy>'"
+    check B1 config "inspect deployment --effective-config --json: engine_config.provenance[\"vllm.safetensors_load_strategy\"] 'keystone default' and engine_config.safetensors_load_strategy lazy or eager (recorded); the engine command line holds --enable-sleep-mode and '--safetensors-load-strategy <that strategy>'"
     c inspect deployment v-default --effective-config --json >"$RES/b1-effective.json" 2>>"$RES/cli.log"
     strat=$(ev get "$RES/b1-effective.json" 'engine_config.safetensors_load_strategy')
     prov=$(ev get "$RES/b1-effective.json" 'engine_config.provenance["vllm.safetensors_load_strategy"]')
     sleepf=$(argv_count "$V30" "--enable-sleep-mode")
     loadf=$(argv_count "$V30" "--safetensors-load-strategy ${strat:-<strategy>}")
     if [ "$PLAN" = 0 ]; then
-      if [[ $strat =~ ^(lazy|eager)$ ]] && [ "$prov" = "capyctl default" ] && [ "${sleepf:-0}" -gt 0 ] && [ "${loadf:-0}" -gt 0 ]; then
+      if [[ $strat =~ ^(lazy|eager)$ ]] && [ "$prov" = "keystone default" ] && [ "${sleepf:-0}" -gt 0 ] && [ "${loadf:-0}" -gt 0 ]; then
         result B1 config pass "strategy $strat ($prov); argv: sleep mode in $sleepf, $strat loader in $loadf process(es); cold start $START_S s, ready footprint $ready_gib GiB"
       else
         result B1 config fail "strategy '${strat}', provenance '${prov}', argv sleep mode $sleepf, '--safetensors-load-strategy ${strat}' in ${loadf:-0}"
@@ -816,7 +816,7 @@ step_sglang_4b() {
   id=$(dep_id s-4b)
   if want B3; then
     metrics_check SGLang sglang s-4b
-    check B3 "SGLang cached_tokens" "the same long prompt twice: the repeat reports usage.prompt_tokens_details.cached_tokens > 0 and capyctl.metrics.cached_tokens source engine (enable_cache_report on by default)"
+    check B3 "SGLang cached_tokens" "the same long prompt twice: the repeat reports usage.prompt_tokens_details.cached_tokens > 0 and keystone.metrics.cached_tokens source engine (enable_cache_report on by default)"
     helper cached --cred "$CRED" --endpoint "$EP" --model s-4b --out "$RES/b3-sglang-cached.json" >>"$RES/cli.log" 2>&1
     r=$(ev cache-eval "$RES/b3-sglang-cached.json" --expect cached)
     [ "$PLAN" = 1 ] || resr B3 "SGLang cached_tokens" "$r"
@@ -856,7 +856,7 @@ step_sglang_explicit() {
   profile s21 sglang "$S21" sglang || { fail_ids "SGLang explicit" "engine add failed" B8; return; }
   dep_sglang_4b s-4b-x 1
   deploy s-4b-x || { fail_ids "SGLang explicit" "deploy refused" B8; return; }
-  check B8 explicit "status activation explicit; after an operator park, a request answers 409 with code deployment_inactive at once and the deployment is still parked 15 s later (nothing woke it); capyctl start deployment --wait wakes it (ready) and a request answers 42"
+  check B8 explicit "status activation explicit; after an operator park, a request answers 409 with code deployment_inactive at once and the deployment is still parked 15 s later (nothing woke it); keystone start deployment --wait wakes it (ready) and a request answers 42"
   startd s-4b-x explicit-start || { fail_ids "SGLang explicit" "start failed; see cli.log" B8; stopd s-4b-x; return; }
   local act st1 r1 code st2 r2 r0 took
   status_json s-4b-x "$RES/b8-ready.json"
@@ -932,12 +932,12 @@ step_sglang_27b() {
 # B12: the drafter as the deployment's second model source.
 step_draft() {
   want B12 || return 0
-  phase "B12 SGLang 0.5.21, model 1 with model.draft ($([ "$DRAFT_SOURCE" = hf ] && echo "$DRAFT_HF, downloaded by CapyCTL" || echo "the local ~/drafters/Qwen3.8-27B-DFlash2")) and DFLASH"
+  phase "B12 SGLang 0.5.21, model 1 with model.draft ($([ "$DRAFT_SOURCE" = hf ] && echo "$DRAFT_HF, downloaded by Keystone" || echo "the local ~/drafters/Qwen3.8-27B-DFlash2")) and DFLASH"
   profile s21 sglang "$S21" sglang || { fail_ids "drafter" "engine add failed" B12; return; }
   dep_sglang_draft
   deploy s-m1-draft || { fail_ids "drafter" "deploy refused; see cli.log" B12; return; }
   local src id logs path want_path r nsrc named
-  check B12 drafter "the drafter's source is verified (status model_sources[] all verified) before activation; the launch renders it (the engine log's server_args speculative_draft_model_path names $([ "$DRAFT_SOURCE" = hf ] && echo "a z-lab--Qwen3.8-27B-DFlash2@<pinned commit> directory under the main role's sources directory (src1/sources)" || echo "the local ~/drafters/Qwen3.8-27B-DFlash2")); Ready; answers 42 (one retry at the memory request CapyCTL names in a refusal)"
+  check B12 drafter "the drafter's source is verified (status model_sources[] all verified) before activation; the launch renders it (the engine log's server_args speculative_draft_model_path names $([ "$DRAFT_SOURCE" = hf ] && echo "a z-lab--Qwen3.8-27B-DFlash2@<pinned commit> directory under the main role's sources directory (src1/sources)" || echo "the local ~/drafters/Qwen3.8-27B-DFlash2")); Ready; answers 42 (one retry at the memory request Keystone names in a refusal)"
   src=$(poll_sources s-m1-draft 3600)
   if ! startd s-m1-draft draft; then
     # One retry at the size the refusal names ('raise engine_config.memory.request to "N"').
@@ -980,7 +980,7 @@ except ValueError: print(0)' 2>/dev/null)
   stopd s-m1-draft
 }
 
-# B11 (and the download B13 reuses): a small Hugging Face model, fetched by CapyCTL.
+# B11 (and the download B13 reuses): a small Hugging Face model, fetched by Keystone.
 step_q05() {
   want B11 B13 || return 0
   phase "Qwen2.5-0.5B-Instruct from Hugging Face into this run's sources directory: B11$(want B13 && echo ", and the files B13 serves")"
@@ -1025,7 +1025,7 @@ step_b13() {
   fi
   run mkdir -p "$www/extra"
   [ "$PLAN" = 1 ] || echo variant-b >"$www/extra/rc-variant.txt"
-  # CapyCTL extracts plain ustar only (crates/capyctl-agent/src/sources/tar.rs, ADR 0008):
+  # Keystone extracts plain ustar only (crates/keystone-agent/src/sources/tar.rs, ADR 0008):
   # regular files and directories under relative names; a pax extended header
   # (GNU tar's --format=posix writes one per file), a link or a device refuses the
   # whole archive as unsafe_archive. So: ustar, symlinks dereferenced (-h), bare
@@ -1100,7 +1100,7 @@ step_b13() {
       c inspect deployment q05-secret --effective-config --json >"$RES/b13-secret-effective.json" 2>>"$RES/cli.log"
       if [ "$PLAN" = 0 ]; then
         local files a1 a2
-        # CapyCTL's outputs and its whole role state (ledger, logs, config), the
+        # Keystone's outputs and its whole role state (ledger, logs, config), the
         # secrets directory itself excepted; the http.server's own log is expected to hold it.
         mapfile -t files < <(find "$RES" -maxdepth 1 -type f \( -name 'b13-secret-*' -o -name 'cli.log' -o -name 'role-s3.log' \); find "$SD" -path "$SD/secrets" -prune -o -type f -print 2>/dev/null)
         a1=$(ev absent --needle-file "$WORK/needle-sig" "${files[@]}")
@@ -1142,7 +1142,7 @@ fn_sources() {
   if [ "$PLAN" = 1 ]; then
     show "rc.py ckpt ~/models/Qwen3.8-Flash-Next-hibrid48: complete (every shard of its index present at its header's length) and holding ple_embedding.ngram_embedding.shard_* tables?"
     show "else a complete sources-store copy ($FN_SG_HF, $FN_TF_HF) under ~/models/sources/huggingface?"
-    show "else --download-flash-next ($DOWNLOAD_FLASH_NEXT): CapyCTL downloads them into ~/models/sources (about 135.3 GB plus the MLX export; 48 GiB more disk for SGLang's table file); else SKIP"
+    show "else --download-flash-next ($DOWNLOAD_FLASH_NEXT): Keystone downloads them into ~/models/sources (about 135.3 GB plus the MLX export; 48 GiB more disk for SGLang's table file); else SKIP"
     FN_SG="{hf: $FN_SG_HF}" FN_TF="{hf: $FN_TF_HF}"
     return 0
   fi
@@ -1155,7 +1155,7 @@ fn_sources() {
     [ "$fmt" = mlx ] && FN_TF=$FN_LOCAL || FN_SG=$FN_LOCAL
   fi
   FN_WHY="the host copy ~/models/Qwen3.8-Flash-Next-hibrid48: $(ev get "$RES/b10-local-checkpoint.json" gib) GiB in $(ev get "$RES/b10-local-checkpoint.json" files) files, $(ev get "$RES/b10-local-checkpoint.json" missing_count) shards of its index missing, complete $cmp, table $(ev get "$RES/b10-local-checkpoint.json" table_gib) GiB (the full checkpoint is 125.9 GiB with a 47.7 GiB table)"
-  # A copy CapyCTL already downloaded (its sources store keeps verified files only).
+  # A copy Keystone already downloaded (its sources store keeps verified files only).
   [ -z "$FN_SG" ] && [ "$(ev ckpt "$FN_SG_STORE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["complete"])' 2>/dev/null)" = True ] && FN_SG="{hf: $FN_SG_HF}"
   [ -z "$FN_TF" ] && [ "$(ev ckpt "$FN_TF_STORE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["complete"])' 2>/dev/null)" = True ] && FN_TF="{hf: $FN_TF_HF}"
   if [ "$DOWNLOAD_FLASH_NEXT" = 1 ]; then
@@ -1196,10 +1196,10 @@ kind: deployment
 name: fn-sg
 engine: s21fn
 model: $FN_SG
-# The catalog recipe (capyctl-recipes sglang/qwen3.8-flash-next-nvfp4-gb10) with
+# The catalog recipe (keystone-recipes sglang/qwen3.8-flash-next-nvfp4-gb10) with
 # this run's table directory, a 5400 s first-start window (the historical
 # 1745 s run used 2 jobs; the reserve-aware limit can give 1), and no MAX_JOBS
-# anywhere: CapyCTL derives it. The request deadline allows the full window.
+# anywhere: Keystone derives it. The request deadline allows the full window.
 residency: restart_only
 request_deadline: 5400s
 timeouts: {initialize: 5400s}
@@ -1258,7 +1258,7 @@ kind: deployment
 name: fn-tf
 engine: tf66fn
 model: $FN_TF
-# The catalog recipe (capyctl-recipes tensorfold/qwen3.8-flash-next-mlx-4bit-gb10) on 0.6.6.
+# The catalog recipe (keystone-recipes tensorfold/qwen3.8-flash-next-mlx-4bit-gb10) on 0.6.6.
 residency: restart_only
 timeouts: {initialize: 2700s}
 $(phases_yaml 94GiB 94GiB)
@@ -1291,24 +1291,24 @@ EOF
 step_b17() {
   want B17 || return 0
   if [ "$CONTAINER" != 1 ]; then
-    skip B17 container "opt-in: needs an image built on the host (ubuntu:24.04 pulled, python3 and gcc installed, the capyctl binary copied in); run with --container"
+    skip B17 container "opt-in: needs an image built on the host (ubuntu:24.04 pulled, python3 and gcc installed, the keystone binary copied in); run with --container"
     return 0
   fi
   phase "B17 container: a standalone role as PID 1, --memory 100g, vLLM 0.30.0 Qwen3-4B"
   if [ "$PLAN" = 0 ] && ! docker info >/dev/null 2>&1; then skip B17 container "docker is not usable by this user on the host"; return 0; fi
   local img=$WORK/img sd=$WORK/s5 py pyroot cuda mounts name r pid1 ms rl st z left ok
   run mkdir -m 700 -p "$sd" "$img"
-  run cp "$CAPYCTL" "$img/capyctl"
+  run cp "$KEYSTONE" "$img/keystone"
   if [ "$PLAN" = 0 ]; then
     cat >"$img/Dockerfile" <<'EOF'
 FROM ubuntu:24.04
 RUN apt-get update && apt-get install -y --no-install-recommends python3 gcc g++ libc6-dev procps ca-certificates \
  && rm -rf /var/lib/apt/lists/*
-COPY capyctl /usr/local/bin/capyctl
-ENTRYPOINT ["/usr/local/bin/capyctl"]
+COPY keystone /usr/local/bin/keystone
+ENTRYPOINT ["/usr/local/bin/keystone"]
 EOF
   else
-    show "write img/Dockerfile: FROM ubuntu:24.04; apt-get install python3 gcc g++ libc6-dev procps ca-certificates; COPY capyctl /usr/local/bin/capyctl; ENTRYPOINT capyctl"
+    show "write img/Dockerfile: FROM ubuntu:24.04; apt-get install python3 gcc g++ libc6-dev procps ca-certificates; COPY keystone /usr/local/bin/keystone; ENTRYPOINT keystone"
   fi
   run docker build -t "$IMAGE" "$img" >>"$RES/docker.log" 2>&1
   py=$(readlink -f "$V30/bin/python" 2>/dev/null)
@@ -1318,19 +1318,19 @@ EOF
   [ -n "$pyroot" ] && [ "$pyroot" != /usr ] && mounts+=(-v "$pyroot:$pyroot:ro")
   [ -n "$cuda" ] && [ -d "$cuda" ] && mounts+=(-v "$cuda:$cuda:ro" -v "$cuda:/usr/local/cuda:ro")
   run docker run -d --name "$CONTAINER_NAME" --gpus all --ipc=host --network host --memory 100g \
-    --user "$(id -u):$(id -g)" "${mounts[@]}" -e "CAPYCTL_STATE_DIR=$sd" -e "HOME=$sd" \
-    -e "CAPYCTL_MODELS_ROOT=$MODELS" -e CAPYCTL_MODEL_SOURCES=disabled "$IMAGE" \
+    --user "$(id -u):$(id -g)" "${mounts[@]}" -e "KEYSTONE_STATE_DIR=$sd" -e "HOME=$sd" \
+    -e "KEYSTONE_MODELS_ROOT=$MODELS" -e KEYSTONE_MODEL_SOURCES=disabled "$IMAGE" \
     start standalone --listen "127.0.0.1:$CPORT" --management-listen "127.0.0.1:$((CPORT + 1))" \
     --engine-ports "$C_ENGINE_PORTS" --json >>"$RES/docker.log" 2>&1
   if [ "$PLAN" = 1 ]; then show "wait for '\"ready\":true' in docker logs (180 s)"
   else
     for _ in $(seq 180); do docker logs "$CONTAINER_NAME" 2>&1 | grep -q '"ready":true' && break; sleep 1; done
   fi
-  d() { run docker exec "$CONTAINER_NAME" capyctl "$@"; }
-  check B17 "PID 1" "the container's /proc/1/cmdline is capyctl start standalone (no init)"
+  d() { run docker exec "$CONTAINER_NAME" keystone "$@"; }
+  check B17 "PID 1" "the container's /proc/1/cmdline is keystone start standalone (no init)"
   if [ "$PLAN" = 0 ]; then
     pid1=$(docker exec "$CONTAINER_NAME" cat /proc/1/cmdline 2>/dev/null | tr '\0' ' ')
-    if [[ $pid1 == *capyctl*standalone* ]]; then result B17 "PID 1" pass "PID 1: ${pid1/#$HOME/~}"; else result B17 "PID 1" fail "PID 1: '${pid1}'"; fi
+    if [[ $pid1 == *keystone*standalone* ]]; then result B17 "PID 1" pass "PID 1: ${pid1/#$HOME/~}"; else result B17 "PID 1" fail "PID 1: '${pid1}'"; fi
   fi
   check B17 "memory source" "inspect host --json: session.domains[].memory_source starts cgroup_v2: and the role log says 'Host memory is bounded by the cgroup v2 memory.max'"
   d list hosts --json >"$RES/b17-hosts.json" 2>>"$RES/cli.log"
@@ -1353,7 +1353,7 @@ EOF
     d stop deployment c-4b >>"$RES/cli.log" 2>&1
     if [ "$PLAN" = 0 ]; then
       for _ in $(seq 300); do
-        docker exec "$CONTAINER_NAME" capyctl status deployment c-4b --json >"$RES/b17-status.json" 2>/dev/null
+        docker exec "$CONTAINER_NAME" keystone status deployment c-4b --json >"$RES/b17-status.json" 2>/dev/null
         st=$(ev get "$RES/b17-status.json" observed_state)
         [ "$st" = stopped ] && break
         sleep 1
@@ -1372,13 +1372,13 @@ EOF
 }
 container_down() {
   if [ "$PLAN" = 1 ]; then
-    show "\$ docker exec $CONTAINER_NAME capyctl delete deployment c-4b --stop; capyctl engine remove v30c"
+    show "\$ docker exec $CONTAINER_NAME keystone delete deployment c-4b --stop; keystone engine remove v30c"
     show "\$ docker stop -t 60 $CONTAINER_NAME (SIGTERM to PID 1: the role drains); docker logs >res/role-s5.log; docker rm; docker rmi $IMAGE"
     return 0
   fi
   docker inspect "$CONTAINER_NAME" >/dev/null 2>&1 || return 0
-  docker exec "$CONTAINER_NAME" capyctl delete deployment c-4b --stop >>"$RES/cli.log" 2>&1
-  docker exec "$CONTAINER_NAME" capyctl engine remove v30c >>"$RES/cli.log" 2>&1
+  docker exec "$CONTAINER_NAME" keystone delete deployment c-4b --stop >>"$RES/cli.log" 2>&1
+  docker exec "$CONTAINER_NAME" keystone engine remove v30c >>"$RES/cli.log" 2>&1
   docker stop -t 60 "$CONTAINER_NAME" >>"$RES/docker.log" 2>&1
   docker logs "$CONTAINER_NAME" >"$RES/role-s5.log" 2>&1
   docker rm "$CONTAINER_NAME" >>"$RES/docker.log" 2>&1

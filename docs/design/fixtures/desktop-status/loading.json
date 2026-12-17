@@ -125,7 +125,7 @@
               "refusal": {
                 "kind": "refusal",
                 "code": "unsupported_capability",
-                "reason": "This CapyCTL role or host cannot do that.",
+                "reason": "This Keystone role or host cannot do that.",
                 "action": "Upgrade the host or the role, then try again."
               }
             },

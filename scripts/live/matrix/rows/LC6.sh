@@ -1,12 +1,12 @@
 # shellcheck shell=bash
 # LC6 (ADR 0029, design note "Testing" and live check 7) on a GB10 lab host:
-# per-request figures (capyctl.metrics) and load reports during traffic:
+# per-request figures (keystone.metrics) and load reports during traffic:
 #   run_row.sh LC6 --no-e0 -- a
 #
 # Expected:
-#   a  a plain answer carries `timings` and `capyctl.metrics` (prefill_ms,
+#   a  a plain answer carries `timings` and `keystone.metrics` (prefill_ms,
 #      decode_tokens_per_second, cached_tokens, ttft_ms); a stream carries the
-#      `x-capyctl-metrics` comment.
+#      `x-keystone-metrics` comment.
 #   b  during 3 concurrent streams: llama-server /metrics requests_processing 3,
 #      /slots three slots processing, and the management load read shows
 #      running 3 with a fresh sample and kv_usage_ppm.

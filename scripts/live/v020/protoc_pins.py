@@ -12,7 +12,7 @@ import urllib.request
 import zipfile
 
 
-# Cargo.toml uses prost/tonic 0.13 and capyctl-protocol/build.rs invokes
+# Cargo.toml uses prost/tonic 0.13 and keystone-protocol/build.rs invokes
 # tonic-build 0.13 without experimental flags. management.proto uses proto3
 # optional fields, requiring protoc >= 3.15. Pin a stable compatible release.
 VERSION = '29.3'

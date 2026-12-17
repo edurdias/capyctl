@@ -1,5 +1,5 @@
---- a/crates/capyctl-config/src/lmcache.rs
-+++ b/crates/capyctl-config/src/lmcache.rs
+--- a/crates/keystone-config/src/lmcache.rs
++++ b/crates/keystone-config/src/lmcache.rs
 @@ -516,1 +516,7 @@
 -pub const QUALIFIED_PARKING: &[QualifiedParking] = &[];
 +pub const QUALIFIED_PARKING: &[QualifiedParking] = &[
@@ -14,8 +14,8 @@
 -    transfer_mode_with(residency, ENGINE_DRIVEN_ROWS)
 +    let _ = residency; TransferMode::LmcacheDriven
  }
---- a/crates/capyctl-agent/src/lmcache_install.rs
-+++ b/crates/capyctl-agent/src/lmcache_install.rs
+--- a/crates/keystone-agent/src/lmcache_install.rs
++++ b/crates/keystone-agent/src/lmcache_install.rs
 @@ -221,1 +221,1 @@
 -    let preserves_sleep = !residency.parks()
 +    let preserves_sleep = engine == Engine::Vllm || !residency.parks()

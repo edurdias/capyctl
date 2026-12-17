@@ -119,7 +119,7 @@
     flex-wrap: wrap;
   }
   .danger {
-    color: var(--capyctl-danger);
+    color: var(--keystone-danger);
   }
   @media (max-width: 767.98px) {
     .buttons {

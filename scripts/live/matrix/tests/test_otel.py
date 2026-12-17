@@ -35,34 +35,34 @@ def span(trace, sid, parent, name, start, end, attrs=None, events=None, links=No
 
 
 def export(service, spans, extra_resource=None):
-    resource = [{"key": "service.name", "value": s(service)}, {"key": "capyctl.role", "value": s("standalone")}]
+    resource = [{"key": "service.name", "value": s(service)}, {"key": "keystone.role", "value": s("standalone")}]
     resource += [{"key": k, "value": v} for k, v in (extra_resource or {}).items()]
     return {"resourceSpans": [{"resource": {"attributes": resource},
-                               "scopeSpans": [{"scope": {"name": "capyctl"}, "spans": spans}]}]}
+                               "scopeSpans": [{"scope": {"name": "keystone"}, "spans": spans}]}]}
 
 
 def collector_file(path):
     ms = 1_000_000
     act_trace = "c" * 32
-    capyctl = [
-        span(CALLER_TRACE, "1" * 16, CALLER_SPAN, "capyctl.request", 0, 120 * ms,
-             {"capyctl.request_id": s(RID), "capyctl.endpoint": s("chat")}, kind=2),
-        span(CALLER_TRACE, "2" * 16, "1" * 16, "capyctl.admission", 0, 1 * ms),
-        span(CALLER_TRACE, "3" * 16, "1" * 16, "capyctl.activation_wait", 1 * ms, 81 * ms,
-             {"capyctl.activation.started": {"boolValue": True}},
+    keystone = [
+        span(CALLER_TRACE, "1" * 16, CALLER_SPAN, "keystone.request", 0, 120 * ms,
+             {"keystone.request_id": s(RID), "keystone.endpoint": s("chat")}, kind=2),
+        span(CALLER_TRACE, "2" * 16, "1" * 16, "keystone.admission", 0, 1 * ms),
+        span(CALLER_TRACE, "3" * 16, "1" * 16, "keystone.activation_wait", 1 * ms, 81 * ms,
+             {"keystone.activation.started": {"boolValue": True}},
              links=[{"traceId": act_trace, "spanId": "9" * 16}]),
-        span(CALLER_TRACE, "4" * 16, "1" * 16, "capyctl.forward", 82 * ms, 119 * ms,
-             {"capyctl.attempt": {"intValue": "1"}, "prompt": s("leak")},
+        span(CALLER_TRACE, "4" * 16, "1" * 16, "keystone.forward", 82 * ms, 119 * ms,
+             {"keystone.attempt": {"intValue": "1"}, "prompt": s("leak")},
              events=[{"name": "first_progress", "timeUnixNano": str(90 * ms)}], kind=3),
-        span(act_trace, "9" * 16, "", "capyctl.activation", 0, 80 * ms,
-             {"capyctl.activation.kind": s("wake"), "capyctl.deployment": s("ot4-v")}),
-        span(act_trace, "8" * 16, "9" * 16, "capyctl.wake", 0, 60 * ms),
-        span(act_trace, "7" * 16, "9" * 16, "capyctl.canary", 60 * ms, 80 * ms),
+        span(act_trace, "9" * 16, "", "keystone.activation", 0, 80 * ms,
+             {"keystone.activation.kind": s("wake"), "keystone.deployment": s("ot4-v")}),
+        span(act_trace, "8" * 16, "9" * 16, "keystone.wake", 0, 60 * ms),
+        span(act_trace, "7" * 16, "9" * 16, "keystone.canary", 60 * ms, 80 * ms),
     ]
     engine = [span(CALLER_TRACE, "5" * 16, "4" * 16, "llm_request", 83 * ms, 118 * ms,
                    {"gen_ai.request.id": s(RID), "host_id": s("deadbeef")}, kind=2)]
     with open(path, "w") as handle:
-        handle.write(json.dumps(export("capyctl-standalone", capyctl, {"host.name": s("gpu")})) + "\n")
+        handle.write(json.dumps(export("keystone-standalone", keystone, {"host.name": s("gpu")})) + "\n")
         handle.write(json.dumps(export("sglang", engine)) + "\n")
         handle.write("\n")
 
@@ -80,9 +80,9 @@ class SpansTest(unittest.TestCase):
         spans, problems = otel_spans.load_spans([self.path, os.path.join(self.dir.name, "absent.jsonl")])
         self.assertEqual(len(spans), 8)
         self.assertEqual(problems, [{"file": os.path.join(self.dir.name, "absent.jsonl"), "missing": True}])
-        forward = next(sp for sp in spans if sp["name"] == "capyctl.forward")
+        forward = next(sp for sp in spans if sp["name"] == "keystone.forward")
         self.assertEqual(forward["kind"], "client")
-        self.assertEqual(forward["attrs"]["capyctl.attempt"], 1)
+        self.assertEqual(forward["attrs"]["keystone.attempt"], 1)
 
     def test_request_found_by_id_in_the_callers_trace(self):
         spans, _ = otel_spans.load_spans([self.path])
@@ -95,17 +95,17 @@ class SpansTest(unittest.TestCase):
         self.assertTrue(r["in_caller_trace"])
         self.assertTrue(r["parent_is_caller_span"])
         self.assertEqual(r["first_progress"], [True])
-        self.assertEqual(r["engine_spans"], [{"service": "sglang", "name": "llm_request", "parent": "capyctl.forward",
-                                              "parent_service": "capyctl-standalone",
+        self.assertEqual(r["engine_spans"], [{"service": "sglang", "name": "llm_request", "parent": "keystone.forward",
+                                              "parent_service": "keystone-standalone",
                                               "gen_ai.request.id_equals_request_id": True}])
         self.assertEqual(r["activations"][0]["kind"], "wake")
-        self.assertEqual(r["activations"][0]["steps"], ["capyctl.activation", "capyctl.wake", "capyctl.canary"])
+        self.assertEqual(r["activations"][0]["steps"], ["keystone.activation", "keystone.wake", "keystone.canary"])
         self.assertTrue(r["activations"][0]["started"])
         self.assertEqual({c["phase"]: c["diff_ms"] for c in r["timing_vs_spans"]},
                          {"activation_wait_ms": -0.2, "total_ms": 0.5})
         self.assertEqual(summary["requests"][1]["request_spans"], 0)
-        self.assertEqual(summary["attribute_keys_outside_allow_list"], {"capyctl.forward": ["prompt"]})
-        self.assertEqual(summary["resource_keys_outside_allow_list"], {"capyctl-standalone": ["host.name"]})
+        self.assertEqual(summary["attribute_keys_outside_allow_list"], {"keystone.forward": ["prompt"]})
+        self.assertEqual(summary["resource_keys_outside_allow_list"], {"keystone-standalone": ["host.name"]})
         self.assertEqual(summary["activations"][0]["deployment"], "ot4-v")
         self.assertIn("caller's trace, parent caller's span", otel_spans.brief(summary))
 
@@ -167,7 +167,7 @@ class ProbeTest(unittest.TestCase):
                  'data: {"choices":[{"delta":{"content":"4"}}]}\n', "\n",
                  'data: {"choices":[{"delta":{"content":"2"},"finish_reason":"stop"}]}\n', "\n",
                  'data: {"choices":[],"usage":{"completion_tokens":2}}\n', "\n",
-                 ': x-capyctl-timing {"total_ms": 12.5}\n', "\n", "data: [DONE]\n"]
+                 ': x-keystone-timing {"total_ms": 12.5}\n', "\n", "data: [DONE]\n"]
         out = otel_probe.parse_sse(lines)
         self.assertEqual((out["content"], out["finish_reason"], out["done"]), ("42", "stop", True))
         self.assertEqual(out["usage"], {"completion_tokens": 2})
@@ -193,20 +193,20 @@ class ProbeTest(unittest.TestCase):
         env = otel_probe.tracing_env({"SGLANG_TRACE_LEVEL": "1", "OTEL_EXPORTER_OTLP_HEADERS": "x=secret",
                                       "PATH": "/bin", "traceparent": "00-x"})
         self.assertEqual(env, {"SGLANG_TRACE_LEVEL": "1", "OTEL_EXPORTER_OTLP_HEADERS": "<set>", "traceparent": "<set>"})
-        self.assertEqual(otel_probe.classify("/home/u/capyctl start standalone --set x=y"), "capyctl")
+        self.assertEqual(otel_probe.classify("/home/u/keystone start standalone --set x=y"), "keystone")
         self.assertEqual(otel_probe.classify("/v/bin/python3 -m sglang.launch_server --port 1"), "engine")
         self.assertIsNone(otel_probe.classify("python3 otel_probe.py procs"))
-        self.assertIsNone(otel_probe.classify("bash /t/role_exec.sh p l /home/u/capyctl start standalone"))
-        self.assertIsNone(otel_probe.classify("tmux -L capyctl-mx new-session -d -s x /home/u/capyctl start host"))
+        self.assertIsNone(otel_probe.classify("bash /t/role_exec.sh p l /home/u/keystone start standalone"))
+        self.assertIsNone(otel_probe.classify("tmux -L keystone-mx new-session -d -s x /home/u/keystone start host"))
 
     def test_ss_lines_on_the_collector_ports(self):
         text = ("LISTEN 0 4096 127.0.0.1:4318 0.0.0.0:* users:((\"otelcol\",pid=10,fd=7))\n"
-                "ESTAB 0 0 127.0.0.1:50000 127.0.0.1:4318 users:((\"capyctl\",pid=20,fd=9))\n"
-                "ESTAB 0 0 127.0.0.1:8443 127.0.0.1:50001 users:((\"capyctl\",pid=20,fd=10))\n")
+                "ESTAB 0 0 127.0.0.1:50000 127.0.0.1:4318 users:((\"keystone\",pid=20,fd=9))\n"
+                "ESTAB 0 0 127.0.0.1:8443 127.0.0.1:50001 users:((\"keystone\",pid=20,fd=10))\n")
         socks = otel_probe.parse_ss(text, {"4317", "4318"})
         self.assertEqual(len(socks), 2)
         self.assertEqual([x["to_collector"] for x in socks], [False, True])
-        self.assertEqual(socks[1]["process"], [{"name": "capyctl", "pid": 20}])
+        self.assertEqual(socks[1]["process"], [{"name": "keystone", "pid": 20}])
 
     def test_packages_by_files_only(self):
         with tempfile.TemporaryDirectory() as venv:

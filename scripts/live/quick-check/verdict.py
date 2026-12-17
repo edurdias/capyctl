@@ -7,7 +7,7 @@ OUT_DIR holds raw/ (the host's res directory: lifecycle.tsv, startup.txt,
 health-*.log, role.log, versions.txt, ...) and results/ (merge_passes.py output).
 SETTINGS_JSON names the run: engine, engine_label, old, new, model_title,
 model_ref, drafter_ref, threshold, rounds, passes, runs, concurrency, sweep,
-command, capyctl_commit, snapshot, bench_commit.
+command, keystone_commit, snapshot, bench_commit.
 """
 import json, re, sys
 from pathlib import Path
@@ -148,12 +148,12 @@ elif flagged or any("request errors" in a for a in anomalies):
                f"worse on {new} or requests failed; see Speed and Anomalies.")
 else:
     verdict = (f"**PASS.** {label} {new} looks like a drop-in replacement for {old} on this setup: "
-               f"the CapyCTL lifecycle passes and no measured point is more than {thr:g}% worse.")
+               f"the Keystone lifecycle passes and no measured point is more than {thr:g}% worse.")
 
 title = f"{cfg['model_title']}: {label} {old} vs {new}"
 lines = [f"# Verdict: {title}", "",
-         f"One {(R['new'].get('meta') or {}).get('gpu', 'GPU')} through CapyCTL standalone "
-         f"(`{cfg['capyctl_commit'][:9]}`). Pinned versions and commands are in `versions.md`; "
+         f"One {(R['new'].get('meta') or {}).get('gpu', 'GPU')} through Keystone standalone "
+         f"(`{cfg['keystone_commit'][:9]}`). Pinned versions and commands are in `versions.md`; "
          "charts and tables in `report/`.", "", verdict, ""]
 lines += ["## Lifecycle", "", "| Step | Result | Detail |", "|---|---|---|"]
 lines += [f"| {s} | {r} | {d.replace('|', '/')} |" for s, r, d in life]
@@ -202,7 +202,7 @@ if (raw / "versions.txt").exists():
         if "=" in line:
             k, v = line.split("=", 1)
             vt[k] = v
-vrows = [("CapyCTL", f"{vt.get('capyctl_version', '?')}, commit `{cfg['capyctl_commit']}`, release build on the host "
+vrows = [("Keystone", f"{vt.get('keystone_version', '?')}, commit `{cfg['keystone_commit']}`, release build on the host "
           f"from a snapshot of the checkout (`scripts/live/matrix/sync.sh`), snapshot digest `{cfg['snapshot']}`")]
 for side, v in (("old", old), ("new", new)):
     vrows.append((f"{label} {v}", f"reports `{vt.get(side + '_reported', '?')}`, `{vt.get(side + '_source', '?')}` "
@@ -210,7 +210,7 @@ for side, v in (("old", old), ("new", new)):
                   f"torch {vt.get(side + '_torch', '?')}, triton {vt.get(side + '_triton', '?')}"))
 vrows += [("Model", f"`{cfg['model_ref']}`"),
           ("Drafter", f"`{cfg['drafter_ref']}`" if cfg["drafter_ref"] else "none"),
-          ("Benchmark tool", f"capyctl-bench, capyctl-recipes `tools/capyctl-bench` at `{cfg['bench_commit']}`"),
+          ("Benchmark tool", f"keystone-bench, keystone-recipes `tools/keystone-bench` at `{cfg['bench_commit']}`"),
           ("GPU", f"one NVIDIA {vt.get('gpu', '?')}, driver {vt.get('driver', '?')}"),
           ("CUDA toolkit", vt.get("cuda") or "none in /usr/local/cuda"),
           ("Kernel", vt.get("kernel", "?"))]

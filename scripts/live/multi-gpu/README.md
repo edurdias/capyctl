@@ -19,7 +19,7 @@ For an authorized Shadeform instance, the parent launches this wrapper under a
 user systemd service (with provider auto-deletion configured independently):
 
 ```bash
-systemd-run --user --unit="capyctl-mg-$RUN_ID" --collect \
+systemd-run --user --unit="keystone-mg-$RUN_ID" --collect \
   --working-directory="$PWD" \
   python3 scripts/live/shade_session.py \
   --instance "$INSTANCE_UUID" --out "$OUT" --max-seconds 28800 -- \
@@ -64,12 +64,12 @@ byte copies of the lab hosts' aarch64 environments):
 | llama.cpp v0.7.0 | `~/llamacpp-v0.7.0` | the tag (commit `620d222`), `llama-server` built with CUDA for the cards' compute capability |
 
 and, under `~/mg`: `uv`, `protoc` 29.3 and Rust (the version
-`rust-toolchain.toml` pins) to build CapyCTL there. No system package, driver or
-CUDA change. Two CapyCTL binaries are built from the pushed trees:
+`rust-toolchain.toml` pins) to build Keystone there. No system package, driver or
+CUDA change. Two Keystone binaries are built from the pushed trees:
 
-- `capyctl`: this checkout's commit, as it ships. vLLM and SGLang multi-GPU
+- `keystone`: this checkout's commit, as it ships. vLLM and SGLang multi-GPU
   parking is enabled after the completed MG4/MG5 qualification (ADR 0035 §9);
-- `capyctl-old`: the `v0.1.8` tag, the older host of MG11 (no
+- `keystone-old`: the `v0.1.8` tag, the older host of MG11 (no
   `local_tensor_parallel` capability).
 
 Uncommitted product changes are not pushed: commit first. The harness scripts
@@ -86,12 +86,12 @@ adding only `--verbosity 4`, sends no requests, and stops the process after it
 listens. `MG3-fit-replay.json` identifies both argument lists and the GPU namespace;
 `MG3-fit-replay.log` supplies the engine's allocation lines for comparison against
 the managed launch's grants. Managed serving, listeners and accounting are still
-checked on the ordinary CapyCTL build. Production logging is unchanged.
+checked on the ordinary Keystone build. Production logging is unchanged.
 
 ## Models
 
 - `Qwen/Qwen3-30B-A3B` (BF16, about 61 GB; ADR 0028's bring-up model) and
-  `Qwen/Qwen3-4B`, downloaded by CapyCTL from Hugging Face into `~/mg/sources`
+  `Qwen/Qwen3-4B`, downloaded by Keystone from Hugging Face into `~/mg/sources`
   at the commit `main` names when setup runs (recorded in `versions.txt`). The
   first download is the bandwidth test (`BW`): bytes, seconds and MB/s.
 - `Qwen/Qwen3-4B-GGUF` `Qwen3-4B-Q4_K_M.gguf` at the revision the laptop rows
@@ -113,7 +113,7 @@ Fewer than five deep cycles or three host-backed cycles cannot qualify.
 | MG1 | s1 | vLLM, 30B, TP 2, `restart_only`: start, one request through the router | Ready and answering; each GPU's ledger charge covers the launch's bytes on that card and both cards hold part; no recorded process listens off loopback (by `/proc` and by `ss -ltnp`); status shows `collectives: loopback` and `tensor_parallel: 2`; a startup peak is recorded |
 | MG7 | s1 | per engine (vLLM, SGLang): a normal stop, then SIGKILL to rank 1 | no new `/dev/shm` name after the stop; after the kill the instance is `failed`, `engine_rank_exited` is recorded, and the charge is released only after every recorded process is gone (`/dev/shm` after the kill is recorded) |
 | MG8 | s1 | per engine: SIGSTOP to rank 1, then a streamed request | `tp_stalled` within the stall timeout (`--stall`, 30 s) plus the probe; the instance stops and every process goes |
-| MG9 | s1 | per engine: C1, C4, C8 × 256 tokens × 3 rounds through the router, then the same build launched by hand with the arguments the engine logged under CapyCTL and the loopback environment | the router's tokens per second within 10 % of the hand launch at every concurrency |
+| MG9 | s1 | per engine: C1, C4, C8 × 256 tokens × 3 rounds through the router, then the same build launched by hand with the arguments the engine logged under Keystone and the loopback environment | the router's tokens per second within 10 % of the hand launch at every concurrency |
 | MG2 | s1 | SGLang, as MG1 | as MG1 |
 | MG3 | s1 | llama.cpp, the GGUF model, `tensor_parallel: 2` (layer split) | as MG1; real, positive CUDA0 and CUDA1 model-buffer log lines each fit the corresponding grant (`MG3-fit.txt` beside `MG3-charge.json`); GPU readings never substitute for missing log lines |
 | MG4 | s2 | vLLM TP 2 `deep`: 5 park and wake cycles | every park reaches `parked` with both GPUs' bytes down; every wake answers the canary request with both GPUs' bytes back |
@@ -123,7 +123,7 @@ Fewer than five deep cycles or three host-backed cycles cannot qualify.
 | MG13 | s2 | `topology: auto`: the 4B model on vLLM (against an explicit single-GPU deployment), then the 30B model on SGLang with the 4B model serving, then park/wake | N = 1 and `TP auto (1)` with equal nonempty arguments; N = 2 and `TP auto (2)`, arguments equal MG5's captured explicit TP 2 deep baseline with identical residency, and the 4B model evicted; the wake preserves N and devices and answers the canary |
 | MG11 | srv | a control-plane server, a host of this build and an older host (`v0.1.8`), all on loopback on the machine; MG1's deployment on each | Full MG1 serving evidence on the new host: Ready/chat, owned per-GPU use within reservations, loopback-only listeners and TP 2/loopback collectives status, measured startup peaks; on the older host refused `host_capability_missing:local_tensor_parallel` with no engine started |
 
-Roles `s1` and `s2` both run `capyctl`; each role has its own
+Roles `s1` and `s2` both run `keystone`; each role has its own
 state and config directories under `~/mg`, listens on `127.0.0.1:--port` and
 runs one deployment at a time. Rank processes are found in the role's ledger
 (the identities each launch recorded, ADR 0035 §6), never by name, and are
@@ -154,7 +154,7 @@ feature is qualified.
 
 ## Time
 
-On the machine above, about: setup 45 minutes (three CapyCTL builds, two
+On the machine above, about: setup 45 minutes (three Keystone builds, two
 engine installs, the llama.cpp build), the 30B download at the machine's
 bandwidth (61 GB; 10 minutes at 1 Gbit/s), then the rows about 2.5 hours, most
 of it engine starts of the 30B model. `--only` with `--keep` and later
@@ -213,7 +213,7 @@ are the recovery record.
 ## Local regression scenarios
 
 These tests use local transport fixtures, no SSH host, provider, or engine.
-Their scratch data lives under `~/.cache/capyctl-agent-tmp/mg-tests`.
+Their scratch data lives under `~/.cache/keystone-agent-tmp/mg-tests`.
 They exercise the real foreground runner:
 
 ```bash

@@ -117,11 +117,11 @@
         return `It does not fit in memory: ${limit ?? 'a memory limit is too small'}. You can still add it and change it later.`;
       }
       default:
-        return UNKNOWN_FIT_REASONS[fit.reason ?? ''] ?? fit.reason ?? 'CapyCTL cannot tell yet whether the model fits.';
+        return UNKNOWN_FIT_REASONS[fit.reason ?? ''] ?? fit.reason ?? 'Keystone cannot tell yet whether the model fits.';
     }
   }
 
-  const ESTIMATED = 'This is an estimate from the size of the model’s files; CapyCTL measures it when the model first starts.';
+  const ESTIMATED = 'This is an estimate from the size of the model’s files; Keystone measures it when the model first starts.';
   const RESIDENCY_LABELS: Record<string, string> = {
     '': 'Automatic: park the way the hardware allows',
     host_backed: 'Park in host memory',
@@ -174,11 +174,11 @@
     </label>
     <label>
       Host
-      <input name="host" value={form.host} oninput={(e) => edit('host', e.currentTarget.value)} placeholder="chosen by CapyCTL" />
+      <input name="host" value={form.host} oninput={(e) => edit('host', e.currentTarget.value)} placeholder="chosen by Keystone" />
     </label>
     <label>
       GPUs
-      <input name="devices" value={form.devices} oninput={(e) => edit('devices', e.currentTarget.value)} placeholder="chosen by CapyCTL, or gpu0, gpu1" />
+      <input name="devices" value={form.devices} oninput={(e) => edit('devices', e.currentTarget.value)} placeholder="chosen by Keystone, or gpu0, gpu1" />
     </label>
     <label>
       Instances
@@ -258,7 +258,7 @@
   }
   .tabs [aria-selected='true'] {
     font-weight: 600;
-    border-bottom: 2px solid var(--capyctl-accent);
+    border-bottom: 2px solid var(--keystone-accent);
   }
   fieldset {
     display: grid;
@@ -273,14 +273,14 @@
     gap: 0.25rem;
   }
   .notice {
-    border-left: 3px solid var(--capyctl-accent);
+    border-left: 3px solid var(--keystone-accent);
     padding-left: 0.75rem;
   }
   .check {
     margin-top: 1rem;
   }
   .errors {
-    font-family: var(--capyctl-font-mono);
+    font-family: var(--keystone-font-mono);
     font-size: 0.875rem;
   }
   .fit {

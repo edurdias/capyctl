@@ -1,7 +1,7 @@
 """Pure ServerArgs mapping for the supported SGLang argument layouts.
 
 ADR 0014 §2, §3, §4, §6: a deployment's typed engine settings and its extra
-arguments flow into ServerArgs; only the settings capyctl owns (the reserved
+arguments flow into ServerArgs; only the settings keystone owns (the reserved
 subset) are fixed, and they are checked again after SGLang's own resolution.
 
 No SGLang imports, device access, or launch authority live here. In particular,
@@ -86,7 +86,7 @@ class ObservedPlacement:
         return "ObservedPlacement(<local observation>)"
 
 
-# ADR 0014 §3: the ServerArgs fields capyctl owns, with the constant value each
+# ADR 0014 §3: the ServerArgs fields keystone owns, with the constant value each
 # takes. Fields rendered from the binding, grant or residency are added in
 # construct_server_args. Names were read from the installed 0.5.20 tree
 # (arg_groups/fields/*.py). A reserved name missing from the resolved record
@@ -96,7 +96,7 @@ _RESERVED_CONSTANT = {
     "tp_size": 1, "dp_size": 1, "pp_size": 1, "ep_size": 1,
     "dcp_size": 1, "attn_cp_size": 1, "moe_dp_size": 1,
     "nnodes": 1, "node_rank": 0, "dist_init_addr": None, "use_ray": False,
-    # SPEC §8.2 / T21: the rendezvous is capyctl's file store
+    # SPEC §8.2 / T21: the rendezvous is keystone's file store
     # (loopback_rendezvous.py); no TCP rendezvous port is chosen or bound.
     "nccl_port": None,
     "enable_dp_attention": False, "cpu_offload_gb": 0,
@@ -107,7 +107,7 @@ _RESERVED_CONSTANT = {
     "ssl_keyfile": None, "ssl_certfile": None, "ssl_ca_certs": None,
     "ssl_keyfile_password": None, "enable_ssl_refresh": False,
     # SPEC §13.3: SGLang's own default level. Its output reaches the private
-    # log only through capyctl's redacting writer, which replaces the launch's
+    # log only through keystone's redacting writer, which replaces the launch's
     # keys by value (SGLang 0.5.21 logs `server_args=` with both keys at info,
     # srt/entrypoints/engine.py:1123). Prompts and completions are logged only
     # under log_requests (srt/utils/request_logger.py:88-90, 159-163), which
@@ -152,7 +152,7 @@ _RESERVED_BOUND = ("host", "port", "api_key", "admin_api_key", "model_path",
                    "enable_weights_cpu_backup")
 # SPEC §8.2, T21 (owner decision 2026-10-20): destinations that write requests,
 # tensors or debug data to disk, or read the watermark key (0.5.22). Refused as
-# extra arguments and never set by capyctl, so a version without one of them
+# extra arguments and never set by keystone, so a version without one of them
 # (0.5.21 has no watermark_config) is not a drift (engine_policy.rs
 # SGLANG_DUMP_RESERVED).
 _RESERVED_DUMP = ("watermark_config", "debug_tensor_dump_output_folder",
@@ -165,7 +165,7 @@ _RESERVED_EXTERNAL_LINKER = ("enable_unified_cache_external_linker",
                              "unified_cache_external_linker_backend",
                              "unified_cache_external_linker_config")
 # ADR 0037 §7 (owner decision 2026-10-27, question 7): SGLang's tracing fields
-# (0.5.22 arg_groups/fields/observability.py) are CapyCTL's, refused as extra
+# (0.5.22 arg_groups/fields/observability.py) are Keystone's, refused as extra
 # arguments whatever the host approves (engine_policy.rs SGLANG_TRACING_FIELDS).
 # A traced launch's descriptor names `trace_endpoint`, and construct_server_args
 # pins them; without it nothing is pinned, so a version without them is not a
@@ -189,7 +189,7 @@ _FORBIDDEN_EXTRA = frozenset({*_RESERVED_CONSTANT, *_RESERVED_VERSIONED,
                               *_RESERVED_BOUND, *_RESERVED_DUMP,
                               *_RESERVED_TRACING, *_RESERVED_EXTERNAL_LINKER,
                               "is_embedding", "config"})
-# ADR 0014 §4: capyctl safe defaults the deployment may override with extra args.
+# ADR 0014 §4: keystone safe defaults the deployment may override with extra args.
 _SAFE_DEFAULTS = {"detokenizer_worker_num": 1}
 
 
@@ -269,7 +269,7 @@ def available_memory_bytes(meminfo="/proc/meminfo"):
     get_available_gpu_memory reads psutil's system `available`, which is
     /proc/meminfo MemAvailable. This is read before the engine starts, so a
     later release by another engine can raise SGLang's own reading; the
-    resolved fraction is still the one capyctl rendered. A discrete device sizes
+    resolved fraction is still the one keystone rendered. A discrete device sizes
     against its own total instead (`available_bytes_for`).
     """
     try:
@@ -346,7 +346,7 @@ def fraction_bytes(memory, available_bytes):
     ADR 0014, note on amendment A14 (found live 2026-10-04): SGLang sizes its
     pools from the fraction times the GPU memory free when it starts (after
     its CUDA context, without the driver's reserve), not times the card's
-    total, so a discrete launch whose pools capyctl fixed (KV tokens and state
+    total, so a discrete launch whose pools keystone fixed (KV tokens and state
     slots) adds `static_allowance_bytes`. The fixed pools bound what SGLang
     allocates; the fraction stays below the whole card.
     """
@@ -430,7 +430,7 @@ def typed_keywords(settings):
     for name in ("tool_call_parser", "reasoning_parser", "max_mamba_cache_size"):
         if name in settings:
             keywords[name] = settings[name]
-    # ADR 0008 amendment 2026-10-08: the declared drafter capyctl materialized.
+    # ADR 0008 amendment 2026-10-08: the declared drafter keystone materialized.
     if "draft_model_path" in settings:
         keywords["speculative_draft_model_path"] = settings["draft_model_path"]
     if settings["language_model_only"]:
@@ -514,7 +514,7 @@ _MISSING = object()
 def _log_refusal(error):
     """SPEC §13.3 (found live 2026-10-03): SGLang's own reason for refusing the
     arguments, for the private engine log; scrubbed of credentials and bounded,
-    and redacted again by capyctl's log writer. The raised category stays
+    and redacted again by keystone's log writer. The raised category stays
     closed either way."""
     from .sglang_startup_guards import scrub
     try:
@@ -552,11 +552,11 @@ def construct_server_args(spec, placement, guarded_constructor, available_bytes=
            for name in ("tool_call_parser", "reasoning_parser")):
         raise ServerArgsError("effective_args_mismatch")
     # ADR 0014 amendment A14: extras that size the state pool own it, and
-    # capyctl then sizes none (resolution prevents both; this rechecks).
+    # keystone then sizes none (resolution prevents both; this rechecks).
     if "max_mamba_cache_size" in settings and (
             "max_mamba_cache_size" in extra or "mamba_full_memory_ratio" in extra):
         raise ServerArgsError("effective_args_mismatch")
-    # ADR 0008 amendment 2026-10-08: a declared drafter is capyctl's to pass;
+    # ADR 0008 amendment 2026-10-08: a declared drafter is keystone's to pass;
     # extras naming another draft model contradict it (resolution refuses
     # both; this rechecks).
     if "draft_model_path" in settings and "speculative_draft_model_path" in extra:
@@ -589,7 +589,7 @@ def construct_server_args(spec, placement, guarded_constructor, available_bytes=
             del reserved[name]
     reserved.update((name, value) for name, value in _RESERVED_VERSIONED.items()
                     if name in fields)
-    if os.environ.get("CAPYCTL_DEBUG_ENGINE_LOGS") == "1":
+    if os.environ.get("KEYSTONE_DEBUG_ENGINE_LOGS") == "1":
         reserved.update(log_level="debug", log_level_http="debug")
     reserved.update(model_path=spec._checkpoint_root, tokenizer_path=spec._checkpoint_root,
                     served_model_name=public["served_name"],
@@ -601,7 +601,7 @@ def construct_server_args(spec, placement, guarded_constructor, available_bytes=
                     enable_memory_saver=settings["memory_saver"],
                     enable_weights_cpu_backup=settings["cpu_weight_backup"])
     # ADR 0033 §4: a launch whose LMCache server is up names its owner-only
-    # connector file; capyctl renders the connector, and `expected` (below)
+    # connector file; keystone renders the connector, and `expected` (below)
     # pins both after resolution. Absent, the constant pins keep it off.
     if "lmcache_config_file" in settings:
         reserved.update(enable_lmcache=True,

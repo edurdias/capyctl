@@ -33,20 +33,20 @@ import stat
 import sys
 
 # Environment the protected entry sets for its spawned children (validated there).
-ENV_DIR = "CAPYCTL_OBSERVATION_DIR"
-ENV_SCOPE = "CAPYCTL_OBSERVATION_SCOPE"
+ENV_DIR = "KEYSTONE_OBSERVATION_DIR"
+ENV_SCOPE = "KEYSTONE_OBSERVATION_SCOPE"
 # ADR 0019: the launch's declared weight restore, which decides whether the
 # saver's weights region may hold a CPU backup (`cpu_backup`, host_backed) and
 # whether a speculative scheduler is admitted (`resident`, ADR 0014 A17).
-ENV_RESTORE = "CAPYCTL_OBSERVATION_WEIGHT_RESTORE"
+ENV_RESTORE = "KEYSTONE_OBSERVATION_WEIGHT_RESTORE"
 WEIGHT_RESTORES = ("disk_reload", "cpu_backup", "resident")
 # ADR 0028 §12 (R12): a group member's topology, `<tp>:<pp>:<nnodes>`, which
 # the saver topology check admits in place of the single-rank pin.
-ENV_GROUP = "CAPYCTL_OBSERVATION_GROUP"
+ENV_GROUP = "KEYSTONE_OBSERVATION_GROUP"
 # ADR 0035 §9: a launch on N GPUs of one host (its plan's N, 2 or more). Each
 # of its N schedulers enrolls its own saver map: rank 0 under the binding's
 # own names, rank r > 0 under `<binding>.rank<r>` (`enrollment_name`).
-ENV_TP = "CAPYCTL_OBSERVATION_TP"
+ENV_TP = "KEYSTONE_OBSERVATION_TP"
 
 # The live listener, retained for the scheduler process lifetime.
 _ENROLLED = []
@@ -188,7 +188,7 @@ left no trace, so its park was refused as not quiescent with nothing to say why.
         code = getattr(error, "code", None)
         if type(code) is not str or re.fullmatch(r"[a-z_]{1,32}", code) is None:
             code = None
-        sys.stderr.write(json.dumps({"event": "capyctl_saver_enrollment_refused",
+        sys.stderr.write(json.dumps({"event": "keystone_saver_enrollment_refused",
                                      "stage": stage, "error": kind, "code": code},
                                     separators=(",", ":")) + "\n")
         sys.stderr.flush()

@@ -112,7 +112,7 @@ def cmd_chat(args):
         emit(out)
         return 1
     out["status"] = resp.status
-    out["x_capyctl_headers"] = sorted(h for h in resp.headers if h.lower().startswith("x-capyctl"))
+    out["x_keystone_headers"] = sorted(h for h in resp.headers if h.lower().startswith("x-keystone"))
     if not args.stream:
         doc = json.load(resp)
         msg = doc["choices"][0]["message"]
@@ -125,7 +125,7 @@ def cmd_chat(args):
             finish_reason=doc["choices"][0].get("finish_reason"),
             top_keys=sorted(doc),
             timings=doc.get("timings"),
-            capyctl_metrics=(doc.get("capyctl") or {}).get("metrics"),
+            keystone_metrics=(doc.get("keystone") or {}).get("metrics"),
             usage=doc.get("usage"),
             system_fingerprint=doc.get("system_fingerprint"),
         )
@@ -157,7 +157,7 @@ def cmd_chat(args):
             delta_fields=sorted(deltas), tool_names=sorted(tool_names), content_tail=text[-160:],
             last_chunk_keys=sorted(last or {}), last_chunk_timings=(last or {}).get("timings"),
             last_chunk_usage=(last or {}).get("usage"),
-            capyctl_comments=[c for c in comments if "capyctl" in c],
+            keystone_comments=[c for c in comments if "keystone" in c],
         )
     if args.expect is not None:
         out["ok"] = args.expect in text

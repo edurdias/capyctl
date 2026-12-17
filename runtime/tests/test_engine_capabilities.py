@@ -1,7 +1,7 @@
 """Capability probes against synthetic engine package trees (ADR 0008).
 
 Owner decision 2026-09-23: engine installation files get no hard-coded hashes
-and no permission rule; the internals capyctl hooks are probed by shape at launch
+and no permission rule; the internals keystone hooks are probed by shape at launch
 and a missing one refuses only the dependent feature. Every tree here is a
 synthetic stand-in written by the test (a "custom build" whose file bytes match
 no stock release). These are CPU fixtures, never evidence that a build serves
@@ -168,12 +168,12 @@ def probe_cli(engine, tree):
 
 class CapabilityProbeTests(unittest.TestCase):
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory(prefix="capyctl-capabilities-")
+        self.directory = tempfile.TemporaryDirectory(prefix="keystone-capabilities-")
         self.addCleanup(self.directory.cleanup)
         self.tree = Path(self.directory.name) / "site-packages"
 
     # T21 T22: a custom SGLang build (bytes match no stock release) that keeps
-    # the shapes capyctl hooks reports every capability available.
+    # the shapes keystone hooks reports every capability available.
     def test_custom_sglang_build_with_every_shape_is_fully_capable(self):
         sglang_tree(self.tree, saver_hooks=True)
         result = probe_cli("sglang", self.tree)
@@ -228,7 +228,7 @@ class CapabilityProbeTests(unittest.TestCase):
         self.assertTrue(all(report[name] for name in capabilities.ENGINES["sglang"]))
 
     def test_tensorfold_probe_names_its_destinations_and_never_parks(self):
-        # ADR 0023 §1, T41: core checks the serve destinations capyctl renders
+        # ADR 0023 §1, T41: core checks the serve destinations keystone renders
         # or reserves; deep_park is always missing.
         import argparse
         parser = argparse.ArgumentParser()
@@ -360,7 +360,7 @@ class SglangEntryCapabilityTests(unittest.TestCase):
     """The protected entry's launch boundary against synthetic custom builds."""
 
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory(prefix="capyctl-custom-sglang-")
+        self.directory = tempfile.TemporaryDirectory(prefix="keystone-custom-sglang-")
         self.addCleanup(self.directory.cleanup)
         self.tree = Path(self.directory.name) / "venv" / "site-packages"
 
@@ -479,14 +479,14 @@ class SglangEntryCapabilityTests(unittest.TestCase):
         # A private SONAME prevents a system toolkit from satisfying the control.
         soname = "libcudart.so.135791"
         source = Path(self.directory.name) / "runtime.c"
-        source.write_text("int capyctl_fixture_cuda(void) { return 37; }\n")
+        source.write_text("int keystone_fixture_cuda(void) { return 37; }\n")
         subprocess.run(["cc", "-shared", "-fPIC", "-Wl,-soname," + soname,
                         "-o", str(library_dir / soname), str(source)],
                        check=True, capture_output=True)
         source.write_text(
-            "#include <unistd.h>\nextern int capyctl_fixture_cuda(void);\n"
+            "#include <unistd.h>\nextern int keystone_fixture_cuda(void);\n"
             "__attribute__((constructor)) static void ready(void) {\n"
-            "  if (capyctl_fixture_cuda() != 37) _exit(19);\n}\n")
+            "  if (keystone_fixture_cuda() != 37) _exit(19);\n}\n")
         preload = self.tree / "torch_memory_saver_hook_mode_preload_cu13.abi3.so"
         subprocess.run(["cc", "-shared", "-fPIC", "-o", str(preload), str(source),
                         "-L" + str(library_dir), "-l:" + soname],

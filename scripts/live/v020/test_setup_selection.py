@@ -34,13 +34,13 @@ class SetupSelectionTests(unittest.TestCase):
                     needed = dependencies(row + ('U' if unified else ''), unified=unified)
                     self.assertEqual(needed, {'VLLM_033', 'LMCACHE', 'SGLANG_0523',
                                               'LMCACHE_SGLANG', 'MODEL_CHAT'})
-                    self.assertNotIn('CAPYCTL_LC18', needed)
+                    self.assertNotIn('KEYSTONE_LC18', needed)
                     self.assertNotIn('LMCACHE_VLLM_034', needed)
                     self.assertNotIn('VLLM_034', needed)
 
     def test_full_discrete_catalog_does_not_install_incompatible_cache(self):
         needed = dependencies()
-        self.assertNotIn('CAPYCTL_LC12', needed)
+        self.assertNotIn('KEYSTONE_LC12', needed)
         self.assertIn('VLLM_034', needed)
         self.assertNotIn('LMCACHE_VLLM_034', needed)
 

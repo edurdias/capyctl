@@ -12,7 +12,7 @@
 # host's models directory: Qwen3-4B for chat on each engine (OT_CHAT_MODEL, and
 # its Q4_K_M GGUF in OT_GGUF_MODEL for llama.cpp) and Clef-Flash for decisions on
 # SGLang (OT_DECISION_MODEL). The standalone role registers them with `engine
-# add` as v32, s22 and lc into its own XDG_CONFIG_HOME, so ~/.config/capyctl is
+# add` as v32, s22 and lc into its own XDG_CONFIG_HOME, so ~/.config/keystone is
 # never written. This tree must be synced to the host (sync.sh): the rows run
 # otel_probe.py there.
 #
@@ -40,7 +40,7 @@ OT_V=v32 OT_S=s22 OT_L=lc
 OT_HOST=
 OT_STARTS=0
 OT_ROLE_LOG=
-# Seconds to wait after the last request before stopping anything: CapyCTL
+# Seconds to wait after the last request before stopping anything: Keystone
 # exports every 5 s (§8), and so do the engines' batch span processors.
 OT_EXPORT_WAIT_S=${OT_EXPORT_WAIT_S:-12}
 # Role settings the rows combine (§12; standalone: the server block carries the
@@ -128,7 +128,7 @@ ot_start() {
   OT_STARTS=$((OT_STARTS + 1))
   OT_ROLE_LOG=$OT_HEV/role-$OT_STARTS.log
   rsh "$host" "mkdir -p -m 700 $OT_DIR && mkdir -p -m 700 $OT_CFG && rm -rf $OT_STATE && mkdir -m 700 $OT_STATE && \
-$MX_TMUX new-session -d -s mx-ot-$OT_STARTS-$RUN env XDG_CONFIG_HOME=$OT_CFG CAPYCTL_STATE_DIR=$OT_STATE CAPYCTL_MODELS_ROOT=$MODELS_ROOT ${envs[*]} \
+$MX_TMUX new-session -d -s mx-ot-$OT_STARTS-$RUN env XDG_CONFIG_HOME=$OT_CFG KEYSTONE_STATE_DIR=$OT_STATE KEYSTONE_MODELS_ROOT=$MODELS_ROOT ${envs[*]} \
 $REMOTE_TREE/scripts/live/matrix/role_exec.sh $OT_DIR/role.pid $OT_ROLE_LOG \
 $(rbin "$host") start standalone ${flags[*]}" || return 1
   rsh "$host" "for i in \$(seq 1 120); do [ -S $OT_STATE/control.sock ] && exit 0; sleep 1; done; tail -n 30 $OT_ROLE_LOG; exit 1"
@@ -140,10 +140,10 @@ $(rbin "$host") start standalone ${flags[*]}" || return 1
 ot_stop() {
   local host=$1
   rsh "$host" "[ -f $OT_DIR/role.pid ] || { echo 'no standalone role running'; exit 0; }
-for d in \$(XDG_CONFIG_HOME=$OT_CFG CAPYCTL_STATE_DIR=$OT_STATE timeout 60 $(rbin "$host") list deployments --format json 2>/dev/null | python3 -c 'import json,sys
+for d in \$(XDG_CONFIG_HOME=$OT_CFG KEYSTONE_STATE_DIR=$OT_STATE timeout 60 $(rbin "$host") list deployments --format json 2>/dev/null | python3 -c 'import json,sys
 d=json.load(sys.stdin); d=d if isinstance(d,list) else d.get(\"deployments\",[])
 print(\" \".join(x[\"name\"] for x in d if not x[\"name\"].startswith(\"deleted/\")))'); do
-  XDG_CONFIG_HOME=$OT_CFG CAPYCTL_STATE_DIR=$OT_STATE timeout 900 $(rbin "$host") delete deployment \$d --stop --format json
+  XDG_CONFIG_HOME=$OT_CFG KEYSTONE_STATE_DIR=$OT_STATE timeout 900 $(rbin "$host") delete deployment \$d --stop --format json
 done
 python3 $REMOTE_TREE/scripts/live/matrix/signal_owned.py --pidfile $OT_DIR/role.pid --expect 'start standalone' --signal TERM
 read -r pid _ < $OT_DIR/role.pid
@@ -151,8 +151,8 @@ for i in \$(seq 1 60); do [ -d /proc/\$pid ] || { rm -f $OT_DIR/role.pid; echo '
 echo 'standalone role still running after 60 s' >&2; exit 1"
 }
 
-# ot_cli <host> <capyctl args...>: the CLI against the row's standalone role.
-ot_cli() { local host=$1; shift; rsh "$host" "XDG_CONFIG_HOME=$OT_CFG CAPYCTL_STATE_DIR=$OT_STATE timeout 1800 $(rbin "$host") $*"; }
+# ot_cli <host> <keystone args...>: the CLI against the row's standalone role.
+ot_cli() { local host=$1; shift; rsh "$host" "XDG_CONFIG_HOME=$OT_CFG KEYSTONE_STATE_DIR=$OT_STATE timeout 1800 $(rbin "$host") $*"; }
 
 # ot_add <host> <path> <profile> [engine add options...]: `engine add`, with
 # CUDA_HOME set as `engine add` records it when the machine has a toolkit.
@@ -160,7 +160,7 @@ ot_add() {
   local host=$1 path=$2 name=$3
   shift 3
   rsh "$host" "if [ -x /usr/local/cuda/bin/nvcc ]; then export CUDA_HOME=/usr/local/cuda; fi; \
-XDG_CONFIG_HOME=$OT_CFG CAPYCTL_STATE_DIR=$OT_STATE timeout 600 $(rbin "$host") engine add $path --name $name $*"
+XDG_CONFIG_HOME=$OT_CFG KEYSTONE_STATE_DIR=$OT_STATE timeout 600 $(rbin "$host") engine add $path --name $name $*"
 }
 
 # ot_engines <host> [vllm] [sglang] [llamacpp]: register the approved
@@ -233,7 +233,7 @@ print("TRACING", json.dumps({"name": d.get("name"), "observed_state": d.get("obs
 # ot_wait_state <host> <name> <observed_state> [timeout_s]
 ot_wait_state() {
   local host=$1 name=$2 want=$3 timeout=${4:-900}
-  rsh "$host" "for i in \$(seq 0 2 $timeout); do s=\$(XDG_CONFIG_HOME=$OT_CFG CAPYCTL_STATE_DIR=$OT_STATE $(rbin "$host") status deployment $name --format json 2>/dev/null | python3 -c 'import json,sys
+  rsh "$host" "for i in \$(seq 0 2 $timeout); do s=\$(XDG_CONFIG_HOME=$OT_CFG KEYSTONE_STATE_DIR=$OT_STATE $(rbin "$host") status deployment $name --format json 2>/dev/null | python3 -c 'import json,sys
 try:
     d=json.load(sys.stdin); print(d.get(\"deployment\",d).get(\"observed_state\",\"\"))
 except Exception: print(\"\")'); [ \"\$s\" = $want ] && { echo '$name $want after '\$i' s'; exit 0; }; sleep 2; done; echo '$name not $want after $timeout s (last: '\$s')' >&2; exit 1"
@@ -261,7 +261,7 @@ ot_bg_wait() {
 }
 
 # ot_procs <host> <label>: tracing options and tracing variable names of every
-# engine process and CapyCTL role on the host (procs-<label>.json).
+# engine process and Keystone role on the host (procs-<label>.json).
 ot_procs() { rsh "$1" "python3 $OT_PROBE procs | tee $OT_HEV/procs-$2.json"; }
 
 # ot_conns <host> <label>: TCP sockets on the collector's ports, with the owning

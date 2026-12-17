@@ -4,7 +4,7 @@
   import { copyText, type CopyOutcome } from '../../lib/clipboard';
   import { invite } from '../../lib/host-admin';
 
-  // SPEC R26, F4: create an invitation and show the `capyctl join host`
+  // SPEC R26, F4: create an invitation and show the `keystone join host`
   // command for the new machine.
   let hostName = $state('');
   let busy = $state(false);
@@ -14,16 +14,16 @@
   let commandElement = $state<HTMLElement>();
 
   // `join host` reads the invitation from a private file
-  // (crates/capyctl-cli/src/remote_roles.rs `private_read`), the same JSON
-  // `capyctl invite host --output FILE` writes, so the command writes that
+  // (crates/keystone-cli/src/remote_roles.rs `private_read`), the same JSON
+  // `keystone invite host --output FILE` writes, so the command writes that
   // file owner-only, joins, and removes it.
   function joinCommand(invitation: unknown): string {
     return [
       'umask 077',
-      "cat > capyctl-host.join <<'CAPYCTL_INVITATION'",
+      "cat > keystone-host.join <<'KEYSTONE_INVITATION'",
       JSON.stringify(invitation),
-      'CAPYCTL_INVITATION',
-      'capyctl join host --join-file capyctl-host.join && rm capyctl-host.join',
+      'KEYSTONE_INVITATION',
+      'keystone join host --join-file keystone-host.join && rm keystone-host.join',
     ].join('\n');
   }
 
@@ -76,11 +76,11 @@
     gap: 0.25rem;
   }
   pre {
-    font-family: var(--capyctl-font-mono);
+    font-family: var(--keystone-font-mono);
     font-size: 0.875rem;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-    border: 1px solid var(--capyctl-rule);
+    border: 1px solid var(--keystone-rule);
     border-radius: 6px;
     padding: 0.5rem 0.75rem;
   }

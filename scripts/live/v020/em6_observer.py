@@ -64,10 +64,10 @@ class Observe:
 def install():
     from uvicorn.config import Config
     original = Config.load
-    if getattr(original, '_capyctl_em6', False):
+    if getattr(original, '_keystone_em6', False):
         return
     def load(config):
         original(config)
         config.loaded_app = Observe(config.loaded_app)
-    load._capyctl_em6 = True
+    load._keystone_em6 = True
     Config.load = load

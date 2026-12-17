@@ -26,16 +26,16 @@ class MainPortTests(unittest.TestCase):
 
     def test_private_run_overrides_ambient_role_and_source_settings(self):
         with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {
-                'CAPYCTL_CONFIG': '/unrelated/config', 'CAPYCTL_STATE_DIR': '/unrelated/state',
-                'CAPYCTL_MODEL_SOURCES_PATH': '/unrelated/models', 'CAPYCTL_VLLM_BIN': '/unrelated/engine'}):
+                'KEYSTONE_CONFIG': '/unrelated/config', 'KEYSTONE_STATE_DIR': '/unrelated/state',
+                'KEYSTONE_MODEL_SOURCES_PATH': '/unrelated/models', 'KEYSTONE_VLLM_BIN': '/unrelated/engine'}):
             root = Path(directory)
             ctx = v020.Context(root, {})
-            self.assertNotIn('CAPYCTL_CONFIG', os.environ)
-            self.assertNotIn('CAPYCTL_STATE_DIR', os.environ)
-            self.assertNotIn('CAPYCTL_VLLM_BIN', os.environ)
+            self.assertNotIn('KEYSTONE_CONFIG', os.environ)
+            self.assertNotIn('KEYSTONE_STATE_DIR', os.environ)
+            self.assertNotIn('KEYSTONE_VLLM_BIN', os.environ)
             self.assertEqual(os.environ['XDG_STATE_HOME'], str(root / 'state/default'))
             self.assertEqual(os.environ['XDG_CONFIG_HOME'], str(root / 'state/config'))
-            self.assertEqual(os.environ['CAPYCTL_MODEL_SOURCES_PATH'], str(root / 'sources'))
+            self.assertEqual(os.environ['KEYSTONE_MODEL_SOURCES_PATH'], str(root / 'sources'))
             self.assertEqual(ctx.model_store, root / 'models-local')
 
     def test_old_binary_json_spelling_is_translated(self):

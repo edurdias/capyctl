@@ -1,4 +1,4 @@
-# CapyCTL 0.2.0 qualification harness
+# Keystone 0.2.0 qualification harness
 
 This is the final 30-file harness from `live/v020-all-rows` (`c2c168b8`),
 ported onto current main, not a merge of that integration branch. It includes
@@ -44,10 +44,10 @@ installation, environment change, rental or live-session approval.
 - Private state is not sufficient by itself: ADR 0018 A4 imports a legacy
   configuration-directory engine registry into fresh role state on first boot.
   The runner isolates `XDG_CONFIG_HOME` as well as state, clears inherited
-  `CAPYCTL_*` role/engine settings, and keeps registries under each actual
+  `KEYSTONE_*` role/engine settings, and keeps registries under each actual
   role's state directory. Isolated arms do not copy another arm's registry.
   ISSUE235's deliberately editable fixture changes only its private registry.
-- Every run also sets a private `CAPYCTL_MODEL_SOURCES_PATH`, including
+- Every run also sets a private `KEYSTONE_MODEL_SOURCES_PATH`, including
   enrolled-host configurations, separate from the read-only model links.
   Downloads, runtime files, caches and role documents cannot fall back to an
   ordinary installation's store.
@@ -73,7 +73,7 @@ These are not permission to mix ownership conventions or overlap sessions.
 
 ## Current-main compatibility and product dependencies
 
-The CLI audit uses `crates/capyctl-cli/src/grammar.rs`, `views.rs`, role startup,
+The CLI audit uses `crates/keystone-cli/src/grammar.rs`, `views.rs`, role startup,
 management handlers and store schemas, not the older branch's documentation.
 Record views request JSON explicitly (ADR 0021); the historical 0.1.12 binary
 uses its supported `--output json` spelling. Waking means
@@ -353,12 +353,12 @@ Budgets are maximum seconds per row, not elapsed-time promises.
 | EM9 | P4 | 1800 | ADR0036: five deep park/wake cycles plus parked-arrival wake; per-launch release proof, measured residue, passing canary and timings. |
 | OT1 | P4 | 1800 | ADR0037 OT1: default off; no tracing launch options, environment names or collector connections. |
 | OT2 | P4 | 2400 | ADR0037 OT2: streamed/collected chat and decisions, caller/new/malformed traces and request IDs. |
-| OT3 | P4 | 2400 | ADR0037 OT3: all content sentinels absent from CapyCTL and both engines, including quoted validation errors. |
+| OT3 | P4 | 2400 | ADR0037 OT3: all content sentinels absent from Keystone and both engines, including quoted validation errors. |
 | OT4 | P4 | 2400 | ADR0037 OT4: cold launch, linked wake/readiness/canary, forced-switch drain/release and <=1ms timing agreement. |
 | OT5 | P4 | 2400 | ADR0037 OT5: vLLM/SGLang span parentage, SGLang request ID and llama.cpp no trace header. |
 | OT6 | P4 | 3000 | ADR0037 OT6: separately enrolled server/host on loopback; ingress, wake and endpoint-free propagation. |
 | OT7 | P4 | 1800 | ADR0037 OT7: collector outage under traffic, OT8 noise comparison, bounded notices, dropped counters and resumed export. |
-| OT9 | P4 | 1800 | ADR0037 OT9: retention zero disables engine tracing and trace headers, while CapyCTL exports. |
+| OT9 | P4 | 1800 | ADR0037 OT9: retention zero disables engine tracing and trace headers, while Keystone exports. |
 | OT10 | P4 | 1200 | ADR0037 OT10: independently verified SDK-free SGLang serves with not_installed. |
 | TF4 | P4 | 3600 | Native refusals, exactly multi_gpu_unsupported on one host and group_shape_unsupported:tensorfold across hosts, unlisted-family launch diagnostic, 16-stream engine refusal, reserve-pressure comparison and retention-zero compaction refusal. |
 | TF5 | P4 | 1800 | Eight running streams drain to both work gauges zero before stop; busy engine survives the 30-second bound; parking is refused. |

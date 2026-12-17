@@ -1,11 +1,11 @@
 [workspace]
 resolver = "2"
 members = [
-  "crates/capyctl-domain", "crates/capyctl-store", "crates/capyctl-scheduler",
-  "crates/capyctl-protocol", "crates/capyctl-controller", "crates/capyctl-router",
-  "crates/capyctl-agent", "crates/capyctl-adapters", "crates/capyctl-launchers",
-  "crates/capyctl-config", "crates/capyctl-cli", "crates/capyctl-management",
-  "crates/capyctl-testkit", "crates/capyctl-trace", "crates/capyctl-webui", "tests/harness",
+  "crates/keystone-domain", "crates/keystone-store", "crates/keystone-scheduler",
+  "crates/keystone-protocol", "crates/keystone-controller", "crates/keystone-router",
+  "crates/keystone-agent", "crates/keystone-adapters", "crates/keystone-launchers",
+  "crates/keystone-config", "crates/keystone-cli", "crates/keystone-management",
+  "crates/keystone-testkit", "crates/keystone-trace", "crates/keystone-webui", "tests/harness",
 ]
 
 [workspace.package]
@@ -30,16 +30,16 @@ hex = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 axum = { version = "0.8", features = ["macros"] }
 futures = "0.3"
-capyctl-domain = { path = "crates/capyctl-domain" }
-capyctl-store = { path = "crates/capyctl-store" }
-capyctl-scheduler = { path = "crates/capyctl-scheduler" }
-capyctl-protocol = { path = "crates/capyctl-protocol" }
-capyctl-config = { path = "crates/capyctl-config" }
-capyctl-adapters = { path = "crates/capyctl-adapters" }
-capyctl-agent = { path = "crates/capyctl-agent" }
-capyctl-controller = { path = "crates/capyctl-controller" }
-capyctl-testkit = { path = "crates/capyctl-testkit" }
-capyctl-trace = { path = "crates/capyctl-trace" }
+keystone-domain = { path = "crates/keystone-domain" }
+keystone-store = { path = "crates/keystone-store" }
+keystone-scheduler = { path = "crates/keystone-scheduler" }
+keystone-protocol = { path = "crates/keystone-protocol" }
+keystone-config = { path = "crates/keystone-config" }
+keystone-adapters = { path = "crates/keystone-adapters" }
+keystone-agent = { path = "crates/keystone-agent" }
+keystone-controller = { path = "crates/keystone-controller" }
+keystone-testkit = { path = "crates/keystone-testkit" }
+keystone-trace = { path = "crates/keystone-trace" }
 
 [profile.dev]
 debug = 1

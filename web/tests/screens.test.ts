@@ -62,8 +62,8 @@ describe('U20 Overview', () => {
     expect(rows).toEqual([
       'python · PID 101 · 3.0 GiB',
       'process · PID 102 · 2.0 GiB',
-      `capyctl · PID 103 · 1.0 GiB · another CapyCTL (${OUTSIDE_GPU_HOLDERS.outside_processes[2].capyctl_state_dir})`,
-      'capyctl · PID 104 · 1.0 GiB · another CapyCTL (unknown)',
+      `keystone · PID 103 · 1.0 GiB · another Keystone (${OUTSIDE_GPU_HOLDERS.outside_processes[2].keystone_state_dir})`,
+      'keystone · PID 104 · 1.0 GiB · another Keystone (unknown)',
       'and 4 more · 1.0 GiB',
     ]);
     expect(document.querySelector('.outside-processes button')).toBeNull();
@@ -201,13 +201,13 @@ describe('U20 model detail', () => {
 
   it('humanises latency, preserves sources, samples trends and avoids duplicate single-instance actions', async () => {
     const server = role({ snapshots: [snapshotWith([deployment({ actions: [{ action: 'park', available: true }] })])], route: (call) => call.url.includes('/metrics/latency?') ? json({ deployments: [{ deployment_id: DEPLOYMENT_ID, instances: [{ instance: 0, generation: 1, host_id: 'gpu-box', engine: 'vllm', series: [
-      { name: 'router_time_to_first_content', tier: 'router', source: 'capyctl', count: 12, p50_seconds: 15.2, p95_seconds: 18.3 },
+      { name: 'router_time_to_first_content', tier: 'router', source: 'keystone', count: 12, p50_seconds: 15.2, p95_seconds: 18.3 },
       { name: 'engine_inter_token_latency', tier: 'engine', source: 'engine', count: 12, p50_seconds: 0.025, p95_seconds: 0.04, mean_seconds: 0.016 },
     ] }] }] }) : undefined });
     await open(`/models/${DEPLOYMENT_ID}`);
     expect(document.querySelector('.metrics')?.textContent).toContain('15.2 s');
     expect(document.querySelector('.metrics')?.textContent).toContain('25 ms');
-    expect(document.querySelector('.metrics')?.textContent).toContain('capyctl · router');
+    expect(document.querySelector('.metrics')?.textContent).toContain('keystone · router');
     expect(document.querySelector('.metrics')?.textContent).toContain('engine · engine');
     // Tokens over decode time (1 / the 16 ms mean), not 1 / the bucket-estimated 25 ms median.
     const rate = Array.from(document.querySelectorAll('.metrics .metric')).find((m) => m.querySelector('.eyebrow')?.textContent === 'Tokens/s per stream');
@@ -321,7 +321,7 @@ it('derives per-stream tok/s from the served inter-token p50 and renders fresh K
 describe('U20 current versus retained measurements', () => {
   function retainedLatency() {
     return json({ deployments: [{ deployment_id: DEPLOYMENT_ID, instances: [{ instance: 0, generation: 1, host_id: 'gpu-box', engine: 'vllm', series: [
-      { name: 'router_time_to_first_content', tier: 'router', source: 'capyctl', count: 12, p50_seconds: 0.21, p95_seconds: 0.53 },
+      { name: 'router_time_to_first_content', tier: 'router', source: 'keystone', count: 12, p50_seconds: 0.21, p95_seconds: 0.53 },
       { name: 'engine_inter_token_latency', tier: 'engine', source: 'engine', count: 12, p50_seconds: 0.0295, p95_seconds: 0.0385, mean_seconds: 0.025 },
     ] }] }] });
   }

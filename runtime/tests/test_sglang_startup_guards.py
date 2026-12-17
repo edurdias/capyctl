@@ -12,9 +12,9 @@ import venv
 
 
 ROOT = str(Path(__file__).resolve().parents[2])
-# ADR 0008 amendment 2026-10-17: the SGLANG_PLUGINS selection CapyCTL renders
+# ADR 0008 amendment 2026-10-17: the SGLANG_PLUGINS selection Keystone renders
 # (runtime/sglang_startup_guards.py NO_PLUGINS_SELECTION).
-NO_PLUGINS_SELECTION = "capyctl-loads-no-plugins"
+NO_PLUGINS_SELECTION = "keystone-loads-no-plugins"
 
 
 class StartupGuardsTests(unittest.TestCase):
@@ -108,12 +108,12 @@ class StartupGuardsTests(unittest.TestCase):
 
 
     # T21 / SPEC §13.3: the default guard keeps engine output (it reaches the
-    # private log through capyctl's redacting writer) and still rejects plugins.
+    # private log through keystone's redacting writer) and still rejects plugins.
     def test_default_guard_keeps_output_and_still_rejects_plugins(self):
         child = self.child("""
             from runtime.sglang_startup_guards import preimport_guard, StartupGuardError
             import os
-            os.environ.pop("CAPYCTL_DEBUG_ENGINE_LOGS", None)
+            os.environ.pop("KEYSTONE_DEBUG_ENGINE_LOGS", None)
             os.environ["SGLANG_PLATFORM"] = "untrusted"
             try:
                 preimport_guard()
@@ -202,9 +202,9 @@ class StartupGuardsTests(unittest.TestCase):
 
     # T21, ADR 0008 amendment 2026-10-17: SGLang 0.5.22 requires
     # smg-grpc-servicer, whose plugins are installed with every 0.5.22. Under
-    # CapyCTL's selection, which names none of them, SGLang loads none; found
+    # Keystone's selection, which names none of them, SGLang loads none; found
     # live on host A, where every 0.5.22 launch failed plugin_closure_failed.
-    def test_sglang_required_plugins_pass_only_under_capyctl_selection(self):
+    def test_sglang_required_plugins_pass_only_under_keystone_selection(self):
         with tempfile.TemporaryDirectory() as root:
             self.install(root, "smg-grpc-servicer", self.SMG_PLUGINS)
             self.closure(root, {"SGLANG_PLUGINS": NO_PLUGINS_SELECTION}, None)
@@ -212,7 +212,7 @@ class StartupGuardsTests(unittest.TestCase):
                 with self.subTest(environment=environment):
                     self.closure(root, environment, "external_plugins_present")
 
-    def test_unknown_distribution_plugin_refused_under_capyctl_selection(self):
+    def test_unknown_distribution_plugin_refused_under_keystone_selection(self):
         selected = {"SGLANG_PLUGINS": NO_PLUGINS_SELECTION}
         for required in (False, True):
             with self.subTest(required=required), tempfile.TemporaryDirectory() as root:
@@ -228,7 +228,7 @@ class StartupGuardsTests(unittest.TestCase):
                          "module_that_must_not_load:run\n")
             self.closure(root, selected, "external_plugins_present")
 
-    def test_platform_entry_point_refused_under_capyctl_selection(self):
+    def test_platform_entry_point_refused_under_keystone_selection(self):
         with tempfile.TemporaryDirectory() as root:
             self.install(root, "smg-grpc-servicer",
                          "[sglang.srt.platforms]\nprivate = module_that_must_not_load:run\n")
@@ -250,7 +250,7 @@ class StartupGuardsTests(unittest.TestCase):
                 with self.subTest(environment=environment):
                     self.closure(root, environment, "external_plugin_selection")
 
-    def test_capyctl_selection_reaches_spawned_interpreters_and_their_guard(self):
+    def test_keystone_selection_reaches_spawned_interpreters_and_their_guard(self):
         # The scheduler children inherit the selection; their __mp_main__
         # guard runs over the same installed metadata before unpickling.
         for handshake in (False, True):
@@ -279,7 +279,7 @@ class StartupGuardsTests(unittest.TestCase):
         child = self.child("""
             from runtime.sglang_startup_guards import preimport_guard, StartupGuardError
             import os
-            os.environ["CAPYCTL_DEBUG_ENGINE_LOGS"] = "1"
+            os.environ["KEYSTONE_DEBUG_ENGINE_LOGS"] = "1"
             os.environ["SGLANG_PLATFORM"] = "untrusted"
             try:
                 preimport_guard()
@@ -294,14 +294,14 @@ class StartupGuardsTests(unittest.TestCase):
 
     # T21: SPEC §13.3. Engine logs keep output but never a credential, at the
     # default level and under debug alike: log records and Python-level writes
-    # are scrubbed of bearer values and credential-shaped runs (capyctl's keys
+    # are scrubbed of bearer values and credential-shaped runs (keystone's keys
     # are 64 hex characters).
     def test_output_is_scrubbed_of_credentials(self):
         key = "ab" * 32
         for debug in ("1", None):
             with self.subTest(debug=debug):
-                select = ('os.environ["CAPYCTL_DEBUG_ENGINE_LOGS"] = "1"' if debug
-                          else 'os.environ.pop("CAPYCTL_DEBUG_ENGINE_LOGS", None)')
+                select = ('os.environ["KEYSTONE_DEBUG_ENGINE_LOGS"] = "1"' if debug
+                          else 'os.environ.pop("KEYSTONE_DEBUG_ENGINE_LOGS", None)')
                 child = self.child(f"""
                     import logging, os, sys
                     {select}
@@ -385,18 +385,18 @@ class StartupGuardsTests(unittest.TestCase):
         self.assertEqual(child.stderr, b"")
 
     # T37 (found live 2026-10-14): SGLang's `server_args` line keeps its model
-    # paths. A `.` in a path (`.cache`, `capyctl-0.1.3`) used to end the path,
+    # paths. A `.` in a path (`.cache`, `keystone-0.1.3`) used to end the path,
     # and the long run after it was blanked as a credential; a key, a
     # credential-length segment inside a path and a bearer value are still.
     def test_scrub_keeps_model_paths_and_still_redacts_keys(self):
         sys.path.insert(0, ROOT)
         self.addCleanup(sys.path.remove, ROOT)
         from runtime.sglang_startup_guards import scrub
-        store = ("/home/edurdias/capyctl-0.1.3-live-runs/2026-10-14-1854-b18/state/models/"
+        store = ("/home/shardiolabs/keystone-0.1.3-live-runs/2026-10-14-1854-b18/state/models/"
                  "sources/hf/nvidia/Qwen3.8-27B-NVFP4@482ca0f3b9a1c2d3e4f5a6b7c8d9e0f1a2b3c4d5")
         hub = ("/home/edurdias/.cache/huggingface/hub/models--RadixArk--Qwen3.6-35B-A3B-NVFP4/"
                "snapshots/0123456789abcdef0123456789abcdef01234567")
-        plain = "/var/lib/capyctl/models/org/model/snapshots/0123456789abcdef0123456789abcdef01234567"
+        plain = "/var/lib/keystone/models/org/model/snapshots/0123456789abcdef0123456789abcdef01234567"
         key = "ab" * 32
         line = (f"server_args=ServerArgs(model_path='{store}', tokenizer_path='{hub}', "
                 f"download_dir={plain!r}, api_key='{key}')")
@@ -718,7 +718,7 @@ class EditableInstallationTests(unittest.TestCase):
     """#198: an editable SGLang (the official lmsysorg/sglang image's layout)
     is reachable only through its .pth hook, which the entry never runs.
 
-    Found 2026-10-23 on CapyCTL 0.1.7 with lmsysorg/sglang:v0.5.22: site-packages
+    Found 2026-10-23 on Keystone 0.1.7 with lmsysorg/sglang:v0.5.22: site-packages
     holds `__editable__.sglang-0.5.22.pth` and its finder, the package lives under
     /sgl-workspace/sglang/python/sglang, and every launch failed with the generic
     `startup_error`. The entry's composition stays the verified site-packages

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One streamed chat request through CapyCTL, with reasoning on and
+"""One streamed chat request through Keystone, with reasoning on and
 stream_options.include_usage; prints the shape of the stream as JSON.
 
 usage: stream_check.py CREDENTIALS_FILE MODEL [MAX_TOKENS] [ENDPOINT]

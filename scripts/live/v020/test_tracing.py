@@ -47,19 +47,19 @@ class TracingTests(unittest.TestCase):
             tracing.engine_status(ctx, 'model', 'not_installed')
 
     def test_ot5_requires_engine_parent_and_sglang_id(self):
-        entry = {'engine_spans': [{'parent': 'capyctl.forward', 'name': 'llm_request'}]}
+        entry = {'engine_spans': [{'parent': 'keystone.forward', 'name': 'llm_request'}]}
         tracing.engine_parent(Context(), entry, 'VLLM_034_TRACING')
         with self.assertRaises(AssertionError):
             tracing.engine_parent(Context(), entry, 'SGLANG_0523_TRACING')
         entry['engine_spans'][0]['gen_ai.request.id_equals_request_id'] = True
         tracing.engine_parent(Context(), entry, 'SGLANG_0523_TRACING')
         with self.assertRaises(AssertionError):
-            tracing.engine_parent(Context(), entry, 'SGLANG_0523_TRACING', 'capyctl.ingress')
+            tracing.engine_parent(Context(), entry, 'SGLANG_0523_TRACING', 'keystone.ingress')
 
     def test_ot4_rejects_missing_phase_and_unlinked_activation(self):
-        entry = {'activations': [{'steps': ['capyctl.wake', 'capyctl.readiness', 'capyctl.canary'], 'linked_span': 'capyctl.activation'}],
+        entry = {'activations': [{'steps': ['keystone.wake', 'keystone.readiness', 'keystone.canary'], 'linked_span': 'keystone.activation'}],
                  'timing_vs_spans': [{'phase': key, 'diff_ms': 1} for key in ('activation_wait_ms', 'queue_wait_ms', 'total_ms')]}
-        required = {'capyctl.wake', 'capyctl.readiness', 'capyctl.canary'}
+        required = {'keystone.wake', 'keystone.readiness', 'keystone.canary'}
         tracing.check_activation(Context(), entry, required)
         entry['timing_vs_spans'][0]['diff_ms'] = 1.01
         with self.assertRaises(AssertionError):
@@ -74,7 +74,7 @@ class TracingTests(unittest.TestCase):
             def request(self, *_args, **kwargs):
                 self.headers = kwargs['headers']
                 return dict(status=200, body={'choices': [{'message': {'content': '42'}}]},
-                            response_headers={'X-CapyCTL-Request-Id': 'rid'})
+                            response_headers={'X-Keystone-Request-Id': 'rid'})
         ctx, records = RequestContext(), []
         tracing.request(ctx, 'model', records, 'first')
         first = ctx.headers['traceparent']
@@ -85,10 +85,10 @@ class TracingTests(unittest.TestCase):
 
     def test_summary_requires_real_request_span_and_allowlist(self):
         tools = tracing.span_tools()
-        span = dict(trace='a'*32, span='b'*16, parent='', name='capyctl.request',
-                    start=1, end=1000001, kind='server', attrs={'capyctl.request_id': 'rid'},
-                    events=[], links=[], status={}, service='capyctl-standalone',
-                    resource={'service.name': 'capyctl-standalone'}, scope='test')
+        span = dict(trace='a'*32, span='b'*16, parent='', name='keystone.request',
+                    start=1, end=1000001, kind='server', attrs={'keystone.request_id': 'rid'},
+                    events=[], links=[], status={}, service='keystone-standalone',
+                    resource={'service.name': 'keystone-standalone'}, scope='test')
         records = [{'request_id': 'rid', 'label': 'request'}]
         result = tracing.summarize(Context(), [span], records)
         self.assertEqual(result['requests'][0]['request_spans'], 1)

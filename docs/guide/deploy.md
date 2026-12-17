@@ -1,6 +1,6 @@
 # Deploy a model
 
-A deployment tells CapyCTL which model to run, with which engine, and the name
+A deployment tells Keystone which model to run, with which engine, and the name
 clients ask for. You write it once as a YAML file.
 
 ## The deployment file
@@ -14,7 +14,7 @@ model: Qwen3-4B
 ```
 
 - `name`: the name clients send as `model` in their requests.
-- `engine`: the engine profile, as `capyctl engine list` shows it
+- `engine`: the engine profile, as `keystone engine list` shows it
   ([Add an engine](engines.md)).
 - `model`: where the weights are. A directory under your models directory
   (`~/models` unless you set another), an absolute path (a Hugging Face cache
@@ -27,19 +27,19 @@ engine: vllm
 model: {hf: Qwen/Qwen3-4B-Instruct-2507}
 ```
 
-CapyCTL pins a Hugging Face repository to the commit it points at when you
+Keystone pins a Hugging Face repository to the commit it points at when you
 deploy (write `Qwen/Qwen3-4B-Instruct-2507@<commit>` to pick one yourself),
 then downloads it into `~/models/sources` on the machine that runs it. It
 checks free disk space first, and all downloads together are capped at
 500 GiB. See [settings](../operations/configuration.md#models-and-downloads)
 to change the cap or turn downloads off.
 
-CapyCTL fills in the rest: the GPU, the memory the engine may use (sized from
+Keystone fills in the rest: the GPU, the memory the engine may use (sized from
 the checkpoint and the GPU), and how the model parks. To see what it fills
 in:
 
 ```bash
-capyctl validate config --file my-model.yaml
+keystone validate config --file my-model.yaml
 ```
 
 `validate` works offline, so it refuses an `hf:` reference without a commit;
@@ -66,7 +66,7 @@ Add a field to choose something yourself, for example:
   ([Parking and switching](parking.md)).
 - `devices: [{id: gpu1}]` to pin a GPU on a machine with several.
 - `topology: {tensor_parallel: 2}` to spread one model over two GPUs of the
-  machine, or `topology: auto` to let CapyCTL choose
+  machine, or `topology: auto` to let Keystone choose
   ([One model on several GPUs](#one-model-on-several-gpus)).
 - `host: gpu-box` to choose the machine, with
   [several machines](several-machines.md).
@@ -75,14 +75,14 @@ Add a field to choose something yourself, for example:
   unified-memory machine such as a GB10 the margin is 8 GiB, or the weights
   x 0.15 plus 4 GiB for checkpoints above 26.7 GiB; on a discrete GPU it is
   the weights x 0.10. On a discrete GPU vLLM is told exactly this request's
-  share of the card; without it, CapyCTL sizes a vLLM request at 75 % of the
+  share of the card; without it, Keystone sizes a vLLM request at 75 % of the
   card or more, which leaves little room for a second model on a large card
   ([discrete GPUs](../operations/install.md#discrete-nvidia-gpus)).
 - `engine_config: {cuda_graphs: false}` on SGLang to turn its CUDA graphs off.
   They are on by default; on a 16 GB card FrogNano-4B decoded 61 tokens/s with
   them and 35 without, and kept about 0.7 GiB more of the card while parked.
-  After the first park CapyCTL charges a parked model what it measured it
-  holding (`parked` in `capyctl status deployment <name> --json`).
+  After the first park Keystone charges a parked model what it measured it
+  holding (`parked` in `keystone status deployment <name> --json`).
 - `lmcache: off` to run without [LMCache](engines.md#lmcache), the private
   KV cache in host RAM that every vLLM 0.32.0+ and SGLang 0.5.22+ deployment
   gets by default (decision deployments on SGLang excepted, for now), or
@@ -102,14 +102,14 @@ Every other field is in [Configuration files](configuration.md).
 
 ## Choose a drafter explicitly
 
-[CapyCTL recipes](https://github.com/edurdias/capyctl-recipes) keep an advisory
+[Keystone recipes](https://github.com/shardiolabs/recipes) keep an advisory
 `drafters.yaml` beside each model's recipe. Download or check out that catalog
 yourself, then read its pinned sources, lineage and measured alternatives:
 
 ```bash
-capyctl show drafters --file drafters.yaml
-capyctl validate drafters --file drafters.yaml
-capyctl compare drafters --file drafters.yaml
+keystone show drafters --file drafters.yaml
+keystone validate drafters --file drafters.yaml
+keystone compare drafters --file drafters.yaml
 ```
 
 Comparisons are observations, not recommendations. Each names its target,
@@ -123,12 +123,12 @@ matches are shown, with no extrapolation to another workload or device.
 Select an entry yourself and generate an ordinary deployment:
 
 ```bash
-capyctl generate deployment --catalog drafters.yaml --entry ENTRY --host policy.yaml
+keystone generate deployment --catalog drafters.yaml --entry ENTRY --host policy.yaml
 ```
 
 The command prints YAML only after the ordinary memory and security checks
 against the supplied policy succeed. Save its stdout to a deployment file
-and use `capyctl deploy model --file` as usual. With `--json`, the result
+and use `keystone deploy model --file` as usual. With `--json`, the result
 contains `deployment` and the ordinary `validation` report, including anything
 offline validation cannot establish. Measured-only entries cannot be generated.
 These catalog commands never contact a server, create state, download weights,
@@ -153,18 +153,18 @@ model: {hf: Qwen/Qwen3-30B-A3B}
 topology: {tensor_parallel: 2}
 ```
 
-CapyCTL picks two GPUs of the same product and memory, gives each one rank of
+Keystone picks two GPUs of the same product and memory, gives each one rank of
 the model, and starts the engine on both: vLLM with `--tensor-parallel-size 2`,
 SGLang with `tp_size` 2, llama.cpp with `--split-mode layer` (each card holds
-part of the layers). Those options are CapyCTL's; a deployment cannot set them
+part of the layers). Those options are Keystone's; a deployment cannot set them
 itself. It is still one model and one route, on one machine: no second machine,
 no group.
 
-- **Which GPUs.** CapyCTL picks the cards with the most room. To choose them,
+- **Which GPUs.** Keystone picks the cards with the most room. To choose them,
   name exactly as many as `tensor_parallel` says:
   `devices: [{id: gpu0}, {id: gpu1}]`. Two `devices` without a `topology` are
   refused, with a hint to add one.
-- **Let CapyCTL choose the number.** `topology: auto` takes the smallest number
+- **Let Keystone choose the number.** `topology: auto` takes the smallest number
   of GPUs whose share of the model fits each card's memory limit:
 
   ```yaml
@@ -179,14 +179,14 @@ no group.
   not from what is free at the moment, so the same model on the same machine
   always gets the same number; a busy card is made free by parking or stopping
   what is on it, as for one GPU. The number is chosen when the model starts and
-  kept until it stops, parks and wakes included. `capyctl status deployment`
+  kept until it stops, parks and wakes included. `keystone status deployment`
   shows `TP auto (2)`. `auto` cannot be combined with `devices`, `resources`,
   `memory.request` or `memory.startup`, which are per-GPU figures; a
   `memory.kv_cache` is per GPU and holds for every size.
 - **What it costs.** Each card is charged its share of the weights, its KV
   cache, a margin, 1.25 GiB for the CUDA context and 1 GiB for the traffic
   between the cards; host RAM is charged 4 GiB plus 3 GiB for each card after
-  the first. `capyctl validate config --file qwen3-30b.yaml --host host.yaml`
+  the first. `keystone validate config --file qwen3-30b.yaml --host host.yaml`
   prints the charge per GPU, and for `auto` the charge at every size and the
   size the machine would take now. Those two allowances are estimates until
   measured on a two-GPU machine.
@@ -206,13 +206,13 @@ no group.
 - **Security.** The engine's ranks talk to each other over listeners on
   `127.0.0.1` only, without authentication, and status shows
   `collectives: loopback`. Another user logged in to the same machine could
-  reach them, as with any engine's own API on loopback. CapyCTL checks after
+  reach them, as with any engine's own API on loopback. Keystone checks after
   every start that none of the engine's processes listens on any other address,
   and stops the model if one does (`engine_listener_exposed`).
 
 If one rank exits, the whole model stops and reads `failed`; if one hangs, a
 request that gets no first output within the stall timeout (120 s,
-`groups.stall_timeout`) makes CapyCTL probe the model once and stop it when
+`groups.stall_timeout`) makes Keystone probe the model once and stop it when
 the probe fails too (`tp_stalled`).
 
 ## Decision models
@@ -238,9 +238,9 @@ llama.cpp reads a decision request's whole input in one batch, so set both
 batch sizes to the context. With llama.cpp's defaults (2,048 and 512 tokens) a
 longer input is refused with `502 engine_error` and llama.cpp's message,
 "increase the physical batch size". The batch costs memory: state it in
-`resources`, as above, from the peak CapyCTL measures
-(`capyctl status deployment decider --json`, `startup.measured`).
-[CapyCTL's recipes](https://github.com/edurdias/capyctl-recipes) have measured
+`resources`, as above, from the peak Keystone measures
+(`keystone status deployment decider --json`, `startup.measured`).
+[Keystone's recipes](https://github.com/shardiolabs/recipes) have measured
 files for Clef-Flash, Clef, Kev-4B and Julia-1 on llama.cpp and Clef-Flash and
 Clef on SGLang, and a comparison of six decision models on one GB10.
 
@@ -249,40 +249,40 @@ revision: the same weights served as `chat` and as `decisions` are two
 revisions. In this release a `decisions` deployment:
 
 - needs llama.cpp 0.7.0 or newer, or SGLang 0.5.22 or newer, registered with
-  `capyctl engine add` (which records the engine's version), or a
+  `keystone engine add` (which records the engine's version), or a
   [custom engine](engines.md#custom-engines) whose manifest says
   `api: decisions`. vLLM and TensorFold are refused with
   `capability_missing:decisions` ([Exit codes and errors](errors.md)). vLLM
   0.32.0 serves `POST /v1/systemone`, but it answers Clef and Clef-Flash from
   their text output instead of their decision head: questions with more than
   26 options are refused and accuracy and calibration fall well below SGLang's
-  and llama.cpp's. CapyCTL admits vLLM once a release uses these models'
+  and llama.cpp's. Keystone admits vLLM once a release uses these models'
   decision heads;
 - runs on one machine: a `topology` is refused;
 - restarts instead of parking: `residency` is `restart_only`, and `deep` or
   `host_backed` is refused;
 - has no tool-call or reasoning parser: `tool_call_parser`,
   `reasoning_parser` and those options in `extra_args` are refused;
-- runs only on machines whose CapyCTL serves decision models; an older one is
+- runs only on machines whose Keystone serves decision models; an older one is
   never chosen, and naming it is refused with
   `host_capability_missing:decisions`.
 
-`capyctl status deployment <name>` shows an `API` line for it (`"api":
+`keystone status deployment <name>` shows an `API` line for it (`"api":
 "decisions"` with `--json`); a chat deployment has neither.
 
-A decision model generates no text, so CapyCTL proves it ready with a decision
+A decision model generates no text, so Keystone proves it ready with a decision
 instead: it asks one fixed question (which team handles a ticket about a
 double charge, with three options) and waits for a complete answer, a
 probability for every option that sums to 1. It does not have to pick the
 obvious team; it has to answer. A model that answers malformed, or not at all,
-never becomes ready, and CapyCTL never sends it a chat request in place of the
-decision. The same check runs when a machine reconnects or CapyCTL restarts
+never becomes ready, and Keystone never sends it a chat request in place of the
+decision. The same check runs when a machine reconnects or Keystone restarts
 with the model still running. The first answer is recorded for the wake check
 ([Parking](parking.md#park-and-wake)).
 
 ### The readiness question
 
-This is the exact request CapyCTL sends, with `model` set to the name the
+This is the exact request Keystone sends, with `model` set to the name the
 engine serves the model under:
 
 ```json
@@ -363,14 +363,14 @@ of `text`, `image`, `pdf`, stored in that order. Unknown kinds and declarations
 on other APIs are refused. Changing the declared set changes the digest; the
 declaration is frozen with the deployment.
 
-CapyCTL refuses undeclared input kinds with HTTP 400 `input_unsupported` before
+Keystone refuses undeclared input kinds with HTTP 400 `input_unsupported` before
 waiting or activation. `GET /v1/models` advertises the effective set as
-`capyctl.inputs`. These declarations do not qualify an engine's input handling.
+`keystone.inputs`. These declarations do not qualify an engine's input handling.
 
 `engine add --custom` shows field types and effective inputs beside the API for
 confirmation.
 **Before downgrading** to a release without extraction support, remove every
-extraction engine with `capyctl engine remove`. Older releases refuse all of
+extraction engine with `keystone engine remove`. Older releases refuse all of
 `custom-engines.yaml` when a manifest contains `field_types`, so their role
 will not start.
 
@@ -378,14 +378,14 @@ An extraction deployment:
 
 - runs on one machine and refuses a `topology`, including several GPUs;
 - resolves `restart_only`; `deep` and `host_backed` are refused;
-- refuses tool-call and reasoning parsers; CapyCTL does no extraction readout;
+- refuses tool-call and reasoning parsers; Keystone does no extraction readout;
 - has LMCache off, as every custom engine does;
 - requires both `custom_engines` and `extractions` on the host. A host without
   the latter is never selected (`host_capability_missing:extractions`).
 
 ### The readiness extraction
 
-After the port and optional health path answer, CapyCTL sends a fixed
+After the port and optional health path answer, Keystone sends a fixed
 readiness extraction
 to the launch's own loopback endpoint, with its served name and its own key
 when present. It contains one field per declared type and uses only a declared
@@ -416,7 +416,7 @@ and extraction contract; this example makes no quality or release claim.
 Video generation runs asynchronously: a client submits a job at `POST /v1/videos`,
 polls `GET /v1/videos/{id}`, and downloads the finished MP4 from
 `GET /v1/videos/{id}/content` ([Video requests](requests.md#video-requests)).
-Once the engine finishes rendering, CapyCTL copies the MP4 into a private
+Once the engine finishes rendering, Keystone copies the MP4 into a private
 server-side staging directory and releases the GPU immediately, so another
 model can take the GPU while clients are still downloading the video.
 
@@ -477,12 +477,12 @@ discrete GPU, and measure peak memory before relying on the deployment.
 - `inputs` is required and non-empty for `api: videos`, drawn from `text`,
   `image`, `audio`, `video` and stored in that canonical order. Requests carrying
   any undeclared input kind are refused with HTTP 400 `input_unsupported` before
-  activation. `GET /v1/models` advertises the declared set as `capyctl.inputs`.
-- `max_concurrent_jobs` bounds how many video jobs CapyCTL runs at once on one
+  activation. `GET /v1/models` advertises the declared set as `keystone.inputs`.
+- `max_concurrent_jobs` bounds how many video jobs Keystone runs at once on one
   deployment (`1` to `16`, default `1`).
 - `health` is required on a video manifest; `field_types` is refused.
 - **Before downgrading** to a release before 0.4.0, remove every video custom
-  engine with `capyctl engine remove`: older releases refuse all of
+  engine with `keystone engine remove`: older releases refuse all of
   `custom-engines.yaml` when any manifest carries `max_concurrent_jobs` or
   `api: videos`.
 
@@ -512,7 +512,7 @@ api: embeddings
 ```
 
 `api: embeddings` is part of the deployment's revision, as `decisions` is.
-CapyCTL starts the engine as an embedding server: vLLM with
+Keystone starts the engine as an embedding server: vLLM with
 `--runner pooling`, SGLang with `--is-embedding`, llama.cpp with
 `--embeddings` and batch sizes that fit any input
 ([Embedding models on each engine](engines.md#embedding-models)). In this
@@ -533,14 +533,14 @@ release an `embeddings` deployment:
   reason `embeddings_unsupported`, and `lmcache: required` is refused;
 - has no tool-call or reasoning parser: `tool_call_parser`,
   `reasoning_parser` and those options in `extra_args` are refused;
-- runs only on machines whose CapyCTL serves embedding models; an older one
+- runs only on machines whose Keystone serves embedding models; an older one
   is never chosen, and naming it is refused with
   `host_capability_missing:embeddings`.
 
 ### Memory for an embedding model
 
-The sizing issue remains open ([issue 349](https://github.com/edurdias/capyctl/issues/349)):
-CapyCTL currently sizes embeddings like chat. On unified memory, when deriving the KV
+The sizing issue remains open ([issue 349](https://github.com/shardiolabs/keystone/issues/349)):
+Keystone currently sizes embeddings like chat. On unified memory, when deriving the KV
 remainder from `engine_config.memory.request`, subtract the measured weights
 and the margin from the request; the result must be strictly positive.
 For small models the margin is 8 GiB, so the smallest request that passes
@@ -561,7 +561,7 @@ at `engine_config.memory.kv_cache` ([errors](errors.md#resource-control-validati
 
 ### Checks and live rows
 
-`capyctl status deployment <name>` shows `API     embeddings`, without a
+`keystone status deployment <name>` shows `API     embeddings`, without a
 certified or uncertified status. Nothing is refused or treated differently
 by engine version. Every deployment gets the same
 [request checks](requests.md#embedding-requests): accepted fields and input
@@ -589,7 +589,7 @@ does far better.
 
 ### The readiness check
 
-An embedding model generates no text, so CapyCTL proves it ready with an
+An embedding model generates no text, so Keystone proves it ready with an
 embedding instead. It sends this exact request, with `model` set to the name
 the engine serves the model under, straight to the engine on its private
 port:
@@ -597,7 +597,7 @@ port:
 ```json
 {
   "model": "<the engine's served model name>",
-  "input": "CapyCTL readiness check: a quiet library with tall shelves of old books.",
+  "input": "Keystone readiness check: a quiet library with tall shelves of old books.",
   "encoding_format": "float"
 }
 ```
@@ -606,14 +606,14 @@ The model is ready when it answers one vector of finite numbers that is not
 all zeros (its length above 1e-6); it does not have to be of length 1. The
 vector's length is recorded as the model's dimension, which llama.cpp
 deployments use to check `dimensions`. A model that answers malformed, or not
-at all, never becomes ready, and CapyCTL never sends it a chat request in
+at all, never becomes ready, and Keystone never sends it a chat request in
 place of the embedding. The same check runs after a restart, after every
-wake, and when a machine reconnects or CapyCTL restarts with the model still
+wake, and when a machine reconnects or Keystone restarts with the model still
 running.
 
 The first answer is kept as the reference for the wake check
 ([Parking](parking.md#park-and-wake)). After every wake and every restart
-CapyCTL sends the same request again and compares the new vector with the
+Keystone sends the same request again and compares the new vector with the
 reference: the same length, and a relative distance (`‖v − r‖ / ‖r‖`) within
 a tolerance. A model that fails is stopped with `wake_mismatch`. The
 tolerance is 0.02 for now (for vectors of length 1, a cosine similarity of
@@ -625,7 +625,7 @@ another version is never compared with the new answers.
 ## Deploy and start
 
 ```bash
-capyctl deploy model --file my-model.yaml --activate --wait
+keystone deploy model --file my-model.yaml --activate --wait
 ```
 
 ```text
@@ -642,14 +642,14 @@ Deployed my-model: ready
 ```
 
 This saves the deployment, starts it and returns when the model answers. The
-first time CapyCTL sees a checkpoint it reads the files once to fingerprint
+first time Keystone sees a checkpoint it reads the files once to fingerprint
 them, so the first start takes longer.
 
 Without `--activate`, `deploy` only saves it. For a second model,
 `other-model.yaml`:
 
 ```bash
-capyctl deploy model --file other-model.yaml
+keystone deploy model --file other-model.yaml
 ```
 
 ```text
@@ -659,19 +659,19 @@ Deployment other-model created (revision 1)
   Deployment ID       01M3R7A6YJW402N962HH17A66W
   Operation           01M3R7A6YJFV3HDFWQNZTWQTN0
   Checkpoint digest   being measured
-the checkpoint digest of other-model is being measured; `capyctl start deployment other-model --wait` waits for it and starts the deployment
+the checkpoint digest of other-model is being measured; `keystone start deployment other-model --wait` waits for it and starts the deployment
 ```
 
 Then start it when you want it:
 
 ```bash
-capyctl start deployment other-model --wait
+keystone start deployment other-model --wait
 ```
 
 ## Check on it
 
 ```bash
-capyctl list deployments
+keystone list deployments
 ```
 
 ```text
@@ -680,7 +680,7 @@ my-model   ready   1/1     1          gpu-box
 ```
 
 ```bash
-capyctl status deployment my-model
+keystone status deployment my-model
 ```
 
 ```text
@@ -695,7 +695,7 @@ To take a model off the GPU without stopping it, park it. The deployment shows
 `parking` and then `parked` while its memory is freed:
 
 ```bash
-capyctl park deployment my-model
+keystone park deployment my-model
 ```
 
 ```text
@@ -706,7 +706,7 @@ Park requested for my-model
 ```
 
 ```bash
-capyctl status deployment my-model
+keystone status deployment my-model
 ```
 
 ```text
@@ -717,7 +717,7 @@ INSTANCE   HOST      STATE    LIFECYCLE   DEVICES   LAST ERROR
 0          gpu-box   parked   active      gpu0      -
 ```
 
-`STARTUP` is the memory CapyCTL set aside to start the model. On a discrete GPU
+`STARTUP` is the memory Keystone set aside to start the model. On a discrete GPU
 it is the card's memory, with the host RAM the engine process takes beside it.
 A first start measures the peak (on a discrete GPU the card and host RAM
 apart) and later starts set that aside instead of the estimate; `--json` says
@@ -731,7 +731,7 @@ card's Ready figure (the memory request and 1.25 GiB for the engine's CUDA
 context), or `memory.startup` and the same 1.25 GiB when you state it. A card
 has no first start that runs alone, so a model whose figure is above the
 card's managed limit cannot start on that card: status says so under the
-table, and `capyctl validate config --host` says so before you deploy, for
+table, and `keystone validate config --host` says so before you deploy, for
 the card the deployment was resolved on (another, larger card may still take
 it):
 
@@ -758,9 +758,9 @@ controls enabled. Those controls listen on loopback only. Add
 ## Stop, start, delete
 
 ```bash
-capyctl stop deployment my-model               # stops the engine, keeps the deployment
-capyctl start deployment my-model --wait       # starts it again
-capyctl delete deployment my-model --stop      # stops it and removes it
+keystone stop deployment my-model               # stops the engine, keeps the deployment
+keystone start deployment my-model --wait       # starts it again
+keystone delete deployment my-model --stop      # stops it and removes it
 ```
 
 ```text
@@ -772,16 +772,16 @@ Stop requested for my-model
 
 `stop` returns once the stop is accepted, not once the engine has exited.
 It immediately sets the desired state to `stopped` and disables automatic
-activation, including when the engine is still loading. Once CapyCTL has a
+activation, including when the engine is still loading. Once Keystone has a
 recorded process identity and verifies that it still owns the process group,
 it starts the usual graceful stop and escalation without waiting for the
 model to answer. The initialization must not become ready after that stop.
-Memory charges and runtime ownership stay in place until CapyCTL verifies
+Memory charges and runtime ownership stay in place until Keystone verifies
 that the owned workers and their descendants have exited.
 
 If the process identity is not recorded yet, or ownership cannot be verified,
 the accepted stop stays pending as `administrative_stop_deferred`. The CLI
-explains the deferral, and `capyctl status deployment my-model` shows it
+explains the deferral, and `keystone status deployment my-model` shows it
 alongside the observed state and the stopped desired state. This waits for
 verifiable ownership, not for model readiness. Older host versions that
 cannot stop a launch in progress retain their existing deferral until
@@ -792,16 +792,16 @@ killing an unrelated process.
 A `start` right after `stop` is refused, exit status 25, and nothing is started:
 
 ```text
-$ capyctl start deployment my-model
+$ keystone start deployment my-model
 Request identity: 01M3R7BZ98AKHFBBTZXBCCX1BC (reuse --request-id 01M3R7BZ98AKHFBBTZXBCCX1BC to recover this command)
-error [still_stopping]: my-model is still stopping; nothing was started. Retry in a moment, or run `capyctl start deployment my-model --wait`, which waits for the stop to finish and then starts
+error [still_stopping]: my-model is still stopping; nothing was started. Retry in a moment, or run `keystone start deployment my-model --wait`, which waits for the stop to finish and then starts
 ```
 
 With `--wait`, `start` waits for the stop to finish, starts the model and
 returns when it answers:
 
 ```text
-$ capyctl start deployment my-model --wait
+$ keystone start deployment my-model --wait
 Request identity: 01M3R7BZA67CC0V5C8F8BFF7BR (reuse --request-id 01M3R7BZA67CC0V5C8F8BFF7BR to recover this command)
 Waiting for the stop of my-model to finish (at most 160s)
 Started my-model: ready
@@ -814,7 +814,7 @@ Started my-model: ready
 A request for a stopped deployment is refused; it does not start it:
 
 ```text
-{"code":"deployment_stopped","message":"deployment 01M3R7A6YJW402N962HH17A66W was stopped by an operator; inference does not start it; start it with `capyctl start deployment 01M3R7A6YJW402N962HH17A66W`"}
+{"code":"deployment_stopped","message":"deployment 01M3R7A6YJW402N962HH17A66W was stopped by an operator; inference does not start it; start it with `keystone start deployment 01M3R7A6YJW402N962HH17A66W`"}
 ```
 
 A plain `delete deployment` right after `stop` is refused the same way
@@ -822,10 +822,10 @@ A plain `delete deployment` right after `stop` is refused the same way
 waits for it. Deleting never touches the model files.
 
 To change a deployment, edit the file and deploy it again with its current
-revision, the `REVISION` column of `capyctl list deployments`:
+revision, the `REVISION` column of `keystone list deployments`:
 
 ```bash
-capyctl deploy model --file my-model.yaml --revision 1
+keystone deploy model --file my-model.yaml --revision 1
 ```
 
 ```text

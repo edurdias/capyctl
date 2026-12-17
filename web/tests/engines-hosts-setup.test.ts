@@ -250,7 +250,7 @@ describe('host administration', () => {
     await tick();
     button('Detect').click();
     await tick();
-    expect(text()).toContain('Update CapyCTL on the host and restart it, then try again.');
+    expect(text()).toContain('Update Keystone on the host and restart it, then try again.');
   });
 
   // KTD11, KTD12, ADR 0040 §10 (security review finding 3): a candidate found
@@ -374,7 +374,7 @@ describe('invitations', () => {
     button('Copy').click();
     await tick();
     const selected = window.getSelection()?.toString() ?? '';
-    expect(selected).toContain('capyctl join host --join-file capyctl-host.join');
+    expect(selected).toContain('keystone join host --join-file keystone-host.join');
     expect(selected).toContain('"invitation_secret":"secret-1"');
     expect(text()).toContain('The command is selected');
   });

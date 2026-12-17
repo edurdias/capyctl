@@ -94,7 +94,7 @@
   {#if messages.length === 0 && streaming === null}
     <div class="playground-empty">
       <h2>Try a conversation</h2>
-      <p class="muted">Conversations are kept only in this browser. CapyCTL stores no prompts or answers.</p>
+      <p class="muted">Conversations are kept only in this browser. Keystone stores no prompts or answers.</p>
     </div>
   {/if}
   {#if stopped}

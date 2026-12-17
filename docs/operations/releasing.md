@@ -2,33 +2,17 @@
 
 Only the owner publishes a release. Contributors and automation stop at a draft.
 
-## Publishing the documentation
+## Documentation and installer
 
-After publishing, check which tag GitHub marks as latest and start the site
-workflow **from `main`**, even for a patch cut from `release/0.2`:
-
-```bash
-gh api repos/edurdias/capyctl/releases/latest --jq .tag_name
-gh workflow run site.yml --ref main
-```
-
-Check the [published tag](https://edurdias.github.io/capyctl/release-tag.txt)
-and the [install guide](https://edurdias.github.io/capyctl/docs/install/).
-Both should name that tag. The hourly site check compares the tag and
-the [Next commit](https://edurdias.github.io/capyctl/next/commit.txt) with
-GitHub's latest release and the tip of `main`. It rebuilds if either differs.
-This also works for releases cut from branches that predate the workflow.
+Technical documentation lives in this repository (`README.md` and `docs/`),
+rendered directly on GitHub for each branch and tag. The public overview page
+lives at [labs.shardio.ai/projects/keystone](https://labs.shardio.ai/projects/keystone),
+and `https://labs.shardio.ai/keystone/install.sh` redirects to the `install.sh`
+asset on GitHub's latest release.
 
 When publishing a patch for an older minor after a newer minor is out, untick
-**Set as the latest release** (or pass `--latest=false` to `gh release edit`).
-Otherwise both the site and the installer will switch back to the older minor.
-
-For a correction to released product documentation, fix it on `main`, backport
-it to the release branch and publish the next patch. Re-running the workflow
-does not change an immutable tag or publish a release branch's unshipped work.
-Backport this site's workflow and its build scripts to each maintained release
-branch: a pull request into `release/*` needs them for the site check. Backport
-checks build the proposed guides but do not deploy them.
+**Set as the latest release** (or pass `--latest=false` to `gh release edit`),
+so the installer continues pointing at the newest minor.
 
 ## Release steps
 
@@ -109,7 +93,7 @@ branch.
    `scripts/private-denylist.txt` and `scripts/live/matrix/hosts.local.env`:
 
    ```bash
-   CAPYCTL_VERIFY_STRICT=1 scripts/verify-packaging.sh <dir>/capyctl-<version>-linux-<arch>.tar.gz
+   KEYSTONE_VERIFY_STRICT=1 scripts/verify-packaging.sh <dir>/keystone-<version>-linux-<arch>.tar.gz
    ```
 
    The script checks the first tarball it is given and runs its binary, so
@@ -142,7 +126,7 @@ branch.
    the installer's latest-release lookup.
 
    It prints `docs/operations/release-notes-<version>.md` with every relative
-   link made `https://github.com/edurdias/capyctl/blob/<commit>/docs/...`,
+   link made `https://github.com/shardiolabs/keystone/blob/<commit>/docs/...`,
    anchors kept, and fails, printing nothing, if a link's file or heading
    does not exist at that commit; fix the notes and run it again. Paste
    `release-body.md` as the description (or pass it with
@@ -165,12 +149,12 @@ branch.
    the host, and point the installer at it:
 
    ```bash
-   CAPYCTL_INSTALL_BASE_URL=file:///path/to/that/directory \
+   KEYSTONE_INSTALL_BASE_URL=file:///path/to/that/directory \
      sh install.sh --version v<version>
    ```
 
    The installer still verifies the tarball against `SHA256SUMS`. Use
-   `PREFIX=...` to keep the check apart from a capyctl already installed on
+   `PREFIX=...` to keep the check apart from a keystone already installed on
    that host.
 
 6. **Publish** the draft with the appropriate latest-release designation (see
@@ -210,8 +194,8 @@ cut from its release branch. The rules:
   0.2.x binary again, as 0.2.1's notes promise. A fix that needs a migration is
   not a patch; it waits for the next minor. Before tagging, compare the
   migration list on the release branch with the previous release's
-  (`git diff v<previous>..HEAD -- crates/capyctl-store/src/schema.rs
-  crates/capyctl-store/src/migrations.rs`) and state in the notes what is
+  (`git diff v<previous>..HEAD -- crates/keystone-store/src/schema.rs
+  crates/keystone-store/src/migrations.rs`) and state in the notes what is
   unchanged and what is not.
 - **Builds from `main` are not release binaries.** After a minor release, `main`
   carries the next version and may advance the store schema. A binary built
@@ -231,7 +215,7 @@ cut from its release branch. The rules:
   could take over the installer's default. Publish it with
   `gh release edit v<version> --latest=false` (or leave "Set as the latest
   release" unticked), then confirm
-  `gh api repos/edurdias/capyctl/releases/latest --jq .tag_name` still names
+  `gh api repos/shardiolabs/keystone/releases/latest --jq .tag_name` still names
   the newest minor's latest release.
 - **After publishing**, open a documentation pull request into `main` that adds
   the patch's `release-notes-<version>.md`. Edit the backported fixes' change

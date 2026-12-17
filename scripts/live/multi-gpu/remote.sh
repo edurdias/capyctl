@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 # Host side of run.sh: the multi-GPU live rows (ADR 0035 MG1-MG14) and the
 # download bandwidth test, on one rented x86_64 machine with two identical
-# NVIDIA GPUs, through CapyCTL roles that each have their own state and config
+# NVIDIA GPUs, through Keystone roles that each have their own state and config
 # directories. Everything lives under $MG (default ~/mg) and in the three engine
 # directories named below; `purge` removes exactly what `setup` created.
 #
 #   remote.sh preflight  machine facts; refuses a machine without two identical GPUs
-#   remote.sh setup      toolchains, CapyCTL builds, the approved engines, the GGUF model
+#   remote.sh setup      toolchains, Keystone builds, the approved engines, the GGUF model
 #   remote.sh run        the bandwidth test and the selected rows, from $MG/mg.env
 #   remote.sh plan       print what `run` does, step by step, running nothing (any machine)
 #   remote.sh down       stop every role this run started and delete its deployments
 #   remote.sh purge      remove everything `setup` and `run` created (created.txt)
 #
-# Only processes this script started, or that CapyCTL recorded as a launch's own
+# Only processes this script started, or that Keystone recorded as a launch's own
 # (ledger identities, checked against pid, start ticks and boot id), are ever
 # signalled. Engine keys are never read; a role's inference key and admin token
 # are read from its credentials file by mg.py only, never printed. Ledgers are
@@ -58,7 +58,7 @@ LC=$HOME/llamacpp-v0.7.0
 LC_TAG=v0.7.0 LC_COMMIT=620d222
 LCBIN=$LC/build/bin/llama-server
 # Models: the bring-up model of ADR 0028 (BF16, about 61 GB) and Qwen3-4B, both
-# downloaded by CapyCTL from Hugging Face (the bandwidth test), at the commit `main`
+# downloaded by Keystone from Hugging Face (the bandwidth test), at the commit `main`
 # names when the run starts; the GGUF at the revision the laptop rows used.
 Q30_REPO=Qwen/Qwen3-30B-A3B
 Q4_REPO=Qwen/Qwen3-4B
@@ -136,7 +136,7 @@ preflight() {
   else
     echo "note: no nvcc; setup installs NVIDIA's CUDA 13.0 compiler wheel into $MG/cuda for the llama.cpp build"
   fi
-  [ ! -e /etc/llama.cpp/config.ini ] || { echo "FAIL: /etc/llama.cpp/config.ini exists (CapyCTL refuses llama.cpp there)"; fail=1; }
+  [ ! -e /etc/llama.cpp/config.ini ] || { echo "FAIL: /etc/llama.cpp/config.ini exists (Keystone refuses llama.cpp there)"; fail=1; }
   if engines_running; then echo "FAIL: an engine process is already running"; fail=1; fi
   [ "$fail" = 0 ] && echo PREFLIGHT_OK
   return "$fail"
@@ -150,7 +150,7 @@ nvcc_path() {
 
 # The CUDA toolkit the vLLM and SGLang profiles name (FlashInfer JIT-compiles
 # its sampling kernels at warm-up): the machine's, else the session's wheel
-# toolkit (setup_engines). `capyctl engine add` records `CUDA_HOME` as the
+# toolkit (setup_engines). `keystone engine add` records `CUDA_HOME` as the
 # profile's cuda_home when it holds bin/nvcc.
 cuda_dir() {
   if [ -x /usr/local/cuda/bin/nvcc ]; then echo /usr/local/cuda
@@ -188,19 +188,19 @@ setup_tools() {
   [ "$PLAN" = 1 ] || { "$BIN/uv" --version; "$BIN/protoc" --version; cmake --version | head -1; } | tee -a "$RES/versions.txt"
 }
 
-build_capyctl() {
-  phase "CapyCTL builds: this checkout and $OLD_TAG (MG11's older host)"
-  local cargo=(cargo build --release --locked --bin capyctl -j 4)
-  if [ "$PLAN" = 0 ] && [ "$(cat "$MG/build-commit" 2>/dev/null)" != "${CAPYCTL_COMMIT:-unknown}" ]; then
-    rm -f "$BIN/capyctl"
+build_keystone() {
+  phase "Keystone builds: this checkout and $OLD_TAG (MG11's older host)"
+  local cargo=(cargo build --release --locked --bin keystone -j 4)
+  if [ "$PLAN" = 0 ] && [ "$(cat "$MG/build-commit" 2>/dev/null)" != "${KEYSTONE_COMMIT:-unknown}" ]; then
+    rm -f "$BIN/keystone"
   fi
-  if [ ! -x "$BIN/capyctl" ]; then
-    run bash -o pipefail -c "cd $MG/src && PROTOC=$BIN/protoc ${cargo[*]} && cp target/release/capyctl $BIN/capyctl"
+  if [ ! -x "$BIN/keystone" ]; then
+    run bash -o pipefail -c "cd $MG/src && PROTOC=$BIN/protoc ${cargo[*]} && cp target/release/keystone $BIN/keystone"
   fi
-  if [ ! -x "$BIN/capyctl-old" ] && [ -d "$MG/src-old" ]; then
-    run bash -o pipefail -c "cd $MG/src-old && PROTOC=$BIN/protoc ${cargo[*]} && cp target/release/capyctl $BIN/capyctl-old"
+  if [ ! -x "$BIN/keystone-old" ] && [ -d "$MG/src-old" ]; then
+    run bash -o pipefail -c "cd $MG/src-old && PROTOC=$BIN/protoc ${cargo[*]} && cp target/release/keystone $BIN/keystone-old"
   fi
-  [ "$PLAN" = 1 ] || for b in capyctl capyctl-old; do
+  [ "$PLAN" = 1 ] || for b in keystone keystone-old; do
     [ -x "$BIN/$b" ] && echo "$b $("$BIN/$b" --version 2>&1 | head -1) sha256 $(sha256sum "$BIN/$b" | cut -c1-64)"
   done | tee -a "$RES/versions.txt"
 }
@@ -277,20 +277,20 @@ setup_gguf() {
 
 setup() {
   setup_tools
-  build_capyctl
+  build_keystone
   setup_engines
   setup_gguf
   if [ "$PLAN" = 0 ]; then
     { echo "Q30_REV=$("${HELPER[@]}" hf-rev "$Q30_REPO")"; echo "Q4_REV=$("${HELPER[@]}" hf-rev "$Q4_REPO")"; } >"$MG/revs.env"
     tee -a "$RES/versions.txt" <"$MG/revs.env"
     local missing="" f
-    for f in "$BIN/capyctl" "$V32/bin/vllm" "$S22/bin/python" "$LCBIN"; do
+    for f in "$BIN/keystone" "$V32/bin/vllm" "$S22/bin/python" "$LCBIN"; do
       [ -x "$f" ] || missing="$missing $f"
     done
     [ -s "$GGUF_DIR/$GGUF_FILE" ] || missing="$missing $GGUF_DIR/$GGUF_FILE"
     grep -q '^Q30_REV=[0-9a-f]\{40\}$' "$MG/revs.env" || missing="$missing Q30_REV"
     [ -z "$missing" ] || { say "SETUP_FAILED: missing$missing"; return 1; }
-    printf '%s\n' "${CAPYCTL_COMMIT:-unknown}" >"$MG/build-commit"
+    printf '%s\n' "${KEYSTONE_COMMIT:-unknown}" >"$MG/build-commit"
     cp "$RES/versions.txt" "$MG/build-versions.txt"
   fi
   say "SETUP_OK"
@@ -299,25 +299,25 @@ setup() {
 # ---------------------------------------------------------------------------
 # Roles, profiles, deployments
 # ---------------------------------------------------------------------------
-ROLE="" SD="" CRED="" DB="" ROLE_LOG="" CAPYCTL="" DEPLOYS="" PROFILES=""
+ROLE="" SD="" CRED="" DB="" ROLE_LOG="" KEYSTONE="" DEPLOYS="" PROFILES=""
 c() {
   local config=(--state-dir "$SD")
   [ "$ROLE" != srv ] || config=(--config "$SD/server.yaml")
-  run env XDG_CONFIG_HOME="$MG/cfg-$ROLE" "$CAPYCTL" "${config[@]}" "$@"
+  run env XDG_CONFIG_HOME="$MG/cfg-$ROLE" "$KEYSTONE" "${config[@]}" "$@"
 }
 
 role_up() { # tag binary [start standalone options]
   local tag=$1 bin=$2 _
   shift 2
-  ROLE=$tag SD=$STATE/$tag CAPYCTL=$BIN/$bin DEPLOYS="" PROFILES=""
+  ROLE=$tag SD=$STATE/$tag KEYSTONE=$BIN/$bin DEPLOYS="" PROFILES=""
   CRED=$SD/identity/credentials DB=$SD/server/srv.sqlite3 ROLE_LOG=$RES/role-$tag.log
   say "role $tag ($bin): standalone, state $SD, 127.0.0.1:$PORT, engine ports $ENGINE_PORTS, stall timeout ${STALL}s"
   run mkdir -m 700 -p "$SD" "$MG/cfg-$tag"
   if [ "$PLAN" = 1 ]; then
-    show "\$ CAPYCTL_GROUP_STALL_TIMEOUT=${STALL}s setsid capyctl --state-dir $SD start standalone --listen 127.0.0.1:$PORT --management-listen 127.0.0.1:$MPORT --engine-ports $ENGINE_PORTS --model-sources-path $SOURCES $* --json &"
+    show "\$ KEYSTONE_GROUP_STALL_TIMEOUT=${STALL}s setsid keystone --state-dir $SD start standalone --listen 127.0.0.1:$PORT --management-listen 127.0.0.1:$MPORT --engine-ports $ENGINE_PORTS --model-sources-path $SOURCES $* --json &"
     return 0
   fi
-  XDG_CONFIG_HOME="$MG/cfg-$tag" CAPYCTL_GROUP_STALL_TIMEOUT="${STALL}s" setsid nohup "$CAPYCTL" --state-dir "$SD" \
+  XDG_CONFIG_HOME="$MG/cfg-$tag" KEYSTONE_GROUP_STALL_TIMEOUT="${STALL}s" setsid nohup "$KEYSTONE" --state-dir "$SD" \
     start standalone --listen "127.0.0.1:$PORT" --management-listen "127.0.0.1:$MPORT" \
     --engine-ports "$ENGINE_PORTS" --model-sources-path "$SOURCES" "$@" --json >"$ROLE_LOG" 2>&1 </dev/null 9>&- &
   echo $! >"$ATTEMPT/role.pid"
@@ -345,8 +345,8 @@ role_down() {
 profiles() { # the three engines, once per role
   local cuda=()
   [ -z "$(cuda_dir)" ] || cuda=(CUDA_HOME="$(cuda_dir)")
-  run env "${cuda[@]}" XDG_CONFIG_HOME="$MG/cfg-$ROLE" "$CAPYCTL" --state-dir "$SD" engine add "$V32" --name v32 >>"$RES/cli.log" 2>&1 && PROFILES="$PROFILES v32"
-  run env "${cuda[@]}" XDG_CONFIG_HOME="$MG/cfg-$ROLE" "$CAPYCTL" --state-dir "$SD" engine add "$S22" --name s22 >>"$RES/cli.log" 2>&1 && PROFILES="$PROFILES s22"
+  run env "${cuda[@]}" XDG_CONFIG_HOME="$MG/cfg-$ROLE" "$KEYSTONE" --state-dir "$SD" engine add "$V32" --name v32 >>"$RES/cli.log" 2>&1 && PROFILES="$PROFILES v32"
+  run env "${cuda[@]}" XDG_CONFIG_HOME="$MG/cfg-$ROLE" "$KEYSTONE" --state-dir "$SD" engine add "$S22" --name s22 >>"$RES/cli.log" 2>&1 && PROFILES="$PROFILES s22"
   c engine add "$LCBIN" --name lc >>"$RES/cli.log" 2>&1 && PROFILES="$PROFILES lc"
   [ "$PLAN" = 1 ] || c engine list >>"$RES/cli.log" 2>&1
 }
@@ -548,7 +548,7 @@ PY
     api=$("${HELPER[@]}" owned "$DB" "$n" --role api | python3 -c 'import json,sys; print(json.loads(sys.stdin.readline())["pid"])')
     if "${HELPER[@]}" fit-replay --pid "$api" --log "$RES/$row-fit-replay.log" \
       --receipt "$RES/$row-fit-replay.json" env XDG_CONFIG_HOME="$MG/cfg-$ROLE" \
-      "$CAPYCTL" --state-dir "$SD" stop deployment "$n"; then
+      "$KEYSTONE" --state-dir "$SD" stop deployment "$n"; then
       "${HELPER[@]}" fit "$RES/$row-fit-replay.log" >"$RES/$row-fit.txt"
       if r=$("${HELPER[@]}" fit-check "$RES/$row-fit.txt" "$RES/$row-charge.json"); then
         result "$row" fit pass "$r; separate diagnostic replay, only verbosity changed; see $row-fit-replay.json"
@@ -629,15 +629,15 @@ rank_hang() { # name label
 # MG9: throughput through the router against a hand launch with the same arguments.
 bench_pair() { # name engine label
   local n=$1 e=$2 l=$3 log args uuids port=18799 hp
-  check MG9 "$l" "router tokens/s within 10 % of the same build launched by hand with CapyCTL's rendered arguments and environment, at C1, C4, C8 x 256 tokens x 3 rounds"
+  check MG9 "$l" "router tokens/s within 10 % of the same build launched by hand with Keystone's rendered arguments and environment, at C1, C4, C8 x 256 tokens x 3 rounds"
   startd "$n" || { result MG9 "$l" fail "start failed"; return; }
   for cc in 1 4 8; do
-    run "${HELPER[@]}" bench --cred "$CRED" --endpoint "$EP" --model "$n" --concurrency "$cc" --tokens 256 --rounds 3 --out "$RES/mg9-$l-capyctl-c$cc.json" >>"$RES/cli.log"
+    run "${HELPER[@]}" bench --cred "$CRED" --endpoint "$EP" --model "$n" --concurrency "$cc" --tokens 256 --rounds 3 --out "$RES/mg9-$l-keystone-c$cc.json" >>"$RES/cli.log"
   done
   if [ "$PLAN" = 0 ]; then
     log=$(find "$SD/logs" -type f -name '*.log' -newer "$RES/start-$n.out" -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2-)
     [ -n "$log" ] || log=$(find "$SD/logs" -type f -name '*.log' -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2-)
-    # vLLM logs no `non-default args` under CapyCTL: its API process's argv,
+    # vLLM logs no `non-default args` under Keystone: its API process's argv,
     # Parse the live API argv without ever persisting its raw secret-bearing bytes.
     local api
     api=$("${HELPER[@]}" owned "$DB" "$n" --role api 2>/dev/null | head -1 | python3 -c 'import json,sys; print(json.loads(sys.stdin.read() or "{}").get("pid",""))')
@@ -646,13 +646,13 @@ bench_pair() { # name engine label
   fi
   stopd "$n"
   if [ "$PLAN" = 0 ] && [ "$(tr -d ' \n' <"$RES/mg9-$l-args.json")" = "{}" ]; then
-    result MG9 "$l" fail "no record of the engine's arguments under CapyCTL (log or argv); nothing launched by hand"
+    result MG9 "$l" fail "no record of the engine's arguments under Keystone (log or argv); nothing launched by hand"
     return
   fi
   if [ "$PLAN" = 1 ]; then uuids='<uuid of gpu0>,<uuid of gpu1>'; else
     uuids=$(nvidia-smi --query-gpu=uuid --format=csv,noheader | head -2 | paste -sd,)
   fi
-  # The loopback pin CapyCTL renders for every single-host launch (runtime/loopback_rendezvous.py),
+  # The loopback pin Keystone renders for every single-host launch (runtime/loopback_rendezvous.py),
   # and the toolchain part of its engine environment: the engine's bin and the
   # profile's <cuda_home>/bin on PATH, CUDA_HOME (adapters' engine_env.rs).
   local envs=(CUDA_VISIBLE_DEVICES="$uuids" NCCL_SOCKET_IFNAME=lo GLOO_SOCKET_IFNAME=lo VLLM_HOST_IP=127.0.0.1 HF_HUB_OFFLINE=1)
@@ -694,7 +694,7 @@ res, label = sys.argv[1:3]
 parts, ok = [], True
 for c in (1, 4, 8):
     try:
-        router = json.load(open(f"{res}/mg9-{label}-capyctl-c{c}.json"))
+        router = json.load(open(f"{res}/mg9-{label}-keystone-c{c}.json"))
         direct = json.load(open(f"{res}/mg9-{label}-hand-c{c}.json"))
         if any(r["ok"] != r["requests"] or r["requests"] != c * 3 for r in (router, direct)):
             raise ValueError("benchmark requests failed")
@@ -710,7 +710,7 @@ PY
     result MG9 "$l" "${r%%$'\t'*}" "${r#*$'\t'}"
   fi
 }
-# The hand launches: the engine's own arguments as CapyCTL's launch recorded them.
+# The hand launches: the engine's own arguments as Keystone's launch recorded them.
 HAND_VLLM='
 import json, os, sys
 model, port, args = sys.argv[1], sys.argv[2], json.load(open(sys.argv[3]))
@@ -798,7 +798,7 @@ refusal() { # row part file expected-code expected-exit: refused at deploy, or a
 # ---------------------------------------------------------------------------
 bandwidth() {
   want BW MG1 MG2 MG4 MG5 MG6 MG7 MG8 MG9 MG10 MG13 MG14 || return 0
-  phase "download bandwidth test: $Q30_REPO and $Q4_REPO from Hugging Face through CapyCTL into $SOURCES"
+  phase "download bandwidth test: $Q30_REPO and $Q4_REPO from Hugging Face through Keystone into $SOURCES"
   dep bw-q30 v32 "$(q30)" "residency: restart_only"
   dep bw-q4 v32 "$(q4)" "residency: restart_only"
   local s0 s1 bytes st
@@ -828,7 +828,7 @@ bandwidth() {
 rows_shipped() {
   want BW MG1 MG2 MG3 MG4 MG5 MG6 MG7 MG8 MG9 MG10 MG11 MG12 MG13 MG14 || return 0
   phase "role s1: the shipped build, serving and failure checks"
-  role_up s1 capyctl || { say "role s1 did not start"; return; }
+  role_up s1 keystone || { say "role s1 did not start"; return; }
   profiles
   bandwidth
 
@@ -896,7 +896,7 @@ rows_qualify() {
       --set host.resource_policy.memory.system.free_reserve=20%
     )
   fi
-  role_up s2 capyctl "${host_weights_budget[@]}" || { say "role s2 did not start"; return; }
+  role_up s2 keystone "${host_weights_budget[@]}" || { say "role s2 did not start"; return; }
   profiles
   if want MG4; then
     phase "MG4 vLLM TP 2 deep"
@@ -1066,11 +1066,11 @@ latest_args() { # engine deployment: log plus live API argv, never raw keys
 rows_enrolled() {
   want MG11 || return 0
   phase "MG11 enrolled host: server, host (this build) and an older host ($OLD_TAG) on loopback"
-  if [ "$PLAN" = 0 ] && [ ! -x "$BIN/capyctl-old" ]; then skip MG11 old "no $OLD_TAG build"; fi
+  if [ "$PLAN" = 0 ] && [ ! -x "$BIN/keystone-old" ]; then skip MG11 old "no $OLD_TAG build"; fi
   local srv=$STATE/srv h1=$STATE/h1 h0=$STATE/h0 r out rc
-  ROLE=srv SD=$srv CAPYCTL=$BIN/capyctl CRED=$srv/identity/server-credentials.json DB=$srv/srv.sqlite3
+  ROLE=srv SD=$srv KEYSTONE=$BIN/keystone CRED=$srv/identity/server-credentials.json DB=$srv/srv.sqlite3
   run mkdir -m 700 -p "$srv" "$h1" "$h0" "$MG/cfg-srv"
-  run env CAPYCTL_STATE_DIR="$srv" "$CAPYCTL" init server --output "$srv/init.json"
+  run env KEYSTONE_STATE_DIR="$srv" "$KEYSTONE" init server --output "$srv/init.json"
   run python3 - "$srv/init.json" "$srv/server.yaml" "$PORT" "$MPORT" <<'PY'
 import json, os, sys
 init, path, infer, mgmt = sys.argv[1:5]
@@ -1084,16 +1084,16 @@ fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w") as handle:
     json.dump(doc, handle, indent=2)
 PY
-  if [ "$PLAN" = 1 ]; then show "\$ setsid capyctl start server --config $srv/server.yaml &"; else
-    setsid nohup "$CAPYCTL" start server --config "$srv/server.yaml" >"$RES/role-srv.log" 2>&1 </dev/null 9>&- &
+  if [ "$PLAN" = 1 ]; then show "\$ setsid keystone start server --config $srv/server.yaml &"; else
+    setsid nohup "$KEYSTONE" start server --config "$srv/server.yaml" >"$RES/role-srv.log" 2>&1 </dev/null 9>&- &
     echo $! >"$ATTEMPT/srv.pid"
     sleep 10
   fi
   enroll_host() { # name dir binary ingress-port
     local name=$1 dir=$2 bin=$3 iport=$4
-    run "$CAPYCTL" invite host "$name" --config "$srv/server.yaml" --output "$dir/$name.join"
+    run "$KEYSTONE" invite host "$name" --config "$srv/server.yaml" --output "$dir/$name.join"
     run chmod 600 "$dir/$name.join"
-    run env CAPYCTL_STATE_DIR="$dir/state" XDG_CONFIG_HOME="$dir/cfg" "$bin" init host --output "$dir/host.yaml"
+    run env KEYSTONE_STATE_DIR="$dir/state" XDG_CONFIG_HOME="$dir/cfg" "$bin" init host --output "$dir/host.yaml"
     run python3 - "$dir/host.yaml" "$name" "$iport" <<'PY'
 import sys, re
 path, name, port = sys.argv[1:4]
@@ -1112,8 +1112,8 @@ PY
     [ -z "$(cuda_dir)" ] || cuda=(CUDA_HOME="$(cuda_dir)")
     run env "${cuda[@]}" XDG_CONFIG_HOME="$dir/cfg" "$bin" engine add "$V32" --name v32 --config "$dir/host.yaml"
   }
-  enroll_host mg-new "$h1" "$BIN/capyctl" 18749
-  [ -x "$BIN/capyctl-old" ] || [ "$PLAN" = 1 ] && enroll_host mg-old "$h0" "$BIN/capyctl-old" 18750
+  enroll_host mg-new "$h1" "$BIN/keystone" 18749
+  [ -x "$BIN/keystone-old" ] || [ "$PLAN" = 1 ] && enroll_host mg-old "$h0" "$BIN/keystone-old" 18750
   pause 20
   dep mg11-new v32 "$(q30)" "host: mg-new
 topology: {tensor_parallel: 2}
@@ -1229,7 +1229,7 @@ case $cmd in
     trap 'exit 143' TERM HUP
     trap 'exit 130' INT
     if [ "${SKIP_SETUP:-0}" = 1 ]; then
-      [ "$(cat "$MG/build-commit" 2>/dev/null)" = "${CAPYCTL_COMMIT:-unknown}" ] ||
+      [ "$(cat "$MG/build-commit" 2>/dev/null)" = "${KEYSTONE_COMMIT:-unknown}" ] ||
         { say "SETUP_FAILED: --skip-setup build commit mismatch"; exit 3; }
       cp "$MG/build-versions.txt" "$RES/versions.txt" || exit 3
     else

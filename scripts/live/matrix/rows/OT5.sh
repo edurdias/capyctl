@@ -16,9 +16,9 @@
 #      --otlp-service-name sglang` and OTEL_EXPORTER_OTLP_TRACES_PROTOCOL,
 #      SGLANG_TRACE_LEVEL=1 (no SGLANG_TRACE_ASYNC); llama-server neither.
 #   c  spans-ot5.json, per request with a sampled caller traceparent: vLLM's
-#      `llm_request` span and SGLang's request span have `capyctl.forward` as
-#      parent; on SGLang `gen_ai.request.id` equals `capyctl.request_id`.
-#   d  llama.cpp: CapyCTL's spans only, no engine span in its requests' traces
+#      `llm_request` span and SGLang's request span have `keystone.forward` as
+#      parent; on SGLang `gen_ai.request.id` equals `keystone.request_id`.
+#   d  llama.cpp: Keystone's spans only, no engine span in its requests' traces
 #      (the header it would have received is not observable on the host; its
 #      absence is shown by the status reason and by llama-server exporting
 #      nothing).
@@ -31,9 +31,9 @@ ot5_serve() { # ot5_serve <host> <name> <kind>
   step "deploy-$d" ot_deploy "$host" "$d" || rc=1
   step "status-$d" ot_status "$host" "$d" || rc=1
   step "procs-$d" ot_procs "$host" "$d" || rc=1
-  step "collected-$d" ot_req "$host" --route "$d" --traceparent sampled --tracestate capyctl=ot5 \
+  step "collected-$d" ot_req "$host" --route "$d" --traceparent sampled --tracestate keystone=ot5 \
     --label "ot5-$d-collected" --expect 42 || rc=1
-  step "stream-$d" ot_req "$host" --route "$d" --stream --traceparent sampled --tracestate capyctl=ot5 \
+  step "stream-$d" ot_req "$host" --route "$d" --stream --traceparent sampled --tracestate keystone=ot5 \
     --label "ot5-$d-stream" --expect 42 || rc=1
   step "untraced-$d" ot_req "$host" --route "$d" --label "ot5-$d-none" --expect 42 || rc=1
   step "export-wait-$d" ot_export_wait

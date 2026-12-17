@@ -101,7 +101,7 @@ describe('lifecycle actions', () => {
     expect(document.querySelector('.why')?.textContent).toBe('The model’s engine is still being cleaned up.');
   });
 
-  // SPEC R16, R18 (plan KTD16; crates/capyctl-cli/src/client/delete.rs)
+  // SPEC R16, R18 (plan KTD16; crates/keystone-cli/src/client/delete.rs)
   it('reads Stop and delete on a ready model, and deletes only after the stop settles on the event stream', async () => {
     const ready = deployment({
       actions: [
@@ -306,7 +306,7 @@ describe('lifecycle actions', () => {
     await open('/');
     button('Park').click();
     await tick();
-    expect(document.body.textContent).toContain('CapyCTL did not answer in time.');
+    expect(document.body.textContent).toContain('Keystone did not answer in time.');
 
     button('Retry').click();
     await tick();

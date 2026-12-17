@@ -25,7 +25,7 @@ class RefusalCompletionTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.home = Path(temporary.name)
-        self.root = self.home / 'capyctl-v020'
+        self.root = self.home / 'keystone-v020'
         self.marker = self.home / 'LIVE-SESSION-IN-USE.txt'
         tools = self.home / 'fakebin'
         tools.mkdir()

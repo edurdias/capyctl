@@ -8,17 +8,17 @@
 #
 # Expected (spans-ot4.json and its short summary):
 #   a  cold start: ot4-v deployed, started and asked at once; the request's
-#      `capyctl.activation_wait` links to an activation trace with
-#      `capyctl.launch`, `capyctl.readiness`.
+#      `keystone.activation_wait` links to an activation trace with
+#      `keystone.launch`, `keystone.readiness`.
 #   b  wake: ot4-v parked, then asked: the activation (kind `wake`) shows
-#      `capyctl.wake`, `capyctl.readiness` and `capyctl.canary`.
+#      `keystone.wake`, `keystone.readiness` and `keystone.canary`.
 #   c  switch: ot4-s deployed and started without room, then asked: its
-#      activation shows the victim's (ot4-v) `capyctl.drain` and
-#      `capyctl.release`, then `capyctl.reserve` and `capyctl.launch`; a
+#      activation shows the victim's (ot4-v) `keystone.drain` and
+#      `keystone.release`, then `keystone.reserve` and `keystone.launch`; a
 #      request back to ot4-v switches again.
 #   d  for each of these requests, `timing_vs_spans`: the span durations of
-#      `capyctl.activation_wait`, `capyctl.queue_wait` and `capyctl.request`
-#      against the answer's x-capyctl-timing `activation_wait_ms`,
+#      `keystone.activation_wait`, `keystone.queue_wait` and `keystone.request`
+#      against the answer's x-keystone-timing `activation_wait_ms`,
 #      `queue_wait_ms` and `total_ms` (within a millisecond per phase).
 #   e  activation traces are present whatever the ratio: the role runs at the
 #      default 1.0 here; T48 covers ratio 0.

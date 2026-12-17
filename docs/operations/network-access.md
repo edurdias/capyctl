@@ -1,13 +1,13 @@
 # Reaching inference from other machines
 
-CapyCTL's inference endpoint is the OpenAI-compatible API that clients send
+Keystone's inference endpoint is the OpenAI-compatible API that clients send
 requests to. From 0.1.0 it listens on every interface of the machine and
 requires an API key, so a laptop, a phone or a Tailscale peer can use the models
 on your GPU machine without extra software. This page explains where the key is,
 how to narrow who can connect, and how to put the endpoint on the internet
 safely.
 
-Everything here applies to `capyctl start standalone` and `capyctl start server`. A
+Everything here applies to `keystone start standalone` and `keystone start server`. A
 host role has no inference listener of its own; the server forwards to it over
 its private ingress.
 
@@ -22,18 +22,18 @@ its private ingress.
 
 The initial key lives in an owner-only file under the role's state directory.
 
-Standalone (the state root is `~/.local/state/capyctl` unless `--state-dir` or
-`CAPYCTL_STATE_DIR` names another; the packaged system unit uses
-`/var/lib/capyctl/standalone`):
+Standalone (the state root is `~/.local/state/keystone` unless `--state-dir` or
+`KEYSTONE_STATE_DIR` names another; the packaged system unit uses
+`/var/lib/keystone/standalone`):
 
 ```bash
-grep '^api_key:' ~/.local/state/capyctl/identity/credentials
+grep '^api_key:' ~/.local/state/keystone/identity/credentials
 ```
 
-Server (created by `capyctl init server` in the document's `identity_dir`):
+Server (created by `keystone init server` in the document's `identity_dir`):
 
 ```bash
-sudo -u capyctl python3 -c 'import json; print(json.load(open("/var/lib/capyctl/server/identity/server-credentials.json"))["api_key"])'
+sudo -u keystone python3 -c 'import json; print(json.load(open("/var/lib/keystone/server/identity/server-credentials.json"))["api_key"])'
 ```
 
 I create keys over loopback or an encrypted connection: the creation response contains the secret. I transfer the key to its client over an encrypted path. On the client I read it without echoing it or putting it in shell history:
@@ -49,7 +49,7 @@ request without the key, or with a wrong one, is answered `401`.
 
 The address follows the usual settings rule (see the
 [settings reference](configuration.md#listeners)): `--listen` for one run, then
-`CAPYCTL_INFERENCE_ADDR`, then `listeners.inference.bind` in the document
+`KEYSTONE_INFERENCE_ADDR`, then `listeners.inference.bind` in the document
 (`server.listeners.inference.bind` in a standalone document), then
 `0.0.0.0:8443`. IPv6 is accepted (`[::]:8443`).
 
@@ -59,7 +59,7 @@ On the server or standalone machine, I give each client a separate key. A role
 holds at most 16 active keys, the original one included:
 
 ```bash
-capyctl inference keys create notebook
+keystone inference keys create notebook
 ```
 
 ```text
@@ -76,7 +76,7 @@ Inference key created
 The original key stays in the list as `default`:
 
 ```bash
-capyctl inference keys list
+keystone inference keys list
 ```
 
 ```text
@@ -101,7 +101,7 @@ printf 'Authorization: Bearer %s\n' "$KEY" | curl -s -w '\n%{http_code}\n' -H @-
 To remove a client's access I revoke its key by name or ID:
 
 ```bash
-capyctl inference keys revoke notebook
+keystone inference keys revoke notebook
 ```
 
 ```text
@@ -123,8 +123,8 @@ The scripted form of `create` writes the secret to a new private file and prints
 only metadata:
 
 ```bash
-install -d -m 0700 "$HOME/.capyctl-keys"
-capyctl inference keys create laptop --key-file "$HOME/.capyctl-keys/laptop.key" --json
+install -d -m 0700 "$HOME/.keystone-keys"
+keystone inference keys create laptop --key-file "$HOME/.keystone-keys/laptop.key" --json
 ```
 
 ```text
@@ -146,7 +146,7 @@ there. Binding to the machine's tailnet address keeps the endpoint off the LAN
 and every other interface:
 
 ```bash
-capyctl start standalone --listen "$(tailscale ip -4):8443"
+keystone start standalone --listen "$(tailscale ip -4):8443"
 ```
 
 To keep it, state the same address in the document instead:
@@ -180,19 +180,19 @@ connect, the key decides who can use the models.
 To serve only programs on the GPU machine itself, as releases before 0.1.0 did:
 
 ```bash
-capyctl start standalone --listen 127.0.0.1:8443
+keystone start standalone --listen 127.0.0.1:8443
 ```
 
 or set `listeners.inference.bind: "127.0.0.1:8443"` in the document. The
-`CAPYCTL_INFERENCE_ADDR` variable does the same for a service unit
-(`/etc/capyctl/standalone.env` or `server.env`).
+`KEYSTONE_INFERENCE_ADDR` variable does the same for a service unit
+(`/etc/keystone/standalone.env` or `server.env`).
 
 ## Turning the key off
 
 There are three ways, highest precedence first:
 
 - `--no-inference-auth` for one run;
-- `CAPYCTL_INFERENCE_AUTH=none` in the environment (`api_key` turns it back on);
+- `KEYSTONE_INFERENCE_AUTH=none` in the environment (`api_key` turns it back on);
 - `listeners.inference.authentication: none` in the document
   (`server.listeners.inference.authentication` in standalone).
 
@@ -205,7 +205,7 @@ Inference keys are inactive. Anyone who can reach this address can use your mode
 Set listeners.inference.authentication: api_key, or bind to 127.0.0.1 or a Tailscale address with --listen.
 ```
 
-and `capyctl status` shows `inference: unauthenticated on 0.0.0.0:8443`. On a
+and `keystone status` shows `inference: unauthenticated on 0.0.0.0:8443`. On a
 loopback address nothing is printed.
 
 Do not turn the key off beyond loopback. Anyone who can reach the address can
@@ -218,16 +218,16 @@ fallback key: if the credentials file cannot be read, the role refuses to start.
 With [tracing](configuration.md#tracing) on, the router reads a caller's
 `traceparent` and `tracestate` only after the API key is accepted. A request
 that fails authentication gets no span, and its trace headers are not read,
-so a client without the key cannot make CapyCTL record or export anything.
+so a client without the key cannot make Keystone record or export anything.
 With the key off, no caller is authenticated. Anyone who can reach
 the address can choose whether its requests are sampled, and so add spans to
-your collector's load, up to CapyCTL's bounded queue. Trace headers never
-reach an engine from the network: CapyCTL replaces them with its own, and
+your collector's load, up to Keystone's bounded queue. Trace headers never
+reach an engine from the network: Keystone replaces them with its own, and
 sends them only to a launch with engine tracing.
 
 ## Internet exposure through a TLS reverse proxy
 
-CapyCTL does not terminate TLS. To reach the endpoint from the internet, keep CapyCTL
+Keystone does not terminate TLS. To reach the endpoint from the internet, keep Keystone
 on `127.0.0.1:8443` (or on the tailnet address, with the proxy on another
 tailnet machine) and put a TLS reverse proxy in front of it. With Caddy, which
 obtains and renews the certificate itself:
@@ -253,8 +253,8 @@ off the machine. One setting does that, in any of these forms:
 - `remote: true` on the management listener in the document
   (`listeners.management.remote` on a server,
   `server.listeners.management.remote` in a standalone document);
-- `--management-remote` on `capyctl start standalone` or `capyctl start server`;
-- `CAPYCTL_MANAGEMENT_REMOTE=true` in the environment (`false` turns it off
+- `--management-remote` on `keystone start standalone` or `keystone start server`;
+- `KEYSTONE_MANAGEMENT_REMOTE=true` in the environment (`false` turns it off
   for that run).
 
 Without it, a non-loopback management address is refused at start, as before.
@@ -270,7 +270,7 @@ server:
       remote: true
 ```
 
-The UI is plain HTTP and CapyCTL prints no warning about it: the network
+The UI is plain HTTP and Keystone prints no warning about it: the network
 provides the protection. In the tailnet policy file, allow only your own
 devices to reach port 7443, as for [inference](#narrow-to-a-tailscale-address).
 
@@ -283,7 +283,7 @@ loopback.
 
 ### Sign-in links and `public_address`
 
-`capyctl open ui` prints a sign-in link for the address a browser should use:
+`keystone open ui` prints a sign-in link for the address a browser should use:
 `--address <origin>` if given, else `public_address`, else the bind address
 when it is a specific one. Set `public_address` to an origin (scheme, host
 and port, no path) when the browser reaches the UI at another name than the
@@ -305,7 +305,7 @@ origin_refused`.
 ### HTTPS with `tailscale serve`
 
 `tailscale serve` gives the UI an HTTPS name on your tailnet with a
-certificate, while CapyCTL stays on loopback. No `remote` is needed; name the
+certificate, while Keystone stays on loopback. No `remote` is needed; name the
 HTTPS origin in `public_address`:
 
 ```yaml
@@ -324,14 +324,14 @@ Sign-in links then use the HTTPS name. Requests through `tailscale serve`
 carry `X-Forwarded-For`, so they are accepted only with a browser session,
 never with the admin token.
 
-### When Tailscale starts after CapyCTL
+### When Tailscale starts after Keystone
 
 A role whose management `bind` names the Tailscale address fails to start
 when that address does not exist yet, as at boot when `tailscaled` comes up
-after CapyCTL; the listener cannot bind, like any listener. Either bind
+after Keystone; the listener cannot bind, like any listener. Either bind
 `0.0.0.0:7443` (with `remote: true`) and limit who can reach the port with the
 tailnet policy or a firewall, or order the role's service after Tailscale with
-a drop-in (`systemctl edit capyctl-standalone`):
+a drop-in (`systemctl edit keystone-standalone`):
 
 ```ini
 [Unit]
@@ -347,7 +347,7 @@ After=tailscaled.service
   `tailscale serve` for HTTPS.
 - **Custom engines from any session.** Anyone holding a signed-in browser who
   can reach the address can add a custom engine, which runs any program as the
-  CapyCTL user. The tailnet policy or your LAN is the only boundary. On a
+  Keystone user. The tailnet policy or your LAN is the only boundary. On a
   server, that reaches every enrolled host.
 - **A session is as strong as the admin token.** Revoking it does not undo
   what it ran.
@@ -358,11 +358,11 @@ After=tailscaled.service
 ## Outbound model-hub access
 
 Listener settings control inbound traffic, not whether an engine can contact
-the model hub. CapyCTL starts every engine with its model-hub offline switches
+the model hub. Keystone starts every engine with its model-hub offline switches
 pinned (`HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` for vLLM, SGLang,
 Python TensorFold and custom engines; `HF_HUB_OFFLINE=1` for native TensorFold;
 `--offline` for llama.cpp). Neither setting blocks arbitrary network traffic or
-changes how CapyCTL downloads a declared remote source. See the
+changes how Keystone downloads a declared remote source. See the
 [per-engine offline rules](configuration.md#offline-model-loading).
 
 ## What is never exposed
@@ -374,7 +374,7 @@ changes how CapyCTL downloads a declared remote source. See the
   signed-in browser is accepted from elsewhere. A server's
   bootstrap and control listeners keep mutual TLS for enrolled hosts.
 - **Engines.** Every engine listens on loopback ports only. vLLM and SGLang
-  each get a key generated for that launch and checked by CapyCTL's guard;
+  each get a key generated for that launch and checked by Keystone's guard;
   TensorFold has no key. The router
   is the only path from the network to an engine, and it forwards only the
   allowlisted inference routes: `POST /v1/chat/completions`,
@@ -420,7 +420,7 @@ members also talk to each other on ports that have no authentication:
 
 - the rendezvous port on the head, from `--rendezvous-ports` (default
   `25000-25099`), on every interface;
-- the engine's own ports, which CapyCTL does not choose: the gloo ports of the
+- the engine's own ports, which Keystone does not choose: the gloo ports of the
   CPU process group on each member, vLLM's broadcast queue port, an extra port
   TensorFold opens on rank 0, for SGLang with DP attention `P+1` to `P+6` and
   `P+13` from the rendezvous port `P` plus one kernel-picked port per DP rank,
@@ -432,7 +432,7 @@ per-launch keys inside that process; at the least they can disturb or crash
 the group. This holds on every network the machines are on, including a
 wireless or overlay network such as a tailnet.
 
-CapyCTL checks no firewall. Keep group machines on a private direct link, and
+Keystone checks no firewall. Keep group machines on a private direct link, and
 block the ports above on every other interface. Status marks every group
 `peer transport unauthenticated` (`"peer_transport": "unauthenticated"` in
 JSON). Each listener, the address it binds and example firewall rules:
@@ -440,7 +440,7 @@ JSON). Each listener, the address it binds and example firewall rules:
 
 ## Upgrading from an earlier release
 
-CapyCTL never rewrites your configuration. A document an earlier release
+Keystone never rewrites your configuration. A document an earlier release
 generated keeps its `127.0.0.1:8443` inference bind, so inference stays on the
 machine until you change it. To serve the network, set the bind to
 `0.0.0.0:8443` (or the machine's Tailscale address) or start with

@@ -16,12 +16,12 @@
 </span>
 
 <style>
-  .badge { display: inline-flex; align-items: center; gap: 0.375rem; padding: 0.2rem 0.5rem; border-radius: 999px; font-size: 0.75rem; white-space: nowrap; color: var(--capyctl-muted); background: color-mix(in srgb, currentColor 9%, transparent); }
+  .badge { display: inline-flex; align-items: center; gap: 0.375rem; padding: 0.2rem 0.5rem; border-radius: 999px; font-size: 0.75rem; white-space: nowrap; color: var(--keystone-muted); background: color-mix(in srgb, currentColor 9%, transparent); }
   .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
   .ready { color: var(--state-ready); }
   .starting { color: var(--state-starting); }
   .stopping, .parking, .checking { color: var(--state-changing); }
-  .failed { color: var(--capyctl-danger); }
+  .failed { color: var(--keystone-danger); }
   .pending { color: var(--state-starting); }
   small { font: inherit; }
 </style>

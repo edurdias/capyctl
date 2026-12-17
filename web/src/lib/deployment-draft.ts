@@ -168,5 +168,5 @@ export function hasComments(text: string): boolean {
 }
 
 // What the accepted-source read writes in place of a secret
-// (crates/capyctl-management/src/configuration.rs `REDACTED`).
+// (crates/keystone-management/src/configuration.rs `REDACTED`).
 export const REDACTED = '[redacted]';

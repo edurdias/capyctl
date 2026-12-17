@@ -12,10 +12,10 @@ default address that is `http://127.0.0.1:7443/ui/`, on the machine itself.
 ## Sign in
 
 Each browser signs in once, with a one-time link the CLI prints on the machine
-running CapyCTL:
+running Keystone:
 
 ```bash
-capyctl open ui
+keystone open ui
 ```
 
 It prints a sign-in link, `<address>/ui/sign-in#t=<token>`, and a QR code
@@ -34,7 +34,7 @@ To use a different browser-facing address for one link, give its full origin,
 including `http://` or `https://` and no path:
 
 ```bash
-capyctl open ui --address http://100.64.0.21:7443
+keystone open ui --address http://100.64.0.21:7443
 ```
 
 This changes the link, not the listener; off-box access still needs the setting
@@ -42,11 +42,11 @@ below. For scripts, JSON prints the URL and its expiry (`expires_at_ms`, Unix
 milliseconds), without a QR code:
 
 ```bash
-capyctl open ui --format json
+keystone open ui --format json
 ```
 
 A browser that is not signed in, or whose session was revoked, shows a page
-telling you to run `capyctl open ui`.
+telling you to run `keystone open ui`.
 
 A browser stays signed in until you sign it out or revoke it, across restarts
 of the role. Signing in with a browser gives it everything the admin token
@@ -94,16 +94,16 @@ Playground, and More for the rest.
 
 Under a GPU's **Other use**, hosts with the optional `outside_gpu_processes`
 capability list outside holders by name (or `process` when hidden), PID and
-GiB. Another installation is marked **another CapyCTL** with its state
+GiB. Another installation is marked **another Keystone** with its state
 directory, or `unknown`. Up to 16 holders appear, largest first; **and N more**
 gives the count and summed GiB of the rest. No list means the reading is
 unavailable or has no rows, not proof that outside use is zero. Driver and
 other overhead can make the list differ from the Other use total.
 
 This is read-only information, not a control for stopping another process.
-Collection excludes this CapyCTL's descendants, bounds names to 64 characters
+Collection excludes this Keystone's descendants, bounds names to 64 characters
 and state directories to 512 bytes, never reads environments, and does not
-expose command arguments other than another CapyCTL's state directory.
+expose command arguments other than another Keystone's state directory.
 Process names and state-directory paths are visible to signed-in browsers.
 
 The UI acts through the same management API as the CLI, so everything it does
@@ -111,9 +111,9 @@ is recorded and refused in the same way.
 
 Engine additions and removals write `engines.yaml` or `custom-engines.yaml`
 in the host or standalone role's state directory, using the same lock and
-atomic write as `capyctl engine add` and `capyctl engine remove`. With packaged
-services, `/etc/capyctl` stays read-only; the writable state directories are
-`/var/lib/capyctl/host` and `/var/lib/capyctl/standalone`.
+atomic write as `keystone engine add` and `keystone engine remove`. With packaged
+services, `/etc/keystone` stays read-only; the writable state directories are
+`/var/lib/keystone/host` and `/var/lib/keystone/standalone`.
 
 ## Use it from another device
 
@@ -132,13 +132,13 @@ server:
 or for one run:
 
 ```bash
-capyctl start standalone --management-remote --management-listen "$(tailscale ip -4):7443"
+keystone start standalone --management-remote --management-listen "$(tailscale ip -4):7443"
 ```
 
 The UI is plain HTTP. Use it over Tailscale or a network you trust, and read
 [Web UI off the machine](../operations/network-access.md#web-ui-off-the-machine)
 before you turn it on: anyone with a signed-in browser who can reach the address
-can run any program on your machines as the CapyCTL user, through a custom
+can run any program on your machines as the Keystone user, through a custom
 engine.
 
 The admin token never leaves the machine: from another device, a signed-in

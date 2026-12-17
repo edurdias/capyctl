@@ -1,7 +1,7 @@
-# capyctl deployment with two instances spread over two hosts. Each instance is a
+# keystone deployment with two instances spread over two hosts. Each instance is a
 # whole engine on one host. To run one engine across hosts, see
 # deployment-multinode.yaml (a group, docs/guide/several-machines.md).
-# Parsed by the product: `capyctl validate config --file docs/examples/deployment-spread.yaml
+# Parsed by the product: `keystone validate config --file docs/examples/deployment-spread.yaml
 # --host docs/examples/host.yaml` also resolves it against that host.
 # An illustration of the schema, not a tested engine recipe.
 schema_version: 1

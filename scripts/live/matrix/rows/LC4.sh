@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # LC4 (ADR 0029, design note "Testing") on a GB10 lab host: a llama.cpp
 # deployment and a vLLM deployment switch under memory pressure, in one
-# standalone role with both engines (CAPYCTL_LLAMACPP_BIN and CAPYCTL_VLLM_BIN,
+# standalone role with both engines (KEYSTONE_LLAMACPP_BIN and KEYSTONE_VLLM_BIN,
 # the host's owner-approved vLLM 0.30.0 environment):
 #   run_row.sh LC4 --no-e0 -- a [managed limit, default 40GiB]
 #
@@ -78,7 +78,7 @@ row_main() {
   host=$(resolve_host "${1:-a}") || return 1
   limit_bytes=$(python3 -c 'import sys; v=sys.argv[1]; print(int(v[:-3]) << 30 if v.endswith("GiB") else int(v))' "$limit")
   lc_begin "$host" vllm || return 1
-  step start lc_start "$host" "CAPYCTL_VLLM_BIN=$(vllm_venv "$host")/bin/vllm" -- \
+  step start lc_start "$host" "KEYSTONE_VLLM_BIN=$(vllm_venv "$host")/bin/vllm" -- \
     --set "host.resource_policy.memory.system.managed_limit=$limit" || rc=1
   step engine-list lc "$host" engine list --format json || rc=1
   step sampler lc_sampler_start "$host" lc4

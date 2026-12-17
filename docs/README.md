@@ -1,19 +1,19 @@
-# capyctl documentation
+# keystone documentation
 
-This directory holds the user documentation for capyctl 0.1.8 and the design and
+This directory holds the user documentation for keystone 0.1.8 and the design and
 process records its contributors work from. The project overview and
 quickstart are in the repository [`README.md`](../README.md).
 
-## Using capyctl
+## Using keystone
 
 | Document | Contents |
 |---|---|
 | [`guide/index.md`](guide/index.md) | The user guide, also published on the website: install, one machine and several, adding engines (custom engines included), deploying, requests (request IDs and metrics included), parking and switching. |
 | [`operations/install.md`](operations/install.md) | Release assets and `install.sh`, systemd units per role, file locations, restart versus drain, exit codes, discrete NVIDIA GPUs, running in a container, upgrade (including to 0.1.0) and rollback. |
-| [`operations/configuration.md`](operations/configuration.md) | Every setting with its YAML field, flag and environment variable, `--set` and `capyctl config show`. |
+| [`operations/configuration.md`](operations/configuration.md) | Every setting with its YAML field, flag and environment variable, `--set` and `keystone config show`. |
 | [`operations/network-access.md`](operations/network-access.md) | Reaching the inference endpoint from other machines: the API key, narrowing to loopback or a Tailscale address, turning the key off, a TLS reverse proxy. |
-| [`operations/data-retention.md`](operations/data-retention.md) | What CapyCTL keeps about requests, where and for how long, and how to keep engine logs in memory only. |
-| [`guide/controller.md`](guide/controller.md) | Driving CapyCTL from a program through the management API: the admin token, the snapshot, creating, replacing and starting deployments, idempotency keys, revisions, events, request IDs and which errors to retry. |
+| [`operations/data-retention.md`](operations/data-retention.md) | What Keystone keeps about requests, where and for how long, and how to keep engine logs in memory only. |
+| [`guide/controller.md`](guide/controller.md) | Driving Keystone from a program through the management API: the admin token, the snapshot, creating, replacing and starting deployments, idempotency keys, revisions, events, request IDs and which errors to retry. |
 | [`operations/release-notes-0.1.0.md`](operations/release-notes-0.1.0.md) | Release notes for 0.1.0. |
 | [`operations/release-notes-0.1.1.md`](operations/release-notes-0.1.1.md) | Release notes for 0.1.1. |
 | [`operations/release-notes-0.1.2.md`](operations/release-notes-0.1.2.md) | Release notes for 0.1.2. |
@@ -26,21 +26,21 @@ quickstart are in the repository [`README.md`](../README.md).
 | [`examples/server.yaml`](examples/server.yaml) | Server role document: loopback management, inference on all interfaces behind the API key, networked enrollment and control listeners. |
 | [`examples/host.yaml`](examples/host.yaml) | Host role document: private ingress, unified-memory resource policy, placement labels, and vLLM and SGLang installations. |
 | [`examples/host-discrete.yaml`](examples/host-discrete.yaml) | Host role document for a discrete-GPU host (one 24 GB NVIDIA card): a `system` host-RAM domain and a `gpu0` device domain. |
-| [`examples/standalone.yaml`](examples/standalone.yaml) | Standalone role document (embedded server and host on one machine), in the shape `capyctl start standalone` generates. |
+| [`examples/standalone.yaml`](examples/standalone.yaml) | Standalone role document (embedded server and host on one machine), in the shape `keystone start standalone` generates. |
 | [`examples/deployment-minimal.yaml`](examples/deployment-minimal.yaml) | The smallest deployment: `name`, `engine` and `model`, everything else defaulted. |
 | [`examples/deployment-single.yaml`](examples/deployment-single.yaml) | vLLM deployment on one host, with `engine_config` and `timeouts`. |
 | [`examples/deployment-spread.yaml`](examples/deployment-spread.yaml) | SGLang deployment of two instances spread over two hosts (`instances`, `placement`). |
 | [`examples/deployment-multinode.yaml`](examples/deployment-multinode.yaml) | One vLLM model across two hosts: a tensor-parallel group of two ranks (`topology`, `placement.hosts`, head first). |
 | [`examples/host-b.yaml`](examples/host-b.yaml) | The group's second host: the same engines as `examples/host.yaml` and its own `resource_policy.groups.peer_address`. |
 
-Every example passes `capyctl validate config`, the deployments also resolve
+Every example passes `keystone validate config`, the deployments also resolve
 against `examples/host.yaml`, and the minimal one against
-`examples/host-discrete.yaml`; `crates/capyctl-cli/tests/validate_config.rs` checks
+`examples/host-discrete.yaml`; `crates/keystone-cli/tests/validate_config.rs` checks
 this. Host names, addresses, paths, fingerprints, byte budgets and durations
 are placeholders. The examples show the schema; they are not tested engine
 recipes, and passing validation does not mean an engine will start with them.
 
-## Contributing to capyctl
+## Contributing to keystone
 
 Start with [`AGENTS.md`](../AGENTS.md), the working agreement for human and
 coding-agent contributors. It defines which documents are authoritative and

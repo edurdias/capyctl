@@ -83,7 +83,7 @@
       <p class="muted" role="status">Reading older events…</p>
     {:else if boundary}
       <!-- docs/operations/data-retention.md: management events. -->
-      <p class="note">Older events are not kept. CapyCTL keeps management events for 7 days, at most 100,000 of them.</p>
+      <p class="note">Older events are not kept. Keystone keeps management events for 7 days, at most 100,000 of them.</p>
     {:else}
       <button type="button" onclick={loadPage}>Show older events</button>
     {/if}
@@ -92,7 +92,7 @@
 
 <style>
   .note {
-    color: var(--capyctl-muted);
+    color: var(--keystone-muted);
     margin-top: 1rem;
   }
   button {

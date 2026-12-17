@@ -1,19 +1,19 @@
 # Data retention
 
-This page lists what CapyCTL keeps about the requests it serves, where it keeps
-it and for how long. CapyCTL never writes prompt or response bodies to its own
+This page lists what Keystone keeps about the requests it serves, where it keeps
+it and for how long. Keystone never writes prompt or response bodies to its own
 database, journal or role logs. The one place request content can reach disk is
 the engine's own output, and only if the engine prints it; see
 [Engine logs](#engine-logs). Besides the engine's own GPU caches, the one place
 request-derived data outlives a request is the host RAM of a deployment's
-LMCache server; see [LMCache](#lmcache). The engines CapyCTL launches report
+LMCache server; see [LMCache](#lmcache). The engines Keystone launches report
 nothing about their use off the host unless the host allows it; see
 [Nothing reported off the host](#nothing-reported-off-the-host). Trace spans
 leave the machine only when you name a collector; see [Traces](#traces).
 
 Extraction requests carry `state`, `fields` and optional images in the request
 body. The same rule covers these, including image data URLs and base64
-content: CapyCTL does not write them to its database, journal or role logs.
+content: Keystone does not write them to its database, journal or role logs.
 It forwards images without decoding them, under the request body bound.
 An extraction engine is a custom engine, so what its own output contains
 depends on that program; review its logging settings as described below.
@@ -29,8 +29,8 @@ Extraction deployments have LMCache off.
 | Journal | Lifecycle commands and their evidence; no request bodies, engine log tails or probe text | Server, standalone and host databases | Never pruned | Cannot be turned off |
 | Latency and load figures | Per-request timings and engine load samples | Memory only | Until the role restarts | Nothing to turn off; never written to disk |
 | Role logs | What each role does; no request bodies | The role's log (journald under systemd) | Your log system's retention | Set by your log system |
-| Traces | Span names, timings, CapyCTL's identifiers, codes and token counts; no request or response content | Memory only in CapyCTL (a queue of at most 2048 spans), then the collector you name | In CapyCTL until sent, normally within 5 seconds; at the collector, its own retention | Off by default: without `observability.tracing.endpoint` nothing is recorded |
-| Engine logs | The engine's own output, with credentials removed | A file per launch, or memory only | `files`: never deleted by CapyCTL. `memory`: 60 seconds after the engine exits | `engine_logs: memory` or `retention: zero` |
+| Traces | Span names, timings, Keystone's identifiers, codes and token counts; no request or response content | Memory only in Keystone (a queue of at most 2048 spans), then the collector you name | In Keystone until sent, normally within 5 seconds; at the collector, its own retention | Off by default: without `observability.tracing.endpoint` nothing is recorded |
+| Engine logs | The engine's own output, with credentials removed | A file per launch, or memory only | `files`: never deleted by Keystone. `memory`: 60 seconds after the engine exits | `engine_logs: memory` or `retention: zero` |
 | Engine caches | Prefix and KV cache of recent requests | GPU memory of the running engine | While the engine runs; discarded when it parks or stops | Partition with `cache_salt`; not covered by `retention: zero` |
 | LMCache | KV of recent request prefixes, keyed by a digest of the deployment, its revision and the request's salt | Host RAM of the instance's private loopback LMCache server | While the model runs or is parked; gone when it stops | `lmcache: off` on the deployment or the host, or `retention: zero` |
 | Wake canary references | A fixed probe prompt and the engine's answer to it | Server or standalone database | Replaced by the next launch of the same instance, except the original comparable embedding vector is retained across restarts | Cannot be turned off |
@@ -40,9 +40,9 @@ Extraction deployments have LMCache off.
 
 ## Request records
 
-While a request runs, CapyCTL keeps a record of it against the engine
+While a request runs, Keystone keeps a record of it against the engine
 instance serving it. The record holds only identifiers: the request ID (the
-`X-CapyCTL-Request-Id` an answer carries), the deployment, its revision and
+`X-Keystone-Request-Id` an answer carries), the deployment, its revision and
 generation, the router session and whether the request is in flight or
 uncertain (after a restart). The record is deleted when the request completes
 or fails, or when its launch is cleaned up. A drain or park waits until no
@@ -58,7 +58,7 @@ A record written by 0.1.6 or earlier reads as not answered.
 
 ## Management events
 
-The event log behind `capyctl events` and the management API keeps the last
+The event log behind `keystone events` and the management API keeps the last
 7 days, and within that at most 100,000 rows and 64 MiB of payload. Each write
 prunes everything outside those bounds, so the log never grows past them.
 Events describe operations and state changes, not requests.
@@ -78,10 +78,10 @@ cleared, but the rows themselves are never pruned.
 
 ## Web UI sessions and sign-in links
 
-`capyctl open ui` stores a sign-in link, and signing a browser in stores a
+`keystone open ui` stores a sign-in link, and signing a browser in stores a
 session. The database holds only a SHA-256 digest of each token, never the
 token itself: the link token exists only in the printed link, and the
-session token only in the browser's `capyctl_session` cookie. A session row
+session token only in the browser's `keystone_session` cookie. A session row
 also holds a random id, a label taken from the browser's user agent, when it
 was created and when it was last used, and a fingerprint of the admin token it
 was issued under.
@@ -97,7 +97,7 @@ longer matches.
 Restoring a backup of the role's state brings back every session and link the
 backup holds, including sessions revoked after it was taken. After a restore,
 select **Revoke all sessions** in **Settings**, then sign in again with
-`capyctl open ui`.
+`keystone open ui`.
 
 ## Latency and load figures
 
@@ -123,18 +123,18 @@ excluded from the web event stream, and remain content-free under zero retention
 ## Traces
 
 With an `observability.tracing.endpoint`
-([settings](configuration.md#tracing)), CapyCTL records spans for each
+([settings](configuration.md#tracing)), Keystone records spans for each
 request it serves and for each model start, wake or switch, and sends them to
 that collector and nowhere else. Without one, nothing is recorded.
 
 A span holds its name, its start and end times, and a fixed list of
-attributes: CapyCTL's request ID (`X-CapyCTL-Request-Id`), the endpoint
+attributes: Keystone's request ID (`X-Keystone-Request-Id`), the endpoint
 (`chat`, `decisions`), the deployment, revision, instance and host names, the
 generation and attempt numbers, the engine and its version, whether the
-request streamed, its outcome and CapyCTL error code, the cancellation cause,
+request streamed, its outcome and Keystone error code, the cancellation cause,
 the activation kind and park tier, the HTTP method, route and status, the
 engine's input and output token counts and its finish reasons. The resource
-names the service (`capyctl-server`, `capyctl-host` or `capyctl-standalone`),
+names the service (`keystone-server`, `keystone-host` or `keystone-standalone`),
 its version and its role, with no machine ID or address.
 
 A span never holds any part of a request or response body (messages, system
@@ -145,7 +145,7 @@ string as the caller wrote it, `cache_salt` or its digest, the caller's
 agent, an engine's error text or log line. Your deployment, instance and host
 names do reach the collector.
 
-Inside CapyCTL, spans wait in memory, in a queue of at most 2048, and are
+Inside Keystone, spans wait in memory, in a queue of at most 2048, and are
 sent every 5 seconds; a full queue drops them, and a restart loses what was
 queued. How long the collector, and whatever it forwards to, keeps them is
 its own setting.
@@ -160,14 +160,14 @@ says that ID should not leave the machine. A collector rule that removes it:
 [Engine tracing](../guide/engines.md#engine-tracing).
 
 **Zero retention.** `retention: zero` turns engine tracing off for the
-deployment, because engine spans come from code CapyCTL does not control.
-CapyCTL's own spans for its requests are kept, as role logs are: they hold
+deployment, because engine spans come from code Keystone does not control.
+Keystone's own spans for its requests are kept, as role logs are: they hold
 identifiers, timings and codes, not content.
 
 ## Engine logs
 
 Each launch's output (standard output and standard error) passes through a
-redacting writer before CapyCTL stores it. The redactor removes credentials:
+redacting writer before Keystone stores it. The redactor removes credentials:
 the launch's own keys, matched by value, and text shaped like tokens or keys.
 It does not remove prompts or completions. Whatever the engine prints, minus
 credentials, is kept.
@@ -176,34 +176,34 @@ The host setting `engine_logs` decides where the output goes
 (see [settings](configuration.md#engine-logs)):
 
 - `files` (default): one file per launch in the role's state directory, rotated
-  at 16 MiB with two rotated files kept, so at most 48 MiB per launch. CapyCTL
+  at 16 MiB with two rotated files kept, so at most 48 MiB per launch. Keystone
   never deletes these files; remove them yourself or with your own rotation.
 - `memory`: the writer keeps the last 4 MiB of each launch's output in memory
-  and writes no file. The management engine-log read and CapyCTL's
+  and writes no file. The management engine-log read and Keystone's
   startup-failure reasons read from that buffer. The buffer is dropped 60
   seconds after the engine exits, and is gone if the machine restarts.
   `--debug-engine-logs` is refused with `engine_logs: memory`.
 
 Set it in the host document (`engine_logs: memory`), with
-`--set engine_logs=memory` or `CAPYCTL_SET__ENGINE_LOGS=memory` on a host, and
+`--set engine_logs=memory` or `KEYSTONE_SET__ENGINE_LOGS=memory` on a host, and
 with `host.engine_logs: memory` or `--set host.engine_logs=memory` in a
 standalone document.
 
 What each engine prints by default:
 
-- **vLLM**: CapyCTL turns request and output logging off for every supported
+- **vLLM**: Keystone turns request and output logging off for every supported
   version, so prompts and completions are not printed.
-- **SGLang**: CapyCTL runs SGLang at its default `info` level with request
+- **SGLang**: Keystone runs SGLang at its default `info` level with request
   logging and crash dumps off. SGLang prints prompts and completions only with
   request logging on. `--debug-engine-logs` raises the level to `debug`.
-- **llama.cpp**: CapyCTL starts `llama-server` at its default verbosity, which
+- **llama.cpp**: Keystone starts `llama-server` at its default verbosity, which
   does not print prompt or completion text.
-- **TensorFold**: CapyCTL passes no logging options; the output is whatever
+- **TensorFold**: Keystone passes no logging options; the output is whatever
   TensorFold prints by default.
-- **A custom engine**: CapyCTL runs the command its manifest gives and checks
+- **A custom engine**: Keystone runs the command its manifest gives and checks
   none of its options, so the output is whatever that command prints; keep
   options that log or save requests out of the manifest
-  ([custom engines](../guide/engines.md#what-capyctl-cannot-promise)).
+  ([custom engines](../guide/engines.md#what-keystone-cannot-promise)).
 
 If you need no request content on disk at all, use `engine_logs: memory`, or
 `retention: zero` ([Zero data retention](#zero-data-retention)).
@@ -211,14 +211,14 @@ If you need no request content on disk at all, use `engine_logs: memory`, or
 ## Engine caches
 
 Engines keep a prefix cache and a KV cache of recent requests in GPU memory
-while they run, so a repeated prompt prefix is not recomputed. CapyCTL does not
+while they run, so a repeated prompt prefix is not recomputed. Keystone does not
 copy these caches anywhere. Parking discards the KV cache (vLLM sleep, SGLang
 memory release) and stopping discards everything; a parked vLLM engine keeps
-only its weights in host memory. CapyCTL also starts llama.cpp with its host
+only its weights in host memory. Keystone also starts llama.cpp with its host
 RAM prompt cache off. Zero data retention does not turn these caches off: they
 are written nowhere and die with the engine process.
 
-On TensorFold's native line (1.x), CapyCTL never carries request logs,
+On TensorFold's native line (1.x), Keystone never carries request logs,
 reply logs or journals (`TENSORFOLD_REQUEST_LOG`,
 `TENSORFOLD_REQUEST_LOG_REPLIES`, `TENSORFOLD_REQUEST_JOURNAL`) or
 content-bearing draft/learning traces, even when environment approval
@@ -229,16 +229,16 @@ names them. Its compaction and disk options are never rendered by default:
 and never under zero retention. Folded memory can save weights and delta
 journals; managed voices can retain reference audio and transcripts.
 Native 1.3.7's `--confidential` is reserved, not a replacement for this
-contract: it refuses CapyCTL's mandatory memory-cap environment.
+contract: it refuses Keystone's mandatory memory-cap environment.
 
 To stop requests from different users sharing cached prefixes, send a
-`cache_salt` field with each request. CapyCTL does not send the salt itself:
+`cache_salt` field with each request. Keystone does not send the salt itself:
 it sends an engine that honours salts (vLLM, SGLang) a SHA-256 digest of the
 deployment, the revision serving the request and the salt (up to 1024 bytes),
 and the engine passes that digest on to LMCache. It refuses the request on an
 engine that would ignore the salt, rather than serve it from a shared cache. A
 request without a salt is sent without one and shares the cache with every
-other unsalted request to that deployment. CapyCTL does not set a salt on its
+other unsalted request to that deployment. Keystone does not set a salt on its
 own, and never logs or stores the digest. A salt partitions a cache; it
 authorizes nothing.
 
@@ -246,13 +246,13 @@ authorizes nothing.
 
 A deployment on vLLM 0.32.0 or newer or SGLang 0.5.22 or newer uses LMCache
 by default ([engines](../guide/engines.md#lmcache)): each instance gets its own
-LMCache server, a CapyCTL-owned process listening only on loopback, that keeps
+LMCache server, a Keystone-owned process listening only on loopback, that keeps
 the KV cache of recent request prefixes in a pool of host RAM (4 GiB by
 default), so a model that parks and wakes, or restarts, answers a repeated
 prefix from that pool instead of recomputing it. Entries are keyed by the
 digest above, so different salts never share them.
 
-- **Where:** host RAM only. CapyCTL configures no disk, remote or peer tier,
+- **Where:** host RAM only. Keystone configures no disk, remote or peer tier,
   so nothing LMCache holds reaches disk (the operating system may still page
   any process out to swap).
 - **How long:** while the model runs or is parked. The server stops, and its
@@ -261,7 +261,7 @@ digest above, so different salts never share them.
 - **Shared-memory cleanup:** CPU KV IPC uses
   `/dev/shm/lmcache_kv_<pid>_<counter>` in LMCache 0.5.6, 0.5.7 and 0.5.8.
   Finalizers and normal exit unlink these segments; a forced stop may not.
-  CapyCTL removes only regular files with that exact name form, owned by
+  Keystone removes only regular files with that exact name form, owned by
   the launch UID, whose PID is a recorded process-group member verified gone.
   LMCache 0.5.8 also uses `/dev/shm/lmcache_fd_<request-port>.sock` for its
   LMCache-driven FD channel. Cleanup requires a socket owned by the launch
@@ -294,7 +294,7 @@ digest above, so different salts never share them.
 ## Zero data retention
 
 `retention: zero` on a host (`--set retention=zero` or
-`CAPYCTL_SET__RETENTION=zero`; standalone: `host.retention: zero` or
+`KEYSTONE_SET__RETENTION=zero`; standalone: `host.retention: zero` or
 `--set host.retention=zero`), or on a deployment for a host that does not set
 it:
 
@@ -329,7 +329,7 @@ What zero retention does not cover:
 - whatever a custom engine's manifest makes it write;
 - swap: the operating system may page any process's memory out; whether the
   machine has swap is yours to decide.
-- CapyCTL's own trace spans for the deployment's requests, which hold no
+- Keystone's own trace spans for the deployment's requests, which hold no
   content ([Traces](#traces)).
 
 A host from before 0.1.7 cannot honour a deployment's `retention: zero`, so
@@ -337,7 +337,7 @@ such a deployment is not placed there (`host_capability_missing:retention`).
 
 ## Wake canary references
 
-When a launch first becomes ready, CapyCTL sends it a fixed probe (the prompt
+When a launch first becomes ready, Keystone sends it a fixed probe (the prompt
 "Say ready." at temperature 0, or a fixed multiple-choice probe) and stores the
 prompt and the engine's answer as a reference. Each wake repeats the probe and
 compares the answer, to catch an engine that came back wrong. The reference
@@ -349,7 +349,7 @@ answer. A changed probe version starts a new reference without comparing version
 
 ## Nothing reported off the host
 
-The engines CapyCTL launches report nothing about their use off the host
+The engines Keystone launches report nothing about their use off the host
 unless the host allows it. By default (`engine_telemetry: off`) every engine
 starts with `DO_NOT_TRACK=1`, and vLLM also with `VLLM_DO_NOT_TRACK=1` and
 `VLLM_NO_USAGE_STATS=1`, so vLLM does not post its usage report (the platform,
@@ -357,7 +357,7 @@ the model architecture and the engine settings, sent to `stats.vllm.ai` at
 start, and a short report every ten minutes after). SGLang, llama.cpp, and TensorFold have no usage
 reporting of their own; `DO_NOT_TRACK=1` also turns off the Hugging Face Hub
 library's telemetry, and TensorFold's release check is off on every launch.
-A custom engine is a program CapyCTL does not know: it gets `DO_NOT_TRACK=1`,
+A custom engine is a program Keystone does not know: it gets `DO_NOT_TRACK=1`,
 and whether it honours it is up to the program.
 
 A deployment or an engine profile cannot change this. Only the host can, with

@@ -273,14 +273,14 @@ def cmd_engine_args(a):
                                 value = decoded
                         except ValueError:
                             pass
-                    # `--capyctl-user-args` is CapyCTL's own marker between its
+                    # `--keystone-user-args` is Keystone's own marker between its
                     # reserved arguments and the user's (runtime/vllm_entry.py).
-                    if not re.search(r"(^|_)(key|secret|token)$", key) and not key.startswith("capyctl"):
+                    if not re.search(r"(^|_)(key|secret|token)$", key) and not key.startswith("keystone"):
                         parsed[key] = value
                 else:
                     i += 1
         elif "--public-settings-json" in tokens:
-            # SGLang under CapyCTL logs no `server_args`: CapyCTL's entry composes
+            # SGLang under Keystone logs no `server_args`: Keystone's entry composes
             # them from the public launch settings (argv; the keys ride separate
             # descriptors). The same composition, from the role's own runtime copy
             # (runtime/sglang_server_args.py), less the keys, paths and endpoint.
@@ -695,7 +695,7 @@ def row_evidence(rid, settings):
                 ("events.jsonl", "hold.json")]
     if rid == "MG9":
         return [f"mg9-{engine}-{side}-c{c}.json" for engine in ("vllm", "sglang")
-                for side in ("capyctl", "hand") for c in (1, 4, 8)] + [
+                for side in ("keystone", "hand") for c in (1, 4, 8)] + [
                     f"mg9-{engine}-{suffix}" for engine in ("vllm", "sglang")
                     for suffix in ("args.json", "hand-args.json", "hand.log")]
     return {

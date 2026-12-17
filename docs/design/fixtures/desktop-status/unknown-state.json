@@ -69,7 +69,7 @@
           "refusal": {
             "kind": "refusal",
             "code": "reconciliation_required",
-            "reason": "CapyCTL is still checking what is running.",
+            "reason": "Keystone is still checking what is running.",
             "action": "Wait a moment and try again."
           }
         },
@@ -79,7 +79,7 @@
           "refusal": {
             "kind": "refusal",
             "code": "reconciliation_required",
-            "reason": "CapyCTL is still checking what is running.",
+            "reason": "Keystone is still checking what is running.",
             "action": "Wait a moment and try again."
           }
         },
@@ -89,7 +89,7 @@
           "refusal": {
             "kind": "refusal",
             "code": "reconciliation_required",
-            "reason": "CapyCTL is still checking what is running.",
+            "reason": "Keystone is still checking what is running.",
             "action": "Wait a moment and try again."
           }
         },
@@ -99,7 +99,7 @@
           "refusal": {
             "kind": "refusal",
             "code": "reconciliation_required",
-            "reason": "CapyCTL is still checking what is running.",
+            "reason": "Keystone is still checking what is running.",
             "action": "Wait a moment and try again."
           }
         }
@@ -120,7 +120,7 @@
               "refusal": {
                 "kind": "refusal",
                 "code": "reconciliation_required",
-                "reason": "CapyCTL is still checking what is running.",
+                "reason": "Keystone is still checking what is running.",
                 "action": "Wait a moment and try again."
               }
             },
@@ -130,7 +130,7 @@
               "refusal": {
                 "kind": "refusal",
                 "code": "reconciliation_required",
-                "reason": "CapyCTL is still checking what is running.",
+                "reason": "Keystone is still checking what is running.",
                 "action": "Wait a moment and try again."
               }
             },
@@ -140,7 +140,7 @@
               "refusal": {
                 "kind": "refusal",
                 "code": "reconciliation_required",
-                "reason": "CapyCTL is still checking what is running.",
+                "reason": "Keystone is still checking what is running.",
                 "action": "Wait a moment and try again."
               }
             }

@@ -87,7 +87,7 @@ describe('app shell', () => {
     flushSync();
 
     expect(window.location.pathname).toBe('/ui/sign-in');
-    expect(document.body.textContent).toContain('capyctl open ui');
+    expect(document.body.textContent).toContain('keystone open ui');
     expect(document.body.textContent).not.toContain('already used or has expired');
   });
 
@@ -96,7 +96,7 @@ describe('app shell', () => {
     render();
     const labels = Array.from(document.querySelectorAll('nav[aria-label="Sections"] li a > span'), (a) => a.textContent);
     expect(labels).toEqual(['Overview', 'Models', 'Hosts', 'Engines', 'Playground', 'Activity', 'Inference keys', 'Settings']);
-    expect(document.querySelector('.brand')?.textContent).toBe('CapyCTL');
+    expect(document.querySelector('.brand')?.textContent).toBe('Keystone');
     expect(document.querySelector('.brand img')?.getAttribute('src')).toMatch(/favicon\.png$/);
   });
 });

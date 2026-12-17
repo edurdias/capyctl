@@ -1,0 +1,1081 @@
+syntax = "proto3";
+package keystone.management.v1;
+
+// Common envelope for every command and report.
+message Envelope {
+  string host_id = 1;
+  string deployment_id = 2;     // empty for host-scoped operations
+  int64  generation = 3;
+  string operation_id = 4;
+  int64  deadline_unix_ms = 5;
+  string protocol_version = 6;  // session protocol version, "2"
+  string expected_state = 7;    // expected observed-state precondition
+  string profile_fingerprint = 8; // expected runtime build fingerprint
+}
+
+// --- Bootstrap (server-authenticated enrollment; exercised in F3) ---
+service Bootstrap {
+  rpc Enroll(EnrollRequest) returns (EnrollResponse);
+}
+message EnrollRequest {
+  string invitation_id = 1;
+  string invitation_secret = 2;   // single-use; server verifies + burns
+  string host_name = 3;
+  bytes  client_public_key = 4;   // legacy; MUST be empty for v1 enrollment
+  string transaction_id = 5;
+  bytes csr_der = 6;
+  string protocol_version = 7;
+}
+message EnrollResponse {
+  string host_id = 1;
+  string server_certificate = 2;  // CA/trust material for pinning
+  int64  lease_expires_unix = 3;
+  string client_certificate = 4;
+  string certificate_fingerprint = 5;
+}
+
+// --- Agent control (agent-initiated bidirectional stream) ---
+service AgentControl {
+  rpc Session(stream AgentToServer) returns (stream ServerToAgent);
+}
+
+message AgentToServer {
+  oneof msg {
+    Connect connect = 1;
+    ReportInventory report_inventory = 2;
+    ReportOperationResult report_operation_result = 3;
+    ReconcileHistory reconcile_history = 4;
+    MemberExecutionResult member_result = 5;
+    IngressProvisioned ingress_provisioned = 6;
+    // Protocol version 2 (SPEC §13.1). Ephemeral engine load; never journaled.
+    ReportLoad report_load = 7;
+    // Protocol version 2 (SPEC §13.2). An owned process exited on its own.
+    MemberExit member_exit = 8;
+    // SPEC §4.3: the host is beginning a graceful shutdown. The controller
+    // suspends dispatch to its engines before the host closes ingress.
+    HostDraining host_draining = 9;
+    // Owner decision 2026-09-23: application liveness on a reconciled session,
+    // sent only when the controller's SessionReady asked for it.
+    Heartbeat heartbeat = 10;
+    // ADR 0018 (capability `live_profile_update`, additive): after `keystone
+    // engine add` or `remove`, the host re-publishes its whole preparation on
+    // the live session. The server answers with ProfilesPublished and keeps
+    // the session whatever it decides.
+    PublishProfiles publish_profiles = 11;
+    // ADR 0018 §4: first phase of removing a published profile.
+    RetireProfile retire_profile = 12;
+    // ADR 0040 §10 (capability `host_admin`): the answer to a
+    // HostAdminRequest, echoing its request id.
+    HostAdminReply host_admin_reply = 13;
+    // ADR 0036 §10: acknowledge a body budget applied on this control session.
+    InferenceBodyLimits inference_body_limits_applied = 14;
+  }
+}
+// Owner decision 2026-09-23 (additive): application-level liveness on the
+// control session, in both directions, about once a second. A frozen peer keeps
+// its TCP connection but stops sending these. Carries no authority.
+message Heartbeat { int64 sent_at_unix_ms = 1; }
+// ADR 0036 §10 (capability `inference_body_limits`): ephemeral body-byte
+// budget, shared by every ingress entry. Never journaled with request content.
+// The server does not rely on an increase until the host echoes this value.
+message InferenceBodyLimits {
+  uint64 max_buffered_bytes_total = 1;
+  // Echoed with the limit; an obsolete acknowledgement cannot confirm a
+  // later configuration that happens to use the same byte count.
+  uint64 revision = 2;
+}
+// SPEC §4.3 (Phase B follow-up): sent once per session when the host role
+// begins a graceful shutdown. Carries no authority: it only closes dispatch.
+message HostDraining { string host_id = 1; }
+// The controller has suspended dispatch to every engine on the host.
+message HostDrainAcknowledged { string host_id = 1; }
+// ADR 0018 §3: the host's new preparation, validated like a startup
+// publication. `request_id` is a ULID the host chose, echoed in the answer.
+message PublishProfiles {
+  string request_id = 1;
+  ReportInventory inventory = 2;
+}
+// ADR 0018 §3: accepted replaces the approved snapshot; refused keeps the
+// previous one. `reason` is a bounded operator-safe phrase.
+message ProfilesPublished {
+  string request_id = 1;
+  bool accepted = 2;
+  string reason = 3;
+}
+// ADR 0018 §4: ask the server to retire `profile` on this host, stopping the
+// deployments that use it when `drain` is set.
+message RetireProfile {
+  string request_id = 1;
+  string profile = 2;
+  bool drain = 3;
+}
+// ADR 0018 §4: `confirmed` (nothing uses the profile any more), `in_use`
+// (refused without drain; `deployments` names them), `draining` (stops
+// issued; a terminal answer follows), `holding` (stops unsettled at the
+// bound; nothing confirmed, accounting kept), `refused` (`reason` says why).
+message ProfileRetirement {
+  string request_id = 1;
+  string outcome = 2;
+  repeated string deployments = 3;
+  string reason = 4;
+}
+// SPEC §§10, 17: a bounded batch of loopback engine load samples, one per
+// Ready scope. Samples are routing hints, never readiness or release evidence.
+message ReportLoad {
+  string host_id = 1;
+  repeated LoadSample samples = 2;
+  // ADR 0033 §12 (additive): one sample per launch whose private LMCache
+  // server the host read, Ready or parked. Sent only to a server whose
+  // SessionReady lists `lmcache`; an older receiver ignores it.
+  repeated LmcacheSample lmcache = 3;
+}
+// ADR 0033 §12: the cache figures of one launch's LMCache server, read from
+// its loopback `/metrics`, and the server group's measured memory. Every
+// figure is optional: absent is unknown, never zero. Lookups and hits are
+// summed over every label set (model and salt); no label is carried.
+message LmcacheSample {
+  string deployment_id = 1;
+  int64 generation = 2;
+  string owned_handle = 3;
+  int64 sampled_at_unix_ms = 4;
+  bool scrape_ok = 5;                  // false: /metrics failed or timed out
+  optional uint64 used_bytes = 6;      // lmcache_mp_l1_memory_usage_bytes
+  optional uint32 usage_ppm = 7;       // lmcache_mp_l1_usage_ratio, 0..=1_000_000
+  optional uint64 inflight_bytes = 8;  // lmcache_mp_inflight_load_memory_usage_bytes
+  optional uint64 alloc_failures = 9;  // L1 allocation-failure counters, summed
+  optional uint64 lookups = 10;
+  optional uint64 hits = 11;
+  optional uint64 l2_bytes = 12;       // lmcache_mp_l2_usage_bytes; above zero is degraded
+  optional uint64 rss_bytes = 13;      // the server group's resident set (VmRSS)
+  optional uint64 device_bytes = 14;   // the server group's GPU memory (per process, any GPU)
+}
+message LoadSample {
+  string deployment_id = 1;
+  int64 generation = 2;
+  string owned_handle = 3;
+  int64 sampled_at_unix_ms = 4;
+  uint32 ingress_in_flight = 5;    // measured by host ingress, always present
+  uint32 running = 6;              // engine gauges; zero unless scrape_ok
+  uint32 waiting = 7;
+  uint32 kv_usage_ppm = 8;         // parts per million, 0..=1_000_000
+  bool scrape_ok = 9;              // false: the engine scrape failed or timed out
+  // SPEC §17 (M80): latency observed since the previous report for this scope.
+  // Absent when nothing was observed. Additive: an older receiver ignores it.
+  SampleLatency latency = 10;
+  // SPEC §§10, 17 (owner decision 2026-10-08): the running-request limit the
+  // engine itself reports for this launch (SGLang's resolved
+  // max_running_requests, summed over data-parallel ranks), 1..=MAX_LOAD_GAUGE.
+  // Absent when the engine reports none. Additive: an older receiver ignores it.
+  optional uint32 max_running = 11;
+}
+// SPEC §17: host-side latency distributions for one load sample's scope. Series
+// names come from a fixed set (reports::HOST_LATENCY_SERIES), so cardinality is
+// bounded by the protocol, never by request input. No request content.
+message SampleLatency {
+  string engine = 1;                     // "vllm", "sglang", or "" when unknown
+  repeated LatencyHistogram histograms = 2;
+}
+// One bounded histogram delta: upper bucket bounds in seconds (ascending, +Inf
+// implicit) and the observations in each bucket alone (bounds + 1 entries).
+message LatencyHistogram {
+  string series = 1;
+  repeated double bounds = 2;
+  repeated uint64 counts = 3;
+  double sum_seconds = 4;
+  uint64 count = 5;
+}
+// SPEC §13.2: the exit of one owned process, identified by PID plus start
+// identity. It closes admission; it never releases the reservation by itself.
+message MemberExit {
+  string host_id = 1;
+  string deployment_id = 2;
+  int64 generation = 3;
+  string owned_handle = 4;
+  OwnedProcessObservation process = 5; // presence must be "gone"
+  // At most one of these is set; neither set means the status was not observed
+  // (for example, a retained process this agent did not spawn).
+  optional int32 exit_code = 6;
+  optional int32 exit_signal = 7;
+  int64 observed_at_unix_ms = 8;
+  // ADR 0035 §7: other owned processes observed gone in the same scan,
+  // before settlement. Their exit statuses and exit order are unknown.
+  // Absent on older senders; presence must be "gone" for every entry.
+  repeated OwnedProcessObservation also_exited = 9;
+}
+message Connect {
+  string host_id = 1;
+  string protocol_version = 2;
+  bytes  journal_resume_token = 3;   // bounded operation history
+  Envelope envelope = 4;
+  // Additive: this agent sends and accepts Heartbeat. A peer without it is
+  // never sent one and never suspended for silence.
+  bool heartbeats = 5;
+  // ADR 0008 (additive): this agent executes MaterializeSource. A peer without
+  // it is never sent one; its remote sources stay pending.
+  bool model_sources = 6;
+  // ADR 0017 (additive): this agent's build version, a strict SemVer 2.0
+  // string (its Cargo package version). The server applies its version skew
+  // policy to it: same minor line supported, one minor behind supported with
+  // an upgrade recommended, older or another major drain-only, newer refused.
+  // Empty from an agent that predates the policy, which is drain-only.
+  string binary_version = 7;
+  // ADR 0017 (additive): every protocol feature added after the protocol
+  // version 2 baseline that this agent implements, by name
+  // (`keystone_protocol::capabilities`). The server never sends a field or action
+  // a host did not declare; it refuses that operation for the host instead
+  // (`host_capability_missing:<name>`). The `heartbeats` and `model_sources`
+  // flags above count as declarations of the same names.
+  repeated string capabilities = 8;
+}
+message ReportInventory {
+  repeated DomainObservation domains = 1;
+  repeated RuntimeProfileStatus profiles = 2;
+  Envelope envelope = 3;
+  string approved_host_config_json = 4;
+  string host_boot_id = 5;
+  string policy_fingerprint = 6;
+  // SPEC §§3.1, 7.3 (per-launch claims, additive): "per_launch" when the
+  // host's journal keeps one claim per launch and admits a launch beside the
+  // others it claims; empty for a host that holds one launch claim at a time.
+  // "per_instance" (journal v5) is "per_launch" whose journal also fences
+  // each instance of a deployment by its own generation, so two instances of
+  // one deployment may share the host (ADR 0013 §4, owner decision P1).
+  string launch_claims = 7;
+  // ADR 0028 §14 (additive, capability `engine_groups`): what this host
+  // reports for multi-node groups. Absent from a host without the capability.
+  GroupInventory group = 8;
+  // ADR 0028 §12 (R12, additive, capability `engine_groups`): the saver-map
+  // facts this host reads from its own observation directory for each SGLang
+  // group member it runs with a parking residency (the head and every
+  // worker), sampled in the background. A member whose map is unreadable,
+  // partial or not the approved saver's is not listed; nothing here falls
+  // back to process sampling. Absent from a host without the capability.
+  repeated MemberSaver member_savers = 9;
+  // ADR 0037 §13 (additive): the host role's tracing status, so the server's
+  // status shows it. Absent from an older host, which shows as not reported.
+  HostTracingStatus tracing = 10;
+}
+// ADR 0037 §13: a role's tracing status. `endpoint` is the configured OTLP
+// URL, empty when tracing is off; `spans_dropped` and `last_export_error`
+// (empty for none) count since the role started.
+message HostTracingStatus {
+  bool on = 1;
+  string endpoint = 2;
+  uint64 spans_dropped = 3;
+  string last_export_error = 4;
+}
+// ADR 0028 §14: the host's group-relevant facts. `peer_address` is the
+// address this host offers to group peers; `findings` are the preflight
+// findings the host computed (for example, RDMA absent). No transport fields.
+message GroupInventory {
+  string peer_address = 1;
+  repeated string findings = 2;
+}
+// ADR 0028 §12 (R12): one group member's saver map on this host. `owned_handle`
+// is the member's Launch command id; `mapped_bytes` the bytes its saver maps
+// across both tags (weights and KV cache), from a whole map; observed at
+// `observed_at_unix_ms` (host clock, when the read began).
+message MemberSaver {
+  string owned_handle = 1;
+  int64 mapped_bytes = 2;
+  int64 observed_at_unix_ms = 3;
+}
+message DomainObservation {
+  string domain_id = 1;        // stable local identity
+  // system | device | device_memory | filesystem | remote_storage. `device`
+  // (ADR 0019, capability `device_memory_domains`): a discrete GPU's own
+  // memory, read from that GPU, never from host RAM.
+  string kind = 2;
+  int64  observed_bytes = 3;   // -1 = unknown (closes admission upstream)
+  int64  observed_at_unix = 4;
+  int64 capacity_bytes = 5;
+  int64 available_bytes = 6;
+  int64 observed_at_unix_ms = 7;
+  // ADR 0007 (additive): the memory each GPU process on the host holds,
+  // sampled beside `available_bytes`, bound to the process identity. The
+  // server credits it to an owner only by matching the identity of a runtime
+  // it recorded, and only as a lower bound. Empty from an older host.
+  repeated ProcessResidency residents = 8;
+  // ADR 0019 (additive, capability `device_memory_domains`): the device a
+  // `device` domain reads, by its host-local id (`gpuN`). Empty otherwise.
+  string device_id = 9;
+  // SPEC §7.2 (additive): what bounded a host-memory domain's reading:
+  // `meminfo`, `cgroup_v2:<cgroup path>` (a cgroup v2 `memory.max`),
+  // `meminfo:cgroup_v1_unread` or `meminfo:cgroup_v2_unreadable`. Status only;
+  // empty for a device domain and from an older host.
+  string memory_source = 10;
+  // ADR 0035 §8 / SPEC §7.2 (owner decision 2026-11-13, additive,
+  // capability `outside_gpu_processes`): GPU holders outside this Keystone.
+  // Status only, never ownership evidence. Both absent when unavailable/empty.
+  repeated OutsideProcess outside_processes = 11;
+  optional OutsideProcessRemainder outside_processes_remainder = 12;
+}
+message OutsideProcess {
+  uint32 pid = 1;
+  optional string name = 2;                 // safe process name, at most 64 characters
+  uint64 bytes = 3;
+  optional string keystone_state_dir = 4;    // at most 512 bytes; only for other_keystone
+  bool other_keystone = 5;
+}
+message OutsideProcessRemainder {
+  uint32 count = 1;
+  uint64 bytes = 2;
+}
+message ProcessResidency {
+  uint32 pid = 1;
+  string boot_id = 2;
+  uint64 start_ticks = 3;
+  // `device_bytes + host_bytes`: the credit on a unified domain, and the only
+  // figure an older host reports.
+  int64 resident_bytes = 4;
+  // ADR 0019 (additive, capability `device_memory_domains`): the GPU memory
+  // the driver attributes to the process (credited on a `device` domain) and
+  // its anonymous resident pages (credited on a `distinct` system domain).
+  // Both 0 from an older host: such a host's residents credit a unified
+  // domain only, through `resident_bytes`.
+  int64 device_bytes = 5;
+  int64 host_bytes = 6;
+  // ADR 0035 §8 (additive, capability `local_tensor_parallel`): the process's
+  // GPU memory per GPU, one entry per GPU it holds memory on; `device_bytes`
+  // is their sum. Empty from an older host, whose `device_bytes` credits only
+  // an owner with one device allocation.
+  repeated DeviceResidency per_device = 7;
+}
+message DeviceResidency {
+  string device_id = 1;  // host-local device id (`gpuN`)
+  uint64 bytes = 2;
+}
+message RuntimeProfileStatus {
+  string name = 1;
+  string build_fingerprint = 2;
+  string eligibility = 3;      // unknown | qualified | unsupported | disabled
+  string reason = 4;
+  // ADR 0008 (owner decision 2026-09-23, additive): the installation's
+  // fingerprint measured by the host at registration: the engine package's
+  // version and a `sha256:` digest over its files. Empty from an older host.
+  string installation_version = 5;
+  string installation_digest = 6;
+  // "" (older host) | measured | unmeasured | drifted. `drifted`: a launch
+  // measured `installation_observed_digest` instead of the registered digest.
+  string installation_state = 7;
+  string installation_observed_digest = 8;
+  // Capabilities a launch-time probe found missing (engine_capabilities.py):
+  // core | deep_park | metrics | observation. Empty until probed.
+  repeated string capabilities_missing = 9;
+  // ADR 0033 §1 (additive): set while the profile's last launch-time check
+  // found its LMCache drifted from the registration `engine add` made: the
+  // `sha256:` digest it measured instead of the profile's `lmcache.digest`.
+  // Empty otherwise and from an older host.
+  string lmcache_observed_digest = 10;
+}
+message ReportOperationResult {
+  string operation_id = 1;
+  string state = 2;            // accepted | rejected | applied | failed | ambiguous
+  string error_code = 3;
+  string evidence_json = 4;    // observations, exit status, released bytes
+  Envelope envelope = 5;
+}
+
+message ServerToAgent {
+  oneof msg {
+    LaunchMember launch_member = 1;
+    OpenIngressGate open_ingress_gate = 2;
+    Inspect inspect = 3;
+    GroupControl group_control = 4;
+    TerminateMember terminate_member = 5;
+    CancelWork cancel_work = 6;
+    ExecuteMember execute_member = 7;
+    SessionReady session_ready = 8;
+    ProvisionIngress provision_ingress = 9;
+    HostDrainAcknowledged host_drain_acknowledged = 10;
+    // Sent only to a host whose Connect declared `heartbeats`.
+    Heartbeat heartbeat = 11;
+    // ADR 0018: sent only to a host whose Connect declared
+    // `live_profile_update`, and only in answer to its request.
+    ProfilesPublished profiles_published = 12;
+    ProfileRetirement profile_retirement = 13;
+    // ADR 0040 §10: sent only to a host whose Connect declared `host_admin`.
+    HostAdminRequest host_admin_request = 14;
+    // ADR 0036 §10: only to a host declaring `inference_body_limits`.
+    InferenceBodyLimits inference_body_limits = 15;
+  }
+}
+// ADR 0040 §10: one host administration operation the server carries to a
+// host. The host runs it outside its session loop and answers with a
+// HostAdminReply naming the same `request_id`. `deadline_unix_ms` is when the
+// server stops waiting; the host never starts an operation past it.
+message HostAdminRequest {
+  string request_id = 1;
+  int64 deadline_unix_ms = 2;
+  oneof op {
+    DetectEngines detect = 10;
+    BuiltinEngine preview_builtin = 11;
+    AddBuiltinEngine add_builtin = 12;
+    RemoveEngine remove = 13;
+    CustomEngineSpec preview_custom = 14;
+    ConfirmCustomEngine confirm_custom = 15;
+    ModelStoreList model_store_list = 16;
+    ModelStorePrune model_store_prune = 17;
+    PinAndSize pin_and_size = 18;
+    // ADR 0044 §4 / ADR 0017: short control acknowledgements only. Builds
+    // outlive this request; inspect the same operation after a lost reply.
+    EngineInstallControl engine_install = 19;
+  }
+}
+// Content-addressed bounded uploads, preview, start, inspection and cancellation.
+// No arbitrary commands or unbounded artifact manifest travels on this channel.
+message EngineInstallControl {
+  string request_json = 1;
+  // Authoritative server-store usage, never copied from an HTTP request.
+  string usage_json = 2;
+}
+// `engine detect --path`: extra search directories beside the host's own.
+message DetectEngines { repeated string extra_dirs = 1; }
+// `engine add` of a built-in engine (host_admin::BuiltinAdd).
+message BuiltinEngine {
+  string path = 1;
+  string name = 2;                    // empty: the engine's own name
+  string deep_park = 3;               // "" (follow the probe) | enabled | disabled
+  string drift = 4;                   // warn | refuse
+  repeated string args = 5;
+  repeated string approved_options = 6;
+  repeated string approved_paths = 7;
+  map<string, string> env = 8;
+  repeated string approved_env = 9;
+  bool remote_code = 10;
+}
+// ADR 0040 §10, §11: a detected candidate under `extra_dirs`, or a previewed
+// digest confirmed with the profile name the owner typed.
+message AddBuiltinEngine {
+  BuiltinEngine engine = 1;
+  repeated string extra_dirs = 2;
+  string digest = 3;
+  string typed_name = 4;
+}
+message RemoveEngine {
+  string name = 1;
+  bool drain = 2;
+}
+// ADR 0040 §11: a custom engine manifest (at most 48 KiB) and its profile.
+message CustomEngineSpec {
+  string operation = 1;               // add | change
+  string name = 2;
+  string executable = 3;
+  string manifest = 4;
+  string deep_park = 5;
+  string drift = 6;
+  map<string, string> env = 7;
+  repeated string approved_env = 8;
+}
+message ConfirmCustomEngine {
+  CustomEngineSpec engine = 1;
+  string digest = 2;
+  string typed_name = 3;
+}
+// ADR 0040 §10: the server computes the reference set when requested.
+message ModelStoreList { repeated string referenced = 1; }
+message ModelStorePrune {
+  repeated string referenced = 1;
+  bool apply = 2;
+}
+// ADR 0040 §9: pin model sources and size their weights on the host's terms
+// (its `model_sources` endpoint and token).
+message PinAndSize { repeated string sources = 1; }
+message PinnedSource {
+  string source = 1;                  // as asked
+  string pinned = 2;                  // empty on error
+  optional uint64 weight_bytes = 3;
+  bool estimated = 4;                 // sizes, not a measurement
+  string error = 5;                   // closed code; empty on success
+}
+message PinAndSizeResult { repeated PinnedSource sources = 1; }
+// ADR 0040 §10: exactly one of `result_json` (the operation's JSON result),
+// `pin_and_size`, or a refusal (`error_code`, `error_message`).
+message HostAdminReply {
+  string request_id = 1;
+  string result_json = 2;
+  string error_code = 3;
+  string error_message = 4;
+  PinAndSizeResult pin_and_size = 5;
+}
+message LaunchMember {
+  string profile_name = 1;
+  string profile_fingerprint = 2;
+  ResourcePlan plan = 3;
+  string rendered_command_json = 4;   // full argv + env, secrets redacted upstream
+  string role = 5;                    // head | worker | ingress
+  string member_id = 6;
+  Envelope envelope = 7;              // appended pre-freeze; additive, never renumbered
+}
+message OpenIngressGate {
+  string member_id = 1;
+  int64  generation = 2;
+  string router_identity_fingerprint = 3;
+  Envelope envelope = 4;
+}
+message Inspect {
+  string member_id = 1;              // empty = whole host
+  Envelope envelope = 2;
+}
+message GroupControl {
+  string deployment_id = 1;
+  int64  generation = 2;
+  string action = 3;                 // prepare_park | park | restore | reload_weights
+  string lead_member_id = 4;         // collective invoked once through the lead
+  Envelope envelope = 5;
+}
+message TerminateMember {
+  string member_id = 1;
+  string owned_handle = 2;           // PID + start identity / container id
+  int32  grace_period_seconds = 3;
+  Envelope envelope = 4;
+}
+message CancelWork {
+  string member_id = 1;
+  string request_ref = 2;            // backend-issued request identity
+  bool   require_acknowledgement = 3;
+  Envelope envelope = 4;
+}
+message ResourcePlan {
+  repeated DomainAllocation allocations = 1;
+  repeated string exclusive_devices = 2;
+}
+message DomainAllocation {
+  string domain_id = 1;
+  int64  bytes = 2;
+  string phase = 3;                  // activation | ready | parked
+}
+
+// SPEC §13: the validated execution boundary rejects the older untyped commands.
+message CommandIdentity {
+  string controller_id = 1;
+  string host_id = 2;
+  string member_id = 3;
+  string deployment_id = 4;
+  string operation_id = 5;
+  string command_id = 6;
+  string step_id = 7;
+  int64 generation = 8;
+  int64 revision = 9;
+  int64 deadline_unix_ms = 10;
+  bytes payload_digest = 11;
+  string expected_state = 12;
+  string profile_fingerprint = 13;
+  // The command encoding version, "1". It stays distinct from the session
+  // protocol version so journaled command digests survive agent upgrades.
+  string protocol_version = 14;
+  // ADR 0013 §5 (per-instance host fencing, additive): the deployment
+  // instance this command belongs to. Zero is instance 0 and is never
+  // encoded, so every command written before instances existed keeps its
+  // exact bytes and payload digest. A host fences each instance of a
+  // deployment by that instance's own last assignment.
+  uint32 instance_index = 15;
+}
+message GroupMemberPlan {
+  string host_id = 1;
+  string member_id = 2;
+  uint32 rank = 3;
+  string profile_name = 4;
+  string profile_fingerprint = 5;
+  string checkpoint_fingerprint = 6;
+  repeated string devices = 7;
+  string peer_address = 8;
+  // ADR 0028 §14: `service_port` 0 now means "none" (a worker serves no API).
+  uint32 service_port = 9;
+  string role = 10;            // "head" | "worker"
+  string model_path = 11;      // this host's own path of the materialized source
+  uint32 worker_port = 12;     // 0 = none; SGLang workers only
+}
+message GroupLaunchPlan {
+  repeated GroupMemberPlan members = 1;
+  uint32 rendezvous_port = 2;
+  // ADR 0028 §14: engine and topology are bound by the payload digest.
+  string engine = 3;           // "vllm" | "sglang" | "tensorfold"
+  uint32 tensor_parallel = 4;
+  uint32 pipeline_parallel = 5;
+  uint32 local_ranks = 6;
+  int64 generation = 7;
+}
+// Standalone native lifecycle uses a separate shape from the pinned TP2 group.
+// The host resolves this strict deployment manifest against its own approved
+// profile. No executable, argv, environment or credentials are carried here.
+message SingleLaunchPlan {
+  string deployment_config = 1;
+  string profile_name = 2;
+  string checkpoint_fingerprint = 3;
+  string host_policy_fingerprint = 4;
+  string binding_id = 5;
+  string incarnation = 6;
+  string grant_id = 7;
+  uint32 service_port = 8;
+  int64 issued_at_unix_ms = 9;
+  string coordinator_session_id = 10;
+  // ADR 0014 §7 (WE3): the checkpoint digest the server recorded for this
+  // revision, which the host must measure before launching or waking. Empty
+  // only in commands journaled before WE3.
+  string checkpoint_digest = 11;
+  // ADR 0014 §5: the weights bytes the server resolved this revision with, so
+  // the host resolves the same memory request. Absent when it resolved without.
+  optional int64 checkpoint_weights_bytes = 12;
+  // Owner decision 2026-09-23: the startup peak the server reserved for this
+  // launch until Ready (its cold phase), so the host re-checks the same peak.
+  // Absent in commands from a server that predates the startup budget.
+  optional int64 startup_bytes = 13;
+  // ADR 0014 amendment A16: the hybrid state slot the server resolved this
+  // revision with, beside the weights. Absent when it resolved without one.
+  optional int64 checkpoint_state_slot_bytes = 14;
+  // ADR 0028 §5 (amendment of 2026-10-07): the checkpoint layout the server
+  // resolved a group member's share of the weights with. Absent for a
+  // single-host launch and when it resolved without one.
+  CheckpointLayout checkpoint_layout = 15;
+  // ADR 0014 amendment A20 (owner decision 2026-10-09): the checkpoint's
+  // tables the server resolved with when the engine keeps them on disk.
+  // Absent whenever the engine option is off.
+  CheckpointTables checkpoint_tables = 16;
+  // ADR 0029 §9: the GGUF facts the server resolved a llama.cpp revision
+  // with. Absent for any other engine.
+  CheckpointGguf checkpoint_gguf = 17;
+  // ADR 0019 §3: on a discrete GPU whose startup peak the server measured per
+  // memory domain, the startup charge on host RAM (the system domain); with
+  // it, `startup_bytes` is the charge on the card (the device domain), so the
+  // host re-checks both. Absent otherwise.
+  optional int64 startup_host_bytes = 18;
+  // ADR 0033 §§3, 6, 7 (additive): the LMCache server the store planned for
+  // this launch: its two leased loopback ports and the charge it reserved.
+  // Absent when the store planned LMCache off. Sent only to a host that
+  // declared `lmcache`.
+  LmcacheGrant lmcache = 19;
+  // ADR 0035 §§2, 11 (additive, capability `local_tensor_parallel`): the
+  // host-local device ids (`gpuN`) of a launch on several GPUs of one host,
+  // in rank order (rank r on the r-th). Empty for a launch on one GPU, which
+  // encodes exactly as before.
+  repeated string devices = 20;
+  // ADR 0019 §§3–4, #225; ADR 0017 §3 (additive): derive a vLLM discrete
+  // device request from weights plus KV without the historical 75% floor.
+  // False/absent preserves pre-0.2.0 derivation and the exact old encoding
+  // and digest. True requires capability `vllm_device_request_no_floor`.
+  bool vllm_device_request_no_floor = 21;
+  // ADR 0014 A25 / T52: the observed unified domain capacity used by the
+  // admitted fixed share. Absent on discrete cards and non-share launches.
+  optional int64 unified_total_bytes = 22;
+}
+// ADR 0033 §§3, 6: the ports and the charge of one launch's LMCache server.
+message LmcacheGrant {
+  uint32 rpc_port = 1;
+  uint32 http_port = 2;
+  int64 pool_bytes = 3;      // the L1 pool, a whole number of GiB
+  int64 overhead_bytes = 4;  // the server's footprint beyond its pool
+  int64 device_bytes = 5;    // the server's own GPU memory
+  int64 held_kv_bytes = 6;   // engine KV the server keeps mapped while restart-parked
+}
+// ADR 0028 §5 (amendment of 2026-10-07): how a checkpoint's weights split
+// across a group's ranks, read from its safetensors headers.
+message CheckpointLayout {
+  int64 sharded_bytes = 1;        // the tensors the engines split across ranks
+  uint32 layer_count = 2;         // numbered decoder layers
+  int64 largest_layer_bytes = 3;  // the largest layer's sharded bytes
+}
+// ADR 0014 amendment A20: the tables an engine option can keep on disk, read
+// from the checkpoint's safetensors headers.
+message CheckpointTables {
+  int64 bytes = 1;                         // every table tensor
+  uint32 count = 2;                        // distinct tables
+  int64 sharded_bytes = 3;                 // of bytes, what the layout splits
+  int64 resident_largest_layer_bytes = 4;  // the largest layer without them
+}
+// ADR 0029 §9: what a llama.cpp launch loads beside its checkpoint and its
+// GGUF header's cache shape, measured by the host.
+message CheckpointGguf {
+  int64 weights_bytes = 1;     // the GGUF and its shards, projector, draft model
+  uint32 training_context = 2; // `<arch>.context_length`; 0 = not stated
+  string kv = 3;               // `attention`, or a refusal code
+  uint32 layers = 4;           // attention only: layers with a cache
+  uint64 k_values = 5;         // attention only: K elements per token
+  uint64 v_values = 6;         // attention only: V elements per token
+  uint64 v_values_padded = 7;  // attention only: V padded to the widest layer
+}
+// ADR 0014 §7 (WE3): measure one deployment's checkpoint on this host. The host
+// locates it from its own approved document and the deployment's model block;
+// nothing is launched, released or changed.
+message DigestCheckpointRequest {
+  string deployment_config = 1;
+  string host_policy_fingerprint = 2;
+  // The recorded or declared digest, if any; empty = measure only.
+  string expected_digest = 3;
+  // Owner decision 2026-09-23 (solo first start, additive): only size the
+  // checkpoint's weight files by a stat walk, without hashing, so the startup
+  // estimate is known before a first start. The answer is state `sized`.
+  bool size_only = 4;
+}
+// ADR 0008 (additive): materialize one deployment's declared remote model
+// source into this host's model store, or report on it. Like DigestCheckpoint
+// it carries the deployment document, never a path or a secret: the host
+// checks its own model-source policy, resolves any token reference from its
+// own secrets, and answers at once with the source's state. A download it
+// starts keeps running after the answer; later requests report its progress.
+// Amendment 2026-10-08: the document names exactly one source, as its
+// `model.source`, and no `model.draft`; a deployment's drafter is requested
+// by a document naming the drafter's source there.
+message MaterializeSourceRequest {
+  string deployment_config = 1;
+  string host_policy_fingerprint = 2;
+}
+// SPEC §13.3 / T21 (additive): the bounded, redacted end of one retained
+// launch's engine log, for the management surface. It names the launch by
+// its incarnation, never a path: the host derives the log from its own log
+// directory and answers only for a launch it still claims for the command's
+// deployment. Read-only: it never launches, releases or changes anything.
+message EngineLogTailRequest {
+  string incarnation = 1;
+  // 1 ..= 262144 (256 KiB); the answer's text is never longer.
+  uint32 max_bytes = 2;
+}
+// ADR 0032 §3 (additive): ask the engine of one retained launch to abort one
+// request by Keystone's request ID (SGLang's `rid`). The command's identity
+// names the deployment, the member, the profile and the launch's generation;
+// this names the launch by its owned handle and the request by its ID, a
+// ULID (26 Crockford base32 characters). The host checks all of them against
+// the launch it retains, and that the launch's engine has the capability,
+// before it posts the abort on the engine's loopback port with the launch's
+// own key. Never journaled: it launches, releases and records nothing.
+message AbortRequestCommand {
+  string owned_handle = 1;
+  string request_id = 2;
+}
+message ExecuteMember {
+  CommandIdentity identity = 1;
+  oneof action {
+    GroupLaunchPlan prepare = 2;
+    GroupLaunchPlan launch = 3;
+    bool inspect = 4;
+    string terminate_owned_handle = 5;
+    bool close_ingress = 6;
+    SingleLaunchPlan launch_single = 7;
+    // SPEC §§6.1, 13.2: a fresh native model probe of one retained launch,
+    // named by its owned handle. Never a launch, never a release.
+    string probe_owned_handle = 8;
+    // SPEC §§9.1, 10: park or restore one retained launch in place, named by
+    // its owned handle. Neither launches, releases or replaces a process.
+    string park_owned_handle = 9;
+    string restore_owned_handle = 10;
+    // ADR 0014 §7 (WE3, protocol version 2, additive).
+    DigestCheckpointRequest digest_checkpoint = 11;
+    // ADR 0008 (additive): sent only to a host whose Connect declared
+    // `model_sources`.
+    MaterializeSourceRequest materialize_source = 14;
+    // SPEC §13.3 (additive): sent only to a host whose Connect declared
+    // `engine_log_tail`.
+    EngineLogTailRequest engine_log_tail = 17;
+    // ADR 0032 §3 (additive): sent only to a host whose Connect declared
+    // `request_abort`.
+    AbortRequestCommand abort_request = 19;
+  }
+  // ADR 0014 §7, owner decision 5 (2026-09-22), additive: with
+  // restore_owned_handle only, the checkpoint digest the server recorded for
+  // the launch's revision. The host measures the checkpoint against it before
+  // waking a launch journaled before WE3, whose plan records none. Empty
+  // otherwise, which encodes exactly as before.
+  string restore_checkpoint_digest = 12;
+  // ADR 0016 (additive): with terminate_owned_handle only, the process
+  // identities the server recorded for the launch. A host whose journal knows
+  // the handle ignores them and acts on its own record. A host that has no
+  // record of it (its journal was lost) never signals them; it only observes
+  // and reports each one's presence, so gone evidence can still be given by
+  // identity. Empty otherwise, which encodes exactly as before.
+  repeated RecordedProcess terminate_recorded_processes = 13;
+  // ADR 0028 §8 (ruling R29, additive): with `launch` only, and required there,
+  // this host's own launch of its member of the group plan: the deployment
+  // document, profile, approved host policy, binding, incarnation and grant,
+  // and the checkpoint facts, exactly as a single-rank launch carries them.
+  // Its profile name equals the member's, its checkpoint digest is the
+  // member's recorded checkpoint, and its service port is the head's service
+  // port or zero on a worker (which serves nothing). Absent otherwise, which
+  // encodes exactly as before.
+  SingleLaunchPlan group_member_launch = 15;
+  // ADR 0028 §9 (decided 2026-10-06, additive): with `probe_owned_handle`
+  // only, the completion probe's token bound. The host runs one completion at
+  // temperature 0 of at most this many tokens against the retained launch, on
+  // loopback with the launch's own key, and answers the generated token ids
+  // in `MemberExecutionResult.probe_tokens`. Zero is the readiness probe,
+  // which encodes exactly as before.
+  uint32 probe_max_tokens = 16;
+  // ADR 0030 §4 (additive): with `probe_owned_handle` only, and never with
+  // `probe_max_tokens`, the decision probe of a decisions launch. The host
+  // sends the deployment's fixed `/v1/systemone` decision request to the
+  // retained launch, on loopback with the launch's own key, and answers in
+  // `MemberExecutionResult.probe_decision`. False encodes exactly as before.
+  bool probe_decision = 18;
+  // ADR 0036 §§5, 6, ADR 0017 (additive): with `probe_owned_handle` only, and
+  // never with `probe_max_tokens` or `probe_decision`, the embedding probe of
+  // an embeddings launch. The host sends the fixed `/v1/embeddings` probe
+  // request to the retained launch, on loopback with the launch's own key,
+  // and answers in `MemberExecutionResult.probe_embedding`. Sent only to a
+  // host whose Connect declared `embeddings`. False encodes exactly as before.
+  bool probe_embedding = 20;
+  // ADR 0037 §6 (additive, capability `trace_context`): the W3C `traceparent`
+  // of the server's lifecycle step this command belongs to, so the host's
+  // spans are its children. Empty for none. Envelope only: it is not part of
+  // the command, so the canonical digest leaves it out, neither side
+  // journals it, and a command replayed after a restart carries none. Sent
+  // only to a host whose Connect declared `trace_context`.
+  string trace_parent = 21;
+  // ADR 0041 §4: extraction only; mutually exclusive with all other probe flags.
+  // False preserves old command bytes. Requires the extractions capability.
+  bool probe_extraction = 22;
+}
+// ADR 0030 §4 (additive): one option's probability in a decision probe's answer.
+message DecisionProbability {
+  string option = 1;
+  double probability = 2;
+}
+// ADR 0030 §4 (additive): the answer to the fixed decision probe.
+message DecisionProbeEvidence {
+  uint32 probe_version = 1;
+  string choice = 2;
+  repeated DecisionProbability probabilities = 3;
+}
+// ADR 0036 §§5, 6 (additive): the answer to the fixed embedding probe: the
+// probe's version and the vector, whose length is the native dimension.
+message EmbeddingProbeEvidence {
+  uint32 probe_version = 1;
+  repeated float vector = 2;
+}
+// ADR 0041 §4: answers object bytes, bounded to 256 KiB, and canonical types.
+message ExtractionProbeEvidence {
+  uint32 probe_version = 1;
+  repeated string declared_field_types = 2;
+  bytes answers_json = 3;
+}
+// ADR 0016: one process identity as the server recorded it.
+message RecordedProcess {
+  string role = 1;
+  uint32 pid = 2;
+  string boot_id = 3;
+  uint64 start_ticks = 4;
+}
+
+// Separately mounted on a listener requiring a verified client certificate.
+service HostIdentity {
+  rpc Renew(RenewHostRequest) returns (EnrollResponse);
+  rpc Verify(VerifyHostRequest) returns (VerifyHostResponse);
+}
+message RenewHostRequest { bytes csr_der = 1; string protocol_version = 2; string transaction_id = 3; }
+message VerifyHostRequest { string host_id = 1; }
+message VerifyHostResponse { string host_id = 1; }
+
+// Bounded pages preserve unresolved claims; the last page completes transport reconciliation.
+message JournalSummary { int64 sequence = 1; string command_id = 2; string state = 3; bool claim_retained = 4; }
+message ReconcileHistory { repeated JournalSummary records = 1; bool complete = 2; }
+message SessionReady {
+  string controller_id = 1;
+  string session_id = 2;
+  // Additive, nonzero only for an agent that declared `heartbeats`: send a
+  // Heartbeat this often, and treat the session as lost after this long
+  // without any message from the controller.
+  int64 heartbeat_interval_ms = 3;
+  int64 heartbeat_lost_after_ms = 4;
+  // ADR 0018 (additive): the server's own post-baseline features by name, so
+  // a host knows whether it may send PublishProfiles and RetireProfile. Empty
+  // from a server that predates it.
+  repeated string capabilities = 5;
+}
+
+// Physical process observations are made on the authenticated assigned host.
+message OwnedProcessObservation {
+  string role = 1;
+  uint32 pid = 2;
+  string boot_id = 3;
+  uint64 start_ticks = 4;
+  string presence = 5; // alive | gone | unknown
+  // ADR 0035 §6 (additive, capability `local_tensor_parallel`): the rank of a
+  // launch on several GPUs of one host this process is the rank process of
+  // (the position of its GPU in the plan's `devices`), as the host named it
+  // at readiness. Absent otherwise and from an older host.
+  optional uint32 rank = 6;
+}
+message MemberExecutionResult {
+  CommandIdentity identity = 1;
+  string state = 2; // accepted | attempted | launched | completed | tombstone
+  string owned_handle = 3;
+  repeated OwnedProcessObservation processes = 4;
+  int64 observed_at_unix_ms = 5;
+  bool claim_retained = 6;
+  // Only a persisted native adapter readiness/probe result can set this.
+  bool model_usable = 7;
+  string binding_id = 8;
+  string incarnation = 9;
+  // Park and Restore results only (SPEC §§9.1, 10).
+  ResidencyEvidence residency = 10;
+  // DigestCheckpoint results only (ADR 0014 §7).
+  CheckpointDigestEvidence checkpoint = 11;
+  // SPEC §13: a closed category when host policy refused a LaunchSingle, Park
+  // or Restore before any effect; nothing was journaled or started. Empty
+  // otherwise. A refused launch is `completed` with no claim; a refused Park or
+  // Restore reports residency `unchanged`.
+  // ADR 0032 §3: an AbortRequest is `completed` when the engine answered the
+  // abort, `completed` with one of its own closed refusals when the host
+  // posted nothing, and `attempted` when the post got no answer from the
+  // engine. Its result names the launch's owned handle and nothing else.
+  string refused = 12;
+  // SPEC §§6.4, 13.2: a LaunchSingle whose engine exited before readiness
+  // (`launched`, not usable, every recorded process gone) says why in at most
+  // 256 bytes of one printable line: the engine's exit code or signal and the
+  // option names it refused, never an option value or engine output. Empty
+  // otherwise.
+  string launch_failure = 13;
+  // MaterializeSource results only (ADR 0008).
+  ModelSourceEvidence source = 14;
+  // ADR 0014 amendment A12: a usable LaunchSingle only. When the engine's
+  // process group ran a compiler before readiness, in the host's Unix
+  // milliseconds; at most 64 spans, each with from <= until. Empty when none
+  // was seen. An older host sends none, and the startup peak then counts
+  // every sample as before.
+  repeated KernelBuildSpan kernel_builds = 15;
+  // ADR 0028 §11 (additive): a completed Terminate only. The recorded process
+  // tree outlived SIGTERM and its bounded wait, so it was ended with SIGKILL.
+  // Expected for a SGLang group worker, which ignores SIGTERM. False otherwise,
+  // which encodes exactly as before.
+  bool escalated = 16;
+  // ADR 0028 §9 (decided 2026-10-06, additive): a completed completion probe
+  // only (`probe_max_tokens` nonzero), the token ids the head's engine
+  // generated, at most `probe_max_tokens` of them. Empty otherwise, which
+  // encodes exactly as before; an empty answer to a completion probe is a
+  // failed probe.
+  repeated uint32 probe_tokens = 17;
+  // SPEC §13.3 / T21 (additive): EngineLogTail results only.
+  EngineLogTailEvidence engine_log = 18;
+  // Owner decision 2026-10-09 (additive): a completed completion probe only,
+  // the text the engine generated, at most 4096 bytes. It lets a single
+  // launch's wake canary compare text when the engine answers no token ids.
+  // Empty otherwise, which encodes exactly as before.
+  string probe_text = 19;
+  // ADR 0030 §4 (additive): a completed decision probe only, the answer it
+  // returned. Absent otherwise, which encodes exactly as before.
+  DecisionProbeEvidence probe_decision = 20;
+  // ADR 0033 §§8, 9 (additive): LaunchSingle and Restore results only, what
+  // became of the launch's LMCache. Absent otherwise and from an older host.
+  LaunchLmcacheReport lmcache = 21;
+  // ADR 0036 §§5, 6 (additive): a completed embedding probe only, the vector
+  // it returned. Absent otherwise and from an older host, which encodes
+  // exactly as before.
+  EmbeddingProbeEvidence probe_embedding = 22;
+  // ADR 0037 §7 (additive): LaunchSingle results only, the launch's engine
+  // tracing decision, frozen when it launched: `on`, or why it is off
+  // (`host_off`, `engine_unsupported`, `not_installed`, `group`,
+  // `retention_zero`). Empty otherwise and from an older host, which encodes
+  // exactly as before.
+  string engine_tracing = 23;
+  // SPEC §6.1; ADR 0041 §§4–5: completed extraction probe or the original
+  // readiness answer of a successful, usable, claim-retaining LaunchSingle
+  // whose deployment API is extractions. Absent preserves old journal bytes.
+  ExtractionProbeEvidence probe_extraction = 24;
+  // SPEC §10 (additive): a usable LaunchSingle only. True when the launched
+  // engine proved `cache_salt` prefix-cache partitioning during readiness
+  // (e.g. llama-server reporting `"cache_salt": true` in `/props`). False
+  // otherwise and from an older host, preserving exact legacy wire bytes.
+  bool cache_salt_supported = 25;
+}
+// ADR 0033 §§3, 8, 9: `on` names the server's ports and pool; `off` names a
+// closed reason and its detail (at most 2048 bytes: the redacted engine log
+// tail for `engine_start_failed`, else the reason's sentence).
+message LaunchLmcacheReport {
+  string state = 1;          // on | off
+  string reason = 2;         // off only
+  string detail = 3;         // off only
+  uint32 rpc_port = 4;       // on only
+  uint32 http_port = 5;      // on only
+  int64 pool_bytes = 6;      // on only
+  bool connector_failed = 7; // off engine_start_failed only
+}
+message KernelBuildSpan {
+  int64 from_unix_ms = 1;
+  int64 until_unix_ms = 2;
+}
+// SPEC §13.3 / T21: one engine log tail. `served` carries whole redacted
+// lines, at most the request's `max_bytes`; the other states carry nothing.
+// `raw`: the log was written under --debug-engine-logs and is never served.
+message EngineLogTailEvidence {
+  string state = 1;     // served | missing | raw | unreadable
+  string text = 2;      // served only
+  bool truncated = 3;   // served only: older output exists before `text`
+}
+message ModelSourceEvidence {
+  string state = 1;                 // pending | downloading | verified | failed
+  uint64 bytes_done = 2;            // downloading; verified (= bytes_total)
+  uint64 bytes_total = 3;           // downloading (0 until sized); verified
+  string reason = 4;                // failed only: a closed category
+  bool reservation_retained = 5;    // failed only: store bytes still charged
+  string source_key = 6;            // the store directory, relative to the store
+  string detail = 7;                // failed only: bounded sanitized operation/object/category
+}
+message CheckpointDigestEvidence {
+  string state = 1;          // computed | mismatch | refused | sized
+  string digest = 2;         // sha256:<64 hex>; computed and mismatch only
+  int64 weights_bytes = 3;   // computed, mismatch and sized only
+  uint64 file_count = 4;
+  uint64 total_bytes = 5;
+  string reason = 6;         // refused only: a closed category
+  bool full_rehash = 7;      // every file was hashed, not only the small ones
+  // ADR 0014 amendment A16: one request slot of a hybrid model's recurrent
+  // state on SGLang, read from config.json; computed and mismatch only.
+  optional int64 state_slot_bytes = 8;
+  // ADR 0028 §5 (amendment of 2026-10-07): the checkpoint's layout, when its
+  // safetensors headers could be read; computed and mismatch only.
+  CheckpointLayout layout = 9;
+  // ADR 0014 §7 (amendment of 2026-10-08, additive): computed and mismatch
+  // only, where the file hashes behind the digest came from: `measured`
+  // (every file hashed), `fetched` (verified against their pins while
+  // Keystone downloaded them) or `declared_trusted` (the deployment's declared
+  // digest, trusted by host policy). Empty from an older host, which only
+  // measures; `fetched` and `declared_trusted` never set full_rehash.
+  string provenance = 10;
+  // ADR 0014 amendment A20: the checkpoint's tables, when it has any and its
+  // safetensors headers could be read; computed and mismatch only.
+  CheckpointTables tables = 11;
+  // ADR 0029 §9: a llama.cpp deployment's GGUF facts; computed and mismatch
+  // only. Empty from an older host, which reads no GGUF header.
+  CheckpointGguf gguf = 12;
+  // ADR 0033 §7 (amendment A12, additive): the checkpoint's `config.json`
+  // `model_type` as the qualified LMCache parking table compares it
+  // (`lmcache::table_key`); computed, mismatch and sized only. Empty when
+  // unreadable, and from an older host.
+  string model_type = 13;
+  // ADR 0034 §4 (additive): B and C of an automatic LMCache pool, as this
+  // host computes them for the deployment (`lmcache::pool_basis_for_effective`):
+  // the KV bytes per token and the launch's context, declared or fitted.
+  // Computed, mismatch and sized only; both zero when either is unknown,
+  // and from an older host.
+  uint64 kv_bytes_per_token = 14;
+  uint64 pool_context_tokens = 15;
+  // Transient files outside valid root index names; never changes weights_bytes.
+  // Computed and mismatch only; size-only results carry no diagnostic evidence.
+  // JSON <=4096 bytes: {file_count:uint64,total_bytes:uint64,files:[{path,bytes}]}.
+  // At most three largest files; relative paths <=256 bytes, ASCII letters,
+  // digits and ._-/+=@ only. Malformed diagnostics never refuse a measurement.
+  string other_weight_files_json = 16;
+  // #332 (additive): non-indexed safetensors files whose tensors the root index
+  // names with the same dtype and shape, excluded from weights_bytes. Computed, mismatch
+  // and sized; empty when no files were excluded or from an older host.
+  // JSON <=4096 bytes: {file_count:uint64,total_bytes:uint64,files:[{path,bytes}]}.
+  string excluded_weight_files_json = 17;
+  // #332 (additive): exact byte sum of proven copies excluded from weights_bytes.
+  // Always set when narrowing excluded bytes, even if excluded_weight_files_json
+  // was omitted for exceeding 4096 bytes. Computed, mismatch and sized; 0 when
+  // nothing was excluded or from an older host.
+  uint64 excluded_weight_bytes = 18;
+}
+message ResidencyEvidence {
+  string state = 1;                      // parked | restored | unchanged | unknown
+  int64 mem_available_before_bytes = 2;  // -1 = not observed
+  int64 mem_available_after_bytes = 3;   // -1 = not observed
+  repeated string milestones = 4;        // bounded engine-generic step names
+  // ADR 0033 §7 (additive): a `restart_only` park stopped the engine and
+  // kept the launch's LMCache server; only the server's group is alive.
+  bool engine_stopped = 5;
+}
+
+// Private mTLS delivery only. Never write this message to command/result journals.
+message ProvisionIngress { ExecuteMember command = 1; bytes gate_key = 2; }
+// `refused` is a closed category when host policy refused the launch before
+// any effect (no key stored); empty when the key was stored.
+message IngressProvisioned { CommandIdentity identity = 1; string refused = 2; }

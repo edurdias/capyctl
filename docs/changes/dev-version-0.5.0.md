@@ -6,7 +6,7 @@ indistinguishable from the release by its version.
 
 - **Version.** The workspace version in `Cargo.toml`, `Cargo.lock`,
   `web/package.json` and `web/package-lock.json` is now `0.5.0-dev`.
-  `capyctl version` on a build from `main` prints the prerelease line and
+  `keystone version` on a build from `main` prints the prerelease line and
   reports `"prerelease": true`.
 - **Working agreement.** The "Current phase" paragraph of `AGENTS.md` names
   0.4.0 as the latest release, `release/0.4` as its branch and 0.5.0 as the

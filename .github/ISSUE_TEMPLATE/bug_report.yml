@@ -1,16 +1,16 @@
 name: Bug report
-description: Report a reproducible problem in CapyCTL.
+description: Report a reproducible problem in Keystone.
 title: "[Bug] "
 body:
   - type: markdown
     attributes:
       value: |
-        For vulnerabilities, use [private security reporting](https://github.com/edurdias/capyctl/security/advisories/new); do not share exploit details here. Remove API keys, enrollment material, private data and machine identifiers from all evidence.
+        For vulnerabilities, use [private security reporting](https://github.com/shardiolabs/keystone/security/advisories/new); do not share exploit details here. Remove API keys, enrollment material, private data and machine identifiers from all evidence.
   - type: input
     id: version
     attributes:
-      label: CapyCTL version
-      description: Output of capyctl version, or the commit if built from source.
+      label: Keystone version
+      description: Output of keystone version, or the commit if built from source.
     validations:
       required: true
   - type: textarea

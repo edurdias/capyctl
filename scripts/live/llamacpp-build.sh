@@ -12,7 +12,7 @@
 #   source    clone tag v0.6.0 into ~/llamacpp-v0.6.0 and build llama-server with
 #             CUDA for GB10 (sm_121, as 121a-real: the tag's ggml-cuda CMake turns
 #             a plain 12X into 12Xa, and 121a-real works with any CMake), then print
-#             its --version line, the build fingerprint <v>+<commit> CapyCTL reads,
+#             its --version line, the build fingerprint <v>+<commit> Keystone reads,
 #             and the sha256 of the binary and the libraries beside it. A build
 #             whose --version already matches is not rebuilt.
 #   model     download Qwen/Qwen3-4B-GGUF Qwen3-4B-Q4_K_M.gguf at the revision the
@@ -85,7 +85,7 @@ case \$line in 'version: $LLAMACPP_VERSION ('*'commit $LLAMACPP_COMMIT'*) echo V
 step_source() {
   rsh "$HOST" "set -euo pipefail
 for t in git cmake /usr/local/cuda/bin/nvcc; do command -v \$t >/dev/null || { echo \"missing \$t\" >&2; exit 2; }; done
-[ ! -e /etc/llama.cpp/config.ini ] || { echo '/etc/llama.cpp/config.ini exists: CapyCTL refuses llama.cpp there' >&2; exit 2; }
+[ ! -e /etc/llama.cpp/config.ini ] || { echo '/etc/llama.cpp/config.ini exists: Keystone refuses llama.cpp there' >&2; exit 2; }
 /usr/local/cuda/bin/nvcc --version | tail -n 2
 if [ -x $LC_BIN ] && timeout 60 $LC_BIN --version 2>&1 | grep -q '^version: $LLAMACPP_VERSION (.*commit $LLAMACPP_COMMIT'; then
   echo 'already built'

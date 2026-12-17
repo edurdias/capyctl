@@ -31,7 +31,7 @@ set -euo pipefail
 
 root=$(git -C "$(dirname "$0")/.." rev-parse --show-toplevel)
 script=$root/scripts/assemble-changes.sh
-work=$(mktemp -d "${TMPDIR:-/tmp}/capyctl-test-assemble.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/keystone-test-assemble.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
 failures=0
@@ -52,7 +52,7 @@ new_tree() { # dir
 Existing text.
 EOF
   cat >"$tree/docs/operations/release-notes-0.0.1.md" <<'EOF'
-# CapyCTL 0.0.1
+# Keystone 0.0.1
 
 Unreleased.
 
@@ -169,7 +169,7 @@ Existing text.
 EOF
 expected_notes=$work/expected-notes
 cat >"$expected_notes" <<'EOF'
-# CapyCTL 0.0.1
+# Keystone 0.0.1
 
 Unreleased.
 
@@ -260,7 +260,7 @@ Text.
 - **A fix.** Text.
 EOF
 if out=$("$script" --root "$tree" 0.0.2 2>&1) \
-  && [ "$(cat "$tree/docs/operations/release-notes-0.0.2.md")" = "$(printf '# CapyCTL 0.0.2\n\nUnreleased.\n\n## Fixes\n\n- **A fix.** Text.')" ]; then
+  && [ "$(cat "$tree/docs/operations/release-notes-0.0.2.md")" = "$(printf '# Keystone 0.0.2\n\nUnreleased.\n\n## Fixes\n\n- **A fix.** Text.')" ]; then
   pass "a missing release notes file is created"
 else
   fail "missing notes file: $out"
@@ -373,7 +373,7 @@ cat >"$tree/docs/guide/a.md" <<'EOF'
 EOF
 printf '# Settings\n' >"$tree/docs/operations/configuration.md"
 cat >"$tree/docs/operations/release-notes-0.0.3.md" <<'EOF'
-# CapyCTL 0.0.3
+# Keystone 0.0.3
 
 ## Fixes
 
@@ -397,21 +397,21 @@ g add -A
 GIT_COMMITTER_DATE='@300 +0000' GIT_AUTHOR_DATE='@300 +0000' g commit -q -m later
 expected_body=$work/expected-body
 sed "s/@SHA@/$release/g" >"$expected_body" <<'EOF'
-# CapyCTL 0.0.3
+# Keystone 0.0.3
 
 ## Fixes
 
-- **Guide.** See [a heading](https://github.com/edurdias/capyctl/blob/@SHA@/docs/guide/a.md#a-heading-with-code-and-llamacpp) and
-  [again](https://github.com/edurdias/capyctl/blob/@SHA@/docs/guide/a.md#repeated-1), [with a title](https://github.com/edurdias/capyctl/blob/@SHA@/docs/guide/a.md "the guide").
-- **Same folder.** [settings](https://github.com/edurdias/capyctl/blob/@SHA@/docs/operations/configuration.md), [the page](https://example.com/x),
-  [mail](mailto:x@example.invalid), [here](https://github.com/edurdias/capyctl/blob/@SHA@/docs/operations/release-notes-0.0.3.md#fixes), [guides](https://github.com/edurdias/capyctl/tree/@SHA@/docs/guide).
+- **Guide.** See [a heading](https://github.com/shardiolabs/keystone/blob/@SHA@/docs/guide/a.md#a-heading-with-code-and-llamacpp) and
+  [again](https://github.com/shardiolabs/keystone/blob/@SHA@/docs/guide/a.md#repeated-1), [with a title](https://github.com/shardiolabs/keystone/blob/@SHA@/docs/guide/a.md "the guide").
+- **Same folder.** [settings](https://github.com/shardiolabs/keystone/blob/@SHA@/docs/operations/configuration.md), [the page](https://example.com/x),
+  [mail](mailto:x@example.invalid), [here](https://github.com/shardiolabs/keystone/blob/@SHA@/docs/operations/release-notes-0.0.3.md#fixes), [guides](https://github.com/shardiolabs/keystone/tree/@SHA@/docs/guide).
 - **Code.** `[kept](../guide/missing.md)` stays.
 
 ```text
 [kept too](../guide/missing.md)
 ```
 
-[ref]: https://github.com/edurdias/capyctl/blob/@SHA@/docs/guide/a.md#explicit-anchor
+[ref]: https://github.com/shardiolabs/keystone/blob/@SHA@/docs/guide/a.md#explicit-anchor
 EOF
 before=$(snapshot)
 if out=$("$body_script" --root "$tree" 0.0.3 "${release:0:12}" 2>"$work/body-err") \

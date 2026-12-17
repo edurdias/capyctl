@@ -64,7 +64,7 @@
       "last_problem": {
         "kind": "failure",
         "code": "internal",
-        "reason": "CapyCTL hit an internal error.",
+        "reason": "Keystone hit an internal error.",
         "action": "Try again. If it keeps happening, check the role’s log on the box."
       },
       "actions": [
@@ -105,7 +105,7 @@
           "last_problem": {
             "kind": "failure",
             "code": "internal",
-            "reason": "CapyCTL hit an internal error.",
+            "reason": "Keystone hit an internal error.",
             "action": "Try again. If it keeps happening, check the role’s log on the box."
           },
           "actions": [
@@ -120,7 +120,7 @@
               "refusal": {
                 "kind": "refusal",
                 "code": "unsupported_capability",
-                "reason": "This CapyCTL role or host cannot do that.",
+                "reason": "This Keystone role or host cannot do that.",
                 "action": "Upgrade the host or the role, then try again."
               }
             },
