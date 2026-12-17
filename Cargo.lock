@@ -784,7 +784,7 @@ dependencies = [
 
 [[package]]
 name = "harness"
-version = "0.5.0-dev"
+version = "0.5.0"
 dependencies = [
  "async-trait",
  "keystone-adapters",
@@ -1125,7 +1125,7 @@ dependencies = [
 
 [[package]]
 name = "keystone-adapters"
-version = "0.5.0-dev"
+version = "0.5.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1148,7 +1148,7 @@ dependencies = [
 
 [[package]]
 name = "keystone-agent"
-version = "0.5.0-dev"
+version = "0.5.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1186,7 +1186,7 @@ dependencies = [
 
 [[package]]
 name = "keystone-cli"
-version = "0.5.0-dev"
+version = "0.5.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1224,7 +1224,7 @@ dependencies = [
 
 [[package]]
 name = "keystone-config"
-version = "0.5.0-dev"
+version = "0.5.0"
 dependencies = [
  "hex",
  "keystone-domain",
@@ -1244,7 +1244,7 @@ dependencies = [
 
 [[package]]
 name = "keystone-controller"
-version = "0.5.0-dev"
+version = "0.5.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1277,7 +1277,7 @@ dependencies = [
 
 [[package]]
 name = "keystone-domain"
-version = "0.5.0-dev"
+version = "0.5.0"
 dependencies = [
  "proptest",
  "serde",
@@ -1288,7 +1288,7 @@ dependencies = [
 
 [[package]]
 name = "keystone-launchers"
-version = "0.5.0-dev"
+version = "0.5.0"
 dependencies = [
  "keystone-adapters",
  "keystone-config",
@@ -1304,7 +1304,7 @@ dependencies = [
 
 [[package]]
 name = "keystone-management"
-version = "0.5.0-dev"
+version = "0.5.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1341,7 +1341,7 @@ dependencies = [
 
 [[package]]
 name = "keystone-protocol"
-version = "0.5.0-dev"
+version = "0.5.0"
 dependencies = [
  "keystone-config",
  "keystone-domain",
@@ -1358,7 +1358,7 @@ dependencies = [
 
 [[package]]
 name = "keystone-router"
-version = "0.5.0-dev"
+version = "0.5.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -1384,7 +1384,7 @@ dependencies = [
 
 [[package]]
 name = "keystone-scheduler"
-version = "0.5.0-dev"
+version = "0.5.0"
 dependencies = [
  "keystone-domain",
  "proptest",
@@ -1393,7 +1393,7 @@ dependencies = [
 
 [[package]]
 name = "keystone-store"
-version = "0.5.0-dev"
+version = "0.5.0"
 dependencies = [
  "chacha20poly1305",
  "hex",
@@ -1413,7 +1413,7 @@ dependencies = [
 
 [[package]]
 name = "keystone-testkit"
-version = "0.5.0-dev"
+version = "0.5.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1431,7 +1431,7 @@ dependencies = [
 
 [[package]]
 name = "keystone-trace"
-version = "0.5.0-dev"
+version = "0.5.0"
 dependencies = [
  "axum",
  "http",
@@ -1447,7 +1447,7 @@ dependencies = [
 
 [[package]]
 name = "keystone-webui"
-version = "0.5.0-dev"
+version = "0.5.0"
 dependencies = [
  "axum",
  "keystone-agent",
