@@ -44,11 +44,11 @@
 </nav>
 
 <style>
-  /* The lockups carry the page background, so the sidebar uses it too and
-     the logo sits without a visible box. */
+  /* Shardio member console rule: the sidebar stays Ink on every theme. */
   .sidebar {
-    background: var(--keystone-bg);
-    border-right: 1px solid var(--keystone-rule);
+    background: var(--brand-ink);
+    color: var(--brand-fog);
+    border-right: 1px solid var(--brand-ink-border);
     padding: 1rem 0.75rem;
     display: flex;
     flex-direction: column;
@@ -57,6 +57,8 @@
   .home {
     display: block;
     padding: 0 0.25rem;
+    color: var(--brand-white);
+    text-decoration: none;
   }
   ul {
     list-style: none;
@@ -71,20 +73,20 @@
     align-items: center;
     gap: 0.5rem;
     padding: 0.5rem 0.75rem;
-    border-radius: 6px;
-    color: var(--keystone-text);
+    border-radius: 8px;
+    color: var(--brand-fog);
     text-decoration: none;
   }
   li a:hover {
-    background: var(--keystone-surface);
+    background: var(--brand-ink-surface);
   }
   li a[aria-current='page'] {
-    background: var(--keystone-surface);
-    color: var(--keystone-accent-text);
+    background: var(--brand-ink-surface);
+    color: var(--brand-current);
     font-weight: 600;
-    box-shadow: inset 3px 0 0 var(--keystone-accent);
+    box-shadow: inset 3px 0 0 var(--brand-current);
   }
-  small { margin-left: auto; color: var(--keystone-muted); font-size: 0.6875rem; white-space: nowrap; }
+  small { margin-left: auto; color: var(--brand-steel); font-size: 0.6875rem; white-space: nowrap; }
   /* ADR 0040 owner decision: More opens the remaining sections above the dock. */
   @media (max-width: 767.98px) {
     .sidebar {
