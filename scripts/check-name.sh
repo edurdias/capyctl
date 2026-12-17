@@ -26,7 +26,6 @@ mllm_allowed=(
   'docs/runbooks/f2-current-status.md'
   'docs/runbooks/archive/'
   'docs/operations/release-notes-0.1.0.md'
-  'docs/changes/rename-keystone.md'
   'scripts/check-name.sh'
 )
 mllm_pattern=$(printf '^%s|' "${mllm_allowed[@]}")
@@ -39,8 +38,7 @@ capyctl_allowed=(
   'docs/design/adr/005[0-4]-'
   'docs/design/milestones/'
   'docs/runbooks/'
-  'docs/operations/release-notes-0\.[1-4]\.[0-9]+\.md'
-  'docs/changes/rename-keystone.md'
+  'docs/operations/release-notes-0\.[1-5]\.[0-9]+\.md'
   'scripts/check-name.sh'
 )
 capyctl_pattern=$(printf '^%s|' "${capyctl_allowed[@]}")

@@ -1,5 +1,43 @@
 # Current implementation and launch status
 
+## Rename CapyCTL to Shardio Keystone and retire standalone docs site — 2026-12-17 (branch `feat/keystone-rebrand`)
+
+Per ADR 0054 (`docs/design/adr/0054-rename-keystone.md`), renamed the project
+from CapyCTL (`capyctl`) to Shardio Keystone (`keystone`) under
+`shardiolabs/keystone` with no backwards-compatibility aliases:
+
+- **Code & packaging.** Renamed all 15 workspace crates (`capyctl-*` to
+  `keystone-*`), the protobuf package, the CLI binary, `KEYSTONE_*` environment
+  variables, state/config paths, `keystone-{server,host,standalone}.service`
+  units, runtime guard module, and embedded web UI.
+- **Docs & site.** Retired `site/`, `.github/workflows/site.yml`, and
+  `docs/brand/`; technical documentation lives in `README.md` and `docs/`,
+  overview lives at `https://labs.shardio.ai/projects/keystone`, and the
+  installer URL is `https://labs.shardio.ai/keystone/install.sh`.
+- **Name guard.** Extended `scripts/check-name.sh` to forbid `capyctl` outside
+  historical records alongside `mllm`.
+
+Verified with `cargo fmt`, `scripts/check-name.sh`, `cargo clippy --workspace --all-targets`,
+`cargo test --workspace`, runtime unit tests, web lint/check/test/build,
+shellcheck, and installer/change-assembly tests. CPU and Fake-engine tests are
+not qualification; live GPU qualification remains required before `0.5.0`.
+
+## `main` moves to 0.5.0-dev — 2026-12-15 (branch `build/0.5.0-dev`)
+
+0.4.0 was published on 2026-12-15 from commit `a92bbb67`, and `release/0.4`
+starts at that tag. `main` still built as `0.4.0`, so a development build was
+indistinguishable from the release by its version.
+
+- **Version.** The workspace version in `Cargo.toml`, `Cargo.lock`,
+  `web/package.json` and `web/package-lock.json` is now `0.5.0-dev`.
+  `keystone version` on a build from `main` prints the prerelease line and
+  reports `"prerelease": true`.
+- **Working agreement.** The "Current phase" paragraph of `AGENTS.md` names
+  0.4.0 as the latest release, `release/0.4` as its branch and 0.5.0 as the
+  work on `main`.
+
+No behavior changes. CPU and Fake-engine tests are not qualification.
+
 ## Native llama.cpp `ple_file`, `--lazy-mode on` disk tables, and `--moe-cache-mib` sizing — 2026-12-15 (branch `feat/llamacpp-ple-lazy-moe-cache`)
 
 Extended `engine: llamacpp` (ADR 0029, ADR 0014 amendment A20) so models with external
