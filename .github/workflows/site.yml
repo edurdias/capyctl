@@ -69,7 +69,7 @@ jobs:
             [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Expected a stable release tag"; exit 1; }
             echo "tag=$tag" >> "$GITHUB_OUTPUT"
             if [[ "$EVENT" == schedule ]]; then
-              pages=https://edurdias.github.io/capyctl
+              pages=https://shardiolabs.github.io/keystone
               marker() { curl -fsSL --retry 3 --retry-connrefused --max-time 20 "$pages/$1" || true; }
               if [[ "$(marker release-tag.txt)" == "$tag" && "$(marker next/commit.txt)" == "$(git rev-parse HEAD)" ]]; then
                 site=false
