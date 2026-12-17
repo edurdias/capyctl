@@ -22,7 +22,7 @@
         : new ApiError({
             status: 0,
             code: null,
-            message: 'CapyCTL’s answer did not arrive. Try again.',
+            message: 'Keystone’s answer did not arrive. Try again.',
             retryable: true,
             operationId: null,
             details: {},
@@ -111,7 +111,7 @@
 
   <h2>Sessions</h2>
   <p class="muted">
-    Each signed-in browser has its own session, which lasts until it is revoked. Restarting CapyCTL with a different admin
+    Each signed-in browser has its own session, which lasts until it is revoked. Restarting Keystone with a different admin
     token ends every session.
   </p>
   {#if error}
@@ -176,9 +176,9 @@
     align-items: center;
     gap: 1rem;
     padding: 0.75rem 1rem;
-    border: 1px solid var(--capyctl-rule);
+    border: 1px solid var(--keystone-rule);
     border-radius: 6px;
-    background: var(--capyctl-surface);
+    background: var(--keystone-surface);
   }
   .sessions p {
     margin: 0.25rem 0 0;
@@ -186,6 +186,6 @@
   .this {
     margin-left: 0.5rem;
     font-size: 0.875em;
-    color: var(--capyctl-accent);
+    color: var(--keystone-accent);
   }
 </style>

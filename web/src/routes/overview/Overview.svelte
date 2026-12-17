@@ -57,8 +57,8 @@
 </section>
 
 <style>
-  .status-line { color: var(--capyctl-muted); margin: -0.25rem 0 2rem; line-height: 1.9; }
-  .online { color: var(--state-ready); } .failed { color: var(--capyctl-danger); }
+  .status-line { color: var(--keystone-muted); margin: -0.25rem 0 2rem; line-height: 1.9; }
+  .online { color: var(--state-ready); } .failed { color: var(--keystone-danger); }
   .activity { margin-top: 1.5rem; }
   .activity h2 { margin-top: 0; }
   .overview h2 {
@@ -71,7 +71,7 @@
     gap: 1rem;
   }
   .empty {
-    border: 1px dashed var(--capyctl-rule);
+    border: 1px dashed var(--keystone-rule);
     border-radius: 8px;
     padding: 1.5rem;
   }
@@ -82,8 +82,8 @@
     text-decoration: none;
   }
   .button.primary {
-    background: var(--capyctl-button-bg);
-    color: var(--capyctl-button-text);
+    background: var(--keystone-button-bg);
+    color: var(--keystone-button-text);
     font-weight: 600;
   }
 </style>

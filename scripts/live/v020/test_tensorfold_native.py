@@ -36,7 +36,7 @@ class NativeContracts(unittest.TestCase):
                 (root / 'test.log').write_text('ready')
                 return original
             ctx = SimpleNamespace(root=root, roles={}, registered=set(), deployments=[],
-                                  binary=lambda: 'capyctl', model_store=root,
+                                  binary=lambda: 'keystone', model_store=root,
                                   remaining=lambda: 30, cleanup=Mock(),
                                   assertion=lambda condition, message: self.assertTrue(condition, message))
             with patch.dict(os.environ, XDG_CONFIG_HOME=directory), \
@@ -107,7 +107,7 @@ class NativeContracts(unittest.TestCase):
         good = dict(series=[series(name) for name in names])
         self.assertIs(tf.forwarded_histograms(good), good)
         self.assertIsNone(tf.forwarded_histograms(dict(series=[series(names[0])])))
-        self.assertIsNone(tf.forwarded_histograms(dict(series=[series(name, source='capyctl') for name in names])))
+        self.assertIsNone(tf.forwarded_histograms(dict(series=[series(name, source='keystone') for name in names])))
         self.assertIsNone(tf.forwarded_histograms(dict(series=[series(name, count=0) for name in names])))
         self.assertIsNone(tf.forwarded_histograms({'text': 'engine ttft end_to_end'}))
 

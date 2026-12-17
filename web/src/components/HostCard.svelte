@@ -34,7 +34,7 @@
           <span class="muted">Other use processes</span>
           <ul>
             {#each domain.outside_processes as process (process.pid)}
-              <li>{process.name ?? 'process'} · PID {process.pid} · {gib(process.bytes)}{process.other_capyctl ? ` · another CapyCTL (${process.capyctl_state_dir ?? 'unknown'})` : ''}</li>
+              <li>{process.name ?? 'process'} · PID {process.pid} · {gib(process.bytes)}{process.other_keystone ? ` · another Keystone (${process.keystone_state_dir ?? 'unknown'})` : ''}</li>
             {/each}
             {#if domain.outside_processes_remainder}
               <li>and {domain.outside_processes_remainder.count} more · {gib(domain.outside_processes_remainder.bytes)}</li>
@@ -55,22 +55,22 @@
 </article>
 <style>
   header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 1.25rem; }
-  h3 { margin: 0; } h3 a { color: var(--capyctl-text); text-decoration: none; }
+  h3 { margin: 0; } h3 a { color: var(--keystone-text); text-decoration: none; }
   .online { color: var(--state-ready); }
   .memory + .memory { margin-top: 1.25rem; }
   .fact { font-size: 0.8125rem; }
-  .bar { display: flex; height: 10px; border-radius: 3px; overflow: hidden; background: var(--capyctl-rule); margin: 0.625rem 0; }
+  .bar { display: flex; height: 10px; border-radius: 3px; overflow: hidden; background: var(--keystone-rule); margin: 0.625rem 0; }
   .segment, i { background: var(--segment-colour); }
-  .parked { background: repeating-linear-gradient(135deg, transparent 0 3px, var(--capyctl-bg) 3px 5px), var(--segment-colour); }
-  .other { background: var(--capyctl-muted); opacity: 0.35; }
-  .legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; font-size: 0.6875rem; color: var(--capyctl-muted); }
+  .parked { background: repeating-linear-gradient(135deg, transparent 0 3px, var(--keystone-bg) 3px 5px), var(--segment-colour); }
+  .other { background: var(--keystone-muted); opacity: 0.35; }
+  .legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; font-size: 0.6875rem; color: var(--keystone-muted); }
   .legend span { display: inline-flex; align-items: center; gap: 0.375rem; }
   i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; }
-  strong { font-weight: 500; color: var(--capyctl-text); }
+  strong { font-weight: 500; color: var(--keystone-text); }
   .warning { color: var(--state-changing); margin-top: 0.75rem; }
   .warnings { margin-top: 1rem; border-left: 3px solid var(--state-changing); padding: 0 0 0 0.75rem; font-size: 0.8125rem; }
   .warnings summary { color: var(--state-changing); padding: 0.25rem 0; display: flex; gap: 0.5rem; align-items: center; }
-  .warnings ul { margin: 0.25rem 0 0; padding-left: 1rem; color: var(--capyctl-muted); }
+  .warnings ul { margin: 0.25rem 0 0; padding-left: 1rem; color: var(--keystone-muted); }
   .warnings li { overflow-wrap: anywhere; margin: 0.25rem 0; }
   .outside-processes { min-width: 0; max-width: 100%; margin-top: 0.5rem; font-size: 0.75rem; }
   .outside-processes ul { margin: 0.25rem 0 0; padding-left: 1rem; }

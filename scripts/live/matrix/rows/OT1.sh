@@ -12,7 +12,7 @@
 #      with a valid sampled traceparent and a tracestate, collected and
 #      streamed, are answered 200 with the same shape (requests.jsonl).
 #   c  `ss` on the collector's ports (4317, OTELCOL_PORT) shows no connection
-#      from any CapyCTL or engine process, while each engine serves and after.
+#      from any Keystone or engine process, while each engine serves and after.
 #   d  each engine process's command line holds no tracing option and its
 #      environment, like the role's, no OTEL_*, SGLANG_TRACE_*, SGLANG_OTLP_*,
 #      TRACEPARENT or TRACESTATE name (procs-*.json).
@@ -30,11 +30,11 @@ ot1_serve() {
   step "status-$name" ot_status "$host" "$name" || rc=1
   step "plain-$name" ot_req "$host" --route "$name" --api "$api" --label "ot1-$name-plain" "${expect[@]}" || rc=1
   step "traced-$name" ot_req "$host" --route "$name" --api "$api" --label "ot1-$name-traced" \
-    --traceparent sampled --tracestate capyctl=ot1 "${expect[@]}" || rc=1
+    --traceparent sampled --tracestate keystone=ot1 "${expect[@]}" || rc=1
   if [ "$kind" != decisions ]; then
     step "plain-stream-$name" ot_req "$host" --route "$name" --stream --label "ot1-$name-plain-stream" "${expect[@]}" || rc=1
     step "traced-stream-$name" ot_req "$host" --route "$name" --stream --label "ot1-$name-traced-stream" \
-      --traceparent sampled --tracestate capyctl=ot1 "${expect[@]}" || rc=1
+      --traceparent sampled --tracestate keystone=ot1 "${expect[@]}" || rc=1
   fi
   step "procs-$name" ot_procs "$host" "$name" || rc=1
   step "conns-$name" ot_conns "$host" "$name" || rc=1

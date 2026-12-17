@@ -95,7 +95,7 @@ describe('event stream client', () => {
       expect(new URL(call.url, 'http://box').searchParams.has('after')).toBe(false);
     }
     for (const call of s.calls) {
-      expect(call.headers.get('X-CapyCTL-UI')).toBe('1');
+      expect(call.headers.get('X-Keystone-UI')).toBe('1');
     }
   });
 

@@ -1,5 +1,5 @@
 // ADR 0040 §12 (SPEC R32): playground conversations live only in this
-// browser's localStorage, one per deployment. CapyCTL stores no prompt or
+// browser's localStorage, one per deployment. Keystone stores no prompt or
 // response bodies.
 
 export interface Timings {
@@ -17,7 +17,7 @@ export interface ChatMessage {
   timings?: Timings;
 }
 
-const PREFIX = 'capyctl.playground.';
+const PREFIX = 'keystone.playground.';
 
 function key(deploymentId: string): string {
   return `${PREFIX}${deploymentId}`;

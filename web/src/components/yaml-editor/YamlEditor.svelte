@@ -41,10 +41,10 @@
 
 <style>
   .editor {
-    border: 1px solid var(--capyctl-rule);
+    border: 1px solid var(--keystone-rule);
     border-radius: 6px;
     min-height: 16rem;
-    font-family: var(--capyctl-font-mono);
+    font-family: var(--keystone-font-mono);
     font-size: 0.875rem;
   }
   .editor:empty {

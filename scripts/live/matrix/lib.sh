@@ -12,7 +12,7 @@ set -euo pipefail
 
 MATRIX_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$MATRIX_DIR/../../.." && pwd)
-LIVE=${CAPYCTL_MATRIX_LIVE:-$REPO/target/live/matrix}
+LIVE=${KEYSTONE_MATRIX_LIVE:-$REPO/target/live/matrix}
 RUNSTATE=$LIVE/run
 SNAPSHOT=$LIVE/snapshot
 DRY_RUN=${DRY_RUN:-0}
@@ -21,9 +21,9 @@ die() { echo "matrix: $*" >&2; exit 2; }
 
 # Machines come from an untracked local file so that no lab-specific host name,
 # address or path lives in the tree. hosts.example.env documents every variable;
-# copy it to hosts.local.env and fill it in. CAPYCTL_MATRIX_HOSTS_ENV points at
+# copy it to hosts.local.env and fill it in. KEYSTONE_MATRIX_HOSTS_ENV points at
 # another file.
-HOSTS_ENV=${CAPYCTL_MATRIX_HOSTS_ENV:-$MATRIX_DIR/hosts.local.env}
+HOSTS_ENV=${KEYSTONE_MATRIX_HOSTS_ENV:-$MATRIX_DIR/hosts.local.env}
 [ -f "$HOSTS_ENV" ] || die "missing $HOSTS_ENV: copy $MATRIX_DIR/hosts.example.env to hosts.local.env and set the lab's hosts"
 # shellcheck disable=SC1090
 . "$HOSTS_ENV"
@@ -35,22 +35,22 @@ unset _v
 [ "$HOST_A" != "$HOST_B" ] || die "HOST_A and HOST_B must differ"
 export HOST_A HOST_B
 
-REMOTE_HOME=${CAPYCTL_REMOTE_HOME:-$REMOTE_HOME}
-# CAPYCTL_REMOTE_TREE lets a second worktree keep its own tree and binary on the
-# hosts (the 2026-09-24 soak ran from ~/capyctl-soak beside another tree).
-REMOTE_TREE=${CAPYCTL_REMOTE_TREE:-$REMOTE_HOME/capyctl-f2}
-SERVER_IP=${CAPYCTL_SERVER_IP:-$CONTROL_HOST_ADDR}
+REMOTE_HOME=${KEYSTONE_REMOTE_HOME:-$REMOTE_HOME}
+# KEYSTONE_REMOTE_TREE lets a second worktree keep its own tree and binary on the
+# hosts (the 2026-09-24 soak ran from ~/keystone-soak beside another tree).
+REMOTE_TREE=${KEYSTONE_REMOTE_TREE:-$REMOTE_HOME/keystone-f2}
+SERVER_IP=${KEYSTONE_SERVER_IP:-$CONTROL_HOST_ADDR}
 # The run server's loopback management and inference ports. Override when another
 # server on control-host already holds 7443/8443 (found live 2026-10-15: the
 # owner's own standalone binds both); the inference clients follow it.
-SERVER_MGMT_PORT=${CAPYCTL_SERVER_MGMT_PORT:-7443}
-SERVER_INFER_PORT=${CAPYCTL_SERVER_INFER_PORT:-8443}
-export CAPYCTL_INFER_URL=${CAPYCTL_INFER_URL:-http://127.0.0.1:$SERVER_INFER_PORT}
-# Roles run under the harness's own tmux server (socket name capyctl-mx): a session
+SERVER_MGMT_PORT=${KEYSTONE_SERVER_MGMT_PORT:-7443}
+SERVER_INFER_PORT=${KEYSTONE_SERVER_INFER_PORT:-8443}
+export KEYSTONE_INFER_URL=${KEYSTONE_INFER_URL:-http://127.0.0.1:$SERVER_INFER_PORT}
+# Roles run under the harness's own tmux server (socket name keystone-mx): a session
 # added to an existing server inherits that server's limits, and on 2026-10-15 a
 # week-old tmux server on both hosts still had memlock 8 MiB, so the host roles and
 # their engines did too (NCCL "unhandled system error" at group bring-up).
-MX_TMUX="tmux -L capyctl-mx"
+MX_TMUX="tmux -L keystone-mx"
 MATRIX_HOSTS=("$HOST_A" "$HOST_B")
 MODELS_ROOT=$REMOTE_HOME/models
 export MODELS_ROOT
@@ -132,7 +132,7 @@ rsh() {
   log_cmd "$host" "$script"
   # A dry run still parses every remote script, so quoting errors surface here.
   if dry; then bash -n <<<"$script" || die "remote script for $host does not parse"; return 0; fi
-  # Harness rehearsal only (MATRIX_LOCAL_RSH=1, with CAPYCTL_REMOTE_HOME pointing at a
+  # Harness rehearsal only (MATRIX_LOCAL_RSH=1, with KEYSTONE_REMOTE_HOME pointing at a
   # scratch tree of fake venvs and models): run the "remote" script on this machine.
   if [ "${MATRIX_LOCAL_RSH:-0}" = 1 ]; then bash -c "$script" </dev/null; return; fi
   # shellcheck disable=SC2029  # the script is meant to expand remotely
@@ -166,23 +166,23 @@ load_run() {
   else
     die "no run: start one with roles.sh up (or roles.sh server-init)"
   fi
-  LRD=${CAPYCTL_LOCAL_RUN_ROOT:-$HOME/capyctl-runs/$RUN}         # control-host run root (server state, private)
-  RRD=${CAPYCTL_REMOTE_RUN_ROOT:-$REMOTE_HOME/capyctl-runs/$RUN}  # host run root (host state, private)
+  LRD=${KEYSTONE_LOCAL_RUN_ROOT:-$HOME/keystone-runs/$RUN}         # control-host run root (server state, private)
+  RRD=${KEYSTONE_REMOTE_RUN_ROOT:-$REMOTE_HOME/keystone-runs/$RUN}  # host run root (host state, private)
   SERVER_CFG=$LRD/server.yaml
   SERVER_DB=$LRD/server/srv.sqlite3
-  # Release validation (CAPYCTL_LOCAL_BIN / CAPYCTL_REMOTE_BIN, e.g. ~/.local/bin/capyctl
+  # Release validation (KEYSTONE_LOCAL_BIN / KEYSTONE_REMOTE_BIN, e.g. ~/.local/bin/keystone
   # from install.sh) runs the installed binaries instead of snapshot builds; the
-  # rows then only need the harness scripts under CAPYCTL_REMOTE_TREE.
-  CAPYCTL=${CAPYCTL_LOCAL_BIN:-$LRD/capyctl}                          # the server binary
-  RBIN=${CAPYCTL_REMOTE_BIN:-$REMOTE_TREE/target/release/capyctl}  # the host binary
+  # rows then only need the harness scripts under KEYSTONE_REMOTE_TREE.
+  KEYSTONE=${KEYSTONE_LOCAL_BIN:-$LRD/keystone}                          # the server binary
+  RBIN=${KEYSTONE_REMOTE_BIN:-$REMOTE_TREE/target/release/keystone}  # the host binary
 }
 
 # ADR 0018 (row ENG4): one host may run another binary than the rest, e.g. an
-# rc.3 agent beside new ones. CAPYCTL_REMOTE_BIN_a / CAPYCTL_REMOTE_BIN_b override
+# rc.3 agent beside new ones. KEYSTONE_REMOTE_BIN_a / KEYSTONE_REMOTE_BIN_b override
 # RBIN for that host only.
 rbin() { # rbin <host>
   local var
-  var="CAPYCTL_REMOTE_BIN_$(host_short "$1")"
+  var="KEYSTONE_REMOTE_BIN_$(host_short "$1")"
   printf '%s\n' "${!var:-$RBIN}"
 }
 
@@ -201,9 +201,9 @@ save_run_var() { # save_run_var NAME VALUE
 # under validation) knows only `--output json`, which every later binary still
 # accepts, so the flag is translated for it. The probe is cached per binary.
 cli_format_probe() {
-  [ "${CLI_FORMAT_BIN:-}" = "$CAPYCTL" ] && return 0
-  CLI_FORMAT_BIN=$CAPYCTL
-  case "$("$CAPYCTL" --help 2>/dev/null)" in
+  [ "${CLI_FORMAT_BIN:-}" = "$KEYSTONE" ] && return 0
+  CLI_FORMAT_BIN=$KEYSTONE
+  case "$("$KEYSTONE" --help 2>/dev/null)" in
     *--format*) CLI_FORMAT_FLAG=--format ;;
     *) CLI_FORMAT_FLAG=--output ;;
   esac
@@ -217,17 +217,17 @@ cli() {
     [ "$arg" = --format ] && [ "${CLI_FORMAT_FLAG:---format}" = --output ] && arg=--output
     args+=("$arg")
   done
-  log_cmd control-host "capyctl ${args[*]} --config $SERVER_CFG"
+  log_cmd control-host "keystone ${args[*]} --config $SERVER_CFG"
   dry && { echo '{}'; return 0; }
-  "$CAPYCTL" "${args[@]}" --config "$SERVER_CFG"
+  "$KEYSTONE" "${args[@]}" --config "$SERVER_CFG"
 }
 
 # Read the inference key into the environment only. Never echo it.
 load_api_key() {
-  if dry; then log_cmd control-host "export CAPYCTL_API_KEY=<api_key from $LRD/server/identity/server-credentials.json>"; export CAPYCTL_API_KEY=dry-run; return 0; fi
-  CAPYCTL_API_KEY=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["api_key"])' \
+  if dry; then log_cmd control-host "export KEYSTONE_API_KEY=<api_key from $LRD/server/identity/server-credentials.json>"; export KEYSTONE_API_KEY=dry-run; return 0; fi
+  KEYSTONE_API_KEY=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["api_key"])' \
     "$LRD/server/identity/server-credentials.json")
-  export CAPYCTL_API_KEY
+  export KEYSTONE_API_KEY
 }
 
 # Host enrolment ids recorded by roles.sh enroll.
@@ -239,6 +239,6 @@ host_id() {
 
 # Tree digest over a directory: every regular file except build output, VCS,
 # hidden directories (local working notes), logs and bytecode, by relative path.
-# The same function runs locally over the snapshot and remotely over ~/capyctl-f2,
+# The same function runs locally over the snapshot and remotely over ~/keystone-f2,
 # so equality proves the host builds exactly the snapshot.
 TREE_DIGEST_SH='find . \( -name target -o -name .git -o \( -type d -name ".?*" \) -o -name __pycache__ \) -prune -o -type f ! -name "*.log" -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-64'

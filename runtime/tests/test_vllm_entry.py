@@ -228,7 +228,7 @@ RESERVED = ["serve", "/models/qwen", "--host", "127.0.0.1", "--served-model-name
             "--port", "20001", "--gpu-memory-utilization", "0.10",
             "--kv-cache-memory-bytes", "4294967296"]
 SLEEP = ["--enable-sleep-mode", "--safetensors-load-strategy", "eager",
-         "--middleware", "capyctl_vllm_guard.RequireEngineKey"]
+         "--middleware", "keystone_vllm_guard.RequireEngineKey"]
 
 
 class FakeRuntime:
@@ -350,7 +350,7 @@ class ResolveTests(unittest.TestCase):
 
     def test_sleep_mode_reserves_the_loader_and_the_guard(self):
         args = self.resolve(sleep=True)
-        self.assertEqual(args.middleware, ["capyctl_vllm_guard.RequireEngineKey"])
+        self.assertEqual(args.middleware, ["keystone_vllm_guard.RequireEngineKey"])
         for user in (["--safetensors-load-strategy", "lazy"], ["--no-enable-sleep-mode"],
                      ["--middleware", "other.Middleware"]):
             with self.subTest(user=user):
@@ -387,7 +387,7 @@ class ResolveTests(unittest.TestCase):
             with self.subTest(vector=vector), self.assertRaises(entry.LaunchError) as caught:
                 entry.split_argv(vector)
             self.assertEqual(caught.exception.code, "invalid_launch_arguments")
-        for user in (["--capyctl-user-args-x"], ["--help"], ["-h"], ["--version"], ["-v"],
+        for user in (["--keystone-user-args-x"], ["--help"], ["-h"], ["--version"], ["-v"],
                      ["--help=ModelConfig"]):
             with self.subTest(user=user), self.assertRaises(entry.LaunchError):
                 entry.check_user_tokens(user)
@@ -429,9 +429,9 @@ class ExtraArgumentTests(unittest.TestCase):
             with self.subTest(extra=extra):
                 self.refused(extra, "effective_args_mismatch")
 
-    # T21: vLLM 0.30.0 scale-out registers extra routes; capyctl never enables it.
+    # T21: vLLM 0.30.0 scale-out registers extra routes; keystone never enables it.
     # (The deploy-time check also refuses `--no-enable-scale-out`; here it
-    # leaves the destination at capyctl's value, so it changes nothing.)
+    # leaves the destination at keystone's value, so it changes nothing.)
     def test_scale_out_is_reserved_however_spelled(self):
         for extra in (["--enable-scale-out"], ["--enable-scale"], ["--enable-scale-o"]):
             with self.subTest(extra=extra):
@@ -459,7 +459,7 @@ class ExtraArgumentTests(unittest.TestCase):
         # Host-fixed arguments before the second marker are the host's own.
         self.resolve([], fixed=["--download-dir", "/srv/other"])
 
-    # T45 T21 (ADR 0033 §4, found live on vLLM 0.32.0): CapyCTL's own
+    # T45 T21 (ADR 0033 §4, found live on vLLM 0.32.0): Keystone's own
     # `--kv-transfer-config` in the reserved block parses to a config with a
     # fresh random `engine_id` every time, which is not an extra setting it;
     # an extra that sets the option is still refused as egress.
@@ -493,7 +493,7 @@ class ExtraArgumentTests(unittest.TestCase):
 
         another = json.dumps({"kv_connector": "NixlConnector", "kv_role": "kv_both"})
         for reserved, extra in (
-                # Another connector beside CapyCTL's, or a change of any field.
+                # Another connector beside Keystone's, or a change of any field.
                 (owned, ["--kv-transfer-config", another]),
                 (owned, ["--kv-transfer-config",
                          rendered.replace("20002", "20003")]),
@@ -509,10 +509,10 @@ class ExtraArgumentTests(unittest.TestCase):
                     resolve(extra, reserved=reserved)
                 self.assertEqual(caught.exception.code, "sensitive_option_refused")
 
-    # T48 T21 (ADR 0037 §7, owner decision 2026-10-27 q7): CapyCTL's
+    # T48 T21 (ADR 0037 §7, owner decision 2026-10-27 q7): Keystone's
     # `--otlp-traces-endpoint` in the reserved block launches; host-fixed or
     # extra arguments naming either tracing destination are refused whatever
-    # the host approves, with or without CapyCTL's rendering.
+    # the host approves, with or without Keystone's rendering.
     def test_tracing_destinations_are_owned(self):
         from runtime import extra_args_policy as policy
         endpoint = "http://127.0.0.1:4318/v1/traces"
@@ -732,21 +732,21 @@ class VersionSkewTests(unittest.TestCase):
             with self.subTest(user=user):
                 self.refused(user, parser)
 
-    # ADR 0014 §3, §8: a logging configuration capyctl renders in the reserved
+    # ADR 0014 §3, §8: a logging configuration keystone renders in the reserved
     # block is kept exactly on either parser shape, and a user token
     # re-setting it is drift.
     def test_a_rendered_logging_configuration_is_kept_exactly(self):
-        flat = ["--log-config-file", "capyctl.json"]
+        flat = ["--log-config-file", "keystone.json"]
         for parser in (fake_parser(), fake_parser_0310()):
             with self.subTest(parser=parser):
                 args = self.resolve(parser=parser, rendered=flat)
-                self.assertEqual(args.log_config_file, "capyctl.json")
+                self.assertEqual(args.log_config_file, "keystone.json")
                 self.refused(["--log-config-file", "other.json"], parser)
         # The 0.31.0 dotted spelling renders the same protection.
-        dotted = ["--logging-config.pylogging_config_file", "capyctl.json"]
+        dotted = ["--logging-config.pylogging_config_file", "keystone.json"]
         parser = fake_parser_0310()
         args = self.resolve(parser=parser, rendered=dotted)
-        self.assertEqual(args.logging_config, "capyctl.json")
+        self.assertEqual(args.logging_config, "keystone.json")
         for user in (["--logging-config.pylogging_config_file", "other.json"],
                      ["--log-config-file", "other.json"], ["--log-level", "DEBUG"]):
             with self.subTest(user=user):
@@ -801,13 +801,13 @@ class MainTests(unittest.TestCase):
     # document is consumed rather than inherited by engine children.
     def test_plugins_are_pinned_off_and_approvals_are_consumed(self):
         os.environ["VLLM_PLUGINS"] = "evil"
-        os.environ["CAPYCTL_EXTRA_APPROVALS"] = (
+        os.environ["KEYSTONE_EXTRA_APPROVALS"] = (
             '{"options": [], "paths": [], "trust_remote_code": false}')
         runtime = FakeRuntime()
         self.assertEqual(entry.main(argv(), runtime, io.StringIO()), 0)
         self.assertEqual(os.environ["VLLM_PLUGINS"], "")
-        self.assertNotIn("CAPYCTL_EXTRA_APPROVALS", os.environ)
-        os.environ["CAPYCTL_EXTRA_APPROVALS"] = "{not json"
+        self.assertNotIn("KEYSTONE_EXTRA_APPROVALS", os.environ)
+        os.environ["KEYSTONE_EXTRA_APPROVALS"] = "{not json"
         error = io.StringIO()
         self.assertEqual(entry.main(argv(), FakeRuntime(), error), 1)
         self.assertIn("invalid_extra_approvals", error.getvalue())
@@ -909,7 +909,7 @@ class MainTests(unittest.TestCase):
                 self.assertIn("run", runtime.events)
 
     # T21: a parser without the guard's middleware destination cannot load
-    # capyctl's guard; the reserved-block recheck already refuses it, closed.
+    # keystone's guard; the reserved-block recheck already refuses it, closed.
     def test_parser_without_the_middleware_destination_is_refused(self):
         runtime = FakeRuntime(drop=("middleware",))
         error = io.StringIO()
@@ -992,10 +992,10 @@ class GroupModeTests(unittest.TestCase):
     # T21, R11: a headless worker serves with its own address and rendered gloo
     # interface, and no inherited transport input.
     def test_worker_serves_with_group_environment(self):
-        os.environ.update({"CAPYCTL_GROUP_MODE": "1", "VLLM_HOST_IP": "192.0.2.11",
+        os.environ.update({"KEYSTONE_GROUP_MODE": "1", "VLLM_HOST_IP": "192.0.2.11",
                            "GLOO_SOCKET_IFNAME": "eth9", "NCCL_SOCKET_IFNAME": "eth0",
                            "MASTER_ADDR": "198.51.100.1",
-                           "CAPYCTL_GROUP_EXPECTED": json.dumps(
+                           "KEYSTONE_GROUP_EXPECTED": json.dumps(
                                {**self.EXPECTED, "gloo_socket_ifname": "eth9"})})
         runtime = FakeRuntime()
         seen = {}
@@ -1011,12 +1011,12 @@ class GroupModeTests(unittest.TestCase):
         self.assertEqual(entry.main(GROUP_WORKER, runtime, error), 0, error.getvalue())
         self.assertEqual(seen, {"VLLM_HOST_IP": "192.0.2.11", "GLOO_SOCKET_IFNAME": "eth9",
                                 "NCCL_SOCKET_IFNAME": None, "MASTER_ADDR": None})
-        self.assertNotIn("CAPYCTL_GROUP_EXPECTED", os.environ)
+        self.assertNotIn("KEYSTONE_GROUP_EXPECTED", os.environ)
 
     # T14: a rendered vector that disagrees with the expected payload refuses.
     def test_worker_drift_refuses_before_serving(self):
-        os.environ.update({"CAPYCTL_GROUP_MODE": "1", "VLLM_HOST_IP": "192.0.2.11",
-                           "CAPYCTL_GROUP_EXPECTED": json.dumps(
+        os.environ.update({"KEYSTONE_GROUP_MODE": "1", "VLLM_HOST_IP": "192.0.2.11",
+                           "KEYSTONE_GROUP_EXPECTED": json.dumps(
                                {**self.EXPECTED, "node_rank": 0})})
         runtime = FakeRuntime()
         error = io.StringIO()
@@ -1117,7 +1117,7 @@ class LocalTensorParallelTests(unittest.TestCase):
                 ({"CUDA_VISIBLE_DEVICES": "GPU-b,GPU-a",
                   entry.TP_EXPECTED: json.dumps(self.EXPECTED)}, "tp_drift:devices"),
                 ({entry.TP_EXPECTED: "{not json"}, "invalid_launch_arguments"),
-                ({"CAPYCTL_GROUP_MODE": "1", entry.TP_EXPECTED: json.dumps(self.EXPECTED)},
+                ({"KEYSTONE_GROUP_MODE": "1", entry.TP_EXPECTED: json.dumps(self.EXPECTED)},
                  "invalid_launch_arguments")]:
             with mock.patch.dict(os.environ, environ):
                 runtime = FakeRuntime()

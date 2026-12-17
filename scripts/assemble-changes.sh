@@ -70,7 +70,7 @@ if [ ${#files[@]} -eq 0 ]; then
   exit 0
 fi
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/capyctl-assemble.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/keystone-assemble.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
 # --- parse and check every file ---------------------------------------------
@@ -184,7 +184,7 @@ awk -v block="$block" '
 if [ -f "$notes" ]; then
   cp "$notes" "$work/notes.new"
 else
-  printf '# CapyCTL %s\n\nUnreleased.\n' "$version" >"$work/notes.new"
+  printf '# Keystone %s\n\nUnreleased.\n' "$version" >"$work/notes.new"
 fi
 for ((i = ${#newest_first[@]} - 1; i >= 0; i--)); do
   f=${newest_first[$i]}

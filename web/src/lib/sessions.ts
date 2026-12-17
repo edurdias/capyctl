@@ -1,7 +1,7 @@
 import { request } from './api';
 import { SESSIONS } from './endpoints';
 
-// ADR 0040 §6 (crates/capyctl-management/src/ui_sessions.rs `view`): one
+// ADR 0040 §6 (crates/keystone-management/src/ui_sessions.rs `view`): one
 // browser session, with `current` marking the caller's own.
 export interface UiSession {
   id: string;

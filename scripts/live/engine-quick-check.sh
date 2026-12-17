@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Per-release quick check of an engine on one GB10 host: new version against old,
-# through CapyCTL, with a short interleaved benchmark (capyctl-bench) and a verdict.
+# through Keystone, with a short interleaved benchmark (keystone-bench) and a verdict.
 #
 # usage: scripts/live/engine-quick-check.sh --engine tensorfold|vllm|sglang --new V --old V
 #          [--host a|b] [--model qwen38-27b|nemotron|qwen3-4b] [options]
@@ -13,13 +13,13 @@
 #   --threshold P    mark points more than P% worse on the new version (5)
 #   --port N         port of the check's own standalone role on the host (18443)
 #   --out DIR        output directory
-#                    ($CAPYCTL_QC_OUT_ROOT or target/quick-check, then <date>-<engine>-<old>-vs-<new>[-<model>])
+#                    ($KEYSTONE_QC_OUT_ROOT or target/quick-check, then <date>-<engine>-<old>-vs-<new>[-<model>])
 #   --skip-venv      do not create missing venvs (fail instead)
-#   --skip-build     use the CapyCTL binary already built on the host
+#   --skip-build     use the Keystone binary already built on the host
 #   --skip-cold      no first-start (cold) measurement
 #   --prune          remove the venvs the retention rule lists (otherwise only printed)
-#   --bench DIR      capyctl-bench directory (../capyctl-recipes/tools/capyctl-bench)
-#   --recipes DIR    capyctl-recipes checkout, scanned for the versions to keep (../capyctl-recipes)
+#   --bench DIR      keystone-bench directory (../keystone-recipes/tools/keystone-bench)
+#   --recipes DIR    keystone-recipes checkout, scanned for the versions to keep (../keystone-recipes)
 #
 # Hosts come from scripts/live/matrix/hosts.local.env (lib.sh); output never
 # names a host. See scripts/live/README.md.
@@ -32,8 +32,8 @@ usage() { sed -n '2,27p' "$0"; exit 2; }
 
 ENGINE="" NEW="" OLD="" HOST_CODE=a MODEL="" ROUNDS=5 PASSES=2 RUNS=3 CONC="" SWEEP="-"
 THRESHOLD=5 PORT=18443 OUT="" SKIP_VENV=0 SKIP_BUILD=0 SKIP_COLD=0 PRUNE=0
-BENCH=${CAPYCTL_BENCH_DIR:-$REPO/../capyctl-recipes/tools/capyctl-bench}
-RECIPES=${CAPYCTL_RECIPES_DIR:-$REPO/../capyctl-recipes}
+BENCH=${KEYSTONE_BENCH_DIR:-$REPO/../keystone-recipes/tools/keystone-bench}
+RECIPES=${KEYSTONE_RECIPES_DIR:-$REPO/../keystone-recipes}
 ARGS=("$@")
 while [ $# -gt 0 ]; do
   case $1 in
@@ -65,7 +65,7 @@ if [ -z "$ENGINE" ] || [ -z "$NEW" ] || [ -z "$OLD" ]; then usage; fi
 [ "$NEW" != "$OLD" ] || { echo "--new and --old are the same version" >&2; exit 2; }
 for v in "$NEW" "$OLD"; do [[ $v =~ ^[0-9]+(\.[0-9]+)+([a-z0-9.]*)$ ]] || { echo "bad version $v" >&2; exit 2; }; done
 [ -n "$MODEL" ] || MODEL=qwen38-27b
-[ -f "$BENCH/capyctl_bench.py" ] || { echo "capyctl-bench not found in $BENCH (--bench)" >&2; exit 2; }
+[ -f "$BENCH/keystone_bench.py" ] || { echo "keystone-bench not found in $BENCH (--bench)" >&2; exit 2; }
 
 # Preset defaults (one source: remote.sh).
 PRESET=$(ENGINE=$ENGINE MODEL=$MODEL bash "$QC/remote.sh" preset) || exit 2
@@ -84,39 +84,39 @@ HOST_ADDR=$(host_ip "$HOST")
 redact() { sed -u -e "s#$REMOTE_HOME#~#g" -e "s#$HOME#~#g" -e "s#$HOST_ADDR#host-$HOST_CODE-addr#g" -e "s#$HOST#host-$HOST_CODE#g"; }
 exec > >(redact) 2>&1
 
-export CAPYCTL_REMOTE_TREE=${CAPYCTL_REMOTE_TREE:-$REMOTE_HOME/capyctl-quick-check}
+export KEYSTONE_REMOTE_TREE=${KEYSTONE_REMOTE_TREE:-$REMOTE_HOME/keystone-quick-check}
 DATE=$(date +%F)
 RUN_ID=$DATE-$ENGINE-$OLD-vs-$NEW
 [ "$MODEL" = qwen38-27b ] || RUN_ID=$RUN_ID-$MODEL
-OUT=${OUT:-${CAPYCTL_QC_OUT_ROOT:-$REPO/target/quick-check}/$RUN_ID}
-WORK=$REMOTE_HOME/capyctl-quick-check-runs/$RUN_ID
+OUT=${OUT:-${KEYSTONE_QC_OUT_ROOT:-$REPO/target/quick-check}/$RUN_ID}
+WORK=$REMOTE_HOME/keystone-quick-check-runs/$RUN_ID
 mkdir -p "$OUT"
 step() { printf '\n== %s\n' "$*"; }
 step "quick check $LABEL $OLD vs $NEW, $TITLE, host $HOST_CODE -> $OUT"
 
-# 1. CapyCTL from this checkout, built on the host.
+# 1. Keystone from this checkout, built on the host.
 if [ "$SKIP_BUILD" = 1 ]; then
-  rsh "$HOST" "test -x $CAPYCTL_REMOTE_TREE/target/release/capyctl" || die "no binary on host $HOST_CODE; drop --skip-build"
+  rsh "$HOST" "test -x $KEYSTONE_REMOTE_TREE/target/release/keystone" || die "no binary on host $HOST_CODE; drop --skip-build"
   COMMIT=$(git -C "$REPO" rev-parse HEAD) SNAP=none
 else
-  step "build CapyCTL $(git -C "$REPO" rev-parse --short HEAD) on host $HOST_CODE"
+  step "build Keystone $(git -C "$REPO" rev-parse --short HEAD) on host $HOST_CODE"
   "$LIVE_DIR/matrix/sync.sh" snapshot
   "$LIVE_DIR/matrix/sync.sh" push "$HOST"
   "$LIVE_DIR/matrix/sync.sh" build "$HOST"
   COMMIT=$(cat "$SNAPSHOT/commit") SNAP=$(cat "$SNAPSHOT/tree.sha256")
 fi
 
-# 2. Helpers, capyctl-bench and settings to the host's work directory.
+# 2. Helpers, keystone-bench and settings to the host's work directory.
 step "prepare the host work directory"
 rsh "$HOST" "rm -rf $WORK && mkdir -m 700 -p $WORK"
 x rsync -rlpz --chmod=Dgo-w,Fgo-w "$QC/remote.sh" "$QC/stream_check.py" "$QC/load_check.py" "$HOST:$WORK/"
-x rsync -rlpz --chmod=Dgo-w,Fgo-w --exclude __pycache__ --exclude tests "$BENCH/" "$HOST:$WORK/capyctl-bench/"
+x rsync -rlpz --chmod=Dgo-w,Fgo-w --exclude __pycache__ --exclude tests "$BENCH/" "$HOST:$WORK/keystone-bench/"
 ENVFILE=$(mktemp)
 {
   printf '%s=%q\n' ENGINE "$ENGINE" MODEL "$MODEL" OLD "$OLD" NEW "$NEW" PORT "$PORT" CONC "$CONC" \
     SWEEP "$SWEEP" ROUNDS "$ROUNDS" RUNS "$RUNS" PASSES "$PASSES" SKIP_VENV "$SKIP_VENV" \
-    SKIP_COLD "$SKIP_COLD" CAPYCTL_COMMIT "$COMMIT" WORK "$WORK" \
-    CAPYCTL_BIN "$CAPYCTL_REMOTE_TREE/target/release/capyctl"
+    SKIP_COLD "$SKIP_COLD" KEYSTONE_COMMIT "$COMMIT" WORK "$WORK" \
+    KEYSTONE_BIN "$KEYSTONE_REMOTE_TREE/target/release/keystone"
 } >"$ENVFILE"
 x rsync -z "$ENVFILE" "$HOST:$WORK/qc.env"
 rm -f "$ENVFILE"
@@ -154,7 +154,7 @@ python3 "$QC/merge_passes.py" "$BENCH" "$OUT/raw" "$OUT/results" "$ENGINE" "$OLD
 TITLE_FULL="$TITLE: $LABEL $OLD vs $NEW"
 if [ -f "$OUT/results/$ENGINE-$OLD.json" ] && [ -f "$OUT/results/$ENGINE-$NEW.json" ]; then
   step "report"
-  uv run --quiet --with matplotlib python3 "$BENCH/capyctl_bench.py" report \
+  uv run --quiet --with matplotlib python3 "$BENCH/keystone_bench.py" report \
     "$OUT/results/$ENGINE-$OLD.json" "$OUT/results/$ENGINE-$NEW.json" \
     --out "$OUT/report" --summary --title "$TITLE_FULL" || echo "report failed"
 fi
@@ -162,7 +162,7 @@ BENCH_COMMIT=$(git -C "$BENCH" rev-parse HEAD 2>/dev/null || echo unknown)
 CMDLINE="scripts/live/engine-quick-check.sh $(printf '%q ' "${ARGS[@]}")"
 QC_SETTINGS=$(printf '%s\n' engine "$ENGINE" engine_label "$LABEL" old "$OLD" new "$NEW" model_title "$TITLE" \
   model_ref "$MODEL_REF" drafter_ref "$DRAFTER_REF" threshold "$THRESHOLD" rounds "$ROUNDS" passes "$PASSES" \
-  runs "$RUNS" concurrency "$CONC" sweep "$SWEEP" command "${CMDLINE% }" capyctl_commit "$COMMIT" \
+  runs "$RUNS" concurrency "$CONC" sweep "$SWEEP" command "${CMDLINE% }" keystone_commit "$COMMIT" \
   snapshot "$SNAP" bench_commit "$BENCH_COMMIT") \
   python3 -c 'import json, os, sys
 v = os.environ["QC_SETTINGS"].split("\n")

@@ -498,7 +498,7 @@ def stop_protocol(ctx, version, evidence):
     finally:
         for client in clients:
             client.close()
-    # Bypass the router so CapyCTL's own leases are drained while the engine
+    # Bypass the router so Keystone's own leases are drained while the engine
     # still has real work. This is not a fake busy gauge or a stopped HTTP server.
     ctx.lifecycle('start', name)
     port = endpoint(ctx, name, 'standalone')
@@ -860,7 +860,7 @@ def admission(ctx, evidence):
     ctx.stop(ordinary)
     need = sizing['model_bytes'] + sizing['stream_count'] * sizing['stream_bytes']
     available = ctx.sample()['mem_available_bytes']
-    # A real, CapyCTL-owned vLLM deployment holds the pressure. No external
+    # A real, Keystone-owned vLLM deployment holds the pressure. No external
     # allocation, installed-environment mutation, or fake memory evidence.
     target = need + 7 * 2**30
     chat_root = Path(ctx.installation('MODEL_CHAT'))

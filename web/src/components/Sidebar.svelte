@@ -47,8 +47,8 @@
   /* The lockups carry the page background, so the sidebar uses it too and
      the logo sits without a visible box. */
   .sidebar {
-    background: var(--capyctl-bg);
-    border-right: 1px solid var(--capyctl-rule);
+    background: var(--keystone-bg);
+    border-right: 1px solid var(--keystone-rule);
     padding: 1rem 0.75rem;
     display: flex;
     flex-direction: column;
@@ -72,19 +72,19 @@
     gap: 0.5rem;
     padding: 0.5rem 0.75rem;
     border-radius: 6px;
-    color: var(--capyctl-text);
+    color: var(--keystone-text);
     text-decoration: none;
   }
   li a:hover {
-    background: var(--capyctl-surface);
+    background: var(--keystone-surface);
   }
   li a[aria-current='page'] {
-    background: var(--capyctl-surface);
-    color: var(--capyctl-accent-text);
+    background: var(--keystone-surface);
+    color: var(--keystone-accent-text);
     font-weight: 600;
-    box-shadow: inset 3px 0 0 var(--capyctl-accent);
+    box-shadow: inset 3px 0 0 var(--keystone-accent);
   }
-  small { margin-left: auto; color: var(--capyctl-muted); font-size: 0.6875rem; white-space: nowrap; }
+  small { margin-left: auto; color: var(--keystone-muted); font-size: 0.6875rem; white-space: nowrap; }
   /* ADR 0040 owner decision: More opens the remaining sections above the dock. */
   @media (max-width: 767.98px) {
     .sidebar {

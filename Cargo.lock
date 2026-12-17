@@ -310,346 +310,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
-name = "capyctl-adapters"
-version = "0.5.0-dev"
-dependencies = [
- "async-trait",
- "axum",
- "bytes",
- "capyctl-config",
- "capyctl-domain",
- "capyctl-testkit",
- "futures",
- "harness",
- "hex",
- "nix",
- "reqwest",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "thiserror",
- "tokio",
-]
-
-[[package]]
-name = "capyctl-agent"
-version = "0.5.0-dev"
-dependencies = [
- "async-trait",
- "axum",
- "capyctl-adapters",
- "capyctl-config",
- "capyctl-domain",
- "capyctl-launchers",
- "capyctl-protocol",
- "capyctl-scheduler",
- "capyctl-testkit",
- "capyctl-trace",
- "flate2",
- "futures",
- "hex",
- "libc",
- "nix",
- "prost 0.13.5",
- "rcgen",
- "reqwest",
- "rusqlite",
- "serde",
- "serde_json",
- "sha1",
- "sha2 0.10.9",
- "subtle",
- "tempfile",
- "thiserror",
- "time",
- "tokio",
- "tokio-stream",
- "tonic",
- "ulid",
- "x509-parser",
-]
-
-[[package]]
-name = "capyctl-cli"
-version = "0.5.0-dev"
-dependencies = [
- "async-trait",
- "axum",
- "capyctl-adapters",
- "capyctl-agent",
- "capyctl-config",
- "capyctl-controller",
- "capyctl-domain",
- "capyctl-launchers",
- "capyctl-management",
- "capyctl-protocol",
- "capyctl-router",
- "capyctl-store",
- "capyctl-testkit",
- "capyctl-trace",
- "capyctl-webui",
- "clap",
- "clap-markdown",
- "libc",
- "nix",
- "qrcode",
- "reqwest",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "thiserror",
- "time",
- "tokio",
- "tokio-stream",
- "tonic",
- "ulid",
-]
-
-[[package]]
-name = "capyctl-config"
-version = "0.5.0-dev"
-dependencies = [
- "capyctl-domain",
- "capyctl-scheduler",
- "hex",
- "libc",
- "regex",
- "reqwest",
- "saphyr-parser",
- "serde",
- "serde_json",
- "serde_path_to_error",
- "sha2 0.10.9",
- "tempfile",
- "thiserror",
- "tokio",
-]
-
-[[package]]
-name = "capyctl-controller"
-version = "0.5.0-dev"
-dependencies = [
- "async-trait",
- "axum",
- "capyctl-adapters",
- "capyctl-agent",
- "capyctl-config",
- "capyctl-domain",
- "capyctl-launchers",
- "capyctl-protocol",
- "capyctl-scheduler",
- "capyctl-store",
- "capyctl-testkit",
- "capyctl-trace",
- "futures",
- "hex",
- "prost 0.13.5",
- "rand_core 0.6.4",
- "reqwest",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "thiserror",
- "tokio",
- "tokio-stream",
- "tonic",
- "ulid",
-]
-
-[[package]]
-name = "capyctl-domain"
-version = "0.5.0-dev"
-dependencies = [
- "proptest",
- "serde",
- "serde_json",
- "thiserror",
- "ulid",
-]
-
-[[package]]
-name = "capyctl-launchers"
-version = "0.5.0-dev"
-dependencies = [
- "capyctl-adapters",
- "capyctl-config",
- "capyctl-domain",
- "nix",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "capyctl-management"
-version = "0.5.0-dev"
-dependencies = [
- "async-trait",
- "axum",
- "capyctl-adapters",
- "capyctl-agent",
- "capyctl-config",
- "capyctl-controller",
- "capyctl-domain",
- "capyctl-protocol",
- "capyctl-router",
- "capyctl-scheduler",
- "capyctl-store",
- "capyctl-testkit",
- "capyctl-trace",
- "futures",
- "hex",
- "http-body-util",
- "libc",
- "nix",
- "rand_core 0.6.4",
- "reqwest",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "subtle",
- "tempfile",
- "tokio",
- "tokio-stream",
- "tonic",
- "tower",
- "ulid",
-]
-
-[[package]]
-name = "capyctl-protocol"
-version = "0.5.0-dev"
-dependencies = [
- "capyctl-config",
- "capyctl-domain",
- "prost 0.13.5",
- "serde_json",
- "sha2 0.10.9",
- "thiserror",
- "tokio",
- "tokio-stream",
- "tonic",
- "tonic-build",
- "ulid",
-]
-
-[[package]]
-name = "capyctl-router"
-version = "0.5.0-dev"
-dependencies = [
- "async-stream",
- "async-trait",
- "axum",
- "capyctl-adapters",
- "capyctl-agent",
- "capyctl-config",
- "capyctl-controller",
- "capyctl-domain",
- "capyctl-protocol",
- "capyctl-store",
- "capyctl-testkit",
- "capyctl-trace",
- "futures",
- "reqwest",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tower",
- "ulid",
-]
-
-[[package]]
-name = "capyctl-scheduler"
-version = "0.5.0-dev"
-dependencies = [
- "capyctl-domain",
- "proptest",
- "thiserror",
-]
-
-[[package]]
-name = "capyctl-store"
-version = "0.5.0-dev"
-dependencies = [
- "capyctl-config",
- "capyctl-domain",
- "capyctl-scheduler",
- "chacha20poly1305",
- "hex",
- "rand_core 0.6.4",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "subtle",
- "tempfile",
- "thiserror",
- "ulid",
-]
-
-[[package]]
-name = "capyctl-testkit"
-version = "0.5.0-dev"
-dependencies = [
- "async-trait",
- "axum",
- "capyctl-adapters",
- "capyctl-config",
- "capyctl-controller",
- "capyctl-domain",
- "capyctl-scheduler",
- "capyctl-store",
- "rusqlite",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "capyctl-trace"
-version = "0.5.0-dev"
-dependencies = [
- "axum",
- "capyctl-domain",
- "http",
- "opentelemetry",
- "opentelemetry-proto",
- "opentelemetry_sdk",
- "prost 0.14.4",
- "reqwest",
- "thiserror",
- "tokio",
-]
-
-[[package]]
-name = "capyctl-webui"
-version = "0.5.0-dev"
-dependencies = [
- "axum",
- "capyctl-agent",
- "capyctl-controller",
- "capyctl-management",
- "capyctl-store",
- "capyctl-testkit",
- "mime_guess",
- "rust-embed",
- "serde_json",
- "tempfile",
- "tokio",
- "tower",
-]
-
-[[package]]
 name = "cc"
 version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1127,9 +787,9 @@ name = "harness"
 version = "0.5.0-dev"
 dependencies = [
  "async-trait",
- "capyctl-adapters",
- "capyctl-agent",
- "capyctl-testkit",
+ "keystone-adapters",
+ "keystone-agent",
+ "keystone-testkit",
  "libc",
  "serde",
  "serde_json",
@@ -1461,6 +1121,346 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "keystone-adapters"
+version = "0.5.0-dev"
+dependencies = [
+ "async-trait",
+ "axum",
+ "bytes",
+ "futures",
+ "harness",
+ "hex",
+ "keystone-config",
+ "keystone-domain",
+ "keystone-testkit",
+ "nix",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "keystone-agent"
+version = "0.5.0-dev"
+dependencies = [
+ "async-trait",
+ "axum",
+ "flate2",
+ "futures",
+ "hex",
+ "keystone-adapters",
+ "keystone-config",
+ "keystone-domain",
+ "keystone-launchers",
+ "keystone-protocol",
+ "keystone-scheduler",
+ "keystone-testkit",
+ "keystone-trace",
+ "libc",
+ "nix",
+ "prost 0.13.5",
+ "rcgen",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2 0.10.9",
+ "subtle",
+ "tempfile",
+ "thiserror",
+ "time",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "ulid",
+ "x509-parser",
+]
+
+[[package]]
+name = "keystone-cli"
+version = "0.5.0-dev"
+dependencies = [
+ "async-trait",
+ "axum",
+ "clap",
+ "clap-markdown",
+ "keystone-adapters",
+ "keystone-agent",
+ "keystone-config",
+ "keystone-controller",
+ "keystone-domain",
+ "keystone-launchers",
+ "keystone-management",
+ "keystone-protocol",
+ "keystone-router",
+ "keystone-store",
+ "keystone-testkit",
+ "keystone-trace",
+ "keystone-webui",
+ "libc",
+ "nix",
+ "qrcode",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "time",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "ulid",
+]
+
+[[package]]
+name = "keystone-config"
+version = "0.5.0-dev"
+dependencies = [
+ "hex",
+ "keystone-domain",
+ "keystone-scheduler",
+ "libc",
+ "regex",
+ "reqwest",
+ "saphyr-parser",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "keystone-controller"
+version = "0.5.0-dev"
+dependencies = [
+ "async-trait",
+ "axum",
+ "futures",
+ "hex",
+ "keystone-adapters",
+ "keystone-agent",
+ "keystone-config",
+ "keystone-domain",
+ "keystone-launchers",
+ "keystone-protocol",
+ "keystone-scheduler",
+ "keystone-store",
+ "keystone-testkit",
+ "keystone-trace",
+ "prost 0.13.5",
+ "rand_core 0.6.4",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "ulid",
+]
+
+[[package]]
+name = "keystone-domain"
+version = "0.5.0-dev"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "ulid",
+]
+
+[[package]]
+name = "keystone-launchers"
+version = "0.5.0-dev"
+dependencies = [
+ "keystone-adapters",
+ "keystone-config",
+ "keystone-domain",
+ "nix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "keystone-management"
+version = "0.5.0-dev"
+dependencies = [
+ "async-trait",
+ "axum",
+ "futures",
+ "hex",
+ "http-body-util",
+ "keystone-adapters",
+ "keystone-agent",
+ "keystone-config",
+ "keystone-controller",
+ "keystone-domain",
+ "keystone-protocol",
+ "keystone-router",
+ "keystone-scheduler",
+ "keystone-store",
+ "keystone-testkit",
+ "keystone-trace",
+ "libc",
+ "nix",
+ "rand_core 0.6.4",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tower",
+ "ulid",
+]
+
+[[package]]
+name = "keystone-protocol"
+version = "0.5.0-dev"
+dependencies = [
+ "keystone-config",
+ "keystone-domain",
+ "prost 0.13.5",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tonic-build",
+ "ulid",
+]
+
+[[package]]
+name = "keystone-router"
+version = "0.5.0-dev"
+dependencies = [
+ "async-stream",
+ "async-trait",
+ "axum",
+ "futures",
+ "keystone-adapters",
+ "keystone-agent",
+ "keystone-config",
+ "keystone-controller",
+ "keystone-domain",
+ "keystone-protocol",
+ "keystone-store",
+ "keystone-testkit",
+ "keystone-trace",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tower",
+ "ulid",
+]
+
+[[package]]
+name = "keystone-scheduler"
+version = "0.5.0-dev"
+dependencies = [
+ "keystone-domain",
+ "proptest",
+ "thiserror",
+]
+
+[[package]]
+name = "keystone-store"
+version = "0.5.0-dev"
+dependencies = [
+ "chacha20poly1305",
+ "hex",
+ "keystone-config",
+ "keystone-domain",
+ "keystone-scheduler",
+ "rand_core 0.6.4",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "tempfile",
+ "thiserror",
+ "ulid",
+]
+
+[[package]]
+name = "keystone-testkit"
+version = "0.5.0-dev"
+dependencies = [
+ "async-trait",
+ "axum",
+ "keystone-adapters",
+ "keystone-config",
+ "keystone-controller",
+ "keystone-domain",
+ "keystone-scheduler",
+ "keystone-store",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "keystone-trace"
+version = "0.5.0-dev"
+dependencies = [
+ "axum",
+ "http",
+ "keystone-domain",
+ "opentelemetry",
+ "opentelemetry-proto",
+ "opentelemetry_sdk",
+ "prost 0.14.4",
+ "reqwest",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "keystone-webui"
+version = "0.5.0-dev"
+dependencies = [
+ "axum",
+ "keystone-agent",
+ "keystone-controller",
+ "keystone-management",
+ "keystone-store",
+ "keystone-testkit",
+ "mime_guess",
+ "rust-embed",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tower",
 ]
 
 [[package]]

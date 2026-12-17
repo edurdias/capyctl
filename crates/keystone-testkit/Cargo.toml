@@ -1,0 +1,22 @@
+[package]
+name = "keystone-testkit"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+# Test scaffolding is never shipped. Every crate reaches this one through
+# [dev-dependencies] only, which scripts/check-release-clean.sh enforces.
+publish = false
+
+[dependencies]
+keystone-adapters = { workspace = true }
+keystone-config = { workspace = true }
+keystone-controller = { workspace = true }
+keystone-domain = { workspace = true }
+keystone-scheduler = { workspace = true }
+keystone-store = { workspace = true }
+async-trait = { workspace = true }
+axum = { workspace = true }
+rusqlite = { workspace = true }
+serde_json = "1"
+tempfile = { workspace = true }
+tokio = { workspace = true }

@@ -4,7 +4,7 @@ import { snapshot } from './state';
 import type { DeploymentSnapshot, HintedAction, Snapshot } from './types';
 
 // ADR 0040 (plan KTD16): actions follow the CLI's request contract
-// (crates/capyctl-cli/src/client.rs `action_on`) and never retry by
+// (crates/keystone-cli/src/client.rs `action_on`) and never retry by
 // themselves. An attempt is one request identity: a Retry resends the same
 // key with the same body, deadline included; a new click makes a new attempt.
 
@@ -82,7 +82,7 @@ export function instanceAttempt(
   };
 }
 
-// SPEC §4.3: drain a host by id or name, bounded as `capyctl drain host` is.
+// SPEC §4.3: drain a host by id or name, bounded as `keystone drain host` is.
 export function drainAttempt(host: string): Attempt {
   return {
     path: `/management/v1/hosts/${encodeURIComponent(host)}/drain`,
@@ -103,7 +103,7 @@ export function lostResponse(): ApiError {
   return new ApiError({
     status: 0,
     code: null,
-    message: 'CapyCTL’s answer did not arrive, so the action may or may not have gone through. Retry to find out; a retry never repeats it.',
+    message: 'Keystone’s answer did not arrive, so the action may or may not have gone through. Retry to find out; a retry never repeats it.',
     retryable: true,
     operationId: null,
     details: {},
@@ -134,7 +134,7 @@ export function retryable(error: ApiError): boolean {
 
 // SPEC §§4.1, 6.4: revoking is idempotent on the server (an already revoked
 // host answers as a success), and the route takes an empty body
-// (crates/capyctl-management/src/enrollment.rs `revoke`).
+// (crates/keystone-management/src/enrollment.rs `revoke`).
 export async function revokeHost(host: string): Promise<void> {
   try {
     await request<unknown>(`/management/v1/hosts/${encodeURIComponent(host)}/revoke`, { method: 'POST' });
@@ -148,7 +148,7 @@ const OPEN: Record<string, true> = { pending: true, running: true };
 // own deadline, but never leave Stop and delete waiting indefinitely.
 const WAIT_MARGIN_MS = 10_000;
 
-// crates/capyctl-cli/src/client/delete.rs: the stop has settled once the
+// crates/keystone-cli/src/client/delete.rs: the stop has settled once the
 // deployment has no open operation and the stop itself (when one was
 // accepted) is recorded as finished, or the deployment reads stopped.
 function stopSettled(value: Snapshot, deploymentId: string, operationId: string | null): boolean {

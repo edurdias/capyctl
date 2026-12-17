@@ -210,7 +210,7 @@ describe('add a model', () => {
     await type('name', 'preview');
     await type('source', 'org/model');
     await tick(DEBOUNCE_MS);
-    expect(text()).toContain('CapyCTL cannot tell yet whether the model fits.');
+    expect(text()).toContain('Keystone cannot tell yet whether the model fits.');
     expect(text()).not.toContain('This is an estimate');
     expect(button('Add').disabled).toBe(false);
   });

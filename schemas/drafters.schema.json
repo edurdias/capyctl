@@ -27,9 +27,9 @@
   ],
   "additionalProperties": false,
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://capyctl.dev/schemas/drafters.schema.json",
+  "$id": "https://keystone.dev/schemas/drafters.schema.json",
   "title": "Explicit drafter catalog",
-  "description": "Cross-reference identity, exact scope, method selectors, lineage and declared-source consistency are additionally validated by capyctl-config. No automatic pairing or quality approval.",
+  "description": "Cross-reference identity, exact scope, method selectors, lineage and declared-source consistency are additionally validated by keystone-config. No automatic pairing or quality approval.",
   "$defs": {
     "pin": {
       "type": "object",

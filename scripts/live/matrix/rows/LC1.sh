@@ -7,7 +7,7 @@
 #   a  preconditions: llama-server v0.6.0 (d812350) built by
 #      scripts/live/llamacpp-build.sh, its --version line and the sha256 of the
 #      binary and its libraries recorded; the GGUF in place.
-#   b  a standalone role without CAPYCTL_LLAMACPP_BIN; `engine add <llama-server>`
+#   b  a standalone role without KEYSTONE_LLAMACPP_BIN; `engine add <llama-server>`
 #      prints `Registered llamacpp (llamacpp 0.6.0)` (its wall time includes the
 #      version check, CUDA initialisation included: live check 10).
 #   c  `engine list` shows `llamacpp`, version 0.6.0, build fingerprint

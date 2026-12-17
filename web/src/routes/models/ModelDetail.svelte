@@ -37,8 +37,8 @@
     const tpot = timing(series, 'tpot');
     const requests = timing(series, 'request');
     const readings = [
-      { key: 'flight', label: 'In flight', value: load?.router.in_flight ?? null, text: String(load?.router.in_flight ?? '–'), source: 'CapyCTL router' },
-      { key: 'waiting', label: 'Waiting', value: load?.router.waiting ?? null, text: String(load?.router.waiting ?? '–'), source: 'CapyCTL router' },
+      { key: 'flight', label: 'In flight', value: load?.router.in_flight ?? null, text: String(load?.router.in_flight ?? '–'), source: 'Keystone router' },
+      { key: 'waiting', label: 'Waiting', value: load?.router.waiting ?? null, text: String(load?.router.waiting ?? '–'), source: 'Keystone router' },
       { key: 'kv', label: 'KV cache', value: kvPercent(load), text: kvPercent(load) === null ? '–' : `${kvPercent(load)!.toFixed(1)}%`, source: 'Fresh engine samples · mean' },
       { key: 'ttft50', label: 'TTFT p50', value: ttft?.p50_seconds ?? null, text: duration(ttft?.p50_seconds), source: ttft ? `${ttft.source} · ${ttft.tier}` : '' },
       { key: 'ttft95', label: 'TTFT p95', value: ttft?.p95_seconds ?? null, text: duration(ttft?.p95_seconds), source: ttft ? `${ttft.source} · ${ttft.tier}` : '' },
@@ -150,14 +150,14 @@
   </section>
 {/if}
 <style>
-  .breadcrumb { font-size: 0.8125rem; color: var(--capyctl-muted); margin: 0 0 1.5rem; }
+  .breadcrumb { font-size: 0.8125rem; color: var(--keystone-muted); margin: 0 0 1.5rem; }
   .title { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
   .breadcrumb { display: flex; align-items: center; gap: 0.375rem; }
   .title h1 { margin: 0; overflow-wrap: anywhere; }
-  .header-facts { align-items: center; margin-top: 0.75rem; font-size: 0.8125rem; color: var(--capyctl-muted); }
+  .header-facts { align-items: center; margin-top: 0.75rem; font-size: 0.8125rem; color: var(--keystone-muted); }
   .header-actions { display: flex; align-items: center; gap: 1rem; }
-  .why-panel { border-left: 3px solid var(--capyctl-danger); margin: 1.5rem 0; }
-  .why-panel h2 { color: var(--capyctl-danger); } .reason { font-weight: 600; }
+  .why-panel { border-left: 3px solid var(--keystone-danger); margin: 1.5rem 0; }
+  .why-panel h2 { color: var(--keystone-danger); } .reason { font-weight: 600; }
   .why-panel p { margin: 0.5rem 0; }
   .log-caption { font-size: 0.75rem; }
   .why-panel .log { max-height: 12rem; margin-bottom: 0; }
@@ -168,7 +168,7 @@
   .metric svg { width: 100%; height: 28px; color: var(--state-starting); }
   .metric small { font-size: 0.625rem; }
   .measurements { margin: 0.75rem 0 1.5rem; }
-  .measurements summary { color: var(--capyctl-muted); font-size: 0.8125rem; }
+  .measurements summary { color: var(--keystone-muted); font-size: 0.8125rem; }
   .parking { padding: 1.5rem 0; font-size: 0.8125rem; }
   .disclosure { margin-top: 0.75rem; padding-top: 0.5rem; padding-bottom: 0.5rem; }
   .disclosure summary { font-weight: 600; }

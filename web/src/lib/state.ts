@@ -61,7 +61,7 @@ export async function reloadSnapshot(signal?: AbortSignal): Promise<Snapshot> {
 //
 // Each event is applied by reading the snapshot again rather than by
 // re-deriving it in the browser: model states are derived from the store's
-// tables (crates/capyctl-store/src/snapshot.rs), and a second derivation here
+// tables (crates/keystone-store/src/snapshot.rs), and a second derivation here
 // would drift from the CLI's. The stream keeps its own cursor; a snapshot
 // read never moves it, so no event is skipped.
 export function startLiveState(): () => void {

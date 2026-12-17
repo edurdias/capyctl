@@ -1,6 +1,6 @@
 # Make a request
 
-CapyCTL serves the OpenAI chat API on port 8443 of the machine that runs it (the
+Keystone serves the OpenAI chat API on port 8443 of the machine that runs it (the
 server, with several machines), on every interface, with an API key. On that
 machine the endpoint is `http://127.0.0.1:8443/v1`. Send the deployment's
 `name` as `model`. A decision model answers
@@ -13,17 +13,17 @@ an extraction model answers [extraction requests](#extraction-requests).
 The first start wrote the initial `default` key to the credentials file:
 
 ```bash
-KEY=$(sed -n 's/^api_key: //p' ~/.local/state/capyctl/identity/credentials)
+KEY=$(sed -n 's/^api_key: //p' ~/.local/state/keystone/identity/credentials)
 ```
 
 On several machines the key is on the server machine, in
-`~/.local/state/capyctl/identity/server-credentials.json`:
+`~/.local/state/keystone/identity/server-credentials.json`:
 
 ```bash
-KEY=$(sed -n 's/.*"api_key": *"\([^"]*\)".*/\1/p' ~/.local/state/capyctl/identity/server-credentials.json)
+KEY=$(sed -n 's/.*"api_key": *"\([^"]*\)".*/\1/p' ~/.local/state/keystone/identity/server-credentials.json)
 ```
 
-For a new client I run `capyctl inference keys create notebook` on the machine running the router, or use **Inference keys** in the signed-in web UI. I copy the secret before leaving the page; listing keys reveals only names, IDs and creation times. To remove access I run `capyctl inference keys revoke notebook`. Existing requests finish. For private file delivery, limits and replacing the default, see [Named keys](../operations/network-access.md#named-keys).
+For a new client I run `keystone inference keys create notebook` on the machine running the router, or use **Inference keys** in the signed-in web UI. I copy the secret before leaving the page; listing keys reveals only names, IDs and creation times. To remove access I run `keystone inference keys revoke notebook`. Existing requests finish. For private file delivery, limits and replacing the default, see [Named keys](../operations/network-access.md#named-keys).
 
 ## List models
 
@@ -32,11 +32,11 @@ curl -s http://127.0.0.1:8443/v1/models -H "Authorization: Bearer $KEY"
 ```
 
 ```text
-{"data":[{"capyctl":{"api":"chat"},"id":"my-model","object":"model"}],"object":"list"}
+{"data":[{"keystone":{"api":"chat"},"id":"my-model","object":"model"}],"object":"list"}
 ```
 
 Listing never wakes a model. A request without the key, or with a wrong one,
-is answered `401`. `capyctl.api` is the endpoint the model answers: `chat`
+is answered `401`. `keystone.api` is the endpoint the model answers: `chat`
 for `/v1/chat/completions`, `decisions` or `extractions` for `/v1/systemone`,
 and `embeddings` for `/v1/embeddings`.
 
@@ -49,11 +49,11 @@ curl -s http://127.0.0.1:8443/v1/chat/completions \
 ```
 
 ```text
-{"id":"chatcmpl-1","object":"chat.completion","created":1790466091,"model":"my-model","choices":[{"index":0,"message":{"content":"Hello! How can I help you today?","role":"assistant"},"finish_reason":"stop"}],"capyctl":{"metrics":{"ttft_ms":{"source":"router","value":212.4}}}}
+{"id":"chatcmpl-1","object":"chat.completion","created":1790466091,"model":"my-model","choices":[{"index":0,"message":{"content":"Hello! How can I help you today?","role":"assistant"},"finish_reason":"stop"}],"keystone":{"metrics":{"ttft_ms":{"source":"router","value":212.4}}}}
 ```
 
-The answer text comes from your model; this one is an example. `capyctl`
-holds the request's [metrics](#per-request-metrics). CapyCTL reads the
+The answer text comes from your model; this one is an example. `keystone`
+holds the request's [metrics](#per-request-metrics). Keystone reads the
 engine's stream and collects it into this answer; what the engine reported
 (`id`, `created`, each token's log probabilities, `usage` and the engine's
 own statistics) keeps the engine's key order and its numbers exactly as the
@@ -61,10 +61,10 @@ engine wrote them, and only `model` is set to the name you sent.
 
 ### Request fields
 
-CapyCTL validates top-level chat request fields before routing or waking a model:
+Keystone validates top-level chat request fields before routing or waking a model:
 
 - **Forwarded:** standard OpenAI chat fields (`model`, `messages`, `stream`, `stream_options`, `temperature`, `top_p`, `max_tokens`, `max_completion_tokens`, `stop`, `presence_penalty`, `frequency_penalty`, `logit_bias`, `logprobs`, `top_logprobs`, `user`, `seed`, `tools`, `tool_choice`, `parallel_tool_calls`, `response_format`, `reasoning_effort`, `modalities`, `metadata`, `n: 1`), common sampling/templating/structured-output/reasoning extensions, and `cache_salt` (see [Keep tenants' prompt caches apart](#keep-tenants-prompt-caches-apart)).
-- **Accepted as a no-op:** `store: false` and `store: null`. CapyCTL stores nothing server-side for retrieval and strips `store` before forwarding to the engine.
+- **Accepted as a no-op:** `store: false` and `store: null`. Keystone stores nothing server-side for retrieval and strips `store` before forwarding to the engine.
 - **Refused (`400 unsupported_parameter`):** `store: true`, `n` other than `1`, and the deprecated `functions` / `function_call` parameters (use `tools`).
 - **Refused (`400 invalid_request`):** unknown or engine-internal fields (such as `rid`), malformed values (such as a non-boolean `store`), or duplicated JSON keys at any depth.
 
@@ -97,14 +97,14 @@ data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1790466091,"
 
 data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1790466091,"model":"my-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
 
-: x-capyctl-metrics {"ttft_ms":{"source":"router","value":212.4}}
+: x-keystone-metrics {"ttft_ms":{"source":"router","value":212.4}}
 
 data: [DONE]
 ```
 
 ### Streamed fields
 
-CapyCTL relays each chunk unchanged except `model`, and checks it first: a
+Keystone relays each chunk unchanged except `model`, and checks it first: a
 `delta` key not in this table ends the stream as unverified, so an untested
 field never reaches a client. Fields beside `delta` in a
 choice, and `usage` with its details, are relayed as the engine sent them.
@@ -130,7 +130,7 @@ and its numbers, log probabilities included, the engine's digits.
 | `system_fingerprint`, `timings` | chunk | — | — | — | — | yes (`timings` on the last chunk) |
 
 Not relayed: SGLang's `hidden_states` delta (sent only for
-`return_hidden_states`, a request field CapyCTL refuses) and vLLM's `citations`
+`return_hidden_states`, a request field Keystone refuses) and vLLM's `citations`
 delta (its Cohere endpoint only). The table was read from the vLLM 0.29.0,
 SGLang 0.5.20 and TensorFold 0.6.0 and 0.6.3 sources, and from TensorFold
 native 1.0.0's source (`zig/src/server/openai.zig`, `chat.zig` and
@@ -144,7 +144,7 @@ match until run against them.
 
 ### When a request is cut short
 
-The deadline runs from when CapyCTL receives the request, including time
+The deadline runs from when Keystone receives the request, including time
 waiting for a slot or for a model to start or wake. Its result depends on
 where the request got to:
 
@@ -172,7 +172,7 @@ or an SSE event. HTTP status cannot change after headers are sent.
 
 `deadline_exceeded` means the request's deadline passed, not that the engine
 did no work or stopped. Its work is being cancelled or settled; retrying
-immediately may queue behind it. CapyCTL never replays accepted work.
+immediately may queue behind it. Keystone never replays accepted work.
 Do not automatically retry: disable SDK or proxy retries for this answer.
 No `Retry-After` header is sent. Cancellation and memory accounting still
 follow the rules below. Unlike a management `504 deadline_exceeded`, this
@@ -180,20 +180,20 @@ inference answer is not an instruction to retry with an idempotency key.
 
 If your client hangs up, or a request runs past its deadline (no answer
 within `queue.request_deadline`, or a stream that goes quiet for
-`queue.stream_idle_timeout`), CapyCTL closes the engine connection, which
+`queue.stream_idle_timeout`), Keystone closes the engine connection, which
 asks the engine to stop. That holds for streamed and non-streamed chat
 requests and for decision requests alike, and for a model served on a host,
-whose ingress closes its own engine connection when CapyCTL's goes away.
-Embedding requests are the exception: CapyCTL lets them run to their end
+whose ingress closes its own engine connection when Keystone's goes away.
+Embedding requests are the exception: Keystone lets them run to their end
 ([Embedding requests](#embedding-requests)).
 (Before 0.1.7, a non-streamed request whose client hung up ran on to its
 end, and a stream whose client hung up before its first token kept its
 engine connection until the engine produced that token.) Closing a
 connection does not prove the engine stopped, so the request
-stays counted against its model's memory until CapyCTL sees the engine stop:
+stays counted against its model's memory until Keystone sees the engine stop:
 
 - If the engine had already answered (it produced part of the answer, or
-  answered with an error), CapyCTL counts the request finished the first time
+  answered with an error), Keystone counts the request finished the first time
   the engine reports no running and no waiting requests afterwards.
 - If it had not (the cut came before the engine's first token, streamed or
   not; a chunk that only names the assistant role does not count, and a
@@ -203,13 +203,13 @@ stays counted against its model's memory until CapyCTL sees the engine stop:
   Stopping or switching does not wait for it, and a model that would park
   stops instead.
 
-On SGLang 0.5.22 started with one tokenizer worker (the default), CapyCTL
+On SGLang 0.5.22 started with one tokenizer worker (the default), Keystone
 does more for a chat request. It sends the engine its own request ID, the
-`X-CapyCTL-Request-Id` value (never your `X-Request-Id`), as SGLang's `rid`,
-so the answer's `id` is that same ID. When the request is cut, CapyCTL asks
+`X-Keystone-Request-Id` value (never your `X-Request-Id`), as SGLang's `rid`,
+so the answer's `id` is that same ID. When the request is cut, Keystone asks
 SGLang to abort that ID and keeps reading the engine's answer, which no
 longer reaches you, until SGLang ends it. That end shows the engine finished
-the request, so CapyCTL stops counting it at once, whatever else the engine
+the request, so Keystone stops counting it at once, whatever else the engine
 is running, instead of waiting for the engine to read idle or for its next
 stop. If the end does not come within `queue.stream_idle_timeout` of the
 abort, the rules above apply. A model on a host works the same way: its
@@ -219,21 +219,21 @@ request ID.
 
 Requests that wait for the engine's next stop can add up. When they are the
 only requests a model holds and fill its configured running-request bound,
-CapyCTL restarts the
+Keystone restarts the
 instance holding them instead of answering new requests `429 queue_full`:
 the restart's stop settles them, the journal records
 `instance_restarted_for_held_requests` with the number of requests it
 settled, and requests waiting for a place wait through the restart as they
-would through a start. A request CapyCTL could not account for (`backend
+would through a start. A request Keystone could not account for (`backend
 completion unverified`) keeps this from happening, since nothing shows the
 engine finished it.
 
-`capyctl status deployment <name>` shows, under the instance table, how many
+`keystone status deployment <name>` shows, under the instance table, how many
 cancelled requests each instance still counts and how each will be settled.
 
 #### How quickly each engine stops
 
-Measured on an NVIDIA GB10 on 2026-10-22, through CapyCTL built from `main`
+Measured on an NVIDIA GB10 on 2026-10-22, through Keystone built from `main`
 at `466b6fa8`: four long generations at once (`max_tokens` 4096, a prompt
 that keeps the model counting), all four clients killed once the engine
 reported four running requests (and, for a stream, once each client had read
@@ -252,13 +252,13 @@ At one reading every 100 ms, 0.1 s is the smallest figure this can show.
 | TensorFold native 1.1.5 | Nemotron 3.5 Lightning 30B-A3B, MLX 4-bit | not measured yet (TF14) | not measured yet (TF14) | `/metrics`: `tensorfold:requests_running`, `tensorfold:requests_waiting` |
 
 All four requests stopped together on every engine; none started again
-within 5 s. CapyCTL asks the engine for a stream even when your client did
+within 5 s. Keystone asks the engine for a stream even when your client did
 not, and collects the answer itself, so a non-streamed request is stopped the
 way a stream is. That matters for llama.cpp: asked directly, without a
 stream, llama.cpp v0.7.0 does not stop when its client goes away, and the
 four requests ran on until their count reached 0 after 65 s (three
 repeats, 64.6 to 65.9 s). Asked directly with a stream, it stopped within
-0.1 s, as TensorFold did both ways. SGLang and vLLM answer only CapyCTL,
+0.1 s, as TensorFold did both ways. SGLang and vLLM answer only Keystone,
 so they were measured only through it.
 
 Decision requests behaved differently on SGLang 0.5.22 (Clef-Flash, four
@@ -273,29 +273,29 @@ two of those decisions then showed in SGLang's queue and ran within the next
 counted until the engine's next stop or restart. On SGLang 0.5.22 an
 abandoned decision therefore still uses the engine until it ends: its
 decision endpoint neither stops on a closed connection nor takes a request
-ID CapyCTL could cancel
+ID Keystone could cancel
 ([sgl-project/sglang#45842](https://github.com/sgl-project/sglang/issues/45842)).
 
 ## Per-request metrics
 
 Every completed chat answer carries the engine's figures for that request,
 under the same names whichever engine serves the model. A non-streaming
-answer has them in its body under `capyctl.metrics`; here from vLLM:
+answer has them in its body under `keystone.metrics`; here from vLLM:
 
 ```text
-"capyctl":{"metrics":{"decode_tokens_per_second":{"source":"engine","value":100.0},"prefill_ms":{"source":"engine","value":41.5},"queue_ms":{"source":"engine","value":0.75},"ttft_ms":{"source":"engine","value":42.25}}}
+"keystone":{"metrics":{"decode_tokens_per_second":{"source":"engine","value":100.0},"prefill_ms":{"source":"engine","value":41.5},"queue_ms":{"source":"engine","value":0.75},"ttft_ms":{"source":"engine","value":42.25}}}
 ```
 
 A stream carries them as one comment line just before `data: [DONE]`, here
 from SGLang:
 
 ```text
-: x-capyctl-metrics {"cached_tokens":{"source":"engine","value":8},"decode_tokens_per_second":{"source":"router","value":61.7},"ttft_ms":{"source":"router","value":63.1}}
+: x-keystone-metrics {"cached_tokens":{"source":"engine","value":8},"decode_tokens_per_second":{"source":"router","value":61.7},"ttft_ms":{"source":"router","value":63.1}}
 ```
 
 Streaming clients, the `openai` package among them, skip comment lines. To
 see it, read the raw stream, for example with
-`curl -sN ... | grep '^: x-capyctl-metrics'`.
+`curl -sN ... | grep '^: x-keystone-metrics'`.
 
 | Figure | What it measures |
 |---|---|
@@ -306,8 +306,8 @@ see it, read the raw stream, for example with
 | `cached_tokens` | Prompt tokens the engine took from its prefix cache |
 
 Each figure is `{"value": ..., "source": ...}`. The source is `engine` when
-the engine measured it, and `router` when the engine did not and CapyCTL
-measured it on its own clock. A router `ttft_ms` runs from when CapyCTL
+the engine measured it, and `router` when the engine did not and Keystone
+measured it on its own clock. A router `ttft_ms` runs from when Keystone
 sent the request to the engine to the first chunk with generated text (an
 answer or reasoning), so it includes the network hop, the engine's queue and
 the prompt. A router `decode_tokens_per_second` is the completion tokens
@@ -323,10 +323,10 @@ figure nobody measured is left out, never shown as zero.
 | `cached_tokens` | engine, only with `--enable-prompt-tokens-details` | engine, only when some were cached | engine | engine | engine |
 
 The TensorFold native 1.0.0 column is read from its source (`chat.zig` at tag
-`v1.0.0`) and from how CapyCTL reads the `tensorfold` object, which is the
+`v1.0.0`) and from how Keystone reads the `tensorfold` object, which is the
 same for both TensorFold lines; it is not yet confirmed live (TF7).
 
-CapyCTL starts vLLM with `--enable-per-request-metrics` and SGLang with
+Keystone starts vLLM with `--enable-per-request-metrics` and SGLang with
 `--enable-cache-report`, and a deployment cannot turn either off (see
 [Engine options](engine-flags.md)). The engine's own fields stay as the
 engine sent them: vLLM's `metrics` object, TensorFold's `tensorfold` object
@@ -334,7 +334,7 @@ and llama.cpp's `timings` object reach you unchanged. llama.cpp puts `timings`
 on a stream's last chunk: the usage chunk when the request asked for usage,
 else the finish chunk.
 
-For a non-streaming answer CapyCTL asks the engine for usage itself. A
+For a non-streaming answer Keystone asks the engine for usage itself. A
 stream from vLLM or SGLang carries usage, vLLM's `metrics` and the cached
 count only when the request sets `"stream_options": {"include_usage": true}`.
 Without it the comment has the router's `ttft_ms` and little else. TensorFold
@@ -349,7 +349,7 @@ from openai import OpenAI
 from pathlib import Path
 
 key = next(line.split(": ", 1)[1] for line in
-           (Path.home() / ".local/state/capyctl/identity/credentials").read_text().splitlines()
+           (Path.home() / ".local/state/keystone/identity/credentials").read_text().splitlines()
            if line.startswith("api_key: "))
 client = OpenAI(base_url="http://127.0.0.1:8443/v1", api_key=key)
 
@@ -393,7 +393,7 @@ curl -s http://127.0.0.1:8443/v1/chat/completions \
 ```
 
 The salt must be a non-empty string of at most 1024 bytes; anything else is
-refused with `400 invalid_request`. CapyCTL does not pass it on unchanged: it
+refused with `400 invalid_request`. Keystone does not pass it on unchanged: it
 sends vLLM and SGLang the effective salt, a 64-character SHA-256 digest of
 the deployment, the revision serving the request and your salt, and the engine
 passes the same value to LMCache. So:
@@ -406,7 +406,7 @@ passes the same value to LMCache. So:
 - a salt partitions a cache; it authorizes nothing. Anyone with the API key
   may send any salt.
 
-CapyCTL never logs or stores the effective salt.
+Keystone never logs or stores the effective salt.
 
 TensorFold (0.6 and the native line) and llama.cpp do not partition their
 prefix cache by the field, so a request with a `cache_salt` for a model that
@@ -440,7 +440,7 @@ curl -s http://127.0.0.1:8443/v1/systemone \
 ```
 
 ```text
-{"model":"my-decider","answers":{"route":{"type":"choice","choice":"billing","probabilities":{"billing":0.9503,"shipping":0.0157,"technical":0.0339},"confidence":0.9255},"angry":{"type":"noul","noul":0.6226},"urgency":{"type":"score","score":1.1224,"legend":{"0":"can wait","1":"this week","2":"today"},"probabilities":{"0":0.08,"1":0.71,"2":0.21},"confidence":0.48}},"usage":{"input_tokens":87,"output_tokens":0},"capyctl":{"metrics":{"input_tokens":{"source":"engine","value":87},"time_to_response_ms":{"source":"router","value":41.2},"total_ms":{"source":"router","value":43.9}}}}
+{"model":"my-decider","answers":{"route":{"type":"choice","choice":"billing","probabilities":{"billing":0.9503,"shipping":0.0157,"technical":0.0339},"confidence":0.9255},"angry":{"type":"noul","noul":0.6226},"urgency":{"type":"score","score":1.1224,"legend":{"0":"can wait","1":"this week","2":"today"},"probabilities":{"0":0.08,"1":0.71,"2":0.21},"confidence":0.48}},"usage":{"input_tokens":87,"output_tokens":0},"keystone":{"metrics":{"input_tokens":{"source":"engine","value":87},"time_to_response_ms":{"source":"router","value":41.2},"total_ms":{"source":"router","value":43.9}}}}
 ```
 
 The probabilities come from your model; these are an example, and they can
@@ -462,7 +462,7 @@ Any other field (an engine's own extension included) is answered
 (how many questions or options, required `instructions`) and its refusal comes
 back as `engine_rejected` with its status. A decision is never streamed. The
 answer is the engine's own bytes, with `model` set to the name you sent, plus
-the request's figures in `capyctl.metrics`
+the request's figures in `keystone.metrics`
 (see [Request IDs and metrics](#request-ids-and-metrics)); everything else,
 `usage` and every probability, keeps the engine's key order and digits, so it
 is identical to what the engine itself answers. A parked or stopped
@@ -502,7 +502,7 @@ curl -s http://127.0.0.1:8443/v1/systemone \
   }'
 ```
 
-On `/v1/systemone`, CapyCTL authenticates, checks `X-Request-Id`, reads the
+On `/v1/systemone`, Keystone authenticates, checks `X-Request-Id`, reads the
 body under the bound and reads `model`, then looks up the deployment before
 validating the contract. An unknown model is therefore `unknown_model`
 before a malformed contract, for decisions too. API mismatches are checked
@@ -518,7 +518,7 @@ Only these top-level members are accepted:
 | `model` | Required non-empty string. |
 | `state` | Optional string; absent or empty only with non-empty `images` or a PDF asset. With PDF input, a non-empty value must be the sole asset key, not source text. |
 | `fields` | Required object with at least one member. Each name matches `^[A-Za-z_][A-Za-z0-9_.\-]{0,63}$`; each value is a field spec. |
-| `images` | Optional array of at most four items: a string beginning `data:` (any case), or an object with exactly `content_type` and `base64`, both strings. CapyCTL does not decode them; their bytes count toward the body bound. |
+| `images` | Optional array of at most four items: a string beginning `data:` (any case), or an object with exactly `content_type` and `base64`, both strings. Keystone does not decode them; their bytes count toward the body bound. |
 | `assets` | Optional map containing exactly one non-empty key and a PDF object with `format: "pdf"`, non-empty canonical standard-base64 `data_base64`, and optional `type: "document"`. No other members or formats; no non-empty text or images alongside PDF. |
 | `reference_date` | Optional ISO calendar date string, `YYYY-MM-DD`. |
 | `options` | Optional object containing only boolean `include_quantiles` and `return_state_text`. |
@@ -537,7 +537,7 @@ shape, not whether it makes sense for that type or agrees with another setting:
 | `decimals` | Integer 0–6. |
 | `items` | `text`, `number` or `date`; required on a `list`. |
 | `min`, `max` | Each a finite number or ISO date `YYYY-MM-DD`; both required on an `estimate` or `forecast`. |
-| `step` | Positive finite number, or `month` or `year`. A number with date bounds counts days; CapyCTL does not interpret it. |
+| `step` | Positive finite number, or `month` or `year`. A number with date bounds counts days; Keystone does not interpret it. |
 | `scale` | `linear` or `log`. |
 | `horizon` | Integer 1–64; optional. |
 | `interval` | `step`, `minute`, `hour`, `day`, `week`, `month`, `quarter` or `year`. |
@@ -587,7 +587,7 @@ naming the kind, before waiting or activation.
 PDF input uses the named `assets` map with one PDF containing `format: "pdf"`
 and non-empty canonical standard-base64 `data_base64`; optional `type` must be
 `"document"`. With a PDF, `state` is absent, empty, or the asset key; non-empty
-text and images cannot accompany it. The engine, not CapyCTL, decodes the PDF.
+text and images cannot accompany it. The engine, not Keystone, decodes the PDF.
 The returned `state_text` is required and supplies the source for text spans;
 text spans in mixed text/image requests still refer to textual `state`.
 Decoded-size and page limits, context length and truncation depend on the engine
@@ -599,7 +599,7 @@ establish extraction quality.
 
 ### Response forwarding and completion
 
-CapyCTL forwards the body with the engine's served model name and returns
+Keystone forwards the body with the engine's served model name and returns
 the whole answer with the public name. Completion evidence follows decisions:
 a whole JSON object whose `answers` is a non-empty object of objects each
 naming a string `type`. The response is read whole up to 16 MiB; a longer
@@ -643,9 +643,9 @@ published forecast form (every form present must be well-formed).
 - `engine_rejected`: a complete JSON engine rejection (HTTP 400, 413 or 422),
   including the engine's own limits.
 
-`GET /v1/models` shows `capyctl.api: "extractions"`, `capyctl.field_types`,
-and effective `capyctl.inputs`, in canonical order, without waking the model.
-Answers carry `capyctl.metrics.total_ms`, `time_to_response_ms` and
+`GET /v1/models` shows `keystone.api: "extractions"`, `keystone.field_types`,
+and effective `keystone.inputs`, in canonical order, without waking the model.
+Answers carry `keystone.metrics.total_ms`, `time_to_response_ms` and
 `input_tokens` from engine usage, as decisions do; there is no generated-text
 figure. Request IDs, trace context, waiting, admission, instance selection
 and request accounting are the same as for decisions. A request cut by a hang-up or
@@ -668,7 +668,7 @@ curl -s http://127.0.0.1:8443/v1/embeddings \
 ```
 
 ```text
-{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.0213,-0.0087,0.0441]},{"object":"embedding","index":1,"embedding":[0.0179,-0.0122,0.0398]}],"model":"my-embedder","usage":{"prompt_tokens":9,"total_tokens":9},"capyctl":{"metrics":{"inputs":{"source":"router","value":2},"input_tokens":{"source":"engine","value":9},"time_to_response_ms":{"source":"router","value":18.6},"total_ms":{"source":"router","value":20.1}}}}
+{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.0213,-0.0087,0.0441]},{"object":"embedding","index":1,"embedding":[0.0179,-0.0122,0.0398]}],"model":"my-embedder","usage":{"prompt_tokens":9,"total_tokens":9},"keystone":{"metrics":{"inputs":{"source":"router","value":2},"input_tokens":{"source":"engine","value":9},"time_to_response_ms":{"source":"router","value":18.6},"total_ms":{"source":"router","value":20.1}}}}
 ```
 
 The vectors come from your model; these are shortened to three numbers, and a
@@ -685,7 +685,7 @@ takes these fields and no others:
   client asks for it when you name no format and decodes it for you.
 - `dimensions`: a positive whole number, for a model that can shorten its
   vectors. vLLM and SGLang judge it against the model; llama.cpp always
-  answers the full vector, so on llama.cpp CapyCTL refuses any `dimensions`
+  answers the full vector, so on llama.cpp Keystone refuses any `dimensions`
   other than the model's own.
 - `user`: a string, passed to the engine.
 
@@ -700,17 +700,17 @@ is woken: `stream`, `cache_salt`, and each engine's own extensions (vLLM's
 {"code":"invalid_request","message":"dimensions must be 2560: llama.cpp returns full vectors of the model's native dimension"}
 ```
 
-CapyCTL does not tokenize, truncate or normalize your inputs. The engine
+Keystone does not tokenize, truncate or normalize your inputs. The engine
 judges length and unsupported dimensions. Client rejections return as
 `engine_rejected` with the engine's status. The captured SGLang 0.5.23
 example answered HTTP 400 for 8193 tokens against an 8192-token context.
 llama.cpp 1.1.0+1715275 instead answered HTTP 500 for 513 tokens against a
 512-token physical batch: "input (513 tokens) is too large to process.
 increase the physical batch size (current batch size: 512)". From 0.3.0
-CapyCTL returns that refusal as HTTP 400 `engine_rejected` with the engine's
+Keystone returns that refusal as HTTP 400 `engine_rejected` with the engine's
 message (0.2.x returned HTTP 502 `engine_error`). Shorten the input rather
 than retrying it unchanged
-([issue 350](https://github.com/edurdias/capyctl/issues/350)).
+([issue 350](https://github.com/shardiolabs/keystone/issues/350)).
 Any other engine HTTP 500 is still answered as HTTP 502 `engine_error`, with
 `retryable: false`.
 A parked or stopped embedding model wakes or starts for the request, as a
@@ -728,7 +728,7 @@ waking anything; the message names the endpoint to use:
 
 ### The answer arrives as it is made
 
-A batch of 2048 long vectors can be hundreds of megabytes of JSON, so CapyCTL
+A batch of 2048 long vectors can be hundreds of megabytes of JSON, so Keystone
 does not wait for the whole answer and sets no limit on its size. It sends
 the engine's answer on to you as it arrives, without a `Content-Length`, and
 checks it on the way: one entry per input, each index once, every vector the
@@ -736,14 +736,14 @@ same length (and the length you asked for in `dimensions`), only finite
 numbers, and well-formed `base64`. It replaces the `model` the engine wrote
 with the name you sent; nothing else is changed, so vLLM's `id` and
 `created` stay and the other engines' answers have neither. The answer's
-closing brace, after `capyctl.metrics`, is written only once the last check
+closing brace, after `keystone.metrics`, is written only once the last check
 has passed.
 
 So a complete JSON document always means an answer that passed. If the
 engine's answer turns out malformed, or the engine closes the connection
-before it ends, CapyCTL stops sending and ends the response there: you have
+before it ends, Keystone stops sending and ends the response there: you have
 already received `200` and part of the body, and the body is incomplete JSON
-that no JSON parser accepts. Treat that as a failed request. CapyCTL never
+that no JSON parser accepts. Treat that as a failed request. Keystone never
 sends it again on its own, since the engine may have run it. An engine that
 refuses the request before answering is the ordinary `engine_rejected` or
 `engine_error`, with no partial body.
@@ -751,7 +751,7 @@ refuses the request before answering is the ordinary `engine_rejected` or
 ### When an embedding request is cut short
 
 An embedding request is short and bounded, so a cut one is not stopped. If
-your client hangs up, or the request runs past its deadline, CapyCTL keeps
+your client hangs up, or the request runs past its deadline, Keystone keeps
 the engine connection open, lets the engine finish, and reads and checks the
 rest of the answer without sending it anywhere. The request counts against
 its model's memory and running-request bound until then, and is finished as soon as
@@ -761,7 +761,7 @@ Only a cut request whose answer never
 completes (the engine closes the connection, the answer is malformed, or the
 instance stops first) waits for the instance's next stop, as described in
 [When a request is cut short](#when-a-request-is-cut-short), including the
-restart when such requests fill the model's running-request bound. CapyCTL never sends
+restart when such requests fill the model's running-request bound. Keystone never sends
 its own request ID to the engine for an embedding request, on any engine.
 
 ## Video requests
@@ -788,10 +788,10 @@ curl -s http://127.0.0.1:8443/v1/videos \
 ```
 
 ```text
-{"id":"vid_01M9W1FEZ5SXK26WQZYKZV2AXT","object":"video","model":"my-video-model","status":"queued","progress":0,"created_at":1797311132,"capyctl":{"deployment_id":"01M9W1ETDFSQPBWGK3K5A5W3S0"}}
+{"id":"vid_01M9W1FEZ5SXK26WQZYKZV2AXT","object":"video","model":"my-video-model","status":"queued","progress":0,"created_at":1797311132,"keystone":{"deployment_id":"01M9W1ETDFSQPBWGK3K5A5W3S0"}}
 ```
 
-CapyCTL checks the declared input kinds from the deployment's manifest before
+Keystone checks the declared input kinds from the deployment's manifest before
 activating the engine:
 
 - `text`: `prompt`
@@ -814,7 +814,7 @@ curl -s http://127.0.0.1:8443/v1/videos/vid_01M9W1FEZ5SXK26WQZYKZV2AXT \
 
 Status moves through `queued`, `in_progress`, and one terminal state:
 `completed`, `failed`, `cancelled`, or `expired` (after the artifact is deleted
-or its retention window passes). While the job is `completed`, `capyctl` includes
+or its retention window passes). While the job is `completed`, `keystone` includes
 `size_bytes`, `sha256`, and `expires_at`.
 
 Download the MP4 from `GET /v1/videos/{id}/content`:
@@ -828,7 +828,7 @@ curl -sS http://127.0.0.1:8443/v1/videos/vid_01M9W1FEZ5SXK26WQZYKZV2AXT/content 
 - Before the job finishes, `/content` returns HTTP 409 `video_not_ready`.
 - When ready, `/content` streams `video/mp4` with `Cache-Control: no-store`,
   `X-Content-Type-Options: nosniff`, and `ETag: "<sha256>"`.
-- CapyCTL stages the MP4 privately on the server and releases the GPU as soon
+- Keystone stages the MP4 privately on the server and releases the GPU as soon
   as the engine finishes, so `/content` keeps working even after the video
   deployment stops and another model takes the GPU.
 - After `DELETE /v1/videos/{id}` or TTL expiry, `/content` returns HTTP 410
@@ -859,21 +859,21 @@ loopback addresses after DNS resolution, sign payloads with HMAC-SHA256 when a
 signing secret is configured, and run asynchronously after the GPU is already
 free.
 
-`GET /v1/models` lists video deployments with `capyctl.api: "videos"` and
-`capyctl.inputs` in canonical order without waking the deployment.
+`GET /v1/models` lists video deployments with `keystone.api: "videos"` and
+`keystone.inputs` in canonical order without waking the deployment.
 
 ## Request IDs and metrics
 
 Every answer from `/v1/chat/completions`, `/v1/systemone`, `/v1/embeddings`
-and `/v1/videos`, success or error, carries CapyCTL's ID for the request in
-the `X-CapyCTL-Request-Id`
-header. It is the ID of the record CapyCTL keeps of the request while an
+and `/v1/videos`, success or error, carries Keystone's ID for the request in
+the `X-Keystone-Request-Id`
+header. It is the ID of the record Keystone keeps of the request while an
 engine works on it, so it is the ID to quote when you look
-for the request in CapyCTL's logs. A request refused before it got that far
+for the request in Keystone's logs. A request refused before it got that far
 (a bad key, an invalid body, an unknown model, a full queue) gets a fresh
 one instead, so every answer has one.
 
-You can send your own ID in `X-Request-Id` and CapyCTL hands it back on the
+You can send your own ID in `X-Request-Id` and Keystone hands it back on the
 answer, in the response headers of a stream too:
 
 ```bash
@@ -885,15 +885,15 @@ curl -si http://127.0.0.1:8443/v1/chat/completions \
 ```
 
 ```text
-x-capyctl-request-id: 01K7ZQ3M4X9V2B8N6C5D1F0G7H
+x-keystone-request-id: 01K7ZQ3M4X9V2B8N6C5D1F0G7H
 x-request-id: checkout-7f3a
 ```
 
 Your ID must be 1 to 128 characters of printable ASCII with no spaces;
 anything else, or the header given twice, is answered `400 invalid_request`
-before the model is woken. CapyCTL writes it beside its own ID in its logs
+before the model is woken. Keystone writes it beside its own ID in its logs
 for the request and nowhere else: it is never sent to the engine, and never
-stored in CapyCTL's database or events. The same holds when the model runs on
+stored in Keystone's database or events. The same holds when the model runs on
 another machine behind its host's ingress. In the default text output a
 router line reads
 
@@ -902,41 +902,41 @@ router line reads
 ```
 
 and in JSON output the `router_selection` and `router_failover` events carry
-`capyctl_request_id` and `caller_request_id`.
-A request without your ID shows only CapyCTL's.
+`keystone_request_id` and `caller_request_id`.
+A request without your ID shows only Keystone's.
 
-A decision's answer carries its figures in `capyctl.metrics`, in the same
+A decision's answer carries its figures in `keystone.metrics`, in the same
 `{"value": ..., "source": ...}` form as a chat answer's
 ([Per-request metrics](#per-request-metrics)):
 
 | Figure | What it measures |
 |---|---|
-| `total_ms` | router: from when CapyCTL received the request to the whole answer, waiting and waking included |
-| `time_to_response_ms` | router: from when CapyCTL sent the request to the engine to the whole answer |
+| `total_ms` | router: from when Keystone received the request to the whole answer, waiting and waking included |
+| `time_to_response_ms` | router: from when Keystone sent the request to the engine to the whole answer |
 | `input_tokens` | engine: the answer's `usage.input_tokens` |
 | `queue_ms`, `prefill_ms`, `cached_tokens` | engine, when the engine reported them, read as for chat |
 
 A decision generates no text, so it has no `ttft_ms` or
 `decode_tokens_per_second`. A figure nobody measured is left out.
 
-An embedding answer carries its figures in `capyctl.metrics` too, just
+An embedding answer carries its figures in `keystone.metrics` too, just
 before its closing brace:
 
 | Figure | What it measures |
 |---|---|
-| `total_ms` | router: from when CapyCTL received the request to the whole answer, waiting and waking included |
-| `time_to_response_ms` | router: from when CapyCTL sent the request to the engine to the whole answer |
+| `total_ms` | router: from when Keystone received the request to the whole answer, waiting and waking included |
+| `time_to_response_ms` | router: from when Keystone sent the request to the engine to the whole answer |
 | `input_tokens` | engine: the answer's `usage.prompt_tokens`, when the engine sent it |
 | `inputs` | router: the number of inputs in the request |
 
 An embedding generates no text, so it has no `ttft_ms`, decode speed,
 `queue_ms`, `prefill_ms` or `cached_tokens`. An answer that failed its checks
-has no `capyctl.metrics`, since it never reaches its closing brace.
+has no `keystone.metrics`, since it never reaches its closing brace.
 
 ### Trace context
 
 If the operator has turned tracing on
-([Tracing](../operations/configuration.md#tracing)), CapyCTL joins your
+([Tracing](../operations/configuration.md#tracing)), Keystone joins your
 distributed trace. Send the W3C `traceparent` header (and `tracestate` if you
 have one) as your OpenTelemetry SDK already does:
 
@@ -947,16 +947,16 @@ curl -s http://127.0.0.1:8443/v1/chat/completions \
   -d '{"model": "my-model", "messages": [{"role": "user", "content": "hi"}]}'
 ```
 
-CapyCTL reads the headers only after your key is accepted, on
-`/v1/chat/completions` and `/v1/systemone`. By default its `capyctl.request`
+Keystone reads the headers only after your key is accepted, on
+`/v1/chat/completions` and `/v1/systemone`. By default its `keystone.request`
 span becomes a child of your span, with spans under it for admission, the
-wait for a free slot (`capyctl.queue_wait`), the wait for a model to start or
-wake (`capyctl.activation_wait`), each dispatch and forward to the engine, and
+wait for a free slot (`keystone.queue_wait`), the wait for a model to start or
+wake (`keystone.activation_wait`), each dispatch and forward to the engine, and
 the request's settlement. The forward span has a `first_progress` event at
 the first output, so the trace shows time to first token. A model start, wake
-or switch is its own trace (`capyctl.activation`), linked from the
+or switch is its own trace (`keystone.activation`), linked from the
 `activation_wait` of every request that waited for it. The operator can make
-CapyCTL link to your trace instead of joining it, or ignore your headers.
+Keystone link to your trace instead of joining it, or ignore your headers.
 
 A `traceparent` that is malformed, given twice, or has an all-zero ID is
 ignored, not refused: the request is answered as usual and starts a new
@@ -965,8 +965,8 @@ trace, and `tracestate` is then dropped too. A `tracestate` over 512 bytes or
 recorded.
 
 The answer carries no trace header. To find a request's spans, search the
-collector for `capyctl.request_id` equal to the answer's
-`X-CapyCTL-Request-Id`. On an SGLang model with engine tracing
+collector for `keystone.request_id` equal to the answer's
+`X-Keystone-Request-Id`. On an SGLang model with engine tracing
 ([Engine tracing](engines.md#engine-tracing)), SGLang's own span carries the
 same ID as `gen_ai.request.id` when SGLang runs one tokenizer worker.
 Your `X-Request-Id` is never put in a span. Spans hold no prompt or answer
@@ -977,7 +977,7 @@ reach the engine.
 
 ## When the model is parked
 
-A request for a parked model waits while CapyCTL wakes it, then answers. It
+A request for a parked model waits while Keystone wakes it, then answers. It
 takes longer than usual; nothing else changes for the client. See
 [How requests wait and models switch](parking.md#how-requests-wait-and-models-switch).
 
@@ -1001,7 +1001,7 @@ curl -s http://gpu-box:8443/v1/models -H "Authorization: Bearer $KEY"
 
 In an OpenAI client, set the base URL to `http://gpu-box:8443/v1`.
 
-To keep the endpoint on the machine itself, start CapyCTL with
+To keep the endpoint on the machine itself, start Keystone with
 `--listen 127.0.0.1:8443`; to limit it to your tailnet, use the machine's
 Tailscale address there. The endpoint is plain HTTP: for the internet, put a
 TLS reverse proxy in front. [Network access](../operations/network-access.md)

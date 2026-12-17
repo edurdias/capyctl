@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""CapyCTL's load read of one deployment while a request runs: polls
+"""Keystone's load read of one deployment while a request runs: polls
 `GET /management/v1/metrics/load` (docs/guide/parking.md#reading-load) with the
 admin token every half second until process PID exits (at most LIMIT_S
 seconds), then prints one line: `pass|fail<TAB>detail`. Every read is appended
 to OUT as JSON lines.
 
-CapyCTL samples the engine's loopback `/metrics` with the launch's own key
+Keystone samples the engine's loopback `/metrics` with the launch's own key
 (SPEC §10, ADR 0013 §10). Under deep parking a vLLM launch runs behind
-CapyCTL's key guard, which keys `/metrics` (runtime/capyctl_vllm_guard.py), so
-an unkeyed curl of the engine says nothing about whether CapyCTL can read it;
+Keystone's key guard, which keys `/metrics` (runtime/keystone_vllm_guard.py), so
+an unkeyed curl of the engine says nothing about whether Keystone can read it;
 this read does. Pass: at least one read held a fresh sample for the deployment
 with the engine's running and waiting counts present (not null).
 

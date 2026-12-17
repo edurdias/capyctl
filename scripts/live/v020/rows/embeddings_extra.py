@@ -24,7 +24,7 @@ ROWS = [dict(id=key, priority=4, budget=budget, measurement=True, criteria=crite
     ('EM6', 1500, 'ADR0036: vLLM-only separately enrolled host ingress validation and incremental relay, echoed request ID absent from engine headers (owner decision 2026-11-11).'),
     ('EM7', 2400, 'ADR0036/SPEC10: mutually exclusive embedding/chat grants, automatic pool switches, deep wake canary or llama.cpp restart.'),
     ('EM9', 1800, 'ADR0036: five deep park/wake cycles plus parked-arrival wake; per-launch release proof, measured residue, passing canary and timings.'))]
-PROBE = 'CapyCTL readiness check: a quiet library with tall shelves of old books.'
+PROBE = 'Keystone readiness check: a quiet library with tall shelves of old books.'
 FIXTURE = Path(__file__).with_name('embedding_sentences.json')
 
 

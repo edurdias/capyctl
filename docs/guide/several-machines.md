@@ -2,7 +2,7 @@
 
 One machine runs the server; each GPU machine runs a host. Clients send every
 request to the server, which forwards it to the machine running that model.
-Install CapyCTL on every machine first ([Install](install.md)).
+Install Keystone on every machine first ([Install](install.md)).
 
 The machines reach each other over a private network. A GPU machine needs an
 address in `100.64.0.0/10`, as a Tailscale tailnet gives; the server sends
@@ -14,13 +14,13 @@ machine `gpu-box` is `100.64.0.21`.
 On the server machine:
 
 ```bash
-capyctl init server --output server.yaml
+keystone init server --output server.yaml
 ```
 
 ```text
 Wrote server.yaml
 
-  State directory   /home/me/.local/state/capyctl
+  State directory   /home/me/.local/state/keystone
 ```
 
 Edit `server.yaml` so hosts can reach it. Set the `bootstrap` and `control`
@@ -32,9 +32,9 @@ and needs the API key.
 ```yaml title="server.yaml"
 schema_version: 1
 kind: server
-name: capyctl-server
-state_dir: /home/me/.local/state/capyctl
-identity_dir: /home/me/.local/state/capyctl/identity
+name: keystone-server
+state_dir: /home/me/.local/state/keystone
+identity_dir: /home/me/.local/state/keystone/identity
 listeners:
   management:
     bind: "127.0.0.1:7443"
@@ -54,22 +54,22 @@ enrollment:
 ```
 
 ```bash
-capyctl start server --config ~/server.yaml
+keystone start server --config ~/server.yaml
 ```
 
 ```text
-capyctl 0.4.0 server ready
+keystone 0.4.0 server ready
 
   Inference     0.0.0.0:8443 (API key required)
   Management    127.0.0.1:7443
   Bootstrap     100.64.0.10:7444
   Control       100.64.0.10:7445
-  State         /home/me/.local/state/capyctl
-  Credentials   /home/me/.local/state/capyctl/identity/server-credentials.json
+  State         /home/me/.local/state/keystone
+  Credentials   /home/me/.local/state/keystone/identity/server-credentials.json
 ```
 
 Leave it running. The `--config` here is the only one the server needs: the
-server records which file it was started with, and every other `capyctl` command
+server records which file it was started with, and every other `keystone` command
 you run on this machine uses it.
 
 ## 2. Invite a GPU machine
@@ -77,7 +77,7 @@ you run on this machine uses it.
 On the server:
 
 ```bash
-capyctl invite host gpu-box --output gpu-box.join
+keystone invite host gpu-box --output gpu-box.join
 ```
 
 ```text
@@ -99,17 +99,17 @@ chmod 600 gpu-box.join
 On the GPU machine:
 
 ```bash
-capyctl init host --output host.yaml
+keystone init host --output host.yaml
 ```
 
 ```text
 Wrote host.yaml
 
-  State directory     /home/me/.local/state/capyctl
-  Runtime directory   /home/me/.local/state/capyctl/runtime
+  State directory     /home/me/.local/state/keystone
+  Runtime directory   /home/me/.local/state/keystone/runtime
 ```
 
-CapyCTL sets the memory limits in the file from this machine's memory and GPUs,
+Keystone sets the memory limits in the file from this machine's memory and GPUs,
 and keeps models in `~/models`, so it validates as written. Change two things in
 it: set `name` to the one in the invitation, and add an `ingress` with this
 machine's private address, where the server sends requests:
@@ -126,8 +126,8 @@ To change the memory limits or the models directory, see
 [Configuration files](configuration.md).
 
 ```bash
-capyctl validate config --file ~/host.yaml
-capyctl join host --join-file gpu-box.join --config ~/host.yaml
+keystone validate config --file ~/host.yaml
+keystone join host --join-file gpu-box.join --config ~/host.yaml
 ```
 
 ```text
@@ -138,17 +138,17 @@ Joined the server
 ```
 
 ```bash
-capyctl start host --config ~/host.yaml
+keystone start host --config ~/host.yaml
 ```
 
 ```text
-capyctl 0.4.0 host ready
+keystone 0.4.0 host ready
 
-  Engines       none: run `capyctl engine add <path>`
+  Engines       none: run `keystone engine add <path>`
   Ingress       100.64.0.21:8444
   Host ID       01M3R7FJRKN5AQMC4EMYSG7KSK
-  State         /home/me/.local/state/capyctl
-  Credentials   /home/me/.local/state/capyctl/identity/host-identity.json
+  State         /home/me/.local/state/keystone
+  Credentials   /home/me/.local/state/keystone/identity/host-identity.json
 ```
 
 The host prints `host ready` once it is up. Leave it
@@ -160,7 +160,7 @@ refuses to start if they do not match.
 In a second terminal on the GPU machine:
 
 ```bash
-capyctl engine add ~/venvs/vllm
+keystone engine add ~/venvs/vllm
 ```
 
 ```text
@@ -173,7 +173,7 @@ Registered vllm (vllm 0.31.0)
   Published      yes
 ```
 
-The host records the file it was started with, so `capyctl engine add` on this
+The host records the file it was started with, so `keystone engine add` on this
 machine finds `host.yaml` without `--config`, and keeps the engine list beside
 it, in `engines.yaml`.
 
@@ -181,15 +181,15 @@ A host has no management API. A command that needs the server, run on the GPU
 machine, says so:
 
 ```text
-$ capyctl list deployments
-error [invalid_config]: This machine is a capyctl host; run this command on the server. A host has no management API: deployments, hosts and invitations are managed where the server (or a standalone role) runs
+$ keystone list deployments
+error [invalid_config]: This machine is a keystone host; run this command on the server. A host has no management API: deployments, hosts and invitations are managed where the server (or a standalone role) runs
 ```
 
 Repeat steps 2 to 4 for each GPU machine. On the server:
 
 ```bash
-capyctl list hosts
-capyctl list engines
+keystone list hosts
+keystone list engines
 ```
 
 ```text
@@ -201,11 +201,11 @@ gpu-box   vllm      vllm     0.31.0    no       enabled     online   -
 
 ## 5. Deploy
 
-Use the file from [Deploy a model](deploy.md). CapyCTL places the model on a
+Use the file from [Deploy a model](deploy.md). Keystone places the model on a
 machine with room; add `host: gpu-box` to choose one. On the server:
 
 ```bash
-capyctl deploy model --file my-model.yaml --activate --wait
+keystone deploy model --file my-model.yaml --activate --wait
 ```
 
 ```text
@@ -221,7 +221,7 @@ Deployed my-model: ready
 ```
 
 ```bash
-capyctl list deployments
+keystone list deployments
 ```
 
 ```text
@@ -234,14 +234,14 @@ my-model   ready   1/1     1          gpu-box
 A deployment with a `topology` (for example `tensor_parallel: 2` over
 `placement.hosts: [gpu-a, gpu-b]`) runs one model on several machines. Its
 memory is per machine. When you state `resources`, each machine reserves them
-as written. When CapyCTL derives the memory from the weights, each machine
+as written. When Keystone derives the memory from the weights, each machine
 reserves its own share, not the whole checkpoint: the weights divided by
 `tensor_parallel x pipeline_parallel`, plus the tensors every machine keeps
 whole (embeddings, output head, norms and routers, read from the checkpoint's
 safetensors headers; a tenth of the weights when they cannot be read), plus
 the KV cache and margin you would get on one machine. A 126 GiB checkpoint at
 `tensor_parallel: 2` reserves about 64 GiB of weights on each machine.
-CapyCTL's placeholder for the startup peak is 2.25 times that share plus 8 GiB;
+Keystone's placeholder for the startup peak is 2.25 times that share plus 8 GiB;
 on vLLM loading `eager` (the default while a deployment parks) it is the share
 plus up to 32 GiB, plus 8 GiB (about 104 GiB here). Both are close to or above
 what a 128 GB machine has, so on two such machines state `memory.startup` (for
@@ -252,7 +252,7 @@ example `90GiB`) for such a model.
 On the server, with the server's API key:
 
 ```bash
-KEY=$(sed -n 's/.*"api_key": *"\([^"]*\)".*/\1/p' ~/.local/state/capyctl/identity/server-credentials.json)
+KEY=$(sed -n 's/.*"api_key": *"\([^"]*\)".*/\1/p' ~/.local/state/keystone/identity/server-credentials.json)
 curl -s http://127.0.0.1:8443/v1/chat/completions \
   -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
   -d '{"model": "my-model", "messages": [{"role": "user", "content": "Hello"}]}'
@@ -267,14 +267,14 @@ From other computers, use the server's address instead of `127.0.0.1`
 
 ## Take a machine out
 
-On the server, `capyctl drain host gpu-box` stops its models; they start again
-when a request needs them. `capyctl revoke host gpu-box` disconnects it for good.
+On the server, `keystone drain host gpu-box` stops its models; they start again
+when a request needs them. `keystone revoke host gpu-box` disconnects it for good.
 To bring it back:
 
 ```bash
-capyctl invite host gpu-box --recover --output gpu-box.join              # on the server
-capyctl join host --join-file gpu-box.join --recover --config ~/host.yaml   # on gpu-box
-capyctl start host --config ~/host.yaml
+keystone invite host gpu-box --recover --output gpu-box.join              # on the server
+keystone join host --join-file gpu-box.join --recover --config ~/host.yaml   # on gpu-box
+keystone start host --config ~/host.yaml
 ```
 
 ## One model across machines
@@ -295,10 +295,10 @@ worker, joined by a direct link.
 
 ### Before the first group
 
-On each machine, as root (CapyCTL reads these settings and never changes them):
+On each machine, as root (Keystone reads these settings and never changes them):
 
 - `vm.compaction_proactiveness` set to 0 (`sysctl vm.compaction_proactiveness=0`).
-- Unlimited locked memory for the user CapyCTL runs as (the installed service
+- Unlimited locked memory for the user Keystone runs as (the installed service
   units set `LimitMEMLOCK=infinity`).
 - `/dev/infiniband/uverbs*` readable and writable by that user, if the link
   supports RDMA.
@@ -314,7 +314,7 @@ Then, on each machine:
   host. See [`host.yaml`](../examples/host.yaml) and
   [`host-b.yaml`](../examples/host-b.yaml).
 - Register the same engine build under the same profile name
-  (`capyctl engine add`).
+  (`keystone engine add`).
 - Keep the same model files on every machine. A SGLang group with
   `residency: deep` also needs them at the same path.
 
@@ -339,7 +339,7 @@ Check it first against the host document of every machine it names, with
 matched by its `name`):
 
 ```bash
-capyctl validate config --file docs/examples/deployment-multinode.yaml \
+keystone validate config --file docs/examples/deployment-multinode.yaml \
   --host docs/examples/host.yaml --host docs/examples/host-b.yaml
 ```
 
@@ -355,7 +355,7 @@ every machine has the model, so the activation checks it.
 Then, on the server:
 
 ```bash
-capyctl deploy model --file deployment-multinode.yaml --activate --wait
+keystone deploy model --file deployment-multinode.yaml --activate --wait
 ```
 
 Requests go to the server as for any model; the server forwards them to the
@@ -363,7 +363,7 @@ head.
 
 ### Status
 
-`capyctl status deployment <name>` lists each member. For a group on `host-a`
+`keystone status deployment <name>` lists each member. For a group on `host-a`
 and `host-b`:
 
 ```text
@@ -387,18 +387,18 @@ Group of instance 0: vllm, TP 2 x PP 1 on 2 hosts
 ### Park, wake, stop and failures
 
 - **Park and wake.** A group with `residency: deep` (vLLM, SGLang) parks on
-  every machine at once and wakes the same way. After a wake, CapyCTL checks
+  every machine at once and wakes the same way. After a wake, Keystone checks
   that the model answers a fixed prompt as before; if not, it stops the group
   (`group_wake_mismatch`). TensorFold groups, and groups with
   `residency: restart_only`, park by stopping and wake by starting again.
 - **SGLang groups park again.** In 0.1.3 an SGLang group restarted instead of
-  parking, after a live group wake failed `restore_uncertain`: CapyCTL read
+  parking, after a live group wake failed `restore_uncertain`: Keystone read
   each machine's memory report before checking the woken model, and the
   reports were too old to record once the checks finished. A wake now records
   reports read after its checks, and an SGLang group with no `residency` gets
   `deep` again.
 - **Stop.** Stopping the deployment stops every member.
-- **A member fails.** If any member exits or fails, CapyCTL stops the whole
+- **A member fails.** If any member exits or fails, Keystone stops the whole
   group (`group_member_failed`). A request with no first token within
   `groups.stall_timeout` whose check through the head also fails stops the
   group too (`group_stalled`).
@@ -415,7 +415,7 @@ private direct link ([Network access](../operations/network-access.md#multi-node
 
 ### Ports a group opens
 
-CapyCTL trusts the network between group machines: it
+Keystone trusts the network between group machines: it
 checks no firewall, and it passes each engine the member's address on the
 direct link wherever the engine takes one. The engines open the listeners
 below. **None of them is authenticated.** The rendezvous store, vLLM's
@@ -435,16 +435,16 @@ and are confirmed only by the live check (`ss -ltnp` on both machines).
 
 | Listener | Where | Port | Binds | Notes |
 |---|---|---|---|---|
-| Engine API | head | `endpoint_port_range` | `127.0.0.1` | CapyCTL renders `--host 127.0.0.1`; per-launch key; reached only through host ingress and the server. Not reachable from the link. |
-| Rendezvous (torch TCP store) | head | `P` | every interface, IPv4 and IPv6 | CapyCTL renders `P` and the head's link address (vLLM `--master-addr/--master-port`, SGLang `--dist-init-addr`, TensorFold `--master/--master-port`). The address tells the other ranks where to connect; the store itself listens on all interfaces (*inferred*: torch c10d is compiled; CapyCTL's `Prepare` probes `P` on `0.0.0.0` and `::` for this reason). |
-| NCCL bootstrap and socket transport | every member | ephemeral | an interface NCCL chooses | CapyCTL sets no `NCCL_*` (decision 4). Without `NCCL_SOCKET_IFNAME`, NCCL picks the interface itself (InfiniBand-named first, otherwise the first that is not loopback or a container bridge), which need not be the direct link (*inferred* from NCCL's documented behavior). Over RDMA, data moves over queue pairs, not TCP listeners, and `ss` does not show it. |
+| Engine API | head | `endpoint_port_range` | `127.0.0.1` | Keystone renders `--host 127.0.0.1`; per-launch key; reached only through host ingress and the server. Not reachable from the link. |
+| Rendezvous (torch TCP store) | head | `P` | every interface, IPv4 and IPv6 | Keystone renders `P` and the head's link address (vLLM `--master-addr/--master-port`, SGLang `--dist-init-addr`, TensorFold `--master/--master-port`). The address tells the other ranks where to connect; the store itself listens on all interfaces (*inferred*: torch c10d is compiled; Keystone's `Prepare` probes `P` on `0.0.0.0` and `::` for this reason). |
+| NCCL bootstrap and socket transport | every member | ephemeral | an interface NCCL chooses | Keystone sets no `NCCL_*` (decision 4). Without `NCCL_SOCKET_IFNAME`, NCCL picks the interface itself (InfiniBand-named first, otherwise the first that is not loopback or a container bridge), which need not be the direct link (*inferred* from NCCL's documented behavior). Over RDMA, data moves over queue pairs, not TCP listeners, and `ss` does not show it. |
 
 #### vLLM 0.30
 
 | Listener | Where | Port | Binds | Source |
 |---|---|---|---|---|
-| gloo CPU process groups | every member | ephemeral | the link address, through `GLOO_SOCKET_IFNAME` | CapyCTL renders `GLOO_SOCKET_IFNAME` as the interface holding the peer address. |
-| Scheduler broadcast queue (ZeroMQ, "shm broadcast" over the network) | head | ephemeral | `VLLM_HOST_IP`, the link address | CapyCTL renders `VLLM_HOST_IP=<peer address>`. vLLM binds `tcp://<VLLM_HOST_IP>:0` for remote readers (`v1/executor/multiproc_executor.py`, `distributed/device_communicators/shm_broadcast.py` in 0.29). |
+| gloo CPU process groups | every member | ephemeral | the link address, through `GLOO_SOCKET_IFNAME` | Keystone renders `GLOO_SOCKET_IFNAME` as the interface holding the peer address. |
+| Scheduler broadcast queue (ZeroMQ, "shm broadcast" over the network) | head | ephemeral | `VLLM_HOST_IP`, the link address | Keystone renders `VLLM_HOST_IP=<peer address>`. vLLM binds `tcp://<VLLM_HOST_IP>:0` for remote readers (`v1/executor/multiproc_executor.py`, `distributed/device_communicators/shm_broadcast.py` in 0.29). |
 | Response queues back to rank 0 (ZeroMQ) | every worker | ephemeral | `VLLM_HOST_IP`, the link address | One queue per rank with remote readers, same code path. |
 
 A headless worker opens no API port.
@@ -453,9 +453,9 @@ A headless worker opens no API port.
 
 | Listener | Where | Port | Binds | Source |
 |---|---|---|---|---|
-| gloo CPU process groups | every member | ephemeral | the link address, through `gloo_socket_ifname` | CapyCTL renders it from the peer address. |
-| Broadcast queue to remote readers (ZeroMQ) | the writing rank | ephemeral | `SGLANG_HOST_IP`, the link address | CapyCTL renders `SGLANG_HOST_IP=<peer address>`; without it SGLang guesses the default-route address (`srt/utils/network.py`, `shm_broadcast.py` in 0.5.20). |
-| Worker health server | every worker | worker loopback port | `127.0.0.1` | CapyCTL renders `--host 127.0.0.1 --port <worker port>`. |
+| gloo CPU process groups | every member | ephemeral | the link address, through `gloo_socket_ifname` | Keystone renders it from the peer address. |
+| Broadcast queue to remote readers (ZeroMQ) | the writing rank | ephemeral | `SGLANG_HOST_IP`, the link address | Keystone renders `SGLANG_HOST_IP=<peer address>`; without it SGLang guesses the default-route address (`srt/utils/network.py`, `shm_broadcast.py` in 0.5.20). |
+| Worker health server | every worker | worker loopback port | `127.0.0.1` | Keystone renders `--host 127.0.0.1 --port <worker port>`. |
 | `nccl_port` | every member | ephemeral | not bound | Chosen but unused: with `--dist-init-addr` the store is on `P`. |
 
 With DP attention enabled, the head also binds, on the head's link address
@@ -468,11 +468,11 @@ With DP attention enabled, the head also binds, on the head's link address
 | Worker-port handshake (ZeroMQ REP; replies with a pickled port list) | `P+13` | the head's link address |
 | One scheduler input socket per DP rank (ZeroMQ PUSH) | ephemeral | the head's link address |
 
-Before it starts the head, CapyCTL checks that `P+1` to `P+6` and `P+13`
+Before it starts the head, Keystone checks that `P+1` to `P+6` and `P+13`
 are free on the head's link address. SGLang moves the first six down to
 `P-7` to `P-2` when `P+6` would pass 65535, but it never moves `P+13`, so a
 head whose rendezvous port is above 65522 cannot start with DP attention, and
-CapyCTL refuses it. Keep `--rendezvous-ports` at or below 65522 if you use
+Keystone refuses it. Keep `--rendezvous-ports` at or below 65522 if you use
 DP attention. The per-rank sockets take a port the kernel picks as the engine
 starts, so nothing can check them beforehand; a conflict there shows only as
 an engine start failure.
@@ -481,7 +481,7 @@ an engine start failure.
 
 | Listener | Where | Port | Binds | Source |
 |---|---|---|---|---|
-| Rank exchange (torch TCP store) | head | `P` | every interface (*inferred*, as above) | CapyCTL renders `--master <head> --master-port P`. TensorFold puts NCCL's unique id and readiness keys in this store (`cuda/comm.py` in 0.6.3). |
+| Rank exchange (torch TCP store) | head | `P` | every interface (*inferred*, as above) | Keystone renders `--master <head> --master-port P`. TensorFold puts NCCL's unique id and readiness keys in this store (`cuda/comm.py` in 0.6.3). |
 | NCCL | both | ephemeral | an interface NCCL chooses | TensorFold drives NCCL directly and opens no gloo group. |
 | Extra port under `--parallel` | head | ephemeral | not established | Recorded in the design notes for 0.6.5 Flash Next; 0.6.3 refuses `--parallel` with `--tp 2`, so this was not read from source (*inferred*). |
 
@@ -496,7 +496,7 @@ Apply on every group machine:
    group**.
 2. On every other interface (LAN, Wi-Fi, a tailnet, IPv6), drop new TCP
    connections to those ports.
-3. Leave loopback, SSH, and CapyCTL's own ports (host ingress, the server's
+3. Leave loopback, SSH, and Keystone's own ports (host ingress, the server's
    listeners) as they are; they are outside these ranges unless you moved them
    there.
 
@@ -509,8 +509,8 @@ accepts connections on an ephemeral port is blocked from other networks too.
 `25000-25099` (so `P+13` reaches `25112`). Adjust the addresses, the interface
 and the ranges to yours; on host B, list host A:
 
-```text title="/etc/nftables.d/capyctl-group.nft (example)"
-table inet capyctl_group {
+```text title="/etc/nftables.d/keystone-group.nft (example)"
+table inet keystone_group {
   set group_peers {
     type ipv4_addr
     elements = { 192.0.2.11 }

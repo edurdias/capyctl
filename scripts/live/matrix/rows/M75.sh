@@ -13,16 +13,16 @@
 # section 8, amended 2026-10-01): it boots and its JSON ready line lists no
 # profile; `engine list` reaches it and reports no profile; it spawns no engine
 # child; SIGTERM stops it with exit 0 within 30 s. A second boot in text mode
-# shows the banner naming `capyctl engine add`, since there is no deployment
+# shows the banner naming `keystone engine add`, since there is no deployment
 # whose status could. The row needs no server and touches no running role; the
 # state directory is removed afterwards.
 
-M75_ENV_UNSET="-u CAPYCTL_VLLM_BIN -u CAPYCTL_SGLANG_BIN -u CAPYCTL_TENSORFOLD_BIN -u CAPYCTL_MODELS_ROOT -u CAPYCTL_ENGINE_FINGERPRINT -u CAPYCTL_ENGINE_PATH"
+M75_ENV_UNSET="-u KEYSTONE_VLLM_BIN -u KEYSTONE_SGLANG_BIN -u KEYSTONE_TENSORFOLD_BIN -u KEYSTONE_MODELS_ROOT -u KEYSTONE_ENGINE_FINGERPRINT -u KEYSTONE_ENGINE_PATH"
 M75_LISTEN="--listen 127.0.0.1:18475 --management-listen 127.0.0.1:17475"
 
 no_engine_boot() { # no_engine_boot <host>
   local host=$1 dir=$RRD/m75-standalone
-  local role="env $M75_ENV_UNSET CAPYCTL_STATE_DIR=$dir XDG_CONFIG_HOME=$dir/config $RBIN"
+  local role="env $M75_ENV_UNSET KEYSTONE_STATE_DIR=$dir XDG_CONFIG_HOME=$dir/config $RBIN"
   # stop_role <label>: SIGTERM, then at most 30 s for the exit; the status is
   # printed rather than propagated, and a role still running is killed (137).
   rsh "$host" "stop_role() { kill -TERM \$pid; (sleep 30; kill -KILL \$pid) >/dev/null 2>&1 & local dog=\$!; \
@@ -66,7 +66,7 @@ checks = {
     "ready_no_profiles": bool(ready) and ready[0].get("profiles") == [],
     "engine_list_empty": bool(listed) and listed[0].get("agent") == "reachable" and listed[0]["engines"] == [],
     "no_engine_child": not children,
-    "banner_names_engine_add": "capyctl engine add" in banner,
+    "banner_names_engine_add": "keystone engine add" in banner,
     "exits_in_bound": len(stops) == 2 and all(l.endswith(" exit=0") for l in stops),
 }
 print(" ".join(f"{k}={'yes' if v else 'NO'}" for k, v in checks.items()))

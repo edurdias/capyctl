@@ -1,7 +1,7 @@
 # Custom video engine example (`api: videos`)
 
 This directory contains a runnable, zero-dependency Python 3 reference adapter
-for CapyCTL's asynchronous video API ([Video models](../../guide/deploy.md#video-models),
+for Keystone's asynchronous video API ([Video models](../../guide/deploy.md#video-models),
 [Video requests](../../guide/requests.md#video-requests)):
 
 - `server.py`: loopback HTTP server implementing `/health`, `/idle`,
@@ -23,10 +23,10 @@ for CapyCTL's asynchronous video API ([Video models](../../guide/deploy.md#video
    mkdir -p ~/models/example/video-demo
    ```
 
-2. Register the custom engine with CapyCTL:
+2. Register the custom engine with Keystone:
 
    ```bash
-   capyctl engine add --custom "$(pwd)/docs/examples/custom-video-engine/server.py" \
+   keystone engine add --custom "$(pwd)/docs/examples/custom-video-engine/server.py" \
      --name custom-video-demo \
      --manifest docs/examples/custom-video-engine/manifest.yaml \
      --approve-env VIDEO_RENDER_CMD
@@ -35,8 +35,8 @@ for CapyCTL's asynchronous video API ([Video models](../../guide/deploy.md#video
 3. Deploy and start the model:
 
    ```bash
-   capyctl deploy model --file docs/examples/custom-video-engine/deployment.yaml
-   capyctl start deployment video-demo --wait
+   keystone deploy model --file docs/examples/custom-video-engine/deployment.yaml
+   keystone start deployment video-demo --wait
    ```
 
 4. Submit a video job, poll until `completed`, download the MP4, and delete the
@@ -63,10 +63,10 @@ for CapyCTL's asynchronous video API ([Video models](../../guide/deploy.md#video
 ## Wiring a real video generator
 
 By default, `server.py` renders a test MP4 with `ffmpeg` (when installed) or
-writes a minimal valid MP4 container so you can verify the CapyCTL workflow
+writes a minimal valid MP4 container so you can verify the Keystone workflow
 before connecting a GPU model. To plug in a real local generator (avatar,
 image-to-video, or text-to-video), pass `--engine-env VIDEO_RENDER_CMD="..."`
-on `capyctl deploy model` (or replace `run_job` in your own copy of
+on `keystone deploy model` (or replace `run_job` in your own copy of
 `server.py`). Your command receives `VIDEO_MODEL_DIR`, `VIDEO_PROMPT_FILE`,
 `VIDEO_DURATION`, optional `VIDEO_IMAGE_FILE` / `VIDEO_AUDIO_FILE`, and must
 write the finished MP4 to `VIDEO_OUTPUT_FILE`.

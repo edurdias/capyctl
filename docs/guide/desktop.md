@@ -49,9 +49,9 @@ name is replaced with `gpu-box`. As the role's owner I issue a `read` grant
 into a private directory; only metadata is printed:
 
 ```bash
-install -d -m 0700 "$HOME/.capyctl-desktop"
-capyctl desktop authorize --scope read --name desktop-panel \
-  --token-file "$HOME/.capyctl-desktop/desktop.token"
+install -d -m 0700 "$HOME/.keystone-desktop"
+keystone desktop authorize --scope read --name desktop-panel \
+  --token-file "$HOME/.keystone-desktop/desktop.token"
 ```
 
 ```text
@@ -67,12 +67,12 @@ The panel reads status with that file and the management listener's loopback
 address. It needs no role state and no admin credential:
 
 ```bash
-capyctl desktop status --address 127.0.0.1:7443 \
-  --token-file "$HOME/.capyctl-desktop/desktop.token"
+keystone desktop status --address 127.0.0.1:7443 \
+  --token-file "$HOME/.keystone-desktop/desktop.token"
 ```
 
 ```text
-CapyCTL standalone · 0.3.0 · installation 01M9EAMBA5BHBD4F1TV5W7KECP · collected 1796851116304 ms
+Keystone standalone · 0.3.0 · installation 01M9EAMBA5BHBD4F1TV5W7KECP · collected 1796851116304 ms
 
 gpu-box: online · new starts: eligible
   gpu0 (discrete_gpu): 7.1 GiB in use / 16.0 GiB capacity · 8.9 GiB free · 0.0 GiB reserved · unavailable outside use · 129513 ms old (controller_observation)
@@ -85,10 +85,10 @@ A wider scope is a separate grant with its own file. Issuing `manage` prints a
 warning on standard error:
 
 ```bash
-capyctl desktop authorize --scope operate --name desktop-controls \
-  --token-file "$HOME/.capyctl-desktop/controls.token"
-capyctl desktop authorize --scope manage --name desktop-admin \
-  --token-file "$HOME/.capyctl-desktop/admin.token"
+keystone desktop authorize --scope operate --name desktop-controls \
+  --token-file "$HOME/.keystone-desktop/controls.token"
+keystone desktop authorize --scope manage --name desktop-admin \
+  --token-file "$HOME/.keystone-desktop/admin.token"
 ```
 
 ```text
@@ -96,7 +96,7 @@ warning: this manage grant can delete deployments and create or revoke inference
 ```
 
 ```bash
-capyctl desktop grants
+keystone desktop grants
 ```
 
 ```text
@@ -107,7 +107,7 @@ ID                           NAME               SCOPE     CREATED (MS)    LAST U
 ```
 
 What each scope adds shows in the `capabilities` block of
-`capyctl desktop status --json`, read with each token file in turn. `read` has
+`keystone desktop status --json`, read with each token file in turn. `read` has
 no actions, `operate` adds Start, Park and Stop, and `manage` adds Delete:
 
 ```text
@@ -134,7 +134,7 @@ I revoke a grant by name or ID. Its token is refused on the next request, and
 the command exits 3:
 
 ```bash
-capyctl desktop revoke desktop-panel
+keystone desktop revoke desktop-panel
 ```
 
 ```text
@@ -144,8 +144,8 @@ Desktop grant revocation complete
 ```
 
 ```bash
-capyctl desktop status --address 127.0.0.1:7443 \
-  --token-file "$HOME/.capyctl-desktop/desktop.token"
+keystone desktop status --address 127.0.0.1:7443 \
+  --token-file "$HOME/.keystone-desktop/desktop.token"
 ```
 
 ```text
@@ -162,10 +162,10 @@ Only the local service administrator can issue, list or revoke grants. Browser
 sessions and grants cannot. For a user-owned standalone role I run:
 
 ```bash
-install -d -m 0700 "$HOME/.capyctl-desktop"
-capyctl desktop authorize --scope read --name desktop-panel \
-  --token-file "$HOME/.capyctl-desktop/desktop.token"
-capyctl desktop grants
+install -d -m 0700 "$HOME/.keystone-desktop"
+keystone desktop authorize --scope read --name desktop-panel \
+  --token-file "$HOME/.keystone-desktop/desktop.token"
+keystone desktop grants
 ```
 
 The target file must not already exist. For lifecycle controls I explicitly
@@ -178,21 +178,21 @@ For an installed service I issue as its owner into a private transfer directory
 (substituting the service's account and state directory if different):
 
 ```bash
-sudo install -d -o capyctl -g "$(id -gn capyctl)" -m 0700 /var/lib/capyctl/desktop-transfer
-sudo -u capyctl capyctl --state-dir /var/lib/capyctl desktop authorize \
+sudo install -d -o keystone -g "$(id -gn keystone)" -m 0700 /var/lib/keystone/desktop-transfer
+sudo -u keystone keystone --state-dir /var/lib/keystone desktop authorize \
   --scope read --name desktop-panel \
-  --token-file /var/lib/capyctl/desktop-transfer/desktop.token
-sudo -u capyctl capyctl --state-dir /var/lib/capyctl desktop grants
+  --token-file /var/lib/keystone/desktop-transfer/desktop.token
+sudo -u keystone keystone --state-dir /var/lib/keystone desktop grants
 ```
 
 I deliver it privately to a fresh recipient-owned destination, not over an
 existing credential (replace `me` with the desktop account):
 
 ```bash
-sudo install -d -o me -g "$(id -gn me)" -m 0700 /home/me/.capyctl-desktop
+sudo install -d -o me -g "$(id -gn me)" -m 0700 /home/me/.keystone-desktop
 sudo install -o me -g "$(id -gn me)" -m 0600 \
-  /var/lib/capyctl/desktop-transfer/desktop.token /home/me/.capyctl-desktop/desktop.token
-sudo rm /var/lib/capyctl/desktop-transfer/desktop.token
+  /var/lib/keystone/desktop-transfer/desktop.token /home/me/.keystone-desktop/desktop.token
+sudo rm /var/lib/keystone/desktop-transfer/desktop.token
 ```
 
 The private directory must be owned by the consuming user with mode 0700; the
@@ -209,9 +209,9 @@ I prefer a private file so the token never enters shell history or logs.
 To revoke, I run as the role owner, or use the installed-service form:
 
 ```bash
-capyctl desktop revoke desktop-panel
-capyctl desktop revoke --all
-sudo -u capyctl capyctl --state-dir /var/lib/capyctl desktop revoke desktop-panel
+keystone desktop revoke desktop-panel
+keystone desktop revoke --all
+sudo -u keystone keystone --state-dir /var/lib/keystone desktop revoke desktop-panel
 ```
 
 A grant ID also works in place of its name. Revocation closes its streams
@@ -234,32 +234,32 @@ is not accepted; the service must have a loopback-reachable listener.
 A listener bound only to a network address cannot serve grant clients.
 
 ```bash
-capyctl desktop status --address 127.0.0.1:7443 \
-  --token-file "$HOME/.capyctl-desktop/desktop.token" --json
-capyctl desktop status --address 127.0.0.1:7443 \
-  --token-file "$HOME/.capyctl-desktop/desktop.token" --watch --json
+keystone desktop status --address 127.0.0.1:7443 \
+  --token-file "$HOME/.keystone-desktop/desktop.token" --json
+keystone desktop status --address 127.0.0.1:7443 \
+  --token-file "$HOME/.keystone-desktop/desktop.token" --watch --json
 
 # 3 is a descriptor number, not a token.
-capyctl desktop status --address 127.0.0.1:7443 --token-fd 3 --watch --json \
-  3<"$HOME/.capyctl-desktop/desktop.token"
+keystone desktop status --address 127.0.0.1:7443 --token-fd 3 --watch --json \
+  3<"$HOME/.keystone-desktop/desktop.token"
 ```
 
 With `operate` or `manage`, I take a deployment ID from that status and use the
 same connection options for lifecycle commands:
 
 ```bash
-capyctl start deployment 01M5E0MPXN61STKHGZ6BTEFVM3 \
-  --address 127.0.0.1:7443 --token-file "$HOME/.capyctl-desktop/desktop.token" --json
-capyctl park deployment 01M5E0MPXN61STKHGZ6BTEFVM3 \
+keystone start deployment 01M5E0MPXN61STKHGZ6BTEFVM3 \
+  --address 127.0.0.1:7443 --token-file "$HOME/.keystone-desktop/desktop.token" --json
+keystone park deployment 01M5E0MPXN61STKHGZ6BTEFVM3 \
   --address 127.0.0.1:7443 --token-fd 3 --json \
-  3<"$HOME/.capyctl-desktop/desktop.token"
-capyctl stop deployment 01M5E0MPXN61STKHGZ6BTEFVM3 \
-  --address 127.0.0.1:7443 --token-file "$HOME/.capyctl-desktop/desktop.token" --json
+  3<"$HOME/.keystone-desktop/desktop.token"
+keystone stop deployment 01M5E0MPXN61STKHGZ6BTEFVM3 \
+  --address 127.0.0.1:7443 --token-file "$HOME/.keystone-desktop/desktop.token" --json
 
 # manage only: stop, confirm cleanup, then delete.
-capyctl delete deployment 01M5E0MPXN61STKHGZ6BTEFVM3 --stop \
+keystone delete deployment 01M5E0MPXN61STKHGZ6BTEFVM3 --stop \
   --address 127.0.0.1:7443 --token-fd 3 --json \
-  3<"$HOME/.capyctl-desktop/desktop.token"
+  3<"$HOME/.keystone-desktop/desktop.token"
 ```
 
 The CLI reads only `GET /management/v1/desktop/status` for the ID/revision and

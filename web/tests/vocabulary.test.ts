@@ -17,9 +17,9 @@ function rustSources(directory: URL): string[] {
 }
 
 const sourceRoot = pathToFileURL(`${process.cwd()}/../crates/`);
-const agentSourceDirectory = new URL('capyctl-agent/src/', sourceRoot);
+const agentSourceDirectory = new URL('keystone-agent/src/', sourceRoot);
 const managementSources = [
-  ...rustSources(new URL('capyctl-management/src/', sourceRoot)),
+  ...rustSources(new URL('keystone-management/src/', sourceRoot)),
   ...rustSources(new URL('host_admin/', agentSourceDirectory)),
   ...rustSources(new URL('engine_install/', agentSourceDirectory)),
   ...readdirSync(agentSourceDirectory, { withFileTypes: true })
@@ -28,7 +28,7 @@ const managementSources = [
 ];
 
 // Fit reasons originate in the store preview, then pass through management.
-const fitSource = readFileSync(new URL('capyctl-store/src/managed_configuration.rs', sourceRoot), 'utf8').split('#[cfg(test)]')[0];
+const fitSource = readFileSync(new URL('keystone-store/src/managed_configuration.rs', sourceRoot), 'utf8').split('#[cfg(test)]')[0];
 const UNKNOWN_FIT_CODES = [...new Set([
   'host_offline',
   ...Array.from(fitSource.matchAll(/HostFit::Unknown\("([a-z_]+)"\)/g), (match) => match[1]),
@@ -73,7 +73,7 @@ const MANAGEMENT_CODES = [...new Set([
   'installation_failed',
 ])].sort();
 
-// Every code the router envelope carries (crates/capyctl-router/src/chat.rs).
+// Every code the router envelope carries (crates/keystone-router/src/chat.rs).
 const ROUTER_CODES = [
   'unauthorized',
   'request_too_large',
@@ -114,7 +114,7 @@ describe('refusal vocabulary', () => {
   // T61 / ADR 0046: management scope and CLI storage refusals share exact wording.
   it.each([
     ['desktop_scope_refused', 'This desktop authorization does not allow that action.', 'Ask the role owner for the required desktop scope, or open the full UI.'],
-    ['desktop_grant_limit', 'CapyCTL already has as many desktop authorizations as it allows.', 'Revoke a desktop authorization you no longer use, then try again.'],
+    ['desktop_grant_limit', 'Keystone already has as many desktop authorizations as it allows.', 'Revoke a desktop authorization you no longer use, then try again.'],
     ['desktop_grant_name_taken', 'A desktop permission with this name already exists.', 'Choose another name, or revoke the existing permission before creating it again.'],
     ['deployment_already_running', 'The targeted instances are recorded as running.', 'No start is needed; inspect status, or stop before starting again.'],
     ['desktop_action_limit', 'Too many actions from this desktop permission this week.', 'Wait for the desktop action limit to reset, or open the full UI.'],
@@ -225,7 +225,7 @@ describe('refusal vocabulary', () => {
 
   // T68: keep the server's profile-specific command alongside the remedy.
   it('explains a removed engine without suggesting a retry', () => {
-    const message = 'TensorRT-LLM is not supported; remove this profile with `capyctl engine remove old-gpu`';
+    const message = 'TensorRT-LLM is not supported; remove this profile with `keystone engine remove old-gpu`';
     const text = describeRefusal(parseError(400, {
       api_version: '1',
       error: { code: 'engine_unavailable_in_release:tensorrt_llm', message, retryable: false, operation_id: null, details: {} },
@@ -242,12 +242,12 @@ describe('refusal vocabulary', () => {
     [
       'no-budget check',
       'engine_config.extra_args',
-      'llamacpp_split_memory_unsupported at `engine_config.extra_args`: cannot derive this llama.cpp deployment\'s memory: `--override-tensor` sets weight or KV-cache placement; declare engine_config.memory.request, engine_config.memory.kv_cache, or resources. The built-in engine still uses whole-model GPU accounting. For CPU/GPU offload, register a custom engine with `capyctl engine add --custom`, then declare both `resources.gpu` and `resources.ram`; see docs/guide/engines.md#example-llamacpp-cpu-offload',
+      'llamacpp_split_memory_unsupported at `engine_config.extra_args`: cannot derive this llama.cpp deployment\'s memory: `--override-tensor` sets weight or KV-cache placement; declare engine_config.memory.request, engine_config.memory.kv_cache, or resources. The built-in engine still uses whole-model GPU accounting. For CPU/GPU offload, register a custom engine with `keystone engine add --custom`, then declare both `resources.gpu` and `resources.ram`; see docs/guide/engines.md#example-llamacpp-cpu-offload',
     ],
     [
       'selected-GGUF sizing',
       'resources',
-      'Invalid deployment configuration: llamacpp_split_memory_unsupported at `resources`: the checkpoint\'s weights fill the declared Ready allocation; raise it; `--override-tensor` sets weight or KV-cache placement. The built-in llama.cpp engine reserves GPU memory for the whole model; CPU placement does not reduce that bound. Host memory for the CPU part counts only through `resources.ram`. Raise the GPU budget so it holds the whole model. For CPU/GPU offload, register a custom engine with `capyctl engine add --custom`, then declare both `resources.gpu` and `resources.ram`; see docs/guide/engines.md#example-llamacpp-cpu-offload',
+      'Invalid deployment configuration: llamacpp_split_memory_unsupported at `resources`: the checkpoint\'s weights fill the declared Ready allocation; raise it; `--override-tensor` sets weight or KV-cache placement. The built-in llama.cpp engine reserves GPU memory for the whole model; CPU placement does not reduce that bound. Host memory for the CPU part counts only through `resources.ram`. Raise the GPU budget so it holds the whole model. For CPU/GPU offload, register a custom engine with `keystone engine add --custom`, then declare both `resources.gpu` and `resources.ram`; see docs/guide/engines.md#example-llamacpp-cpu-offload',
     ],
   ])('explains the typed llama.cpp refusal (%s)', (_source, path, message) => {
     const text = describeRefusal(parseError(400, {
@@ -355,7 +355,7 @@ describe('refusal vocabulary', () => {
   // T59 / ADR 0046: desktop status cannot reflect raw diagnostic text.
   // Keep its fixed Rust reason/action pairs in step with this vocabulary.
   it('keeps desktop refusal text identical to the web vocabulary', () => {
-    const rust = readFileSync(new URL('capyctl-management/src/desktop/vocabulary.rs', sourceRoot), 'utf8');
+    const rust = readFileSync(new URL('keystone-management/src/desktop/vocabulary.rs', sourceRoot), 'utf8');
     const pairs = [...rust.matchAll(/"((?:\\.|[^"\\])*)"\s*=>\s*\(\s*"((?:\\.|[^"\\])*)",\s*"((?:\\.|[^"\\])*)"/g)];
     expect(pairs.length).toBeGreaterThan(50);
     for (const [, code, reason, action] of pairs) {

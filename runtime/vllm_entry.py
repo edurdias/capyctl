@@ -1,6 +1,6 @@
 """Protected vLLM startup boundary (ADR 0014 §6, owner decision Q11).
 
-capyctl launches `python vllm_entry.py serve <model> <reserved> --capyctl-user-args
+keystone launches `python vllm_entry.py serve <model> <reserved> --keystone-user-args
 <typed, host-fixed and extra arguments>`. This entry:
 
 1. refuses, before any engine import, user tokens that could load a
@@ -21,7 +21,7 @@ capyctl launches `python vllm_entry.py serve <model> <reserved> --capyctl-user-a
    checked, so nothing is parsed twice with different rules.
 
 The guard middleware and development-mode environment are unchanged (ADR 0012):
-capyctl renders `--middleware capyctl_vllm_guard.RequireEngineKey` in the reserved
+keystone renders `--middleware keystone_vllm_guard.RequireEngineKey` in the reserved
 block whenever sleep mode is on, and the key rides `VLLM_API_KEY`.
 
 Engine multiprocessing may re-import this file as `__mp_main__`; the module
@@ -35,13 +35,13 @@ import os
 import sys
 import uuid
 
-MARKER = "--capyctl-user-args"
+MARKER = "--keystone-user-args"
 # ADR 0014 §8, SPEC §8.2: the deployment's own extra arguments follow this
 # second marker (typed and host-fixed arguments precede it), so the entry can
 # gate exactly the destinations they set, as vLLM's parser resolved them.
-EXTRA_MARKER = "--capyctl-extra-args"
+EXTRA_MARKER = "--keystone-extra-args"
 
-# ADR 0014 §3: vLLM 0.29.0 and 0.30.0 parser destinations capyctl owns. Names were read from
+# ADR 0014 §3: vLLM 0.29.0 and 0.30.0 parser destinations keystone owns. Names were read from
 # the installed build (vllm/engine/arg_utils.py, vllm/entrypoints/launchers/
 # cli_args.py). `--device`, `--swap-space` and `--disable-log-requests` no
 # longer exist in 0.29.0 or 0.30.0; the parser itself refuses them as unknown.
@@ -61,7 +61,7 @@ RESERVED = (
     "uvicorn_log_level", "disable_uvicorn_access_log",
     "distributed_executor_backend", "headless", "api_server_count", "revision",
     "code_revision", "enable_ssl_refresh", "config", "grpc",
-    # ADR 0036 §2: capyctl renders `--runner pooling` on an embeddings
+    # ADR 0036 §2: keystone renders `--runner pooling` on an embeddings
     # deployment and nothing on any other; vLLM picks the conversion itself.
     # Both are defined in 0.29.0 through 0.32.0.
     "runner", "convert",
@@ -73,7 +73,7 @@ RESERVED = (
 # vLLM 0.32.0's `--grpc-port` (a second, gRPC listener beside HTTP,
 # entrypoints/launchers/cli_args.py `FrontendArgs.grpc_port`).
 # ADR 0037 §7 (owner decision 2026-10-27, question 7): vLLM's tracing
-# destinations (`ObservabilityConfig`, 0.29.0 to 0.32.0) are CapyCTL's. A
+# destinations (`ObservabilityConfig`, 0.29.0 to 0.32.0) are Keystone's. A
 # traced launch renders `--otlp-traces-endpoint` in the reserved block; the full
 # parse must resolve both to what the reserved block alone resolved, so an
 # extra or host-fixed argument naming either is refused whatever the host
@@ -110,7 +110,7 @@ TYPED = ("dtype", "quantization", "kv_cache_dtype", "max_model_len", "max_num_se
          "max_num_batched_tokens", "safetensors_load_strategy")
 # Whole families, matched on every destination the parser defines.
 RESERVED_FAMILIES = ("ssl_", "data_parallel_")
-# ADR 0014 §4: reserved while sleep mode is on, where capyctl always renders
+# ADR 0014 §4: reserved while sleep mode is on, where keystone always renders
 # the loader (`eager` unless the deployment chose another, amended 2026-10-07).
 SLEEP_RESERVED = ("safetensors_load_strategy",)
 
@@ -132,9 +132,9 @@ _CODES = frozenset({"invalid_launch_arguments", "config_file_refused",
 
 
 # ADR 0028 §10: the multi-node destinations a group member's rendered vector
-# must resolve to, exactly as CapyCTL rendered them (`CAPYCTL_GROUP_EXPECTED`).
-GROUP_MODE = "CAPYCTL_GROUP_MODE"
-GROUP_EXPECTED = "CAPYCTL_GROUP_EXPECTED"
+# must resolve to, exactly as Keystone rendered them (`KEYSTONE_GROUP_EXPECTED`).
+GROUP_MODE = "KEYSTONE_GROUP_MODE"
+GROUP_EXPECTED = "KEYSTONE_GROUP_EXPECTED"
 GROUP_DESTS = ("nnodes", "node_rank", "master_addr", "master_port", "headless",
                "distributed_executor_backend", "tensor_parallel_size",
                "pipeline_parallel_size")
@@ -142,10 +142,10 @@ _GROUP_CODES = frozenset("group_drift:" + dest for dest in GROUP_DESTS)
 
 # ADR 0035 §4: one model on several GPUs of this host is a single-host launch,
 # never a group. Its rendered tensor-parallel shape and the GPUs its namespace
-# was narrowed to (`CAPYCTL_TP_EXPECTED`, adapters' vllm/args.rs) must be what
+# was narrowed to (`KEYSTONE_TP_EXPECTED`, adapters' vllm/args.rs) must be what
 # vLLM's own parse resolved and what the process inherited, or the launch is
 # refused `tp_drift:<field>`, as a group member's are `group_drift:<field>`.
-TP_EXPECTED = "CAPYCTL_TP_EXPECTED"
+TP_EXPECTED = "KEYSTONE_TP_EXPECTED"
 TP_DESTS = ("tensor_parallel_size", "pipeline_parallel_size", "data_parallel_size",
             "distributed_executor_backend")
 _TP_CODES = frozenset("tp_drift:" + field for field in (*TP_DESTS, "devices"))
@@ -198,7 +198,7 @@ def check_user_tokens(user):
         if not token.startswith("-") or token == "-":
             continue
         name = _option_name(token)
-        if name.startswith("--capyctl-"):
+        if name.startswith("--keystone-"):
             raise LaunchError("invalid_launch_arguments")
         if len(name) > 2 and "--config".startswith(name) or name == "--config":
             raise LaunchError("config_file_refused")
@@ -222,7 +222,7 @@ def _parser_destinations(parser):
 
 
 def reserved_destinations(defined, sleep_mode):
-    """ADR 0014 §3: the parser destinations capyctl owns on the installed build.
+    """ADR 0014 §3: the parser destinations keystone owns on the installed build.
 
     Version-skew aware (ADR 0017 §2): `defined` is every destination the
     installed parser's own argparse tree defines, so a build that moved an
@@ -264,7 +264,7 @@ def _scale_out_disable_option(parser):
 
 
 def check_reserved(expected, actual, defined):
-    """Every reserved destination keeps the value capyctl rendered, exactly.
+    """Every reserved destination keeps the value keystone rendered, exactly.
 
     A destination the installed parser defines with an argparse SUPPRESS
     default (vLLM 0.31.0's nested logging surface) is absent from a namespace
@@ -301,7 +301,7 @@ def _policy():
 
 
 # vLLM 0.32.0's `KVTransferConfig` draws a random `engine_id` (uuid4) on every
-# parse that leaves it unset, so two parses of CapyCTL's own rendered
+# parse that leaves it unset, so two parses of Keystone's own rendered
 # `--kv-transfer-config` (ADR 0033 §4) differ in that field alone.
 PER_PARSE_RANDOM = {"kv_transfer_config": ("engine_id",)}
 
@@ -399,7 +399,7 @@ def resolve(argv, parser, approvals=None):
 def check_group(expected, namespace):
     """ADR 0028 §10: every multi-node destination keeps the rendered value.
 
-    `expected` is the decoded `CAPYCTL_GROUP_EXPECTED` object; a destination it
+    `expected` is the decoded `KEYSTONE_GROUP_EXPECTED` object; a destination it
     lacks, or one the parse resolved differently (value or type), is
     `group_drift:<dest>`.
     """
@@ -414,7 +414,7 @@ def check_group(expected, namespace):
 def check_tp(expected, namespace, environ):
     """ADR 0035 §4: a launch on several GPUs keeps its frozen plan's shape.
 
-    `expected` is the decoded `CAPYCTL_TP_EXPECTED` object: every destination
+    `expected` is the decoded `KEYSTONE_TP_EXPECTED` object: every destination
     of TP_DESTS must be what vLLM's parse resolved, exactly (value and type),
     and the inherited `CUDA_VISIBLE_DEVICES` must list exactly its `devices`,
     one per rank in rank order (with `CUDA_DEVICE_ORDER` when it names one).
@@ -472,7 +472,7 @@ def _group_expected():
 def check_plugins(entry_points=None):
     """ADR 0012 / T21: refuse any installed vLLM plugin that is not vLLM's own.
 
-    Plugins run code when vLLM imports them. capyctl also pins VLLM_PLUGINS to the
+    Plugins run code when vLLM imports them. keystone also pins VLLM_PLUGINS to the
     empty list so none loads; an installation carrying a foreign one is refused
     before any engine import rather than trusted to that pin alone.
     """

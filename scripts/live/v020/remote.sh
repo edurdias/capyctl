@@ -6,7 +6,7 @@ umask 077
 HERE=$(cd "$(dirname "$0")" && pwd)
 export PYTHONDONTWRITEBYTECODE=1
 export PYTHONPATH=$HERE
-V020=${V020:-$HOME/capyctl-v020}
+V020=${V020:-$HOME/keystone-v020}
 BIN=$V020/bin EVIDENCE=$V020/evidence
 export V020 BIN EVIDENCE
 ONLY=${ONLY:-all} FUNCTIONAL_ONLY=${FUNCTIONAL_ONLY:-0} SKIP_SETUP=${SKIP_SETUP:-0}
@@ -35,7 +35,7 @@ print('PREFLIGHT_OK')
 PY
 }
 plan() {
-  printf '%s\n' 'Remote plan: private ~/capyctl-v020, umask 077; exclusive LIVE-SESSION-IN-USE marker.'
+  printf '%s\n' 'Remote plan: private ~/keystone-v020, umask 077; exclusive LIVE-SESSION-IN-USE marker.'
   printf '%s\n' 'Preflight compiler/tools/GPU; never apt, driver updates, or system CUDA changes.'
   setup_plan
   python3 "$HERE/v020.py" plan --only "$ONLY"

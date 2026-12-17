@@ -1,0 +1,28 @@
+[package]
+name = "keystone-adapters"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+sha2.workspace = true
+hex.workspace = true
+keystone-domain = { workspace = true }
+thiserror = { workspace = true }
+async-trait = { workspace = true }
+reqwest = { workspace = true }
+serde_json = { version = "1", features = ["raw_value"] }
+bytes = "1"
+serde = { workspace = true }
+keystone-config = { path = "../keystone-config" }
+futures = { workspace = true }
+tokio = { workspace = true }
+nix = { version = "0.29", features = ["fs", "socket", "user"] }
+
+[dev-dependencies]
+keystone-testkit = { workspace = true }
+tempfile = { workspace = true }
+axum = { workspace = true }
+futures = { workspace = true }
+[dev-dependencies.harness]
+path = "../../tests/harness"

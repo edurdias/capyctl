@@ -96,8 +96,8 @@ PY
 SCRATCH=$(mktemp -d)
 READY=0 COLLECTED=0 PURGED=0
 collect() {
-  remote 'bash ~/capyctl-v020/live/remote.sh collect' >/dev/null 2>&1 || return 1
-  copy -rltz "$TARGET:capyctl-v020/export/" "$OUT/" >/dev/null 2>&1
+  remote 'bash ~/keystone-v020/live/remote.sh collect' >/dev/null 2>&1 || return 1
+  copy -rltz "$TARGET:keystone-v020/export/" "$OUT/" >/dev/null 2>&1
 }
 # Invoked by EXIT, including bounded interruption cleanup.
 # shellcheck disable=SC2329
@@ -106,13 +106,13 @@ finish() {
   trap - EXIT INT TERM HUP
   set +e
   if [ "$READY" = 1 ]; then
-    remote 'bash ~/capyctl-v020/live/remote.sh down' >/dev/null 2>&1 || cleanup=1
+    remote 'bash ~/keystone-v020/live/remote.sh down' >/dev/null 2>&1 || cleanup=1
     if collect; then COLLECTED=1; else rc=1; fi
     if [ "$COLLECTED" = 1 ] && [ "$KEEP" = 0 ] && [ "$cleanup" = 0 ]; then
-      if remote 'bash ~/capyctl-v020/live/remote.sh purge' >/dev/null 2>&1; then PURGED=1; else rc=1; fi
+      if remote 'bash ~/keystone-v020/live/remote.sh purge' >/dev/null 2>&1; then PURGED=1; else rc=1; fi
     elif [ "$COLLECTED" = 1 ] && [ "$cleanup" = 0 ]; then
       # Issue #463: ownership ends only after this runner has collected.
-      remote 'bash ~/capyctl-v020/live/remote.sh release' >/dev/null 2>&1 || rc=1
+      remote 'bash ~/keystone-v020/live/remote.sh release' >/dev/null 2>&1 || rc=1
     fi
     [ "$cleanup" = 0 ] || rc=1
   fi
@@ -136,37 +136,37 @@ if [ "$PURGE_ONLY" = 1 ]; then
 fi
 # Refuse an unrelated/pre-existing session before copying files into it.
 printf -v session_name '%q' "$SESSION_NAME"
-remote "umask 077; if [ -e ~/LIVE-SESSION-IN-USE.txt ]; then [ -n $session_name ] && [ \"\$(cat ~/LIVE-SESSION-IN-USE.txt)\" = $session_name ] || exit 1; fi; mkdir -m 700 -p ~/capyctl-v020/live ~/capyctl-v020/bin ~/capyctl-v020/evidence"
+remote "umask 077; if [ -e ~/LIVE-SESSION-IN-USE.txt ]; then [ -n $session_name ] && [ \"\$(cat ~/LIVE-SESSION-IN-USE.txt)\" = $session_name ] || exit 1; fi; mkdir -m 700 -p ~/keystone-v020/live ~/keystone-v020/bin ~/keystone-v020/evidence"
 READY=1
-copy -rlpt "$HERE/" "$TARGET:capyctl-v020/live/" >/dev/null
+copy -rlpt "$HERE/" "$TARGET:keystone-v020/live/" >/dev/null
 # ADR 0037: share the matrix decoder/allowlist, rather than duplicate it.
-copy "$HERE/../matrix/otel_spans.py" "$TARGET:capyctl-v020/live/otel_spans.py" >/dev/null
-copy "$HERE/../matrix/signal_owned.py" "$TARGET:capyctl-v020/live/signal_owned.py" >/dev/null
-copy "$HERE/../matrix/proc_probe.py" "$TARGET:capyctl-v020/live/proc_probe.py" >/dev/null
-remote 'python3 ~/capyctl-v020/live/session.py begin --root ~/capyctl-v020'
+copy "$HERE/../matrix/otel_spans.py" "$TARGET:keystone-v020/live/otel_spans.py" >/dev/null
+copy "$HERE/../matrix/signal_owned.py" "$TARGET:keystone-v020/live/signal_owned.py" >/dev/null
+copy "$HERE/../matrix/proc_probe.py" "$TARGET:keystone-v020/live/proc_probe.py" >/dev/null
+remote 'python3 ~/keystone-v020/live/session.py begin --root ~/keystone-v020'
 if [ -n "$REMOTE_BINARY" ]; then
   printf -v source '%q' "$REMOTE_BINARY"
-  remote "test -f $source && test -x $source && cp -- $source ~/capyctl-v020/bin/capyctl"
+  remote "test -f $source && test -x $source && cp -- $source ~/keystone-v020/bin/keystone"
 else
-  copy "$BINARY" "$TARGET:capyctl-v020/bin/capyctl" >/dev/null
+  copy "$BINARY" "$TARGET:keystone-v020/bin/keystone" >/dev/null
 fi
-binary_digest=$(remote 'sha256sum ~/capyctl-v020/bin/capyctl')
+binary_digest=$(remote 'sha256sum ~/keystone-v020/bin/keystone')
 binary_digest=${binary_digest%% *}
 printf 'ONLY=%q\nFUNCTIONAL_ONLY=%q\nSKIP_SETUP=%q\nMAX_SECONDS=%q\n' "$ONLY" "$FUNCTIONAL_ONLY" "$SKIP_SETUP" "$MAX_SECONDS" >"$SCRATCH/session.env"
 printf 'SESSION_NAME=%q\n' "$SESSION_NAME" >>"$SCRATCH/session.env"
 if [ -n "$ENGINES" ]; then
   [ -f "$ENGINES" ] || usage
-  copy "$ENGINES" "$TARGET:capyctl-v020/input-engines.env" >/dev/null
-  printf '%s\n' "ENGINES_FILE=\$HOME/capyctl-v020/input-engines.env" >>"$SCRATCH/session.env"
+  copy "$ENGINES" "$TARGET:keystone-v020/input-engines.env" >/dev/null
+  printf '%s\n' "ENGINES_FILE=\$HOME/keystone-v020/input-engines.env" >>"$SCRATCH/session.env"
 fi
-copy "$SCRATCH/session.env" "$TARGET:capyctl-v020/session.env" >/dev/null
+copy "$SCRATCH/session.env" "$TARGET:keystone-v020/session.env" >/dev/null
 python3 - "$OUT/settings.json" "$binary_digest" "$ONLY" "$FUNCTIONAL_ONLY" "$MAX_SECONDS" <<'PY'
 import json,pathlib,sys
 path,digest,only,functional,seconds=sys.argv[1:]
 # Deliberately no command, path to binary, SSH target, environment, or credentials.
 pathlib.Path(path).write_text(json.dumps(dict(binary_sha256=digest,only=only,functional_only=functional=='1',max_seconds=int(seconds)),indent=2)+'\n')
 PY
-remote "umask 077; setsid nohup timeout --kill-after=180 $MAX_SECONDS bash ~/capyctl-v020/live/remote.sh all >~/capyctl-v020/session.log 2>&1 </dev/null &"
+remote "umask 077; setsid nohup timeout --kill-after=180 $MAX_SECONDS bash ~/keystone-v020/live/remote.sh all >~/keystone-v020/session.log 2>&1 </dev/null &"
 start=$SECONDS last_contact=$SECONDS
 while [ $((SECONDS - start)) -lt "$MAX_SECONDS" ]; do
   if collect; then

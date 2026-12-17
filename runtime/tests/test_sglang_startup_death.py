@@ -146,7 +146,7 @@ def running(pid):
 
 class SchedulerDeathBeforeReadinessTests(unittest.TestCase):
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory(prefix="capyctl-sglang-death-")
+        self.directory = tempfile.TemporaryDirectory(prefix="keystone-sglang-death-")
         self.addCleanup(self.directory.cleanup)
         root = Path(self.directory.name)
         self.tree = root / "venv" / "site-packages"
@@ -280,7 +280,7 @@ class _SharedMemoryFixture:
     def setUp(self):
         if not os.path.isdir("/dev/shm"):
             self.skipTest("no /dev/shm")
-        self.directory = tempfile.TemporaryDirectory(prefix="capyctl-sglang-shm-")
+        self.directory = tempfile.TemporaryDirectory(prefix="keystone-sglang-shm-")
         self.addCleanup(self.directory.cleanup)
         root = Path(self.directory.name)
         self.tree = root / "venv" / "site-packages"
@@ -291,7 +291,7 @@ class _SharedMemoryFixture:
         self.temp.mkdir()
         self.scratch = root / "scratch"
         self.scratch.mkdir()
-        self.token = "capyctl-test-%d-%d" % (os.getpid(), time.monotonic_ns())
+        self.token = "keystone-test-%d-%d" % (os.getpid(), time.monotonic_ns())
         self.addCleanup(self.remove_segments)
 
     def segment(self, suffix):

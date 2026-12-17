@@ -290,7 +290,7 @@ class MappingTests(LaunchFixture, unittest.TestCase):
         construct(spec, self.placement(), constructor).revalidate()
         return captured
 
-    # T14 T22: reserved settings are rendered by capyctl from binding and grant.
+    # T14 T22: reserved settings are rendered by keystone from binding and grant.
     def test_reserved_subset_is_rendered_from_binding_placement_and_grant(self):
         kwargs = self.seen(self.build())
         expected = {
@@ -464,9 +464,9 @@ class MappingTests(LaunchFixture, unittest.TestCase):
                           self.placement(), layout)
             self.assertEqual(caught.exception.code, "invalid_extra_args")
 
-    # T47 T14 (ADR 0036 §2): capyctl renders `is_embedding` only for an
+    # T47 T14 (ADR 0036 §2): keystone renders `is_embedding` only for an
     # embeddings deployment; no extra argument may set it on any API.
-    def test_is_embedding_is_rendered_by_capyctl_only(self):
+    def test_is_embedding_is_rendered_by_keystone_only(self):
         constructor = mock.Mock(side_effect=AssertionError("constructed"))
         constructor.add_cli_args = SyntheticArgs.add_cli_args
         constructor.__struct_fields__ = SyntheticArgs.__struct_fields__
@@ -518,7 +518,7 @@ class MappingTests(LaunchFixture, unittest.TestCase):
             self.assertEqual(caught.exception.code, "effective_args_mismatch")
 
     # T14: ADR 0008 amendment 2026-10-08. A declared drafter's directory,
-    # which capyctl materialized, reaches the constructor as the draft model
+    # which keystone materialized, reaches the constructor as the draft model
     # path with no host approval; absent, nothing is passed.
     def test_a_declared_drafter_reaches_the_constructor(self):
         kwargs = self.seen(self.spec_with(draft_model_path="/srv/models/sources/http/d"))
@@ -551,7 +551,7 @@ class MappingTests(LaunchFixture, unittest.TestCase):
     # connector on through the reserved subset, with its own file; without
     # one the constant pins keep it off, exactly as before.
     def test_an_lmcache_config_file_turns_the_connector_on_as_reserved_values(self):
-        config = "/var/lib/capyctl/lmcache/i/config.yaml"
+        config = "/var/lib/keystone/lmcache/i/config.yaml"
         kwargs = self.seen(self.spec_with(lmcache_config_file=config))
         self.assertIs(kwargs["enable_lmcache"], True)
         self.assertEqual(kwargs["lmcache_config_file"], config)
@@ -563,7 +563,7 @@ class MappingTests(LaunchFixture, unittest.TestCase):
     # own resolution: turned off, turned on, or another file is a closed
     # mismatch.
     def test_resolution_changing_the_lmcache_connector_is_a_closed_mismatch(self):
-        config = "/var/lib/capyctl/lmcache/i/config.yaml"
+        config = "/var/lib/keystone/lmcache/i/config.yaml"
         for with_file, key, replacement in (
                 (True, "enable_lmcache", False),
                 (True, "lmcache_config_file", "/tmp/elsewhere.yaml"),
@@ -657,7 +657,7 @@ class MappingTests(LaunchFixture, unittest.TestCase):
                 self.assertEqual(caught.exception.code, "effective_args_mismatch")
 
     # T48 T21 (ADR 0037 §7, owner decision 2026-10-27 q7): the tracing
-    # destinations are CapyCTL's, refused however spelled and whatever the
+    # destinations are Keystone's, refused however spelled and whatever the
     # host approves, before construction.
     def test_tracing_destinations_are_refused_however_spelled(self):
         from runtime import extra_args_policy as policy
@@ -827,7 +827,7 @@ class MappingTests(LaunchFixture, unittest.TestCase):
         for selected, expected in ((None, "info"), ("0", "info"), ("true", "info"), ("1", "debug")):
             with self.subTest(selected=selected), mock.patch.dict(os.environ, {}, clear=True):
                 if selected is not None:
-                    os.environ["CAPYCTL_DEBUG_ENGINE_LOGS"] = selected
+                    os.environ["KEYSTONE_DEBUG_ENGINE_LOGS"] = selected
                 result = construct(self.build(), self.placement())
                 self.assertEqual(result._native.log_level, expected)
                 self.assertEqual(result._native.log_level_http, expected)
@@ -921,12 +921,12 @@ class MappingTests(LaunchFixture, unittest.TestCase):
                              "['Qwen3_5ForConditionalGeneration'] " + key)
         for debug in ("1", None):
             with self.subTest(debug=debug):
-                env = {} if debug is None else {"CAPYCTL_DEBUG_ENGINE_LOGS": debug}
+                env = {} if debug is None else {"KEYSTONE_DEBUG_ENGINE_LOGS": debug}
                 captured = io.StringIO()
                 with mock.patch.dict(os.environ, env, clear=False), \
                         contextlib.redirect_stderr(captured):
                     if debug is None:
-                        os.environ.pop("CAPYCTL_DEBUG_ENGINE_LOGS", None)
+                        os.environ.pop("KEYSTONE_DEBUG_ENGINE_LOGS", None)
                     with self.assertRaises(mapping.ServerArgsError) as caught:
                         construct(self.build(), self.placement(), refusing)
                 self.assertEqual(str(caught.exception), "server_args_construction_failed")
@@ -969,7 +969,7 @@ class DiscreteBaselineTest(unittest.TestCase):
         self.assertEqual(mapping.static_fraction(8 * 2**30, 16 * 2**30), 0.5)
 
     # ADR 0014, note on amendment A14 (found live 2026-10-04): a discrete launch
-    # whose pools capyctl fixed renders its fraction from the static pool and
+    # whose pools keystone fixed renders its fraction from the static pool and
     # the baseline allowance, never the whole card; without one, the static pool.
     def test_the_allowance_raises_the_fraction_below_the_card(self):
         total = 16 * 2**30

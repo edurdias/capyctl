@@ -10,11 +10,11 @@ custom, patched or group-writable build is not refused for being one.
 
 Instead the host agent records each installation's fingerprint at registration
 (the engine package's version and a `sha256:` digest over its files; see
-`crates/capyctl-agent/src/installation.rs`) and flags drift when a later launch
+`crates/keystone-agent/src/installation.rs`) and flags drift when a later launch
 measures something else. Drift refuses a launch only under the installation's
 host policy `security.installation_drift: refuse`; the default is `warn`.
 
-`engine_capabilities.py` probes, by shape, the internals capyctl hooks: the module
+`engine_capabilities.py` probes, by shape, the internals keystone hooks: the module
 imports, the attribute or method is callable, the record declares the field,
 the router serves the route, the metrics module names the gauge. Capabilities
 are `core`, `deep_park`, `metrics` and (SGLang) `observation`. A missing one
@@ -51,24 +51,24 @@ load for two children; it is not GPU qualification or proof of parking.
 
 ## Shipped inside the binary
 
-Every `runtime/*.py` here (never `runtime/tests`) is compiled into the `capyctl`
-binary with a manifest of SHA-256 digests (`crates/capyctl-agent/build.rs`;
+Every `runtime/*.py` here (never `runtime/tests`) is compiled into the `keystone`
+binary with a manifest of SHA-256 digests (`crates/keystone-agent/build.rs`;
 SPEC §3.3, ADR 0001, owner decision 2026-09-24). A host without a declared
-`runtime_dir`, and standalone without `CAPYCTL_RUNTIME_DIR`, write them to the
+`runtime_dir`, and standalone without `KEYSTONE_RUNTIME_DIR`, write them to the
 managed `<state_dir>/runtime` at `init` and every start, refreshing it after an
-upgrade and restoring it if it was changed; a directory without capyctl's marker
-is refused, never overwritten (`crates/capyctl-agent/src/embedded_runtime.rs`).
+upgrade and restoring it if it was changed; a directory without keystone's marker
+is refused, never overwritten (`crates/keystone-agent/src/embedded_runtime.rs`).
 A new module added here ships with the next build; an untracked one makes
 `packaging/release.sh` refuse the tree as dirty.
 
-## Owner-only rule for capyctl's own helpers
+## Owner-only rule for keystone's own helpers
 
-`owner_only.py` mirrors `crates/capyctl-adapters/src/owner_only.rs`: a file or
-directory capyctl put there itself is trusted when owned by root or the service
+`owner_only.py` mirrors `crates/keystone-adapters/src/owner_only.rs`: a file or
+directory keystone put there itself is trusted when owned by root or the service
 user, never writable by other, and group-writable only through the owning
 user's private group. It governs this directory's modules, the protected entry
 path, the reviewed saver library the scheduler binding reads, and the
-observation listener's ancestor directories. capyctl's private state stays strict:
+observation listener's ancestor directories. keystone's private state stays strict:
 the listener's own 0700 directory and 0600 socket admit no group write.
 
 ## Native startup output and external plugins
@@ -85,15 +85,15 @@ mounts and service-side mapping/namespace provisioning remain required.
 `sglang_startup_guards` supplies narrow preimport helpers for a fresh, isolated
 service-owned child only. SPEC §13.3 (amended 2026-10-08): the engine's output
 is kept at SGLang's default level (info) with request logging off. The
-launcher pipes stdout and stderr into capyctl's redacting log writer
-(`crates/capyctl-launchers/src/engine_log_relay.rs`), which replaces the
+launcher pipes stdout and stderr into keystone's redacting log writer
+(`crates/keystone-launchers/src/engine_log_relay.rs`), which replaces the
 launch's keys by value and credential shapes by rule before anything reaches
 the private log, native writes and descendants included.
 `install_log_scrubber()` additionally scrubs Python-level log records and
 stream writes. Report only fixed exit/status categories externally.
 
 For development, the operator may explicitly run
-`capyctl start standalone --debug-engine-logs`. This enables native debug verbosity
+`keystone start standalone --debug-engine-logs`. This enables native debug verbosity
 and writes full output to the launcher's private engine log files without the
 writer. Those files may contain credentials or other sensitive data; they are
 marked raw and never copied into management responses, errors or journals. The
@@ -102,8 +102,8 @@ placement checks remain enforced in either mode.
 
 `enforce_closed_plugins()` rejects already imported `sglang`, `torch`,
 `transformers`, or `torch_memory_saver` roots and submodules, any
-`SGLANG_PLATFORM`, any `SGLANG_PLUGINS` other than CapyCTL's
-`capyctl-loads-no-plugins` selection, any `SMG_*` variable, installed platform
+`SGLANG_PLATFORM`, any `SGLANG_PLUGINS` other than Keystone's
+`keystone-loads-no-plugins` selection, any `SMG_*` variable, installed platform
 entry points, and installed general plugins, without loading their targets.
 Under exactly that selection, which names no entry point so SGLang's loader
 skips every plugin, it accepts general plugins from the distributions SGLang
@@ -159,7 +159,7 @@ cleanup or proof of memory release. Root/service UID and descriptor custody rema
 trusted assumptions; the listener is not a sandbox against either.
 
 Production enrollment (SPEC §9.2). A memory-saver launch whose host supplies a
-private observation directory (`CAPYCTL_OBSERVATION_DIR`, 0700) is started with
+private observation directory (`KEYSTONE_OBSERVATION_DIR`, 0700) is started with
 `sglang_observation_enrollment.run_enrolled_scheduler` as SGLang's scheduler
 process target. In the scheduler process, after the Scheduler is built and
 before its event loop, it installs the bridge with the SGLang 0.5.20 and
@@ -174,9 +174,9 @@ again. Key mode replaces the enrolled controller PID with a per-launch key
 derived from the admin credential, so a restarted host still observes the
 launch it owns. Any enrollment failure leaves the engine serving without an
 observation, names its stage on the engine's log
-(`capyctl_saver_enrollment_refused`), and the host refuses Park unchanged; an
+(`keystone_saver_enrollment_refused`), and the host refuses Park unchanged; an
 embedded park refusal then says the observation is not enrolled. The host side is
-`crates/capyctl-agent/src/native_execution/saver_source.rs`.
+`crates/keystone-agent/src/native_execution/saver_source.rs`.
 
 The Rust `NativeObservationClient` interoperability fixture now uses this actual
 listener and transport with synthetic saver facts in an isolated CPU Python
@@ -190,7 +190,7 @@ ADR 0014 §7 (WE3) retired the pinned checkpoint preflight
 (`checkpoint_manifest.py`, `checkpoint_preflight.py`). Checkpoint identity is
 now a `sha256:` digest over a canonical manifest of every file in the
 checkpoint (relative path, size and SHA-256), measured in Rust by the host that
-holds it (`crates/capyctl-agent/src/checkpoint.rs`), recorded by the server when
+holds it (`crates/keystone-agent/src/checkpoint.rs`), recorded by the server when
 the deployment is accepted, and re-verified by the host before every launch and
 wake, for both engines. Nothing in this directory checks checkpoint files.
 

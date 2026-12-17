@@ -151,7 +151,7 @@ class EnrollmentTests(unittest.TestCase):
                 self.assertFalse(enrollment.entry_environment(*args))
                 event = json.loads(stderr.getvalue())
                 self.assertEqual((event["event"], event["stage"], event["code"]),
-                                 ("capyctl_saver_enrollment_refused", "scope", code))
+                                 ("keystone_saver_enrollment_refused", "scope", code))
                 self.assertNotIn(self.directory.name, stderr.getvalue())
         self.assertNotIn(enrollment.ENV_SCOPE, os.environ)
 
@@ -242,7 +242,7 @@ class EnrollmentTests(unittest.TestCase):
         lines = stderr.getvalue().splitlines()
         self.assertEqual(len(lines), 1, lines)
         self.assertEqual(json.loads(lines[0]), {
-            "event": "capyctl_saver_enrollment_refused", "stage": "install",
+            "event": "keystone_saver_enrollment_refused", "stage": "install",
             "error": "BridgeError", "code": "topology"})
         self.assertNotIn(self.directory.name, stderr.getvalue())
         # A launch outside any scope is not an enrollment, so it logs nothing.

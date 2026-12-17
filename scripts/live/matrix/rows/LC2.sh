@@ -10,7 +10,7 @@
 #      from the engine's own lines); the rendered command (argv) as ADR 0029 §5.
 #   b  llama.cpp's `KV buffer size` line equals the derived KV cache
 #      (4 x 8192 x 36 x 8 x (128 x 2 + 128 x 2) B = 4608.00 MiB).
-#   c  plain chat answers 42 with `timings` and `capyctl.metrics`; streaming deltas
+#   c  plain chat answers 42 with `timings` and `keystone.metrics`; streaming deltas
 #      within STREAM_DELTA_FIELDS (role, content, reasoning_content, tool_calls),
 #      `timings` on the last chunk (and `usage` with include_usage); tool call
 #      get_weather plain and streamed.

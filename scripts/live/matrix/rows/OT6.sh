@@ -22,14 +22,14 @@
 #   a  list hosts shows the host's tracing on in arm 1 and off in arm 2; status
 #      shows the server's tracing on and each instance's engine tracing.
 #   b  arm 1 (spans-ot6-a1.json), per request with a sampled caller context:
-#      `capyctl.ingress` (service capyctl-host) has the router's
-#      `capyctl.forward` as parent; the engine's span (vLLM `llm_request`,
-#      SGLang's request span) has `capyctl.ingress` as parent.
+#      `keystone.ingress` (service keystone-host) has the router's
+#      `keystone.forward` as parent; the engine's span (vLLM `llm_request`,
+#      SGLang's request span) has `keystone.ingress` as parent.
 #   c  arm 1, the wake of ot6-v after a park: the activation trace shows
-#      `capyctl.host.wake` under the server's `capyctl.wake`.
-#   d  arm 2 (spans-ot6-a2.json): no `capyctl.ingress` span; the host passed the
+#      `keystone.host.wake` under the server's `keystone.wake`.
+#   d  arm 2 (spans-ot6-a2.json): no `keystone.ingress` span; the host passed the
 #      router's context on, and the engine's span has the router's
-#      `capyctl.forward` as parent.
+#      `keystone.forward` as parent.
 # shellcheck source=scripts/live/matrix/otel_rows.sh
 . "$MATRIX_DIR/otel_rows.sh"
 
@@ -125,7 +125,7 @@ ot6_deploy() {
 }
 
 # ot6_req <otel_probe.py chat args...>: a request through the server's router.
-ot6_req() { x python3 "$MATRIX_DIR/otel_probe.py" chat --url "$CAPYCTL_INFER_URL" --out "$EVID/requests.jsonl" "$@"; }
+ot6_req() { x python3 "$MATRIX_DIR/otel_probe.py" chat --url "$KEYSTONE_INFER_URL" --out "$EVID/requests.jsonl" "$@"; }
 
 row_main() {
   local host code policy pv rc=0 d arm
@@ -154,7 +154,7 @@ row_main() {
     fi
     for d in ot6-v ot6-s; do
       step "status-$arm-$d" status_dep "$d" || rc=1
-      step "collected-$arm-$d" ot6_req --route "$d" --traceparent sampled --tracestate capyctl=ot6 \
+      step "collected-$arm-$d" ot6_req --route "$d" --traceparent sampled --tracestate keystone=ot6 \
         --label "ot6-$arm-$d-collected" --expect 42 || rc=1
       step "stream-$arm-$d" ot6_req --route "$d" --stream --traceparent sampled --label "ot6-$arm-$d-stream" --expect 42 || rc=1
     done

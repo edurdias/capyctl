@@ -109,7 +109,7 @@
   {/if}
 
   {#if detecting}<section class="detection"><h3>Detect engines</h3>
-  <p class="muted">Detection runs on the host as the CapyCTL service user, so it finds only what that user can read.</p>
+  <p class="muted">Detection runs on the host as the Keystone service user, so it finds only what that user can read.</p>
   <label>
     Extra directories to search (optional, one per line)
     <textarea name="search-paths" rows="2" bind:value={searchPaths}></textarea>
@@ -136,10 +136,10 @@
   {/if}
   {#if confirming}
     <div class="review" role="group" aria-label="Confirm the engine">
-      <h4>CapyCTL will run this command on {host.name}</h4>
+      <h4>Keystone will run this command on {host.name}</h4>
       <pre class="command">{confirming.preview.command.join(' ')}</pre>
       <pre class="summary">{confirming.preview.summary}</pre>
-      <p>It was found outside the host's usual places, and it runs as the CapyCTL user. Type <strong>{confirming.name}</strong> to confirm.</p>
+      <p>It was found outside the host's usual places, and it runs as the Keystone user. Type <strong>{confirming.name}</strong> to confirm.</p>
       <input name="engine-confirm" aria-label="Type the profile name to confirm" bind:value={typed} autocomplete="off" />
       <button type="button" disabled={busy || typed !== confirming.name} onclick={() => void confirm()}>Confirm</button>
       <button type="button" disabled={busy} onclick={() => { confirming = null; typed = ''; }}>Cancel</button>
@@ -160,9 +160,9 @@
   .host h2 { margin: 0; display: flex; align-items: center; gap: 0.75rem; }
   .tools { display: flex; gap: 0.5rem; flex-wrap: wrap; }
   .online { color: var(--state-ready); }
-  .danger { color: var(--capyctl-danger); }
-  .used-by { display: block; font-size: 0.75rem; color: var(--capyctl-muted); }
-  .detection { margin-top: 1.5rem; border-top: 1px solid var(--capyctl-rule); padding-top: 1rem; }
+  .danger { color: var(--keystone-danger); }
+  .used-by { display: block; font-size: 0.75rem; color: var(--keystone-muted); }
+  .detection { margin-top: 1.5rem; border-top: 1px solid var(--keystone-rule); padding-top: 1rem; }
   td:last-child { width: 4rem; }
   td:has(.overflow[open]) { position: relative; }
   .table-scroll:has(.overflow[open]) { min-height: 12rem; }

@@ -4,7 +4,7 @@ import { lostResponse } from './operate';
 import { HOST_ADMIN, INVITATIONS } from './setup-endpoints';
 
 // ADR 0040 §§10, 11: host administration, with the shapes
-// `capyctl_agent::host_admin` answers.
+// `keystone_agent::host_admin` answers.
 
 // host_admin/engines.rs `detected`.
 export interface Candidate {
@@ -112,7 +112,7 @@ export function confirmCustom(host: string, custom: CustomRequest, digest: strin
   return mutate(HOST_ADMIN.customConfirm(host), { ...custom, digest, confirm_name: typedName });
 }
 
-// SPEC §4.1: the lifetime `capyctl invite host` asks for.
+// SPEC §4.1: the lifetime `keystone invite host` asks for.
 const INVITATION_SECONDS = 3600;
 
 export function invite(hostName: string): Promise<Invitation> {

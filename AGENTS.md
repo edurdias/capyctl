@@ -1,4 +1,4 @@
-# CapyCTL — working agreement
+# Keystone — working agreement
 
 Rust controller for managing inference-engine deployments on hardware that cannot
 keep all model weights resident. The primary audience is home users and prosumers
@@ -79,10 +79,10 @@ became harder to audit than the code they described.
 - **Prose is normal English**, in documents and commit messages, regardless of
   chat style settings.
 - **Keep published material neutral.** Never name the downstream platforms,
-  services or customers that run CapyCTL, or their internal identifiers
+  services or customers that run Keystone, or their internal identifiers
   (recipe, build or node IDs), in tracked files, test fixtures, commit
   messages, pull request titles and bodies, issues or release notes. Describe
-  such a setup by what it is ("another CapyCTL installation", "a production
+  such a setup by what it is ("another Keystone installation", "a production
   SGLang recipe") and give its flags or numbers.
 - Local working notes (per-unit reports, review ledgers) are gitignored, so
   anything written there is unrecoverable once removed. Archive rather than delete.
@@ -100,10 +100,10 @@ integration suites are too heavy for that runner and run locally.
 - `scripts/ci-local.sh` (fast) runs exactly the CI steps in order under CI's
   limits (4 cores via `taskset`, 16 GB via `systemd-run --user --scope` when
   available, target dir `target-ci`, fixture archive cached under
-  `~/.cache/capyctl-ci/`). Run it before every push.
+  `~/.cache/keystone-ci/`). Run it before every push.
 - `scripts/ci-local.sh --deep` adds the authoritative core suite
-  (`cargo test -p capyctl-adapters -p capyctl-store -p capyctl-controller
-  -p capyctl-management -p harness --all-targets --no-fail-fast --locked --
+  (`cargo test -p keystone-adapters -p keystone-store -p keystone-controller
+  -p keystone-management -p harness --all-targets --no-fail-fast --locked --
   --test-threads=4`) and then the rest of the workspace (`cargo test
   --workspace --exclude` each of those five packages `--all-targets
   --no-fail-fast --locked`), so every package's tests run once. It is required
@@ -153,10 +153,10 @@ branch and tag the tested commit on that branch. Never push directly to
 - Before stopping a lab host's serving software, tell everyone else using the
   hosts. Stop it only briefly and on only one host at a time. Restore service
   before stopping the other host. Never stop a maintainer's laptop node.
-- Never touch anything under ~/capyctl-extract* on either host. This standing
+- Never touch anything under ~/keystone-extract* on either host. This standing
   restriction on live qualification work does not revoke the separately approved
   extraction work recorded below.
-- A busy host B may run only GPU-less CapyCTL control roles, never an engine or
+- A busy host B may run only GPU-less Keystone control roles, never an engine or
   measurements.
 - Owner decisions 2026-11-30: host B may be used together with host A for the
   two-host TensorFold rows once host A is free. Serving-node software on host A
@@ -183,7 +183,7 @@ branch and tag the tested commit on that branch. Never push directly to
     0.47.0 environment (~/modelopt-0.47.0-venv: nvidia-modelopt 0.47.0, torch
     2.13.0 cu130, transformers 5.14.1) with a ModelOpt 0.47.0 source checkout
     (~/Model-Optimizer-0.47.0), approved 2026-11-03 for converting checkpoints for
-    capyctl-recipes (Qwen3.8-27B NVFP4); not an engine; and MiaAI-Lab's exllamav3
+    keystone-recipes (Qwen3.8-27B NVFP4); not an engine; and MiaAI-Lab's exllamav3
     fork (~/exllamav3-mia-venv, commit 63b32f00, torch 2.13.0 cu130) with their
     deployment kit (~/mia-kit, commit 12421873), approved 2026-11-03 for comparing
     their EXL3 Qwen3.8-27B checkpoint as a custom engine (ADR 0031);
@@ -269,7 +269,7 @@ branch and tag the tested commit on that branch. Never push directly to
     The first live llama.cpp check later that day did not qualify the recipe:
     with and without the draft head, the model refused to echo literal control
     markers supplied as user data. The test state was removed; the private
-    CapyCTL 0.2.1 installation prefix and the evidence directory were kept.
+    Keystone 0.2.1 installation prefix and the evidence directory were kept.
     Across three stops the node was unavailable for about 34 minutes in total.
     The node and both original models were back in service after the session;
   - host A, approved 2026-12-01, not yet made: ~/clairic-venv, a fresh
@@ -323,7 +323,7 @@ branch and tag the tested commit on that branch. Never push directly to
     SGLang refused at `engine add`); removed after that check, to be pulled again for
     #235's;
   - host A, for extraction-model experiments, approved 2026-11-04:
-    the training environment ~/capyctl-extract-train-venv, made 2026-11-04 with
+    the training environment ~/keystone-extract-train-venv, made 2026-11-04 with
     the approved training installer (Python 3.12.3, torch
     2.14.1+cu130, torchvision 0.29.1+cu130, transformers 5.22.1, peft 0.21.2,
     datasets 5.1.0, pillow 13.0.0), then flash-linear-attention 0.6.0 and fla-core
@@ -334,14 +334,14 @@ branch and tag the tested commit on that branch. Never push directly to
     direct link;
   - host A, approved 2026-11-10 for live qualification of an extraction-capable
     custom engine (`api: extractions`, T50): a dedicated serving environment
-    ~/capyctl-extract-serve-venv, created 2026-11-10 with the approved serving
+    ~/keystone-extract-serve-venv, created 2026-11-10 with the approved serving
     installer (noneditable install). Its `environment-fingerprint.json` records
     Python 3.12.3, the extraction inference package 0.1.0,
     torch 2.14.1+cu130, torchvision 0.29.1+cu130, transformers 5.22.1,
     peft 0.21.2, pillow 13.0.0, flash-linear-attention 0.6.0 and fla-core 0.6.0;
   - host B, for extraction-model evaluation (owner approvals November
-    2026): the evaluation environment ~/capyctl-extract-eval-venv, a copy of
-    ~/capyctl-extract-train-venv plus pdfplumber 0.11.9, reportlab 5.1.0 and their
+    2026): the evaluation environment ~/keystone-extract-eval-venv, a copy of
+    ~/keystone-extract-train-venv plus pdfplumber 0.11.9, reportlab 5.1.0 and their
     dependencies (cffi, charset-normalizer, cryptography, pdfminer.six, pycparser,
     pypdfium2), used for the benchmark; and ~/vllm-0.32.0-extract-venv (approved
     2026-11-19), a byte-for-byte copy of host A's ~/vllm-0.32.0-venv with only the
@@ -386,7 +386,7 @@ branch and tag the tested commit on that branch. Never push directly to
   - the lab hosts, approved 2026-11-20, for Thinking Machines' Inkling 2 Mini: SGLang
     built from PR #51926 (commit 92e894ef, the first SGLang source with the model
     and SM121 kernels) in ~/sglang-inkling-pr51926-venv, with its Rust toolchain
-    and caches inside the venv, made by the capyctl-recipes Inkling comparison's
+    and caches inside the venv, made by the keystone-recipes Inkling comparison's
     `install.sh`; the owner also approved a loader patch in that venv only, so
     attention projections can load as FP8 for a requantized checkpoint; and, for
     reproducing a published community recipe as written, vLLM's
@@ -401,14 +401,14 @@ branch and tag the tested commit on that branch. Never push directly to
     has a model resident, use another idle host for measurements;
   - earlier, still allowed: SGLang 0.5.20 on both hosts and vLLM 0.29 on host B;
   - historical H100 PCIe 80 GB rentals, 2026-12-03 to 2026-12-04 (UTC):
-    the reboot checks for #302 used CapyCTL 0.1.12 and 0.2.1, a fresh x86_64
+    the reboot checks for #302 used Keystone 0.1.12 and 0.2.1, a fresh x86_64
     SGLang 0.5.21 installation and Qwen3-0.6B. With the accepted revision
     unchanged across a reboot, two starts failed on 0.1.12; reapplying the
     document recovered. On 0.2.1 the first start succeeded without reapplying.
     This checks that setup, not the original laptop or unified-memory recipes.
     The machines and all session installations were deleted;
   - historical H100 PCIe rentals, 2026-12-04 (UTC): the offline checks for
-    #371 used CapyCTL 0.2.1, SGLang 0.5.21 and vLLM 0.32.0 with a complete
+    #371 used Keystone 0.2.1, SGLang 0.5.21 and vLLM 0.32.0 with a complete
     local Qwen3-0.6B snapshot. Both engines served authenticated chat with
     outbound networking denied. SGLang did not receive the two offline
     switches, so this did not qualify them. A separate managed installation
@@ -493,7 +493,7 @@ branch and tag the tested commit on that branch. Never push directly to
   it created; the owner shuts the machine down straight afterwards. This records
   history and authorizes nothing new. The
   other rules here apply to it (one live session at a time, fault injection only by
-  signals to CapyCTL-owned processes, no driver, CUDA or system-package change).
+  signals to Keystone-owned processes, no driver, CUDA or system-package change).
 - A rented machine for extraction-model training experiments (owner approval
   in principle 2026-11-04): its GPU model, session length and the script that
   sets it up and removes everything it created come back to the owner before
@@ -504,7 +504,7 @@ branch and tag the tested commit on that branch. Never push directly to
   its reference runtime, with a $40 spend cap. Both were deleted on
   2026-11-20 after $29.94 of spend.
 - Only one live session runs on the hosts at a time.
-- Fault injection is limited to signals sent to CapyCTL-owned processes (PIDs taken
+- Fault injection is limited to signals sent to Keystone-owned processes (PIDs taken
   from ownership evidence) and one bounded external memory allocation. Never change
   firewalls or interfaces.
 - Never read or print engine keys or other secrets. The server's SQLite ledger is
@@ -513,7 +513,7 @@ branch and tag the tested commit on that branch. Never push directly to
 - Deep-park / collective-RPC paths are security-gated (SPEC §9.1, T21, ADR 0012):
   enabled by default, a host opts out, controls never leave loopback, and they are
   not production-safe. The protections stay mandatory whenever deep parking is on:
-  loopback-only engine listener, a per-launch engine key, CapyCTL's key-guard
+  loopback-only engine listener, a per-launch engine key, Keystone's key-guard
   middleware, and no engine control path through host ingress or the router. vLLM
   development mode remains an isolated integration, not a production-hardened one.
 - A multi-node group run opens unauthenticated peer listeners on every interface of
@@ -524,7 +524,7 @@ branch and tag the tested commit on that branch. Never push directly to
 
 - Cite the governing requirement inline where behavior is spec-driven, e.g.
   `// SPEC §6.1: liveness of an HTTP server is not model readiness`.
-  `crates/capyctl-adapters/src/vllm/adapter.rs` is the reference example.
+  `crates/keystone-adapters/src/vllm/adapter.rs` is the reference example.
 - Tag tests with their acceptance-matrix ID (`// T16`) so §20 coverage is
   mechanically checkable.
 - Uncertainty must retain accounting. Never release a reservation, advance an

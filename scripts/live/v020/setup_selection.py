@@ -27,7 +27,7 @@ def dependencies(selection='all', unified=False):
             engines = {'LMCACHE', 'LMCACHE_SGLANG'}
             models.add('CHAT')
             if key in {'LC18', 'LC12'}:
-                needed.add('CAPYCTL_' + key)
+                needed.add('KEYSTONE_' + key)
         elif key.startswith('EM'):
             engines = {'EM6_VLLM'} if key == 'EM6' else EMBED.copy()
             if key == 'EM9':
@@ -84,7 +84,7 @@ def dependencies(selection='all', unified=False):
                        'ISSUE240': {'VLLM_033'}}[key]
             models.add('CHAT')
             if key in {'ISSUE235', 'ISSUE240'}:
-                needed.add('CAPYCTL_OLD')
+                needed.add('KEYSTONE_OLD')
         if 'LMCACHE' in engines:
             engines.add('VLLM_033')
         if 'LMCACHE_SGLANG' in engines:

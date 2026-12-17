@@ -3,7 +3,7 @@
 
 Runs on the host beside a standalone role started with its own state directory
 (--dir: the inference key is read from <dir>/identity/credentials), or on the
-control host against the run's server (--url, the key from CAPYCTL_API_KEY), or
+control host against the run's server (--url, the key from KEYSTONE_API_KEY), or
 against an engine directly (--url, --no-auth; OT8's SGLang trace levels). The
 key is never printed or recorded, and no credential-shaped response header is
 kept. Each subcommand prints JSON on standard output; `chat` and `load` also
@@ -14,22 +14,22 @@ append one record per request to --out.
          unsampled, or a malformed one (upper, zero-trace, zero-parent,
          version-ff, short, twice: two valid headers); the record keeps the
          trace and span IDs sent, so otel_spans.py can find the request's span
-         by the answer's X-CapyCTL-Request-Id and check its parent. Sentinel
+         by the answer's X-Keystone-Request-Id and check its parent. Sentinel
          options put a marker in the user message, a system prompt, a tool
          definition and a tool call's arguments, cache_salt, X-Request-Id, the
          model name, or a field the engine refuses quoting it (OT3).
   load   N identical streamed chat requests at a fixed concurrency (or for
          --duration seconds), each with its own trace context; per request the
-         router's x-capyctl-timing phases, time to first content and output
+         router's x-keystone-timing phases, time to first content and output
          tokens; a summary with the output tokens per second and per-phase
          percentiles (OT7, OT8).
-  procs  every engine process and CapyCTL role of this user: the tracing
+  procs  every engine process and Keystone role of this user: the tracing
          options on its command line and the tracing variable names in its
          environment (OT1, OT5, OT9, OT10). Values are shown only for the
-         non-secret names CapyCTL renders.
+         non-secret names Keystone renders.
   conns  TCP sockets on the collector's ports with their owning process (ss).
   pkgs   whether an engine environment holds every package a traced engine
-         imports (the launch-time check's list, capyctl-agent
+         imports (the launch-time check's list, keystone-agent
          tracing_install.rs), by its files only; nothing is executed (OT10).
   stamp  follow a log file for a bounded time and record each line matching
          a pattern with the time it appeared (OT7's role log notices).
@@ -57,27 +57,27 @@ LOAD_PROMPT = ("Write a detailed, numbered list of one hundred practical tips fo
                "garden healthy through a dry summer. Keep writing until you are stopped.")
 DECISION_STATE = "I was charged twice for my order last week."
 TOOL_NAME = "lookup_record"
-# The router's per-request phases (crates/capyctl-router/src/timing.rs).
+# The router's per-request phases (crates/keystone-router/src/timing.rs).
 TIMING_PHASES = ("queue_wait_ms", "activation_wait_ms", "selection_ms", "lease_grant_ms", "pre_forward_ms",
                  "upstream_first_byte_ms", "time_to_first_byte_ms", "time_to_first_content_ms",
                  "time_to_last_chunk_ms", "total_ms")
-TIMING_COMMENT = "x-capyctl-timing "
+TIMING_COMMENT = "x-keystone-timing "
 # Response headers kept in a record (never a credential).
-KEPT_HEADERS = ("x-capyctl-request-id", "x-request-id", "x-capyctl-timing", "content-type")
+KEPT_HEADERS = ("x-keystone-request-id", "x-request-id", "x-keystone-timing", "content-type")
 SECRET = re.compile(r"(key|token|secret|password|credential|authorization|cookie)", re.IGNORECASE)
 
 # ADR 0037 §7: the engines' tracing options and the reserved variable names.
 TRACE_FLAGS = ("--otlp-traces-endpoint", "--collect-detailed-traces", "--enable-trace", "--otlp-service-name",
                "--trace-modules")
 TRACE_ENV = re.compile(r"^(OTEL_|SGLANG_TRACE_|SGLANG_OTLP_|TRACEPARENT$|TRACESTATE$)", re.IGNORECASE)
-# The variables CapyCTL renders, whose values are not secret (§7).
+# The variables Keystone renders, whose values are not secret (§7).
 SHOWN_ENV = {"OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "OTEL_SERVICE_NAME", "OTEL_RESOURCE_ATTRIBUTES",
              "SGLANG_TRACE_LEVEL", "SGLANG_TRACE_ASYNC"}
 ENGINE_PROC = re.compile(r"sglang[.]launch_server|sglang_entry|vllm_entry|vllm serve|EngineCore|sglang::|"
                          r"llama-server|VllmWorker")
-ROLE_PROC = re.compile(r"capyctl\S* (?:.* )?start (standalone|host|server)\b")
+ROLE_PROC = re.compile(r"keystone\S* (?:.* )?start (standalone|host|server)\b")
 
-# capyctl-agent tracing_install.rs: what a traced engine imports.
+# keystone-agent tracing_install.rs: what a traced engine imports.
 DISTRIBUTIONS = ("opentelemetry_api", "opentelemetry_sdk", "opentelemetry_proto",
                  "opentelemetry_exporter_otlp_proto_common", "opentelemetry_exporter_otlp_proto_http",
                  "opentelemetry_exporter_otlp_proto_grpc", "requests", "grpcio")
@@ -117,9 +117,9 @@ def api_key(args):
         return None
     if args.dir:
         return credentials(args.dir)["api_key"]
-    key = os.environ.get("CAPYCTL_API_KEY")
+    key = os.environ.get("KEYSTONE_API_KEY")
     if not key:
-        sys.exit("no key: pass --dir <standalone state dir> or set CAPYCTL_API_KEY")
+        sys.exit("no key: pass --dir <standalone state dir> or set KEYSTONE_API_KEY")
     return key
 
 
@@ -279,7 +279,7 @@ def parse_sse(lines):
 
 
 def header_timing(resp):
-    value = resp.getheader("x-capyctl-timing")
+    value = resp.getheader("x-keystone-timing")
     if not value:
         return None
     try:
@@ -301,7 +301,7 @@ def send(args, key, body, path, trace_mode, tracestate=None, x_request_id=None, 
         rec.update(status=None, ok=False, error=f"{type(e).__name__}: {e}"[:300])
         return rec
     rec["status"] = resp.status
-    rec["request_id"] = resp.getheader("x-capyctl-request-id")
+    rec["request_id"] = resp.getheader("x-keystone-request-id")
     rec["x_request_id_echo"] = resp.getheader("x-request-id") is not None
     rec["response_header_names"] = sorted({h.lower() for h, _ in resp.getheaders() if not SECRET.search(h)})
     rec["timing"] = header_timing(resp)
@@ -454,7 +454,7 @@ def tracing_args(argv):
 
 
 def tracing_env(environ):
-    """Tracing variable names in an environment; values only for the names CapyCTL renders."""
+    """Tracing variable names in an environment; values only for the names Keystone renders."""
     out = {}
     for name, value in environ.items():
         if TRACE_ENV.match(name):
@@ -488,7 +488,7 @@ def classify(cmdline):
     if ENGINE_PROC.search(cmdline):
         return "engine"
     if ROLE_PROC.search(cmdline):
-        return "capyctl"
+        return "keystone"
     return None
 
 
@@ -597,7 +597,7 @@ def main():
     for name in ("chat", "load"):
         s = sub.add_parser(name)
         s.add_argument("--dir", help="the standalone role's state directory (its credentials)")
-        s.add_argument("--url", default=os.environ.get("CAPYCTL_INFER_URL", ROUTER))
+        s.add_argument("--url", default=os.environ.get("KEYSTONE_INFER_URL", ROUTER))
         s.add_argument("--no-auth", action="store_true", help="an engine's own port: no Authorization header")
         s.add_argument("--route", required=True)
         s.add_argument("--model", help="the model field when it differs from --route (OT3: an unknown sentinel)")

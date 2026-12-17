@@ -5,7 +5,7 @@
 #   run_row.sh OT10 --no-e0 -- a
 #
 # The row determines the environment: it reads, by files only (otel_probe.py
-# pkgs, the list of capyctl-agent tracing_install.rs), the approved SGLang
+# pkgs, the list of keystone-agent tracing_install.rs), the approved SGLang
 # 0.5.22 and vLLM 0.32.0 environments, then OT_NOSDK_ENV when hosts.local.env
 # names one (an owner-authorized environment of vLLM 0.31.0+ or SGLang 0.5.22+,
 # OT_NOSDK_ENGINE vllm or sglang, relative to the home directory), and takes the
@@ -18,7 +18,7 @@
 #      under a role with engine tracing on, starts with `engine tracing: off
 #      (not_installed)` in status and answers.
 #   c  procs-ot10.json: no tracing option or variable on the engine;
-#      spans-ot10.json: CapyCTL's spans for its requests and no engine span.
+#      spans-ot10.json: Keystone's spans for its requests and no engine span.
 # shellcheck source=scripts/live/matrix/otel_rows.sh
 . "$MATRIX_DIR/otel_rows.sh"
 

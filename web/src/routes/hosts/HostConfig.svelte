@@ -30,11 +30,11 @@
 
 <style>
   .config {
-    font-family: var(--capyctl-font-mono);
+    font-family: var(--keystone-font-mono);
     font-size: 0.875rem;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-    border: 1px solid var(--capyctl-rule);
+    border: 1px solid var(--keystone-rule);
     border-radius: 6px;
     padding: 0.5rem 0.75rem;
   }

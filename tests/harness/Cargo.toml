@@ -5,8 +5,8 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
-capyctl-adapters = { workspace = true }
-capyctl-agent = { workspace = true }
+keystone-adapters = { workspace = true }
+keystone-agent = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true }
 libc = "0.2"
@@ -14,5 +14,5 @@ serde = { workspace = true }
 serde_json = "1"
 
 [dev-dependencies]
-capyctl-testkit = { workspace = true }
+keystone-testkit = { workspace = true }
 tempfile = { workspace = true }

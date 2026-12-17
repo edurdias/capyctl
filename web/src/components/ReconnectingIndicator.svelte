@@ -20,11 +20,11 @@
     align-items: baseline;
     padding: 0.5rem 1rem;
     margin-bottom: 1rem;
-    border: 1px solid var(--capyctl-accent);
+    border: 1px solid var(--keystone-accent);
     border-radius: 6px;
-    background: var(--capyctl-surface);
+    background: var(--keystone-surface);
   }
   strong {
-    color: var(--capyctl-accent-text);
+    color: var(--keystone-accent-text);
   }
 </style>

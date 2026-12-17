@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The 0.1.3 release live checks (B1-B17 of the 0.1.3 live backlog) on one GB10
-# host, through CapyCTL standalone roles of their own, ordered so that one
+# host, through Keystone standalone roles of their own, ordered so that one
 # deployment serves several checks. Modelled on scripts/live/engine-quick-check.sh,
 # whose matrix helpers it uses.
 #
@@ -13,19 +13,19 @@
 #                          engines 8340-8359 (container 8360-8379)
 #   --max-parks N          B4: parks before giving up on the growth stop (6)
 #   --draft-source S       B12 drafter: `hf` (z-lab/Qwen3.8-27B-DFlash2 at its pinned commit,
-#                          downloaded by CapyCTL as model.draft; default) or `local`
+#                          downloaded by Keystone as model.draft; default) or `local`
 #                          (~/drafters/Qwen3.8-27B-DFlash2)
-#   --download-flash-next  B10: let CapyCTL download Qwen3.8-Flash-Next (about 135 GB, plus
+#   --download-flash-next  B10: let Keystone download Qwen3.8-Flash-Next (about 135 GB, plus
 #                          the TensorFold MLX export) into ~/models/sources when no complete
 #                          copy is on the host; they stay there afterwards. Without it B10
 #                          is SKIP unless a complete copy exists.
 #   --container            B17: build an image on the host (ubuntu:24.04 + the binary) and run
 #                          a standalone role as its PID 1. Without it B17 is SKIP.
 #   --out DIR              local results (<main checkout>/target/live/0.1.3-backlog/<run>)
-#   --skip-build           use the CapyCTL binary already built on the host
+#   --skip-build           use the Keystone binary already built on the host
 #   --dry-run              print every step, local and on the host, and contact no host
 #
-# Hosts come from the matrix harness's hosts.local.env ($CAPYCTL_MATRIX_HOSTS_ENV,
+# Hosts come from the matrix harness's hosts.local.env ($KEYSTONE_MATRIX_HOSTS_ENV,
 # else the main checkout's scripts/live/matrix/hosts.local.env); output never
 # names a host. One live session at a time: the host phases refuse to start
 # while any engine runs there.
@@ -73,10 +73,10 @@ ENGINE_PORTS=8340-8359 C_ENGINE_PORTS=8360-8379
 
 # The main checkout (hosts file, output root), also when this is a worktree.
 REPO_MAIN=$(dirname "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)")
-export CAPYCTL_MATRIX_HOSTS_ENV=${CAPYCTL_MATRIX_HOSTS_ENV:-$REPO_MAIN/scripts/live/matrix/hosts.local.env}
-if [ "$DRY" = 1 ] && [ ! -f "$CAPYCTL_MATRIX_HOSTS_ENV" ]; then
-  echo "dry run: $CAPYCTL_MATRIX_HOSTS_ENV missing, using hosts.example.env" >&2
-  export CAPYCTL_MATRIX_HOSTS_ENV=$LIVE_DIR/matrix/hosts.example.env
+export KEYSTONE_MATRIX_HOSTS_ENV=${KEYSTONE_MATRIX_HOSTS_ENV:-$REPO_MAIN/scripts/live/matrix/hosts.local.env}
+if [ "$DRY" = 1 ] && [ ! -f "$KEYSTONE_MATRIX_HOSTS_ENV" ]; then
+  echo "dry run: $KEYSTONE_MATRIX_HOSTS_ENV missing, using hosts.example.env" >&2
+  export KEYSTONE_MATRIX_HOSTS_ENV=$LIVE_DIR/matrix/hosts.example.env
 fi
 export DRY_RUN=$DRY
 
@@ -94,7 +94,7 @@ exec > >(redact) 2>&1
 # session at a time). The run's work directory has a short path: deep parking's
 # observation socket lives under the state directory, and a Unix socket path
 # has a 107-byte limit.
-export CAPYCTL_REMOTE_TREE=${CAPYCTL_REMOTE_TREE:-$REMOTE_HOME/capyctl-0.1.3-live}
+export KEYSTONE_REMOTE_TREE=${KEYSTONE_REMOTE_TREE:-$REMOTE_HOME/keystone-0.1.3-live}
 RID=$(date +%m%d%H%M)
 RUN_ID=$(date +%F-%H%M)-release-checks
 OUT=${OUT:-$REPO_MAIN/target/live/0.1.3-backlog/$RUN_ID}
@@ -102,8 +102,8 @@ WORK=$REMOTE_HOME/c13/$RID
 step() { printf '\n== %s\n' "$*"; }
 
 step "0.1.3 release checks ($ONLY), host $HOST_CODE -> $OUT"
-echo "capyctl $(git -C "$REPO" rev-parse --short HEAD) from $REPO; origin/main is $(git -C "$REPO" rev-parse --short origin/main 2>/dev/null || echo unknown)"
-echo "host work directory ~/${WORK#"$REMOTE_HOME"/} (state directories s1-s5 inside), tree ~/${CAPYCTL_REMOTE_TREE#"$REMOTE_HOME"/}"
+echo "keystone $(git -C "$REPO" rev-parse --short HEAD) from $REPO; origin/main is $(git -C "$REPO" rev-parse --short origin/main 2>/dev/null || echo unknown)"
+echo "host work directory ~/${WORK#"$REMOTE_HOME"/} (state directories s1-s5 inside), tree ~/${KEYSTONE_REMOTE_TREE#"$REMOTE_HOME"/}"
 EST=$(mktemp)
 bash "$RC/remote.sh" estimate >"$EST"
 total=$([ "$SKIP_BUILD" = 1 ] && echo 0 || echo 20)
@@ -123,12 +123,12 @@ done <"$EST"
 echo "  total about $((total + 5)) minutes, cleanup included"
 [ "$DRY" = 1 ] || mkdir -p "$OUT"
 
-# 1. CapyCTL from this checkout, built on the host.
+# 1. Keystone from this checkout, built on the host.
 if [ "$SKIP_BUILD" = 1 ]; then
-  rsh "$HOST" "test -x $CAPYCTL_REMOTE_TREE/target/release/capyctl" || die "no binary on host $HOST_CODE; drop --skip-build"
+  rsh "$HOST" "test -x $KEYSTONE_REMOTE_TREE/target/release/keystone" || die "no binary on host $HOST_CODE; drop --skip-build"
   COMMIT=$(git -C "$REPO" rev-parse HEAD)
 else
-  step "build CapyCTL $(git -C "$REPO" rev-parse --short HEAD) on host $HOST_CODE"
+  step "build Keystone $(git -C "$REPO" rev-parse --short HEAD) on host $HOST_CODE"
   "$LIVE_DIR/matrix/sync.sh" snapshot
   "$LIVE_DIR/matrix/sync.sh" push "$HOST"
   "$LIVE_DIR/matrix/sync.sh" build "$HOST"
@@ -142,7 +142,7 @@ ENVFILE=$(mktemp)
   printf '%s=%q\n' PORT "$PORT" MPORT "$MPORT" ENGINE_PORTS "$ENGINE_PORTS" HTTP_PORT "$HTTP_PORT" \
     CPORT "$CPORT" C_ENGINE_PORTS "$C_ENGINE_PORTS" ONLY "$ONLY" DOWNLOAD_FLASH_NEXT "$DOWNLOAD_FLASH_NEXT" \
     CONTAINER "$CONTAINER" DRAFT_SOURCE "$DRAFT_SOURCE" MAX_PARKS "$MAX_PARKS" RID "$RID" \
-    CAPYCTL_COMMIT "$COMMIT" CAPYCTL_BIN "$CAPYCTL_REMOTE_TREE/target/release/capyctl"
+    KEYSTONE_COMMIT "$COMMIT" KEYSTONE_BIN "$KEYSTONE_REMOTE_TREE/target/release/keystone"
 } >"$ENVFILE"
 rsh "$HOST" "rm -rf $WORK && mkdir -m 700 -p $WORK"
 x rsync -rlpz --chmod=Dgo-w,Fgo-w "$RC/remote.sh" "$RC/rc.py" "$HOST:$WORK/"
@@ -155,7 +155,7 @@ if [ "$DRY" = 1 ]; then
   log_cmd "$HOST" "cd $WORK && WORK=$WORK setsid nohup bash remote.sh run >run.log 2>&1 </dev/null &"
   PLANDIR=$(mktemp -d)
   cp "$RC/remote.sh" "$RC/rc.py" "$PLANDIR/"
-  sed -e "s#^CAPYCTL_BIN=.*#CAPYCTL_BIN=capyctl#" "$ENVFILE" >"$PLANDIR/rc.env"
+  sed -e "s#^KEYSTONE_BIN=.*#KEYSTONE_BIN=keystone#" "$ENVFILE" >"$PLANDIR/rc.env"
   WORK=$PLANDIR bash "$PLANDIR/remote.sh" plan | sed -e "s#$PLANDIR#~/c13/$RID#g"
   rm -rf "$PLANDIR"
   rc=0
@@ -199,7 +199,7 @@ else
   python3 -c 'import json, sys
 v = sys.argv[2:]
 json.dump(dict(zip(v[0::2], v[1::2])), open(sys.argv[1], "w"), indent=1)' "$OUT/settings.json" \
-    date "$(date +%F)" capyctl_commit "$COMMIT" checks "$ONLY" host "host-$HOST_CODE" port "$PORT" \
+    date "$(date +%F)" keystone_commit "$COMMIT" checks "$ONLY" host "host-$HOST_CODE" port "$PORT" \
     max_parks "$MAX_PARKS" draft_source "$DRAFT_SOURCE" download_flash_next "$DOWNLOAD_FLASH_NEXT" \
     container "$CONTAINER" command "${CMDLINE% }"
   python3 "$RC/rc.py" verdict "$OUT/raw/results.tsv" "$OUT/estimates.tsv" "$OUT/verdict.md" --settings "$OUT/settings.json"

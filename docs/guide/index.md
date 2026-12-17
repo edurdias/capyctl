@@ -1,6 +1,6 @@
-# CapyCTL documentation
+# Keystone documentation
 
-CapyCTL runs vLLM, SGLang, TensorFold and llama.cpp models on GPU machines you own,
+Keystone runs vLLM, SGLang, TensorFold and llama.cpp models on GPU machines you own,
 and any other inference server as a [custom engine](engines.md#custom-engines). It
 parks the models nobody is using, which frees their GPU memory, and wakes the
 one a request asks for. Clients use one OpenAI-compatible endpoint, on your
@@ -10,7 +10,7 @@ Start here:
 
 1. [How it works](how-it-works.md): one picture of the parts, and what parks
    and wakes mean.
-2. [Install](install.md) CapyCTL with one command.
+2. [Install](install.md) Keystone with one command.
 3. [Run on one machine](one-machine.md): add an engine, start, deploy, send a
    request.
 4. [Run on several machines](several-machines.md): one server, several GPU
@@ -33,8 +33,8 @@ Tasks:
 - [How requests wait and models switch](parking.md#how-requests-wait-and-models-switch):
   two apps, two models, one GPU.
 - [The web UI](web-ui.md): watch and run your setup from a browser on your
-  desktop or phone; sign in with `capyctl open ui`.
-- [Driving CapyCTL from a controller](controller.md): the management API
+  desktop or phone; sign in with `keystone open ui`.
+- [Driving Keystone from a controller](controller.md): the management API
   from a program: create, start, watch, retry.
 - [Desktop integrations](desktop.md): a scoped, revocable grant that gives a
   panel or local automation status and limited controls without the
@@ -50,8 +50,8 @@ Reference: [CLI](/docs/reference/cli/), [configuration files](configuration.md),
 
 What changed in the latest release: [release notes for 0.4.0](../operations/release-notes-0.4.0.md).
 
-CapyCTL 0.3.0 can [prepare an engine after explicit confirmation](engines.md#prepare-an-engine).
+Keystone 0.3.0 can [prepare an engine after explicit confirmation](engines.md#prepare-an-engine).
 Manual vLLM, SGLang or TensorFold installations, llama.cpp builds and other servers
-still work; [Install an engine](install-engines.md) shows how. CapyCTL never
+still work; [Install an engine](install-engines.md) shows how. Keystone never
 changes GPU drivers, CUDA or system packages. Models come from a directory on
 your machine or from Hugging Face.

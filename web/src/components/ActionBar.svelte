@@ -218,7 +218,7 @@
 >
   <p>
     {#if confirmStop}
-      CapyCTL stops the model, waits until it has stopped, then deletes it.
+      Keystone stops the model, waits until it has stopped, then deletes it.
     {:else}
       The model and its route are removed.
     {/if}
@@ -228,7 +228,7 @@
 
 <style>
   .buttons, .follow-up { display: flex; align-items: flex-start; gap: 0.5rem; }
-  .danger { color: var(--capyctl-danger); }
+  .danger { color: var(--keystone-danger); }
   .busy, .changed { margin: 0.5rem 0; font-size: 0.8125rem; }
   .follow-up { margin-top: 0.5rem; flex-wrap: wrap; }
   .spinner { display: inline-block; width: 0.75rem; height: 0.75rem; margin-right: 0.375rem; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin 0.8s linear infinite; }

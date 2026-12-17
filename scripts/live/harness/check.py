@@ -113,7 +113,7 @@ def opencode_reply(output):
 
 def prompt(harness, binary, model, nonce, env, work, evidence, secret):
     if harness == 'opencode':
-        output = run([binary, 'run', '--pure', '--format', 'json', '-m', 'capyctl/' + model,
+        output = run([binary, 'run', '--pure', '--format', 'json', '-m', 'keystone/' + model,
                       'Reply with exactly this token and nothing else: ' + nonce],
                      env, work, timeout=180, evidence=evidence/'prompt', secret=secret)
         try:
@@ -123,8 +123,8 @@ def prompt(harness, binary, model, nonce, env, work, evidence, secret):
     else:
         # In text mode Pi 0.84.4 can exit zero with empty stdout/stderr on HTTP
         # errors. Its documented JSON message_end contains the authoritative reply.
-        selector = (['--mode', 'json', '--provider', 'capyctl', '--model', model]
-                    if harness == 'pi' else ['--model', 'capyctl/'+model])
+        selector = (['--mode', 'json', '--provider', 'keystone', '--model', model]
+                    if harness == 'pi' else ['--model', 'keystone/'+model])
         output = run([binary, '-p', *selector, '--offline', '--no-session', '--no-tools',
                       '--no-context-files', '--thinking', 'off', '--system-prompt',
                       'Answer the user in plain text.', 'Reply with exactly this token and nothing else: '+nonce],
@@ -188,18 +188,18 @@ def engine_evidence(deployment, status, effective, inventory):
 def check(args):
     require(os.geteuid() != 0, 'Run as the unprivileged harness user.')
     os.umask(0o022)
-    capy = str(args.capyctl.resolve(strict=True))
+    capy = str(args.keystone.resolve(strict=True))
     binary = str(args.binary.resolve(strict=True))
     endpoint = args.endpoint.rstrip('/')
     # Keep a descriptor for precisely this log, starting at the current end.
     log = args.request_log.open('rb')
     log.seek(0, 2)
     original_home = Path.home()
-    evidence = Path(tempfile.mkdtemp(prefix=f'capyctl-{args.harness}-evidence-',
+    evidence = Path(tempfile.mkdtemp(prefix=f'keystone-{args.harness}-evidence-',
                                      dir=args.evidence_dir or args.request_log.absolute().parent))
     print(f'Private harness evidence: {evidence}', file=sys.stderr)
-    work = Path(tempfile.mkdtemp(prefix='.capyctl-harness-check-', dir=original_home))
-    env = {k:v for k,v in os.environ.items() if k in ('PATH', 'LANG', 'LC_ALL', 'TERM', 'CAPYCTL_MANAGEMENT_ADDR', 'SSL_CERT_FILE', 'SSL_CERT_DIR')}
+    work = Path(tempfile.mkdtemp(prefix='.keystone-harness-check-', dir=original_home))
+    env = {k:v for k,v in os.environ.items() if k in ('PATH', 'LANG', 'LC_ALL', 'TERM', 'KEYSTONE_MANAGEMENT_ADDR', 'SSL_CERT_FILE', 'SSL_CERT_DIR')}
     env.update(HOME=str(work), XDG_CONFIG_HOME=str(work/'config'), XDG_DATA_HOME=str(work/'data'),
                XDG_STATE_HOME=str(work/'state'), XDG_CACHE_HOME=str(work/'cache'),
                PI_CODING_AGENT_DIR=str(work/'agent'), OPENCODE_CONFIG_DIR=str(work/'agent'), NO_COLOR='1')
@@ -251,9 +251,9 @@ def check(args):
         saved = models.read_bytes()
         config = json.loads(saved)
         if args.harness == 'opencode':
-            config['provider']['capyctl']['options']['headers'] = {'X-Request-Id':nonce}
+            config['provider']['keystone']['options']['headers'] = {'X-Request-Id':nonce}
         else:
-            config['providers']['capyctl']['headers'] = {'X-Request-Id':nonce}
+            config['providers']['keystone']['headers'] = {'X-Request-Id':nonce}
         models.write_text(json.dumps(config))
         prompt(args.harness, binary, args.model, nonce, env, work, evidence, secret)
         matched = None
@@ -271,8 +271,8 @@ def check(args):
             except (UnicodeError, ValueError):
                 continue
             if isinstance(event, dict) and event.get('event') == 'router_selection' and event.get('caller_request_id') == nonce:
-                require(event.get('deployment') == deployment and event.get('chosen') is not None, 'CapyCTL did not select the registered route’s deployment.')
-                matched = event.get('capyctl_request_id')
+                require(event.get('deployment') == deployment and event.get('chosen') is not None, 'Keystone did not select the registered route’s deployment.')
+                matched = event.get('keystone_request_id')
         require(isinstance(matched,str) and matched, 'No matching request in the role log. Enable JSON router-selection logging.')
     finally:
         log.close()
@@ -295,14 +295,14 @@ def check(args):
     except urllib.error.HTTPError as err:
         require(err.code == 401, 'The original role did not reject the old key with 401.')
     print(json.dumps({'harness':args.harness,'harness_version':version, **engine,
-                      'model':args.model,'deployment_id':deployment,'capyctl_request_id':matched,
+                      'model':args.model,'deployment_id':deployment,'keystone_request_id':matched,
                       'revoked_key_refused':True,'unrelated_settings_restored':True}))
 
 
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('harness', choices=['pi','omp','opencode'])
-    for name in ('binary','capyctl','state-dir','request-log'):
+    for name in ('binary','keystone','state-dir','request-log'):
         p.add_argument('--'+name, required=True, type=Path)
     p.add_argument('--config', type=Path)
     p.add_argument('--evidence-dir', type=Path, help='Parent for a fresh 0700 directory of redacted harness stdout, stderr and exit statuses (default: beside the request log).')

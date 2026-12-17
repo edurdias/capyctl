@@ -1,11 +1,11 @@
 # Add an engine
 
-CapyCTL runs the vLLM, SGLang, TensorFold or llama.cpp you already have.
+Keystone runs the vLLM, SGLang, TensorFold or llama.cpp you already have.
 It can prepare an explicitly confirmed engine in your user-owned installation
 root, as described below. For manual installation, see
 [Install an engine](install-engines.md). An executable outside those built-in
 launch or API contracts can run as a [custom engine](#custom-engines).
-You register each installation once per machine; CapyCTL calls it an engine
+You register each installation once per machine; Keystone calls it an engine
 profile, and a deployment names the profile in `engine`.
 
 ## Prepare an engine
@@ -17,8 +17,8 @@ an [installation file](#the-installation-file), a closed YAML document usually
 named `engine.yaml`:
 
 ```bash
-capyctl engine install --file engine.yaml
-capyctl engine install --file engine.yaml --host HOST --format json
+keystone engine install --file engine.yaml
+keystone engine install --file engine.yaml --host HOST --format json
 ```
 
 [Walk through an installation](#walk-through-an-installation) shows each step
@@ -28,13 +28,13 @@ The plan shows the operation ID and digest, destination, origins, commands,
 patches, limits and unknown downloads or hashes. Preview runs no engine code,
 version check, metadata hook or installer. It does retain verified input data
 on the selected host. No system packages, drivers or CUDA toolkits are installed.
-Missing prerequisites need your attention outside CapyCTL.
+Missing prerequisites need your attention outside Keystone.
 
 The executing role takes the Python version, its interpreter and the tool
 directories from its flags (`--install-python-version`,
 `--install-python-executable`, `--install-tool-directories`), else from
-`CAPYCTL_INSTALL_PYTHON_VERSION`, `CAPYCTL_INSTALL_PYTHON_EXECUTABLE` and
-`CAPYCTL_INSTALL_TOOL_DIRECTORIES`, else from `engine_install` in its
+`KEYSTONE_INSTALL_PYTHON_VERSION`, `KEYSTONE_INSTALL_PYTHON_EXECUTABLE` and
+`KEYSTONE_INSTALL_TOOL_DIRECTORIES`, else from `engine_install` in its
 document. It checks them at each installation request, not at role startup.
 Supply both the exact Python version and its absolute executable path, or
 neither; the flag and the variable list tool directories with the platform's
@@ -44,14 +44,14 @@ The [configuration reference](../operations/configuration.md#installation-jobs)
 lists them.
 
 Standard mode is the lighter default. The description's build code runs as your
-host user and can access your files and CapyCTL's own role credentials, and fetch
+host user and can access your files and Keystone's own role credentials, and fetch
 from anywhere. A virtual environment is not a sandbox. Package indexes are
 address-screened first, but pip's later DNS, redirects and index links are not
 pinned to those checked addresses. Strict mode is optional and requires a complete
 lock, enforced limits and offline confinement.
 
 The installer always has a wall-clock deadline, at most one hour. The
-parallelism settings CapyCTL passes to a build allow at most two jobs. Memory
+parallelism settings Keystone passes to a build allow at most two jobs. Memory
 is capped only where the role has delegated cgroup-v2 controls; without them
 that two-job limit is the only bound, and a build can exhaust host memory. See
 [Enforced memory limits](#enforced-memory-limits) for what the role needs and
@@ -68,7 +68,7 @@ Copy the complete `sha256:…` digest from that preview verbatim, then answer th
 terminal confirmation. The bare 64-character lowercase hash is also accepted:
 
 ```bash
-capyctl engine install --file engine.yaml --confirm DIGEST
+keystone engine install --file engine.yaml --confirm DIGEST
 ```
 
 For automation, add `--yes`; it still requires `--confirm DIGEST`. The command
@@ -86,9 +86,9 @@ cancellation of an operation that never started durably abandons that preview.
 If that happens, request and confirm a new one.
 
 ```bash
-capyctl engine install status OPERATION
-capyctl engine install cancel OPERATION
-capyctl engine installs
+keystone engine install status OPERATION
+keystone engine install cancel OPERATION
+keystone engine installs
 ```
 
 Add the same `--host HOST` for a remote job. Every command has text output by
@@ -116,8 +116,8 @@ The reverse is not enforced: a model start is not held back by a running
 installer. On a small machine, do not start a model during installation or run
 cold builds together on the same memory pool.
 
-After success, status prints the exact `capyctl engine add PATH --name NAME`
-command. CapyCTL does not run it. Registration still measures the installed
+After success, status prints the exact `keystone engine add PATH --name NAME`
+command. Keystone does not run it. Registration still measures the installed
 fingerprint, checks the engine, and requires individually selected option,
 external-path, environment and remote-code approvals when a deployment needs
 them. The receipt is provenance, not qualification or permission. Manual
@@ -142,8 +142,8 @@ To remove a managed installation, preview its receipt-owned files and confirm
 the new uninstall digest:
 
 ```bash
-capyctl engine uninstall INSTALL_ID
-capyctl engine uninstall INSTALL_ID --confirm DIGEST
+keystone engine uninstall INSTALL_ID
+keystone engine uninstall INSTALL_ID --confirm DIGEST
 ```
 
 The preview shows how many entries will be removed, their total apparent bytes,
@@ -154,7 +154,7 @@ when one exists. Confirmation checks the inventory again, without rehashing
 installed payloads. If the inventory changed, review a new preview.
 The walk stays on the installation's filesystem. If removal stops partway
 through, run the same preview again, review the remaining entries and confirm
-the new digest. CapyCTL keeps the disk charge until it verifies removal.
+the new digest. Keystone keeps the disk charge until it verifies removal.
 
 Uninstall refuses registered profiles, active or uncertain processes and retained
 deployment bindings that use the result. It never removes a manually installed
@@ -166,7 +166,7 @@ register a new name, and explicitly revise deployments; no approvals are copied.
 The file describes one installation: which engine, where it comes from, how it
 is built and within which limits. It is closed. An unknown or repeated field is
 refused, and so is a version range, a branch name or a shortened commit. It has
-no script hooks: CapyCTL derives every command from the fields and shows them
+no script hooks: Keystone derives every command from the fields and shows them
 in the preview. The file is at most 1 MiB.
 
 This one installs the published vLLM 0.35.0 wheel from PyPI in standard mode:
@@ -210,8 +210,8 @@ on a private, loopback or link-local address is refused.
 | `git` | URL | yes | The repository. |
 | `commit` | string | yes | The full 40-character lowercase commit. A tag, branch or short hash is refused. |
 | `subdirectory` | path | no | The directory inside the checkout that holds the project to build. |
-| `tree_sha256` | string | no | SHA-256 of CapyCTL's own listing of the checked-out files, not a Git tree ID. A mismatch fails the job with `source_tree_hash_mismatch`. |
-| `submodules` | list | no (default none) | Nested checkouts, at most 128. Each states `path` (relative to the checkout), `git` and a full `commit`. CapyCTL never reads `.gitmodules`: a submodule you do not list is not fetched. |
+| `tree_sha256` | string | no | SHA-256 of Keystone's own listing of the checked-out files, not a Git tree ID. A mismatch fails the job with `source_tree_hash_mismatch`. |
+| `submodules` | list | no (default none) | Nested checkouts, at most 128. Each states `path` (relative to the checkout), `git` and a full `commit`. Keystone never reads `.gitmodules`: a submodule you do not list is not fetched. |
 
 `package`, and each entry of `build.packages`:
 
@@ -332,7 +332,7 @@ confinement test passed once, as recorded under
 #### Archives
 
 `native_archive` unpacks `archive` into the installation. A locked interpreter
-or tool is an archive too. CapyCTL accepts a POSIX tar file, plain or
+or tool is an archive too. Keystone accepts a POSIX tar file, plain or
 gzip-compressed (`.tar.gz`), that holds only regular files and directories.
 Links, special files and unsafe paths are refused. Expansion is limited, and
 a gzip file may not expand beyond 64 times its size. `native_archive` takes no
@@ -363,7 +363,7 @@ The preview's `memory_enforcement` says which case applies on the role:
 `cgroup_v2` or `bounded_parallelism_only`.
 
 For `cgroup_v2` the role must run where it can create child cgroups with
-limits. CapyCTL looks at the role's own cgroup, and at its parent when the
+limits. Keystone looks at the role's own cgroup, and at its parent when the
 role sits in a leaf subgroup of a delegated unit. It does not step from a
 unit up into a slice. The cgroup it uses must:
 
@@ -371,12 +371,12 @@ unit up into a slice. The cgroup it uses must:
 - list `memory`, `cpu` and `pids` in its `cgroup.subtree_control`;
 - have `cgroup.kill` and `memory.swap.max`.
 
-CapyCTL does not enable controllers itself. A systemd unit with `Delegate=yes`
+Keystone does not enable controllers itself. A systemd unit with `Delegate=yes`
 and `DelegateSubgroup=` is one layout it recognizes. This guide gives no unit
 file; check the result with a preview on the role instead:
 
 ```bash
-capyctl engine install --file engine.yaml --format json | jq .memory_enforcement
+keystone engine install --file engine.yaml --format json | jq .memory_enforcement
 ```
 
 With delegation, each job runs in its own child cgroup with the plan's memory,
@@ -416,13 +416,13 @@ with a discrete GPU. `jq` picks fields out of the JSON output. Without
 exact interpreter that `python.version` names. The role does not search for
 one. Start it with both facts, naming your own interpreter. The environment
 is one way; `--install-python-version` and `--install-python-executable` on
-`capyctl start standalone`, or `engine_install.python` in the role document,
+`keystone start standalone`, or `engine_install.python` in the role document,
 are the others:
 
 ```bash
-export CAPYCTL_INSTALL_PYTHON_VERSION=3.12.13
-export CAPYCTL_INSTALL_PYTHON_EXECUTABLE=$HOME/.local/share/uv/python/cpython-3.12.13-linux-x86_64-gnu/bin/python3.12
-capyctl start standalone
+export KEYSTONE_INSTALL_PYTHON_VERSION=3.12.13
+export KEYSTONE_INSTALL_PYTHON_EXECUTABLE=$HOME/.local/share/uv/python/cpython-3.12.13-linux-x86_64-gnu/bin/python3.12
+keystone start standalone
 ```
 
 A role started without them refuses the preview of a `python_wheel` file,
@@ -443,7 +443,7 @@ the role's cgroup. With `--host HOST` it is the ordinary preview on that host.
 For the vLLM file [above](#the-installation-file), saved as `engine.yaml`:
 
 ```bash
-capyctl engine install --file engine.yaml --preview --format json \
+keystone engine install --file engine.yaml --preview --format json \
   | jq '{operation, digest, mode, destination, memory_enforcement, network_during_build, limits, downloads}'
 ```
 
@@ -452,7 +452,7 @@ capyctl engine install --file engine.yaml --preview --format json \
   "operation": "01M9EAZG3MP53BXNSCSYCXS2KR",
   "digest": "852c6de43935cdcfa5dd5b3de0e2df230a411b8ad11a991bc94802d780b0503b",
   "mode": "standard",
-  "destination": "/home/me/.local/share/capyctl/engine-installs/01M9EAZG3MP53BXNSCSYCXS2KR",
+  "destination": "/home/me/.local/share/keystone/engine-installs/01M9EAZG3MP53BXNSCSYCXS2KR",
   "memory_enforcement": "bounded_parallelism_only",
   "network_during_build": true,
   "limits": {
@@ -466,7 +466,7 @@ capyctl engine install --file engine.yaml --preview --format json \
   "downloads": [
     {
       "bytes": null,
-      "destination": "/home/me/.local/share/capyctl/engine-installs/01M9EAZG3MP53BXNSCSYCXS2KR/downloads/vllm",
+      "destination": "/home/me/.local/share/keystone/engine-installs/01M9EAZG3MP53BXNSCSYCXS2KR/downloads/vllm",
       "expected_sha256": null,
       "hash_status": "no hash available",
       "identity": "vllm==0.35.0 (index pypi)",
@@ -479,16 +479,16 @@ capyctl engine install --file engine.yaml --preview --format json \
 The plan also lists the commands the job would run and its warnings:
 
 ```bash
-capyctl engine install --file engine.yaml --preview --format json | jq -r '.invocations[].argv | join(" ")'
+keystone engine install --file engine.yaml --preview --format json | jq -r '.invocations[].argv | join(" ")'
 ```
 
 ```text
-/home/me/.local/share/uv/python/cpython-3.12.13-linux-x86_64-gnu/bin/python3.12 -B -m venv /home/me/.local/share/capyctl/engine-installs/01M9EAZG3MP53BXNSCSYCXS2KR/venv
-/home/me/.local/share/capyctl/engine-installs/01M9EAZG3MP53BXNSCSYCXS2KR/venv/bin/python -m pip --isolated install --index-url https://pypi.org/simple vllm==0.35.0 --disable-pip-version-check --report /home/me/.local/share/capyctl/engine-installs/01M9EAZG3MP53BXNSCSYCXS2KR/reports/1.json
+/home/me/.local/share/uv/python/cpython-3.12.13-linux-x86_64-gnu/bin/python3.12 -B -m venv /home/me/.local/share/keystone/engine-installs/01M9EAZG3MP53BXNSCSYCXS2KR/venv
+/home/me/.local/share/keystone/engine-installs/01M9EAZG3MP53BXNSCSYCXS2KR/venv/bin/python -m pip --isolated install --index-url https://pypi.org/simple vllm==0.35.0 --disable-pip-version-check --report /home/me/.local/share/keystone/engine-installs/01M9EAZG3MP53BXNSCSYCXS2KR/reports/1.json
 ```
 
 ```bash
-capyctl engine install --file engine.yaml --preview --format json | jq -r '.warnings[]'
+keystone engine install --file engine.yaml --preview --format json | jq -r '.warnings[]'
 ```
 
 ```text
@@ -496,7 +496,7 @@ Pins and hashes do not establish trust, reproducibility, qualification or readin
 Bounded parallelism only: no enforced memory ceiling; the build may exhaust host memory.
 Without cgroups, standard-mode processes can escape process-group tracking (for example via setsid); surviving escaped processes cannot be proven absent or safely reclaimed by the worker.
 Standard mode runs upstream build code as the user with filesystem and network access; transitive/build-time downloads, sizes and hashes may be unknown until installation. Index-provided hashes must be checked; otherwise record an observed hash.
-Standard mode upstream code can fetch from elsewhere and read the host user's files and CapyCTL role credentials.
+Standard mode upstream code can fetch from elsewhere and read the host user's files and Keystone role credentials.
 Package indexes receive only prechecks; subsequent pip DNS, redirect and index-link traffic is not address-pinned.
 ```
 
@@ -508,7 +508,7 @@ interpreter, saved as `engine.yaml` in another directory and previewed on the
 same role:
 
 ```bash
-capyctl engine install --file engine.yaml --format json \
+keystone engine install --file engine.yaml --format json \
   | jq '{operation_id, digest, mode, destination, memory_enforcement, downloads}'
 ```
 
@@ -517,12 +517,12 @@ capyctl engine install --file engine.yaml --format json \
   "operation_id": "01M9EAZN2GN7TBTKC0XTX1RSJF",
   "digest": "sha256:19807808fb0d2d543ae8c96eca62f8aae88eaa0dfb16fe41408491db9cf22884",
   "mode": "standard",
-  "destination": "/home/me/.local/share/capyctl/engine-installs/01M9EAZN2GN7TBTKC0XTX1RSJF",
+  "destination": "/home/me/.local/share/keystone/engine-installs/01M9EAZN2GN7TBTKC0XTX1RSJF",
   "memory_enforcement": "bounded_parallelism_only",
   "downloads": [
     {
       "bytes": null,
-      "destination": "/home/me/.local/share/capyctl/engine-installs/01M9EAZN2GN7TBTKC0XTX1RSJF/downloads/source.bundle",
+      "destination": "/home/me/.local/share/keystone/engine-installs/01M9EAZN2GN7TBTKC0XTX1RSJF/downloads/source.bundle",
       "expected_sha256": null,
       "hash_status": "no hash available",
       "identity": "171527522610996f5f0acf12334e185156ca8f44",
@@ -539,10 +539,10 @@ command and each warning. Keep the operation ID.
 same unchanged file:
 
 ```bash
-capyctl engine install --file engine.yaml --confirm sha256:19807808fb0d2d543ae8c96eca62f8aae88eaa0dfb16fe41408491db9cf22884
+keystone engine install --file engine.yaml --confirm sha256:19807808fb0d2d543ae8c96eca62f8aae88eaa0dfb16fe41408491db9cf22884
 ```
 
-On a terminal, CapyCTL repeats the standard-mode warning and asks you to type
+On a terminal, Keystone repeats the standard-mode warning and asks you to type
 the engine name from the file (`llamacpp` here, `vllm` for the first file).
 Any other answer is `declined` and nothing starts. `--yes` skips the question
 and still needs `--confirm`. Without a terminal and without `--yes` the
@@ -552,7 +552,7 @@ accepted the job, not when the build ends.
 **5. Follow the job.** Ask for the same operation as often as you like:
 
 ```bash
-capyctl engine install status 01M9EAZN2GN7TBTKC0XTX1RSJF
+keystone engine install status 01M9EAZN2GN7TBTKC0XTX1RSJF
 ```
 
 `state` goes from `planned` through `downloading` and `building` to
@@ -567,7 +567,7 @@ registration command. The 2026-12-09 installation recorded 201 packages and
 confirmed:
 
 ```bash
-capyctl engine install cancel 01M9EAZN2GN7TBTKC0XTX1RSJF --format json \
+keystone engine install cancel 01M9EAZN2GN7TBTKC0XTX1RSJF --format json \
   | jq '{operation_id, state, error, charged, disk_bytes, uninstall_pending}'
 ```
 
@@ -592,7 +592,7 @@ checked live.
 **7. List installations.**
 
 ```bash
-capyctl engine installs --format json | jq '{installations, next_operation_id}'
+keystone engine installs --format json | jq '{installations, next_operation_id}'
 ```
 
 ```json
@@ -607,7 +607,7 @@ was not confirmed, or was cancelled first, is not listed. Each confirmed job
 has a record there with the fields its status shows.
 
 **8. Register the engine.** Status of an `installed` job prints the command,
-in the form `capyctl engine add PATH --name NAME`. The path is the `venv`
+in the form `keystone engine add PATH --name NAME`. The path is the `venv`
 directory inside the destination for `python_wheel`, and `prefix` for the
 other backends. The suggested name is `engine-` and the operation ID in lower
 case. It is a suggestion; the 2026-12-09 check registered its installation as
@@ -620,9 +620,9 @@ check went on to serve a chat completion from the installed engine.
 first, then preview the removal and confirm the digest it prints:
 
 ```bash
-capyctl engine remove NAME
-capyctl engine uninstall INSTALL_ID
-capyctl engine uninstall INSTALL_ID --confirm DIGEST
+keystone engine remove NAME
+keystone engine uninstall INSTALL_ID
+keystone engine uninstall INSTALL_ID --confirm DIGEST
 ```
 
 The preview states `entry_count`, `total_bytes`, `top_level_directories`,
@@ -645,8 +645,8 @@ host, with the same installation ID. The preview lists what is left; confirm
 its new digest, not the earlier one.
 
 ```bash
-capyctl engine uninstall INSTALL_ID
-capyctl engine uninstall INSTALL_ID --confirm NEW_DIGEST
+keystone engine uninstall INSTALL_ID
+keystone engine uninstall INSTALL_ID --confirm NEW_DIGEST
 ```
 
 The release notes record no live check of an interrupted removal.
@@ -656,8 +656,8 @@ The release notes record no live check of an interrupted removal.
 Read the failed operation rather than confirming it again:
 
 ```bash
-capyctl engine install status OPERATION
-capyctl engine install status OPERATION --format json
+keystone engine install status OPERATION
+keystone engine install status OPERATION --format json
 ```
 
 Status includes the last command's phase, program name and exit code or signal
@@ -680,7 +680,7 @@ their journals or clear their charges by hand.
 ## Find your installations
 
 ```bash
-capyctl engine detect
+keystone engine detect
 ```
 
 ```text
@@ -699,7 +699,7 @@ directory. Add `--path <dir>` to search somewhere else.
 Name the environment directory, its `bin/vllm` or its `bin/python3`:
 
 ```bash
-capyctl engine add ~/venvs/vllm
+keystone engine add ~/venvs/vllm
 ```
 
 ```text
@@ -708,18 +708,18 @@ Registered vllm (vllm 0.31.0)
   Executable     /home/me/venvs/vllm/bin/vllm
   Deep park      enabled
   CUDA           /usr/local/cuda
-  Engines file   /home/me/.config/capyctl/engines.yaml (revision 1)
-  Published      when capyctl starts
-saved to /home/me/.config/capyctl/engines.yaml (revision 1); start capyctl (`capyctl start standalone`) to use it
-no capyctl answered on /home/me/.local/state/capyctl/control.sock; if it is already running with another --state-dir or --config, restart it to publish this profile, and pass the same option to `capyctl engine`
+  Engines file   /home/me/.config/keystone/engines.yaml (revision 1)
+  Published      when keystone starts
+saved to /home/me/.config/keystone/engines.yaml (revision 1); start keystone (`keystone start standalone`) to use it
+no keystone answered on /home/me/.local/state/keystone/control.sock; if it is already running with another --state-dir or --config, restart it to publish this profile, and pass the same option to `keystone engine`
 ```
 
-The profile is named after the engine: `vllm` or `sglang`. CapyCTL runs the
+The profile is named after the engine: `vllm` or `sglang`. Keystone runs the
 engine once to check its version and whether it supports parking, and records
 the CUDA toolkit it finds for the engine's kernel builds.
 
 SGLang must be installed as a regular package in the environment's
-`site-packages`. CapyCTL starts it with the `.pth` files there left unrun, so
+`site-packages`. Keystone starts it with the `.pth` files there left unrun, so
 an editable install (`pip install -e`, as in the official `lmsysorg/sglang`
 image) cannot load, and `engine add` refuses it before running anything:
 `installation_unsupported:editable`, exit 17. Standalone refuses each launch of
@@ -729,8 +729,8 @@ a 0.2.0 server. Toward an older server the engine starts and fails at once with
 `engine_import_failed`, without ending the control session. Reinstall SGLang without
 `-e` ([Install an engine](install-engines.md#sglang-100-or-0523)).
 
-That output is from a first run, before CapyCTL was started: the engine is saved
-and used from the first start. If CapyCTL is running, it uses the engine at once
+That output is from a first run, before Keystone was started: the engine is saved
+and used from the first start. If Keystone is running, it uses the engine at once
 and prints `Published      yes`, as below.
 
 On a GPU machine that runs a host, the same command adds the engine to the
@@ -749,9 +749,9 @@ wheel. Its launch policy has CPU coverage, but it remains `CUSTOM yes`;
 these fixes do not add it to the verified version list.
 
 `CUSTOM yes` means a version other than vLLM 0.29.0 to 0.32.0 and 0.35.0, SGLang 0.5.20 to 0.5.22 and 1.0.0 or
-TensorFold 0.6.0 to 0.6.3, 0.6.5 and 0.6.6, the versions this release of CapyCTL knows; every
-llama.cpp build shows `yes` for now ([llama.cpp](#llamacpp)). CapyCTL still runs it. A custom build is
-not a [custom engine](#custom-engines): CapyCTL still knows its options. Give it its own
+TensorFold 0.6.0 to 0.6.3, 0.6.5 and 0.6.6, the versions this release of Keystone knows; every
+llama.cpp build shows `yes` for now ([llama.cpp](#llamacpp)). Keystone still runs it. A custom build is
+not a [custom engine](#custom-engines): Keystone still knows its options. Give it its own
 name so it does not replace your main one.
 
 vLLM 0.33.0 and 0.34.0 have source-audited launch interfaces, but still
@@ -764,7 +764,7 @@ verified entry; this does not certify new embeddings combinations.
 CPU and Fake-engine tests are not qualification.
 
 ```bash
-capyctl engine add ~/venvs/vllm-nightly --name vllm-nightly
+keystone engine add ~/venvs/vllm-nightly --name vllm-nightly
 ```
 
 ```text
@@ -773,7 +773,7 @@ Registered vllm-nightly (vllm 0.33.0rc1)
   Executable     /home/me/venvs/vllm-nightly/bin/vllm
   Deep park      enabled
   CUDA           /usr/local/cuda
-  Engines file   /home/me/.config/capyctl/engines.yaml (revision 2)
+  Engines file   /home/me/.config/keystone/engines.yaml (revision 2)
   Published      yes
 ```
 
@@ -790,7 +790,7 @@ repeatable; the directory must be absolute). For a vLLM build that serves a
 local draft model:
 
 ```bash
-capyctl engine add ~/venvs/vllm-nightly --name vllm-nightly \
+keystone engine add ~/venvs/vllm-nightly --name vllm-nightly \
   --approve-option=--speculative-config --approve-path /srv/drafters
 ```
 
@@ -801,37 +801,37 @@ They are written to `engines.yaml` as `security.approved_options` and
 Some checkpoints ship their own Python (a model class or a configuration the
 engine does not have yet), and the engine runs it only with
 `trust_remote_code`. A deployment asks for it with
-`engine_config.trust_remote_code: true`, and CapyCTL refuses that unless the
+`engine_config.trust_remote_code: true`, and Keystone refuses that unless the
 engine allows it. `--allow-remote-code` allows it:
 
 ```bash
-capyctl engine add ~/venvs/vllm --name vllm-remote-code --allow-remote-code
+keystone engine add ~/venvs/vllm --name vllm-remote-code --allow-remote-code
 ```
 
 It is written to `engines.yaml` as `security.trust_remote_code: true`, and
-`capyctl engine add` shows `Remote code   allowed`. The code runs as the
+`keystone engine add` shows `Remote code   allowed`. The code runs as the
 engine's user with everything that user can reach, so allow it only for
 checkpoints you trust, and keep it on its own engine name so your other
 deployments do not get it. vLLM and SGLang take it; TensorFold and llama.cpp run
 no code from a checkpoint, so `engine add` refuses it for them. For the role's
 own engine (`--vllm-bin` and the others), the setting is `--trust-remote-code
-true` on `capyctl start` ([Configuration](../operations/configuration.md)).
+true` on `keystone start` ([Configuration](../operations/configuration.md)).
 
-CapyCTL counts a draft model when it sizes a deployment: its weights in the
+Keystone counts a draft model when it sizes a deployment: its weights in the
 memory request, its CUDA graphs in the memory reserved for the first start,
 and its KV cache layers in the context it fits to the KV cache.
 
 On SGLang, `memory.kv_cache` is the size of the KV cache, as on vLLM. A hybrid
 model (one with linear-attention layers) also keeps a state for each running
 request, beside the KV cache, so its `memory.request` has to hold the weights,
-the KV cache and that state. With a `memory.request` you state, CapyCTL runs
+the KV cache and that state. With a `memory.request` you state, Keystone runs
 your `max_concurrent_requests` (or as many as fit, up to 8) and refuses to start
 when they do not fit, naming the memory request they need: Qwen3.8-27B with
 DFlash2, a 16 GiB KV cache and 8 requests needs about 65 GiB. Without one,
-CapyCTL adds that state to the memory request it derives, for your
+Keystone adds that state to the memory request it derives, for your
 `max_concurrent_requests` (or 8), as far as the GPU or the memory pool holds
-it, and `capyctl status deployment` says "Running limited to N requests by the
-state cache" when it holds fewer than CapyCTL accepts (32 per deployment, or
+it, and `keystone status deployment` says "Running limited to N requests by the
+state cache" when it holds fewer than Keystone accepts (32 per deployment, or
 your `max_concurrent_requests`). Requests past the running limit wait in
 SGLang's queue. The default is 8, as on TensorFold, because the state grows with
 each running request: Qwen3.8-27B with DFlash2 holds about 16 GiB of state for 8
@@ -845,7 +845,7 @@ line, 1.x, a single binary from a release archive
 ([TensorFold native](#tensorfold-native-1x) below). Which one a deployment
 runs is a property of the engine profile it names.
 
-CapyCTL runs TensorFold 0.6.0 to 0.6.3, 0.6.5 and 0.6.6 from a plain venv. TensorFold builds
+Keystone runs TensorFold 0.6.0 to 0.6.3, 0.6.5 and 0.6.6 from a plain venv. TensorFold builds
 CUDA kernels the first time it starts, so the machine needs `nvcc`, `ninja` and
 a C++ compiler where the engine can find them: the venv's `bin`, the CUDA
 toolkit's `bin`, or `/usr/local/bin`, `/usr/bin`, `/bin`. Either install a system
@@ -855,12 +855,12 @@ CUDA toolkit, or (0.6.1 and later) put the compiler in the venv with pip:
 pip install ninja "cuda-toolkit[nvcc,cccl]==13.0.*"
 ```
 
-CapyCTL finds that `nvcc` under the venv's `site-packages/nvidia`. A C++ compiler
+Keystone finds that `nvcc` under the venv's `site-packages/nvidia`. A C++ compiler
 still comes from the system. `engine add` checks all of this and names what is
 missing; it never uses your shell's `PATH`.
 
 ```bash
-capyctl engine add ~/venvs/tensorfold
+keystone engine add ~/venvs/tensorfold
 ```
 
 ```text
@@ -869,17 +869,17 @@ Registered tensorfold (tensorfold 0.6.6)
   Executable     /home/me/venvs/tensorfold/bin/tensorfold
   Deep park      disabled
   CUDA           /usr/local/cuda
-  Engines file   /home/me/.config/capyctl/engines.yaml (revision 1)
-  Published      when capyctl starts
-saved to /home/me/.config/capyctl/engines.yaml (revision 1); start capyctl (`capyctl start standalone`) to use it
-no capyctl answered on /home/me/.local/state/capyctl/control.sock; if it is already running with another --state-dir or --config, restart it to publish this profile, and pass the same option to `capyctl engine`
+  Engines file   /home/me/.config/keystone/engines.yaml (revision 1)
+  Published      when keystone starts
+saved to /home/me/.config/keystone/engines.yaml (revision 1); start keystone (`keystone start standalone`) to use it
+no keystone answered on /home/me/.local/state/keystone/control.sock; if it is already running with another --state-dir or --config, restart it to publish this profile, and pass the same option to `keystone engine`
 ```
 
 TensorFold has no way to free its memory while it runs, so a TensorFold model
-does not park: when CapyCTL needs the memory, or the model sits idle past
-`ready_idle_timeout` (off unless set), CapyCTL waits for its requests to finish, stops it, and starts it again on the next
-request. `capyctl park deployment` refuses a TensorFold model; use `stop` or let
-CapyCTL switch it. A TensorFold deployment states its memory with `resources`
+does not park: when Keystone needs the memory, or the model sits idle past
+`ready_idle_timeout` (off unless set), Keystone waits for its requests to finish, stops it, and starts it again on the next
+request. `keystone park deployment` refuses a TensorFold model; use `stop` or let
+Keystone switch it. A TensorFold deployment states its memory with `resources`
 and its `context_length`:
 
 ```yaml
@@ -896,18 +896,18 @@ engine_config:
 ```
 
 `gpu` is what TensorFold holds on the GPU and `ram` what its process holds in
-host RAM. CapyCTL reserves both while the model starts, runs and stops, and
+host RAM. Keystone reserves both while the model starts, runs and stops, and
 nothing once it is stopped: a TensorFold model never parks. On a discrete card
 `gpu` is reserved on the card and `ram` in host RAM; on a GB10 both come from
-the one memory pool, so CapyCTL reserves their sum, 32 GiB. The values above fit
+the one memory pool, so Keystone reserves their sum, 32 GiB. The values above fit
 Nemotron 3.5 Lightning 30B-A3B 4-bit with a 32768-token context on a GB10:
-TensorFold estimated 27.7 GiB at startup and CapyCTL measured a 20.2 GiB peak.
+TensorFold estimated 27.7 GiB at startup and Keystone measured a 20.2 GiB peak.
 
-`capyctl validate config` lists what the two figures stand for; with
+`keystone validate config` lists what the two figures stand for; with
 `--host <host.yaml>` it names the memory domains they are reserved in:
 
 ```bash
-capyctl validate config --file docs/examples/deployment-tensorfold.yaml
+keystone validate config --file docs/examples/deployment-tensorfold.yaml
 ```
 
 ```text
@@ -935,25 +935,25 @@ is still accepted, and needed when a phase differs, for example a start that
 needs more than the running model. The short form is for a model that does not
 park: it means `residency: restart_only`, and any engine takes it.
 
-The GPU figure is also TensorFold's memory cap: CapyCTL starts it with
+The GPU figure is also TensorFold's memory cap: Keystone starts it with
 `TENSORFOLD_CUDA_MEMORY_LIMIT_GB` set to it (on a GB10, to the sum; in the long
 form, to the `ready` bytes). Without a cap TensorFold sizes
 itself from the machine's free memory: with `--parallel` its caches grow as
 requests get longer, and it keeps long prompts' states for later turns, past what
-CapyCTL reserved. TensorFold 0.6.3 and later honour the cap;
+Keystone reserved. TensorFold 0.6.3 and later honour the cap;
 earlier versions ignore it. The cap covers what TensorFold allocates on the GPU,
 not the rest of the process, so leave a few GiB above what the model needs. A
 window that does not fit beside the streams is refused by TensorFold at start,
-or its requests wait, instead of taking memory CapyCTL did not reserve.
+or its requests wait, instead of taking memory Keystone did not reserve.
 
 TensorFold decodes several requests together only when it is told how many.
-CapyCTL starts it with `--parallel` set to the deployment's
+Keystone starts it with `--parallel` set to the deployment's
 `max_concurrent_requests`, or 8 when the deployment does not set it; requests
 past that wait in TensorFold's queue. Lower than vLLM's 32 because TensorFold
 reserves its drafter's buffers for every stream at start, inside the GPU
 figure: Qwen3.8-27B with DFlash2 and a 32768-token context needs about 28 GiB
 for one stream and 0.7 GiB more for each other one. A context that no longer
-fits is refused at start, and `capyctl status deployment` says to lower
+fits is refused at start, and `keystone status deployment` says to lower
 `max_concurrent_requests` or `context_length`, or raise `gpu`. The streams'
 KV caches grow as their requests get longer: a new request waits while it would
 not fit beside the others. To serve one request at a time, set
@@ -962,7 +962,7 @@ not fit beside the others. To serve one request at a time, set
 `max_concurrent_requests` it is refused. Status shows the count:
 
 ```text
-Streams up to 8 requests decoded together (CapyCTL default)
+Streams up to 8 requests decoded together (Keystone default)
 ```
 
 TensorFold 0.6.3 to 0.6.5 run Nemotron-H models one request at a time whatever
@@ -972,13 +972,13 @@ A drafter works as a draft model does for vLLM and SGLang: allow it when you
 add the engine, with the directory that holds your drafters,
 
 ```bash
-capyctl engine add ~/venvs/tensorfold --name tensorfold-drafter \
+keystone engine add ~/venvs/tensorfold --name tensorfold-drafter \
   --approve-option=--drafter --approve-path /srv/drafters
 ```
 
 then pass it in the deployment with
 `accept_extra_args: true` and `extra_args: [--drafter, /srv/drafters/my-drafter]`.
-CapyCTL does not download drafters; without one it starts TensorFold with
+Keystone does not download drafters; without one it starts TensorFold with
 `--drafter none`, so TensorFold never picks one from a cache. That turns off an
 external draft model only: a checkpoint with built-in MTP heads, such as
 Nemotron, still drafts (the response's `tensorfold` record shows
@@ -997,11 +997,11 @@ engine_config:
   extra_args: [--no-drafts]
 ```
 
-CapyCTL then passes `--no-drafts` in place of `--drafter none`. `--no-drafts`
+Keystone then passes `--no-drafts` in place of `--drafter none`. `--no-drafts`
 also turns off built-in MTP drafts; `--mtp-drafts 0` does the same and is
 ordinary too. A deployment that passes both `--no-drafts` and `--drafter` is
 refused. The first start builds kernels and can take several
-minutes; CapyCTL allows it up to 30 minutes, and later starts reuse the build.
+minutes; Keystone allows it up to 30 minutes, and later starts reuse the build.
 
 TensorFold is checked on NVIDIA GB10 (unified memory) in this release. On a
 discrete GPU it runs, but no live check has passed there yet.
@@ -1014,7 +1014,7 @@ on 0.6. Unpack the archive and keep its complete release root together,
 including `bin`, `lib` and any `share` tree; that root is the installation:
 
 ```bash
-capyctl engine add ~/tensorfold-1.0.0
+keystone engine add ~/tensorfold-1.0.0
 ```
 
 `engine add` takes the release directory, its `bin` or the binary itself.
@@ -1022,7 +1022,7 @@ It runs `tensorfold-native --version` and checks the answer against the
 `VERSION` file, checks every file `SHA256SUMS` lists (a release changed after
 it was unpacked is refused `engine_unsupported`; a release without the file
 registers, and `engine list` says the publisher's list was absent), and reads
-`tensorfold-native capabilities --json` for the flags CapyCTL renders, the
+`tensorfold-native capabilities --json` for the flags Keystone renders, the
 memory cap variable and the model families the build reads. No compiler or
 CUDA toolkit is needed: nothing is built at run time, and the first start
 is an ordinary one. The fingerprint covers every file of the release,
@@ -1035,7 +1035,7 @@ for `--name`; the two profiles live side by side, and a deployment picks one
 with `engine:`:
 
 ```bash
-capyctl engine add ~/tensorfold-1.1.5 --name tensorfold-1-1-5
+keystone engine add ~/tensorfold-1.1.5 --name tensorfold-1-1-5
 ```
 
 Native 1.3.7 is the current 0.2.0 compatibility target, not certified;
@@ -1047,21 +1047,21 @@ The [source audit](../design/adr/0039-tensorfold-1.md#amendment-a2-2026-12-01-na
 records the exact TF1–TF14 live evidence still owed; it changes no certification table.
 CPU and Fake-engine tests are not qualification.
 
-`capyctl engine detect` lists `tensorfold-native` binaries on `PATH`, in
+`keystone engine detect` lists `tensorfold-native` binaries on `PATH`, in
 `~/*/bin`, `/opt/*/bin`, `/usr/local/bin` and every `--path`, with the
 version their `VERSION` file names; it runs nothing. The role's own engine
-(`--tensorfold-bin`, `local_engine.tensorfold`, `CAPYCTL_TENSORFOLD_BIN`)
+(`--tensorfold-bin`, `local_engine.tensorfold`, `KEYSTONE_TENSORFOLD_BIN`)
 takes a `tensorfold-native` path as well.
 
-**Certified and uncertified.** CapyCTL certifies TensorFold native 1.0.0 and
+**Certified and uncertified.** Keystone certifies TensorFold native 1.0.0 and
 1.1.5 with Nemotron 3.5 Lightning 30B-A3B 4-bit
 (`TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit` at revision
 `d9d758fb83953437f7263256b0d96157e2a348b8`, or its earlier repository id at
 the same revision) on a GB10, each version once its live rows pass; until
 then both run as uncertified setups and say which rows certify them. Any
 other native version registers and runs as an uncertified custom setup: it is
-never refused for its version, and `engine list`, `capyctl status
-deployment` and `capyctl validate config` say it is not certified. Any other
+never refused for its version, and `engine list`, `keystone status
+deployment` and `keystone validate config` say it is not certified. Any other
 checkpoint runs uncertified too, with the note "not certified: TensorFold
 native certifies only Nemotron 3.5 Lightning at revision d9d758f on a GB10".
 When the checkpoint's `config.json` names a family or weight format the
@@ -1082,26 +1082,26 @@ Nemotron 3.5 Lightning 4-bit setup, weights are 17.25 GiB and each full
 32768-token stream was computed at about 0.29 GiB; its `{gpu: 30GiB,
 ram: 2GiB}` example remains the 0.6.6 figure until the live rows measure
 1.3.7. A start that does not fit is refused by the engine; lower concurrency
-or context, or raise the declaration, never remove the cap. CapyCTL starts it with
+or context, or raise the declaration, never remove the cap. Keystone starts it with
 `TENSORFOLD_CUDA_MEMORY_LIMIT_GB` set to the declared allocation and
 `TENSORFOLD_MEMORY_RESERVE_GIB=2`, so the engine's own reserve does not
-refuse a start CapyCTL's memory accounting admitted.
+refuse a start Keystone's memory accounting admitted.
 
-Refused on the native line: typed `kv_cache_dtype` (CapyCTL has no native
+Refused on the native line: typed `kv_cache_dtype` (Keystone has no native
 mapping, even though newer engines expose `--kv-cache`), `model.draft`
-and `--drafter` (CapyCTL uses the checkpoint's own MTP head;
+and `--drafter` (Keystone uses the checkpoint's own MTP head;
 `--no-drafts` turns that off), a `topology` (one GPU, no group), `api:
 decisions`, and `residency: deep` or `host_backed`. Its option checks compare
 exact names, as the binary does ([Engine options](engine-flags.md#tensorfold-native-100-and-115));
-1.1.5's `--idle-unload` is reserved, since the idle policy is CapyCTL's.
+1.1.5's `--idle-unload` is reserved, since the idle policy is Keystone's.
 `--compact-at`, `--compact-keep` and `--compact-memory` are ordinary options,
 refused under `retention: zero`, as are 1.1.5's `--record`, `--learn*` and
 `--recall*`, which write request state to disk
 ([Data retention](../operations/data-retention.md#zero-data-retention)).
 Native `--unix-socket` and 1.3.7's `--listen-fd` are reserved because
-CapyCTL owns the listener. `--config`, CORS/proxy/route-policy overrides,
+Keystone owns the listener. `--config`, CORS/proxy/route-policy overrides,
 `--pp` and `--confidential` are reserved too: confidential mode refuses the
-memory-cap environment CapyCTL must set, so it cannot replace zero retention.
+memory-cap environment Keystone must set, so it cannot replace zero retention.
 `--prompt-cache-disk`, `--spill-gib`, folded-memory `--slide`/`--slide-graph`,
 `--fsr-route-trace` and `--manage-voices` remain ordinary only under standard
 retention. Request journals, reply logs, content traces, external model or
@@ -1111,27 +1111,27 @@ Ordinary new controls include `--log-json`, connection limits,
 `--request-voices` and `--vision-image-share`.
 
 **Running.** The engine opens its port only once the model is loaded, so
-CapyCTL waits through refused connections, then needs `/health` to answer
+Keystone waits through refused connections, then needs `/health` to answer
 `status: ok` with the served name and `max_batch_size` equal to the
 rendered `--parallel` (`effective_args_mismatch` otherwise), the name in
 `/v1/models` and an answer to the chat probe. It is idle when `/metrics`
 reads `tensorfold:requests_running` and `tensorfold:requests_waiting` both 0;
-a stop waits for that, as on 0.6. After the probe, and whenever CapyCTL
+a stop waits for that, as on 0.6. After the probe, and whenever Keystone
 checks the engine again, any listener of the engine's process off
 `127.0.0.1` and `::1` stops it (`tensorfold_listener_exposed`). It never
-parks: `capyctl park deployment` is refused, and a stop and the next start
+parks: `keystone park deployment` is refused, and a stop and the next start
 are the restart. LMCache is off, as on 0.6.
 
 ## llama.cpp
 
-CapyCTL runs llama.cpp's `llama-server` from v0.6.0 through the newest audited
+Keystone runs llama.cpp's `llama-server` from v0.6.0 through the newest audited
 release, v1.1.0, one GGUF model per deployment. llama.cpp is a single binary,
 not a Python environment: build it
 ([Install an engine](install-engines.md#llamacpp-v110)) and name the binary,
 the directory that holds it, or the install prefix above its `bin`:
 
 ```bash
-capyctl engine add ~/llama.cpp/build/bin/llama-server
+keystone engine add ~/llama.cpp/build/bin/llama-server
 ```
 
 ```text
@@ -1139,14 +1139,14 @@ Registered llamacpp (llamacpp 0.6.0)
 
   Executable     /home/me/llama.cpp/build/bin/llama-server
   Deep park      disabled
-  Engines file   /home/me/.config/capyctl/engines.yaml (revision 1)
-  Published      when capyctl starts
+  Engines file   /home/me/.config/keystone/engines.yaml (revision 1)
+  Published      when keystone starts
 ```
 
 `engine add` runs `llama-server --version` once and reads the version and the
 commit it prints (`version: 0.6.0 (build 1, commit d81235049)`). The profile's
 version reads `0.6.0+d81235049`: the build number depends on the clone, so the
-commit names the build. CapyCTL fingerprints the binary together with the
+commit names the build. Keystone fingerprints the binary together with the
 `lib*.so` files beside it (or in `<prefix>/lib`), since `llama-server` loads
 its code from them; a rebuild in place is a change of installation. A symbolic
 link is refused, naming its target: register the target. `engine detect`
@@ -1155,8 +1155,8 @@ finds `llama-server` on your `PATH`, in `~/llama.cpp/build*/bin`,
 
 `engine add` refuses a machine that has `/etc/llama.cpp/config.ini`
 (`engine_unsupported`), and a launch is refused while that file exists
-(`engine_config_file`): llama-server reads it as options CapyCTL cannot see.
-Your own `~/.config/llama.cpp/config.ini` is not read, because CapyCTL points
+(`engine_config_file`): llama-server reads it as options Keystone cannot see.
+Your own `~/.config/llama.cpp/config.ini` is not read, because Keystone points
 the engine's configuration directory at an empty one of its own.
 
 Every llama.cpp build lists as `CUSTOM yes` for now. A build of v0.6.0 runs;
@@ -1169,7 +1169,7 @@ enters a verified or certified table. CPU and Fake-engine tests are not qualific
 
 For `api: decisions`, llama.cpp v0.7.0 or newer is required. MiniCPM OCR
 decision models are unsupported: their two-image binary OCR contract does
-not match CapyCTL's fixed text readiness and wake probe. Ordinary choice
+not match Keystone's fixed text readiness and wake probe. Ordinary choice
 models retain that probe and still need live qualification. Tunnel options
 `--connect` and `--connect-code`, and router option
 `--models-memory-margin`, are refused.
@@ -1177,9 +1177,9 @@ models retain that probe and still need live qualification. Tunnel options
 The 1.0.0 boundary keeps the context, slot count, cache-reuse and reasoning
 defaults, but tightens `--cors-origins localhost` to the request's own host
 and port, rather than any localhost origin, and blocks
-private-address media URLs by default. CapyCTL already fixes its context,
+private-address media URLs by default. Keystone already fixes its context,
 slots, host cache, UI and CORS settings. Version 1.1.0 replaces the built-in
-UI with Llama Chat, still disabled by CapyCTL. See the
+UI with Llama Chat, still disabled by Keystone. See the
 [option-by-option audit and live rows owed](../design/adr/0029-llamacpp-engine.md#amendment-a2-of-2026-12-01-v100-and-v110-source-audit).
 Extra shards, private-URL and tool-authentication bypasses, browser agent
 mode and dynamic on-disk lookup caches are refused. `--moe-cache-cpu-share`,
@@ -1215,28 +1215,28 @@ The settings llama.cpp takes from the deployment:
 | `engine_config.llamacpp.mmproj_file` | A vision model's projector. | none |
 | `engine_config.llamacpp.ple_file` | An external per-layer embedding / Engram table shard (`--ple`) inside the checkpoint directory. | none |
 
-Every slot gets the full window: CapyCTL starts llama-server with
+Every slot gets the full window: Keystone starts llama-server with
 `--ctx-size` set to the window, rounded up to a multiple of 256, times the
 slots, and `--no-kv-unified`, so 8192 tokens and 4 slots are a 32768-token
 cache split four ways. Status shows the slots:
 
 ```text
-Streams up to 4 requests decoded together (CapyCTL default)
+Streams up to 4 requests decoded together (Keystone default)
 ```
 
-Without `resources` or `memory.request`, CapyCTL reads the GGUF header and
+Without `resources` or `memory.request`, Keystone reads the GGUF header and
 derives the memory: the GGUF files, the KV cache of every slot and a margin.
 For Qwen3-4B Q4_K_M with 8192 tokens and 4 slots on a 16 GiB laptop GPU it
 derived 8.3 GiB of GPU memory; llama-server used 7.2 GiB at its peak and
 while it ran (2.3 GiB of weights, a 4.5 GiB KV cache, which is the figure
-CapyCTL computed, and its compute buffers). Models whose cache CapyCTL cannot
+Keystone computed, and its compute buffers). Models whose cache Keystone cannot
 size from the header (sliding-window, recurrent, hybrid and MLA attention,
 embedding and encoder models), or a draft model's own context
 (`--spec-type draft-*`, `--model-draft`), need explicit budgets. Where the
 cache can be sized, a declared `memory.kv_cache`, `memory.request` or
 `resources` that leaves less room for it than llama-server allocates at start
 is refused, naming the field. A draft model counts with all of its shards;
-one CapyCTL cannot count, outside the approved directories or with a shard
+one Keystone cannot count, outside the approved directories or with a shard
 missing, is refused.
 
 ### CPU-offloaded weights and cache
@@ -1244,7 +1244,7 @@ missing, is refused.
 For a new built-in llama.cpp deployment, placement settings require a
 declared budget: `engine_config.memory.request`,
 `engine_config.memory.kv_cache`, or `resources`. If none is present,
-CapyCTL refuses before checkpoint hashing, downloading or engine start with
+Keystone refuses before checkpoint hashing, downloading or engine start with
 `llamacpp_split_memory_unsupported`, naming the setting. This covers any
 numeric `engine_config.llamacpp.n_gpu_layers` (including zero),
 `--override-tensor`, `--cpu-moe`, `--n-cpu-moe`, `--n-cpu-ffn` and
@@ -1287,9 +1287,9 @@ Existing accepted revisions retain their accepted rules; these early checks
 do not make stored deployments unreadable.
 
 llama.cpp has no way to free its memory while it runs, so a llama.cpp model
-does not park, as TensorFold does not: `capyctl park deployment` refuses it,
+does not park, as TensorFold does not: `keystone park deployment` refuses it,
 and a deployment asking for `residency: deep` or `host_backed` is refused
-`capability_missing`. When CapyCTL needs the memory, or the model sits idle
+`capability_missing`. When Keystone needs the memory, or the model sits idle
 past `ready_idle_timeout`, it waits for the model's requests to finish,
 stops llama-server and starts it again on the next request. Stopping took half
 a second and released all of the GPU memory; starting again took about two
@@ -1302,11 +1302,11 @@ Refused for llama.cpp, with the reason:
   llama.cpp runs no model code.
 - Conflicting draft declarations: declare a pinned or local draft checkpoint
   with `model.draft` (optionally naming `engine_config.llamacpp.draft_gguf_file`
-  for multi-file repositories; CapyCTL renders `--model-draft`), or pass raw
+  for multi-file repositories; Keystone renders `--model-draft`), or pass raw
   `--model-draft` in `extra_args` with approval below — not both.
 - A request with `cache_salt` (`cache_salt_unsupported`): llama.cpp's prompt
   cache cannot be split by it.
-- Options CapyCTL renders or keeps off, in any spelling ([Engine
+- Options Keystone renders or keeps off, in any spelling ([Engine
   options](engine-flags.md#llamacpp-v060)), and `--name=value`: llama-server
   takes `--name value` only.
 - Engine variables llama-server reads as options, as its port and routes, as
@@ -1322,16 +1322,16 @@ Options that read files, such as `--model-draft`, `--lora` or
 directories they may name:
 
 ```bash
-capyctl engine add ~/llama.cpp/build/bin/llama-server --name llamacpp-draft \
+keystone engine add ~/llama.cpp/build/bin/llama-server --name llamacpp-draft \
   --approve-option=--model-draft --approve-path /srv/drafts
 ```
 
 llama-server listens on loopback with no key, reached only through
-CapyCTL's endpoint, which checks your API key. Its `/metrics` and `/slots`
-pages tell CapyCTL when it is idle and how loaded it is; status lists those
+Keystone's endpoint, which checks your API key. Its `/metrics` and `/slots`
+pages tell Keystone when it is idle and how loaded it is; status lists those
 pages as the deployment's unauthenticated loopback surface.
 
-Each answer carries llama.cpp's `timings` object unchanged, and CapyCTL's
+Each answer carries llama.cpp's `timings` object unchanged, and Keystone's
 figures (`prefill_ms`, `decode_tokens_per_second`, `cached_tokens`,
 `ttft_ms`) come from it ([Requests](requests.md)). Tool calls and
 `reasoning_content` come from the model's chat template, with no parser to
@@ -1342,15 +1342,15 @@ llama.cpp has run on a discrete NVIDIA GPU so far; a GB10 has not run it yet.
 ## Custom engines
 
 A custom engine registration describes an executable whose launch or API contract
-CapyCTL's built-in integrations do not cover. You write down how to start it in
-a manifest, and CapyCTL runs it, sends it requests, counts its memory and keeps
+Keystone's built-in integrations do not cover. You write down how to start it in
+a manifest, and Keystone runs it, sends it requests, counts its memory and keeps
 its log, as for any engine.
 
 This differs from a [custom build](#custom-builds) registered through a built-in
-engine path: there CapyCTL still builds and checks the engine's command line.
+engine path: there Keystone still builds and checks the engine's command line.
 Custom-engine registration can also run a patched variant of a major engine,
 such as vLLM serving the extraction `fields` contract. Its options are unknown to
-CapyCTL, so the command in the manifest runs as written, and a deployment cannot
+Keystone, so the command in the manifest runs as written, and a deployment cannot
 add to it. Renaming a built-in profile alone does not add API support.
 
 ### The manifest
@@ -1374,10 +1374,10 @@ health: /health
 | `inputs` | Accepted input kinds: for `extractions`, an optional non-empty subset of `text`, `image`, `pdf` (defaults to all three); for `videos`, a required non-empty subset of `text`, `image`, `audio`, `video`. Refused for other APIs (`custom_manifest_invalid`). Stored in canonical order and included in the manifest digest. | required for videos; optional for extractions |
 | `max_concurrent_jobs` | Maximum simultaneous video jobs per deployment, from `1` to `16` (default `1`). Allowed only for `api: videos`, refused for other APIs (`custom_manifest_invalid`). | no (videos only) |
 | `args` | The whole argument list after the executable, with placeholders (below). | yes |
-| `version` | A version string, shown as the engine's version. Without it the engine shows `unversioned`. CapyCTL never runs the program to ask. | no |
+| `version` | A version string, shown as the engine's version. Without it the engine shows `unversioned`. Keystone never runs the program to ask. | no |
 | `environment` | An absolute directory to fingerprint in place of the default ([Fingerprint and drift](#fingerprint-and-drift)). | no |
 | `env` | Variables for every launch, `{NAME: value}`; values may use placeholders. | no |
-| `health` | A path on the engine's own port, such as `/health`, that must answer 200 before CapyCTL checks the model. Required for `api: videos`. | required for videos; optional otherwise |
+| `health` | A path on the engine's own port, such as `/health`, that must answer 200 before Keystone checks the model. Required for `api: videos`. | required for videos; optional otherwise |
 | `idle` | A path on the engine's own port that says when the engine has no running and no waiting requests: `url`, with `gauges` (Prometheus gauge names) or `json` (field paths in a JSON object), not both ([Cancelled requests](#cancelled-requests)). | no |
 
 An `idle` entry reads like this:
@@ -1396,10 +1396,10 @@ one argument, or part of one, even when it holds spaces.
 |---|---|---|
 | `{host}` | `127.0.0.1`, always | yes |
 | `{port}` | the engine's own loopback port, from `resource_policy.endpoint_port_range` | yes |
-| `{model_dir}` | the absolute path of the deployment's model directory (one under your models directory, or one CapyCTL downloaded) | yes |
-| `{served_name}` | the model name CapyCTL sends in each request's `model` | no |
+| `{model_dir}` | the absolute path of the deployment's model directory (one under your models directory, or one Keystone downloaded) | yes |
+| `{served_name}` | the model name Keystone sends in each request's `model` | no |
 | `{context_length}` | the deployment's `engine_config.context_length` | no |
-| `{api_key}` | a key CapyCTL makes for each launch ([The engine key](#the-engine-key)) | no |
+| `{api_key}` | a key Keystone makes for each launch ([The engine key](#the-engine-key)) | no |
 
 `{{` and `}}` are literal braces: `'{{"port": {port}}}'` becomes
 `{"port": 8101}`. Quote every value that starts with a placeholder in YAML:
@@ -1429,7 +1429,7 @@ name, engines file and the instruction to remove and register it again with an
 ASCII version. The current server accepts visible Unicode display fingerprints
 within 256 bytes (installation versions within 128 bytes), but refuses control,
 format, invisible, private-use, unassigned and non-ASCII separator characters.
-`capyctl validate config --file host.yaml` and host startup check handwritten
+`keystone validate config --file host.yaml` and host startup check handwritten
 profile names, fingerprints and publication counts before connecting.
 
 Upgrade the server first. An older server may still deny the whole session for
@@ -1443,17 +1443,17 @@ for malformed publication data; per-profile rejection is not supported.
 Diagnostic labels cannot invalidate a host's publication: unsafe process names
 show `unprintable name`, and unsafe cgroup paths show
 `cgroup_v2:unprintable_path`. An unsafe
-state-directory label belonging to another CapyCTL role is omitted. New producers
+state-directory label belonging to another Keystone role is omitted. New producers
 keep PIDs and memory byte counts. The server drops invalid optional outside-process
 evidence and blanks invalid memory-source strings from older hosts on attach,
 republish and refresh, accepting the remaining inventory.
 
-The manifest's `env` needs no approval, but a name CapyCTL sets itself is
+The manifest's `env` needs no approval, but a name Keystone sets itself is
 refused (`engine_env_reserved:<name>`, [the list](../operations/configuration.md#engine-environment)).
 The engine starts with a closed environment: `PATH` is the executable's
 directory and then the system directories, `HOME` and `CUDA_VISIBLE_DEVICES`
-come from CapyCTL, and `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` are set,
-since CapyCTL downloads models and the engine does not. `DO_NOT_TRACK=1` is
+come from Keystone, and `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` are set,
+since Keystone downloads models and the engine does not. `DO_NOT_TRACK=1` is
 set too, unless the host allows engines to report their usage
 ([`engine_telemetry`](../operations/configuration.md#engine-usage-reporting)).
 Then come the
@@ -1464,7 +1464,7 @@ before.
 ### Add a custom engine
 
 ```bash
-capyctl engine add --custom ~/basal-2.2.0-venv/bin/basal-serve --name basal-serve \
+keystone engine add --custom ~/basal-2.2.0-venv/bin/basal-serve --name basal-serve \
   --manifest basal-serve.yaml
 ```
 
@@ -1483,29 +1483,29 @@ the command is refused `not_interactive`. No other `engine add` asks.
 engine's command (`--arg`, `--approve-option`, `--approve-path`,
 `--allow-remote-code`) are refused with `--custom`, as is an installation
 path beside it, and `--deep-park enabled` is refused `capability_missing`.
-`capyctl engine detect` never lists a custom engine.
+`keystone engine detect` never lists a custom engine.
 
-Only `capyctl engine add` on the machine itself adds a custom engine, run by
+Only `keystone engine add` on the machine itself adds a custom engine, run by
 the role's user or root; no server command or management request can, so only
 the machine's administrator decides what runs there. A server shows what runs:
-`capyctl list engines --json` includes each custom engine's manifest (the
+`keystone list engines --json` includes each custom engine's manifest (the
 executable, the argument template, the variable names with where each comes
-from, the idle signal and the API), and `capyctl inspect deployment <name>
+from, the idle signal and the API), and `keystone inspect deployment <name>
 --effective-config` shows the command with the engine key hidden.
 
 The engine is saved in `custom-engines.yaml`, beside `engines.yaml`, with the
 same revision line; `engines.yaml` takes no custom engine. A name is unique
 across both files and the role's own document (`profile_exists`). The manifest
 is copied in with its digest, so editing your manifest file later changes
-nothing: to change the command, run `capyctl engine remove` and add the engine
-again. A CapyCTL older than 0.1.6 does not read `custom-engines.yaml`: after a
+nothing: to change the command, run `keystone engine remove` and add the engine
+again. A Keystone older than 0.1.6 does not read `custom-engines.yaml`: after a
 downgrade the custom engines are gone and every other engine keeps working.
 A custom engine can also be written into the role's own document
 ([Settings](../operations/configuration.md#custom-engines)).
 
 ### Fingerprint and drift
 
-CapyCTL fingerprints the executable and what it runs with. For an executable in
+Keystone fingerprints the executable and what it runs with. For an executable in
 a virtual environment's `bin` (the directory above it holds `pyvenv.cfg`), that
 is every file of the environment, its `site-packages` included, and the Python
 interpreter it runs, wherever that lives. Otherwise it is the executable
@@ -1530,36 +1530,36 @@ and a supported engine on the same executable are fingerprinted separately.
 The version shown is the manifest's `version`, or `unversioned`, and every
 custom engine lists as `CUSTOM yes`.
 
-### What CapyCTL keeps and what it refuses
+### What Keystone keeps and what it refuses
 
-CapyCTL keeps, as for every engine:
+Keystone keeps, as for every engine:
 
 - **The process.** It starts the program in its own process group as the
   role's user, stops it with SIGTERM to the group, and frees its memory only
   once every process has exited. An engine that exits is a failed instance. A
-  program that starts a background daemon and exits leaves nothing CapyCTL can
+  program that starts a background daemon and exits leaves nothing Keystone can
   own, and fails.
 - **The port.** `{host}` and `{port}` give the engine a private loopback
-  port; CapyCTL's endpoint is the only way to it from the network.
+  port; Keystone's endpoint is the only way to it from the network.
 - **Requests.** Lookup by model name, your API key, waiting, starting on
   demand, the running-request bound per deployment (32 when unset) and fairness between models.
   A request has the same shape as for any engine: chat completions,
-  CapyCTL's decision request ([Decision requests](requests.md#decision-requests))
+  Keystone's decision request ([Decision requests](requests.md#decision-requests))
   or an embedding request ([Embedding requests](requests.md#embedding-requests)).
 - **Readiness** (below).
-- **Memory.** You state `resources`; CapyCTL derives nothing. It watches the
+- **Memory.** You state `resources`; Keystone derives nothing. It watches the
   engine's memory and shows the startup peak (`startup.measured` in
-  `capyctl status deployment <name> --json`), but it caps nothing inside the
+  `keystone status deployment <name> --json`), but it caps nothing inside the
   engine: an engine that grows past what you stated is seen, not stopped.
 - **Logs.** The engine's output goes to the launch's private, size-bounded log
   with keys hidden, and the management API returns its end
   ([engine logs](../operations/install.md#engine-logs-and-troubleshooting)).
 
-CapyCTL refuses:
+Keystone refuses:
 
 - **Parking.** A custom engine is `restart_only`, the default. `deep` or
   `host_backed` is refused `capability_missing:deep_park`, and
-  `capyctl park deployment` refuses it. When CapyCTL needs the memory, or the
+  `keystone park deployment` refuses it. When Keystone needs the memory, or the
   model sits idle past `ready_idle_timeout`, it stops the engine and starts it
   again on the next request, as for TensorFold.
 - **Groups.** A `topology` is refused `group_shape_unsupported:custom`. Several
@@ -1576,10 +1576,10 @@ CapyCTL refuses:
   (`custom_field_unsupported:<field>`). A chat engine that parses tool calls
   does it with its own options, in the manifest.
 - **`cache_salt`.** A chat request with `cache_salt` is refused
-  `cache_salt_unsupported`: CapyCTL cannot know the engine honours it.
+  `cache_salt_unsupported`: Keystone cannot know the engine honours it.
 - **Engine figures.** There are no per-request engine figures (`prefill_ms`,
-  decode speed, cached tokens) and no load reports. `ttft_ms` is CapyCTL's own,
-  the engine's `usage` passes through, and CapyCTL picks an instance by its own
+  decode speed, cached tokens) and no load reports. `ttft_ms` is Keystone's own,
+  the engine's `usage` passes through, and Keystone picks an instance by its own
   count of running requests.
 
 A deployment's `api` must be the manifest's: a mismatch is refused with
@@ -1601,22 +1601,22 @@ short chat request for `chat`, the fixed decision for `decisions`
 extraction of the declared types using a declared input kind (text preferred,
 otherwise a fixed image or PDF source) for `extractions`
 ([Extraction models](deploy.md#the-readiness-extraction)), sent with the served
-name and the engine key when there is one. For `videos`, CapyCTL skips a
+name and the engine key when there is one. For `videos`, Keystone skips a
 synthetic render probe during startup and moves directly from the required
 `health` check to the loopback listener check. The engine's own
 `/v1/models` is not read; its shape differs from program to program. Without
-`timeouts.initialize`, the start gets the bound CapyCTL derives for every
+`timeouts.initialize`, the start gets the bound Keystone derives for every
 engine; a program that loads slowly may need a longer one.
 
 ### The listener check
 
-Since CapyCTL cannot check the program's options, it checks the one that
+Since Keystone cannot check the program's options, it checks the one that
 matters most after the fact. Once the model passes its check, and before any
-request reaches it, CapyCTL lists the TCP ports the engine's processes listen
+request reaches it, Keystone lists the TCP ports the engine's processes listen
 on. A listener on any address but `127.0.0.1` or `::1` stops the engine, and
 the start fails `custom_listener_exposed`, naming the address and port. The
 check runs again whenever the machine proves the engine still runs, after a
-reconnect or a CapyCTL restart. A port opened and closed again before the check,
+reconnect or a Keystone restart. A port opened and closed again before the check,
 or opened later, is not seen: the check narrows the exposure, it does not
 prove there is none. A program that listens on every interface by default
 needs `--host` and `"{host}"` (or its own option for the address) in `args`.
@@ -1625,9 +1625,9 @@ needs `--host` and `"{host}"` (or its own option for the address) in `args`.
 
 Without `{api_key}` the engine has no key and listens on loopback
 unauthenticated: any local process on the machine can reach its port, as with
-llama.cpp and TensorFold. `capyctl engine list` shows `ENGINE KEY none`.
+llama.cpp and TensorFold. `keystone engine list` shows `ENGINE KEY none`.
 
-With `{api_key}`, CapyCTL makes a new key for every launch, puts it where the
+With `{api_key}`, Keystone makes a new key for every launch, puts it where the
 placeholder is, and sends it as `Authorization: Bearer <key>` with every
 request, check and idle reading; the log hides it. Put it in `env` when the
 program reads a key from a variable:
@@ -1644,9 +1644,9 @@ manifest puts the key in `args`.
 
 When a client hangs up, a request runs past its deadline, or the engine
 answers with an error, the engine may still be working on the request.
-CapyCTL keeps the request's memory counted as in use until the engine shows it
+Keystone keeps the request's memory counted as in use until the engine shows it
 stopped. Known engines show it through their counts of running and waiting
-requests; a custom engine shows it only through `idle`. With `idle`, CapyCTL
+requests; a custom engine shows it only through `idle`. With `idle`, Keystone
 reads the path after the hang-up and counts the request finished once every
 named gauge or field reads 0 (or `false`). A missing, malformed or failing
 reading never counts as idle. A reading counts only for a request the engine
@@ -1658,11 +1658,11 @@ next stop or restart as below, whatever the engine
 Without `idle`, nothing shows that the engine stopped working on the request,
 and some engines do not: basal finishes a decision whose client has gone. So
 the request stays counted until the engine's next stop or restart, whether you
-stop it, it sits idle past its timeout, or CapyCTL switches to another model,
+stop it, it sits idle past its timeout, or Keystone switches to another model,
 and until every one of its processes has exited. Until then its memory, and the
 engine's, stays held. The request no longer takes one of the deployment's
 running requests, so new requests are not held back, and stopping or switching
-does not wait for it: the stop itself settles it. `capyctl status deployment
+does not wait for it: the stop itself settles it. `keystone status deployment
 <name>` shows them in one line per instance, under the instance table, when
 there are any:
 
@@ -1676,11 +1676,11 @@ or, when some were cut before the engine answered them,
 With `--json`, each instance has `requests.cancelling`,
 `requests.cancelling_settles` (`idle_signal` or `stop`), and how many of them
 settle each way, `requests.settle_when_idle` and `requests.settle_at_stop`.
-`capyctl engine list` shows each custom engine's `IDLE SIGNAL`, or `none`.
+`keystone engine list` shows each custom engine's `IDLE SIGNAL`, or `none`.
 
-### What CapyCTL cannot promise
+### What Keystone cannot promise
 
-CapyCTL turns off request logging for its built-in engines and starts every
+Keystone turns off request logging for its built-in engines and starts every
 engine with [offline model loading](../operations/configuration.md#offline-model-loading)
 enabled. A vLLM or SGLang launch whose model directory has no config file or
 no tokenizer file is refused by name before anything starts
@@ -1697,7 +1697,7 @@ users and has keys removed.
 ### Example: llama.cpp CPU offload
 
 For a real CPU/GPU split on a discrete card, register the same `llama-server`
-binary as a custom engine so CapyCTL uses your measured split instead of
+binary as a custom engine so Keystone uses your measured split instead of
 built-in whole-model GPU sizing. This example keeps MoE experts in system
 RAM and the remaining layers on the GPU. The model directory must contain
 `model.gguf`; change that filename in the manifest if needed.
@@ -1729,7 +1729,7 @@ health: /health
 ```
 
 ```bash
-capyctl engine add --custom ~/llama.cpp/build/bin/llama-server \
+keystone engine add --custom ~/llama.cpp/build/bin/llama-server \
   --name llamacpp-split --manifest llamacpp-split.yaml
 ```
 
@@ -1750,14 +1750,14 @@ engine_config:
 ```
 
 ```bash
-capyctl deploy model --file deployment-split.yaml
+keystone deploy model --file deployment-split.yaml
 ```
 
 The 7 GiB GPU and 12 GiB RAM values illustrate the two-domain declaration;
 they are not measured requirements or a certified recipe. Replace both with
 measurements for your checkpoint, context, slots and engine build, including
 startup peaks and headroom. On a discrete GPU they reserve separate memory
-domains; on unified memory they reserve their sum. CapyCTL derives no custom
+domains; on unified memory they reserve their sum. Keystone derives no custom
 engine budget and does not cap the engine's memory. Put all llama.cpp options
 in the manifest, not the deployment's `extra_args` or `llamacpp` settings.
 This manifest has no idle signal, so cancelled work settles at the next stop
@@ -1771,14 +1771,14 @@ on `POST /v1/systemone`. The basal-omni models run only in basal's own
 as a custom engine, installed in a virtual environment, `~/basal-2.2.0-venv`.
 
 The manifest is `basal-serve.yaml` from [The manifest](#the-manifest), added
-with the command in [Add a custom engine](#add-a-custom-engine). CapyCTL
+with the command in [Add a custom engine](#add-a-custom-engine). Keystone
 fingerprints `~/basal-2.2.0-venv` (it holds `pyvenv.cfg`) and its interpreter.
 basal listens on every interface unless told otherwise, so `--host "{host}"`
 matters. It has no key option, so there is no `{api_key}`: it listens on
 loopback unauthenticated. It reports no running or queued count (its `/health`
 always answers `ok`), so there is no `idle`, and a cancelled decision stays
 counted until the next stop or restart. `--media on` is left out: basal reads
-images and audio from a `media` field, which CapyCTL's decision request does
+images and audio from a `media` field, which Keystone's decision request does
 not carry. basal's other request extensions (`lang`, `detail`, `facts`,
 `think`, the `multi`, `act` and `tool` question types) are refused
 `invalid_request` before they reach it.
@@ -1797,8 +1797,8 @@ resources: {gpu: 32GiB, ram: 8GiB}
 basal states about 24 GB of GPU memory for basal-omni-1.0-max in bf16 and
 about 16 GB for basal-omni-1.0-mini. The `resources` above leave room until
 the first start: then set them from the measured peak
-(`capyctl status deployment basal-omni-max --json`, `startup.measured`).
-CapyCTL starts, with the closed environment:
+(`keystone status deployment basal-omni-max --json`, `startup.measured`).
+Keystone starts, with the closed environment:
 
 ```text
 /home/me/basal-2.2.0-venv/bin/basal-serve --mode eager --host 127.0.0.1 --port <port> \
@@ -1813,12 +1813,12 @@ finds one listener on `127.0.0.1`, and requests are let in.
 
 **basal answers every failure with HTTP 422.** A malformed request and an
 engine failure (out of memory, an internal error) both come back as 422 with a
-JSON body, so CapyCTL passes either on as `engine_rejected`, a rejected
+JSON body, so Keystone passes either on as `engine_rejected`, a rejected
 request, and counts the request as answered. When a request you believe valid
 is rejected, read the end of the instance's engine log
 ([engine logs](../operations/install.md#engine-logs-and-troubleshooting)) to
 tell the two apart. A basal release that reports its running and queued
-requests can be given an `idle` entry in a new manifest, with no CapyCTL
+requests can be given an `idle` entry in a new manifest, with no Keystone
 change.
 
 ### Example: a patched extraction engine
@@ -1845,25 +1845,25 @@ health: /health
 Register that patched executable with the existing custom-engine command:
 
 ```bash
-capyctl engine add --custom ~/venvs/vllm-extraction/bin/vllm \
+keystone engine add --custom ~/venvs/vllm-extraction/bin/vllm \
   --name vllm-extraction --manifest vllm-extraction.yaml
 ```
 
 The confirmation shows `field_types` and effective `inputs` beside `api`, so
 the administrator approves both output types and input support. Discovery shows
-the input kinds as `capyctl.inputs`; undeclared kinds are refused before activation.
+the input kinds as `keystone.inputs`; undeclared kinds are refused before activation.
 Readiness is not live qualification of every declared input kind.
 **Before downgrading** to a release without extraction
-support, remove every extraction engine with `capyctl engine remove`.
+support, remove every extraction engine with `keystone engine remove`.
 Older releases strictly read `custom-engines.yaml` and refuse the whole
 file if a manifest contains `field_types`, preventing role startup.
 
-CapyCTL fingerprints the executable, environment and interpreter. The manifest
+Keystone fingerprints the executable, environment and interpreter. The manifest
 passes loopback `{host}`, the assigned `{port}`, the checkpoint directory,
 served name and context length directly, never through a shell. This example has no
 `{api_key}` or `idle`: the engine listener is unauthenticated on loopback,
 and a cancelled request stays charged until verified stop or restart.
-The outer inference endpoint still requires CapyCTL's API key.
+The outer inference endpoint still requires Keystone's API key.
 A request cut before its whole answer settles only at verified stop, even
 if another extraction manifest supplies an idle signal. That signal can
 settle complete engine error answers; without it they also wait for stop.
@@ -1918,34 +1918,34 @@ small loopback HTTP server that implements:
 
 The repository includes a runnable Python reference adapter, manifest and
 deployment file under `docs/examples/custom-video-engine/`. Register it with
-`capyctl engine add --custom`:
+`keystone engine add --custom`:
 
 ```bash
-capyctl engine add --custom /path/to/docs/examples/custom-video-engine/server.py \
+keystone engine add --custom /path/to/docs/examples/custom-video-engine/server.py \
   --name custom-video-demo \
   --manifest docs/examples/custom-video-engine/manifest.yaml
 ```
 
 The manifest passes `{api_key}` in `env` (`VIDEO_API_KEY`) rather than `args`,
 so local users cannot read the per-launch key from the process list. After
-CapyCTL copies a completed MP4 into its private staging directory, it sends
+Keystone copies a completed MP4 into its private staging directory, it sends
 `DELETE /v1/videos/{engine_job_id}` to the custom engine and releases the GPU
 hold right away, so another model can start while clients download the video
-from CapyCTL ([Video requests](requests.md#video-requests)).
+from Keystone ([Video requests](requests.md#video-requests)).
 
 ## LMCache
 
 [LMCache](https://github.com/LMCache/LMCache) keeps the KV cache of recent
-prompt prefixes in host RAM, outside the engine. CapyCTL runs it as a private
+prompt prefixes in host RAM, outside the engine. Keystone runs it as a private
 server for each model instance, started and stopped with it, so a model that
 wakes from a park, or restarts, can answer a prompt that begins like an
 earlier one from that cache instead of recomputing it.
 
 **What runs.** Each instance of a deployment that uses LMCache gets its own
-`lmcache server`, from the engine's own environment, as a CapyCTL-owned
+`lmcache server`, from the engine's own environment, as a Keystone-owned
 process:
 
-- listening only on loopback, on two ports CapyCTL takes from the host's
+- listening only on loopback, on two ports Keystone takes from the host's
   `endpoint_port_range`; a server found listening anywhere else is stopped
   and the model runs without it;
 - with a pool of host RAM (by default sized to hold one full context of the
@@ -1957,7 +1957,7 @@ process:
   redacting writer.
 
 The engine connects to it: vLLM through LMCache's `LMCacheMPConnector`
-(CapyCTL renders `--kv-transfer-config` with the connector's module path and
+(Keystone renders `--kv-transfer-config` with the connector's module path and
 `autostart: false`), SGLang through `--enable-lmcache --lmcache-config-file`
 (a private file holding only the server's address and, for a parking model,
 its transfer mode). The in-process `LMCacheConnectorV1` is never used: it
@@ -1972,7 +1972,7 @@ GPU memory. A park therefore releases the engine's KV, and the memory a wake
 allocates is what the next copy reads. A `restart_only` model keeps LMCache's
 default, LMCache-driven transfer, where the server maps the engine's KV
 through CUDA IPC (and, after a restart-park, can keep the stopped engine's
-KV, which CapyCTL counts; see [parking](parking.md#parking-with-lmcache));
+KV, which Keystone counts; see [parking](parking.md#parking-with-lmcache));
 it moves to engine-driven transfer once the live rows measuring its cost and
 its restart-parks pass.
 
@@ -1987,7 +1987,7 @@ its restart-parks pass.
 | SGLang before 0.5.22 | off: "LMCache needs SGLang 0.5.22 or newer" |
 | llama.cpp, TensorFold | off: the engine has no LMCache integration |
 | any engine, an embedding deployment | off: `embeddings_unsupported` |
-| custom engine | off: CapyCTL does not render options for it |
+| custom engine | off: Keystone does not render options for it |
 
 vLLM 0.32.0 and SGLang 0.5.22 with LMCache 0.5.6 are the qualified versions
 (measured on a GB10); a newer engine or a later LMCache 0.5.x is used when
@@ -2022,14 +2022,14 @@ with the fix is qualified. A model SGLang disables its radix cache for on its
 own fails its first start with LMCache and starts again without it (below).
 
 **Install it in the engine's environment**, then register the engine again
-(CapyCTL never installs it, and it uses only an LMCache that `engine add` saw):
+(Keystone never installs it, and it uses only an LMCache that `engine add` saw):
 
 ```bash
 # vLLM 0.32.0: the published wheel
 ~/vllm-0.32.0-venv/bin/pip install lmcache==0.5.6
 # SGLang 0.5.22 pins torch 2.14.1; build LMCache against it
 ~/sglang-0.5.22-venv/bin/pip install --no-build-isolation lmcache==0.5.6
-capyctl engine add ~/vllm-0.32.0-venv --name vllm032
+keystone engine add ~/vllm-0.32.0-venv --name vllm032
 ```
 
 **LMCache 0.5.8 and 0.6.0rc1 are source-audited, not qualified.** Register the
@@ -2040,7 +2040,7 @@ Fake-engine tests are not qualification. See the
 [0.5.8 audit](../design/adr/0034-lmcache-by-default.md#amendment-a4-of-2026-12-01-lmcache-058-source-audit)
 and [0.6.0rc1 audit](../design/adr/0034-lmcache-by-default.md#amendment-a5-of-2026-12-08-lmcache-060rc1-source-audit).
 
-LMCache 0.6.x serves its request port over gRPC only, so CapyCTL 0.3.0 and
+LMCache 0.6.x serves its request port over gRPC only, so Keystone 0.3.0 and
 0.3.1, which start every server with ZMQ, cannot start a 0.6.x server
 (`lmcache_unavailable:server_start_failed`). The fix, which chooses the
 transport from the registered LMCache version, is on `main` and in no release
@@ -2073,7 +2073,7 @@ installed torch). LMCache 0.5.8 remains paired with vLLM 0.33.0 and SGLang
 1.0.0). Do not silently alter either package's declared bounds to make
 installation succeed.
 
-LMCache 0.5.6 is the oldest release CapyCTL accepts (it fixes
+LMCache 0.5.6 is the oldest release Keystone accepts (it fixes
 CVE-2026-105192); later 0.5.x and 0.6.x releases (including `0.6.0rc1`) are
 accepted. `engine add` records LMCache's
 version and a digest of its files on the profile, and every launch measures it
@@ -2085,7 +2085,7 @@ the engine again").
 **The launch-time check** reads files of the registered environment and runs
 nothing. It passes when LMCache is 0.5.6 or a later 0.5.x or 0.6.x release; its package holds
 the connector the engine needs, the `lmcache server` entry point and the
-server options CapyCTL renders (the eviction watermark and ratio included);
+server options Keystone renders (the eviction watermark and ratio included);
 vLLM's KV transfer configuration accepts a connector module path; and SGLang
 declares its LMCache settings and selects its unified LMCache radix cache. For
 a parking model it also verifies engine-driven transfer: the server's
@@ -2105,7 +2105,7 @@ For `deep` and `host_backed` parking it also checks that the engine preserves
 the external store. A recognized vLLM preserving path (introduced in
 0.34.0rc1 and retained in stable 0.34.0 and 0.35.0) accepts and forwards the sleep query parameter
 `reset_connector=false`, drains pending stores and skips the external
-connector reset; CapyCTL sends that parameter only with active LMCache.
+connector reset; Keystone sends that parameter only with active LMCache.
 SGLang's recognized non-clearing reset (0.5.23 and 1.0.0) ends sessions without
 clearing LMCache. Version strings alone do not pass either check.
 An older, unrecognized or clearing path runs without LMCache under `auto`
@@ -2115,14 +2115,14 @@ combination is listed as certified. In particular, vLLM 0.32 and 0.33 retain
 that guard. `restart_only` does not call sleep and is unaffected.
 Preserving installations still need live qualification before `auto` can
 use LMCache with parking; `required` can run them uncertified.
-CapyCTL verifies the checkpoint before wake: preserved KV must never be
+Keystone verifies the checkpoint before wake: preserved KV must never be
 reused with changed weights. Engine-driven transfer reserves no held
 engine KV.
 
-**`capyctl engine list`** shows an `LMCACHE` column: the registered version,
+**`keystone engine list`** shows an `LMCACHE` column: the registered version,
 or `off (<reason>)` for a profile that cannot use it.
 
-**Status.** `capyctl status deployment <name>` shows a line per instance:
+**Status.** `keystone status deployment <name>` shows a line per instance:
 
 ```text
 LMCache   instance 0 on: pool 8.0 GiB (auto: one 32,768-token context of qwen3 at 144 KiB per token), used 1.3 GiB, overhead 800 MiB (measured), 212 hits / 260 lookups
@@ -2134,12 +2134,12 @@ LMCache   instance 2 off: LMCache needs vLLM 0.32.0 or newer
 and `--json` an `lmcache` object (`state`, `reason`, `pool_bytes`,
 `pool_source` (`auto`, `stated` or `default`), `pool_tokens`, `warning`,
 `certified`, `used_bytes`, `overhead_bytes`, `measured`, `lookups`, `hits`; a
-figure CapyCTL could not read is `null`, never zero). The event `lmcache_off`
+figure Keystone could not read is `null`, never zero). The event `lmcache_off`
 records an instance and reason once per launch, `lmcache_pool_short` a pool
 that keeps less than one context, and `lmcache_uncertified` a `required`
 launch outside the certified table.
 
-**Memory.** The memory CapyCTL sets aside for an instance covers the pool
+**Memory.** The memory Keystone sets aside for an instance covers the pool
 plus the server's own memory in host RAM (on a GB10, the memory the GPU uses
 too), and the pool counts against `host_kv_limit`. Until a deployment's
 first measurement the server's own memory is charged at 1280 MiB plus 512 MiB
@@ -2154,11 +2154,11 @@ engine's own GPU memory.
 
 **Long prompts and the pool.** LMCache 0.5.6 starts evicting once its pool
 is 80 % full and then drops a fifth of what it holds, so about 64 % of the
-pool is sure to survive; CapyCTL renders those two settings
+pool is sure to survive; Keystone renders those two settings
 (`--eviction-trigger-watermark 0.8 --eviction-ratio 0.2`) so a later LMCache
 cannot change them under it. With `lmcache_pool: auto`, the default, the pool
 holds one full context of the deployment's model after an eviction: the
-context (stated `context_length`, else the one CapyCTL fits) times the
+context (stated `context_length`, else the one Keystone fits) times the
 model's KV bytes per token, divided by 0.64, rounded up to a whole GiB, and
 never below 4 GiB. Measured on a GB10 with vLLM 0.32.0 and Qwen3-4B (144 KiB
 of KV per token), a 12 GiB pool returned only 17,000 to 28,000 tokens of a
@@ -2185,7 +2185,7 @@ needs 15 GiB: raise host_kv_limit or set lmcache_pool"; `deploy` warns with
 models already hold the host-KV room, an automatic pool shrinks to the room
 left (whole GiB, at least 1 GiB) with the same warning, and with less than
 1 GiB left the model runs without LMCache (`host_kv_room`). A host with no
-`host_kv_limit` keeps automatic pools at 4 GiB. When CapyCTL cannot read the
+`host_kv_limit` keeps automatic pools at 4 GiB. When Keystone cannot read the
 model's KV size or context (an unreadable configuration, or an enrolled host
 that has not sized the checkpoint yet), the pool is 4 GiB and status says
 why. A stated `lmcache_pool` is used as given: a model whose stated pool
@@ -2197,7 +2197,7 @@ lmcache_pool: 20GiB
 ```
 
 ```bash
-capyctl start standalone --set host.resource_policy.memory.system.host_kv_limit=24GiB
+keystone start standalone --set host.resource_policy.memory.system.host_kv_limit=24GiB
 ```
 
 On an enrolled host, raise `host_kv_limit` on the host memory domain in its
@@ -2237,7 +2237,7 @@ caller's ability to read, replace or clear KV. No shared secret protects these
 ports. On a machine with untrusted local users, set the host's
 `lmcache: off` (or `retention: zero`), or the deployment's `lmcache: off`.
 
-**Options.** CapyCTL renders the LMCache options itself: SGLang's
+**Options.** Keystone renders the LMCache options itself: SGLang's
 `--enable-lmcache` and `--lmcache-*` are refused in `extra_args`, so is a
 vLLM `--kv-transfer-config` naming an LMCache connector, and `LMCACHE_*`
 variables are reserved. A deployment that passes another KV connector runs
@@ -2253,7 +2253,7 @@ without touching another instance's resources.
 
 ## Engine tracing
 
-With [tracing](../operations/configuration.md#tracing) on, CapyCTL's own
+With [tracing](../operations/configuration.md#tracing) on, Keystone's own
 spans end at its forward to the engine. vLLM and SGLang can add their own
 spans below it, sent to the same collector, when the host allows it:
 
@@ -2270,29 +2270,29 @@ observability:
 `::1`), usually an OpenTelemetry Collector on the same machine, which can
 forward over TLS with its own credentials. The engines export without TLS, and
 keeping their export on the machine keeps the promise that engines report
-nothing off the host by CapyCTL's doing. Any other endpoint refuses the
+nothing off the host by Keystone's doing. Any other endpoint refuses the
 host's start.
 
-What CapyCTL renders on a launch with engine tracing:
+What Keystone renders on a launch with engine tracing:
 
 | Engine | Options | Variables |
 |---|---|---|
-| vLLM 0.31.0 or newer | `--otlp-traces-endpoint <endpoint>` (never `--collect-detailed-traces`) | `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf`, `OTEL_SERVICE_NAME=vllm`, `OTEL_RESOURCE_ATTRIBUTES=capyctl.deployment=<name>,capyctl.instance=<index>` |
+| vLLM 0.31.0 or newer | `--otlp-traces-endpoint <endpoint>` (never `--collect-detailed-traces`) | `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf`, `OTEL_SERVICE_NAME=vllm`, `OTEL_RESOURCE_ATTRIBUTES=keystone.deployment=<name>,keystone.instance=<index>` |
 | SGLang 0.5.22 or newer | `--enable-trace --otlp-traces-endpoint <endpoint> --otlp-service-name sglang` | `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf`, `SGLANG_TRACE_LEVEL=1` |
 
 The endpoint is passed exactly as the host states it. SGLang runs at trace
 level 1 (important steps only), because its documentation warns that finer
 levels cost throughput at large batch sizes; `SGLANG_TRACE_ASYNC` stays off,
 so no exporter process joins the launch. The engine receives `traceparent`
-(and the caller's `tracestate`) with each request, with CapyCTL's forward
+(and the caller's `tracestate`) with each request, with Keystone's forward
 span as parent, or the host ingress's span on another machine. No other
 engine, and no launch without engine tracing, receives a trace header.
 
 Each instance says what it runs with: `engine tracing: on`, or
-`engine tracing: off (<reason>)` in `capyctl status deployment <name>`
+`engine tracing: off (<reason>)` in `keystone status deployment <name>`
 (`engine_tracing` with `state` and `reason` in JSON). The decision is made
 when the instance launches and holds for that launch. The reasons, in the
-order CapyCTL checks them:
+order Keystone checks them:
 
 - `host_off`: the host's `engines` is `off` (the default), or it names no
   endpoint.
@@ -2307,12 +2307,12 @@ order CapyCTL checks them:
   imports: `opentelemetry-api`, `opentelemetry-sdk`, `opentelemetry-proto`,
   `opentelemetry-exporter-otlp-proto-common`, and the HTTP and gRPC OTLP
   exporters with their transports (`requests`, `grpcio`). Both engines import
-  the two exporters together, so the gRPC one is needed even though CapyCTL
-  uses HTTP. CapyCTL checks the installed files and runs nothing; the engine
+  the two exporters together, so the gRPC one is needed even though Keystone
+  uses HTTP. Keystone checks the installed files and runs nothing; the engine
   starts without tracing rather than failing. For SGLang the packages are its
   `tracing` extra.
 
-**Owned options and names.** CapyCTL renders engine tracing itself, so the
+**Owned options and names.** Keystone renders engine tracing itself, so the
 engines' tracing options are refused in `extra_args` and in a profile's
 arguments, in every spelling, whatever the host approves: vLLM
 `--otlp-traces-endpoint` and `--collect-detailed-traces`; SGLang
@@ -2361,7 +2361,7 @@ model name, finish reasons and the engine's request ID
 ## Tool calls and reasoning
 
 vLLM and SGLang return structured `tool_calls` and a separate reasoning trace
-only when they run with a tool-call parser and a reasoning parser. CapyCTL
+only when they run with a tool-call parser and a reasoning parser. Keystone
 picks both from the model's `config.json` and chat template for the families it
 knows, with nothing in the deployment file:
 
@@ -2373,7 +2373,7 @@ knows, with nothing in the deployment file:
 A Qwen3 checkpoint whose template uses the XML tool-call format (Qwen3-Coder)
 gets `qwen3_coder`, a template without tool calls gets no tool parser, and one
 without `<think>` (an instruct-only model) gets no reasoning parser. Any other
-model gets no parser, as before. `capyctl status deployment` prints the choice
+model gets no parser, as before. `keystone status deployment` prints the choice
 under the engine, here for FrogNano 4B (a Qwen3.5 checkpoint) on vLLM 0.30:
 
 ```text
@@ -2400,19 +2400,19 @@ parses tool calls and reasoning from the model's chat template, with no setting.
 
 [Engine options](engine-flags.md) lists, for each engine, which options are
 typed fields, which pass in `extra_args`, which need host approval and which
-CapyCTL reserves.
+Keystone reserves.
 
 ## Embedding models
 
 A deployment with `api: embeddings` ([Embedding models](deploy.md#embedding-models))
-starts its engine as an embedding server. What CapyCTL renders, and what it
+starts its engine as an embedding server. What Keystone renders, and what it
 refuses, on each engine:
 
 | Engine | Rendered | Your options | Limits |
 |---|---|---|---|
-| vLLM | `--runner pooling`; vLLM picks the conversion itself, so a generative architecture becomes an embedding model | `--pooler-config`, `--hf-overrides` (for example `{"is_matryoshka": true}` for a model that can shorten its vectors) | `dimensions` only for a model vLLM knows can shorten its vectors; `base64` and `float` only (CapyCTL refuses vLLM's `bytes` forms) |
+| vLLM | `--runner pooling`; vLLM picks the conversion itself, so a generative architecture becomes an embedding model | `--pooler-config`, `--hf-overrides` (for example `{"is_matryoshka": true}` for a model that can shorten its vectors) | `dimensions` only for a model vLLM knows can shorten its vectors; `base64` and `float` only (Keystone refuses vLLM's `bytes` forms) |
 | SGLang | `--is-embedding` | `--json-model-override-args` | `dimensions` checked against the model's sizes |
-| llama.cpp | `--embeddings`, and `--ubatch-size` and `--batch-size` equal to the context of one slot, so any input that fits the context fits one batch | one `--pooling <type>`, never `none`; your own `--ubatch-size` or `--batch-size` wins over CapyCTL's | `dimensions` ignored by llama.cpp, so CapyCTL refuses any but the model's own |
+| llama.cpp | `--embeddings`, and `--ubatch-size` and `--batch-size` equal to the context of one slot, so any input that fits the context fits one batch | one `--pooling <type>`, never `none`; your own `--ubatch-size` or `--batch-size` wins over Keystone's | `dimensions` ignored by llama.cpp, so Keystone refuses any but the model's own |
 | TensorFold | nothing | | refused, `capability_missing:embeddings`: neither 0.6.6 nor 1.1.4 has an embeddings endpoint |
 | custom engine | whatever the manifest says (`api: embeddings`) | | restarts instead of parking |
 
@@ -2440,7 +2440,7 @@ passed all its rows yet. A model and engine pair will be named here once
 its rows pass. The table below records source audited at vLLM 0.32.0,
 SGLang 0.5.22 and llama.cpp 0.7.0 (b11669), not passed live results.
 
-CapyCTL gives embeddings deployments no certified or uncertified status.
+Keystone gives embeddings deployments no certified or uncertified status.
 Nothing is refused or treated differently by engine version: every deployment
 gets the same request checks, readiness embedding and wake or restart vector
 check ([Checks and live rows](deploy.md#checks-and-live-rows)).
@@ -2450,9 +2450,9 @@ check ([Checks and live rows](deploy.md#checks-and-live-rows)).
 On llama.cpp 1.1.0+1715275, BGE-base-en-v1.5 and all-MiniLM-L6-v2 produce
 different vectors from the reference implementation for some Korean and
 Hindi text: the engine's BERT tokenizer changes the text during normalization.
-Tested English inputs agree. This is engine behavior, not a CapyCTL rewrite;
+Tested English inputs agree. This is engine behavior, not a Keystone rewrite;
 other BERT-family models need their own checks
-([issue 351](https://github.com/edurdias/capyctl/issues/351)).
+([issue 351](https://github.com/shardiolabs/keystone/issues/351)).
 
 ### Model source support
 
@@ -2473,7 +2473,7 @@ other BERT-family models need their own checks
 serves the model correctly is what the live rows establish. **Not
 supported** marks a combination the engine cannot run: llama.cpp's converter
 has no `PPLXQwen3Model` (pplx-embed), no MPNet (all-mpnet-base-v2) and only
-the causal form of Nemotron 3 Embed's architecture. CapyCTL does not refuse
+the causal form of Nemotron 3 Embed's architecture. Keystone does not refuse
 these; the engine fails to load the checkpoint and the start fails. The
 pplx-embed checkpoints ship their own code, so on vLLM and SGLang they need a
 profile added with `--allow-remote-code` and `engine_config.trust_remote_code: true`.
@@ -2481,7 +2481,7 @@ profile added with `--allow-remote-code` and `engine_config.trust_remote_code: t
 ## vLLM weight loading while parking
 
 A vLLM deployment that parks `deep` reloads its weights on every wake. Unless
-you set a loader, CapyCTL uses `eager` on every machine.
+you set a loader, Keystone uses `eager` on every machine.
 
 `eager` reads each weight file into memory before loading. On a discrete GPU
 (vLLM 0.29, Qwen3-4B) this cut a wake from 57 s to 7.5 s. On a GB10 (vLLM
@@ -2512,7 +2512,7 @@ field.
 ## First model on each engine
 
 One example per engine, from adding it to a first answer, on one GB10 machine
-running `capyctl start standalone` ([Run on one machine](one-machine.md)).
+running `keystone start standalone` ([Run on one machine](one-machine.md)).
 The deployment files are in [`docs/examples/`](../examples/). Each run below
 started after the previous engine's deployment was deleted and its profile
 removed, which is why the engines file revision grows. All three use the
@@ -2520,7 +2520,7 @@ same request; the API key comes from the credentials file the start banner
 names:
 
 ```bash
-KEY=$(sed -n 's/^api_key: //p' ~/.local/state/capyctl/identity/credentials)
+KEY=$(sed -n 's/^api_key: //p' ~/.local/state/keystone/identity/credentials)
 ```
 
 ### vLLM 0.31: Qwen3-4B
@@ -2528,7 +2528,7 @@ KEY=$(sed -n 's/^api_key: //p' ~/.local/state/capyctl/identity/credentials)
 <!-- include: ../examples/deployment-vllm.yaml -->
 
 ```bash
-capyctl engine add ~/venvs/vllm
+keystone engine add ~/venvs/vllm
 ```
 
 ```text
@@ -2537,12 +2537,12 @@ Registered vllm (vllm 0.31.0)
   Executable     /home/me/venvs/vllm/bin/vllm
   Deep park      enabled
   CUDA           /usr/local/cuda
-  Engines file   /home/me/.config/capyctl/engines.yaml (revision 1)
+  Engines file   /home/me/.config/keystone/engines.yaml (revision 1)
   Published      yes
 ```
 
 ```bash
-capyctl deploy model --file docs/examples/deployment-vllm.yaml
+keystone deploy model --file docs/examples/deployment-vllm.yaml
 ```
 
 ```text
@@ -2552,11 +2552,11 @@ Deployment qwen3-4b-vllm created (revision 1)
   Deployment ID       01M511395WX25N9ZWT1BQAGMX0
   Operation           01M511395WXENKZ1KDWHMYT5Q9
   Checkpoint digest   being measured
-the checkpoint digest of qwen3-4b-vllm is being measured; `capyctl start deployment qwen3-4b-vllm --wait` waits for it and starts the deployment
+the checkpoint digest of qwen3-4b-vllm is being measured; `keystone start deployment qwen3-4b-vllm --wait` waits for it and starts the deployment
 ```
 
 ```bash
-capyctl start deployment qwen3-4b-vllm --wait
+keystone start deployment qwen3-4b-vllm --wait
 ```
 
 ```text
@@ -2584,7 +2584,7 @@ curl -s http://127.0.0.1:8443/v1/chat/completions \
 The largest planet in our solar system is Jupiter.
 ```
 
-CapyCTL picks Qwen3's reasoning parser ([Tool calls and
+Keystone picks Qwen3's reasoning parser ([Tool calls and
 reasoning](#tool-calls-and-reasoning)), so the empty thinking block goes to
 the message's `reasoning` field (`reasoning_content` on SGLang) and only the
 two line breaks after it stay in `content`.
@@ -2594,7 +2594,7 @@ two line breaks after it stay in `content`.
 <!-- include: ../examples/deployment-sglang.yaml -->
 
 ```bash
-capyctl engine add ~/venvs/sglang
+keystone engine add ~/venvs/sglang
 ```
 
 ```text
@@ -2603,12 +2603,12 @@ Registered sglang (sglang 0.5.21)
   Executable     /home/me/venvs/sglang/bin/python3
   Deep park      enabled
   CUDA           /usr/local/cuda
-  Engines file   /home/me/.config/capyctl/engines.yaml (revision 3)
+  Engines file   /home/me/.config/keystone/engines.yaml (revision 3)
   Published      yes
 ```
 
 ```bash
-capyctl deploy model --file docs/examples/deployment-sglang.yaml
+keystone deploy model --file docs/examples/deployment-sglang.yaml
 ```
 
 ```text
@@ -2618,11 +2618,11 @@ Deployment qwen3-4b-sglang created (revision 1)
   Deployment ID       01M51156BX5HSE082HWSF304MG
   Operation           01M51156BX8TZ8KK2ZCYAQ181Y
   Checkpoint digest   being measured
-the checkpoint digest of qwen3-4b-sglang is being measured; `capyctl start deployment qwen3-4b-sglang --wait` waits for it and starts the deployment
+the checkpoint digest of qwen3-4b-sglang is being measured; `keystone start deployment qwen3-4b-sglang --wait` waits for it and starts the deployment
 ```
 
 ```bash
-capyctl start deployment qwen3-4b-sglang --wait
+keystone start deployment qwen3-4b-sglang --wait
 ```
 
 ```text
@@ -2654,7 +2654,7 @@ The largest planet in our solar system is Jupiter.
 <!-- include: ../examples/deployment-tensorfold.yaml -->
 
 ```bash
-capyctl engine add ~/venvs/tensorfold
+keystone engine add ~/venvs/tensorfold
 ```
 
 ```text
@@ -2663,12 +2663,12 @@ Registered tensorfold (tensorfold 0.6.6)
   Executable     /home/me/venvs/tensorfold/bin/tensorfold
   Deep park      disabled
   CUDA           /usr/local/cuda
-  Engines file   /home/me/.config/capyctl/engines.yaml (revision 5)
+  Engines file   /home/me/.config/keystone/engines.yaml (revision 5)
   Published      yes
 ```
 
 ```bash
-capyctl deploy model --file docs/examples/deployment-tensorfold.yaml
+keystone deploy model --file docs/examples/deployment-tensorfold.yaml
 ```
 
 ```text
@@ -2678,11 +2678,11 @@ Deployment nemotron-30b created (revision 1)
   Deployment ID       01M511870J843YX6WWPYTRG6BM
   Operation           01M511870JHJ94JDGQQVH4QMDP
   Checkpoint digest   being measured
-the checkpoint digest of nemotron-30b is being measured; `capyctl start deployment nemotron-30b --wait` waits for it and starts the deployment
+the checkpoint digest of nemotron-30b is being measured; `keystone start deployment nemotron-30b --wait` waits for it and starts the deployment
 ```
 
 ```bash
-capyctl start deployment nemotron-30b --wait
+keystone start deployment nemotron-30b --wait
 ```
 
 ```text
@@ -2720,9 +2720,9 @@ profile, which keeps the name `tensorfold`:
 <!-- include: ../examples/deployment-tensorfold-native.yaml -->
 
 ```bash
-capyctl engine add ~/tensorfold-1.0.0 --name tensorfold-1-0-0
-capyctl deploy model --file docs/examples/deployment-tensorfold-native.yaml
-capyctl start deployment nemotron-30b-native --wait
+keystone engine add ~/tensorfold-1.0.0 --name tensorfold-1-0-0
+keystone deploy model --file docs/examples/deployment-tensorfold-native.yaml
+keystone start deployment nemotron-30b-native --wait
 ```
 
 For 1.1.5, register `~/tensorfold-1.1.5 --name tensorfold-1-1-5` and name
@@ -2732,8 +2732,8 @@ so both start as uncertified setups and 0.6.6 above stays the documented
 way to run this model until they pass. The commands and the request are the
 same as for 0.6.6.
 
-To clean up after each one, `capyctl delete deployment <name> --stop`, then
-`capyctl engine remove <profile>` once the stop has finished. Neither touches
+To clean up after each one, `keystone delete deployment <name> --stop`, then
+`keystone engine remove <profile>` once the stop has finished. Neither touches
 the downloaded weights.
 
 ## Engine variables
@@ -2743,14 +2743,14 @@ the downloaded weights.
 `engine_config.env` (a name, or a name ending in `*`):
 
 ```bash
-capyctl engine add ~/venvs/sglang --env SGLANG_ENABLE_JIT_DEEPGEMM=0 --approve-env 'MBX_*'
+keystone engine add ~/venvs/sglang --env SGLANG_ENABLE_JIT_DEEPGEMM=0 --approve-env 'MBX_*'
 ```
 
-Both are repeatable. CapyCTL refuses names it sets itself
+Both are repeatable. Keystone refuses names it sets itself
 (`engine_env_reserved:<name>`), and a deployment name the profile does not
 approve (`engine_env_not_approved:<name>`). For a model across machines,
 register the same variables and approvals on every machine. Variables, the
-names CapyCTL owns and how status shows them:
+names Keystone owns and how status shows them:
 [Engine environment](../operations/configuration.md#engine-environment).
 
 ## Groups across machines
@@ -2773,7 +2773,7 @@ release knows are expected to behave the same but were not run as groups.
 SGLang groups park and wake again. In 0.1.3 they restarted instead: in a live
 run (SGLang 0.5.21, tensor parallel 2 across two GB10 machines) a group's
 first wake reloaded the head's weights, then failed `restore_uncertain` and
-stopped the group. CapyCTL had read each machine's memory report before
+stopped the group. Keystone had read each machine's memory report before
 checking the woken model, and by the time those checks finished the reports
 were too old to record. A wake now records reports read after its checks.
 With no `residency`, an SGLang group gets `deep`.
@@ -2781,7 +2781,7 @@ With no `residency`, an SGLang group gets `deep`.
 ## List and remove
 
 ```bash
-capyctl engine list
+keystone engine list
 ```
 
 ```text
@@ -2792,21 +2792,21 @@ vllm-nightly   engines.yaml          vllm     0.32.0rc1   yes      enabled     -
 ```
 
 `IDLE SIGNAL` and `ENGINE KEY` apply to custom engines only (`-` for the
-others): the idle signal the manifest states, or `none`, and whether CapyCTL
+others): the idle signal the manifest states, or `none`, and whether Keystone
 gives the engine a key per launch (`per-launch`) or it listens without one
 (`none`).
 
-`PUBLISHED` shows whether the running CapyCTL uses it (`unknown` while CapyCTL is
-not running). `capyctl list engines` lists the engines of every host on a server, and of this machine on a standalone.
+`PUBLISHED` shows whether the running Keystone uses it (`unknown` while Keystone is
+not running). `keystone list engines` lists the engines of every host on a server, and of this machine on a standalone.
 
 ```bash
-capyctl engine remove vllm-nightly
+keystone engine remove vllm-nightly
 ```
 
 ```text
 Removed vllm-nightly
 
-  Engines file   /home/me/.config/capyctl/engines.yaml (revision 3)
+  Engines file   /home/me/.config/keystone/engines.yaml (revision 3)
   Published      yes
 ```
 
@@ -2819,15 +2819,15 @@ Add `--json` for the JSON result, for example `"published":"published"` in
 the record of `engine add` and `engine remove`.
 
 A profile a deployment still uses is not removed; the command names the
-deployment. `--drain` stops those deployments first. Removing needs CapyCTL
+deployment. `--drain` stops those deployments first. Removing needs Keystone
 running.
 
-The last engine can be removed too. CapyCTL keeps running with none, keeps its
+The last engine can be removed too. Keystone keeps running with none, keeps its
 deployments and places none until you add one. Its start banner and
-`capyctl status deployment` then say to run `capyctl engine add <path>`. A new deploy that names a
+`keystone status deployment` then say to run `keystone engine add <path>`. A new deploy that names a
 profile nobody publishes is refused at once.
 
-`capyctl status deployment` shows the engine a deployment actually runs: its
+`keystone status deployment` shows the engine a deployment actually runs: its
 profile, version and executable, as the deployment was set up with them. If you
 register the profile again at a new version, an existing deployment keeps the
 old engine, and the status adds a note to redeploy to use the new one.
@@ -2845,11 +2845,11 @@ Starting, switching to or activating one is refused with
 `engine_unavailable_in_release:tensorrt_llm`, exit 5. The message names the
 profile. To clear it:
 
-- For a registered profile, run `capyctl engine remove <name>`.
+- For a registered profile, run `keystone engine remove <name>`.
 - For a profile declared in the host document, delete it from
   `runtime_profiles` there.
 - If the deployment was saved before profile names were recorded,
-  `capyctl engine list` shows the registered profiles.
+  `keystone engine list` shows the registered profiles.
 
 Then choose a supported profile for the deployment before starting it again.
 No launch path for TensorRT-LLM remains in this release.
@@ -2862,11 +2862,11 @@ data home, state directory and configuration must match the service's actual
 environment, especially a custom data home:
 
 ```bash
-sudo -u ROLE_USER -H env HOME=/home/me XDG_DATA_HOME=/home/me/.local/share CAPYCTL_STATE_DIR=ROLE_STATE /home/me/.local/bin/capyctl --config ROLE_CONFIG engine add INSTALL_PATH --name ENGINE_NAME
+sudo -u ROLE_USER -H env HOME=/home/me XDG_DATA_HOME=/home/me/.local/share KEYSTONE_STATE_DIR=ROLE_STATE /home/me/.local/bin/keystone --config ROLE_CONFIG engine add INSTALL_PATH --name ENGINE_NAME
 ```
 
 Replace the placeholders with the service's actual values and use the exact
-installation path from its handoff. Use the CapyCTL executable in the service's
+installation path from its handoff. Use the Keystone executable in the service's
 `ExecStart`; the example uses a user-local binary rather than relying on sudo's
 search path. The administrator's home and state do not identify the service's
 installation. The same identity/environment rule applies to its other engine

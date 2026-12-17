@@ -156,7 +156,7 @@ class Context:
         # ADR 0018 A4 imports a legacy registry on first boot. Isolate both its
         # source and destination, and never inherit another installation's flags.
         for key in list(os.environ):
-            if key.startswith('CAPYCTL_'):
+            if key.startswith('KEYSTONE_'):
                 del os.environ[key]
         if engines.get('CUDA_HOME'):
             os.environ['CUDA_HOME'] = engines['CUDA_HOME']
@@ -165,7 +165,7 @@ class Context:
                           XDG_CONFIG_HOME=str(self.root / 'state/config'),
                           XDG_DATA_HOME=str(self.root / 'data'),
                           XDG_STATE_HOME=str(self.root / 'state/default'),
-                          CAPYCTL_MODEL_SOURCES_PATH=str(self.root / 'sources'),
+                          KEYSTONE_MODEL_SOURCES_PATH=str(self.root / 'sources'),
                           CUDA_CACHE_PATH=str(self.root / 'cache/cuda'),
                           VLLM_CACHE_ROOT=str(self.root / 'cache/vllm'),
                           FLASHINFER_WORKSPACE_BASE=str(self.root / 'cache/flashinfer'),
@@ -234,7 +234,7 @@ class Context:
         return result
 
     def binary(self, old=False):
-        return Path(self.engines.get('CAPYCTL_OLD', '')) if old and self.engines.get('CAPYCTL_OLD') else self.root / 'bin' / ('capyctl-old' if old else 'capyctl')
+        return Path(self.engines.get('KEYSTONE_OLD', '')) if old and self.engines.get('KEYSTONE_OLD') else self.root / 'bin' / ('keystone-old' if old else 'keystone')
 
     def spawn(self, argv, name):
         log = (self.root / (name + '.log')).open('ab', buffering=0)
@@ -279,7 +279,7 @@ class Context:
         else:
             port = 19843 + sum(name != 'standalone' for name in self.roles) * 100
             init = state / 'init.json'
-            self.command([binary, 'init', 'server', '--output', init], env={**os.environ, 'CAPYCTL_STATE_DIR': str(state)})
+            self.command([binary, 'init', 'server', '--output', init], env={**os.environ, 'KEYSTONE_STATE_DIR': str(state)})
             doc = json.loads(init.read_text())
             for kind, number in [('inference', port), ('management', port + 1), ('bootstrap', port + 2), ('control', port + 3)]:
                 doc['listeners'][kind]['bind'] = f'127.0.0.1:{number}'
@@ -312,7 +312,7 @@ class Context:
         self.cli('invite', 'host', 'qualification-host', '--output', str(join), role=role)
         binary = self.binary(old)
         self.command([binary, 'init', 'host', '--output', config],
-                     env={**os.environ, 'CAPYCTL_STATE_DIR': str(host / 'state'), 'XDG_CONFIG_HOME': str(host / 'cfg')})
+                     env={**os.environ, 'KEYSTONE_STATE_DIR': str(host / 'state'), 'XDG_CONFIG_HOME': str(host / 'cfg')})
         text = config.read_text()
         text = re.sub(r'(?m)^name:.*$', 'name: qualification-host', text)
         host_kv_limit = self.engines.get('HOST_KV_LIMIT')
@@ -485,8 +485,8 @@ class Context:
             if first is None and not stream:
                 first = time.monotonic() - start
             raw.extend(chunk)
-            if stream and chunk.startswith(b': x-capyctl-timing '):
-                timing = json.loads(chunk[len(b': x-capyctl-timing '):])
+            if stream and chunk.startswith(b': x-keystone-timing '):
+                timing = json.loads(chunk[len(b': x-keystone-timing '):])
             if stream and chunk.startswith(b'data:'):
                 chunks.append(chunk[5:].decode().strip())
                 if first is None and chunks[-1] != '[DONE]':
@@ -686,7 +686,7 @@ def summary(root, selection):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=['plan', 'run', 'summary', 'manifest'])
-    parser.add_argument('--root', type=Path, default=Path.home() / 'capyctl-v020')
+    parser.add_argument('--root', type=Path, default=Path.home() / 'keystone-v020')
     parser.add_argument('--engines', type=Path)
     parser.add_argument('--only', default='all')
     parser.add_argument('--functional-only', action='store_true')

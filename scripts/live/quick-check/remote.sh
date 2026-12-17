@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Host side of scripts/live/engine-quick-check.sh: model presets, engine venvs,
-# the CapyCTL lifecycle checks and the benchmark passes, on one GB10 host.
+# the Keystone lifecycle checks and the benchmark passes, on one GB10 host.
 #
 #   remote.sh preset   print the preset's defaults for ENGINE and MODEL (runs anywhere)
 #   remote.sh run      every phase, in $WORK, from the settings in $WORK/qc.env
 #   remote.sh down     stop and delete what `run` created (also run on exit)
 #   remote.sh purge    remove $WORK (after the driver copied the results back)
 #
-# Everything runs through one CapyCTL standalone role with its own state and
-# config directories and its own port, so an existing CapyCTL install on the host
+# Everything runs through one Keystone standalone role with its own state and
+# config directories and its own port, so an existing Keystone install on the host
 # is not touched. Only the role this script started is ever signalled.
 set -uo pipefail
 
@@ -16,7 +16,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 cmd=${1:-}
 
 # ---------------------------------------------------------------------------
-# Presets: model x engine. Settings follow the capyctl-recipes GB10 recipes and
+# Presets: model x engine. Settings follow the keystone-recipes GB10 recipes and
 # the 0.6.x quick checks (greedy, 8 decoded together, stated KV for vLLM/SGLang).
 # ---------------------------------------------------------------------------
 preset() {
@@ -113,7 +113,7 @@ SD=$WORK/state
 RES=$WORK/res
 export XDG_CONFIG_HOME=$WORK/config
 CRED=$SD/identity/credentials
-CAPYCTL=${CAPYCTL_BIN:-capyctl}
+KEYSTONE=${KEYSTONE_BIN:-keystone}
 UV=$HOME/.local/bin/uv; [ -x "$UV" ] || UV=uv
 VENV_OLD=$HOME/$ENGINE-$OLD-venv VENV_NEW=$HOME/$ENGINE-$NEW-venv
 P_OLD=$SHORT${OLD//./} P_NEW=$SHORT${NEW//./}
@@ -121,7 +121,7 @@ PIDFILE=$WORK/role.pid
 mkdir -p "$SD" "$XDG_CONFIG_HOME" "$RES" "$WORK/deployments"
 chmod 700 "$WORK" "$SD" "$XDG_CONFIG_HOME" "$RES"
 
-c() { "$CAPYCTL" --state-dir "$SD" "$@"; }
+c() { "$KEYSTONE" --state-dir "$SD" "$@"; }
 say() { printf '%s %s\n' "$(date -u +%H:%M:%S)" "$*" | tee -a "$RES/progress.log"; }
 rec() { # step result detail
   printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$RES/lifecycle.tsv"; say "[$2] $1: $3"; }
@@ -164,10 +164,10 @@ bench() { # side out; rest: run options
   local side=$1 out=$2; shift 2
   local drafter=${DRAFTER_REF:-none}
   [ "$MODEL" = nemotron ] && drafter="none (built-in MTP)"
-  python3 "$WORK/capyctl-bench/capyctl_bench.py" run --endpoint "http://127.0.0.1:$PORT/v1" \
+  python3 "$WORK/keystone-bench/keystone_bench.py" run --endpoint "http://127.0.0.1:$PORT/v1" \
     --api-key-file "$CRED" --label "$ENGINE_LABEL $(ver "$side")" --memory-cmd "$MEM" \
     --meta gpu="$GPU" --meta engine="$ENGINE" --meta engine_version="$(ver "$side")" \
-    --meta capyctl="$CAPYCTL_COMMIT" --meta model="$MODEL_REF" --meta drafter="$drafter" \
+    --meta keystone="$KEYSTONE_COMMIT" --meta model="$MODEL_REF" --meta drafter="$drafter" \
     --meta parallel=8 --out "$out" "$@" >>"$RES/bench.log" 2>&1
 }
 
@@ -201,8 +201,8 @@ engine_version() { # side -> the version the venv reports
 record_versions() {
   local side d
   {
-    echo "capyctl_version=$(c --version 2>/dev/null | head -1)"
-    echo "capyctl_commit=$CAPYCTL_COMMIT"
+    echo "keystone_version=$(c --version 2>/dev/null | head -1)"
+    echo "keystone_commit=$KEYSTONE_COMMIT"
     for side in old new; do
       d=$(venv "$side")
       echo "${side}_reported=$(engine_version "$side")"
@@ -230,7 +230,7 @@ setup() {
       rec "engine add $(ver "$side")" pass "profile $(prof "$side")"
     else rec "engine add $(ver "$side")" fail "see cli.log"; return 1; fi
   done
-  setsid nohup "$CAPYCTL" --state-dir "$SD" start standalone --listen "127.0.0.1:$PORT" --json \
+  setsid nohup "$KEYSTONE" --state-dir "$SD" start standalone --listen "127.0.0.1:$PORT" --json \
     >"$RES/role.log" 2>&1 </dev/null &
   echo $! >"$PIDFILE"
   local _; for _ in $(seq 180); do grep -q '"ready":true' "$RES/role.log" 2>/dev/null && break; sleep 1; done
@@ -312,30 +312,30 @@ nodraft() {
   stopd "$n"
 }
 
-# CapyCTL's own load read of the engine, engine /health, and status during a request.
-# CapyCTL reads the engine's loopback /metrics with the launch's key (SPEC §10,
+# Keystone's own load read of the engine, engine /health, and status during a request.
+# Keystone reads the engine's loopback /metrics with the launch's key (SPEC §10,
 # ADR 0013 §10); under deep parking a vLLM launch's /metrics sits behind
-# CapyCTL's key guard (runtime/capyctl_vllm_guard.py), so an unkeyed read is
+# Keystone's key guard (runtime/keystone_vllm_guard.py), so an unkeyed read is
 # 401 by design. The unkeyed code is kept as a note only; the check is that
 # the management load read carries fresh engine samples during a request.
 metrics() {
   local n port code r req; n=$(dname main new)
-  startd "$n" warm-metrics || { rec "engine load via CapyCTL" fail "start failed"; return; }
+  startd "$n" warm-metrics || { rec "engine load via Keystone" fail "start failed"; return; }
   port=$(engine_port)
   {
     pgrep -af -- "$(engine_re)" | grep -c -- "--api-key" | sed 's/^/api-key options on the engine command line: /'
-    pgrep -af -- "$(engine_re)" | grep -c -- "--middleware capyctl_vllm_guard" | sed 's/^/capyctl key guard on the engine command line: /'
-    echo "unkeyed engine /metrics: HTTP $(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/metrics") (informational; CapyCTL reads it with the launch key)"
+    pgrep -af -- "$(engine_re)" | grep -c -- "--middleware keystone_vllm_guard" | sed 's/^/keystone key guard on the engine command line: /'
+    echo "unkeyed engine /metrics: HTTP $(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/metrics") (informational; Keystone reads it with the launch key)"
   } >>"$RES/metrics-notes.txt"
   code=$(health_code)
-  if [ "$code" = 200 ]; then rec "engine /health under CapyCTL" pass 200; else rec "engine /health under CapyCTL" fail "$code"; fi
+  if [ "$code" = 200 ]; then rec "engine /health under Keystone" pass 200; else rec "engine /health under Keystone" fail "$code"; fi
   chat "$n" >/dev/null & req=$!
   sleep 1
-  if c status deployment "$n" >"$RES/status-new.txt" 2>&1; then rec "capyctl status during a request" pass "read"
-  else rec "capyctl status during a request" fail "see status-new.txt"; fi
+  if c status deployment "$n" >"$RES/status-new.txt" 2>&1; then rec "keystone status during a request" pass "read"
+  else rec "keystone status during a request" fail "see status-new.txt"; fi
   r=$(python3 "$HERE/load_check.py" "$CRED" "$SD/run/management-address" "$n" "$req" "$RES/load-new.jsonl" 60 2>>"$RES/cli.log") ||
     r=$'fail\tno load read result'
-  rec "engine load via CapyCTL" "${r%%$'\t'*}" "${r#*$'\t'}"
+  rec "engine load via Keystone" "${r%%$'\t'*}" "${r#*$'\t'}"
   # Only the request: a bare wait would also wait for the role (a child of this shell).
   wait "$req"; stopd "$n"
 }

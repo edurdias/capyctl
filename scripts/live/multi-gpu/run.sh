@@ -49,7 +49,7 @@ SSH=(ssh -p "$SSH_PORT" -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInte
 RSYNC_SSH="ssh -p $SSH_PORT -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=2"
 remote() { timeout --kill-after=2 25 "${SSH[@]}" "$@"; }
 copy() { timeout --kill-after=2 30 rsync --checksum --fsync --timeout=20 -e "$RSYNC_SSH" "$@"; }
-SCRATCH=$HOME/.cache/capyctl-agent-tmp/mg-run
+SCRATCH=$HOME/.cache/keystone-agent-tmp/mg-run
 mkdir -p "$SCRATCH"
 WORK=$(mktemp -d "$SCRATCH/attempt.XXXXXX")
 if [ "$DRY" = 1 ]; then
@@ -79,7 +79,7 @@ with open(path, 'w') as f:
     os.fsync(f.fileno())
 PY
 printf '%s=%q\n' ONLY "$ONLY" STALL "$STALL" CYCLES "$CYCLES" HB_CYCLES "$HB_CYCLES" PORT "$PORT" MPORT "$MPORT" \
-  OLD_TAG "$OLD_TAG" SKIP_SETUP "$SKIP_SETUP" CAPYCTL_COMMIT "$COMMIT" ATTEMPT_ID "$ATTEMPT_ID" >"$WORK/mg.env"
+  OLD_TAG "$OLD_TAG" SKIP_SETUP "$SKIP_SETUP" KEYSTONE_COMMIT "$COMMIT" ATTEMPT_ID "$ATTEMPT_ID" >"$WORK/mg.env"
 REMOTE_READY=0 HOST_STATUS='' FINAL_COPY=0 PURGED=0 REASON=setup SIGNALLED=0
 collect() {
   local snapshot_rc=0

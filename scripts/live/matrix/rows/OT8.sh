@@ -14,16 +14,16 @@
 #   unsampled  the role exports; an unsampled caller context (flags 00): no
 #              span recorded, the context still propagated
 #   engines    the role exports with engine tracing on (vLLM and SGLang only)
-# SGLang only, the trace level: CapyCTL renders SGLANG_TRACE_LEVEL=1 and
+# SGLang only, the trace level: Keystone renders SGLANG_TRACE_LEVEL=1 and
 # reserves the name, so levels 1 and 3 are measured on SGLang directly (the
-# approved environment, launched by the row outside CapyCTL on loopback port
+# approved environment, launched by the row outside Keystone on loopback port
 # OT8_DIRECT_PORT, default 30123, with --mem-fraction-static OT8_MEM_FRACTION,
 # default 0.3), each against the same launch without tracing:
 #   direct-off, direct-l1, direct-l3   engine throughput only, no router
 #
 # Expected (cost-ot8.json and cost-ot8-direct.json): per arm, ok == n, output
 # tokens per second at the fixed concurrency, and the router's phases from
-# x-capyctl-timing (p50, p99); each arm against `off` (and the direct arms
+# x-keystone-timing (p50, p99); each arm against `off` (and the direct arms
 # against `direct-off`). The record sets SGLang's level and is the cost the
 # guide quotes.
 # shellcheck source=scripts/live/matrix/otel_rows.sh
@@ -36,7 +36,7 @@ OT8_DIRECT_PORT=${OT8_DIRECT_PORT:-30123}
 OT8_MEM_FRACTION=${OT8_MEM_FRACTION:-0.3}
 
 # ot8_arm <host> <engine> <arm> <traceparent mode> [standalone flags...]: one
-# arm through CapyCTL, from a new role to its stop.
+# arm through Keystone, from a new role to its stop.
 ot8_arm() {
   local host=$1 engine=$2 arm=$3 mode=$4 rc=0 d=ot8-dep
   shift 4

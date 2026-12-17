@@ -379,7 +379,7 @@ class LaunchTests(LaunchFixture, unittest.TestCase):
                     self.rejects(self.argv(public), self.payloads(public))
 
     def test_state_slots_are_an_optional_positive_integer(self):
-        # ADR 0014 amendment A14: present only when capyctl sized a hybrid
+        # ADR 0014 amendment A14: present only when keystone sized a hybrid
         # model's recurrent-state pool at launch.
         public = copy.deepcopy(self.public)
         public["settings"]["max_mamba_cache_size"] = 40
@@ -392,7 +392,7 @@ class LaunchTests(LaunchFixture, unittest.TestCase):
 
     def test_a_drafter_path_is_an_optional_absolute_path(self):
         # ADR 0008 amendment 2026-10-08: present only with a declared drafter,
-        # the directory capyctl materialized.
+        # the directory keystone materialized.
         public = copy.deepcopy(self.public)
         public["settings"]["draft_model_path"] = "/srv/models/sources/http/d"
         self.build(self.argv(public), self.payloads(public))
@@ -408,7 +408,7 @@ class LaunchTests(LaunchFixture, unittest.TestCase):
     # member (ADR 0033 §2).
     def test_an_lmcache_config_file_is_an_optional_absolute_path(self):
         public = copy.deepcopy(self.public)
-        public["settings"]["lmcache_config_file"] = "/var/lib/capyctl/lmcache/i/config.yaml"
+        public["settings"]["lmcache_config_file"] = "/var/lib/keystone/lmcache/i/config.yaml"
         self.build(self.argv(public), self.payloads(public))
         for value in (None, "", "config.yaml", "/var/../etc/x", "/var/./x", 1, True,
                       "/a\nb", "/" + "c" * 4096):
@@ -417,7 +417,7 @@ class LaunchTests(LaunchFixture, unittest.TestCase):
                 public["settings"]["lmcache_config_file"] = value
                 self.rejects(self.argv(public), self.payloads(public))
         public = group_public(0)
-        public["settings"]["lmcache_config_file"] = "/var/lib/capyctl/lmcache/i/config.yaml"
+        public["settings"]["lmcache_config_file"] = "/var/lib/keystone/lmcache/i/config.yaml"
         with self.assertRaises(entry.LaunchError):
             self.build_member(public)
 
@@ -1009,9 +1009,9 @@ class StartupTests(LaunchFixture, unittest.TestCase):
 
     # T21, ADR 0008 amendment 2026-10-17: found live on host A, every SGLang
     # 0.5.22 launch failed `plugin_closure_failed` on the plugins SGLang itself
-    # requires (smg-grpc-servicer). Under CapyCTL's selection the entry
+    # requires (smg-grpc-servicer). Under Keystone's selection the entry
     # launches; without it, and for another distribution's plugin, it refuses.
-    def test_sglang_required_plugins_launch_only_under_capyctl_selection(self):
+    def test_sglang_required_plugins_launch_only_under_keystone_selection(self):
         from types import SimpleNamespace
 
         def point(name, dist):
@@ -1301,18 +1301,18 @@ class EntryGroupModeTests(unittest.TestCase):
                "GLOO_DEVICE_TRANSPORT": "x", "NCCL_SOCKET_IFNAME": "lo",
                "MASTER_ADDR": "0.0.0.0", "HOST_IP": "0.0.0.0", "SGLANG_LOCAL_IP_NIC": "lo",
                "SGLANG_DISTRIBUTED_INIT_METHOD_OVERRIDE": "file:///tmp/store",
-               "CAPYCTL_RENDEZVOUS_DIR": "/state/rendezvous/x", "CAPYCTL_GROUP_MODE": "1",
+               "KEYSTONE_RENDEZVOUS_DIR": "/state/rendezvous/x", "KEYSTONE_GROUP_MODE": "1",
                "HOME": "/nonexistent"}
         entry.prepare_group_environment(env, "eth9")
         self.assertEqual(env, {"SGLANG_HOST_IP": "192.0.2.11", "GLOO_SOCKET_IFNAME": "eth9",
-                               "CAPYCTL_GROUP_MODE": "1", "HOME": "/nonexistent"})
+                               "KEYSTONE_GROUP_MODE": "1", "HOME": "/nonexistent"})
         entry.verify_group_environment(env, group(1, "eth9"))
 
     # T21: anything that reappears before launch is refused.
     def test_verify_refuses_drift(self):
         clean = {"SGLANG_HOST_IP": "192.0.2.11", "GLOO_SOCKET_IFNAME": "eth9"}
         for name, value in (("SGLANG_DISTRIBUTED_INIT_METHOD_OVERRIDE", "tcp://0.0.0.0:1"),
-                            ("CAPYCTL_RENDEZVOUS_DIR", "/x"), ("SGLANG_LOCAL_IP_NIC", "lo"),
+                            ("KEYSTONE_RENDEZVOUS_DIR", "/x"), ("SGLANG_LOCAL_IP_NIC", "lo"),
                             ("NCCL_SOCKET_IFNAME", "lo"), ("MASTER_PORT", "1"),
                             ("GLOO_SOCKET_IFNAME", "lo"), ("SGLANG_HOST_IP", "192.0.2.12")):
             with self.subTest(name=name):
@@ -1360,22 +1360,22 @@ class EntryGroupStartupTests(LaunchFixture, unittest.TestCase):
     # T21, R11: a group member starts with its own address and resolved
     # interface, no file rendezvous and no inherited transport input.
     def test_a_worker_starts_without_a_file_rendezvous(self):
-        os.environ.update({"CAPYCTL_GROUP_MODE": "1", "SGLANG_HOST_IP": "192.0.2.11",
+        os.environ.update({"KEYSTONE_GROUP_MODE": "1", "SGLANG_HOST_IP": "192.0.2.11",
                            "GLOO_SOCKET_IFNAME": "eth9", "NCCL_IB_DISABLE": "1",
                            "MASTER_ADDR": "0.0.0.0",
                            "SGLANG_DISTRIBUTED_INIT_METHOD_OVERRIDE": "tcp://0.0.0.0:1",
-                           "CAPYCTL_RENDEZVOUS_DIR": "/state/rendezvous/x"})
+                           "KEYSTONE_RENDEZVOUS_DIR": "/state/rendezvous/x"})
         result, error, seen, _ = self._launch(group_public(1, "eth9"))
         self.assertEqual((result, error), (0, ""))
         self.assertEqual(seen["SGLANG_HOST_IP"], "192.0.2.11")
         self.assertEqual(seen["GLOO_SOCKET_IFNAME"], "eth9")
-        for name in ("NCCL_IB_DISABLE", "MASTER_ADDR", "CAPYCTL_RENDEZVOUS_DIR",
+        for name in ("NCCL_IB_DISABLE", "MASTER_ADDR", "KEYSTONE_RENDEZVOUS_DIR",
                      "SGLANG_DISTRIBUTED_INIT_METHOD_OVERRIDE", "NCCL_SOCKET_IFNAME"):
             self.assertNotIn(name, seen)
 
     # T21: a file rendezvous reappearing before launch is refused.
     def test_group_rendezvous_drift_is_refused(self):
-        os.environ.update({"CAPYCTL_GROUP_MODE": "1", "SGLANG_HOST_IP": "192.0.2.10"})
+        os.environ.update({"KEYSTONE_GROUP_MODE": "1", "SGLANG_HOST_IP": "192.0.2.10"})
 
         def drift():
             os.environ["SGLANG_DISTRIBUTED_INIT_METHOD_OVERRIDE"] = "tcp://0.0.0.0:1"
@@ -1390,7 +1390,7 @@ class EntryGroupStartupTests(LaunchFixture, unittest.TestCase):
         os.environ.update({"SGLANG_HOST_IP": "192.0.2.10"})
         result, error, _, _ = self._launch(group_public(0))
         self.assertEqual((result, error), (1, "sglang_startup_failed: invalid_descriptor\n"))
-        os.environ["CAPYCTL_GROUP_MODE"] = "1"
+        os.environ["KEYSTONE_GROUP_MODE"] = "1"
         public = public_settings()
         with mock.patch.object(entry, "_verified_native_contract", return_value=mock.Mock()), \
                 mock.patch.object(entry, "_guarded_engine_import",
@@ -1403,7 +1403,7 @@ class EntryGroupStartupTests(LaunchFixture, unittest.TestCase):
     # T22, R12 (ADR 0028 §12): a deep worker enrolls its saver observation
     # through the same scheduler target as the head and a single rank.
     def test_a_deep_worker_launches_with_the_observation_target(self):
-        os.environ.update({"CAPYCTL_GROUP_MODE": "1", "SGLANG_HOST_IP": "192.0.2.11"})
+        os.environ.update({"KEYSTONE_GROUP_MODE": "1", "SGLANG_HOST_IP": "192.0.2.11"})
         target = object()
         result, error, _, launch = self._launch(group_public(1), target=target)
         self.assertEqual((result, error), (0, ""))

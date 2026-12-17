@@ -93,10 +93,10 @@
   {/if}
 
   {#if previewed}
-    <h4>CapyCTL will run this command on {host}</h4>
+    <h4>Keystone will run this command on {host}</h4>
     <pre class="command">{previewed.preview.command.join(' ')}</pre>
     <pre class="summary">{previewed.preview.summary}</pre>
-    <p>This runs a program as the CapyCTL user. Type <strong>{previewed.request.name}</strong> to confirm.</p>
+    <p>This runs a program as the Keystone user. Type <strong>{previewed.request.name}</strong> to confirm.</p>
     <input name="custom-confirm" aria-label="Type the profile name to confirm" bind:value={typed} autocomplete="off" />
     <button type="button" disabled={busy || typed !== previewed.request.name} onclick={() => void confirm()}>Confirm</button>
   {/if}
@@ -116,11 +116,11 @@
     gap: 0.25rem;
   }
   pre {
-    font-family: var(--capyctl-font-mono);
+    font-family: var(--keystone-font-mono);
     font-size: 0.875rem;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-    border: 1px solid var(--capyctl-rule);
+    border: 1px solid var(--keystone-rule);
     border-radius: 6px;
     padding: 0.5rem 0.75rem;
   }

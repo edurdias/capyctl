@@ -7,7 +7,7 @@
 #
 # Every helper writes its evidence under $EVID and returns non-zero on a
 # finding; DRY_RUN=1 prints the plan. Status fields are the ones the server
-# emits (crates/capyctl-store/src/snapshot.rs): the instance carries
+# emits (crates/keystone-store/src/snapshot.rs): the instance carries
 # `plan_generation`, `rendezvous` (head peer ip:port) and `members`, each with
 # `host` (host id), `node_rank`, `role`, `state` (reserved, dispatching,
 # launched, uncertain, settled, failed), `processes`, `reservation` ({phase,

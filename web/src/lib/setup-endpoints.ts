@@ -13,7 +13,7 @@ export const DEPLOYMENTS = {
   effectiveConfig: (id: string) => `/management/v1/deployments/${encodeURIComponent(id)}/effective-config`,
 } as const;
 
-// SPEC §4.1: host invitations (crates/capyctl-management/src/enrollment.rs).
+// SPEC §4.1: host invitations (crates/keystone-management/src/enrollment.rs).
 export const INVITATIONS = '/management/v1/host-invitations';
 
 // ADR 0040 §§10, 11: host administration.

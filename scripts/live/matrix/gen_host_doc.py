@@ -27,7 +27,7 @@ the engine PATH; vLLM needs `nvcc` there for FlashInfer).
 --peer-address and --rendezvous-ports (ADR 0028 section 3, rows MN1-MN8) write
 `resource_policy.groups`: the address this host's group peers reach it on (its
 direct-link address) and the inclusive range a group head takes its rendezvous
-port from. --tensorfold-venv adds a `tensorfold` profile the way `capyctl engine
+port from. --tensorfold-venv adds a `tensorfold` profile the way `keystone engine
 add` writes one (ADR 0018, ADR 0023): `<venv>/bin/tensorfold`, the installed
 version as its build fingerprint, deep parking disabled, and cuda_home from
 --tensorfold-cuda-home when given (TensorFold compiles its kernels with nvcc).
@@ -96,7 +96,7 @@ def main():
 
     with open(args.device_json) as handle:
         device = json.load(handle)
-    if device.get("schema") != "capyctl-nvidia-inventory-v1":
+    if device.get("schema") != "keystone-nvidia-inventory-v1":
         sys.exit("device observation has an unexpected schema")
     host = device["host_id"]
     devices = device.get("devices") or []

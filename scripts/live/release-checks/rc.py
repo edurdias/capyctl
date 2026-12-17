@@ -163,11 +163,11 @@ def cmd_stream(a):
     else:
         for line in resp:
             line = line.strip()
-            if line.startswith(b": x-capyctl-metrics "):
+            if line.startswith(b": x-keystone-metrics "):
                 out["metrics_comment"] = True
                 out["comment_before_done"] = not out["done"]
                 try:
-                    out["metrics"] = json.loads(line[len(b": x-capyctl-metrics "):])
+                    out["metrics"] = json.loads(line[len(b": x-keystone-metrics "):])
                 except ValueError:
                     out["metrics"] = "unparsable"
                 continue
@@ -212,7 +212,7 @@ def cmd_metrics(a):
     """Per-request engine metrics (docs/changes/per-request-engine-metrics.md,
     verify-tensorfold-0.6.6.md): the figures each engine must report itself."""
     chat, stream = load_json(a.chat) or {}, load_json(a.stream) or {}
-    m = ((chat.get("capyctl") or {}).get("metrics")) or {}
+    m = ((chat.get("keystone") or {}).get("metrics")) or {}
     src, ssrc = sources(m), sources(stream.get("metrics") if isinstance(stream.get("metrics"), dict) else {})
     need_engine = {"vllm": ("ttft_ms", "prefill_ms"), "sglang": (),
                    "tensorfold": ("prefill_ms",)}[a.engine]
@@ -221,7 +221,7 @@ def cmd_metrics(a):
     if chat.get("_http_status") != 200:
         problems.append(f"chat HTTP {chat.get('_http_status')}")
     if not m:
-        problems.append("no capyctl.metrics in the answer")
+        problems.append("no keystone.metrics in the answer")
     for k in need_engine:
         if src.get(k) != "engine":
             problems.append(f"{k} source {src.get(k)}, expected engine")
@@ -231,7 +231,7 @@ def cmd_metrics(a):
     if stream.get("http_status") != 200 or not stream.get("done"):
         problems.append(f"stream HTTP {stream.get('http_status')}, done {stream.get('done')}")
     if not stream.get("metrics_comment"):
-        problems.append("no `: x-capyctl-metrics` comment in the stream")
+        problems.append("no `: x-keystone-metrics` comment in the stream")
     elif not stream.get("comment_before_done"):
         problems.append("the metrics comment came after [DONE]")
     if not stream.get("usage"):
@@ -257,7 +257,7 @@ def one_cached(a, salt):
         d = {}
     usage = d.get("usage") or {}
     details = usage.get("prompt_tokens_details") or {}
-    metric = (((d.get("capyctl") or {}).get("metrics") or {}).get("cached_tokens")) or {}
+    metric = (((d.get("keystone") or {}).get("metrics") or {}).get("cached_tokens")) or {}
     return {"http_status": resp.status, "code": d.get("code"), "prompt_tokens": usage.get("prompt_tokens"),
             "usage_cached_tokens": details.get("cached_tokens"), "metric_cached_tokens": metric.get("value"),
             "metric_source": metric.get("source")}
@@ -356,7 +356,7 @@ def cmd_load(a):
 
 
 def cmd_selection(a):
-    """The router's `router_selection` events (crates/capyctl-router/src/balance.rs)
+    """The router's `router_selection` events (crates/keystone-router/src/balance.rs)
     in the role's JSON log, from line N on: some candidate scored on engine load."""
     seen, sources_seen = 0, {}
     lines = Path(a.log).read_text(errors="replace").splitlines()[a.from_line:]
@@ -611,7 +611,7 @@ TITLES = {
     "B15": "SGLang load read: engine max_running",
     "B16": "Unified margin (vLLM gpt-oss-120b)",
     "B17": "Container readiness",
-    "B18": "Recipe comparison: not this driver (capyctl-recipes comparisons/qwen3.8-27b-sglang-dflash2-vs-mtp-eagle-gb10/run.sh)",
+    "B18": "Recipe comparison: not this driver (keystone-recipes comparisons/qwen3.8-27b-sglang-dflash2-vs-mtp-eagle-gb10/run.sh)",
 }
 
 

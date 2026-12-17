@@ -80,7 +80,7 @@ describe('U20 telemetry presentation', () => {
   it('keeps source percentiles apart, preferring the router measurement instead of averaging', () => {
     const series: LatencySeries[] = [
       { name: 'engine_time_to_first_token', source: 'engine', tier: 'engine', count: 3, p50_seconds: 2, p95_seconds: 3 },
-      { name: 'router_time_to_first_content', source: 'capyctl', tier: 'router', count: 3, p50_seconds: 4, p95_seconds: 5 },
+      { name: 'router_time_to_first_content', source: 'keystone', tier: 'router', count: 3, p50_seconds: 4, p95_seconds: 5 },
     ];
     expect(timing(series, 'ttft')?.p50_seconds).toBe(4);
     expect(timing(series, 'tpot')).toBeUndefined();

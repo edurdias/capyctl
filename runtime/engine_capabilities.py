@@ -1,7 +1,7 @@
-"""Launch-time capability probes for the engine internals capyctl hooks (ADR 0008).
+"""Launch-time capability probes for the engine internals keystone hooks (ADR 0008).
 
 Owner decision 2026-09-23: engine installation files get no hard-coded hashes
-and no permission rule. Instead, each internal API capyctl depends on is probed at
+and no permission rule. Instead, each internal API keystone depends on is probed at
 launch by its shape: the module imports, the attribute or method exists and is
 callable, the record declares the field, the router serves the route, the
 metrics module names the gauge. A missing capability refuses only the feature
@@ -24,7 +24,7 @@ Capabilities, per engine family, and the feature each gates:
   `host_backed` drives a subset of these shapes (no disk reload, no
   collective RPC), so a build must carry the whole set to park either way.
 - TensorFold (`core`, `deep_park`, `metrics`): `core` checks the `serve`
-  destinations capyctl renders or reserves; `deep_park` is always missing
+  destinations keystone renders or reserves; `deep_park` is always missing
   because TensorFold has no release API (ADR 0023 §6).
 - `metrics`: the gauges the host agent scrapes for load reports. Missing
   degrades load reporting only; it never refuses a launch.
@@ -52,7 +52,7 @@ import os
 import sys
 
 
-SCHEMA = "capyctl/engine-capabilities/v1"
+SCHEMA = "keystone/engine-capabilities/v1"
 ENGINES = {
     "sglang": ("core", "deep_park", "metrics", "observation"),
     "vllm": ("core", "deep_park", "metrics"),
@@ -61,12 +61,12 @@ ENGINES = {
 _MAX_SOURCE = 4 * 1024 * 1024
 
 # SGLang routes the adapter drives for a deep park and wake
-# (crates/capyctl-adapters/src/sglang/http.rs).
+# (crates/keystone-adapters/src/sglang/http.rs).
 SGLANG_DEEP_ROUTES = ("/release_memory_occupation", "/resume_memory_occupation",
                       "/update_weights_from_disk", "/flush_cache")
 # The ServerArgs fields a deep launch renders (ADR 0010: residency decides).
 SGLANG_DEEP_FIELDS = ("enable_memory_saver", "enable_weights_cpu_backup")
-# Load gauges the host agent scrapes (crates/capyctl-agent/src/load.rs).
+# Load gauges the host agent scrapes (crates/keystone-agent/src/load.rs).
 SGLANG_GAUGES = ("sglang:num_running_reqs", "sglang:num_queue_reqs", "sglang:token_usage")
 # ADR 0017 §2 / SPEC §9.1: retired fields may disappear only while every
 # replacement protection remains declared and is pinned by the argument mapper.
@@ -77,14 +77,14 @@ SGLANG_FIELD_REPLACEMENTS = {
 }
 VLLM_GAUGES = ("vllm:num_requests_running", "vllm:num_requests_waiting",
                "vllm:kv_cache_usage_perc")
-# vLLM development routes the adapter drives (crates/capyctl-adapters/src/vllm/residency.rs).
+# vLLM development routes the adapter drives (crates/keystone-adapters/src/vllm/residency.rs).
 VLLM_DEEP_ROUTES = (
     ("vllm.entrypoints.serve.dev.sleep.api_router", ("/sleep", "/wake_up", "/is_sleeping")),
     ("vllm.entrypoints.serve.dev.rpc.api_router", ("/collective_rpc",)),
     ("vllm.entrypoints.serve.dev.cache.api_router", ("/reset_prefix_cache",)),
 )
-# vLLM parser destinations deep parking renders: sleep mode and capyctl's guard
-# middleware (capyctl_vllm_guard.RequireEngineKey), and the eager load strategy.
+# vLLM parser destinations deep parking renders: sleep mode and keystone's guard
+# middleware (keystone_vllm_guard.RequireEngineKey), and the eager load strategy.
 VLLM_DEEP_DESTINATIONS = ("enable_sleep_mode", "middleware", "safetensors_load_strategy")
 
 
@@ -344,13 +344,13 @@ def probe_vllm(parser, reserved, importer=importlib.import_module):
     ))
 
 
-# ADR 0023 §3, §4: the TensorFold 0.6.0 `serve` destinations capyctl renders,
+# ADR 0023 §3, §4: the TensorFold 0.6.0 `serve` destinations keystone renders,
 # reserves or types (tensorfold/cli_args.py).
 TENSORFOLD_DESTINATIONS = ("host", "port", "name", "alias", "backend", "context",
                            "drafter", "tp", "rank", "master", "master_port",
                            "snapshot_dir", "no_update_check", "kv_dtype",
                            "max_tokens", "thinking")
-# Load gauges the host agent scrapes (crates/capyctl-agent/src/load.rs).
+# Load gauges the host agent scrapes (crates/keystone-agent/src/load.rs).
 TENSORFOLD_GAUGES = ("requests_running", "requests_waiting", "kv_cache_usage_ratio")
 
 

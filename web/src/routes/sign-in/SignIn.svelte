@@ -51,7 +51,7 @@
       failure = new ApiError({
         status: 0,
         code: null,
-        message: 'CapyCTL could not be reached. Check the connection and try again.',
+        message: 'Keystone could not be reached. Check the connection and try again.',
         retryable: true,
         operationId: null,
         details: {},
@@ -67,8 +67,8 @@
   <Brand height={64} />
   <div class="panel">
     {#if token !== null}
-      <h1>Sign in to CapyCTL</h1>
-      <p>This link signs this browser in to CapyCTL. It works once.</p>
+      <h1>Sign in to Keystone</h1>
+      <p>This link signs this browser in to Keystone. It works once.</p>
       <button type="button" class="primary" disabled={sending} onclick={signIn}>Sign in this browser</button>
       {#if failure}
         <Refusal error={failure} />
@@ -91,8 +91,8 @@
   .panel {
     width: 100%;
     max-width: 34rem;
-    background: var(--capyctl-surface);
-    border: 1px solid var(--capyctl-rule);
+    background: var(--keystone-surface);
+    border: 1px solid var(--keystone-rule);
     border-radius: 8px;
     padding: 1.5rem;
     display: flex;

@@ -8,15 +8,15 @@ summaries state what the file holds; whether a row passed is judged from them
 against ADR 0037's table.
 
   summary    spans per service and name; resource and attribute keys outside
-             §5's allow-list (CapyCTL's services only); per request of the
+             §5's allow-list (Keystone's services only); per request of the
              probe's records (otel_probe.py chat or load), found by
-             `capyctl.request_id` equal to its X-CapyCTL-Request-Id: the
+             `keystone.request_id` equal to its X-Keystone-Request-Id: the
              request span's trace and parent against the caller's context, its
              links, every span of its trace with its parent's name (engine
              spans included, with `gen_ai.request.id` against the request ID),
              `first_progress` on each forward, the activation each
              `activation_wait` links to, and the span durations beside the
-             answer's x-capyctl-timing phases; per activation trace its steps.
+             answer's x-keystone-timing phases; per activation trace its steps.
              A short text summary goes to standard output, the whole to --out.
   sentinels  how many times each sentinel occurs in the files' bytes (OT3).
   cost       OT8's arms side by side from otel_probe.py load summaries.
@@ -30,22 +30,22 @@ import os
 import sys
 from collections import Counter, defaultdict
 
-# ADR 0037 §5: the only attributes CapyCTL spans carry.
+# ADR 0037 §5: the only attributes Keystone spans carry.
 ALLOWED_ATTRIBUTES = {
-    "capyctl.request_id", "capyctl.endpoint", "capyctl.deployment", "capyctl.revision", "capyctl.instance",
-    "capyctl.host", "capyctl.generation", "capyctl.attempt", "capyctl.engine", "capyctl.engine_version",
-    "capyctl.stream", "capyctl.outcome", "capyctl.code", "capyctl.cancel_cause", "capyctl.activation.kind",
-    "capyctl.activation.started", "capyctl.park_tier", "capyctl.victim", "http.request.method", "http.route",
+    "keystone.request_id", "keystone.endpoint", "keystone.deployment", "keystone.revision", "keystone.instance",
+    "keystone.host", "keystone.generation", "keystone.attempt", "keystone.engine", "keystone.engine_version",
+    "keystone.stream", "keystone.outcome", "keystone.code", "keystone.cancel_cause", "keystone.activation.kind",
+    "keystone.activation.started", "keystone.park_tier", "keystone.victim", "http.request.method", "http.route",
     "http.response.status_code", "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens",
     "gen_ai.response.finish_reasons",
 }
-# §5: the resource of a CapyCTL role.
-ALLOWED_RESOURCE = {"service.name", "service.version", "capyctl.role"}
-CAPYCTL_SERVICES = {"capyctl-server", "capyctl-host", "capyctl-standalone"}
+# §5: the resource of a Keystone role.
+ALLOWED_RESOURCE = {"service.name", "service.version", "keystone.role"}
+KEYSTONE_SERVICES = {"keystone-server", "keystone-host", "keystone-standalone"}
 KINDS = {0: "unspecified", 1: "internal", 2: "server", 3: "client", 4: "producer", 5: "consumer"}
-# x-capyctl-timing phase -> the span measuring the same interval (§3).
-TIMING_SPANS = (("activation_wait_ms", "capyctl.activation_wait"), ("queue_wait_ms", "capyctl.queue_wait"),
-                ("total_ms", "capyctl.request"))
+# x-keystone-timing phase -> the span measuring the same interval (§3).
+TIMING_SPANS = (("activation_wait_ms", "keystone.activation_wait"), ("queue_wait_ms", "keystone.queue_wait"),
+                ("total_ms", "keystone.request"))
 # OT8: the router phases set side by side.
 COST_PHASES = ("selection_ms", "lease_grant_ms", "pre_forward_ms", "time_to_first_byte_ms",
                "time_to_first_content_ms", "total_ms")
@@ -125,8 +125,8 @@ def load_spans(paths):
     return spans, problems
 
 
-def is_capyctl(span):
-    return span["service"] in CAPYCTL_SERVICES or span["name"].startswith("capyctl.")
+def is_keystone(span):
+    return span["service"] in KEYSTONE_SERVICES or span["name"].startswith("keystone.")
 
 
 def ms(span):
@@ -164,10 +164,10 @@ class Index:
 
 
 def outside_allow_list(spans):
-    """Keys of CapyCTL spans, events, links and resources that §5 does not allow."""
+    """Keys of Keystone spans, events, links and resources that §5 does not allow."""
     attrs, resource = defaultdict(set), defaultdict(set)
     for s in spans:
-        if not is_capyctl(s):
+        if not is_keystone(s):
             continue
         for key in s["attrs"]:
             if key not in ALLOWED_ATTRIBUTES:
@@ -188,9 +188,9 @@ def outside_allow_list(spans):
 def activation_of(index, link):
     """The activation trace a link points into: its root and its steps."""
     steps = index.by_trace.get(link["trace"], [])
-    root = next((s for s in steps if s["name"] == "capyctl.activation"), None)
+    root = next((s for s in steps if s["name"] == "keystone.activation"), None)
     return {"trace_id": link["trace"], "linked_span": (index.by_id.get((link["trace"], link["span"])) or {}).get("name"),
-            "kind": (root or {}).get("attrs", {}).get("capyctl.activation.kind"),
+            "kind": (root or {}).get("attrs", {}).get("keystone.activation.kind"),
             "steps": [s["name"] for s in steps]}
 
 
@@ -199,8 +199,8 @@ def request_entry(index, rec):
     caller = rec.get("caller") or {}
     entry = {"label": rec.get("label"), "request_id": rid, "status": rec.get("status"),
              "caller_mode": caller.get("mode")}
-    found = [s for s in index.spans if s["name"] == "capyctl.request" and rid
-             and s["attrs"].get("capyctl.request_id") == rid]
+    found = [s for s in index.spans if s["name"] == "keystone.request" and rid
+             and s["attrs"].get("keystone.request_id") == rid]
     entry["request_spans"] = len(found)
     if not found:
         return entry
@@ -215,10 +215,10 @@ def request_entry(index, rec):
         attributes=r["attrs"], tree=index.tree(r["trace"], caller))
     trace = index.by_trace[r["trace"]]
     entry["first_progress"] = [any(e["name"] == "first_progress" for e in s["events"])
-                               for s in trace if s["name"] == "capyctl.forward"]
+                               for s in trace if s["name"] == "keystone.forward"]
     entry["engine_spans"] = []
     for s in trace:
-        if is_capyctl(s):
+        if is_keystone(s):
             continue
         parent = index.parent_of(s)
         gen_ai_id = s["attrs"].get("gen_ai.request.id")
@@ -226,8 +226,8 @@ def request_entry(index, rec):
             "service": s["service"], "name": s["name"], "parent": index.parent_label(s, caller),
             "parent_service": (parent or {}).get("service"),
             "gen_ai.request.id_equals_request_id": (gen_ai_id == rid) if gen_ai_id is not None else None})
-    entry["activations"] = [dict(activation_of(index, lk), started=s["attrs"].get("capyctl.activation.started"))
-                            for s in trace if s["name"] == "capyctl.activation_wait" for lk in s["links"]]
+    entry["activations"] = [dict(activation_of(index, lk), started=s["attrs"].get("keystone.activation.started"))
+                            for s in trace if s["name"] == "keystone.activation_wait" for lk in s["links"]]
     timing = rec.get("timing") or {}
     compare = []
     for phase, name in TIMING_SPANS:
@@ -248,11 +248,11 @@ def summarize(spans, requests, label_prefix=None):
     records = [r for r in requests if not label_prefix or str(r.get("label", "")).startswith(label_prefix)]
     activations = []
     for s in spans:
-        if s["name"] != "capyctl.activation":
+        if s["name"] != "keystone.activation":
             continue
-        activations.append({"trace_id": s["trace"], "kind": s["attrs"].get("capyctl.activation.kind"),
-                            "victim": s["attrs"].get("capyctl.victim"), "park_tier": s["attrs"].get("capyctl.park_tier"),
-                            "deployment": s["attrs"].get("capyctl.deployment"), "ms": ms(s),
+        activations.append({"trace_id": s["trace"], "kind": s["attrs"].get("keystone.activation.kind"),
+                            "victim": s["attrs"].get("keystone.victim"), "park_tier": s["attrs"].get("keystone.park_tier"),
+                            "deployment": s["attrs"].get("keystone.deployment"), "ms": ms(s),
                             "steps": index.tree(s["trace"])})
     return {
         "spans": len(spans),
@@ -277,7 +277,7 @@ def brief(summary):
             [summary["attribute_keys_outside_allow_list"], summary["resource_keys_outside_allow_list"]]))
     for r in summary["requests"]:
         if not r["request_spans"]:
-            lines.append(f"  {r['label']} {r['request_id']} status {r['status']}: no capyctl.request span")
+            lines.append(f"  {r['label']} {r['request_id']} status {r['status']}: no keystone.request span")
             continue
         where = {True: "caller's trace", False: "new trace", None: "new trace"}[r["in_caller_trace"]]
         parent = {True: "caller's span", False: "not the caller's span", None: r["parent_span_id"] or "root"}[
@@ -286,7 +286,7 @@ def brief(summary):
         acts = ", ".join(f"{a['kind']}({' '.join(a['steps'])})" for a in r["activations"]) or "none"
         lines.append(f"  {r['label']} {r['request_id']} status {r['status']} caller {r['caller_mode']}: {where}, "
                      f"parent {parent}, links {len(r['links'])}, spans "
-                     f"{' '.join(t['name'] + '<-' + t['parent'] for t in r['tree'] if t['service'] in CAPYCTL_SERVICES)}; "
+                     f"{' '.join(t['name'] + '<-' + t['parent'] for t in r['tree'] if t['service'] in KEYSTONE_SERVICES)}; "
                      f"engine {engines}; activation {acts}")
         for c in r["timing_vs_spans"]:
             lines.append(f"    {c['phase']} {c['timing_ms']} ms, {c['span']} {c['span_ms']} ms, diff {c['diff_ms']} ms")

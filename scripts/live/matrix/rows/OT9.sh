@@ -13,9 +13,9 @@
 #      `engine tracing: on`.
 #   b  procs-ot9-zero.json: no tracing option on the engine's command line, no
 #      tracing variable in its environment; procs-ot9-traced.json: §7's.
-#   c  spans-ot9.json: the requests to ot9-zero have their CapyCTL spans and no
+#   c  spans-ot9.json: the requests to ot9-zero have their Keystone spans and no
 #      engine span (its engine got no trace header and exported nothing); the
-#      requests to ot9-traced have the engine's span under `capyctl.forward`.
+#      requests to ot9-traced have the engine's span under `keystone.forward`.
 # shellcheck source=scripts/live/matrix/otel_rows.sh
 . "$MATRIX_DIR/otel_rows.sh"
 

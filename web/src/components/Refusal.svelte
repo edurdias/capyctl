@@ -23,10 +23,10 @@
 
 <style>
   .refusal {
-    border: 1px solid var(--capyctl-accent);
+    border: 1px solid var(--keystone-accent);
     border-radius: 6px;
     padding: 0.75rem 1rem;
-    background: var(--capyctl-surface);
+    background: var(--keystone-surface);
   }
   p {
     margin: 0 0 0.25rem;
@@ -35,10 +35,10 @@
     font-weight: 600;
   }
   .details {
-    font-family: var(--capyctl-font-mono);
+    font-family: var(--keystone-font-mono);
     font-size: 0.875rem;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-    color: var(--capyctl-muted);
+    color: var(--keystone-muted);
   }
 </style>

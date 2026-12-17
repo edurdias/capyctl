@@ -38,7 +38,7 @@ export interface Refusal {
 }
 
 // Every code the management envelope carries today
-// (crates/capyctl-management/src: lib.rs `error`, configuration.rs
+// (crates/keystone-management/src: lib.rs `error`, configuration.rs
 // `ConfigurationFailure::response`, events.rs `Failure`, engine_log.rs,
 // drain.rs, enrollment.rs, metrics.rs, hosts.rs), plus `origin_refused`
 // from ADR 0040's request checks (plan KTD5).
@@ -61,7 +61,7 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     action: 'Use an engine installation that preserves LMCache through sleep, or set lmcache to auto or off.',
   },
   admin_required: {
-    reason: 'This action needs access from the CapyCTL box.',
+    reason: 'This action needs access from the Keystone box.',
     action: 'Run the administrative command on the box.',
   },
   desktop_scope_refused: {
@@ -69,7 +69,7 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     action: 'Ask the role owner for the required desktop scope, or open the full UI.',
   },
   desktop_grant_limit: {
-    reason: 'CapyCTL already has as many desktop authorizations as it allows.',
+    reason: 'Keystone already has as many desktop authorizations as it allows.',
     action: 'Revoke a desktop authorization you no longer use, then try again.',
   },
   desktop_grant_name_taken: {
@@ -86,11 +86,11 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
   },
   sign_in_link_refused: {
     reason: 'This sign-in link cannot be used.',
-    action: 'Run `capyctl open ui` on the box to create a new link.',
+    action: 'Run `keystone open ui` on the box to create a new link.',
   },
   capability_missing: {
     reason: 'This host does not support the requested action.',
-    action: 'Update CapyCTL on the host and reconnect it.',
+    action: 'Update Keystone on the host and reconnect it.',
   },
   toolchain_missing: {
     reason: 'The host is missing tools needed to install this engine.',
@@ -98,22 +98,22 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
   },
   unauthenticated: {
     reason: 'This browser is not signed in.',
-    action: 'Run `capyctl open ui` on the box and open the link it prints.',
+    action: 'Run `keystone open ui` on the box and open the link it prints.',
   },
   origin_refused: {
-    reason: 'The request did not come from this CapyCTL page.',
-    action: 'Reload the page from the address CapyCTL is served on and try again.',
+    reason: 'The request did not come from this Keystone page.',
+    action: 'Reload the page from the address Keystone is served on and try again.',
   },
   invalid_request: {
-    reason: 'CapyCTL did not accept the request.',
+    reason: 'Keystone did not accept the request.',
     action: 'Reload the page and try again. If it keeps happening, the UI and the server may be different versions.',
   },
   unsupported_media_type: {
-    reason: 'CapyCTL did not accept the request format.',
+    reason: 'Keystone did not accept the request format.',
     action: 'Reload the page and try again.',
   },
   identity_conflict: {
-    reason: 'The host’s identity does not match what CapyCTL has on record.',
+    reason: 'The host’s identity does not match what Keystone has on record.',
     action: 'Check which machine you are joining, then create a new invitation for it.',
   },
   host_not_revoked: {
@@ -121,7 +121,7 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     action: 'No action is needed.',
   },
   queue_full: {
-    reason: 'CapyCTL is busy with other requests.',
+    reason: 'Keystone is busy with other requests.',
     action: 'Wait a moment and try again.',
   },
   not_found: {
@@ -129,11 +129,11 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     action: 'Go back to the list; it may have been deleted.',
   },
   method_not_allowed: {
-    reason: 'CapyCTL does not offer that action here.',
+    reason: 'Keystone does not offer that action here.',
     action: 'Reload the page; the UI and the server may be different versions.',
   },
   internal: {
-    reason: 'CapyCTL hit an internal error.',
+    reason: 'Keystone hit an internal error.',
     action: 'Try again. If it keeps happening, check the role’s log on the box.',
   },
   invalid_cursor: {
@@ -153,11 +153,11 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     action: 'Shorten the configuration and try again.',
   },
   deadline_exceeded: {
-    reason: 'CapyCTL did not answer in time.',
+    reason: 'Keystone did not answer in time.',
     action: 'The change may already have happened. Check the current state on the host before trying again.',
   },
   unsupported_capability: {
-    reason: 'This CapyCTL role or host cannot do that.',
+    reason: 'This Keystone role or host cannot do that.',
     action: 'Upgrade the host or the role, then try again.',
   },
   revision_conflict: {
@@ -181,11 +181,11 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     action: 'Stop the model, or use Stop and delete, and wait until it shows stopped.',
   },
   reconciliation_required: {
-    reason: 'CapyCTL is still checking what is running.',
+    reason: 'Keystone is still checking what is running.',
     action: 'Wait a moment and try again.',
   },
   checkpoint_digest_pending: {
-    reason: 'CapyCTL is still checking the model’s files.',
+    reason: 'Keystone is still checking the model’s files.',
     action: 'Wait a moment and try again.',
   },
   checkpoint_mismatch: {
@@ -248,7 +248,7 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     action: 'Wait for the model to settle, then try again.',
   },
   host_not_found: {
-    reason: 'That host is not known to CapyCTL.',
+    reason: 'That host is not known to Keystone.',
     action: 'Go back to the Hosts page; it may have been removed.',
   },
   // ADR 0040 (review blocker 2): Edit's `GET …/deployments/{id}/source` for a
@@ -262,17 +262,17 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     action: 'Read it on the host itself.',
   },
   observation_stale: {
-    reason: 'CapyCTL does not have a current view of this host.',
+    reason: 'Keystone does not have a current view of this host.',
     action: 'Check that the host is connected and wait for its details to refresh before starting another change.',
   },
   snapshot_unavailable: {
-    reason: 'CapyCTL could not read its current state.',
+    reason: 'Keystone could not read its current state.',
     action: 'Wait a moment and try again.',
   },
   // ADR 0040 §§10, 11: host administration.
   shutting_down: {
-    reason: 'CapyCTL is shutting down.',
-    action: 'Wait for CapyCTL to restart and check the current state before trying again.',
+    reason: 'Keystone is shutting down.',
+    action: 'Wait for Keystone to restart and check the current state before trying again.',
   },
   profile_in_use: {
     reason: 'A model still uses this engine profile.',
@@ -287,7 +287,7 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     action: 'Refresh the engines list and choose an existing profile.',
   },
   publish_rejected: {
-    reason: 'The running CapyCTL role did not accept the engine profile.',
+    reason: 'The running Keystone role did not accept the engine profile.',
     action: 'Check the host’s engines and configuration before making another change.',
   },
   confirmation_required: {
@@ -303,7 +303,7 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     action: 'Choose a supported engine installation or change the requested settings.',
   },
   'engine_unavailable_in_release:tensorrt_llm': {
-    reason: 'CapyCTL removed TensorRT-LLM in 0.3.0.',
+    reason: 'Keystone removed TensorRT-LLM in 0.3.0.',
     action: 'Choose a supported profile for the deployment. To remove the old profile, use the command in Details or edit the host document if it was declared there.',
   },
   host_admin_busy: {
@@ -315,12 +315,12 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     action: 'Check the host’s configuration and engines directly before repeating a change.',
   },
   'host_capability_missing:host_admin': {
-    reason: 'This host runs an older CapyCTL that cannot be managed from here.',
-    action: 'Update CapyCTL on the host and restart it, then try again.',
+    reason: 'This host runs an older Keystone that cannot be managed from here.',
+    action: 'Update Keystone on the host and restart it, then try again.',
   },
   host_upgrade_required: {
-    reason: 'This host runs a CapyCTL too old to talk to this server.',
-    action: 'Update CapyCTL on the host and restart it, then try again.',
+    reason: 'This host runs a Keystone too old to talk to this server.',
+    action: 'Update Keystone on the host and restart it, then try again.',
   },
   outcome_unknown: {
     reason: 'The host did not return a confirmed answer, so the change may or may not have happened.',
@@ -332,11 +332,11 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
   },
   // ADR 0044: engine installation refusals.
   'host_capability_missing:engine_install_v1': {
-    reason: 'This host cannot prepare engines through CapyCTL.',
-    action: 'Upgrade CapyCTL on the host and restart it before requesting a new preview.',
+    reason: 'This host cannot prepare engines through Keystone.',
+    action: 'Upgrade Keystone on the host and restart it before requesting a new preview.',
   },
   'server_capability_missing:engine_install_v1': {
-    reason: 'This server cannot prepare engines through CapyCTL.',
+    reason: 'This server cannot prepare engines through Keystone.',
     action: 'Upgrade the management role and restart it before requesting a new preview.',
   },
   invalid_engine_install: {
@@ -357,7 +357,7 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
   },
   python_unavailable: {
     reason: 'The exact Python interpreter declared by the installation is unavailable.',
-    action: 'Supply the declared interpreter outside CapyCTL, then request a new preview.',
+    action: 'Supply the declared interpreter outside Keystone, then request a new preview.',
   },
   input_staging_full: {
     reason: 'The host has reached its temporary installation input limit.',
@@ -405,7 +405,7 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
   },
   git_version_unsupported: {
     reason: 'The host’s Git cannot safely fetch the installation source.',
-    action: 'Provide trusted Git 2.37 or newer outside CapyCTL, then request a new installation preview. Check the found version in the operation details.',
+    action: 'Provide trusted Git 2.37 or newer outside Keystone, then request a new installation preview. Check the found version in the operation details.',
   },
   // T57–T58 / SPEC §15.3 / ADR 0044: job status exposes worker refusal codes.
   strict_sandbox_unavailable: {
@@ -462,30 +462,30 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
   },
   insufficient_disk_headroom: {
     reason: 'The host cannot establish sufficient installation capacity.',
-    action: 'Check available memory, disk space and host observations; CapyCTL does not evict models for installation.',
+    action: 'Check available memory, disk space and host observations; Keystone does not evict models for installation.',
   },
   insufficient_memory_headroom: {
     reason: 'The host cannot establish sufficient installation capacity.',
-    action: 'Check available memory, disk space and host observations; CapyCTL does not evict models for installation.',
+    action: 'Check available memory, disk space and host observations; Keystone does not evict models for installation.',
   },
   memory_headroom_unknown: {
     reason: 'The host cannot establish sufficient installation capacity.',
-    action: 'Check available memory, disk space and host observations; CapyCTL does not evict models for installation.',
+    action: 'Check available memory, disk space and host observations; Keystone does not evict models for installation.',
   },
   disk_accounting_unknown: {
     reason: 'The host cannot establish sufficient installation capacity.',
-    action: 'Check available memory, disk space and host observations; CapyCTL does not evict models for installation.',
+    action: 'Check available memory, disk space and host observations; Keystone does not evict models for installation.',
   },
   process_identity_unavailable: {
-    reason: 'CapyCTL cannot prove process ownership or safe cleanup.',
+    reason: 'Keystone cannot prove process ownership or safe cleanup.',
     action: 'Inspect the same operation on its host; do not delete its files or assume its capacity has been released.',
   },
   process_ownership_unknown: {
-    reason: 'CapyCTL cannot prove process ownership or safe cleanup.',
+    reason: 'Keystone cannot prove process ownership or safe cleanup.',
     action: 'Inspect the same operation on its host; do not delete its files or assume its capacity has been released.',
   },
   cgroup_ownership_unknown: {
-    reason: 'CapyCTL cannot prove process ownership or safe cleanup.',
+    reason: 'Keystone cannot prove process ownership or safe cleanup.',
     action: 'Inspect the same operation on its host; do not delete its files or assume its capacity has been released.',
   },
   uninstall_inventory_limit: {
@@ -505,7 +505,7 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     action: 'Restore the original directory at its recorded path before requesting a new removal preview.',
   },
   uninstall_preflight_failed: {
-    reason: 'CapyCTL cannot prove process ownership or safe cleanup.',
+    reason: 'Keystone cannot prove process ownership or safe cleanup.',
     action: 'Inspect the same operation on its host; do not delete its files or assume its capacity has been released.',
   },
   install_root_busy: {
@@ -518,35 +518,35 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
   },
   interpreter_measurement_timeout: {
     reason: 'An exact interpreter or host tool prerequisite could not be verified.',
-    action: 'Check the private host diagnostics and provide the declared prerequisite outside CapyCTL before reviewing a new preview.',
+    action: 'Check the private host diagnostics and provide the declared prerequisite outside Keystone before reviewing a new preview.',
   },
   interpreter_unavailable: {
     reason: 'An exact interpreter or host tool prerequisite could not be verified.',
-    action: 'Check the private host diagnostics and provide the declared prerequisite outside CapyCTL before reviewing a new preview.',
+    action: 'Check the private host diagnostics and provide the declared prerequisite outside Keystone before reviewing a new preview.',
   },
   interpreter_version_mismatch: {
     reason: 'An exact interpreter or host tool prerequisite could not be verified.',
-    action: 'Check the private host diagnostics and provide the declared prerequisite outside CapyCTL before reviewing a new preview.',
+    action: 'Check the private host diagnostics and provide the declared prerequisite outside Keystone before reviewing a new preview.',
   },
   invalid_python_version: {
     reason: 'An exact interpreter or host tool prerequisite could not be verified.',
-    action: 'Check the private host diagnostics and provide the declared prerequisite outside CapyCTL before reviewing a new preview.',
+    action: 'Check the private host diagnostics and provide the declared prerequisite outside Keystone before reviewing a new preview.',
   },
   missing_prerequisite: {
     reason: 'An exact interpreter or host tool prerequisite could not be verified.',
-    action: 'Check the private host diagnostics and provide the declared prerequisite outside CapyCTL before reviewing a new preview.',
+    action: 'Check the private host diagnostics and provide the declared prerequisite outside Keystone before reviewing a new preview.',
   },
   prerequisite_version_mismatch: {
     reason: 'An exact interpreter or host tool prerequisite could not be verified.',
-    action: 'Check the private host diagnostics and provide the declared prerequisite outside CapyCTL before reviewing a new preview.',
+    action: 'Check the private host diagnostics and provide the declared prerequisite outside Keystone before reviewing a new preview.',
   },
   cuda_toolkit_prerequisite_mismatch: {
     reason: 'An exact interpreter or host tool prerequisite could not be verified.',
-    action: 'Check the private host diagnostics and provide the declared prerequisite outside CapyCTL before reviewing a new preview.',
+    action: 'Check the private host diagnostics and provide the declared prerequisite outside Keystone before reviewing a new preview.',
   },
   invalid_tool: {
     reason: 'An exact interpreter or host tool prerequisite could not be verified.',
-    action: 'Check the private host diagnostics and provide the declared prerequisite outside CapyCTL before reviewing a new preview.',
+    action: 'Check the private host diagnostics and provide the declared prerequisite outside Keystone before reviewing a new preview.',
   },
   download_client_failed: {
     reason: 'A declared input could not be fetched safely.',
@@ -669,7 +669,7 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     action: 'Check the declared source, archive or patch against the private host diagnostics; do not bypass the check, and review a new preview after correcting it.',
   },
   unsupported_archive_compression: {
-    reason: 'An archive uses a compression format CapyCTL does not unpack.',
+    reason: 'An archive uses a compression format Keystone does not unpack.',
     action: 'Supply an uncompressed POSIX tar archive or a gzip-compressed .tar.gz archive, then review a new preview.',
   },
   unverified_patch: {
@@ -773,7 +773,7 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     action: 'Stop the deployments that use it and remove its engine registration, then uninstall it again.',
   },
   usage_unavailable: {
-    reason: 'CapyCTL could not confirm whether the installation is still in use, so it was not removed.',
+    reason: 'Keystone could not confirm whether the installation is still in use, so it was not removed.',
     action: 'Check that the host is connected, then try again.',
   },
   invalid_install_receipt: {
@@ -781,17 +781,17 @@ export const MANAGEMENT_REFUSALS: Record<string, Refusal> = {
     action: 'Use the installation host and the role’s configuration and state directory. Do not repair or recreate receipt records; if evidence is lost, review a separate installation preview.',
   },
   engine_install_accounting: {
-    reason: 'CapyCTL could not record the installation because the host’s answer was incomplete or disagrees with its records.',
+    reason: 'Keystone could not record the installation because the host’s answer was incomplete or disagrees with its records.',
     action: 'Check the installation’s status before trying again.',
   },
   agent_unreachable: {
-    reason: 'CapyCTL could not reach the role on the host, so the outcome is unknown.',
+    reason: 'Keystone could not reach the role on the host, so the outcome is unknown.',
     action: 'Check the host’s engines list before trying again.',
   },
 };
 
 // Every code the router envelope carries today
-// (crates/capyctl-router/src/chat.rs `err` and lib.rs `err_json`).
+// (crates/keystone-router/src/chat.rs `err` and lib.rs `err_json`).
 export const ROUTER_REFUSALS: Record<string, Refusal> = {
   'engine_unavailable_in_release:tensorrt_llm': MANAGEMENT_REFUSALS['engine_unavailable_in_release:tensorrt_llm'],
   deadline_exceeded: {
@@ -800,7 +800,7 @@ export const ROUTER_REFUSALS: Record<string, Refusal> = {
   },
   unauthorized: {
     reason: 'The request was not signed in.',
-    action: 'Sign in again with `capyctl open ui` on the box.',
+    action: 'Sign in again with `keystone open ui` on the box.',
   },
   request_too_large: {
     reason: 'The request body is too large.',
@@ -811,7 +811,7 @@ export const ROUTER_REFUSALS: Record<string, Refusal> = {
     action: 'Check the message and its settings, then send it again.',
   },
   internal: {
-    reason: 'CapyCTL hit an internal error.',
+    reason: 'Keystone hit an internal error.',
     action: 'Try again. If it keeps happening, check the role’s log on the box.',
   },
   unknown_model: {
@@ -894,13 +894,13 @@ export function describeRefusal(error: { code: string | null; message: string; e
   if (known) {
     return { reason: known.reason, action: known.action, details: error.message };
   }
-  return { reason: error.message || 'CapyCTL refused the request.', action: null, details: error.message };
+  return { reason: error.message || 'Keystone refused the request.', action: null, details: error.message };
 }
 
 // ADR 0040 §9: why a fit check could not decide, in guide wording.
 export const UNKNOWN_FIT_REASONS: Record<string, string> = {
-  host_offline: 'The host is not connected, so CapyCTL cannot tell whether the model fits.',
-  no_observations: 'The host has not reported its memory yet, so CapyCTL cannot tell whether the model fits.',
-  weights_unknown: 'The model’s size is not known until it is measured on the host, so CapyCTL cannot tell whether it fits.',
-  llamacpp_launch_weights_unknown: 'The GGUF files llama.cpp will load have not been measured yet, so CapyCTL cannot tell whether the model fits.',
+  host_offline: 'The host is not connected, so Keystone cannot tell whether the model fits.',
+  no_observations: 'The host has not reported its memory yet, so Keystone cannot tell whether the model fits.',
+  weights_unknown: 'The model’s size is not known until it is measured on the host, so Keystone cannot tell whether it fits.',
+  llamacpp_launch_weights_unknown: 'The GGUF files llama.cpp will load have not been measured yet, so Keystone cannot tell whether the model fits.',
 };

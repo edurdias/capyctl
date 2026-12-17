@@ -1,5 +1,5 @@
 // ADR 0040 (plan KTD6, U12): the sign-in page, driven through the mounted
-// App as a browser opening the link from `capyctl open ui` would.
+// App as a browser opening the link from `keystone open ui` would.
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App.svelte';
@@ -54,7 +54,7 @@ describe('sign-in page', () => {
     expect(calls[0]).toBe(exchange[0]);
     expect(exchange[0].method).toBe('POST');
     expect(JSON.parse(exchange[0].body ?? '')).toEqual({ token: 'abc' });
-    expect(exchange[0].headers.get('X-CapyCTL-UI')).toBe('1');
+    expect(exchange[0].headers.get('X-Keystone-UI')).toBe('1');
     expect(exchange[0].headers.get('Content-Type')).toBe('application/json');
     expect(calls.every((call) => call.hash === '')).toBe(true);
   });
@@ -65,7 +65,7 @@ describe('sign-in page', () => {
 
     button('Sign in this browser')!.click();
     await vi.waitFor(() => expect(document.body.textContent).toContain('This sign-in link was already used or has expired.'));
-    expect(document.body.textContent).toContain('capyctl open ui');
+    expect(document.body.textContent).toContain('keystone open ui');
     expect(button('Sign in this browser')).toBeUndefined();
     expect(window.location.pathname).toBe('/ui/sign-in');
   });
@@ -74,7 +74,7 @@ describe('sign-in page', () => {
     const calls = installFetch(() => new Promise<Response>(() => {}));
     open('/ui/sign-in');
 
-    expect(document.body.textContent).toContain('capyctl open ui');
+    expect(document.body.textContent).toContain('keystone open ui');
     expect(document.body.textContent).not.toContain('already used or has expired');
     expect(button('Sign in this browser')).toBeUndefined();
     expect(calls).toHaveLength(0);

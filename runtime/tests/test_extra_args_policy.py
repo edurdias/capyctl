@@ -3,7 +3,7 @@
 The deploy-time check sees only the spelling a deployment wrote. The engines'
 parsers expand abbreviations, aliases and `=value` forms, so the launch gate
 decides on the destination the installed parser resolved: a sensitive one
-needs the host's named approval, carried to the entry in CAPYCTL_EXTRA_APPROVALS.
+needs the host's named approval, carried to the entry in KEYSTONE_EXTRA_APPROVALS.
 CPU-only; never evidence a build serves.
 """
 
@@ -61,7 +61,7 @@ class CheckTests(unittest.TestCase):
         policy.check("vllm", {"reasoning_parser": "qwen3"}, approvals(), "/srv/models/m")
 
     # T48 T21 (ADR 0037 §7, owner decision 2026-10-27 q7): the engines'
-    # tracing destinations are CapyCTL's; an approval admits none of them,
+    # tracing destinations are Keystone's; an approval admits none of them,
     # and the refusal names no value.
     def test_tracing_destinations_are_owned_whatever_approved(self):
         expected = {

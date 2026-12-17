@@ -1,17 +1,17 @@
 # Parking and switching
 
-A GPU holds one or two models at a time. CapyCTL keeps the others parked: the
+A GPU holds one or two models at a time. Keystone keeps the others parked: the
 engine stays up but gives back its GPU memory. A request for a parked model
 wakes it. The time depends on the engine, model and parking tier.
 
 A deployment parks unless it says `residency: restart_only`, as long as its
-engine supports parking: `capyctl engine list` shows `DEEP PARK enabled`.
+engine supports parking: `keystone engine list` shows `DEEP PARK enabled`.
 [How it works](how-it-works.md#ready-parked-stopped) shows where the memory
 goes in each state.
 
 ## How a model parks
 
-CapyCTL picks the way from your hardware:
+Keystone picks the way from your hardware:
 
 - On a discrete card, a parked model's weights are copied to host RAM, and a
   wake copies them back in seconds. When the copy does not fit in host RAM,
@@ -26,7 +26,7 @@ CapyCTL picks the way from your hardware:
 To choose yourself, set `residency: host_backed` (host RAM, discrete cards
 only), `residency: deep` or `residency: restart_only` in the deployment.
 
-Some models cannot be woken correctly by their engine, so CapyCTL refuses to
+Some models cannot be woken correctly by their engine, so Keystone refuses to
 park them (`capability_missing:deep_park`); declare `residency: restart_only`
 for them:
 
@@ -42,7 +42,7 @@ A model spread over several GPUs of one machine
 ([One model on several GPUs](deploy.md#one-model-on-several-gpus)) can park
 with vLLM or SGLang: `deep` drops the weights, and `host_backed` keeps a copy
 in host RAM. Both modes passed on two RTX A6000 cards with vLLM 0.32.0 and
-SGLang 0.5.22. CapyCTL settles a park or wake only after every chosen GPU's
+SGLang 0.5.22. Keystone settles a park or wake only after every chosen GPU's
 evidence agrees; a missing reading keeps the operation uncertain and its
 memory reserved. `topology: auto` can choose several GPUs with either tier.
 The engine and model restrictions above still apply. llama.cpp stops, on
@@ -52,25 +52,25 @@ one GPU or several. LMCache stays off for a model on several GPUs under
 uncertified setup.
 
 Switching works on whole models: to make room for a model on GPUs 0 and 1,
-CapyCTL parks or stops whatever is on either card, and a model on two GPUs
+Keystone parks or stops whatever is on either card, and a model on two GPUs
 that has to make room for another is parked or stopped on both.
 
 ## Park and wake
 
 ```bash
-capyctl park deployment my-model
-capyctl list deployments
+keystone park deployment my-model
+keystone list deployments
 ```
 
 Parking runs in the background. The first status query may show `parking`;
-run `capyctl list deployments` again until it shows `parked`:
+run `keystone list deployments` again until it shows `parked`:
 
 ```text
 NAME       STATE    READY   REVISION   HOSTS
 my-model   parked   0/1     1          gpu-box
 ```
 
-Send a request for `my-model` ([Make a request](requests.md)). CapyCTL wakes the
+Send a request for `my-model` ([Make a request](requests.md)). Keystone wakes the
 model and answers; the first answer takes longer. Afterwards:
 
 ```text
@@ -78,10 +78,10 @@ NAME       STATE   READY   REVISION   HOSTS
 my-model   ready   1/1     1          gpu-box
 ```
 
-Before a woken vLLM or SGLang model serves again, CapyCTL asks it a fixed
+Before a woken vLLM or SGLang model serves again, Keystone asks it a fixed
 prompt and compares the answer with the one it gave when it first became
 ready. A different answer means its weights did not come back intact: the
-wake fails with `wake_mismatch` and CapyCTL stops the model instead of serving
+wake fails with `wake_mismatch` and Keystone stops the model instead of serving
 wrong answers ([Errors](errors.md)). A wake whose weight reload fails
 (`wake_reload_failed`) or that does not finish within the wake window
 (`wake_uncertain`) stops the model the same way; the next request loads it
@@ -111,7 +111,7 @@ the server stops when the model stops.
   server; waking starts the engine again on the same server, so the first
   request after the wake can be answered from the cache. The wake is a
   start, so unless the deployment states `timeouts.wake` it may take as long
-  as a start (`timeouts.initialize`, or the window CapyCTL derives for a
+  as a start (`timeouts.initialize`, or the window Keystone derives for a
   start). Without LMCache such a model stops instead of parking, as before.
   While it is parked, the memory set aside for it also counts the engine's KV
   cache: the server keeps the stopped engine's KV memory mapped. It can still
@@ -135,7 +135,7 @@ the server stops when the model stops.
   it. This release lists none yet: the live rows that add them have not
   run. On any other combination the deployment keeps parking and runs
   without LMCache, and status says "LMCache off: not qualified with deep
-  park on <engine version> / <model type> / <GPU>". Parking wins: CapyCTL
+  park on <engine version> / <model type> / <GPU>". Parking wins: Keystone
   never switches it to `restart_only` for you. A model that can park deep
   should; it gets LMCache once its combination is certified.
 - **`lmcache: required` outside the table** runs LMCache anyway, with the
@@ -146,7 +146,7 @@ the server stops when the model stops.
   start with LMCache (a model type the transfer does not handle, for
   example), the launch fails `lmcache_unavailable:engine_start_failed` and
   nothing is left running.
-- **Sleep must preserve the external cache.** CapyCTL checks the installed
+- **Sleep must preserve the external cache.** Keystone checks the installed
   source, not just its version. On vLLM's recognized preserving path
   (introduced in 0.34.0rc1), active LMCache adds `reset_connector=false` to
   the sleep query; pending stores finish before GPU KV is discarded.
@@ -157,18 +157,18 @@ the server stops when the model stops.
   is off; under `required`, the launch is refused with
   `lmcache_unavailable:sleep_clears_cache`. vLLM 0.32 and 0.33 keep this
   guard. It is a compatibility failure, not a refusal for being
-  uncertified. CapyCTL verifies unchanged checkpoint weights before wake;
+  uncertified. Keystone verifies unchanged checkpoint weights before wake;
   cached KV cannot safely be reused after a weight change. Restart-only
   parking is unaffected because it does not call sleep.
 
 ## Switch between models
 
-When a model needs memory that another one holds, CapyCTL parks the idle one.
+When a model needs memory that another one holds, Keystone parks the idle one.
 Starting a second model with `--evict` allows that and names what it parked:
 
 ```bash
-capyctl deploy model --file other-model.yaml
-capyctl start deployment other-model --evict --wait
+keystone deploy model --file other-model.yaml
+keystone start deployment other-model --evict --wait
 ```
 
 `--wait` waits for the checkpoint measurement, then for the model to be ready.
@@ -180,7 +180,7 @@ After the start succeeds, check the states. When there is room to keep the first
 model parked, the result looks like this:
 
 ```bash
-capyctl list deployments
+keystone list deployments
 ```
 
 ```text
@@ -191,7 +191,7 @@ other-model   ready    1/1     1          gpu-box
 
 Without `--evict`, a start never parks anything; it waits for memory instead.
 
-A request switches the same way. Ask for `my-model` now and CapyCTL parks
+A request switches the same way. Ask for `my-model` now and Keystone parks
 `other-model`, wakes `my-model` and answers:
 
 ```text
@@ -200,25 +200,25 @@ my-model      ready    1/1     1          gpu-box
 other-model   parked   0/1     1          gpu-box
 ```
 
-CapyCTL waits for requests in progress to finish before it parks a model; it
+Keystone waits for requests in progress to finish before it parks a model; it
 never cuts an answer off. When a client hangs up in the middle of an answer,
-streamed or not, CapyCTL stops the engine's work on it instead of letting it
+streamed or not, Keystone stops the engine's work on it instead of letting it
 run to the end, and waits until the engine reports no running or waiting
 requests before it parks or switches. Two more cases end a streamed answer the
 same way: a client that reads nothing for 10 seconds, and a single piece of
 the answer larger than 64 KiB. A request cut before the engine produced any
 of its answer is different: the engine may not have started it yet, so its
-reading of no running requests proves nothing about it. CapyCTL then stops
+reading of no running requests proves nothing about it. Keystone then stops
 the model rather than park it, and the stop settles the request (see
 [When a request is cut short](requests.md#when-a-request-is-cut-short)). On
-SGLang 0.5.22, CapyCTL instead asks the engine to abort a cut chat request by
+SGLang 0.5.22, Keystone instead asks the engine to abort a cut chat request by
 its ID and counts it finished as soon as the engine ends it. When
-there is no room to keep a parked copy, CapyCTL stops the idle model instead
+there is no room to keep a parked copy, Keystone stops the idle model instead
 and says so: `released: stopped (no room to park)`.
 
 ## How requests wait and models switch
 
-Requests are routed by the `model` name only. CapyCTL does not pin sessions
+Requests are routed by the `model` name only. Keystone does not pin sessions
 or guess which requests belong together. When the GPU holds one model and
 requests arrive for another, this is what happens:
 
@@ -289,7 +289,7 @@ the silence bound.
 The admission window that applies is the one of the host where the switch
 happens. With several hosts, the waiting limits and the request deadline are
 the tightest any host sets. Each setting that is not fixed can also be given
-with `--set` or a `CAPYCTL_SET__…` variable
+with `--set` or a `KEYSTONE_SET__…` variable
 ([Settings](../operations/configuration.md)):
 
 ```yaml
@@ -322,7 +322,7 @@ Every 429 carries `Retry-After: 1`.
 
 A client that balances across several servers may rather be refused at once
 than wait: set the waiting limit per model to 0. A request then never waits in
-CapyCTL: one beyond the model's running-request bound, or one for a model that is not
+Keystone: one beyond the model's running-request bound, or one for a model that is not
 loaded, is answered 429 `queue_full` with `Retry-After` straight away. A
 request for a model that is parked or stopped still wakes or starts it, so a
 retry after the hint finds it loaded; a model an operator stopped, or one
@@ -340,8 +340,8 @@ resource_policy:
 
 Or for one run, `--set resource_policy.queue.max_pending_per_deployment=0`
 (standalone: `--set host.resource_policy.queue.max_pending_per_deployment=0`)
-or `CAPYCTL_SET__RESOURCE_POLICY__QUEUE__MAX_PENDING_PER_DEPLOYMENT=0`
-(standalone: `CAPYCTL_SET__HOST__RESOURCE_POLICY__QUEUE__MAX_PENDING_PER_DEPLOYMENT=0`);
+or `KEYSTONE_SET__RESOURCE_POLICY__QUEUE__MAX_PENDING_PER_DEPLOYMENT=0`
+(standalone: `KEYSTONE_SET__HOST__RESOURCE_POLICY__QUEUE__MAX_PENDING_PER_DEPLOYMENT=0`);
 `--set` wins over the variable, and both over the document. With several
 hosts the tightest limit applies, so one host at 0 makes it 0 for the server.
 
@@ -350,7 +350,7 @@ hosts the tightest limit applies, so one host at 0 makes it 0 for the server.
 `GET /management/v1/metrics/load` on the management listener, with the admin
 token, reports the live conditions of every model; `?deployment=<id>` reports
 one, and an ID that names no model is answered 404 `not_found`. It reads only
-what CapyCTL holds in memory, so it is cheap enough to poll every second.
+what Keystone holds in memory, so it is cheap enough to poll every second.
 
 ```bash
 curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
@@ -380,13 +380,13 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
 }
 ```
 
-- `router`: requests CapyCTL is forwarding to the model now and its bound
+- `router`: requests Keystone is forwarding to the model now and its bound
   (`engine_config.max_concurrent_requests`, 32 when unset), and requests waiting
-  in CapyCTL for it (to load, or for a free place) and the waiting limit.
+  in Keystone for it (to load, or for a free place) and the waiting limit.
 - `max_running`: how many requests the engine runs at once. Per instance
   `source: engine` is the engine's own figure (SGLang reports it); otherwise it
-  is what CapyCTL passed or expects, by source: `declared`
-  (`max_concurrent_requests`), `default` (CapyCTL's default: 32 for vLLM, 8
+  is what Keystone passed or expects, by source: `declared`
+  (`max_concurrent_requests`), `default` (Keystone's default: 32 for vLLM, 8
   for TensorFold), `state_cache` (a hybrid model's state holds fewer),
   `extra_args` or `host_fixed` (the option is in those arguments),
   `engine_default` (the engine chooses at start and has not said) or `on_host`
@@ -403,7 +403,7 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
 Standalone reads the same figures from its own engine, about once a second,
 so its instances carry a `sample` and, for SGLang, `max_running` with
 `source: engine`, exactly as on a server with hosts. `ingress_in_flight` is
-then the requests CapyCTL is forwarding to the instance, since standalone
+then the requests Keystone is forwarding to the instance, since standalone
 forwards to its engine directly.
 
 ### Tuning
@@ -424,7 +424,7 @@ forwards to its engine directly.
 
 ## Idle models
 
-CapyCTL stops or parks an idle model only when
+Keystone stops or parks an idle model only when
 `lifecycle_defaults.ready_idle_timeout` (or `parked_idle_timeout` for parked
 ones) is set; both are off by default. In a server document:
 
@@ -445,7 +445,7 @@ server:
 
 ## Only on your command
 
-With `lifecycle.activation: explicit`, CapyCTL starts, stops, parks and wakes
+With `lifecycle.activation: explicit`, Keystone starts, stops, parks and wakes
 a model only when you tell it to: `start`, `stop`, `park`, `preinitialize`,
 `delete` or a host drain. Requests and memory pressure never move it. Set it
 on one deployment:
@@ -467,9 +467,9 @@ lifecycle:
 ```
 
 The host setting also takes `--set lifecycle.activation=explicit` or
-`CAPYCTL_SET__LIFECYCLE__ACTIVATION=explicit` on `capyctl start host`
-(`host.lifecycle.activation` and `CAPYCTL_SET__HOST__LIFECYCLE__ACTIVATION`
-on `capyctl start standalone`). A model is explicit when its deployment or any
+`KEYSTONE_SET__LIFECYCLE__ACTIVATION=explicit` on `keystone start host`
+(`host.lifecycle.activation` and `KEYSTONE_SET__HOST__LIFECYCLE__ACTIVATION`
+on `keystone start standalone`). A model is explicit when its deployment or any
 host it may run on says so; a deployment cannot opt out of its host's policy.
 
 Such a model:
@@ -478,7 +478,7 @@ Such a model:
   parked gets `409` at once, with nothing queued or started:
 
   ```text
-  {"code":"deployment_inactive","message":"deployment 01M3R7A6YJW402N962HH17A66W is not running and its activation is explicit (lifecycle.activation: explicit); inference does not start or wake it; start it with `capyctl start deployment 01M3R7A6YJW402N962HH17A66W`"}
+  {"code":"deployment_inactive","message":"deployment 01M3R7A6YJW402N962HH17A66W is not running and its activation is explicit (lifecycle.activation: explicit); inference does not start or wake it; start it with `keystone start deployment 01M3R7A6YJW402N962HH17A66W`"}
   ```
 
   While it is starting or waking because you asked, a request waits for it as
@@ -491,7 +491,7 @@ Such a model:
   room in the parked set: a park that needs that room is refused
   (`parked_capacity`) and that model serves again.
 
-`capyctl status deployment my-model --json` shows `"activation": "explicit"`.
+`keystone status deployment my-model --json` shows `"activation": "explicit"`.
 `lifecycle.warm: true` keeps a model loaded the same way, but requests still
 start or wake it; the two can be set together. A request does not restart an
 explicit model whose engine exited either; start it again.
@@ -505,5 +505,5 @@ explicit model whose engine exited either; start it again.
 | A request | wakes it (refused under `activation: explicit`) | wakes it (refused under `activation: explicit`) | starts it after a pressure stop; refused after an operator stop or under `activation: explicit` |
 | Back to ready | seconds | a reload from disk | a full start |
 
-`capyctl stop deployment other-model` stops it; `capyctl start deployment other-model --wait`
+`keystone stop deployment other-model` stops it; `keystone start deployment other-model --wait`
 starts it again.

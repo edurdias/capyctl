@@ -21,7 +21,7 @@ spec.loader.exec_module(mg)
 
 class EvidenceTests(unittest.TestCase):
     def setUp(self):
-        scratch = Path.home() / ".cache/capyctl-agent-tmp/mg-tests"
+        scratch = Path.home() / ".cache/keystone-agent-tmp/mg-tests"
         scratch.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.tmp = tempfile.TemporaryDirectory(dir=scratch)
         self.addCleanup(self.tmp.cleanup)
@@ -259,7 +259,7 @@ class EvidenceTests(unittest.TestCase):
         log = self.root / "engine.log"
         log.write_text("non-default args: {'tensor_parallel_size': 99}\n")
         argv = self.root / "argv.txt"
-        argv.write_text("vllm\nserve\n/model\n--tensor-parallel-size\n2\n--port\n8740\n--api-key\nprivate-value\n--capyctl-user-args\n--max-model-len\n32768\n")
+        argv.write_text("vllm\nserve\n/model\n--tensor-parallel-size\n2\n--port\n8740\n--api-key\nprivate-value\n--keystone-user-args\n--max-model-len\n32768\n")
         args = argparse.Namespace(log=str(log), engine="vllm", argv=str(argv), pid=None)
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
@@ -326,7 +326,7 @@ class EvidenceTests(unittest.TestCase):
 class RunnerTests(unittest.TestCase):
     """Run the real foreground runner against a local, bounded transport fixture."""
     def setUp(self):
-        scratch = Path.home() / ".cache/capyctl-agent-tmp/mg-tests"
+        scratch = Path.home() / ".cache/keystone-agent-tmp/mg-tests"
         scratch.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.tmp = tempfile.TemporaryDirectory(dir=scratch)
         self.addCleanup(self.tmp.cleanup)

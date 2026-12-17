@@ -11,7 +11,7 @@
 #   b  a profile carrying an engine tracing option: `engine add` of the vLLM
 #      0.32.0 environment with `--arg=--otlp-traces-endpoint`, and of the
 #      SGLang 0.5.22 environment with `--arg=--enable-trace`: refused
-#      ("reserved option ... is rendered by capyctl").
+#      ("reserved option ... is rendered by keystone").
 #   c  a profile carrying OTEL_EXPORTER_OTLP_ENDPOINT (`engine add --env`):
 #      refused engine_env_reserved:OTEL_EXPORTER_OTLP_ENDPOINT.
 #   d  an approval of `--otlp-traces-endpoint` (`engine add
@@ -35,7 +35,7 @@ ot11_start_refused() {
   endpoint=http://$ip:$OTELCOL_PORT/v1/traces
   case $role in
     standalone) rsh "$host" "rm -rf $OT_DIR/refused && mkdir -p -m 700 $OT_DIR && mkdir -m 700 $OT_DIR/refused && \
-XDG_CONFIG_HOME=$OT_DIR/refused/cfg CAPYCTL_STATE_DIR=$OT_DIR/refused/state timeout 60 $(rbin "$host") start standalone \
+XDG_CONFIG_HOME=$OT_DIR/refused/cfg KEYSTONE_STATE_DIR=$OT_DIR/refused/state timeout 60 $(rbin "$host") start standalone \
 --set server.observability.tracing.endpoint=$endpoint --set host.observability.tracing.engines=on; rc=\$?; echo \"exit \$rc\"; rm -rf $OT_DIR/refused; exit \$rc" ;;
     host) rsh "$host" "timeout 60 $(rbin "$host") start host --config $RRD/host.yaml \
 --set observability.tracing.endpoint=$endpoint --set observability.tracing.engines=on; rc=\$?; echo \"exit \$rc\"; exit \$rc" ;;

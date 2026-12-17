@@ -78,10 +78,10 @@
     flex-wrap: wrap;
     gap: 0.25rem 0.75rem;
     padding: 0.5rem 0;
-    border-bottom: 1px solid var(--capyctl-rule);
+    border-bottom: 1px solid var(--keystone-rule);
   }
   time {
-    color: var(--capyctl-muted);
+    color: var(--keystone-muted);
     font-size: 0.875rem;
     min-width: 3rem;
   }
@@ -90,5 +90,5 @@
   }
   .grant, .operation { overflow-wrap: anywhere; min-width: 0; }
   .severity { align-self: center; width: 6px; height: 6px; border-radius: 50%; background: var(--state-ready); }
-  .severity.failure { background: var(--capyctl-danger); }
+  .severity.failure { background: var(--keystone-danger); }
 </style>

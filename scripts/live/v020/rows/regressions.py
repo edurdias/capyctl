@@ -109,7 +109,7 @@ def install_editable_profile(ctx, role):
         security=dict(deep_park='enabled', installation_drift='warn',
                       credential_ref='secret://engine-key', admin_credential_ref='secret://admin-key'),
         log_policy=dict(max_file_bytes='10MiB', retained_files=2))
-    registry.write_text('# capyctl-document-revision: ' + str(listing['revision'] + 1) +
+    registry.write_text('# keystone-document-revision: ' + str(listing['revision'] + 1) +
                         '\n' + json.dumps(document, indent=2) + '\n')
     info['host_process'] = ctx.spawn_host(info['host_binary'], config, role + '-host-editable')
     time.sleep(10)

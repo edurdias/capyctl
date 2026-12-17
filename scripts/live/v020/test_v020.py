@@ -447,7 +447,7 @@ printf '%s\\n' "${NVCC_CCBIN:-unset}"
         self.assertEqual(published, ['VLLM_033'])
         self.assertEqual(config.read_text(), 'runtime_profiles: {}\n')
         text = registry.read_text()
-        self.assertTrue(text.startswith('# capyctl-document-revision: 8\n'))
+        self.assertTrue(text.startswith('# keystone-document-revision: 8\n'))
         profiles = json.loads('\n'.join(line for line in text.splitlines() if not line.startswith('#')))['runtime_profiles']
         self.assertEqual(profiles['control'], {'engine': 'vllm'})
         self.assertEqual(profiles['editable-test']['engine'], 'sglang')
@@ -488,7 +488,7 @@ printf '%s\\n' "${NVCC_CCBIN:-unset}"
             reason = ('engine_env_reserved' if any('--env=' in arg for arg in args)
                       else 'not accepted here' if '--arg=--enable-trace' in args else 'reserved')
             return SimpleNamespace(returncode=2, stdout='', stderr=reason)
-        ctx = SimpleNamespace(root=self.root, binary=lambda: 'capyctl', cli=cli,
+        ctx = SimpleNamespace(root=self.root, binary=lambda: 'keystone', cli=cli,
                               installation=lambda key: '/fixture',
                               command=lambda *args, **kwargs: SimpleNamespace(
                                   returncode=13, stdout='', stderr='loopback'),
@@ -670,7 +670,7 @@ printf '%s\\n' "${NVCC_CCBIN:-unset}"
     def test_embedding_models_metadata_is_nested_and_matches_the_served_name(self):
         from rows.measurements import advertises_embeddings
         response = dict(status=200, body=dict(data=[
-            dict(id='embedding-model', capyctl=dict(api='embeddings'))]))
+            dict(id='embedding-model', keystone=dict(api='embeddings'))]))
         self.assertTrue(advertises_embeddings(response, 'embedding-model'))
         self.assertFalse(advertises_embeddings(response, 'different-model'))
 
@@ -691,7 +691,7 @@ printf '%s\\n' "${NVCC_CCBIN:-unset}"
         from rows.measurements import isolated_role
         ctx = v020.Context(self.root, {})
         (self.root / 'bin').mkdir()
-        binary = self.root / 'bin/capyctl'
+        binary = self.root / 'bin/keystone'
         binary.write_text(
             '#!' + sys.executable + '\n'
             'import pathlib,signal,sys\n'
@@ -1020,17 +1020,17 @@ printf '%s\\n' "${NVCC_CCBIN:-unset}"
         import threading
         from rows.measurements import timing_phases
         header = json.dumps(dict(selection_ms=1.0, total_ms=None, instance=0))
-        self.assertEqual(timing_phases(dict(response_headers={'x-capyctl-timing': header})),
+        self.assertEqual(timing_phases(dict(response_headers={'x-keystone-timing': header})),
                          dict(selection_ms=1.0))
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
                 self.rfile.read(int(self.headers['Content-Length']))
                 body = (b'data: {"choices":[{"delta":{"content":"42"}}]}\n\n'
-                        b': x-capyctl-timing {"selection_ms":1.0,"total_ms":2.0}\n\n'
+                        b': x-keystone-timing {"selection_ms":1.0,"total_ms":2.0}\n\n'
                         b'data: [DONE]\n\n')
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/event-stream')
-                self.send_header('x-capyctl-timing', header)
+                self.send_header('x-keystone-timing', header)
                 self.send_header('Content-Length', str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)

@@ -3,14 +3,14 @@ import { navigate } from './router';
 // ADR 0040 (plan KTD5): every cookie-authenticated request carries this
 // header. A page on another origin cannot send it without a CORS preflight,
 // which the role never answers.
-export const UI_HEADER = 'X-CapyCTL-UI';
+export const UI_HEADER = 'X-Keystone-UI';
 
 export type Envelope = 'management' | 'router' | 'none';
 
 // One refusal from either error envelope:
 // management `{api_version, error:{code, message, retryable, operation_id, details}}`
-// (crates/capyctl-management/src/lib.rs `error`) and router
-// `{code, message, retryable}` (crates/capyctl-router/src/chat.rs `err`).
+// (crates/keystone-management/src/lib.rs `error`) and router
+// `{code, message, retryable}` (crates/keystone-router/src/chat.rs `err`).
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string | null;

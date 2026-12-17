@@ -46,7 +46,7 @@
 {:else if host === null}
   <section>
     <h1>Host not found</h1>
-    <p>CapyCTL does not know this host. <a href={href('/hosts')} use:link>All hosts</a></p>
+    <p>Keystone does not know this host. <a href={href('/hosts')} use:link>All hosts</a></p>
   </section>
 {:else}
   <section class="detail">

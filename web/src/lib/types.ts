@@ -1,7 +1,7 @@
 // Wire shapes of the management API reads the shell consumes.
-// Snapshot: crates/capyctl-store/src/snapshot.rs (`Snapshot` and friends),
+// Snapshot: crates/keystone-store/src/snapshot.rs (`Snapshot` and friends),
 // served verbatim by `GET /management/v1/snapshot`
-// (crates/capyctl-management/src/lib.rs). Integers the store keeps as i64
+// (crates/keystone-management/src/lib.rs). Integers the store keeps as i64
 // counters are serialized as decimal strings; plain sizes are JSON numbers.
 
 export type ObservedState =
@@ -193,7 +193,7 @@ export interface GroupMember {
   last_error?: string | null;
 }
 
-// ADR 0040 §8 (crates/capyctl-store/src/snapshot.rs `ActionHint`): whether the
+// ADR 0040 §8 (crates/keystone-store/src/snapshot.rs `ActionHint`): whether the
 // current state lets an action through and, when not, the error code its
 // handler would answer with. A hint is not authority; the handler decides.
 export type HintedAction = 'start' | 'stop' | 'park' | 'preinitialize' | 'delete';
@@ -355,8 +355,8 @@ export interface OutsideProcess {
   pid: number;
   name: string | null;
   bytes: number;
-  capyctl_state_dir: string | null;
-  other_capyctl: boolean;
+  keystone_state_dir: string | null;
+  other_keystone: boolean;
 }
 
 export interface OutsideProcessRemainder {
@@ -395,8 +395,8 @@ export interface Snapshot {
 }
 
 // Event kinds the stream carries: `EventMetadata::kind()` in
-// crates/capyctl-store/src/events.rs, projected by
-// crates/capyctl-management/src/events.rs.
+// crates/keystone-store/src/events.rs, projected by
+// crates/keystone-management/src/events.rs.
 export const EVENT_KINDS = [
   'initialize_accepted',
   'initialize_armed',
@@ -470,7 +470,7 @@ export interface ManagementEvent {
 }
 
 // The terminal frame the stream sends before closing after headers
-// (crates/capyctl-management/src/events.rs `Failure::terminal`).
+// (crates/keystone-management/src/events.rs `Failure::terminal`).
 export const STREAM_ERROR_EVENT = 'management_stream_error';
 
 export interface StreamErrorData {

@@ -115,7 +115,7 @@ export function timing(series: LatencySeries[], metric: 'ttft' | 'tpot' | 'reque
     request: ['router_total', 'engine_e2e_request_latency'],
   }[metric];
   for (const name of names) {
-    const match = series.find((s) => s.name === name && s.source === (name.startsWith('router_') ? 'capyctl' : 'engine'));
+    const match = series.find((s) => s.name === name && s.source === (name.startsWith('router_') ? 'keystone' : 'engine'));
     if (match) return match;
   }
   return undefined;

@@ -5,8 +5,8 @@ import type { OutsideProcess, OutsideProcessRemainder } from './types';
 // Wire shapes of the management reads the watch views use (SPEC R10, R12,
 // R13). Each one names the handler that writes it.
 
-// crates/capyctl-controller/src/agent_sessions.rs `DomainView`; a standalone
-// role reports the same fields (crates/capyctl-management/src/hosts.rs).
+// crates/keystone-controller/src/agent_sessions.rs `DomainView`; a standalone
+// role reports the same fields (crates/keystone-management/src/hosts.rs).
 export interface MemoryDomain {
   domain_id: string;
   kind: string;
@@ -53,7 +53,7 @@ export interface EngineRow {
   deployments: string[];
 }
 
-// `GET /management/v1/metrics/load` (crates/capyctl-router/src/capacity.rs).
+// `GET /management/v1/metrics/load` (crates/keystone-router/src/capacity.rs).
 export interface LoadInstance {
   index: number;
   host_id: string | null;
@@ -76,12 +76,12 @@ export interface LoadReport {
   deployments: LoadDeployment[];
 }
 
-// `GET /management/v1/metrics/latency` (crates/capyctl-router/src/timing.rs
-// `latency_report`): `source` separates CapyCTL's timings from the engine's.
+// `GET /management/v1/metrics/latency` (crates/keystone-router/src/timing.rs
+// `latency_report`): `source` separates Keystone's timings from the engine's.
 export interface LatencySeries {
   name: string;
   tier: 'router' | 'ingress' | 'engine';
-  source: 'capyctl' | 'engine';
+  source: 'keystone' | 'engine';
   count: number;
   p50_seconds: number | null;
   p95_seconds: number | null;
@@ -163,7 +163,7 @@ export function readEngineLog(deployment: string, instance: number, kib = 64): P
 export type RoleKind = 'standalone' | 'server';
 
 // Only the standalone role serves `GET /management/v1/installation`
-// (crates/capyctl-management/src/installation.rs, mounted in roles.rs); a
+// (crates/keystone-management/src/installation.rs, mounted in roles.rs); a
 // server answers it `not_found`.
 export async function readRoleKind(): Promise<RoleKind> {
   try {

@@ -9,7 +9,7 @@ import { button, deployment, DEPLOYMENT_ID, open, role, setUp, snapshotWith, tea
 import { json, StreamMock } from './helpers';
 
 const CHAT = '/management/v1/playground/chat/completions';
-const KEY = `capyctl.playground.${DEPLOYMENT_ID}`;
+const KEY = `keystone.playground.${DEPLOYMENT_ID}`;
 
 beforeEach(() => {
   setUp();
