@@ -2,7 +2,8 @@
 
 Shardio Keystone 0.5.0 is the first release under the **Shardio Keystone** name
 (`keystone`) and the `shardiolabs` GitHub organization (formerly CapyCTL,
-ADR 0054).
+ADR 0054). For step-by-step upgrade instructions from `0.4.0`, see the
+[0.5.0 migration guide](migration-0.5.0.md).
 
 ## Remarks for people upgrading to 0.5.0
 

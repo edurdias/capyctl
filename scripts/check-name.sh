@@ -39,6 +39,7 @@ capyctl_allowed=(
   'docs/design/milestones/'
   'docs/runbooks/'
   'docs/operations/release-notes-0\.[1-5]\.[0-9]+\.md'
+  'docs/operations/migration-0\.5\.0\.md'
   'scripts/check-name.sh'
 )
 capyctl_pattern=$(printf '^%s|' "${capyctl_allowed[@]}")
