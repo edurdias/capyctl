@@ -1160,12 +1160,18 @@ mod tests {
         let mut available = value.clone();
         available["entries"][1]["engine"] = json!("sglang");
         available["entries"][1]["availability"] = json!("available");
-        available["entries"][1].as_object_mut().unwrap().remove("unavailable_reason");
+        available["entries"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("unavailable_reason");
         assert!(load(available).is_err());
 
         // Must reject solospec without an external drafter artifact.
         let mut no_drafter = value.clone();
-        no_drafter["entries"][1].as_object_mut().unwrap().remove("drafter");
+        no_drafter["entries"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("drafter");
         assert!(load(no_drafter).is_err());
 
         // Speculation words block solospec/dllm flags from common scope.
