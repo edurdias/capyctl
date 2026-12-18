@@ -98,8 +98,10 @@ keystone --version
 
 The installer checks every download against the release's `SHA256SUMS` and
 refuses on a mismatch. See the [release install guide](https://github.com/shardiolabs/keystone/blob/main/docs/guide/install.md)
-to install a particular version and [`docs/operations/install.md`](docs/operations/install.md)
-for services, upgrades and rollback. Building from source needs stable Rust
+to install a particular version, [`docs/operations/install.md`](docs/operations/install.md)
+for services, upgrades and rollback, and
+[`docs/operations/migration-0.5.0.md`](docs/operations/migration-0.5.0.md) if you are
+migrating from `0.4.0`. Building from source needs stable Rust
 and `protoc` (`sudo apt install protobuf-compiler`), on ARM64 too:
 `cargo build --release --locked -p keystone-cli`.
 
