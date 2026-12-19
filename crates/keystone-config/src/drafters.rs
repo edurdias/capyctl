@@ -384,6 +384,8 @@ fn speculation_word(value: &str) -> bool {
         "mtp",
         "lilicorr",
         "replayssm-spec",
+        "solospec",
+        "dllm",
     ]
     .iter()
     .any(|word| value.contains(word))
@@ -452,7 +454,7 @@ impl Entry {
             // SPEC §17: native custom observations are evidence, not adapter support.
             "custom" => {
                 self.availability == "measured_only"
-                    && matches!(self.method.as_str(), "none" | "dflash")
+                    && matches!(self.method.as_str(), "none" | "dflash" | "solospec")
             }
             _ => false,
         };
@@ -476,7 +478,7 @@ impl Entry {
         }
         let external = matches!(
             self.method.as_str(),
-            "dflash" | "eagle3" | "lilicorr" | "draft-model" | "dspark"
+            "dflash" | "eagle3" | "lilicorr" | "draft-model" | "dspark" | "solospec"
         ) || (self.method == "mtp" && self.drafter.is_some());
         if external != self.drafter.is_some() {
             return Err(invalid(
@@ -1132,5 +1134,50 @@ mod tests {
             let err = load(value).unwrap_err();
             assert_eq!(err.path, "entry.method");
         }
+    }
+
+    #[test]
+    fn admits_custom_measured_only_solospec_and_rejects_available() {
+        let mut value = fixture();
+        value["measurements"] = json!([]);
+        let base = &mut value["entries"][0];
+        base["engine"] = json!("custom");
+        base["availability"] = json!("measured_only");
+        base["unavailable_reason"] = json!("custom runtime evidence only");
+        base.as_object_mut().unwrap().remove("deployment");
+
+        let entry = &mut value["entries"][1];
+        entry["engine"] = json!("custom");
+        entry["method"] = json!("solospec");
+        entry["availability"] = json!("measured_only");
+        entry["unavailable_reason"] = json!("patched custom runtime, batch-1 only");
+        entry.as_object_mut().unwrap().remove("deployment");
+
+        let catalog = load(value.clone()).unwrap();
+        assert!(catalog.deployment("draft").is_err());
+
+        // Must reject solospec on built-in sglang or when marked available.
+        let mut available = value.clone();
+        available["entries"][1]["engine"] = json!("sglang");
+        available["entries"][1]["availability"] = json!("available");
+        available["entries"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("unavailable_reason");
+        assert!(load(available).is_err());
+
+        // Must reject solospec without an external drafter artifact.
+        let mut no_drafter = value.clone();
+        no_drafter["entries"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("drafter");
+        assert!(load(no_drafter).is_err());
+
+        // Speculation words block solospec/dllm flags from common scope.
+        let mut bad_scope = fixture();
+        bad_scope["measurements"][0]["scope"]["launch_settings"] =
+            json!({"args": ["--dllm-algorithm", "LinearSpec"]});
+        assert!(load(bad_scope).is_err());
     }
 }
